@@ -82,6 +82,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) { return caches.totalSupply(currency); }
     @Override public void close() { batcher.close(); }
     void flushPending() { batcher.flushNow(); }
+    boolean isOnlineLoaded(UUID playerId) { return onlinePlayers.contains(playerId); }
 
     /** Preloads an online player's balances into the hot map under the account's stripe lock to prevent join/quit races. */
     void onPlayerJoin(UUID playerId, String playerName) {

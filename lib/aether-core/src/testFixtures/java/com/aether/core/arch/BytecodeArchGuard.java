@@ -147,9 +147,21 @@ public final class BytecodeArchGuard {
      * (e.g., {@code net.minecraft.}, {@code org.bukkit.craftbukkit.}, {@code ca.spottedleaf.moonrise.}).
      */
     public void assertPublicApiNeverExposes(List<String> forbiddenPrefixes) {
+        assertPublicApiNeverExposesExcept(null, forbiddenPrefixes);
+    }
+
+    /**
+     * Same as {@link #assertPublicApiNeverExposes}, while allowing a designated module-internal package
+     * (e.g. {@code com.aether.engine.internal}) that is separately forbidden from all external modules.
+     */
+    public void assertPublicApiNeverExposesExcept(@org.jspecify.annotations.Nullable String allowedInternalPkg, List<String> forbiddenPrefixes) {
         List<String> violations = new ArrayList<>();
         for (AnalyzedClass cls : classes) {
             if (!cls.isPublic()) continue;
+            if (allowedInternalPkg != null && (cls.packageName().equals(allowedInternalPkg)
+                    || cls.packageName().startsWith(allowedInternalPkg + "."))) {
+                continue;
+            }
             for (String exposed : cls.publicApiTypes()) {
                 for (String forbidden : forbiddenPrefixes) {
                     if (exposed.startsWith(forbidden)) {

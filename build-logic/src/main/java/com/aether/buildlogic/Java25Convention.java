@@ -29,7 +29,7 @@ public final class Java25Convention implements Plugin<Project> {
             options.setEncoding("UTF-8");
             options.getCompilerArgs().addAll(List.of(
                     "-parameters",
-                    "-Xlint:all,-serial,-processing,-try",
+                    "-Xlint:all,-serial,-processing,-try,-classfile",
                     "-Werror"
             ));
         });

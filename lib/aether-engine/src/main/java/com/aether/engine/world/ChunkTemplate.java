@@ -1,0 +1,265 @@
+package com.aether.engine.world;
+
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import org.bukkit.Bukkit;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.block.structure.StructureRotation;
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+
+/**
+ * Immutable palette-indexed 3D structure template with optional BlockEntity NBT payloads (chests, signs,
+ * spawners), native Paper {@link BlockData#rotate(StructureRotation)} directional rotation, and fast
+ * {@code LZ4} binary compression via {@link ChunkTemplateCodec}.
+ */
+public final class ChunkTemplate {
+
+    private static final String AIR_STATE = "minecraft:air";
+
+    record Bounds(int sizeX, int sizeY, int sizeZ, int originX, int originY, int originZ) {
+        Bounds {
+            if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0) {
+                throw new IllegalArgumentException("Template dimensions must be positive");
+            }
+        }
+
+        int volume() {
+            return Math.multiplyExact(Math.multiplyExact(sizeX, sizeY), sizeZ);
+        }
+    }
+
+    private final Bounds bounds;
+    private final String[] palette;
+    private final int[] indices;
+    private final @Nullable Int2ObjectOpenHashMap<byte[]> blockEntities;
+
+    ChunkTemplate(Bounds bounds, String[] palette, int[] indices, @Nullable Int2ObjectOpenHashMap<byte[]> blockEntities) {
+        int volume = bounds.volume();
+        if (indices.length != volume) {
+            throw new IllegalArgumentException("Indices length " + indices.length + " != volume " + volume);
+        }
+        this.bounds = bounds;
+        this.palette = palette;
+        this.indices = indices;
+        this.blockEntities = (blockEntities == null || blockEntities.isEmpty()) ? null : blockEntities;
+    }
+
+    public static Builder builder(int sizeX, int sizeY, int sizeZ, int originX, int originY, int originZ) {
+        return new Builder(new Bounds(sizeX, sizeY, sizeZ, originX, originY, originZ));
+    }
+
+    public int sizeX() { return bounds.sizeX(); }
+    public int sizeY() { return bounds.sizeY(); }
+    public int sizeZ() { return bounds.sizeZ(); }
+    public int originX() { return bounds.originX(); }
+    public int originY() { return bounds.originY(); }
+    public int originZ() { return bounds.originZ(); }
+    public int volume() { return indices.length; }
+    public int paletteSize() { return palette.length; }
+    public int blockEntityCount() { return blockEntities != null ? blockEntities.size() : 0; }
+
+    public String stateAt(int lx, int ly, int lz) {
+        return palette[indices[flatIndex(lx, ly, lz, bounds.sizeX(), bounds.sizeZ())]];
+    }
+
+    public byte @Nullable [] blockEntityNbtAt(int lx, int ly, int lz) {
+        if (blockEntities == null) return null;
+        byte[] raw = blockEntities.get(flatIndex(lx, ly, lz, bounds.sizeX(), bounds.sizeZ()));
+        return raw != null ? raw.clone() : null;
+    }
+
+    /** Rotates coordinates, BlockEntity slots, and directional block-state properties using Paper {@link BlockData#rotate}. */
+    public ChunkTemplate rotate(StructureRotation rotation) {
+        Objects.requireNonNull(rotation, "rotation");
+        return rotate(rotation, ChunkTemplate::rotateStateViaBukkit);
+    }
+
+    ChunkTemplate rotate(StructureRotation rotation, BiFunction<String, StructureRotation, String> stateRotator) {
+        int turns = switch (rotation) {
+            case NONE -> 0;
+            case CLOCKWISE_90 -> 1;
+            case CLOCKWISE_180 -> 2;
+            case COUNTERCLOCKWISE_90 -> 3;
+        };
+        if (turns == 0) return this;
+        ChunkTemplate geom = this;
+        for (int t = 0; t < turns; t++) geom = geom.rotateGeometryOnce();
+        String[] rotatedPalette = new String[geom.palette.length];
+        for (int i = 0; i < geom.palette.length; i++) {
+            rotatedPalette[i] = isAirState(geom.palette[i]) ? geom.palette[i] : stateRotator.apply(geom.palette[i], rotation);
+        }
+        return new ChunkTemplate(geom.bounds, rotatedPalette, geom.indices, geom.blockEntities);
+    }
+
+    public BlockEditBatch toEditBatch(int anchorX, int anchorY, int anchorZ, boolean skipAir) {
+        return toEditBatch(anchorX, anchorY, anchorZ, StructureRotation.NONE, skipAir);
+    }
+
+    /** Compiles this template (with native {@link BlockData#rotate} directional rotation) into a {@link BlockEditBatch}. */
+    public BlockEditBatch toEditBatch(
+            int anchorX, int anchorY, int anchorZ, StructureRotation rotation, boolean skipAir
+    ) {
+        return toEditBatch(anchorX, anchorY, anchorZ, rotation, skipAir, Bukkit::createBlockData);
+    }
+
+    BlockEditBatch toEditBatch(
+            int anchorX, int anchorY, int anchorZ, StructureRotation rotation, boolean skipAir,
+            Function<String, BlockData> parser
+    ) {
+        Objects.requireNonNull(rotation, "rotation");
+        ChunkTemplate oriented = rotation == StructureRotation.NONE
+                ? this : rotate(rotation, (s, r) -> s);
+        BlockData[] resolved = resolvePalette(oriented.palette, rotation, skipAir, parser);
+        BlockEditBatch.Builder batch = BlockEditBatch.builder();
+        int baseX = anchorX - oriented.originX();
+        int baseY = anchorY - oriented.originY();
+        int baseZ = anchorZ - oriented.originZ();
+        int idx = 0;
+        for (int y = 0; y < oriented.sizeY(); y++) {
+            for (int z = 0; z < oriented.sizeZ(); z++) {
+                for (int x = 0; x < oriented.sizeX(); x++) {
+                    BlockData data = resolved[oriented.indices[idx]];
+                    if (data != null) {
+                        byte[] nbt = oriented.blockEntities != null ? oriented.blockEntities.get(idx) : null;
+                        batch.set(baseX + x, baseY + y, baseZ + z, data, nbt);
+                    }
+                    idx++;
+                }
+            }
+        }
+        return batch.build();
+    }
+
+    public byte[] toLz4Bytes() throws IOException { return ChunkTemplateCodec.encodeLz4(this); }
+    public static ChunkTemplate fromLz4Bytes(byte[] encoded) throws IOException {
+        return ChunkTemplateCodec.decodeLz4(Objects.requireNonNull(encoded, "encoded"));
+    }
+
+    public void saveToFile(Path path) throws IOException {
+        Path parent = path.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Files.write(path, toLz4Bytes());
+    }
+
+    public static ChunkTemplate loadFromFile(Path path) throws IOException {
+        return fromLz4Bytes(Files.readAllBytes(path));
+    }
+
+    String[] rawPalette() { return palette; }
+    int[] rawIndices() { return indices; }
+    @Nullable Int2ObjectOpenHashMap<byte[]> rawBlockEntities() { return blockEntities; }
+
+    private ChunkTemplate rotateGeometryOnce() {
+        int sx = bounds.sizeX(), sy = bounds.sizeY(), sz = bounds.sizeZ();
+        int nextSizeX = sz, nextSizeZ = sx;
+        int[] rotated = new int[indices.length];
+        Int2ObjectOpenHashMap<byte[]> rotatedBe = blockEntities != null ? new Int2ObjectOpenHashMap<>(blockEntities.size()) : null;
+        for (int y = 0; y < sy; y++) {
+            for (int z = 0; z < sz; z++) {
+                for (int x = 0; x < sx; x++) {
+                    int oldIdx = flatIndex(x, y, z, sx, sz);
+                    int newIdx = flatIndex((sz - 1) - z, y, x, nextSizeX, nextSizeZ);
+                    rotated[newIdx] = indices[oldIdx];
+                    if (rotatedBe != null && blockEntities != null) {
+                        byte[] be = blockEntities.get(oldIdx);
+                        if (be != null) rotatedBe.put(newIdx, be);
+                    }
+                }
+            }
+        }
+        Bounds nextBounds = new Bounds(nextSizeX, sy, nextSizeZ, (sz - 1) - bounds.originZ(), bounds.originY(), bounds.originX());
+        return new ChunkTemplate(nextBounds, palette, rotated, rotatedBe);
+    }
+
+    private static BlockData[] resolvePalette(
+            String[] palette, StructureRotation rotation, boolean skipAir, Function<String, BlockData> parser
+    ) {
+        BlockData[] resolved = new BlockData[palette.length];
+        for (int i = 0; i < palette.length; i++) {
+            if (!skipAir || !isAirState(palette[i])) {
+                BlockData data = parser.apply(palette[i]);
+                if (rotation != StructureRotation.NONE) data.rotate(rotation);
+                resolved[i] = data;
+            }
+        }
+        return resolved;
+    }
+
+    private static String rotateStateViaBukkit(String stateString, StructureRotation rotation) {
+        BlockData data = Bukkit.createBlockData(stateString);
+        data.rotate(rotation);
+        return data.getAsString();
+    }
+
+    private static int flatIndex(int lx, int ly, int lz, int sx, int sz) {
+        return (ly * sz + lz) * sx + lx;
+    }
+
+    private static boolean isAirState(String state) {
+        return AIR_STATE.equals(state) || "minecraft:cave_air".equals(state) || "minecraft:void_air".equals(state);
+    }
+
+    public static final class Builder {
+        private final Bounds bounds;
+        private final List<String> palette = new ArrayList<>(16);
+        private final Map<String, Integer> paletteIndex = new HashMap<>(16);
+        private final int[] indices;
+        private @Nullable Int2ObjectOpenHashMap<byte[]> blockEntities;
+
+        private Builder(Bounds bounds) {
+            this.bounds = bounds;
+            this.indices = new int[bounds.volume()];
+            intern(AIR_STATE);
+        }
+
+        public Builder set(int lx, int ly, int lz, String blockStateString) {
+            Objects.requireNonNull(blockStateString, "blockStateString");
+            indices[checkedIndex(lx, ly, lz)] = intern(blockStateString);
+            return this;
+        }
+
+        public Builder set(int lx, int ly, int lz, BlockData data) {
+            return set(lx, ly, lz, Objects.requireNonNull(data, "data").getAsString());
+        }
+
+        public Builder setBlockEntityNbt(int lx, int ly, int lz, byte[] nbtBytes) {
+            Objects.requireNonNull(nbtBytes, "nbtBytes");
+            if (nbtBytes.length > 0) {
+                if (blockEntities == null) blockEntities = new Int2ObjectOpenHashMap<>(4);
+                blockEntities.put(checkedIndex(lx, ly, lz), nbtBytes.clone());
+            }
+            return this;
+        }
+
+        public ChunkTemplate build() {
+            Int2ObjectOpenHashMap<byte[]> beCopy = blockEntities != null ? blockEntities.clone() : null;
+            return new ChunkTemplate(bounds, palette.toArray(String[]::new), indices.clone(), beCopy);
+        }
+
+        private int checkedIndex(int lx, int ly, int lz) {
+            if (lx < 0 || lx >= bounds.sizeX() || ly < 0 || ly >= bounds.sizeY() || lz < 0 || lz >= bounds.sizeZ()) {
+                throw new IndexOutOfBoundsException("Local coord out of bounds: (" + lx + "," + ly + "," + lz + ")");
+            }
+            return flatIndex(lx, ly, lz, bounds.sizeX(), bounds.sizeZ());
+        }
+
+        private int intern(String state) {
+            Integer existing = paletteIndex.get(state);
+            if (existing != null) return existing;
+            int id = palette.size();
+            palette.add(state);
+            paletteIndex.put(state, id);
+            return id;
+        }
+    }
+}

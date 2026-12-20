@@ -162,6 +162,20 @@ final class AetherCoreKernelTest {
             ReloadReport.Success ok = assertInstanceOf(ReloadReport.Success.class, report);
             assertEquals(1, ok.reloadedCount());
             assertEquals(1, reloads.get());
+
+            // registerScoped must also remove Reloadable when child scope closes
+            AtomicInteger childReloads = new AtomicInteger();
+            Reloadable childReloadable = new Reloadable() {
+                @Override public String reloadName() { return "scoped-child"; }
+                @Override public Prepared prepareReload() { return childReloads::incrementAndGet; }
+            };
+            try (ResourceScope childScope = new ResourceScope(ex -> { throw new AssertionError(ex); })) {
+                container.registerScoped(Reloadable.class, childReloadable, childScope);
+                assertEquals(2, assertInstanceOf(ReloadReport.Success.class, container.reloadAll()).reloadedCount());
+                assertEquals(1, childReloads.get());
+            }
+            assertEquals(1, assertInstanceOf(ReloadReport.Success.class, container.reloadAll()).reloadedCount());
+            assertEquals(1, childReloads.get());
         }
     }
 }

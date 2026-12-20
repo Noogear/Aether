@@ -12,6 +12,8 @@ import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.scene.ParticleFx;
 import com.aether.engine.scene.SceneEngine;
+import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.engine.world.WorldEditEngine;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.hook.ExternalHooks;
 import io.papermc.paper.command.brigadier.Commands;
@@ -62,11 +64,14 @@ public final class AetherLibPlugin extends AetherPlugin {
             PacketTransport transport = new PacketTransport(loops, ingress);
             ctx.register(PacketTransport.class, transport);
 
-            SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, ingress));
-            registerListener(scenes);
-            scenes.attachPlayers(Bukkit.getOnlinePlayers());
+            PlayerSpatialService spatial = ctx.scope().own(new PlayerSpatialService(ingress));
+            spatial.attachPlayers(Bukkit.getOnlinePlayers());
+            ctx.register(PlayerSpatialService.class, spatial);
+
+            SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, ingress, spatial));
             ctx.register(SceneEngine.class, scenes);
             ctx.register(ParticleFx.class, new ParticleFx(transport));
+            ctx.register(WorldEditEngine.class, new WorldEditEngine(scheduler(), transport));
 
             registerAdminCommands(loops);
             getSLF4JLogger().info(

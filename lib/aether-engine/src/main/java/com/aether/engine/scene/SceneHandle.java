@@ -38,7 +38,12 @@ public interface SceneHandle extends AutoCloseable {
     /** Applies an in-place metadata/equipment update to node {@code index} without respawning the entity. */
     void updateNode(int index, SceneSpec nextSpec);
 
-    /** Sets an optional per-player visibility predicate (e.g. private holograms or quest NPCs). */
+    /**
+     * Sets an optional per-player visibility predicate (e.g. private holograms or quest NPCs).
+     * <p>
+     * Must be thread-safe and non-blocking: evaluated both on region tick threads and on off-main
+     * engine shard threads driven by Netty movement/chunk observation.
+     */
     void setVisibilityFilter(@Nullable Predicate<Player> filter);
 
     @Override

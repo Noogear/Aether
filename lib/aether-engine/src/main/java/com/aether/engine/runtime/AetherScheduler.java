@@ -51,14 +51,20 @@ public final class AetherScheduler {
     }
 
     /** Runs inline if already on the owning chunk's region thread; otherwise dispatches to RegionScheduler. */
-    public void runAtBlock(World world, int blockX, int blockZ, Runnable task) {
+    public void runAtChunk(World world, int chunkX, int chunkZ, Runnable task) {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(task, "task");
-        if (isOnBlockThread(world, blockX, blockZ)) {
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        if (TickThread.isTickThreadFor(level, chunkX, chunkZ)) {
             task.run();
             return;
         }
-        Bukkit.getRegionScheduler().execute(owner, world, blockX >> 4, blockZ >> 4, task);
+        Bukkit.getRegionScheduler().execute(owner, world, chunkX, chunkZ, task);
+    }
+
+    /** Runs inline if already on the owning block's region thread; otherwise dispatches to RegionScheduler. */
+    public void runAtBlock(World world, int blockX, int blockZ, Runnable task) {
+        runAtChunk(world, blockX >> 4, blockZ >> 4, task);
     }
 
     /** Runs inline if already on the entity's owning region thread; otherwise dispatches to EntityScheduler. */

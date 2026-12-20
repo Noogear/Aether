@@ -2,22 +2,16 @@ package com.aether.engine.protocol;
 
 import ca.spottedleaf.concurrentutil.map.concurrent.ints.ConcurrentChainedInt2ObjectHashTable;
 import com.aether.core.contract.HotPath;
-import com.aether.core.contract.ThreadContracts.NettyThreadSafe;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.PlayerPacketObserver;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandler;
-import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.papermc.paper.network.ChannelInitializeListenerHolder;
 import net.kyori.adventure.key.Key;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
-import net.minecraft.network.PacketListener;
-import net.minecraft.network.protocol.game.ServerboundAttackPacket;
-import net.minecraft.network.protocol.game.ServerboundInteractPacket;
-import net.minecraft.server.network.ServerGamePacketListenerImpl;
-import net.minecraft.world.InteractionHand;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -26,7 +20,6 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -38,9 +31,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Single shared Netty inbound interceptor installed via Paperweight 26.3's native
- * {@link ChannelInitializeListenerHolder} at channel creation time (zero join-race window) and backed
- * by {@link ConcurrentChainedInt2ObjectHashTable} for O(1) lock-free primitive-int virtual entity routing.
+ * Single shared Netty duplex interceptor installed via Paperweight 26.3's native
+ * {@link ChannelInitializeListenerHolder} at channel creation time (zero join-race window).
+ * <p>
+ * Combines O(1) lock-free primitive-int virtual entity routing ({@link ConcurrentChainedInt2ObjectHashTable})
+ * with zero-main-thread player position, chunk load/unload, and world transition observation via
+ * {@link IngressDuplexHandler}.
  */
 @ThreadSafe
 public final class ProtocolIngress implements Listener, AutoCloseable {
@@ -53,9 +49,20 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
             new ConcurrentChainedInt2ObjectHashTable<>();
     private final Map<UUID, Connection> connections = new ConcurrentHashMap<>();
     private final AtomicBoolean channelListenerInstalled = new AtomicBoolean(false);
+    private volatile @Nullable PlayerPacketObserver packetObserver;
 
     public ProtocolIngress(ShardedEventLoopGroup loops) {
         this.loops = Objects.requireNonNull(loops, "loops");
+    }
+
+    /** Engine-internal hook wiring sibling {@code aether-engine} packet observers onto the single Netty duplex bridge. */
+    public static void attachPacketObserver(ProtocolIngress ingress, @Nullable PlayerPacketObserver observer) {
+        Objects.requireNonNull(ingress, "ingress").packetObserver = observer;
+    }
+
+    /** Returns the backing {@link ShardedEventLoopGroup} shared with engine subsystems. */
+    public ShardedEventLoopGroup eventLoops() {
+        return loops;
     }
 
     /** Registers the native Paper {@link ChannelInitializeListenerHolder} hook for all future connections. */
@@ -85,6 +92,10 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
         Connection conn = connections.remove(playerId);
         if (conn != null) {
             removeHandler(conn);
+        }
+        PlayerPacketObserver observer = this.packetObserver;
+        if (observer != null) {
+            observer.onPlayerDisconnected(playerId);
         }
     }
 
@@ -160,6 +171,7 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
         if (channelListenerInstalled.compareAndSet(true, false)) {
             ChannelInitializeListenerHolder.removeListener(LISTENER_KEY);
         }
+        packetObserver = null;
         HandlerList.unregisterAll(this);
         for (Connection conn : connections.values()) {
             removeHandler(conn);
@@ -169,8 +181,16 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
     }
 
     /** Package-private factory enabling deterministic Netty EmbeddedChannel unit tests. */
-    ChannelInboundHandlerAdapter createInboundHandler(UUID playerId) {
-        return new InboundBridge(null, Objects.requireNonNull(playerId, "playerId"));
+    ChannelDuplexHandler createInboundHandler(UUID playerId) {
+        return createDuplexHandler(playerId, null, null);
+    }
+
+    /** Package-private factory enabling deterministic Netty EmbeddedChannel duplex spatial tests. */
+    ChannelDuplexHandler createDuplexHandler(UUID playerId, @Nullable Player player, @Nullable UUID initialWorldId) {
+        return new IngressDuplexHandler(
+                loops, routes, () -> packetObserver, null,
+                Objects.requireNonNull(playerId, "playerId"), player, initialWorldId
+        );
     }
 
     private void onInitChannel(Channel channel) {
@@ -180,7 +200,8 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
             if (pipeline.get(HANDLER_NAME) != null) {
                 pipeline.remove(HANDLER_NAME);
             }
-            pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME, new InboundBridge(connection, null));
+            pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME,
+                    new IngressDuplexHandler(loops, routes, () -> packetObserver, connection, null, null, null));
         }
     }
 
@@ -192,7 +213,8 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
         channel.eventLoop().execute(() -> {
             var pipeline = channel.pipeline();
             if (pipeline.get(HANDLER_NAME) == null && pipeline.get(HandlerNames.PACKET_HANDLER) != null) {
-                pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME, new InboundBridge(conn, null));
+                pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME,
+                        new IngressDuplexHandler(loops, routes, () -> packetObserver, conn, null, null, null));
             }
         });
     }
@@ -208,60 +230,5 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
                 pipeline.remove(HANDLER_NAME);
             }
         });
-    }
-
-    @NettyThreadSafe
-    private final class InboundBridge extends ChannelInboundHandlerAdapter {
-        private final @Nullable Connection connection;
-        private final @Nullable UUID fixedPlayerId;
-
-        private InboundBridge(@Nullable Connection connection, @Nullable UUID fixedPlayerId) {
-            this.connection = connection;
-            this.fixedPlayerId = fixedPlayerId;
-        }
-
-        @Override
-        public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-            if (!routes.isEmpty()) {
-                if (msg instanceof ServerboundInteractPacket interact) {
-                    Consumer<VirtualInteraction> target = routes.get(interact.entityId());
-                    UUID playerId = target != null ? resolvePlayerId() : null;
-                    if (target != null && playerId != null) {
-                        EquipmentSlot slot = interact.hand() == InteractionHand.MAIN_HAND
-                                ? EquipmentSlot.HAND
-                                : EquipmentSlot.OFF_HAND;
-                        dispatch(playerId, target, new VirtualInteraction(
-                                playerId, interact.entityId(), VirtualInteraction.Kind.INTERACT, slot, interact.usingSecondaryAction()
-                        ));
-                        return;
-                    }
-                } else if (msg instanceof ServerboundAttackPacket attack) {
-                    Consumer<VirtualInteraction> target = routes.get(attack.entityId());
-                    UUID playerId = target != null ? resolvePlayerId() : null;
-                    if (target != null && playerId != null) {
-                        dispatch(playerId, target, new VirtualInteraction(
-                                playerId, attack.entityId(), VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND, false
-                        ));
-                        return;
-                    }
-                }
-            }
-            super.channelRead(ctx, msg);
-        }
-
-        private @Nullable UUID resolvePlayerId() {
-            if (fixedPlayerId != null) {
-                return fixedPlayerId;
-            }
-            if (connection == null) {
-                return null;
-            }
-            PacketListener listener = connection.getPacketListener();
-            return listener instanceof ServerGamePacketListenerImpl game ? game.player.getUUID() : null;
-        }
-
-        private void dispatch(UUID playerId, Consumer<VirtualInteraction> target, VirtualInteraction interaction) {
-            loops.executeFor(playerId, () -> target.accept(interaction));
-        }
     }
 }

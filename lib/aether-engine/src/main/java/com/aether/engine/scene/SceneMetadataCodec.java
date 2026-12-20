@@ -1,29 +1,40 @@
 package com.aether.engine.scene;
 
 import com.mojang.datafixers.util.Pair;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.PooledByteBufAllocator;
 import io.papermc.paper.adventure.PaperAdventure;
 import it.unimi.dsi.fastutil.ints.IntList;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TranslatableComponent;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
+import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData.DataValue;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.craftbukkit.CraftEquipmentSlot;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
-import org.bukkit.craftbukkit.entity.CraftEntityType;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.joml.Quaternionfc;
 import org.joml.Vector3fc;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,9 +45,8 @@ import java.util.UUID;
 
 /**
  * Zero-reflection Paper 26.3 NMS packet &amp; {@code SynchedEntityData} encoder for {@link SceneSpec}.
- * Public anchor IDs ({@link Display#DATA_POS_ROT_INTERPOLATION_DURATION_ID},
- * {@link Display.TextDisplay#DATA_LINE_WIDTH_ID}, {@link Display.TextDisplay#DATA_BACKGROUND_COLOR_ID})
- * are verified against these constants in {@code AetherEngineVerificationTest}.
+ * Delegates differential updates to {@link SceneMetadataDiff} and builds {@link ClientboundRotateHeadPacket}
+ * natively via Mojang's public {@code STREAM_CODEC}.
  */
 final class SceneMetadataCodec {
 
@@ -71,28 +81,78 @@ final class SceneMetadataCodec {
 
     private SceneMetadataCodec() {}
 
+    static boolean requiresPerViewerLocale(SceneSpec spec) {
+        return switch (spec) {
+            case SceneSpec.TextNode text -> containsTranslatable(text.text());
+            case SceneSpec.MobNode mob -> containsTranslatable(mob.customName());
+            case SceneSpec.ItemNode ignored -> false;
+            case SceneSpec.BlockNode ignored -> false;
+            case SceneSpec.HitboxNode ignored -> false;
+        };
+    }
+
+    static boolean containsTranslatable(@Nullable Component component) {
+        if (component == null) {
+            return false;
+        }
+        if (component instanceof TranslatableComponent) {
+            return true;
+        }
+        List<Component> children = component.children();
+        for (int i = 0, n = children.size(); i < n; i++) {
+            if (containsTranslatable(children.get(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static void appendSpawnPackets(
-            int entityId,
-            UUID uuid,
-            double anchorX,
-            double anchorY,
-            double anchorZ,
-            float yaw,
-            float pitch,
-            SceneSpec spec,
-            List<Packet<? super ClientGamePacketListener>> out
+            int entityId, UUID uuid, double anchorX, double anchorY, double anchorZ,
+            float yaw, float pitch, SceneSpec spec, List<Packet<? super ClientGamePacketListener>> out
     ) {
         Vector3fc offset = spec.localOffset();
-        double x = anchorX + offset.x();
-        double y = anchorY + offset.y();
-        double z = anchorZ + offset.z();
         out.add(new ClientboundAddEntityPacket(
-                entityId, uuid, x, y, z, pitch, yaw, nmsEntityType(spec), 0, Vec3.ZERO, yaw
+                entityId, uuid, anchorX + offset.x(), anchorY + offset.y(), anchorZ + offset.z(),
+                pitch, yaw, nmsEntityType(spec), 0, Vec3.ZERO, yaw
         ));
         out.add(buildMetadataPacket(entityId, spec));
-        if (spec instanceof SceneSpec.MobNode mob && !mob.equipment().isEmpty()) {
-            out.add(buildEquipmentPacket(entityId, mob.equipment()));
+        if (spec instanceof SceneSpec.MobNode mob) {
+            out.add(buildRotateHeadPacket(entityId, yaw));
+            if (!mob.equipment().isEmpty()) out.add(buildEquipmentPacket(entityId, mob.equipment()));
         }
+    }
+
+    static void appendMovePackets(
+            int entityId, double anchorX, double anchorY, double anchorZ,
+            float yaw, float pitch, @Nullable VecDelta delta, boolean rotChanged,
+            SceneSpec spec, List<Packet<? super ClientGamePacketListener>> out
+    ) {
+        out.add(buildStepPacket(entityId, anchorX, anchorY, anchorZ, yaw, pitch, delta, rotChanged, spec.localOffset()));
+        if (spec instanceof SceneSpec.MobNode && (delta == null || rotChanged)) {
+            out.add(buildRotateHeadPacket(entityId, yaw));
+        }
+    }
+
+    static Packet<? super ClientGamePacketListener> buildStepPacket(
+            int entityId, double anchorX, double anchorY, double anchorZ,
+            float yaw, float pitch, @Nullable VecDelta delta, boolean rotChanged, Vector3fc localOffset
+    ) {
+        if (delta == null) {
+            return buildMovePacket(entityId, anchorX, anchorY, anchorZ, yaw, pitch, localOffset);
+        }
+        byte yawByte = Mth.packDegrees(yaw);
+        byte pitchByte = Mth.packDegrees(pitch);
+        if (delta == VecDelta.ZERO) {
+            return new ClientboundMoveEntityPacket.Rot(entityId, yawByte, pitchByte, false);
+        }
+        return rotChanged
+                ? new ClientboundMoveEntityPacket.PosRot(entityId, delta, yawByte, pitchByte, false)
+                : new ClientboundMoveEntityPacket.Pos(entityId, delta, false);
+    }
+
+    static ItemStack stripVisualItem(ItemStack source) {
+        return SceneMetadataDiff.stripVisualItem(source);
     }
 
     static ClientboundSetEntityDataPacket buildMetadataPacket(int entityId, SceneSpec spec) {
@@ -107,19 +167,39 @@ final class SceneMetadataCodec {
         return new ClientboundSetEntityDataPacket(entityId, values);
     }
 
-    static ClientboundTeleportEntityPacket buildMovePacket(
+    static @Nullable ClientboundSetEntityDataPacket buildMetadataDiffPacket(int entityId, SceneSpec prev, SceneSpec next) {
+        return SceneMetadataDiff.buildMetadataDiffPacket(entityId, prev, next);
+    }
+
+    static @Nullable ClientboundSetEquipmentPacket buildEquipmentDiffPacket(
             int entityId,
-            double anchorX,
-            double anchorY,
-            double anchorZ,
-            float yaw,
-            float pitch,
-            Vector3fc localOffset
+            Map<org.bukkit.inventory.EquipmentSlot, org.bukkit.inventory.ItemStack> prev,
+            Map<org.bukkit.inventory.EquipmentSlot, org.bukkit.inventory.ItemStack> next
+    ) {
+        return SceneMetadataDiff.buildEquipmentDiffPacket(entityId, prev, next);
+    }
+
+    static ClientboundTeleportEntityPacket buildMovePacket(
+            int entityId, double anchorX, double anchorY, double anchorZ,
+            float yaw, float pitch, Vector3fc localOffset
     ) {
         Vec3 pos = new Vec3(anchorX + localOffset.x(), anchorY + localOffset.y(), anchorZ + localOffset.z());
         return ClientboundTeleportEntityPacket.teleport(
                 entityId, new PositionMoveRotation(pos, Vec3.ZERO, yaw, pitch), Set.of(), false
         );
+    }
+
+    /** Zero-reflection head rotation packet constructed via Mojang's native {@code STREAM_CODEC}. */
+    static ClientboundRotateHeadPacket buildRotateHeadPacket(int entityId, float yaw) {
+        ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(8, 16);
+        try {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            buf.writeVarInt(entityId);
+            buf.writeByte(Mth.packDegrees(yaw));
+            return ClientboundRotateHeadPacket.STREAM_CODEC.decode(buf);
+        } finally {
+            raw.release();
+        }
     }
 
     static ClientboundRemoveEntitiesPacket buildRemovePacket(IntList entityIds) {
@@ -130,23 +210,31 @@ final class SceneMetadataCodec {
         return new ClientboundRemoveEntitiesPacket(entityIds);
     }
 
+    static byte textStyleFlags(SceneSpec.TextNode text) {
+        return (byte) ((text.shadow() ? Display.TextDisplay.FLAG_SHADOW : 0)
+                | (text.seeThrough() ? Display.TextDisplay.FLAG_SEE_THROUGH : 0));
+    }
+
+    static byte mobFlags(SceneSpec.MobNode mob) {
+        return (byte) ((mob.invisible() ? 0x20 : 0) | (mob.glowing() ? 0x40 : 0));
+    }
+
     private static EntityType<?> nmsEntityType(SceneSpec spec) {
         return switch (spec) {
-            case SceneSpec.TextNode ignored -> EntityType.TEXT_DISPLAY;
-            case SceneSpec.ItemNode ignored -> EntityType.ITEM_DISPLAY;
-            case SceneSpec.BlockNode ignored -> EntityType.BLOCK_DISPLAY;
-            case SceneSpec.HitboxNode ignored -> EntityType.INTERACTION;
-            case SceneSpec.MobNode mob -> CraftEntityType.bukkitToMinecraft(mob.entityType());
+            case SceneSpec.TextNode ignored -> EntityTypes.TEXT_DISPLAY;
+            case SceneSpec.ItemNode ignored -> EntityTypes.ITEM_DISPLAY;
+            case SceneSpec.BlockNode ignored -> EntityTypes.BLOCK_DISPLAY;
+            case SceneSpec.HitboxNode ignored -> EntityTypes.INTERACTION;
+            case SceneSpec.MobNode mob -> {
+                EntityType<?> resolved = BuiltInRegistries.ENTITY_TYPE.getValue(PaperAdventure.asVanilla(mob.entityType().key()));
+                yield resolved != null ? resolved : EntityTypes.ARMOR_STAND;
+            }
         };
     }
 
     private static void encodeDisplayCommon(
-            Vector3fc scale,
-            Quaternionfc leftRot,
-            SceneSpec.Billboard billboard,
-            float viewRange,
-            int interpTicks,
-            List<DataValue<?>> out
+            Vector3fc scale, Quaternionfc leftRot, SceneSpec.Billboard billboard,
+            float viewRange, int interpTicks, List<DataValue<?>> out
     ) {
         out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, 0));
         out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, Math.max(0, interpTicks)));
@@ -163,14 +251,13 @@ final class SceneMetadataCodec {
         out.add(new DataValue<>(ID_TEXT_VALUE, EntityDataSerializers.COMPONENT, PaperAdventure.asVanilla(text.text())));
         out.add(new DataValue<>(ID_TEXT_LINE_WIDTH, EntityDataSerializers.INT, text.lineWidth()));
         out.add(new DataValue<>(ID_TEXT_BACKGROUND, EntityDataSerializers.INT, text.backgroundArgb()));
-        byte style = (byte) ((text.shadow() ? Display.TextDisplay.FLAG_SHADOW : 0)
-                | (text.seeThrough() ? Display.TextDisplay.FLAG_SEE_THROUGH : 0));
-        out.add(new DataValue<>(ID_TEXT_STYLE_FLAGS, EntityDataSerializers.BYTE, style));
+        out.add(new DataValue<>(ID_TEXT_STYLE_FLAGS, EntityDataSerializers.BYTE, textStyleFlags(text)));
     }
 
     private static void encodeItemDisplay(SceneSpec.ItemNode item, List<DataValue<?>> out) {
         encodeDisplayCommon(item.scale(), item.rotation(), item.billboard(), item.viewRange(), item.interpolationTicks(), out);
-        out.add(new DataValue<>(ID_ITEM_STACK, EntityDataSerializers.ITEM_STACK, CraftItemStack.asNMSCopy(item.item())));
+        out.add(new DataValue<>(ID_ITEM_STACK, EntityDataSerializers.ITEM_STACK,
+                stripVisualItem(CraftItemStack.asNMSCopy(item.item()))));
         out.add(new DataValue<>(ID_ITEM_TRANSFORM, EntityDataSerializers.BYTE, item.transform().protocolId()));
     }
 
@@ -186,8 +273,7 @@ final class SceneMetadataCodec {
     }
 
     private static void encodeMob(SceneSpec.MobNode mob, List<DataValue<?>> out) {
-        byte flags = (byte) ((mob.invisible() ? 0x20 : 0) | (mob.glowing() ? 0x40 : 0));
-        out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, flags));
+        out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, mobFlags(mob)));
         out.add(new DataValue<>(ID_CUSTOM_NAME, EntityDataSerializers.OPTIONAL_COMPONENT,
                 mob.customName() != null ? Optional.of(PaperAdventure.asVanilla(mob.customName())) : Optional.empty()));
         out.add(new DataValue<>(ID_CUSTOM_NAME_VISIBLE, EntityDataSerializers.BOOLEAN, mob.customNameVisible()));
@@ -196,15 +282,11 @@ final class SceneMetadataCodec {
     }
 
     private static ClientboundSetEquipmentPacket buildEquipmentPacket(
-            int entityId,
-            Map<org.bukkit.inventory.EquipmentSlot, org.bukkit.inventory.ItemStack> equipment
+            int entityId, Map<org.bukkit.inventory.EquipmentSlot, org.bukkit.inventory.ItemStack> equipment
     ) {
         List<Pair<EquipmentSlot, ItemStack>> pairs = new ArrayList<>(equipment.size());
         for (var entry : equipment.entrySet()) {
-            pairs.add(Pair.of(
-                    CraftEquipmentSlot.getNMS(entry.getKey()),
-                    CraftItemStack.asNMSCopy(entry.getValue())
-            ));
+            pairs.add(Pair.of(CraftEquipmentSlot.getNMS(entry.getKey()), stripVisualItem(CraftItemStack.asNMSCopy(entry.getValue()))));
         }
         return new ClientboundSetEquipmentPacket(entityId, pairs);
     }

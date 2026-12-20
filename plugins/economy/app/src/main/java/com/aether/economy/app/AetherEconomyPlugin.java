@@ -11,10 +11,12 @@ import com.aether.engine.text.MessageCatalog;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.hook.VaultHook;
+import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
 import net.kyori.adventure.key.Key;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.jspecify.annotations.Nullable;
@@ -82,9 +84,17 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         }
 
         @EventHandler(priority = EventPriority.MONITOR)
+        public void onAsyncPreLogin(AsyncPlayerPreLoginEvent event) {
+            MemoryBackedLedger active = this.ledger;
+            if (active != null && event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+                active.onPlayerJoin(event.getUniqueId(), event.getName());
+            }
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
         public void onPlayerJoin(PlayerJoinEvent event) {
             MemoryBackedLedger active = this.ledger;
-            if (active != null) {
+            if (active != null && !active.isOnlineLoaded(event.getPlayer().getUniqueId())) {
                 UUID id = event.getPlayer().getUniqueId();
                 String name = event.getPlayer().getName();
                 scheduler().runAsync(() -> active.onPlayerJoin(id, name));
@@ -96,6 +106,15 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             MemoryBackedLedger active = this.ledger;
             if (active != null) {
                 active.onPlayerQuit(event.getPlayer().getUniqueId());
+            }
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onConnectionClose(PlayerConnectionCloseEvent event) {
+            MemoryBackedLedger active = this.ledger;
+            UUID id = event.getPlayerUniqueId();
+            if (active != null && (org.bukkit.Bukkit.getServer() == null || org.bukkit.Bukkit.getPlayer(id) == null)) {
+                active.onPlayerQuit(id);
             }
         }
     }

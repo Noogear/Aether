@@ -6,11 +6,13 @@ import com.aether.core.config.YamlSection;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SchemaMigration;
+import com.aether.core.db.SqlDialect;
 import com.aether.core.db.SqlSession;
 import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ReloadReport;
+import net.kyori.adventure.key.Key;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -73,6 +75,23 @@ final class AetherCoreConfigDbTest {
             assertEquals(250000L, handle.get().longValue("pay-threshold", 0L));
         }
         assertEquals(YamlSection.EMPTY, YamlLoader.parseString("   "));
+
+        YamlSection dbYaml = YamlLoader.parseString("""
+                model: "aether:ruby_sword"
+                db:
+                  type: postgresql
+                  host: db.internal
+                  port: 5433
+                  database: aether_prod
+                  username: svc
+                  password: secret
+                  pool-size: 8
+                """);
+        assertEquals(Key.key("aether", "ruby_sword"), dbYaml.keyValue("model", null));
+        DatabaseConfig pg = DatabaseConfig.fromYaml(dbYaml.section("db"), tempDir, "fallback.db", "prod-pool");
+        assertEquals(SqlDialect.POSTGRESQL, pg.dialect());
+        assertEquals("jdbc:postgresql://db.internal:5433/aether_prod", pg.jdbcUrl());
+        assertEquals(8, pg.readPoolSize());
     }
 
     @Test

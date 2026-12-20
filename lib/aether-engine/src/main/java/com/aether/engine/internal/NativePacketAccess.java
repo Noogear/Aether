@@ -26,6 +26,12 @@ public interface NativePacketAccess {
 
     void broadcastAtomicBundle(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
 
+    /** Per-viewer encoded broadcast preserving Paper {@code PacketEncoder.ADVENTURE_LOCALE} translations. */
+    void broadcastLocalizedPacket(List<Connection> targets, Packet<? super ClientGamePacketListener> packet);
+
+    /** Per-viewer encoded atomic bundle broadcast preserving Paper {@code PacketEncoder.ADVENTURE_LOCALE} translations. */
+    void broadcastLocalizedBundle(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
+
     @Nullable Connection resolveConnection(Player player);
 
     List<Connection> collectPlayConnections(Collection<? extends Player> players);

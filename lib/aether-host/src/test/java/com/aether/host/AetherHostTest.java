@@ -24,6 +24,7 @@ final class AetherHostTest {
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",
+                "com.aether.engine.internal.",
                 "org.snakeyaml.",
                 "com.github.retrooper.packetevents.",
                 "net.momirealms.sparrow."

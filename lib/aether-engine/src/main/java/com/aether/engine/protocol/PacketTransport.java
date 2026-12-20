@@ -198,6 +198,30 @@ public final class PacketTransport {
         }
     }
 
+    /** Package-private per-viewer broadcast preserving {@code PacketEncoder.ADVENTURE_LOCALE} translation. */
+    void broadcastLocalizedPacketInternal(
+            List<Connection> targets,
+            Packet<? super ClientGamePacketListener> packet
+    ) {
+        FrameFlushBuffer frame = activeFrame();
+        for (int i = 0, n = targets.size(); i < n; i++) {
+            preEncoder.writePlayPacket(targets.get(i), packet, frame);
+        }
+    }
+
+    /** Package-private per-viewer atomic bundle broadcast preserving {@code PacketEncoder.ADVENTURE_LOCALE} translation. */
+    void broadcastLocalizedBundleInternal(
+            List<Connection> targets,
+            List<Packet<? super ClientGamePacketListener>> packets
+    ) {
+        if (packets.isEmpty()) {
+            return;
+        }
+        for (int i = 0, n = targets.size(); i < n; i++) {
+            sendAtomicBundle(targets.get(i), packets);
+        }
+    }
+
     /** Package-private connection resolution helper for sibling {@code aether-engine} subsystems. */
     @Nullable Connection resolveConnection(Player player) {
         Connection cached = ingress.connectionOf(player.getUniqueId());
@@ -236,6 +260,8 @@ public final class PacketTransport {
         @Override public void sendAtomicBundle(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.sendAtomicBundle(c, p); }
         @Override public void broadcastPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastPacketInternal(t, p); }
         @Override public void broadcastAtomicBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastAtomicBundleInternal(t, p); }
+        @Override public void broadcastLocalizedPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastLocalizedPacketInternal(t, p); }
+        @Override public void broadcastLocalizedBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastLocalizedBundleInternal(t, p); }
         @Override public @Nullable Connection resolveConnection(Player p) { return PacketTransport.this.resolveConnection(p); }
         @Override public List<Connection> collectPlayConnections(Collection<? extends Player> p) { return PacketTransport.this.collectPlayConnections(p); }
         @Override public boolean isPlayReady(@Nullable Connection c) { return PreEncodedPacket.isPlayReady(c); }

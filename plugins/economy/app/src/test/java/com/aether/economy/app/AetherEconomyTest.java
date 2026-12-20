@@ -42,6 +42,7 @@ final class AetherEconomyTest {
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",
+                "com.aether.engine.internal.",
                 "io.netty.",
                 "java.sql.",
                 "javax.sql.",

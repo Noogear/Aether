@@ -1,0 +1,242 @@
+package com.aether.engine.world;
+
+import ca.spottedleaf.moonrise.common.util.TickThread;
+import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
+import com.aether.engine.internal.NativePacketAccess;
+import com.aether.engine.spatial.NearbyPlayerQuery;
+import it.unimi.dsi.fastutil.shorts.Short2ObjectMap;
+import it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.levelgen.Heightmap;
+import org.bukkit.World;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.craftbukkit.block.data.CraftBlockData;
+import org.jspecify.annotations.Nullable;
+
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+
+/**
+ * Package-private zero-wrapper NMS {@link LevelChunkSection} writer, {@link BlockEntity} restorer,
+ * and Anti-Xray-safe viewer notifier.
+ */
+@RegionThreadOnly
+final class ChunkSectionWriter {
+
+    private static final int FULL_CHUNK_PACKET_THRESHOLD = 128;
+    private static final Heightmap.Types[] TRACKED_HEIGHTMAPS = {
+            Heightmap.Types.MOTION_BLOCKING,
+            Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+            Heightmap.Types.OCEAN_FLOOR,
+            Heightmap.Types.WORLD_SURFACE
+    };
+
+    private ChunkSectionWriter() {}
+
+    static int applyChunkEdits(
+            ServerLevel level, LevelChunk chunk, BlockEditBatch.ChunkEdits edits,
+            boolean emitSectionPackets, NativePacketAccess packets
+    ) {
+        TickThread.ensureTickThread(level, edits.chunkX, edits.chunkZ, "ChunkSectionWriter must run on owning region tick thread");
+        Heightmap[] heightmaps = resolveHeightmaps(chunk);
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        boolean preferDelta = emitSectionPackets
+                && edits.blockEntityCount == 0
+                && edits.blockCount <= FULL_CHUNK_PACKET_THRESHOLD;
+        List<Packet<? super ClientGamePacketListener>> deltaPackets = preferDelta ? new ArrayList<>(edits.sections.size()) : null;
+        int written = applyAllSections(level, chunk, edits, heightmaps, cursor, deltaPackets);
+        if (written > 0) {
+            chunk.markUnsaved();
+            if (emitSectionPackets) broadcastChunkDelta(level, chunk, deltaPackets, packets);
+        }
+        return written;
+    }
+
+    static int clearLoadedChunk(ServerLevel level, LevelChunk chunk) {
+        int cx = chunk.getPos().x(), cz = chunk.getPos().z();
+        TickThread.ensureTickThread(level, cx, cz, "ChunkSectionWriter#clearLoadedChunk must run on owning region tick thread");
+        LevelChunkSection[] sections = chunk.getSections();
+        BlockState air = Blocks.AIR.defaultBlockState();
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int minX = cx << 4, minZ = cz << 4;
+        int cleared = 0;
+
+        for (int secIdx = 0; secIdx < sections.length; secIdx++) {
+            LevelChunkSection section = sections[secIdx];
+            if (section == null || section.hasOnlyAir()) continue;
+            cleared += clearSingleSection(chunk, section, air, cursor, minX, chunk.getSectionYFromSectionIndex(secIdx) << 4, minZ);
+        }
+        if (cleared > 0) {
+            Heightmap.primeHeightmaps(chunk, EnumSet.of(
+                    Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                    Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.WORLD_SURFACE
+            ));
+            chunk.markUnsaved();
+        }
+        return cleared;
+    }
+
+    static void broadcastFullChunk(ServerLevel level, LevelChunk chunk, NativePacketAccess packets) {
+        List<Connection> targets = collectChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets);
+        if (targets.isEmpty()) return;
+        // modifyBlocks = true preserves Paper Anti-Xray obfuscation (no-op when Anti-Xray is disabled)
+        ClientboundLevelChunkWithLightPacket pkt = new ClientboundLevelChunkWithLightPacket(
+                chunk, level.getLightEngine(), null, null, true
+        );
+        packets.broadcastPacket(targets, pkt);
+    }
+
+    private static int applyAllSections(
+            ServerLevel level, LevelChunk chunk, BlockEditBatch.ChunkEdits edits, Heightmap[] heightmaps,
+            BlockPos.MutableBlockPos cursor, @Nullable List<Packet<? super ClientGamePacketListener>> deltaPackets
+    ) {
+        LevelChunkSection[] sections = chunk.getSections();
+        int chunkMinX = edits.chunkX << 4, chunkMinZ = edits.chunkZ << 4;
+        int written = 0;
+        for (var secEntry : edits.sections.int2ObjectEntrySet()) {
+            int sectionY = secEntry.getIntKey();
+            int secIdx = chunk.getSectionIndexFromSectionY(sectionY);
+            if (secIdx < 0 || secIdx >= sections.length) continue;
+            Short2ObjectOpenHashMap<BlockState> nmsDelta = deltaPackets != null
+                    ? new Short2ObjectOpenHashMap<>(secEntry.getValue().size()) : null;
+            written += writeSection(
+                    level, chunk, sections[secIdx], heightmaps, cursor,
+                    chunkMinX, sectionY << 4, chunkMinZ,
+                    secEntry.getValue(), edits.blockEntitiesForSection(sectionY), nmsDelta
+            );
+            if (deltaPackets != null && nmsDelta != null && !nmsDelta.isEmpty()) {
+                deltaPackets.add(new ClientboundSectionBlocksUpdatePacket(SectionPos.of(edits.chunkX, sectionY, edits.chunkZ), nmsDelta));
+            }
+        }
+        return written;
+    }
+
+    private static int writeSection(
+            ServerLevel level, LevelChunk chunk, LevelChunkSection section, Heightmap[] heightmaps,
+            BlockPos.MutableBlockPos cursor, int chunkMinX, int baseY, int chunkMinZ,
+            Short2ObjectOpenHashMap<BlockData> edits,
+            @Nullable Short2ObjectOpenHashMap<byte[]> beMap,
+            @Nullable Short2ObjectMap<BlockState> nmsDeltaOut
+    ) {
+        int written = 0;
+        for (var it = edits.short2ObjectEntrySet().fastIterator(); it.hasNext(); ) {
+            var entry = it.next();
+            short packed = entry.getShortKey();
+            int lx = BlockEditBatch.unpackLocalX(packed);
+            int ly = BlockEditBatch.unpackLocalY(packed);
+            int lz = BlockEditBatch.unpackLocalZ(packed);
+            BlockState next = ((CraftBlockData) entry.getValue()).getState();
+            BlockState prev = section.setBlockState(lx, ly, lz, next, false);
+            byte[] beNbt = beMap != null ? beMap.get(packed) : null;
+            if (prev == next && beNbt == null) continue;
+            int worldX = chunkMinX + lx, worldY = baseY + ly, worldZ = chunkMinZ + lz;
+            syncBlockEntity(level, chunk, cursor, worldX, worldY, worldZ, prev, next, beNbt);
+            for (Heightmap hm : heightmaps) hm.update(lx, worldY, lz, next);
+            if (nmsDeltaOut != null) nmsDeltaOut.put(packed, next);
+            written++;
+        }
+        return written;
+    }
+
+    private static void syncBlockEntity(
+            ServerLevel level, LevelChunk chunk, BlockPos.MutableBlockPos cursor,
+            int wx, int wy, int wz, BlockState prev, BlockState next, byte @Nullable [] nbtBytes
+    ) {
+        if (prev.hasBlockEntity()) {
+            cursor.set(wx, wy, wz);
+            chunk.removeBlockEntity(cursor);
+        }
+        if (next.hasBlockEntity() && nbtBytes != null && nbtBytes.length > 0) {
+            BlockPos pos = new BlockPos(wx, wy, wz);
+            CompoundTag tag = decodeBlockEntityTag(nbtBytes, wx, wy, wz);
+            BlockEntity loaded = BlockEntity.loadStatic(pos, next, tag, level.registryAccess());
+            if (loaded != null) chunk.setBlockEntity(loaded);
+        }
+    }
+
+    private static CompoundTag decodeBlockEntityTag(byte[] bytes, int wx, int wy, int wz) {
+        try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            CompoundTag tag = NbtIo.read(dis, NbtAccounter.unlimitedHeap());
+            tag.putInt("x", wx);
+            tag.putInt("y", wy);
+            tag.putInt("z", wz);
+            return tag;
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed decoding BlockEntity NBT", ex);
+        }
+    }
+
+    private static int clearSingleSection(
+            LevelChunk chunk, LevelChunkSection section, BlockState air,
+            BlockPos.MutableBlockPos cursor, int minX, int baseY, int minZ
+    ) {
+        int cleared = 0;
+        for (int ly = 0; ly < 16; ly++) {
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    BlockState prev = section.getBlockState(lx, ly, lz);
+                    if (prev.isAir()) continue;
+                    section.setBlockState(lx, ly, lz, air, false);
+                    if (prev.hasBlockEntity()) {
+                        cursor.set(minX + lx, baseY + ly, minZ + lz);
+                        chunk.removeBlockEntity(cursor);
+                    }
+                    cleared++;
+                }
+            }
+        }
+        return cleared;
+    }
+
+    private static void broadcastChunkDelta(
+            ServerLevel level, LevelChunk chunk,
+            @Nullable List<Packet<? super ClientGamePacketListener>> deltaPackets, NativePacketAccess packets
+    ) {
+        if (deltaPackets == null) {
+            broadcastFullChunk(level, chunk, packets);
+            return;
+        }
+        if (deltaPackets.isEmpty()) return;
+        List<Connection> targets = collectChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets);
+        if (targets.isEmpty()) return;
+        if (deltaPackets.size() == 1) packets.broadcastPacket(targets, deltaPackets.get(0));
+        else packets.broadcastAtomicBundle(targets, deltaPackets);
+    }
+
+    private static List<Connection> collectChunkViewers(World world, int cx, int cz, NativePacketAccess packets) {
+        List<Connection> out = new ArrayList<>(8);
+        NearbyPlayerQuery.forEachInChunkView(world, cx, cz, player -> {
+            Connection conn = packets.resolveConnection(player);
+            if (conn != null && packets.isPlayReady(conn)) out.add(conn);
+        });
+        return out;
+    }
+
+    private static Heightmap[] resolveHeightmaps(LevelChunk chunk) {
+        Heightmap[] out = new Heightmap[TRACKED_HEIGHTMAPS.length];
+        for (int i = 0; i < TRACKED_HEIGHTMAPS.length; i++) {
+            out[i] = chunk.getOrCreateHeightmapUnprimed(TRACKED_HEIGHTMAPS[i]);
+        }
+        return out;
+    }
+}

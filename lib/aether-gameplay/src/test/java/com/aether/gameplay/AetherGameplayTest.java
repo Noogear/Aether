@@ -31,6 +31,7 @@ final class AetherGameplayTest {
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",
+                "com.aether.engine.internal.",
                 "io.netty.",
                 "java.sql.",
                 "com.zaxxer.hikari.",
