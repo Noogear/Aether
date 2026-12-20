@@ -1,0 +1,124 @@
+package com.aether.core.loop;
+
+import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ZeroAlloc;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+/**
+ * Power-of-two sharded event loop group providing O(1) deterministic routing by player UUID or packed long key.
+ */
+public final class ShardedEventLoopGroup implements AutoCloseable {
+
+    private final ShardedEventLoop[] loops;
+    private final int mask;
+
+    public ShardedEventLoopGroup(
+            String prefix,
+            int requestedWorkers,
+            @Nullable Runnable frameEndHook,
+            Consumer<Throwable> errorHandler
+    ) {
+        Objects.requireNonNull(prefix, "prefix");
+        Objects.requireNonNull(errorHandler, "errorHandler");
+        int count = nextPowerOfTwo(resolveWorkerCount(requestedWorkers));
+        this.loops = new ShardedEventLoop[count];
+        this.mask = count - 1;
+        for (int i = 0; i < count; i++) {
+            this.loops[i] = new ShardedEventLoop(i, prefix + "-shard-" + i, frameEndHook, errorHandler);
+        }
+    }
+
+    public void startAll() {
+        for (ShardedEventLoop loop : loops) {
+            loop.start();
+        }
+    }
+
+    public int workerCount() {
+        return loops.length;
+    }
+
+    public void setFrameEndHook(@Nullable Runnable hook) {
+        for (ShardedEventLoop loop : loops) {
+            loop.setFrameEndHook(hook);
+        }
+    }
+
+    @HotPath
+    @ZeroAlloc
+    public boolean owns(@Nullable ShardedEventLoop candidate) {
+        if (candidate == null) {
+            return false;
+        }
+        int idx = candidate.index();
+        return idx >= 0 && idx < loops.length && loops[idx] == candidate;
+    }
+
+    @HotPath
+    @ZeroAlloc
+    public boolean isCurrentThreadOwned() {
+        Thread current = Thread.currentThread();
+        return current instanceof ShardedEventLoop.ShardThread shard && owns(shard.owner());
+    }
+
+    @HotPath
+    @ZeroAlloc
+    public ShardedEventLoop shardFor(UUID key) {
+        long mixed = key.getMostSignificantBits() ^ key.getLeastSignificantBits();
+        return shardFor(mixed);
+    }
+
+    @HotPath
+    @ZeroAlloc
+    public ShardedEventLoop shardFor(long key) {
+        int hash = Long.hashCode(key);
+        hash ^= (hash >>> 16);
+        return loops[hash & mask];
+    }
+
+    public void executeFor(UUID key, Runnable task) {
+        shardFor(key).execute(task);
+    }
+
+    public void executeFor(long key, Runnable task) {
+        shardFor(key).execute(task);
+    }
+
+    @Override
+    public void close() {
+        for (ShardedEventLoop loop : loops) {
+            loop.close();
+        }
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        for (ShardedEventLoop loop : loops) {
+            long remaining = deadlineNanos - System.nanoTime();
+            if (remaining <= 0) {
+                break;
+            }
+            loop.awaitTermination(remaining, TimeUnit.NANOSECONDS);
+        }
+    }
+
+    private static int resolveWorkerCount(int requested) {
+        if (requested > 0) {
+            return Math.min(requested, 64);
+        }
+        int cpus = Runtime.getRuntime().availableProcessors();
+        return Math.max(2, Math.min(8, cpus >>> 1));
+    }
+
+    private static int nextPowerOfTwo(int value) {
+        int v = Math.max(1, value) - 1;
+        v |= v >>> 1;
+        v |= v >>> 2;
+        v |= v >>> 4;
+        v |= v >>> 8;
+        v |= v >>> 16;
+        return v + 1;
+    }
+}

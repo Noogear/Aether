@@ -1,0 +1,128 @@
+package com.aether.core.db;
+
+import com.aether.core.exec.BackgroundIoExecutor;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+
+/**
+ * Lock-free-ingress write-behind batcher offloading high-frequency state mutations (ledger entries,
+ * chest/quest deltas) onto {@link BackgroundIoExecutor} in strictly ordered chunks, with guaranteed
+ * post-commit synchronous drain on {@link #close()}.
+ */
+public final class WriteBehindBatcher<T> implements AutoCloseable {
+
+    private final BackgroundIoExecutor io;
+    private final int maxBatchSize;
+    private final int triggerThreshold;
+    private final Consumer<List<T>> flusher;
+    private final Consumer<Throwable> errorHandler;
+
+    private final ConcurrentLinkedQueue<T> queue = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger pendingCount = new AtomicInteger();
+    private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
+    private final ReentrantLock drainLock = new ReentrantLock();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    public WriteBehindBatcher(
+            BackgroundIoExecutor io,
+            int maxBatchSize,
+            int triggerThreshold,
+            Consumer<List<T>> flusher,
+            Consumer<Throwable> errorHandler
+    ) {
+        this.io = Objects.requireNonNull(io, "io");
+        this.maxBatchSize = Math.max(1, maxBatchSize);
+        this.triggerThreshold = Math.max(1, triggerThreshold);
+        this.flusher = Objects.requireNonNull(flusher, "flusher");
+        this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
+    }
+
+    /** Enqueues an item in O(1) without blocking; schedules an async drain once {@code triggerThreshold} is met. */
+    public void enqueue(T item) {
+        Objects.requireNonNull(item, "item");
+        if (closed.get()) {
+            throw new IllegalStateException("WriteBehindBatcher is closed");
+        }
+        queue.add(item);
+        if (pendingCount.incrementAndGet() >= triggerThreshold) {
+            scheduleAsyncDrain();
+        }
+    }
+
+    public int pendingEstimate() {
+        return Math.max(0, pendingCount.get());
+    }
+
+    /** Requests an asynchronous ordered drain on the virtual-thread IO executor. */
+    public CompletableFuture<Integer> flushAsync() {
+        return io.supply(this::flushNow);
+    }
+
+    /**
+     * Synchronously waits for any in-flight drain to finish and flushes every remaining queued item.
+     * Guarantees post-commit visibility before returning.
+     */
+    public int flushNow() {
+        drainLock.lock();
+        try {
+            return drainWhileOwned();
+        } finally {
+            drainLock.unlock();
+        }
+    }
+
+    @Override
+    public void close() {
+        closed.set(true);
+        flushNow();
+    }
+
+    private void scheduleAsyncDrain() {
+        if (!drainScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        io.execute(() -> {
+            try {
+                flushNow();
+            } finally {
+                drainScheduled.set(false);
+                if (!queue.isEmpty() && !closed.get()) {
+                    scheduleAsyncDrain();
+                }
+            }
+        });
+    }
+
+    private int drainWhileOwned() {
+        int flushedTotal = 0;
+        List<T> batch = new ArrayList<>(Math.min(maxBatchSize, 64));
+        while (true) {
+            batch.clear();
+            while (batch.size() < maxBatchSize) {
+                T item = queue.poll();
+                if (item == null) {
+                    break;
+                }
+                pendingCount.decrementAndGet();
+                batch.add(item);
+            }
+            if (batch.isEmpty()) {
+                return flushedTotal;
+            }
+            try {
+                flusher.accept(batch);
+                flushedTotal += batch.size();
+            } catch (Throwable failure) {
+                errorHandler.accept(failure);
+            }
+        }
+    }
+}

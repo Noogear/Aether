@@ -1,0 +1,55 @@
+package com.aether.economy.app;
+
+import com.aether.core.config.YamlSection;
+import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.CurrencyRegistry;
+import com.aether.gameplay.economy.CurrencySpec;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/** Immutable declarative configuration snapshot for {@code AetherEconomy}. */
+public record EconomyConfig(
+        String databaseFile,
+        long payConfirmThresholdMinor,
+        CurrencyRegistry currencies
+) {
+    public EconomyConfig {
+        Objects.requireNonNull(databaseFile, "databaseFile");
+        Objects.requireNonNull(currencies, "currencies");
+    }
+
+    public static EconomyConfig fromYaml(YamlSection root) {
+        String dbFile = root.string("database.file", "economy.db");
+        long threshold = root.longValue("pay-confirm-threshold-minor", 1_000_000L);
+        Map<String, YamlSection> currencySections = root.sections("currencies");
+        List<CurrencySpec> specs = new ArrayList<>();
+        for (var entry : currencySections.entrySet()) {
+            specs.add(parseCurrency(entry.getKey(), entry.getValue()));
+        }
+        if (specs.isEmpty()) {
+            specs.add(new CurrencySpec(
+                    CurrencyId.COINS, "金币", "⛁", 2, 10_000L, 90_000_000_000_000L,
+                    true, true, 10_000, true
+            ));
+        }
+        return new EconomyConfig(dbFile, threshold, new CurrencyRegistry(specs));
+    }
+
+    private static CurrencySpec parseCurrency(String key, YamlSection sec) {
+        return new CurrencySpec(
+                CurrencyId.of(key),
+                sec.string("display-name", key),
+                sec.string("symbol", ""),
+                sec.intValue("scale", 2),
+                sec.longValue("default-balance-minor", 0L),
+                sec.longValue("max-balance-minor", 90_000_000_000_000L),
+                sec.boolValue("vault-primary", false),
+                sec.boolValue("payable", true),
+                sec.intValue("pay-tax-ppm", 0),
+                sec.boolValue("island-bank-allowed", true)
+        );
+    }
+}

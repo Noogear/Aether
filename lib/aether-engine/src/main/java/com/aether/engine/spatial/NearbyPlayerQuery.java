@@ -1,0 +1,144 @@
+package com.aether.engine.spatial;
+
+import ca.spottedleaf.moonrise.common.list.ReferenceList;
+import ca.spottedleaf.moonrise.common.misc.NearbyPlayers;
+import ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType;
+import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel;
+import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ZeroAlloc;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import org.bukkit.World;
+import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.entity.Player;
+import org.jspecify.annotations.Nullable;
+
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * Zero-allocation O(K_nearby) player proximity queries backed directly by Moonrise {@link NearbyPlayers}.
+ * Includes a conservative 1-chunk margin on bucket selection and falls back to world players for radii
+ * exceeding Moonrise area buckets so edge or long-range viewers are never silently missed.
+ */
+@HotPath
+@ZeroAlloc
+public final class NearbyPlayerQuery {
+
+    private static final int CHUNK_MARGIN_BLOCKS = 16;
+
+    private NearbyPlayerQuery() {}
+
+    /** Iterates all players whose view distance covers the given chunk (zero list copy). */
+    public static int forEachInChunkView(World world, int chunkX, int chunkZ, Consumer<Player> consumer) {
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        ReferenceList<ServerPlayer> list = ((ChunkSystemServerLevel) level)
+                .moonrise$getNearbyPlayers()
+                .getPlayersByChunk(chunkX, chunkZ, NearbyMapType.VIEW_DISTANCE);
+        return dispatchAll(list, consumer);
+    }
+
+    /** Iterates all players within Euclidean {@code radius} of {@code (x, y, z)} using Moonrise area buckets. */
+    public static int forEachWithinRadius(
+            World world,
+            double x,
+            double y,
+            double z,
+            double radius,
+            Consumer<Player> consumer
+    ) {
+        if (radius < 0.0D) {
+            return 0;
+        }
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        double radiusSq = radius * radius;
+        NearbyMapType bucket = selectSafeBucket(world, radius);
+        if (bucket == null) {
+            return scanWorldPlayers(level, x, y, z, radiusSq, consumer);
+        }
+        ReferenceList<ServerPlayer> list = ((ChunkSystemServerLevel) level)
+                .moonrise$getNearbyPlayers()
+                .getPlayersByChunk(((int) Math.floor(x)) >> 4, ((int) Math.floor(z)) >> 4, bucket);
+        return scanBucket(list, x, y, z, radiusSq, consumer);
+    }
+
+    private static int scanBucket(
+            @Nullable ReferenceList<ServerPlayer> list,
+            double x,
+            double y,
+            double z,
+            double radiusSq,
+            Consumer<Player> consumer
+    ) {
+        if (list == null) {
+            return 0;
+        }
+        int size = list.size();
+        if (size == 0) {
+            return 0;
+        }
+        ServerPlayer[] raw = list.getRawDataUnchecked();
+        int matched = 0;
+        for (int i = 0; i < size; i++) {
+            ServerPlayer player = raw[i];
+            if (player.distanceToSqr(x, y, z) <= radiusSq) {
+                consumer.accept(player.getBukkitEntity());
+                matched++;
+            }
+        }
+        return matched;
+    }
+
+    private static int scanWorldPlayers(
+            ServerLevel level,
+            double x,
+            double y,
+            double z,
+            double radiusSq,
+            Consumer<Player> consumer
+    ) {
+        List<ServerPlayer> players = level.players();
+        int matched = 0;
+        for (int i = 0, n = players.size(); i < n; i++) {
+            ServerPlayer player = players.get(i);
+            if (player.distanceToSqr(x, y, z) <= radiusSq) {
+                consumer.accept(player.getBukkitEntity());
+                matched++;
+            }
+        }
+        return matched;
+    }
+
+    private static int dispatchAll(@Nullable ReferenceList<ServerPlayer> list, Consumer<Player> consumer) {
+        if (list == null) {
+            return 0;
+        }
+        int size = list.size();
+        if (size == 0) {
+            return 0;
+        }
+        ServerPlayer[] raw = list.getRawDataUnchecked();
+        for (int i = 0; i < size; i++) {
+            consumer.accept(raw[i].getBukkitEntity());
+        }
+        return size;
+    }
+
+    private static @Nullable NearbyMapType selectSafeBucket(World world, double radius) {
+        double safeRadius = radius + CHUNK_MARGIN_BLOCKS;
+        if (safeRadius <= NearbyPlayers.GENERAL_REALLY_SMALL_AREA_VIEW_DISTANCE_BLOCKS) {
+            return NearbyMapType.GENERAL_REALLY_SMALL;
+        }
+        if (safeRadius <= NearbyPlayers.GENERAL_SMALL_AREA_VIEW_DISTANCE_BLOCKS) {
+            return NearbyMapType.GENERAL_SMALL;
+        }
+        if (safeRadius <= NearbyPlayers.GENERAL_AREA_VIEW_DISTANCE_BLOCKS) {
+            return NearbyMapType.GENERAL;
+        }
+        double viewBlocks = world.getViewDistance() * 16.0D;
+        if (safeRadius <= viewBlocks) {
+            return NearbyMapType.VIEW_DISTANCE;
+        }
+        return null;
+    }
+}

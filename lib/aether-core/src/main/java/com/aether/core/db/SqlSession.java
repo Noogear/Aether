@@ -1,0 +1,112 @@
+package com.aether.core.db;
+
+import org.jspecify.annotations.Nullable;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Zero-reflection, explicit-SQL session facade exposing typed queries, updates, and batches
+ * with zero {@code java.sql.*} leakage onto callers (enforcing {@code SINK-02} across business plugins).
+ */
+public final class SqlSession {
+
+    @FunctionalInterface
+    public interface ParamBinder {
+        ParamBinder NONE = ignored -> {};
+
+        void bind(SqlParams params);
+    }
+
+    @FunctionalInterface
+    public interface BatchBinder<T> {
+        void bind(SqlParams params, T item);
+    }
+
+    @FunctionalInterface
+    public interface RowMapper<T> {
+        T map(SqlRow row);
+    }
+
+    @FunctionalInterface
+    public interface SqlWork<T> {
+        T execute(SqlSession session);
+    }
+
+    @FunctionalInterface
+    public interface SqlVoidWork {
+        void execute(SqlSession session);
+    }
+
+    private final Connection connection;
+
+    SqlSession(Connection connection) {
+        this.connection = Objects.requireNonNull(connection, "connection");
+    }
+
+    public void execute(String sql) {
+        try (Statement st = connection.createStatement()) {
+            st.execute(sql);
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException("DDL/SQL execution failed", ex);
+        }
+    }
+
+    public int update(String sql, ParamBinder binder) {
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            binder.bind(new SqlParams(ps));
+            return ps.executeUpdate();
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException("SQL update failed", ex);
+        }
+    }
+
+    public <T> int[] batch(String sql, List<T> items, BatchBinder<T> binder) {
+        if (items.isEmpty()) {
+            return new int[0];
+        }
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            SqlParams params = new SqlParams(ps);
+            for (int i = 0, n = items.size(); i < n; i++) {
+                binder.bind(params, items.get(i));
+                ps.addBatch();
+            }
+            return ps.executeBatch();
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException("SQL batch failed", ex);
+        }
+    }
+
+    public <T> @Nullable T queryOne(String sql, ParamBinder binder, RowMapper<T> mapper) {
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            binder.bind(new SqlParams(ps));
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? mapper.map(new SqlRow(rs)) : null;
+            }
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException("SQL queryOne failed", ex);
+        }
+    }
+
+    public <T> List<T> queryList(String sql, ParamBinder binder, RowMapper<T> mapper) {
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            binder.bind(new SqlParams(ps));
+            try (ResultSet rs = ps.executeQuery()) {
+                List<T> rows = new ArrayList<>();
+                SqlRow row = new SqlRow(rs);
+                while (rs.next()) {
+                    rows.add(mapper.map(row));
+                }
+                return rows;
+            }
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException("SQL queryList failed", ex);
+        }
+    }
+}

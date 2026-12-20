@@ -1,0 +1,72 @@
+package com.aether.gameplay;
+
+import com.aether.core.arch.BytecodeArchGuard;
+import com.aether.gameplay.economy.AccountId;
+import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.CurrencyRegistry;
+import com.aether.gameplay.economy.CurrencySpec;
+import com.aether.gameplay.economy.LedgerTransfer;
+import com.aether.gameplay.economy.MoneyMath128;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class AetherGameplayTest {
+
+    @Test
+    void gameplayModuleHasZeroNmsNettySqlOrPacketEventsDependencies() {
+        BytecodeArchGuard guard = BytecodeArchGuard.scanMainClassesOf(MoneyMath128.class);
+        assertTrue(guard.classCount() >= 10);
+        guard.assertNoPackageCycles("com.aether.gameplay");
+        guard.assertPublicApiNeverExposes(List.of("net.milkbowl.vault."));
+        guard.assertNoDependencyOn(List.of(
+                "net.minecraft.",
+                "org.bukkit.craftbukkit.",
+                "ca.spottedleaf.moonrise.",
+                "io.netty.",
+                "java.sql.",
+                "com.zaxxer.hikari.",
+                "com.github.retrooper.packetevents.",
+                "net.momirealms.sparrow."
+        ));
+    }
+
+    @Test
+    void moneyMath128HandlesLargeProductsRoundingParsingAndFormatting() {
+        long big = 90_000_000_000_000L;
+        long tax = MoneyMath128.multiplyPpm(big, 10_000L, MoneyMath128.Rounding.HALF_UP);
+        assertEquals(900_000_000_000L, tax);
+
+        assertEquals("123.45", MoneyMath128.formatMinor(12345L, 2));
+        assertEquals("-0.05", MoneyMath128.formatMinor(-5L, 2));
+        assertEquals("42", MoneyMath128.formatMinor(42L, 0));
+
+        assertEquals(150_000L, MoneyMath128.parseMinor("1.5k", 2));
+        assertEquals(250L, MoneyMath128.parseMinor("2.5", 2));
+        assertThrows(IllegalArgumentException.class, () -> MoneyMath128.parseMinor("-10", 2));
+        assertThrows(IllegalArgumentException.class, () -> MoneyMath128.parseMinor("1.234", 2));
+    }
+
+    @Test
+    void currencyRegistryAndTransferFactoriesEnforceInvariants() {
+        CurrencySpec coins = new CurrencySpec(CurrencyId.COINS, "Coins", "$", 2, 1000L, 1_000_000_000L, true, true, 10_000, true);
+        CurrencySpec gems = new CurrencySpec(CurrencyId.of("gems"), "Gems", "*", 0, 0L, 1_000_000L, false, false, 0, false);
+        CurrencyRegistry reg = new CurrencyRegistry(List.of(coins, gems));
+        assertEquals(coins, reg.primaryVault());
+        assertEquals("$12.34", coins.format(1234L));
+
+        UUID sender = UUID.randomUUID();
+        UUID receiver = UUID.randomUUID();
+        LedgerTransfer tx = LedgerTransfer.pay(UUID.randomUUID(), "Test", sender, receiver, coins, 1000L, 50L, "pay");
+        assertEquals(3, tx.legs().size());
+        assertEquals(AccountId.player(sender), tx.legs().get(0).account());
+        assertEquals(-1000L, tx.legs().get(0).deltaMinor());
+        assertEquals(950L, tx.legs().get(1).deltaMinor());
+        assertEquals(50L, tx.legs().get(2).deltaMinor());
+    }
+}

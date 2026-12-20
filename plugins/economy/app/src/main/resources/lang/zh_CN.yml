@@ -1,0 +1,30 @@
+prefix: "<gradient:#f6d365:#fda085>[AetherEconomy]</gradient> "
+common:
+  unknown-currency: "<prefix><red>未知币种：<white><currency></white></red>"
+  unknown-player: "<prefix><red>找不到玩家：<white><player></white></red>"
+  invalid-amount: "<prefix><red>无效金额：<white><amount></white></red>"
+  no-permission: "<prefix><red>你没有权限执行该操作。</red>"
+  player-only: "<prefix><red>该指令仅限玩家使用。</red>"
+  reloaded: "<prefix><green>经济配置与语言包已原子重载完成（<count> 项）。</green>"
+  reload-failed: "<prefix><red>重载失败（<phase>）：<errors></red>"
+money:
+  balance: "<prefix><gray><target> 的 <white><currency></white> 余额：</gray><gold><balance></gold>"
+pay:
+  self-forbidden: "<prefix><red>不能给自己转账。</red>"
+  not-payable: "<prefix><red>币种 <white><currency></white> 不允许玩家间转账。</red>"
+  target-blocked: "<prefix><red><white><target></white> 已开启免打扰，拒收转账。</red>"
+  toggle-on: "<prefix><yellow>已开启拒收转账模式。</yellow>"
+  toggle-off: "<prefix><green>已关闭拒收转账模式，现在可正常接收转账。</green>"
+  sent: "<prefix><green>已向 <white><target></white> 转账 <gold><amount></gold><gray>（税费：<tax>）</gray></green>"
+  received: "<prefix><green>收到来自 <white><sender></white> 的转账 <gold><amount></gold></green>"
+  rejected: "<prefix><red>转账失败：<reason></red>"
+baltop:
+  header: "<prefix><gold>=== <currency> 财富榜（第 <page> 页）===</gold>"
+  entry: "<gray>#<rank></gray> <white><player></white> <dark_gray>-</dark_gray> <gold><balance></gold>"
+  empty: "<prefix><gray>当前页暂无排行数据。</gray>"
+eco:
+  updated: "<prefix><green>已更新 <white><target></white> 的 <currency> 余额为 <gold><balance></gold></green>"
+  rejected: "<prefix><red>账本操作被拒绝：<reason></red>"
+  log-header: "<prefix><gold>=== <target> 近期流水（第 <page> 页）===</gold>"
+  log-entry: "<gray>[<channel>]</gray> <white><currency></white> <delta> <dark_gray>-></dark_gray> <gold><after></gold> <gray>(<note>)</gray>"
+  log-empty: "<prefix><gray>暂无流水记录。</gray>"

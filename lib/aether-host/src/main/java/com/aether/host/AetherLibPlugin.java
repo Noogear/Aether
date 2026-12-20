@@ -1,0 +1,106 @@
+package com.aether.host;
+
+import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.kernel.ComponentContainer;
+import com.aether.core.kernel.ComponentContext;
+import com.aether.core.kernel.ComponentLifecycle;
+import com.aether.core.kernel.ReloadReport;
+import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.protocol.PacketTransport;
+import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.runtime.AetherServiceHub;
+import com.aether.gameplay.command.AetherBrigadier;
+import com.aether.gameplay.hook.ExternalHooks;
+import io.papermc.paper.command.brigadier.Commands;
+import org.bukkit.Bukkit;
+
+import java.util.List;
+
+/**
+ * Single deployable AetherLib host plugin installing {@link AetherServiceHub} and exporting
+ * all shared engines to child business plugins via Paper's {@code join-classpath: true}.
+ */
+public final class AetherLibPlugin extends AetherPlugin {
+
+    @Override
+    protected void onBeforeContainerStart(ComponentContainer root) {
+        AetherServiceHub.install(this, root);
+    }
+
+    @Override
+    protected List<Object> components() {
+        return List.of(new CoreEnginesComponent());
+    }
+
+    private final class CoreEnginesComponent implements ComponentLifecycle {
+
+        @Override
+        public int priority() {
+            return -1000;
+        }
+
+        @Override
+        public void onStart(ComponentContext ctx) {
+            BackgroundIoExecutor io = ctx.scope().own(new BackgroundIoExecutor("aether-io", 32));
+            ctx.register(BackgroundIoExecutor.class, io);
+
+            ShardedEventLoopGroup loops = ctx.scope().own(new ShardedEventLoopGroup(
+                    "aether-engine", 0, null, ex -> getSLF4JLogger().error("Engine shard error", ex)
+            ));
+            loops.startAll();
+            ctx.register(ShardedEventLoopGroup.class, loops);
+
+            ProtocolIngress ingress = ctx.scope().own(new ProtocolIngress(loops));
+            Bukkit.getPluginManager().registerEvents(ingress, AetherLibPlugin.this);
+            ingress.attachPlayers(Bukkit.getOnlinePlayers());
+            ctx.register(ProtocolIngress.class, ingress);
+
+            PacketTransport transport = new PacketTransport(loops, ingress);
+            ctx.register(PacketTransport.class, transport);
+
+            registerAdminCommands(loops);
+            getSLF4JLogger().info(
+                    "AetherLib V3 host online (engine shards={}, hooks={})",
+                    loops.workerCount(),
+                    formatHookSummary()
+            );
+        }
+    }
+
+    private void registerAdminCommands(ShardedEventLoopGroup loops) {
+        AetherBrigadier.register(this, commands -> commands.register(
+                Commands.literal("aether")
+                        .requires(AetherBrigadier.requirePermission("aether.admin"))
+                        .then(Commands.literal("info").executes(ctx -> {
+                            ctx.getSource().sendRichReply(
+                                    "<gold>[AetherLib V3]</gold> <gray>Shards:</gray> <white>" + loops.workerCount()
+                                            + "</white> <gray>| Hooks:</gray> <white>" + formatHookSummary() + "</white>"
+                            );
+                            return 1;
+                        }))
+                        .then(Commands.literal("reload").executes(ctx -> {
+                            switch (reloadComponents()) {
+                                case ReloadReport.Success ok -> ctx.getSource().sendRichSuccess(
+                                        "<green>AetherLib reloaded " + ok.reloadedCount() + " component(s).</green>"
+                                );
+                                case ReloadReport.Failure fail -> ctx.getSource().sendRichFailure(
+                                        "<red>Reload failed at " + fail.phase() + ": " + String.join("; ", fail.errors()) + "</red>"
+                                );
+                            }
+                            return 1;
+                        }))
+                        .build(),
+                "AetherLib V3 diagnostics and reload"
+        ));
+    }
+
+    private static String formatHookSummary() {
+        StringBuilder sb = new StringBuilder();
+        for (ExternalHooks hook : ExternalHooks.values()) {
+            if (!sb.isEmpty()) sb.append(", ");
+            sb.append(hook.pluginName()).append('=').append(hook.isEnabled() ? "ON" : "off");
+        }
+        return sb.toString();
+    }
+}

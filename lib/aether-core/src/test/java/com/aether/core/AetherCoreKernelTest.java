@@ -1,0 +1,167 @@
+package com.aether.core;
+
+import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.kernel.ComponentContainer;
+import com.aether.core.kernel.ComponentContext;
+import com.aether.core.kernel.ComponentLifecycle;
+import com.aether.core.kernel.ReloadReport;
+import com.aether.core.kernel.Reloadable;
+import com.aether.core.kernel.ResourceScope;
+import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.spatial.PackedPos;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class AetherCoreKernelTest {
+
+    @Test
+    void hierarchicalContainerStartsInPriorityOrderAndClosesLifo() {
+        List<String> events = new ArrayList<>();
+        try (ComponentContainer root = ComponentContainer.root("AetherLib", ex -> {
+            throw new AssertionError("Unexpected error", ex);
+        })) {
+            root.register(String.class, "shared-engine");
+            try (ComponentContainer child = root.createChild("DemoPlugin", ex -> {
+                throw new AssertionError("Unexpected child error", ex);
+            })) {
+                ComponentLifecycle late = new ComponentLifecycle() {
+                    @Override public int priority() { return 20; }
+                    @Override public void onStart(ComponentContext ctx) {
+                        assertEquals("shared-engine", ctx.get(String.class));
+                        events.add("start-late");
+                        ctx.scope().onClose(() -> events.add("scope-late"));
+                    }
+                    @Override public void onStop() { events.add("stop-late"); }
+                };
+                ComponentLifecycle early = new ComponentLifecycle() {
+                    @Override public int priority() { return 5; }
+                    @Override public void onStart(ComponentContext ctx) { events.add("start-early"); }
+                    @Override public void onStop() { events.add("stop-early"); }
+                };
+                child.start(List.of(late, early));
+            }
+        }
+        assertEquals(List.of("start-early", "start-late", "stop-late", "stop-early", "scope-late"), events);
+    }
+
+    @Test
+    void reloadAbortsPreviousPreparedItemsOnFailure() {
+        AtomicInteger aborted = new AtomicInteger();
+        try (ComponentContainer root = ComponentContainer.root("ReloadTest", ex -> {})) {
+            Reloadable first = new Reloadable() {
+                @Override public String reloadName() { return "first"; }
+                @Override public Prepared prepareReload() {
+                    return new Prepared() {
+                        @Override public void commit() {}
+                        @Override public void abort() { aborted.incrementAndGet(); }
+                    };
+                }
+            };
+            Reloadable failing = new Reloadable() {
+                @Override public String reloadName() { return "failing"; }
+                @Override public Prepared prepareReload() {
+                    throw new IllegalArgumentException("bad yaml");
+                }
+            };
+            root.start(List.of(first, failing));
+            ReloadReport report = root.reloadAll();
+            ReloadReport.Failure failure = assertInstanceOf(ReloadReport.Failure.class, report);
+            assertEquals("prepare", failure.phase());
+            assertEquals(1, aborted.get());
+        }
+    }
+
+    @Test
+    void shardedEventLoopOwnsOnlyItsDedicatedShardThreadsAndFiresFrameEnd() throws Exception {
+        AtomicInteger frameEnds = new AtomicInteger();
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<Boolean> ownedInside = new AtomicReference<>(false);
+
+        try (ShardedEventLoopGroup group = new ShardedEventLoopGroup(
+                "test-loop", 4, frameEnds::incrementAndGet, ex -> {
+            throw new AssertionError(ex);
+        })) {
+            group.startAll();
+            assertFalse(group.isCurrentThreadOwned());
+            group.executeFor(UUID.randomUUID(), () -> {
+                ownedInside.set(group.isCurrentThreadOwned());
+                latch.countDown();
+            });
+            assertTrue(latch.await(3, TimeUnit.SECONDS));
+        }
+        assertTrue(ownedInside.get());
+        assertTrue(frameEnds.get() >= 1);
+    }
+
+    @Test
+    void virtualThreadBackgroundIoExecutorRunsBoundedTasks() throws Exception {
+        try (BackgroundIoExecutor io = new BackgroundIoExecutor("test-io", 4)) {
+            Boolean isVirtual = io.supply(() -> Thread.currentThread().isVirtual()).get(3, TimeUnit.SECONDS);
+            assertTrue(isVirtual);
+        }
+    }
+
+    @Test
+    void packedPosRoundTripsNegativeAndExtremeCoordinates() {
+        int[][] blockCases = {
+                {0, 0, 0},
+                {-1, -64, -1},
+                {29_999_999, 319, -29_999_999},
+                {-123456, 2047, 654321},
+                {42, -2048, -999}
+        };
+        for (int[] c : blockCases) {
+            long packed = PackedPos.packBlock(c[0], c[1], c[2]);
+            assertEquals(c[0], PackedPos.blockX(packed));
+            assertEquals(c[1], PackedPos.blockY(packed));
+            assertEquals(c[2], PackedPos.blockZ(packed));
+        }
+        long chunk = PackedPos.packChunk(-12345, 67890);
+        assertEquals(-12345, PackedPos.chunkX(chunk));
+        assertEquals(67890, PackedPos.chunkZ(chunk));
+    }
+
+    @Test
+    void resourceScopeAutoDetachesClosedHandlesAndContainerDeduplicatesReloadables() throws Exception {
+        AtomicInteger closeCount = new AtomicInteger();
+        try (ResourceScope scope = new ResourceScope(ex -> {
+            throw new AssertionError(ex);
+        })) {
+            AutoCloseable shortLived = scope.register(closeCount::incrementAndGet);
+            assertEquals(1, scope.size());
+            shortLived.close();
+            shortLived.close(); // idempotent
+            assertEquals(0, scope.size());
+            assertEquals(1, closeCount.get());
+        }
+        assertEquals(1, closeCount.get());
+
+        AtomicInteger reloads = new AtomicInteger();
+        class SelfRegisteredComponent implements ComponentLifecycle, Reloadable {
+            @Override public void onStart(ComponentContext ctx) { ctx.register(SelfRegisteredComponent.class, this); }
+            @Override public String reloadName() { return "self"; }
+            @Override public Prepared prepareReload() { return reloads::incrementAndGet; }
+        }
+        try (ComponentContainer container = ComponentContainer.root("Dedup", ex -> {
+            throw new AssertionError(ex);
+        })) {
+            container.start(List.of(new SelfRegisteredComponent()));
+            ReloadReport report = container.reloadAll();
+            ReloadReport.Success ok = assertInstanceOf(ReloadReport.Success.class, report);
+            assertEquals(1, ok.reloadedCount());
+            assertEquals(1, reloads.get());
+        }
+    }
+}

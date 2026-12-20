@@ -1,0 +1,71 @@
+[versions]
+aether = "3.0.0-SNAPSHOT"
+paper = "26.3.build.273-stable"
+paperweight = "2.0.0-beta.21"
+shadow = "9.4.1"
+
+# Core runtime dependencies (provided by Paper 26.3 or AetherLibLoader MavenLibraryResolver)
+fastutil = "8.5.18"
+netty = "4.2.16.Final"
+snakeyaml = "2.2"
+joml = "1.10.9"
+adventure = "5.2.0"
+caffeine = "3.2.3"
+hikaricp = "6.2.1"
+sqlite = "3.49.1.0"
+mariadb = "3.5.3"
+postgresql = "42.7.5"
+lettuce = "6.5.5.RELEASE"
+slf4j = "2.0.17"
+jspecify = "1.0.0"
+jetbrainsAnnotations = "26.0.2"
+
+# Confirmed external server hooks (compileOnly soft bridges inside aether-hook / aether-item)
+craftEngine = "26.10"
+placeholderApi = "2.11.6"
+luckperms = "5.4"
+bluemap = "2.7.4"
+vault = "1.7.1"
+
+# Quality, testing & benchmarking
+junit = "5.11.4"
+mockito = "5.23.0"
+jmh = "1.37"
+
+[libraries]
+# Paper & server-provided libraries
+paper-api = { module = "io.papermc.paper:paper-api", version.ref = "paper" }
+fastutil = { module = "it.unimi.dsi:fastutil", version.ref = "fastutil" }
+snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
+joml = { module = "org.joml:joml", version.ref = "joml" }
+adventure-key = { module = "net.kyori:adventure-key", version.ref = "adventure" }
+netty-common = { module = "io.netty:netty-common", version.ref = "netty" }
+netty-buffer = { module = "io.netty:netty-buffer", version.ref = "netty" }
+netty-transport = { module = "io.netty:netty-transport", version.ref = "netty" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+
+# AetherLib managed runtime libraries
+caffeine = { module = "com.github.ben-manes.caffeine:caffeine", version.ref = "caffeine" }
+hikaricp = { module = "com.zaxxer:HikariCP", version.ref = "hikaricp" }
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite" }
+mariadb-jdbc = { module = "org.mariadb.jdbc:mariadb-java-client", version.ref = "mariadb" }
+postgresql-jdbc = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
+lettuce-core = { module = "io.lettuce:lettuce-core", version.ref = "lettuce" }
+
+# Annotations
+jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
+jetbrains-annotations = { module = "org.jetbrains:annotations", version.ref = "jetbrainsAnnotations" }
+
+# External plugin hooks (compileOnly)
+craftengine-core = { module = "net.momirealms:craft-engine-core", version.ref = "craftEngine" }
+craftengine-bukkit = { module = "net.momirealms:craft-engine-bukkit", version.ref = "craftEngine" }
+placeholderapi = { module = "me.clip:placeholderapi", version.ref = "placeholderApi" }
+luckperms-api = { module = "net.luckperms:api", version.ref = "luckperms" }
+bluemap-api = { module = "de.bluecolored:bluemap-api", version.ref = "bluemap" }
+vault-api = { module = "com.github.MilkBowl:VaultAPI", version.ref = "vault" }
+
+# Test & Benchmark
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+mockito-core = { module = "org.mockito:mockito-core", version.ref = "mockito" }
+jmh-core = { module = "org.openjdk.jmh:jmh-core", version.ref = "jmh" }
+jmh-annprocess = { module = "org.openjdk.jmh:jmh-generator-annprocess", version.ref = "jmh" }

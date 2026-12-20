@@ -1,0 +1,10 @@
+name: AetherLib
+version: '${version}'
+main: com.aether.host.AetherLibPlugin
+loader: com.aether.host.AetherLibLoader
+api-version: '26.3'
+folia-supported: true
+load: STARTUP
+description: 'Aether V3 Native Platform Engine & Gameplay Foundation'
+authors:
+  - Aether

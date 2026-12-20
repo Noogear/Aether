@@ -1,0 +1,130 @@
+package com.aether.core;
+
+import com.aether.core.config.ConfigHandle;
+import com.aether.core.config.YamlLoader;
+import com.aether.core.config.YamlSection;
+import com.aether.core.db.DatabaseConfig;
+import com.aether.core.db.DatabasePool;
+import com.aether.core.db.SchemaMigration;
+import com.aether.core.db.SqlSession;
+import com.aether.core.db.WriteBehindBatcher;
+import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.kernel.ComponentContainer;
+import com.aether.core.kernel.ReloadReport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class AetherCoreConfigDbTest {
+
+    @Test
+    void yamlConfigSupportsDotPathsFlattenAndTwoPhaseAtomicReload(@TempDir Path tempDir) throws Exception {
+        Path cfgFile = tempDir.resolve("config.yml");
+        String defaultYaml = """
+                pay-threshold: 100000
+                currencies:
+                  coins:
+                    symbol: "C"
+                    scale: 2
+                    payable: true
+                messages:
+                  prefix: "<gold>[Eco]</gold>"
+                  paid: "<green>Sent <amount></green>"
+                """;
+        ConfigHandle<YamlSection> handle = ConfigHandle.of(
+                "economy-config",
+                cfgFile,
+                () -> new ByteArrayInputStream(defaultYaml.getBytes(StandardCharsets.UTF_8)),
+                section -> section
+        );
+        assertTrue(Files.exists(cfgFile));
+        assertEquals(100000L, handle.get().longValue("pay-threshold", 0L));
+        assertEquals(2, handle.get().intValue("currencies.coins.scale", 0));
+        assertTrue(handle.get().boolValue("currencies.coins.payable", false));
+        Map<String, String> flat = handle.get().section("messages").flattenStrings();
+        assertEquals("<gold>[Eco]</gold>", flat.get("prefix"));
+        assertEquals("<green>Sent <amount></green>", flat.get("paid"));
+
+        try (ComponentContainer container = ComponentContainer.root("CfgTest", ex -> {
+            throw new AssertionError(ex);
+        })) {
+            container.register(ConfigHandle.class, handle);
+            // Write updated valid config and reload atomically
+            Files.writeString(cfgFile, "pay-threshold: 250000\n", StandardCharsets.UTF_8);
+            assertInstanceOf(ReloadReport.Success.class, container.reloadAll());
+            assertEquals(250000L, handle.get().longValue("pay-threshold", 0L));
+
+            // Write broken YAML -> reload must fail in prepare phase without corrupting current snapshot
+            Files.writeString(cfgFile, "not_a_mapping_scalar_only\n", StandardCharsets.UTF_8);
+            ReloadReport.Failure failure = assertInstanceOf(ReloadReport.Failure.class, container.reloadAll());
+            assertEquals("prepare", failure.phase());
+            assertEquals(250000L, handle.get().longValue("pay-threshold", 0L));
+        }
+        assertEquals(YamlSection.EMPTY, YamlLoader.parseString("   "));
+    }
+
+    @Test
+    void sqliteWalDatabasePoolRunsMigrationsConcurrentReadsAndWriteBehindBatcher(@TempDir Path tempDir) throws Exception {
+        Path dbFile = tempDir.resolve("ledger.db");
+        List<SchemaMigration> migrations = List.of(
+                new SchemaMigration(1, "init_balances", List.of(
+                        """
+                        CREATE TABLE IF NOT EXISTS balances (
+                            owner TEXT PRIMARY KEY,
+                            minor INTEGER NOT NULL
+                        ) WITHOUT ROWID
+                        """
+                ))
+        );
+        try (BackgroundIoExecutor io = new BackgroundIoExecutor("db-test-io", 8);
+             DatabasePool pool = new DatabasePool(DatabaseConfig.sqlite(dbFile, "eco-test"), io)) {
+            assertEquals(1, pool.migrate(migrations));
+            assertEquals(0, pool.migrate(migrations)); // idempotent
+
+            AtomicInteger batchesWritten = new AtomicInteger();
+            try (WriteBehindBatcher<Map.Entry<String, Long>> batcher = new WriteBehindBatcher<>(
+                    io,
+                    4,
+                    3,
+                    batch -> {
+                        pool.writeTransactionVoid(session -> session.batch(
+                                "INSERT INTO balances (owner, minor) VALUES (?, ?) ON CONFLICT(owner) DO UPDATE SET minor = excluded.minor",
+                                batch,
+                                (ps, entry) -> {
+                                    ps.setString(1, entry.getKey());
+                                    ps.setLong(2, entry.getValue());
+                                }
+                        ));
+                        batchesWritten.incrementAndGet();
+                    },
+                    ex -> {
+                        throw new AssertionError(ex);
+                    }
+            )) {
+                for (int i = 0; i < 10; i++) {
+                    batcher.enqueue(Map.entry("player-" + i, (i + 1) * 100L));
+                }
+            } // close() guarantees full synchronous drain
+
+            assertTrue(batchesWritten.get() >= 1);
+            Long sum = pool.readAsync(session -> session.queryOne(
+                    "SELECT SUM(minor) FROM balances",
+                    SqlSession.ParamBinder.NONE,
+                    rs -> rs.getLong(1)
+            )).get(5, TimeUnit.SECONDS);
+            assertEquals(5500L, sum);
+        }
+    }
+}

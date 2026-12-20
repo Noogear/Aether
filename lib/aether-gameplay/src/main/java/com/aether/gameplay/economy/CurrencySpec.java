@@ -1,0 +1,40 @@
+package com.aether.gameplay.economy;
+
+import java.util.Objects;
+
+/** Immutable currency specification defining display, scale, caps, tax, and Vault mapping. */
+public record CurrencySpec(
+        CurrencyId id,
+        String displayName,
+        String symbol,
+        int scale,
+        long defaultBalanceMinor,
+        long maxBalanceMinor,
+        boolean vaultPrimary,
+        boolean payable,
+        int payTaxPpm,
+        boolean islandBankAllowed
+) {
+    public CurrencySpec {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(displayName, "displayName");
+        Objects.requireNonNull(symbol, "symbol");
+        if (scale < 0 || scale > 6) {
+            throw new IllegalArgumentException("Currency scale must be 0..6: " + scale);
+        }
+        if (defaultBalanceMinor < 0L || maxBalanceMinor <= 0L || defaultBalanceMinor > maxBalanceMinor) {
+            throw new IllegalArgumentException("Invalid balance bounds for currency " + id.code());
+        }
+        if (payTaxPpm < 0 || payTaxPpm > MoneyMath128.PPM_ONE) {
+            throw new IllegalArgumentException("payTaxPpm must be 0..1_000_000: " + payTaxPpm);
+        }
+    }
+
+    public String format(long minor) {
+        return symbol + MoneyMath128.formatMinor(minor, scale);
+    }
+
+    public double toMajorDouble(long minor) {
+        return (double) minor / (double) MoneyMath128.pow10(scale);
+    }
+}

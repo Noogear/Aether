@@ -1,0 +1,32 @@
+package com.aether.gameplay.economy;
+
+/** Canonical economy transaction channel for macro supply/sink reporting and auditing. */
+public enum TxChannel {
+    ADMIN(1),
+    PAY(2),
+    SHOP(3),
+    AUCTION(4),
+    QUEST(5),
+    CHEST_SELL(6),
+    MINION(7),
+    ISLAND_BANK(8),
+    VAULT(9),
+    SYSTEM(10);
+
+    private final int code;
+
+    TxChannel(int code) {
+        this.code = code;
+    }
+
+    public int code() {
+        return code;
+    }
+
+    public static TxChannel fromCode(int code) {
+        for (TxChannel ch : values()) {
+            if (ch.code == code) return ch;
+        }
+        return SYSTEM;
+    }
+}
