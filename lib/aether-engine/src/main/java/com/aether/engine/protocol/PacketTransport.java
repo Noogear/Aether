@@ -3,6 +3,7 @@ package com.aether.engine.protocol;
 import com.aether.core.contract.HotPath;
 import com.aether.core.loop.ShardedEventLoop;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.NativePacketAccess;
 import io.netty.util.concurrent.FastThreadLocal;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -34,18 +35,29 @@ public final class PacketTransport {
     private final ProtocolIngress ingress;
     private final PreEncodedPacket preEncoder = new PreEncodedPacket();
 
+    private static final class ManualFrameState {
+        final FrameFlushBuffer buffer = new FrameFlushBuffer();
+        int depth;
+    }
+
     private final FastThreadLocal<FrameFlushBuffer> shardFrame = new FastThreadLocal<>() {
         @Override
         protected FrameFlushBuffer initialValue() {
             return new FrameFlushBuffer();
         }
     };
-    private final ThreadLocal<@Nullable FrameFlushBuffer> manualFrame = new ThreadLocal<>();
+    private final ThreadLocal<ManualFrameState> manualFrame = ThreadLocal.withInitial(ManualFrameState::new);
+    private final NativePacketAccess nativeAccess = new NativeAccessBridge();
 
     public PacketTransport(ShardedEventLoopGroup loops, ProtocolIngress ingress) {
         this.loops = Objects.requireNonNull(loops, "loops");
         this.ingress = Objects.requireNonNull(ingress, "ingress");
         this.loops.setFrameEndHook(this::flushCurrentShardFrame);
+    }
+
+    /** Engine-internal access bridge for sibling {@code aether-engine} subsystems (never exposed to plugins). */
+    public static NativePacketAccess internalAccess(PacketTransport transport) {
+        return transport.nativeAccess;
     }
 
     /** Flushes coalesced writes queued on the current owned {@link ShardedEventLoop.ShardThread}. */
@@ -55,21 +67,22 @@ public final class PacketTransport {
         return buffer != null ? buffer.flushAll() : 0;
     }
 
-    /** Executes {@code work} while coalescing all packet writes into 1 Netty flush per dirty viewer. */
+    /** Executes {@code work} while coalescing all packet writes into 1 Netty flush per dirty viewer (zero-alloc on tick thread). */
     public int runInFrame(Runnable work) {
         Objects.requireNonNull(work, "work");
-        if (activeFrame() != null) {
+        Thread current = Thread.currentThread();
+        if (current instanceof ShardedEventLoop.ShardThread shard && loops.owns(shard.owner())) {
             work.run();
             return 0;
         }
-        FrameFlushBuffer buffer = new FrameFlushBuffer();
-        manualFrame.set(buffer);
+        ManualFrameState state = manualFrame.get();
+        state.depth++;
         try {
             work.run();
         } finally {
-            manualFrame.remove();
+            state.depth--;
         }
-        return buffer.flushAll();
+        return state.depth == 0 ? state.buffer.flushAll() : 0;
     }
 
     /** Package-private test seam avoiding NMS {@code Connection.<clinit>} in headless unit tests. */
@@ -210,10 +223,21 @@ public final class PacketTransport {
         if (current instanceof ShardedEventLoop.ShardThread shard && loops.owns(shard.owner())) {
             return shardFrame.get();
         }
-        return manualFrame.get();
+        ManualFrameState state = manualFrame.get();
+        return state.depth > 0 ? state.buffer : null;
     }
 
     private static PreEncodedPacket.FrameBatch deferredBatch(@Nullable FrameFlushBuffer frame, Connection conn) {
         return frame != null ? frame : ignored -> {};
+    }
+
+    private final class NativeAccessBridge implements NativePacketAccess {
+        @Override public void writePacket(Connection c, Packet<?> p) { PacketTransport.this.writePacket(c, p); }
+        @Override public void sendAtomicBundle(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.sendAtomicBundle(c, p); }
+        @Override public void broadcastPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastPacketInternal(t, p); }
+        @Override public void broadcastAtomicBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastAtomicBundleInternal(t, p); }
+        @Override public @Nullable Connection resolveConnection(Player p) { return PacketTransport.this.resolveConnection(p); }
+        @Override public List<Connection> collectPlayConnections(Collection<? extends Player> p) { return PacketTransport.this.collectPlayConnections(p); }
+        @Override public boolean isPlayReady(@Nullable Connection c) { return PreEncodedPacket.isPlayReady(c); }
     }
 }

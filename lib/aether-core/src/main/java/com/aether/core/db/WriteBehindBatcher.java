@@ -122,6 +122,9 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
                 flushedTotal += batch.size();
             } catch (Throwable failure) {
                 errorHandler.accept(failure);
+                if (failure instanceof Error err) {
+                    throw err;
+                }
             }
         }
     }

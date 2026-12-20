@@ -17,10 +17,14 @@ final class AetherHostTest {
         assertTrue(coords.stream().anyMatch(c -> c.startsWith("org.xerial:sqlite-jdbc:")));
 
         BytecodeArchGuard guard = BytecodeArchGuard.scanMainClassesOf(AetherLibPlugin.class);
+        guard.assertAllPackagesNullMarked();
+        guard.assertNoMutableStaticFields();
         guard.assertNoDependencyOn(List.of(
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
+                "ca.spottedleaf.concurrentutil.",
+                "org.snakeyaml.",
                 "com.github.retrooper.packetevents.",
                 "net.momirealms.sparrow."
         ));

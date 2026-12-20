@@ -1,0 +1,66 @@
+package com.aether.economy.app;
+
+import com.aether.gameplay.economy.AccountId;
+import com.aether.gameplay.economy.LedgerTransfer;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * Deadlock-free ordered 64-way account stripe lock array for {@link MemoryBackedLedger}.
+ * Retained over Guava {@code Striped.lock(64).bulkGet(...)} because sorting a primitive {@code int[]}
+ * directly from {@code List<Leg>} avoids intermediate {@code List}/{@code Object[]}/{@code Lock[]}
+ * allocations on the hot multi-leg transfer path.
+ */
+final class AccountStripes {
+
+    private static final int MASK = 63;
+    private final ReentrantLock[] locks = new ReentrantLock[MASK + 1];
+
+    AccountStripes() {
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new ReentrantLock();
+        }
+    }
+
+    int stripeOf(AccountId account) {
+        int h = account.hashCode();
+        return (h ^ (h >>> 16)) & MASK;
+    }
+
+    int[] orderFor(List<LedgerTransfer.Leg> legs) {
+        int[] raw = new int[legs.size()];
+        for (int i = 0; i < legs.size(); i++) {
+            raw[i] = stripeOf(legs.get(i).account());
+        }
+        Arrays.sort(raw);
+        int unique = 0;
+        for (int i = 0; i < raw.length; i++) {
+            if (i == 0 || raw[i] != raw[i - 1]) {
+                raw[unique++] = raw[i];
+            }
+        }
+        return unique == raw.length ? raw : Arrays.copyOf(raw, unique);
+    }
+
+    void lockSingle(int stripe) {
+        locks[stripe].lock();
+    }
+
+    void unlockSingle(int stripe) {
+        locks[stripe].unlock();
+    }
+
+    void lockAll(int[] order) {
+        for (int idx : order) {
+            locks[idx].lock();
+        }
+    }
+
+    void unlockAll(int[] order) {
+        for (int i = order.length - 1; i >= 0; i--) {
+            locks[order[i]].unlock();
+        }
+    }
+}

@@ -16,7 +16,9 @@ dependencies {
         api(libs.netty.buffer)
         api(libs.caffeine)
         api(libs.hikaricp)
-        api(libs.snakeyaml.engine)
+        api(libs.snakeyaml)
+        api(libs.joml)
+        api(libs.adventure.key)
         api(libs.jspecify)
         api(libs.jetbrains.annotations)
     }

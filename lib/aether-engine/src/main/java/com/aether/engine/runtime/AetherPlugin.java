@@ -2,6 +2,10 @@ package com.aether.engine.runtime;
 
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ReloadReport;
+import com.aether.core.kernel.ResourceScope;
+import org.bukkit.Bukkit;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jspecify.annotations.Nullable;
 
@@ -51,6 +55,25 @@ public abstract class AetherPlugin extends JavaPlugin {
         return container().reloadAll();
     }
 
+    /** Registers a Bukkit {@link Listener} and guarantees automatic unregistration when this plugin unloads. */
+    public final ResourceScope.Registration registerListener(Listener listener) {
+        Bukkit.getPluginManager().registerEvents(listener, this);
+        return container().scope().onClose(() -> HandlerList.unregisterAll(listener));
+    }
+
+    /**
+     * Registers a service in this plugin's container and publishes it scoped to {@link AetherServiceHub}
+     * so sibling plugins can resolve it cleanly and it auto-detaches on plugin unload.
+     */
+    public final <T> void publishService(Class<T> type, T instance) {
+        ComponentContainer active = container();
+        active.register(type, instance);
+        AetherServiceHub hub = AetherServiceHub.shared();
+        if (hub != null && hub.rootContainer() != active) {
+            hub.rootContainer().registerScoped(type, instance, active.scope());
+        }
+    }
+
     @Override
     public final void onLoad() {
         onPluginLoad();
@@ -68,7 +91,13 @@ public abstract class AetherPlugin extends JavaPlugin {
         created.register(AetherScheduler.class, this.scheduler);
         try {
             onBeforeContainerStart(created);
-            created.start(components());
+            List<Object> declared = components();
+            created.start(declared);
+            for (Object component : declared) {
+                if (component instanceof Listener listener) {
+                    registerListener(listener);
+                }
+            }
         } catch (RuntimeException | Error failure) {
             onDisable();
             throw failure;

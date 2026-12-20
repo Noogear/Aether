@@ -154,6 +154,9 @@ final class PreEncodedPacket {
                     loop.execute(() -> writeSliceInline(conn, channel, slice, flushNow));
                 } catch (Throwable rejected) {
                     ReferenceCountUtil.safeRelease(slice);
+                    if (rejected instanceof Error err) {
+                        throw err;
+                    }
                 }
             }
             if (frame != null) {
@@ -185,6 +188,9 @@ final class PreEncodedPacket {
                     loop.execute(() -> writeBundleInline(conn, channel, bundleFrames, flushNow));
                 } catch (Throwable rejected) {
                     releaseAll(bundleFrames, 0);
+                    if (rejected instanceof Error err) {
+                        throw err;
+                    }
                 }
             }
             if (frame != null) {

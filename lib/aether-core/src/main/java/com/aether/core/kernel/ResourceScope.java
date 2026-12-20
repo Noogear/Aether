@@ -91,6 +91,9 @@ public final class ResourceScope implements AutoCloseable {
             closeable.close();
         } catch (Throwable failure) {
             errorHandler.accept(failure);
+            if (failure instanceof Error err) {
+                throw err;
+            }
         }
     }
 

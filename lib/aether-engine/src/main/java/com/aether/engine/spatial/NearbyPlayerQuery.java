@@ -5,6 +5,7 @@ import ca.spottedleaf.moonrise.common.misc.NearbyPlayers;
 import ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel;
 import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.core.contract.ZeroAlloc;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -23,6 +24,7 @@ import java.util.function.Consumer;
  */
 @HotPath
 @ZeroAlloc
+@RegionThreadOnly
 public final class NearbyPlayerQuery {
 
     private static final int CHUNK_MARGIN_BLOCKS = 16;

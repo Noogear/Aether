@@ -4,6 +4,8 @@ import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import com.aether.core.arch.BytecodeArchGuard;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.ui.MenuScreen;
+import net.kyori.adventure.text.Component;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -33,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -46,22 +49,38 @@ final class AetherEngineVerificationTest {
 
     @Test
     void enginePublicApiNeverLeaksNmsCraftBukkitOrMoonrise() {
-        assertTrue(GUARD.classCount() >= 8);
+        assertTrue(GUARD.classCount() >= 16);
         GUARD.assertNoPackageCycles("com.aether.engine");
+        GUARD.assertAllPackagesNullMarked();
+        GUARD.assertNoMutableStaticFields();
         GUARD.assertPublicApiNeverExposes(List.of(
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
-                "ca.spottedleaf.concurrentutil."
+                "ca.spottedleaf.concurrentutil.",
+                "net.momirealms.craftengine."
         ));
         GUARD.assertNoDependencyOn(List.of(
                 "com.github.retrooper.packetevents.",
                 "io.github.retrooper.packetevents.",
-                "net.momirealms.sparrow."
+                "net.momirealms.sparrow.",
+                "org.snakeyaml."
         ));
         GUARD.assertNoMethodCall("org.bukkit.inventory.ItemStack", "getItemMeta");
         GUARD.assertNoMethodCall("org.bukkit.Bukkit", "getScheduler");
         GUARD.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
+        GUARD.assertNoMethodCall("net.minecraft.world.item.component.CustomData", "copyTag");
+    }
+
+    @Test
+    void menuScreenEnforcesRowAndSlotBoundsWithoutServerBootstrap() {
+        MenuScreen screen = MenuScreen.create(3, Component.text("Aether Menu"));
+        assertEquals(3, screen.rows());
+        assertEquals(27, screen.size());
+        assertThrows(IllegalArgumentException.class, () -> MenuScreen.create(0, Component.empty()));
+        assertThrows(IllegalArgumentException.class, () -> MenuScreen.create(7, Component.empty()));
+        assertThrows(IndexOutOfBoundsException.class, () -> screen.slot(-1, null, null));
+        assertThrows(IndexOutOfBoundsException.class, () -> screen.slot(27, null, null));
     }
 
     @Test

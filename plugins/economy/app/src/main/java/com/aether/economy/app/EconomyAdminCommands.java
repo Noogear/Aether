@@ -136,6 +136,9 @@ final class EconomyAdminCommands {
                         TextTags.of("channel", rec.channel().name(), "currency", rec.currency().code(), "delta", deltaStr),
                         TextTags.of("after", rec.balanceAfterMinor(), "note", rec.note()));
             }
+        }).exceptionally(ex -> {
+            plugin.getSLF4JLogger().error("Failed querying economy audit history for {}", targetName, ex);
+            return null;
         });
         return 1;
     }

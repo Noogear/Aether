@@ -32,17 +32,21 @@ final class AetherEconomyTest {
     @Test
     void thinEconomyPluginHasZeroNmsNettySqlRawYamlOrRawJavaPluginBytecode() {
         BytecodeArchGuard guard = BytecodeArchGuard.scanMainClassesOf(AetherEconomyPlugin.class);
-        assertTrue(guard.classCount() >= 5);
+        assertTrue(guard.classCount() >= 6);
         guard.assertNoPackageCycles("com.aether.economy.app");
+        guard.assertAllPackagesNullMarked();
+        guard.assertNoMutableStaticFields();
         guard.assertNoDirectSubclassOf("org.bukkit.plugin.java.JavaPlugin");
         guard.assertNoDependencyOn(List.of(
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
+                "ca.spottedleaf.concurrentutil.",
                 "io.netty.",
                 "java.sql.",
                 "javax.sql.",
                 "com.zaxxer.hikari.",
+                "org.yaml.snakeyaml.",
                 "org.snakeyaml.",
                 "com.github.retrooper.packetevents.",
                 "net.momirealms.sparrow."

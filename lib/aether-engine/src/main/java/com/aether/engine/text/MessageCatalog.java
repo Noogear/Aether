@@ -3,31 +3,32 @@ package com.aether.engine.text;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
 import com.aether.core.kernel.Reloadable;
+import com.aether.core.kernel.ResourceScope;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.key.Key;
-import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
+import net.kyori.adventure.translation.GlobalTranslator;
+import net.kyori.adventure.translation.TranslationStore;
 import org.jspecify.annotations.Nullable;
 
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
- * Reloadable YAML message catalog built directly on Paper 26.3's native Adventure stack
- * ({@link MiniMessage}, {@link TagResolver}, {@link Audience}, {@link Title}).
- * <p>
- * Pre-renders static templates into an immutable {@link Component} map at load/reload time for O(1)
- * zero-parse delivery, while dynamic placeholders delegate straight to native MiniMessage + Adventure.
+ * Reloadable YAML message catalog built directly on Paper 26.3's native Adventure 5.2 stack
+ * ({@link MiniMessage}, {@link TagResolver}, {@link Audience}, {@link Title}, and optional
+ * {@link TranslationStore}/{@link GlobalTranslator} registration for client-locale rendering).
  */
 public final class MessageCatalog implements Reloadable {
 
@@ -39,11 +40,19 @@ public final class MessageCatalog implements Reloadable {
             TagResolver prefixResolver
     ) {}
 
+    private record GlobalBinding(
+            Key storeKey,
+            String keyPrefix,
+            Locale locale,
+            AtomicReference<@Nullable TranslationStore<Component>> activeStore
+    ) {}
+
     private final String name;
     private final Path file;
     private final @Nullable Supplier<@Nullable InputStream> defaultResource;
     private final String prefixKey;
     private final AtomicReference<Snapshot> current;
+    private final AtomicReference<@Nullable GlobalBinding> globalBinding = new AtomicReference<>();
 
     public MessageCatalog(
             String name,
@@ -64,6 +73,34 @@ public final class MessageCatalog implements Reloadable {
             @Nullable Supplier<@Nullable InputStream> defaultResource
     ) {
         return new MessageCatalog(name, file, defaultResource, "prefix");
+    }
+
+    /**
+     * Publishes this catalog's pre-rendered static entries into Adventure 5.2's native {@link GlobalTranslator}
+     * via {@link TranslationStore#component(Key)}, enabling {@link Component#translatable(String)} rendering
+     * across chat, item lore, native menu titles, and Paper Dialogs.
+     */
+    public ResourceScope.Registration registerGlobalTranslations(
+            Key storeKey,
+            String keyPrefix,
+            Locale locale,
+            ResourceScope scope
+    ) {
+        Objects.requireNonNull(storeKey, "storeKey");
+        Objects.requireNonNull(keyPrefix, "keyPrefix");
+        Objects.requireNonNull(locale, "locale");
+        Objects.requireNonNull(scope, "scope");
+
+        GlobalBinding binding = new GlobalBinding(storeKey, keyPrefix, locale, new AtomicReference<>());
+        GlobalBinding previous = globalBinding.getAndSet(binding);
+        if (previous != null) {
+            uninstallStore(previous);
+        }
+        publishStore(binding, current.get());
+        return scope.register(() -> {
+            globalBinding.compareAndSet(binding, null);
+            uninstallStore(binding);
+        });
     }
 
     /** O(1) pre-rendered static component lookup (zero MiniMessage parsing on hot paths). */
@@ -115,11 +152,6 @@ public final class MessageCatalog implements Reloadable {
         audience.showTitle(nativeTitle);
     }
 
-    /** Plays a sound directly via Adventure 5.2's native {@link Sound} and {@link Audience#playSound(Sound)}. */
-    public void playSound(Audience audience, Key soundKey, Sound.Source source, float volume, float pitch) {
-        audience.playSound(Sound.sound(soundKey, source, volume, pitch));
-    }
-
     @Override
     public String reloadName() {
         return name;
@@ -128,7 +160,13 @@ public final class MessageCatalog implements Reloadable {
     @Override
     public Prepared prepareReload() {
         Snapshot candidate = loadSnapshot();
-        return () -> current.set(candidate);
+        return () -> {
+            current.set(candidate);
+            GlobalBinding binding = globalBinding.get();
+            if (binding != null) {
+                publishStore(binding, candidate);
+            }
+        };
     }
 
     private Snapshot loadSnapshot() {
@@ -143,5 +181,26 @@ public final class MessageCatalog implements Reloadable {
             staticCache.put(entry.getKey(), MINI.deserialize(entry.getValue(), prefixResolver));
         }
         return new Snapshot(flat, Collections.unmodifiableMap(staticCache), prefixResolver);
+    }
+
+    private static void publishStore(GlobalBinding binding, Snapshot snapshot) {
+        TranslationStore<Component> store = TranslationStore.component(binding.storeKey());
+        store.defaultLocale(binding.locale());
+        String prefix = binding.keyPrefix().isEmpty() ? "" : binding.keyPrefix() + ".";
+        for (var entry : snapshot.staticCache().entrySet()) {
+            store.register(prefix + entry.getKey(), binding.locale(), entry.getValue());
+        }
+        TranslationStore<Component> prev = binding.activeStore().getAndSet(store);
+        if (prev != null) {
+            GlobalTranslator.translator().removeSource(prev);
+        }
+        GlobalTranslator.translator().addSource(store);
+    }
+
+    private static void uninstallStore(GlobalBinding binding) {
+        TranslationStore<Component> prev = binding.activeStore().getAndSet(null);
+        if (prev != null) {
+            GlobalTranslator.translator().removeSource(prev);
+        }
     }
 }

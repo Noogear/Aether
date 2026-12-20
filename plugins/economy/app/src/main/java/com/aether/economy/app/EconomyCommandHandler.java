@@ -2,6 +2,7 @@ package com.aether.economy.app;
 
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.TextTags;
+import com.aether.engine.ui.QuickDialogs;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencySpec;
@@ -22,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Paper 26.3 native Brigadier + Adventure player command assembly ({@code /money}, {@code /pay}, {@code /baltop}).
@@ -29,6 +31,7 @@ import java.util.UUID;
 final class EconomyCommandHandler {
 
     private final AetherEconomyPlugin plugin;
+    private final Supplier<EconomyConfig> configSupplier;
     private final EconomyLedgerService ledger;
     private final EconomyReportService reports;
     private final MessageCatalog messages;
@@ -36,11 +39,13 @@ final class EconomyCommandHandler {
 
     EconomyCommandHandler(
             AetherEconomyPlugin plugin,
+            Supplier<EconomyConfig> configSupplier,
             EconomyLedgerService ledger,
             EconomyReportService reports,
             MessageCatalog messages
     ) {
         this.plugin = plugin;
+        this.configSupplier = configSupplier;
         this.ledger = ledger;
         this.reports = reports;
         this.messages = messages;
@@ -166,6 +171,34 @@ final class EconomyCommandHandler {
         Long gross = parseNonNegativeMinor(sender, rawAmount, spec, false);
         if (gross == null) return 0;
         long tax = MoneyMath128.multiplyPpm(gross, spec.payTaxPpm(), MoneyMath128.Rounding.HALF_UP);
+        return dispatchPay(sender, targetId, targetName, spec, gross, tax);
+    }
+
+    private int dispatchPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
+        long threshold = configSupplier.get().payConfirmThresholdMinor();
+        if (threshold > 0L && gross >= threshold) {
+            QuickDialogs.showConfirm(
+                    sender,
+                    messages.render("pay.confirm-title"),
+                    List.of(messages.render("pay.confirm-body",
+                            TextTags.of("target", targetName, "amount", spec.format(gross), "tax", spec.format(tax), "net", spec.format(gross - tax)))),
+                    messages.render("pay.confirm-yes"),
+                    messages.render("pay.confirm-no"),
+                    ignored -> {
+                        if (!sender.isOnline()) return;
+                        if (ledger.isPayBlocked(targetId)) {
+                            messages.send(sender, "pay.target-blocked", TextTags.of("target", targetName));
+                            return;
+                        }
+                        commitPay(sender, targetId, targetName, spec, gross, tax);
+                    }
+            );
+            return 1;
+        }
+        return commitPay(sender, targetId, targetName, spec, gross, tax);
+    }
+
+    private int commitPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
         LedgerTransfer tx = LedgerTransfer.pay(UUID.randomUUID(), "AetherEconomy", sender.getUniqueId(), targetId, spec, gross, tax, "pay");
         return reportPayOutcome(sender, targetId, targetName, spec, gross, tax, ledger.executeAtomic(tx));
     }
@@ -205,6 +238,9 @@ final class EconomyCommandHandler {
                 messages.send(sender, "baltop.entry",
                         TextTags.of("rank", rankBase + i, "player", name, "balance", spec.format(row.balanceMinor())));
             }
+        }).exceptionally(ex -> {
+            plugin.getSLF4JLogger().error("Failed querying economy leaderboard for {}", spec.id().code(), ex);
+            return null;
         });
         return 1;
     }

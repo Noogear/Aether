@@ -30,4 +30,9 @@ public final class ThreadContracts {
     @Retention(RetentionPolicy.CLASS)
     @Target({ElementType.TYPE, ElementType.METHOD})
     public @interface NettyThreadSafe {}
+
+    @Documented
+    @Retention(RetentionPolicy.CLASS)
+    @Target({ElementType.TYPE, ElementType.METHOD})
+    public @interface ThreadSafe {}
 }

@@ -53,7 +53,8 @@ public final class BytecodeArchGuard {
             Set<String> referencedClasses,
             Set<String> publicApiTypes,
             Set<String> invokedMethods,
-            Set<String> annotations
+            Set<String> annotations,
+            Set<String> mutableStaticFields
     ) {}
 
     private final List<AnalyzedClass> classes;
@@ -222,6 +223,42 @@ public final class BytecodeArchGuard {
         }
     }
 
+    public void assertNoMutableStaticFields() {
+        List<String> violations = new ArrayList<>();
+        for (AnalyzedClass cls : classes) {
+            for (String fieldName : cls.mutableStaticFields()) {
+                violations.add(cls.className() + "#" + fieldName);
+            }
+        }
+        if (!violations.isEmpty()) {
+            fail("Non-final mutable static field violation(s) (CONC-06):\n  " + String.join("\n  ", violations));
+        }
+    }
+
+    public void assertAllPackagesNullMarked() {
+        Set<String> packagesWithClasses = new HashSet<>();
+        Set<String> nullMarkedPackages = new HashSet<>();
+        for (AnalyzedClass cls : classes) {
+            if (cls.className().endsWith(".package-info")) {
+                if (cls.annotations().contains("org.jspecify.annotations.NullMarked")) {
+                    nullMarkedPackages.add(cls.packageName());
+                }
+            } else if (!cls.packageName().isEmpty()) {
+                packagesWithClasses.add(cls.packageName());
+            }
+        }
+        List<String> missing = new ArrayList<>();
+        for (String pkg : packagesWithClasses) {
+            if (!nullMarkedPackages.contains(pkg)) {
+                missing.add(pkg);
+            }
+        }
+        if (!missing.isEmpty()) {
+            missing.sort(String::compareTo);
+            fail("Package(s) missing @NullMarked package-info.java (QUAL-06):\n  " + String.join("\n  ", missing));
+        }
+    }
+
     private static AnalyzedClass analyzeClass(ClassModel model) {
         String className = internalToDot(model.thisClass().asInternalName());
         String pkg = packageOf(className);
@@ -251,9 +288,19 @@ public final class BytecodeArchGuard {
                 collectAnnotationNames(invis.annotations(), anns);
             }
         }
+        Set<String> mutableStatics = new HashSet<>();
+        for (FieldModel field : model.fields()) {
+            AccessFlags f = field.flags();
+            String name = field.fieldName().stringValue();
+            if (f.has(AccessFlag.STATIC) && !f.has(AccessFlag.FINAL) && !f.has(AccessFlag.SYNTHETIC)
+                    && !name.startsWith("$") && !"serialVersionUID".equals(name)) {
+                mutableStatics.add(name);
+            }
+        }
         return new AnalyzedClass(
                 className, pkg, isPublic, superName,
-                Set.copyOf(refs), Set.copyOf(publicApiTypes), Set.copyOf(calls), Set.copyOf(anns)
+                Set.copyOf(refs), Set.copyOf(publicApiTypes), Set.copyOf(calls), Set.copyOf(anns),
+                Set.copyOf(mutableStatics)
         );
     }
 

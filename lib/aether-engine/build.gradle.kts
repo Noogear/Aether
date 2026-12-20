@@ -14,6 +14,8 @@ dependencies {
     api(project(":lib:aether-core"))
     compileOnly(libs.fastutil)
     compileOnly(libs.caffeine)
+    compileOnly(libs.craftengine.core)
+    compileOnly(libs.craftengine.bukkit)
 
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)

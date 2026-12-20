@@ -30,6 +30,10 @@ import java.util.function.Supplier;
 /**
  * Zero-reflection Brigadier command registration helpers built directly on Paper 26.3's native
  * {@link LifecycleEvents#COMMANDS} and {@link Commands} APIs.
+ * <p>
+ * Note: For standard Minecraft argument types (online players, items, block/fine positions, worlds,
+ * UUIDs, durations, keys, registries), always prefer Paper 26.3's native
+ * {@link io.papermc.paper.command.brigadier.argument.ArgumentTypes} directly over custom string parsing.
  */
 public final class AetherBrigadier {
 
@@ -87,32 +91,36 @@ public final class AetherBrigadier {
         DynamicCommandExceptionType errorType = new DynamicCommandExceptionType(
                 raw -> MessageComponentSerializer.message().serialize(errorMessage.apply(String.valueOf(raw)))
         );
-        return new CustomArgumentType.Converted<>() {
-            @Override
-            public T convert(String nativeValue) throws CommandSyntaxException {
-                T parsed = parser.apply(nativeValue);
-                if (parsed == null) {
-                    throw errorType.create(nativeValue);
-                }
-                return parsed;
-            }
+        return new WordCustomArgument<>(parser, errorType, suggestions);
+    }
 
-            @Override
-            public ArgumentType<String> getNativeType() {
-                return StringArgumentType.word();
-            }
+    private record WordCustomArgument<T>(
+            Function<String, @Nullable T> parser,
+            DynamicCommandExceptionType errorType,
+            Supplier<Iterable<String>> suggestions
+    ) implements CustomArgumentType.Converted<T, String> {
+        @Override
+        public T convert(String nativeValue) throws CommandSyntaxException {
+            T parsed = parser.apply(nativeValue);
+            if (parsed == null) throw errorType.create(nativeValue);
+            return parsed;
+        }
 
-            @Override
-            public <S> CompletableFuture<Suggestions> listSuggestions(CommandContext<S> ctx, SuggestionsBuilder builder) {
-                String remaining = builder.getRemainingLowerCase();
-                for (String candidate : suggestions.get()) {
-                    if (candidate != null && candidate.toLowerCase(Locale.ROOT).startsWith(remaining)) {
-                        builder.suggest(candidate);
-                    }
+        @Override
+        public ArgumentType<String> getNativeType() {
+            return StringArgumentType.word();
+        }
+
+        @Override
+        public <S> CompletableFuture<Suggestions> listSuggestions(CommandContext<S> ctx, SuggestionsBuilder builder) {
+            String remaining = builder.getRemainingLowerCase();
+            for (String candidate : suggestions.get()) {
+                if (candidate != null && candidate.toLowerCase(Locale.ROOT).startsWith(remaining)) {
+                    builder.suggest(candidate);
                 }
-                return builder.buildFuture();
             }
-        };
+            return builder.buildFuture();
+        }
     }
 
     /** Online player name suggestions for cold interactive Brigadier tab-completion. */

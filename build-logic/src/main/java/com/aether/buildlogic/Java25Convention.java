@@ -18,6 +18,7 @@ public final class Java25Convention implements Plugin<Project> {
     @Override
     public void apply(Project project) {
         project.getPluginManager().apply("java-library");
+        AetherRepositories.register(project);
 
         var java = project.getExtensions().getByType(JavaPluginExtension.class);
         java.getToolchain().getLanguageVersion().set(JavaLanguageVersion.of(25));

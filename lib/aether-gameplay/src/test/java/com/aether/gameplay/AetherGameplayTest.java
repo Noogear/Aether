@@ -23,14 +23,19 @@ final class AetherGameplayTest {
         BytecodeArchGuard guard = BytecodeArchGuard.scanMainClassesOf(MoneyMath128.class);
         assertTrue(guard.classCount() >= 10);
         guard.assertNoPackageCycles("com.aether.gameplay");
+        guard.assertAllPackagesNullMarked();
+        guard.assertNoMutableStaticFields();
         guard.assertPublicApiNeverExposes(List.of("net.milkbowl.vault."));
         guard.assertNoDependencyOn(List.of(
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
+                "ca.spottedleaf.concurrentutil.",
                 "io.netty.",
                 "java.sql.",
                 "com.zaxxer.hikari.",
+                "org.snakeyaml.",
+                "net.momirealms.craftengine.",
                 "com.github.retrooper.packetevents.",
                 "net.momirealms.sparrow."
         ));

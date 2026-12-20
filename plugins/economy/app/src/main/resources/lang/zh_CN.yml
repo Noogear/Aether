@@ -18,6 +18,10 @@ pay:
   sent: "<prefix><green>已向 <white><target></white> 转账 <gold><amount></gold><gray>（税费：<tax>）</gray></green>"
   received: "<prefix><green>收到来自 <white><sender></white> 的转账 <gold><amount></gold></green>"
   rejected: "<prefix><red>转账失败：<reason></red>"
+  confirm-title: "<gold>大额转账确认</gold>"
+  confirm-body: "<gray>确认向 <white><target></white> 转账 <gold><amount></gold>？（税费：<tax>，对方实收：<net>）</gray>"
+  confirm-yes: "<green>确认转账</green>"
+  confirm-no: "<red>取消</red>"
 baltop:
   header: "<prefix><gold>=== <currency> 财富榜（第 <page> 页）===</gold>"
   entry: "<gray>#<rank></gray> <white><player></white> <dark_gray>-</dark_gray> <gold><balance></gold>"

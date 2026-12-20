@@ -17,6 +17,8 @@ final class AetherCoreArchTest {
     void coreHasNoPackageCycles() {
         assertTrue(GUARD.classCount() >= 10);
         GUARD.assertNoPackageCycles("com.aether.core");
+        GUARD.assertAllPackagesNullMarked();
+        GUARD.assertNoMutableStaticFields();
     }
 
     @Test
@@ -26,6 +28,8 @@ final class AetherCoreArchTest {
                 "io.papermc.",
                 "net.minecraft.",
                 "ca.spottedleaf.moonrise.",
+                "ca.spottedleaf.concurrentutil.",
+                "org.snakeyaml.",
                 "com.github.retrooper.packetevents.",
                 "io.github.retrooper.packetevents.",
                 "net.momirealms.sparrow."

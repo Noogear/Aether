@@ -4,6 +4,7 @@ import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState;
 import ca.spottedleaf.moonrise.patches.getblock.GetBlockChunk;
 import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.core.contract.ZeroAlloc;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
@@ -22,6 +23,7 @@ import java.util.function.Consumer;
  * Exposes pure Paper/primitive signatures while executing directly against Moonrise internals.
  */
 @HotPath
+@RegionThreadOnly
 public final class SpatialProbe {
 
     public enum BlockPassability {
@@ -95,7 +97,11 @@ public final class SpatialProbe {
             try {
                 return collectAndDispatch(level, box, maxResults, holder.buffer, consumer);
             } finally {
+                boolean oversized = holder.buffer.size() > 128;
                 holder.buffer.clear();
+                if (oversized) {
+                    holder.buffer.trimToSize();
+                }
                 holder.inUse = false;
             }
         }

@@ -103,8 +103,8 @@ public final class PluginConvention implements Plugin<Project> {
         if (requireFolia && !Pattern.compile("(?m)^folia-supported:\\s*true\\s*$").matcher(descriptor).find()) {
             throw new GradleException("Missing 'folia-supported: true' in " + pluginName + "/paper-plugin.yml");
         }
-        if (Pattern.compile("(?m)^\\s*packetevents\\s*:").matcher(descriptor).find()) {
-            throw new GradleException("BUILD-04: Forbidden legacy 'packetevents' dependency in " + pluginName + "/paper-plugin.yml");
+        if (Pattern.compile("(?im)^\\s*(?:packetevents|sparrow)\\s*:").matcher(descriptor).find()) {
+            throw new GradleException("BUILD-04: Forbidden legacy 'packetevents'/'sparrow' dependency in " + pluginName + "/paper-plugin.yml");
         }
         if (requireLib) {
             boolean hasLib = Pattern.compile("(?m)^\\s*AetherLib\\s*:").matcher(descriptor).find();

@@ -7,15 +7,13 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.text.MessageCatalog;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.hook.VaultHook;
-import org.bukkit.Bukkit;
+import net.kyori.adventure.key.Key;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
-import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -23,6 +21,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -54,16 +53,18 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                     "economy-lang", dataDir.resolve("lang/zh_CN.yml"),
                     () -> getResource("lang/zh_CN.yml")
             );
+            messages.registerGlobalTranslations(
+                    Key.key("aether", "economy"), "aether.economy", Locale.SIMPLIFIED_CHINESE, ctx.scope()
+            );
             ctx.register(MessageCatalog.class, messages);
 
             this.ledger = startLedger(ctx, dataDir, config);
-            publishToSharedHub(ctx, ledger);
+            publishService(EconomyLedgerService.class, ledger);
+            publishService(EconomyReportService.class, ledger);
             VaultHook.installIfPresent(AetherEconomyPlugin.this, ledger, ctx.scope());
 
-            Bukkit.getPluginManager().registerEvents(this, AetherEconomyPlugin.this);
-            ctx.scope().onClose(() -> HandlerList.unregisterAll(this));
             scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPending);
-            new EconomyCommandHandler(AetherEconomyPlugin.this, ledger, ledger, messages).registerAll();
+            new EconomyCommandHandler(AetherEconomyPlugin.this, config, ledger, ledger, messages).registerAll();
 
             getSLF4JLogger().info("AetherEconomy V3 enabled ({} currencies, primary={})",
                     config.get().currencies().all().size(), config.get().currencies().primaryVault().id().code());
@@ -71,8 +72,8 @@ public final class AetherEconomyPlugin extends AetherPlugin {
 
         private MemoryBackedLedger startLedger(ComponentContext ctx, Path dataDir, ConfigHandle<EconomyConfig> config) {
             BackgroundIoExecutor io = ctx.get(BackgroundIoExecutor.class);
-            Path dbPath = dataDir.resolve(config.get().databaseFile());
-            DatabasePool pool = ctx.scope().own(new DatabasePool(DatabaseConfig.sqlite(dbPath, "aether-economy"), io));
+            DatabaseConfig dbConfig = config.get().databaseConfig(dataDir);
+            DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, io));
             pool.migrate(EconomyMigrations.ALL);
             return ctx.scope().own(new MemoryBackedLedger(
                     () -> config.get().currencies(), pool, io,
@@ -96,16 +97,6 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             if (active != null) {
                 active.onPlayerQuit(event.getPlayer().getUniqueId());
             }
-        }
-    }
-
-    private static void publishToSharedHub(ComponentContext ctx, MemoryBackedLedger ledger) {
-        ctx.register(EconomyLedgerService.class, ledger);
-        ctx.register(EconomyReportService.class, ledger);
-        AetherServiceHub hub = AetherServiceHub.shared();
-        if (hub != null) {
-            hub.rootContainer().registerScoped(EconomyLedgerService.class, ledger, ctx.scope());
-            hub.rootContainer().registerScoped(EconomyReportService.class, ledger, ctx.scope());
         }
     }
 }

@@ -94,6 +94,20 @@ final class LedgerPersistence {
         return encoded != null ? decodePostBalances(encoded) : null;
     }
 
+    Map<UUID, Map<AccountId, Long>> loadRecentIdempotency(long sinceMs, int limit) {
+        String sql = "SELECT tx_id, post_balances FROM aethereco_tx_idempotency WHERE ts_ms >= ? ORDER BY ts_ms DESC LIMIT ?";
+        List<Map.Entry<UUID, Map<AccountId, Long>>> rows = pool.read(session -> session.queryList(
+                sql,
+                p -> p.setLong(1, sinceMs).setInt(2, limit),
+                row -> Map.entry(UUID.fromString(row.getString(1)), decodePostBalances(row.getString(2)))
+        ));
+        Map<UUID, Map<AccountId, Long>> map = new LinkedHashMap<>(rows.size());
+        for (var entry : rows) {
+            map.put(entry.getKey(), entry.getValue());
+        }
+        return map;
+    }
+
     void flushBatch(List<PersistOp> ops) {
         List<BalanceWrite> balOps = new ArrayList<>();
         List<AuditWrite> auditOps = new ArrayList<>();

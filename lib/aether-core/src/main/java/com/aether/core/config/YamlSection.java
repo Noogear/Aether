@@ -1,5 +1,6 @@
 package com.aether.core.config;
 
+import net.kyori.adventure.key.Key;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -11,7 +12,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Immutable, zero-reflection YAML 1.2 section view with dot-path navigation and typed accessors.
+ * Immutable, zero-reflection YAML section view backed by Paper's bundled SnakeYAML 2.2 with dot-path navigation.
  */
 public final class YamlSection {
 
@@ -68,6 +69,16 @@ public final class YamlSection {
             throw new IllegalArgumentException("Missing required config string at '" + path + "'");
         }
         return value.toString();
+    }
+
+    /** Parses an Adventure {@link Key} (defaults to {@code minecraft:} if no namespace is present). */
+    public @Nullable Key keyValue(String path, @Nullable Key defaultValue) {
+        Object value = resolve(path);
+        if (value == null) {
+            return defaultValue;
+        }
+        String raw = value.toString().strip();
+        return raw.isEmpty() ? defaultValue : Key.key(raw);
     }
 
     public int intValue(String path, int defaultValue) {

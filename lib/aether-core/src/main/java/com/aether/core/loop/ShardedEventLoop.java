@@ -172,6 +172,9 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             task.run();
         } catch (Throwable failure) {
             errorHandler.accept(failure);
+            if (failure instanceof Error err) {
+                throw err;
+            }
         }
     }
 }

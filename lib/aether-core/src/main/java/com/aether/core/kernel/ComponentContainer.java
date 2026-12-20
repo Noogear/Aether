@@ -67,7 +67,12 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
 
     public <T> ResourceScope.Registration registerScoped(Class<T> type, T instance, ResourceScope ownerScope) {
         register(type, instance);
-        return ownerScope.register(() -> services.remove(type, instance));
+        return ownerScope.register(() -> {
+            services.remove(type, instance);
+            if (instance instanceof Reloadable reloadable) {
+                removeReloadable(reloadable);
+            }
+        });
     }
 
     @Override
@@ -120,28 +125,34 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
             snapshot = List.copyOf(reloadables);
         }
         List<Reloadable.Prepared> prepared = new ArrayList<>(snapshot.size());
-        List<String> errors = new ArrayList<>();
         for (Reloadable item : snapshot) {
             try {
                 prepared.add(item.prepareReload());
             } catch (Throwable failure) {
-                errors.add(item.reloadName() + ": " + failure.getMessage());
                 abortPrepared(prepared);
-                return new ReloadReport.Failure("prepare", List.copyOf(errors), System.nanoTime() - startNanos);
+                if (failure instanceof Error err) throw err;
+                return new ReloadReport.Failure("prepare", List.of(item.reloadName() + ": " + failure.getMessage()), System.nanoTime() - startNanos);
             }
         }
+        List<String> errors = commitPrepared(snapshot, prepared);
+        long elapsed = System.nanoTime() - startNanos;
+        return errors.isEmpty()
+                ? new ReloadReport.Success(prepared.size(), elapsed)
+                : new ReloadReport.Failure("commit", List.copyOf(errors), elapsed);
+    }
+
+    private List<String> commitPrepared(List<Reloadable> snapshot, List<Reloadable.Prepared> prepared) {
+        List<String> errors = new ArrayList<>();
         for (int i = 0; i < prepared.size(); i++) {
             try {
                 prepared.get(i).commit();
             } catch (Throwable failure) {
                 errors.add(snapshot.get(i).reloadName() + ": " + failure.getMessage());
                 errorHandler.accept(failure);
+                if (failure instanceof Error err) throw err;
             }
         }
-        long elapsed = System.nanoTime() - startNanos;
-        return errors.isEmpty()
-                ? new ReloadReport.Success(prepared.size(), elapsed)
-                : new ReloadReport.Failure("commit", List.copyOf(errors), elapsed);
+        return errors;
     }
 
     @Override
@@ -185,6 +196,9 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
             lifecycle.onStop();
         } catch (Throwable failure) {
             errorHandler.accept(failure);
+            if (failure instanceof Error err) {
+                throw err;
+            }
         }
     }
 
@@ -194,6 +208,9 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
                 prepared.get(i).abort();
             } catch (Throwable failure) {
                 errorHandler.accept(failure);
+                if (failure instanceof Error err) {
+                    throw err;
+                }
             }
         }
     }
@@ -206,6 +223,17 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
                 }
             }
             reloadables.add(reloadable);
+        }
+    }
+
+    private void removeReloadable(Reloadable reloadable) {
+        synchronized (reloadables) {
+            for (int i = reloadables.size() - 1; i >= 0; i--) {
+                if (reloadables.get(i) == reloadable) {
+                    reloadables.remove(i);
+                    return;
+                }
+            }
         }
     }
 
