@@ -6,6 +6,8 @@ import io.papermc.paper.adventure.PaperAdventure;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -58,6 +60,24 @@ final class SceneMetadataDiff {
         if (value != null) to.set(type, value);
     }
 
+    static @Nullable List<Packet<? super ClientGamePacketListener>> buildNodeDiffBatch(
+            int entityId, double x, double y, double z, float yaw, float pitch, SceneSpec prev, SceneSpec next
+    ) {
+        ClientboundSetEntityDataPacket metaDiff = buildMetadataDiffPacket(entityId, prev, next);
+        var scaleDiff = SceneActorCodec.buildScaleDiffPacket(entityId, prev, next);
+        ClientboundSetEquipmentPacket equipDiff = SceneActorCodec.hasHeadRotation(next)
+                ? buildEquipmentDiffPacket(entityId, SceneActorCodec.equipmentOf(prev), SceneActorCodec.equipmentOf(next))
+                : null;
+        boolean moved = !prev.localOffset().equals(next.localOffset());
+        if (!moved && metaDiff == null && scaleDiff == null && equipDiff == null) return null;
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(4);
+        if (moved) SceneMetadataCodec.appendMovePackets(entityId, x, y, z, yaw, pitch, null, true, next, batch);
+        if (metaDiff != null) batch.add(metaDiff);
+        if (scaleDiff != null) batch.add(scaleDiff);
+        if (equipDiff != null) batch.add(equipDiff);
+        return batch;
+    }
+
     static @Nullable ClientboundSetEntityDataPacket buildMetadataDiffPacket(
             int entityId,
             SceneSpec prev,
@@ -69,7 +89,8 @@ final class SceneMetadataDiff {
             case SceneSpec.ItemNode nextItem -> diffItemDisplay((SceneSpec.ItemNode) prev, nextItem, diff);
             case SceneSpec.BlockNode nextBlock -> diffBlockDisplay((SceneSpec.BlockNode) prev, nextBlock, diff);
             case SceneSpec.HitboxNode nextBox -> diffHitbox((SceneSpec.HitboxNode) prev, nextBox, diff);
-            case SceneSpec.MobNode nextMob -> diffMob((SceneSpec.MobNode) prev, nextMob, diff);
+            case SceneSpec.MobNode nextMob -> SceneActorCodec.diffMob((SceneSpec.MobNode) prev, nextMob, diff);
+            case SceneSpec.MannequinNode nextM -> SceneActorCodec.diffMannequin((SceneSpec.MannequinNode) prev, nextM, diff);
         }
         return diff.isEmpty() ? null : new ClientboundSetEntityDataPacket(entityId, diff);
     }
@@ -173,20 +194,6 @@ final class SceneMetadataDiff {
         }
         if (prev.responsive() != next.responsive()) {
             out.add(new DataValue<>(ID_INTERACTION_RESPONSE, EntityDataSerializers.BOOLEAN, next.responsive()));
-        }
-    }
-
-    private static void diffMob(SceneSpec.MobNode prev, SceneSpec.MobNode next, List<DataValue<?>> out) {
-        byte nextFlags = mobFlags(next);
-        if (mobFlags(prev) != nextFlags) {
-            out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, nextFlags));
-        }
-        if (!Objects.equals(prev.customName(), next.customName())) {
-            out.add(new DataValue<>(ID_CUSTOM_NAME, EntityDataSerializers.OPTIONAL_COMPONENT,
-                    next.customName() != null ? Optional.of(PaperAdventure.asVanilla(next.customName())) : Optional.empty()));
-        }
-        if (prev.customNameVisible() != next.customNameVisible()) {
-            out.add(new DataValue<>(ID_CUSTOM_NAME_VISIBLE, EntityDataSerializers.BOOLEAN, next.customNameVisible()));
         }
     }
 

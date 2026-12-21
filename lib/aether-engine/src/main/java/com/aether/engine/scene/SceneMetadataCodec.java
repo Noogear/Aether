@@ -81,7 +81,9 @@ final class SceneMetadataCodec {
     static boolean requiresPerViewerLocale(SceneSpec spec) {
         return switch (spec) {
             case SceneSpec.TextNode text -> containsTranslatable(text.text());
-            case SceneSpec.MobNode mob -> containsTranslatable(mob.customName());
+            case SceneSpec.MobNode mob -> containsTranslatable(mob.profile().customName());
+            case SceneSpec.MannequinNode m -> containsTranslatable(m.style().customName())
+                    || containsTranslatable(m.style().description());
             case SceneSpec.ItemNode ignored -> false;
             case SceneSpec.BlockNode ignored -> false;
             case SceneSpec.HitboxNode ignored -> false;
@@ -108,9 +110,12 @@ final class SceneMetadataCodec {
                 pitch, yaw, nmsEntityType(spec), 0, Vec3.ZERO, yaw
         ));
         out.add(buildMetadataPacket(entityId, spec));
-        if (spec instanceof SceneSpec.MobNode mob) {
+        if (SceneActorCodec.hasHeadRotation(spec)) {
             out.add(buildRotateHeadPacket(entityId, yaw));
-            if (!mob.equipment().isEmpty()) out.add(buildEquipmentPacket(entityId, mob.equipment()));
+            var scalePkt = SceneActorCodec.buildInitialScalePacket(entityId, spec);
+            if (scalePkt != null) out.add(scalePkt);
+            var equipment = SceneActorCodec.equipmentOf(spec);
+            if (!equipment.isEmpty()) out.add(buildEquipmentPacket(entityId, equipment));
         }
     }
 
@@ -120,7 +125,7 @@ final class SceneMetadataCodec {
             SceneSpec spec, List<Packet<? super ClientGamePacketListener>> out
     ) {
         out.add(buildStepPacket(entityId, anchorX, anchorY, anchorZ, yaw, pitch, delta, rotChanged, spec.localOffset()));
-        if (spec instanceof SceneSpec.MobNode && (delta == null || rotChanged)) {
+        if (SceneActorCodec.hasHeadRotation(spec) && (delta == null || rotChanged)) {
             out.add(buildRotateHeadPacket(entityId, yaw));
         }
     }
@@ -149,7 +154,8 @@ final class SceneMetadataCodec {
             case SceneSpec.ItemNode item -> encodeItemDisplay(item, values);
             case SceneSpec.BlockNode block -> encodeBlockDisplay(block, values);
             case SceneSpec.HitboxNode box -> encodeHitbox(box, values);
-            case SceneSpec.MobNode mob -> encodeMob(mob, values);
+            case SceneSpec.MobNode mob -> SceneActorCodec.encodeMob(mob, values);
+            case SceneSpec.MannequinNode mannequin -> SceneActorCodec.encodeMannequin(mannequin, values);
         }
         return new ClientboundSetEntityDataPacket(entityId, values);
     }
@@ -182,8 +188,6 @@ final class SceneMetadataCodec {
         return (byte) ((s.shadow() ? Display.TextDisplay.FLAG_SHADOW : 0) | (s.seeThrough() ? Display.TextDisplay.FLAG_SEE_THROUGH : 0));
     }
 
-    static byte mobFlags(SceneSpec.MobNode mob) { return (byte) ((mob.invisible() ? 0x20 : 0) | (mob.glowing() ? 0x40 : 0)); }
-
     static byte billboardId(org.bukkit.entity.Display.Billboard billboard) {
         return switch (billboard) {
             case FIXED -> (byte) 0;
@@ -213,11 +217,14 @@ final class SceneMetadataCodec {
             case SceneSpec.ItemNode ignored -> EntityTypes.ITEM_DISPLAY;
             case SceneSpec.BlockNode ignored -> EntityTypes.BLOCK_DISPLAY;
             case SceneSpec.HitboxNode ignored -> EntityTypes.INTERACTION;
-            case SceneSpec.MobNode mob -> {
-                EntityType<?> resolved = EngineInternals.nmsEntityType(mob.entityType());
-                yield resolved != null ? resolved : EntityTypes.ARMOR_STAND;
-            }
+            case SceneSpec.MobNode mob -> resolveNmsMob(mob.entityType());
+            case SceneSpec.MannequinNode ignored -> EntityTypes.MANNEQUIN;
         };
+    }
+
+    private static EntityType<?> resolveNmsMob(org.bukkit.entity.EntityType bukkitType) {
+        EntityType<?> resolved = EngineInternals.nmsEntityType(bukkitType);
+        return resolved != null ? resolved : EntityTypes.ARMOR_STAND;
     }
 
     private static void encodeDisplayCommon(SceneSpec.DisplayTransform t, List<DataValue<?>> out) {
@@ -256,15 +263,6 @@ final class SceneMetadataCodec {
         out.add(new DataValue<>(ID_INTERACTION_WIDTH, EntityDataSerializers.FLOAT, box.width()));
         out.add(new DataValue<>(ID_INTERACTION_HEIGHT, EntityDataSerializers.FLOAT, box.height()));
         out.add(new DataValue<>(ID_INTERACTION_RESPONSE, EntityDataSerializers.BOOLEAN, box.responsive()));
-    }
-
-    private static void encodeMob(SceneSpec.MobNode mob, List<DataValue<?>> out) {
-        out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, mobFlags(mob)));
-        out.add(new DataValue<>(ID_CUSTOM_NAME, EntityDataSerializers.OPTIONAL_COMPONENT,
-                mob.customName() != null ? Optional.of(PaperAdventure.asVanilla(mob.customName())) : Optional.empty()));
-        out.add(new DataValue<>(ID_CUSTOM_NAME_VISIBLE, EntityDataSerializers.BOOLEAN, mob.customNameVisible()));
-        out.add(new DataValue<>(ID_SILENT, EntityDataSerializers.BOOLEAN, true));
-        out.add(new DataValue<>(ID_NO_GRAVITY, EntityDataSerializers.BOOLEAN, true));
     }
 
     private static ClientboundSetEquipmentPacket buildEquipmentPacket(

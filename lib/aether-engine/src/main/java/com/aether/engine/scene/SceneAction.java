@@ -1,0 +1,126 @@
+package com.aether.engine.scene;
+
+import org.bukkit.inventory.EquipmentSlot;
+
+import java.util.Arrays;
+import java.util.Objects;
+
+/**
+ * Immutable one-shot protocol action pulses dispatched to live viewers via {@link SceneHandle#triggerAction}.
+ * Covers all MC 26.3 client entity animations without mutating persistent spawn state:
+ * hand/weapon swings, hurt animations, 50+ {@code EntityEvent} skeletal/effect statuses,
+ * critical/wake-up animations, and passenger mounting.
+ */
+public sealed interface SceneAction permits
+        SceneAction.Swing,
+        SceneAction.Hurt,
+        SceneAction.EntityEvent,
+        SceneAction.Animate,
+        SceneAction.Passengers {
+
+    /** MC 26.3 {@code SwingAnimationType} styles for {@link Swing}. */
+    enum SwingStyle {
+        DEFAULT,
+        WHACK,
+        STAB,
+        NONE
+    }
+
+    /** Remaining {@code ClientboundAnimatePacket} actions in MC 26.3. */
+    enum AnimationKind {
+        WAKE_UP,
+        CRITICAL_HIT,
+        MAGIC_CRITICAL_HIT
+    }
+
+    /** MC 26.3 {@code ClientboundSwingAnimationPacket} hand/weapon swing animation. */
+    record Swing(EquipmentSlot hand, SwingStyle style, int durationTicks) implements SceneAction {
+        public Swing {
+            Objects.requireNonNull(hand, "hand");
+            Objects.requireNonNull(style, "style");
+            durationTicks = Math.max(1, durationTicks);
+        }
+    }
+
+    /** {@code ClientboundHurtAnimationPacket} hurt flash &amp; directional tilt. */
+    record Hurt(float yaw) implements SceneAction {}
+
+    /** {@code ClientboundEntityEventPacket} covering all 50+ vanilla per-mob skeletal &amp; particle events. */
+    record EntityEvent(byte eventId) implements SceneAction {}
+
+    /** {@code ClientboundAnimatePacket} wake-up and critical hit particle animations. */
+    record Animate(AnimationKind kind) implements SceneAction {
+        public Animate {
+            Objects.requireNonNull(kind, "kind");
+        }
+    }
+
+    /** {@code ClientboundSetPassengersPacket} attaching or clearing passenger entity IDs on this node. */
+    record Passengers(int[] passengerEntityIds) implements SceneAction {
+        private static final int[] EMPTY = new int[0];
+
+        public Passengers {
+            Objects.requireNonNull(passengerEntityIds, "passengerEntityIds");
+            passengerEntityIds = passengerEntityIds.length == 0 ? EMPTY : passengerEntityIds.clone();
+        }
+
+        @Override
+        public int[] passengerEntityIds() {
+            return passengerEntityIds.length == 0 ? EMPTY : passengerEntityIds.clone();
+        }
+
+        int[] rawIds() {
+            return passengerEntityIds;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof Passengers other && Arrays.equals(this.passengerEntityIds, other.passengerEntityIds);
+        }
+
+        @Override
+        public int hashCode() {
+            return Arrays.hashCode(passengerEntityIds);
+        }
+    }
+
+    // Standard Swing factories
+    static Swing swingMainHand() { return new Swing(EquipmentSlot.HAND, SwingStyle.DEFAULT, 6); }
+    static Swing swingOffHand() { return new Swing(EquipmentSlot.OFF_HAND, SwingStyle.DEFAULT, 6); }
+    static Swing swing(EquipmentSlot hand, SwingStyle style, int durationTicks) { return new Swing(hand, style, durationTicks); }
+
+    // Hurt & Animate factories
+    static Hurt hurt() { return new Hurt(0.0F); }
+    static Hurt hurt(float yaw) { return new Hurt(yaw); }
+    static Animate wakeUp() { return new Animate(AnimationKind.WAKE_UP); }
+    static Animate criticalHit() { return new Animate(AnimationKind.CRITICAL_HIT); }
+    static Animate magicCriticalHit() { return new Animate(AnimationKind.MAGIC_CRITICAL_HIT); }
+
+    // Passengers factories
+    static Passengers mount(int... passengerEntityIds) { return new Passengers(passengerEntityIds); }
+    static Passengers dismountAll() { return new Passengers(new int[0]); }
+
+    // Common MC 26.3 EntityEvent skeletal & particle animation constants
+    static EntityEvent entityEvent(byte eventId) { return new EntityEvent(eventId); }
+    static EntityEvent death() { return new EntityEvent((byte) 3); }
+    static EntityEvent startAttacking() { return new EntityEvent((byte) 4); }
+    static EntityEvent stopAttacking() { return new EntityEvent((byte) 5); }
+    static EntityEvent tamingFailed() { return new EntityEvent((byte) 6); }
+    static EntityEvent tamingSucceeded() { return new EntityEvent((byte) 7); }
+    static EntityEvent shakeWetness() { return new EntityEvent((byte) 8); }
+    static EntityEvent eatGrass() { return new EntityEvent((byte) 10); }
+    static EntityEvent offerFlower() { return new EntityEvent((byte) 11); }
+    static EntityEvent villagerAngry() { return new EntityEvent((byte) 13); }
+    static EntityEvent villagerHappy() { return new EntityEvent((byte) 14); }
+    static EntityEvent witchMagic() { return new EntityEvent((byte) 15); }
+    static EntityEvent loveHearts() { return new EntityEvent((byte) 18); }
+    static EntityEvent armorStandWobble() { return new EntityEvent((byte) 32); }
+    static EntityEvent foxEat() { return new EntityEvent((byte) 45); }
+    static EntityEvent startRam() { return new EntityEvent((byte) 58); }
+    static EntityEvent endRam() { return new EntityEvent((byte) 59); }
+    static EntityEvent poof() { return new EntityEvent((byte) 60); }
+    static EntityEvent tendrilsShiver() { return new EntityEvent((byte) 61); }
+    static EntityEvent sonicCharge() { return new EntityEvent((byte) 62); }
+    static EntityEvent snifferDiggingSound() { return new EntityEvent((byte) 63); }
+    static EntityEvent armadilloPeek() { return new EntityEvent((byte) 64); }
+}

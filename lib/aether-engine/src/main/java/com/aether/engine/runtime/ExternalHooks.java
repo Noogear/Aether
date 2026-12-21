@@ -3,7 +3,7 @@ package com.aether.engine.runtime;
 import org.bukkit.Bukkit;
 
 /**
- * Single authoritative runtime availability probe for the five confirmed soft-integrated external
+ * Single authoritative runtime availability probe for the confirmed soft-integrated external
  * plugins (zero reflection, safe in headless unit tests where {@code Bukkit.getServer()} is null).
  */
 public enum ExternalHooks {
@@ -11,7 +11,8 @@ public enum ExternalHooks {
     PLACEHOLDER_API("PlaceholderAPI"),
     LUCK_PERMS("LuckPerms"),
     BLUE_MAP("BlueMap"),
-    VAULT("Vault");
+    VAULT("Vault"),
+    SKINS_RESTORER("SkinsRestorer");
 
     private final String pluginName;
 

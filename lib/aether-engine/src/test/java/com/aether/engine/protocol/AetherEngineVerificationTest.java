@@ -105,7 +105,8 @@ final class AetherEngineVerificationTest {
                 "io.netty.",
                 "it.unimi.dsi.fastutil.",
                 "com.github.benmanes.caffeine.",
-                "net.momirealms.craftengine."
+                "net.momirealms.craftengine.",
+                "net.skinsrestorer."
         ));
         GUARD.assertNoDependencyOn(List.of(
                 "com.github.retrooper.packetevents.",

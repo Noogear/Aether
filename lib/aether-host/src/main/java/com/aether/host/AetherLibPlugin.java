@@ -16,6 +16,7 @@ import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.runtime.ExternalHooks;
 import com.aether.engine.scene.ParticleFx;
 import com.aether.engine.scene.SceneEngine;
+import com.aether.engine.skin.SkinService;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
@@ -76,7 +77,7 @@ public final class AetherLibPlugin extends AetherPlugin {
 
             registerProtocolAndSceneEngines(ctx, loops);
             registerHudAndGameplayServices(ctx, io);
-            registerExternalHooks(ctx);
+            registerExternalHooks(ctx, io);
             registerAdminCommands(loops);
             getSLF4JLogger().info("AetherLib V3 host online (engine shards={}, hooks={})", loops.workerCount(), formatHookSummary());
         }
@@ -132,10 +133,11 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.register(ManagedBlockService.class, managedBlocks);
         }
 
-        private void registerExternalHooks(ComponentContext ctx) {
+        private void registerExternalHooks(ComponentContext ctx, BackgroundIoExecutor io) {
             CraftEngineHook.install(
                     AetherLibPlugin.this, ctx.get(ItemRegistry.class), ctx.get(BlockRegistry.class), ctx.scope()
             );
+            ctx.register(SkinService.class, ctx.scope().own(new SkinService(AetherLibPlugin.this, io)));
             PlaceholderService placeholders = ctx.scope().own(new PlaceholderService());
             ctx.register(PlaceholderService.class, placeholders);
             PlaceholderApiHook.install(AetherLibPlugin.this, placeholders, ctx.scope());

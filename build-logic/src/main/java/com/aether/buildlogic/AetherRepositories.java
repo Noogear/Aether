@@ -17,6 +17,7 @@ final class AetherRepositories {
             "https://repo.momirealms.net/releases/",
             "https://repo.extendedclip.com/releases/",
             "https://repo.bluecolored.de/releases/",
+            "https://repo.codemc.org/repository/maven-public/",
             "https://jitpack.io"
     );
 

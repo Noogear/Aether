@@ -199,10 +199,9 @@ final class SceneEngineTest {
             });
             try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet())) {
                 SceneSpec.TextNode title = SceneSpec.TextNode.simple(Component.text("Static Title"));
-                SceneSpec.MobNode pet = new SceneSpec.MobNode(
+                SceneSpec.MobNode pet = SceneSpec.MobNode.simple(
                         EntityType.ALLAY, new Vector3f(0.0F, 0.0F, 0.0F),
-                        Component.text("Buddy"), true, false, false,
-                        Map.of(), interaction -> {}
+                        Component.text("Buddy"), true, Map.of(), interaction -> {}
                 );
 
                 // Spawn with custom 80-block radius (larger than default 48)
@@ -237,11 +236,7 @@ final class SceneEngineTest {
                 ItemStack sword = CraftItemStack.asBukkitMirror(
                         new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND_SWORD), 1, DataComponentPatch.EMPTY)
                 );
-                handle.updateNode(1, new SceneSpec.MobNode(
-                        EntityType.ALLAY, new Vector3f(0.0F, 0.0F, 0.0F),
-                        Component.text("Buddy"), true, false, false,
-                        Map.of(EquipmentSlot.HAND, sword), pet.interactionHandler()
-                ));
+                handle.updateNode(1, pet.withEquipment(Map.of(EquipmentSlot.HAND, sword)));
                 assertTrue(delivery.hasEvent(playerAId, "broadcast-single", ClientboundSetEquipmentPacket.class));
 
                 // 5. Player B enters chunk (12, 0) at x=200 (far from scene at x=8) -> not visible yet

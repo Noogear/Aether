@@ -16,10 +16,12 @@ dependencies {
     compileOnly(libs.caffeine)
     compileOnly(libs.craftengine.core)
     compileOnly(libs.craftengine.bukkit)
+    compileOnly(libs.skinsrestorer.api)
 
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)
     testImplementation(libs.fastutil)
     testImplementation(libs.caffeine)
     testImplementation(libs.snakeyaml)
+    testImplementation(libs.skinsrestorer.api)
 }

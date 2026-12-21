@@ -26,6 +26,7 @@ placeholderApi = "2.11.6"
 luckperms = "5.5"
 bluemap = "2.7.4"
 vault = "1.7.1"
+skinsRestorer = "15.12.6"
 
 # Quality, testing & benchmarking
 junit = "5.11.4"
@@ -64,6 +65,7 @@ placeholderapi = { module = "me.clip:placeholderapi", version.ref = "placeholder
 luckperms-api = { module = "net.luckperms:api", version.ref = "luckperms" }
 bluemap-api = { module = "de.bluecolored:bluemap-api", version.ref = "bluemap" }
 vault-api = { module = "com.github.MilkBowl:VaultAPI", version.ref = "vault" }
+skinsrestorer-api = { module = "net.skinsrestorer:skinsrestorer-api", version.ref = "skinsRestorer" }
 
 # Test & Benchmark
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }

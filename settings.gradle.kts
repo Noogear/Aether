@@ -16,6 +16,7 @@ dependencyResolutionManagement {
         maven("https://repo.momirealms.net/releases/")
         maven("https://repo.extendedclip.com/releases/")
         maven("https://repo.bluecolored.de/releases/")
+        maven("https://repo.codemc.org/repository/maven-public/")
         maven("https://jitpack.io")
     }
 }

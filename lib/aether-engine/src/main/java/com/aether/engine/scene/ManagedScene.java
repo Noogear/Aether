@@ -9,7 +9,6 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
-import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.util.Mth;
@@ -62,14 +61,9 @@ final class ManagedScene implements SceneHandle {
     private volatile @Nullable Predicate<Player> visibilityFilter;
 
     ManagedScene(SceneEngine engine, World world, Pose pose, int[] entityIds, SceneSpec[] nodes, double viewRadiusBlocks) {
-        this.engine = engine;
-        this.world = world;
-        this.worldId = world.getUID();
-        this.x = pose.x();
-        this.y = pose.y();
-        this.z = pose.z();
-        this.yaw = pose.yaw();
-        this.pitch = pose.pitch();
+        this.engine = engine; this.world = world; this.worldId = world.getUID();
+        this.x = pose.x(); this.y = pose.y(); this.z = pose.z();
+        this.yaw = pose.yaw(); this.pitch = pose.pitch();
         this.entityIds = entityIds;
         this.entityUuids = new UUID[entityIds.length];
         this.nodeLocalized = new boolean[nodes.length];
@@ -120,32 +114,22 @@ final class ManagedScene implements SceneHandle {
         return true;
     }
 
-    boolean tryRemoveViewer(UUID playerId) {
-        return viewers.remove(playerId) != null;
-    }
+    boolean tryRemoveViewer(UUID playerId) { return viewers.remove(playerId) != null; }
 
     List<ViewerEntry> drainViewers() {
         List<ViewerEntry> drained = new ArrayList<>(viewers.size());
-        for (UUID id : viewers.keySet()) {
-            ViewerEntry removed = viewers.remove(id);
-            if (removed != null) drained.add(removed);
-        }
+        for (UUID id : viewers.keySet()) { ViewerEntry r = viewers.remove(id); if (r != null) drained.add(r); }
         return drained;
     }
 
-    boolean canSeeAt(Player player, double px, double pz) {
-        return checkVisibility(player, px, pz, viewRadiusSq);
-    }
+    boolean canSeeAt(Player player, double px, double pz) { return checkVisibility(player, px, pz, viewRadiusSq); }
 
     /** Applies {@link #EXIT_HYSTERESIS_BLOCKS} cushion to prevent boundary spawn/despawn thrashing. */
-    boolean canRetainViewerAt(Player player, double px, double pz) {
-        return checkVisibility(player, px, pz, exitRadiusSq);
-    }
+    boolean canRetainViewerAt(Player player, double px, double pz) { return checkVisibility(player, px, pz, exitRadiusSq); }
 
     private boolean checkVisibility(Player player, double px, double pz, double maxDistSq) {
         if (!alive.get() || !player.isOnline()) return false;
-        double dx = px - this.x;
-        double dz = pz - this.z;
+        double dx = px - this.x, dz = pz - this.z;
         if (dx * dx + dz * dz > maxDistSq) return false;
         Predicate<Player> filter = this.visibilityFilter;
         return filter == null || filter.test(player);
@@ -159,9 +143,7 @@ final class ManagedScene implements SceneHandle {
         }
     }
 
-    void appendRemoveIds(IntArrayList out) {
-        for (int id : entityIds) out.add(id);
-    }
+    void appendRemoveIds(IntArrayList out) { for (int id : entityIds) out.add(id); }
 
     @Override
     @TickThreadOnly
@@ -203,19 +185,46 @@ final class ManagedScene implements SceneHandle {
         Objects.requireNonNull(nextSpec, "nextSpec");
         if (!alive.get()) return;
         engine.ensureWorldTickThread(world, x, z);
-        if (index < 0 || index >= nodes.length) {
-            throw new IndexOutOfBoundsException("Node index " + index + " out of bounds for " + nodes.length);
-        }
+        checkNodeIndex(index);
         SceneSpec prev = nodes[index];
-        if (prev.getClass() != nextSpec.getClass()) {
-            throw new IllegalArgumentException("Cannot change node type from " + prev.getClass().getSimpleName());
-        }
+        validateSameNodeType(prev, nextSpec);
         nodes[index] = nextSpec;
         boolean localized = SceneMetadataCodec.requiresPerViewerLocale(nextSpec);
         nodeLocalized[index] = localized;
         recomputeAnyLocalized();
         updateInteractionRoute(entityIds[index], prev.interactionHandler(), nextSpec.interactionHandler());
         broadcastNodeDiff(index, prev, nextSpec, localized);
+    }
+
+    @Override
+    @TickThreadOnly
+    public void triggerAction(int index, SceneAction action) {
+        Objects.requireNonNull(action, "action");
+        if (!alive.get()) return;
+        engine.ensureWorldTickThread(world, x, z);
+        checkNodeIndex(index);
+        if (viewers.isEmpty()) return;
+        engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityIds[index], action), false);
+    }
+
+    @Override
+    @TickThreadOnly
+    public void triggerActions(int index, List<SceneAction> actions) {
+        Objects.requireNonNull(actions, "actions");
+        if (!alive.get() || actions.isEmpty()) return;
+        engine.ensureWorldTickThread(world, x, z);
+        checkNodeIndex(index);
+        if (viewers.isEmpty()) return;
+        int entityId = entityIds[index];
+        if (actions.size() == 1) {
+            engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityId, actions.get(0)), false);
+            return;
+        }
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(actions.size());
+        for (int i = 0, n = actions.size(); i < n; i++) {
+            batch.add(NativeEntityAccessors.buildActionPacket(entityId, Objects.requireNonNull(actions.get(i), "action")));
+        }
+        engine.delivery().broadcastBundle(viewers.values(), batch, false);
     }
 
     @Override
@@ -227,15 +236,13 @@ final class ManagedScene implements SceneHandle {
     }
 
     @Override
-    public void close() {
-        if (alive.compareAndSet(true, false)) engine.destroyScene(this);
-    }
+    public void close() { if (alive.compareAndSet(true, false)) engine.destroyScene(this); }
 
     void broadcastMoveTo(List<ViewerEntry> targets, @Nullable VecDelta delta, boolean rotChanged) {
         if (targets.isEmpty()) return;
         double sx = this.x, sy = this.y, sz = this.z;
         float syaw = this.yaw, spitch = this.pitch;
-        if (nodes.length == 1 && !(nodes[0] instanceof SceneSpec.MobNode)) {
+        if (nodes.length == 1 && !SceneActorCodec.hasHeadRotation(nodes[0])) {
             engine.delivery().broadcastSingle(targets,
                     SceneMetadataCodec.buildStepPacket(entityIds[0], sx, sy, sz, syaw, spitch, delta, rotChanged, nodes[0].localOffset()), false);
             return;
@@ -248,12 +255,7 @@ final class ManagedScene implements SceneHandle {
     }
 
     private void recomputeAnyLocalized() {
-        for (boolean flag : nodeLocalized) {
-            if (flag) {
-                this.anyLocalized = true;
-                return;
-            }
-        }
+        for (boolean flag : nodeLocalized) { if (flag) { this.anyLocalized = true; return; } }
         this.anyLocalized = false;
     }
 
@@ -265,32 +267,28 @@ final class ManagedScene implements SceneHandle {
 
     private void broadcastNodeDiff(int index, SceneSpec prev, SceneSpec next, boolean localized) {
         if (viewers.isEmpty()) return;
-        Collection<ViewerEntry> targets = viewers.values();
-
-        int entityId = entityIds[index];
-        ClientboundSetEntityDataPacket metaDiff = SceneMetadataDiff.buildMetadataDiffPacket(entityId, prev, next);
-        ClientboundSetEquipmentPacket equipDiff = (next instanceof SceneSpec.MobNode nextMob)
-                ? SceneMetadataDiff.buildEquipmentDiffPacket(entityId, ((SceneSpec.MobNode) prev).equipment(), nextMob.equipment())
-                : null;
-        boolean offsetChanged = !prev.localOffset().equals(next.localOffset());
-
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(3);
-        if (offsetChanged) SceneMetadataCodec.appendMovePackets(entityId, x, y, z, yaw, pitch, null, true, next, batch);
-        if (metaDiff != null) batch.add(metaDiff);
-        if (equipDiff != null) batch.add(equipDiff);
-        dispatchDiffPackets(targets, batch, localized && metaDiff != null);
+        List<Packet<? super ClientGamePacketListener>> batch =
+                SceneMetadataDiff.buildNodeDiffBatch(entityIds[index], x, y, z, yaw, pitch, prev, next);
+        if (batch == null || batch.isEmpty()) return;
+        boolean hasMeta = false;
+        for (int i = 0, n = batch.size(); i < n; i++) {
+            if (batch.get(i) instanceof ClientboundSetEntityDataPacket) { hasMeta = true; break; }
+        }
+        boolean useLocalized = localized && hasMeta;
+        if (batch.size() == 1) engine.delivery().broadcastSingle(viewers.values(), batch.get(0), useLocalized);
+        else engine.delivery().broadcastBundle(viewers.values(), batch, useLocalized);
     }
 
-    private void dispatchDiffPackets(
-            Collection<ViewerEntry> targets,
-            List<Packet<? super ClientGamePacketListener>> batch,
-            boolean useLocalized
-    ) {
-        if (batch.isEmpty()) return;
-        if (batch.size() == 1) {
-            engine.delivery().broadcastSingle(targets, batch.get(0), useLocalized);
-            return;
+    private static void validateSameNodeType(SceneSpec prev, SceneSpec next) {
+        if (prev.getClass() != next.getClass()) {
+            throw new IllegalArgumentException("Cannot change node type from " + prev.getClass().getSimpleName());
         }
-        engine.delivery().broadcastBundle(targets, batch, useLocalized);
+        if (prev instanceof SceneSpec.MobNode pm && next instanceof SceneSpec.MobNode nm && pm.entityType() != nm.entityType()) {
+            throw new IllegalArgumentException("Cannot change MobNode EntityType from " + pm.entityType() + " to " + nm.entityType());
+        }
+    }
+
+    private void checkNodeIndex(int index) {
+        if (index < 0 || index >= nodes.length) throw new IndexOutOfBoundsException("Node index " + index + " out of bounds for " + nodes.length);
     }
 }

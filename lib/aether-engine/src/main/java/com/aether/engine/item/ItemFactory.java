@@ -161,11 +161,19 @@ public final class ItemFactory {
 
     /** Configures a player head profile via Paper 26.3 {@code DataComponentTypes.PROFILE} (zero reflection). */
     public ItemFactory skullProfile(@Nullable UUID uuid, @Nullable String name, @Nullable String base64Texture) {
+        return skullProfile(uuid, name, base64Texture, null);
+    }
+
+    /** Configures a signed player head profile via Paper 26.3 {@code DataComponentTypes.PROFILE} (zero reflection). */
+    public ItemFactory skullProfile(
+            @Nullable UUID uuid, @Nullable String name, @Nullable String base64Texture, @Nullable String signature
+    ) {
         ResolvableProfile.Builder builder = ResolvableProfile.resolvableProfile();
         if (uuid != null) builder.uuid(uuid);
         if (name != null && !name.isBlank()) builder.name(name);
         if (base64Texture != null && !base64Texture.isBlank()) {
-            builder.addProperty(new ProfileProperty("textures", base64Texture));
+            String sig = (signature != null && !signature.isBlank()) ? signature : null;
+            builder.addProperty(new ProfileProperty("textures", base64Texture, sig));
         }
         stack.setData(DataComponentTypes.PROFILE, builder.build());
         return this;

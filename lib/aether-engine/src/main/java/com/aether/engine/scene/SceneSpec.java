@@ -1,6 +1,9 @@
 package com.aether.engine.scene;
 
 import com.aether.engine.protocol.VirtualInteraction;
+import com.aether.engine.scene.ActorAppearance.MannequinStyle;
+import com.aether.engine.scene.ActorAppearance.MobProfile;
+import com.aether.engine.skin.ResolvedSkin;
 import net.kyori.adventure.text.Component;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Display;
@@ -30,7 +33,8 @@ public sealed interface SceneSpec permits
         SceneSpec.ItemNode,
         SceneSpec.BlockNode,
         SceneSpec.HitboxNode,
-        SceneSpec.MobNode {
+        SceneSpec.MobNode,
+        SceneSpec.MannequinNode {
 
     Vector3fc ZERO_VEC = new Vector3f(0.0F, 0.0F, 0.0F);
     Vector3fc UNIT_SCALE = new Vector3f(1.0F, 1.0F, 1.0F);
@@ -143,28 +147,96 @@ public sealed interface SceneSpec permits
         }
     }
 
-    /** Native virtual entity node for pets, minions, and lightweight NPCs with optional equipment and click handler. */
+    /**
+     * Unified virtual mob/actor node supporting any MC 26.3 {@link EntityType}, pre-compiled
+     * {@link EntityStatePatch} base + overlay metadata, {@code Attributes.SCALE}, {@code Pose},
+     * ArmorStand 6-limb rigs, equipment, and click handlers.
+     */
     record MobNode(
             EntityType entityType,
             Vector3fc localOffset,
-            @Nullable Component customName,
-            boolean customNameVisible,
-            boolean invisible,
-            boolean glowing,
+            MobProfile profile,
+            @Nullable EntityStatePatch baseState,
+            @Nullable EntityStatePatch stateOverlay,
             Map<EquipmentSlot, ItemStack> equipment,
             @Nullable Consumer<VirtualInteraction> interactionHandler
     ) implements SceneSpec {
         public MobNode {
             Objects.requireNonNull(entityType, "entityType");
             Objects.requireNonNull(localOffset, "localOffset");
+            Objects.requireNonNull(profile, "profile");
             Objects.requireNonNull(equipment, "equipment");
-            if (!equipment.isEmpty()) {
-                EnumMap<EquipmentSlot, ItemStack> copy = new EnumMap<>(EquipmentSlot.class);
-                copy.putAll(equipment);
-                equipment = Collections.unmodifiableMap(copy);
-            } else {
-                equipment = Map.of();
+            if (baseState != null && baseState.entityType() != entityType) {
+                throw new IllegalArgumentException("baseState type " + baseState.entityType() + " != " + entityType);
             }
+            if (stateOverlay != null && stateOverlay.entityType() != entityType) {
+                throw new IllegalArgumentException("stateOverlay type " + stateOverlay.entityType() + " != " + entityType);
+            }
+            equipment = copyEquipment(equipment);
         }
+
+        public static MobNode simple(EntityType entityType, @Nullable Component customName) {
+            MobProfile p = customName != null ? MobProfile.DEFAULT.withCustomName(customName, true) : MobProfile.DEFAULT;
+            return new MobNode(entityType, ZERO_VEC, p, null, null, Map.of(), null);
+        }
+
+        public static MobNode simple(
+                EntityType entityType, Vector3fc localOffset, @Nullable Component customName,
+                boolean customNameVisible, Map<EquipmentSlot, ItemStack> equipment,
+                @Nullable Consumer<VirtualInteraction> interactionHandler
+        ) {
+            MobProfile p = MobProfile.DEFAULT.withCustomName(customName, customNameVisible);
+            return new MobNode(entityType, localOffset, p, null, null, equipment, interactionHandler);
+        }
+
+        public MobNode withProfile(MobProfile nextProfile) {
+            return new MobNode(entityType, localOffset, nextProfile, baseState, stateOverlay, equipment, interactionHandler);
+        }
+
+        public MobNode withOverlay(@Nullable EntityStatePatch nextOverlay) {
+            return new MobNode(entityType, localOffset, profile, baseState, nextOverlay, equipment, interactionHandler);
+        }
+
+        public MobNode withEquipment(Map<EquipmentSlot, ItemStack> nextEquipment) {
+            return new MobNode(entityType, localOffset, profile, baseState, stateOverlay, nextEquipment, interactionHandler);
+        }
+    }
+
+    /**
+     * Native MC 26.3 {@code MANNEQUIN} humanoid skin node delivering signed {@link ResolvedSkin}
+     * profiles directly through {@code SynchedEntityData} with zero {@code PlayerInfo} / tablist pollution.
+     */
+    record MannequinNode(
+            Vector3fc localOffset,
+            @Nullable ResolvedSkin skin,
+            MannequinStyle style,
+            Map<EquipmentSlot, ItemStack> equipment,
+            @Nullable Consumer<VirtualInteraction> interactionHandler
+    ) implements SceneSpec {
+        public MannequinNode {
+            Objects.requireNonNull(localOffset, "localOffset");
+            Objects.requireNonNull(style, "style");
+            Objects.requireNonNull(equipment, "equipment");
+            equipment = copyEquipment(equipment);
+        }
+
+        public MannequinNode withSkin(@Nullable ResolvedSkin nextSkin) {
+            return new MannequinNode(localOffset, nextSkin, style, equipment, interactionHandler);
+        }
+
+        public MannequinNode withStyle(MannequinStyle nextStyle) {
+            return new MannequinNode(localOffset, skin, nextStyle, equipment, interactionHandler);
+        }
+
+        public MannequinNode withEquipment(Map<EquipmentSlot, ItemStack> nextEquipment) {
+            return new MannequinNode(localOffset, skin, style, nextEquipment, interactionHandler);
+        }
+    }
+
+    private static Map<EquipmentSlot, ItemStack> copyEquipment(Map<EquipmentSlot, ItemStack> source) {
+        if (source.isEmpty()) return Map.of();
+        EnumMap<EquipmentSlot, ItemStack> copy = new EnumMap<>(EquipmentSlot.class);
+        copy.putAll(source);
+        return Collections.unmodifiableMap(copy);
     }
 }
