@@ -13,10 +13,10 @@ import org.jspecify.annotations.Nullable;
 import java.util.Objects;
 
 /**
- * Lean pre-compiled MiniMessage + {@code %...%} rich text template built directly on Adventure's
- * native {@link MiniMessage} (zero custom MiniMessage re-implementation):
+ * Pre-compiled MiniMessage and {@code %...%} rich text template built directly on Adventure's
+ * native {@link MiniMessage}:
  * <ul>
- *   <li>Static templates pre-render once at compile time for O(1) zero-allocation returns</li>
+ *   <li>Static templates pre-render once at compile time and return a cached {@link Component}</li>
  *   <li>Dynamic templates pre-rewrite {@code %...%} into synthetic MiniMessage tags ({@code <__ap0>}, ...)
  *       resolved via {@link LegacyTextConverter} to preserve full native Adventure styling while
  *       blocking tag injection</li>

@@ -34,8 +34,8 @@ import java.util.function.Consumer;
 /**
  * Folia-native, non-blocking, wave-throttled asynchronous world edit, template paste, and island reset engine.
  * Combines deadlock-free {@link AsyncChunkLease} overlap serialization, {@code chunksPerWave} throttling,
- * {@link AetherScheduler#runAtChunk}, zero-wrapper {@link ChunkSectionWriter}, Moonrise
- * {@link StarLightLightingProvider#starlight$serverRelightChunks}, and {@link PacketTransport} zero-copy fan-out.
+ * {@link AetherScheduler#runAtChunk}, direct {@link ChunkSectionWriter}, Moonrise
+ * {@link StarLightLightingProvider#starlight$serverRelightChunks}, and {@link PacketTransport} pooled fan-out.
  */
 @ThreadSafe
 public final class WorldEditEngine implements Listener, AutoCloseable {

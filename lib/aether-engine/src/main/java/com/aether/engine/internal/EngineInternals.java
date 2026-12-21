@@ -73,7 +73,7 @@ public final class EngineInternals {
         return resolved;
     }
 
-    /** Zero-copy read-only NMS unwrap when {@code stack} is a {@link CraftItemStack}. */
+    /** Direct read-only NMS unwrap when {@code stack} is a {@link CraftItemStack}. */
     public static ItemStack unwrapNmsItem(org.bukkit.inventory.@Nullable ItemStack stack) {
         if (stack == null || stack.isEmpty()) return ItemStack.EMPTY;
         return stack instanceof CraftItemStack ? CraftItemStack.unwrap(stack) : CraftItemStack.asNMSCopy(stack);

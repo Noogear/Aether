@@ -49,7 +49,7 @@ public final class YamlItemParser {
         return Objects.requireNonNull(spec);
     }
 
-    /** Parses an {@link ItemSpec} collecting all schema & Mojang Codec errors into {@code diagnostics}. */
+    /** Parses an {@link ItemSpec} collecting all schema and Mojang Codec errors into {@code diagnostics}. */
     public static @Nullable ItemSpec parse(YamlSection section, ConfigDiagnostics diagnostics) {
         return parse(section, diagnostics, ParseOptions.DEFAULT);
     }

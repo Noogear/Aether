@@ -30,7 +30,7 @@ public interface CustomItemProvider {
 
     /**
      * Whether this provider may match plain vanilla items carrying no component overrides.
-     * Returning {@code false} enables O(1) zero-allocation NMS empty-patch short-circuiting.
+     * Returning {@code false} allows skipping NMS empty-patch items in constant time.
      */
     default boolean matchesPlainItems() { return false; }
 

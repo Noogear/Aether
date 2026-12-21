@@ -14,7 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Immutable, zero-reflection YAML section view backed by Paper's bundled SnakeYAML 2.2 with
+ * Immutable YAML section view backed by Paper's bundled SnakeYAML 2.2 with
  * dot-path navigation, list-of-sections traversal, and 1-based {@link SourceSpan} tracking.
  */
 public final class YamlSection {

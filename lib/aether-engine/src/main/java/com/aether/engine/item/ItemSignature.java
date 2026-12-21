@@ -12,7 +12,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.Objects;
 
 /**
- * Immutable, zero-{@code ItemMeta}, count-independent item identity key backed by a detached
+ * Immutable, count-independent item identity key backed by a detached
  * MC 26.3 {@code net.minecraft.world.item.ItemStack} snapshot, Mojang's native
  * {@code hashItemAndComponents}/{@code isSameItemSameComponents}, and optional {@link ItemRegistry}
  * canonical custom item ID (e.g. {@code "craftengine:aether:relic"}, {@code "pets:fire_dragon"}).
@@ -68,7 +68,7 @@ public final class ItemSignature {
     public Material material() { return material; }
     public @Nullable String customItemId() { return customItemId; }
 
-    /** Zero-allocation match check against a Bukkit {@link ItemStack} ignoring stack count. */
+    /** Checks whether {@code stack} matches this signature, ignoring stack count. */
     @ZeroAlloc
     public boolean matches(@Nullable ItemStack candidate) {
         if (candidate == null || candidate.isEmpty() || candidate.getType() != material) return false;

@@ -7,7 +7,7 @@ import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 /**
  * Thin, injection-safe bridge delegating legacy {@code §}/{@code &}/{@code &#RRGGBB}
  * strings returned by third-party placeholders directly to Adventure's native
- * {@link LegacyComponentSerializer}, with a zero-serializer fast path for plain values.
+ * {@link LegacyComponentSerializer}, returning plain values directly without serializer overhead.
  */
 public final class LegacyTextConverter {
 

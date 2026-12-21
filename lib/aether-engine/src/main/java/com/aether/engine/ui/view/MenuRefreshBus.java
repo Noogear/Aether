@@ -13,7 +13,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Zero-polling topic-keyed {@link MenuSession} refresh bus.
+ * Event-driven, topic-keyed {@link MenuSession} refresh bus.
  * Coalesces bursts of domain topic updates into a single entity-thread refresh per open menu
  * session and automatically prunes closed sessions.
  */

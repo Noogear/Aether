@@ -27,7 +27,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * Zero-reflection Brigadier command registration helpers built directly on Paper 26.3's native
+ * Brigadier command registration helpers built directly on Paper 26.3's native
  * {@link LifecycleEvents#COMMANDS} and {@link Commands} APIs.
  * <p>
  * Note: For standard Minecraft argument types (online players, items, block/fine positions, worlds,

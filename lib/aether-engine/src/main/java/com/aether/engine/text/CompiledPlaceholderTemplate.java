@@ -13,7 +13,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Zero-regex, pre-compiled placeholder template with generation-stamped Handle Pinning,
+ * Pre-compiled placeholder template with generation-stamped handle pinning,
  * pre-deserialization value snapshots for diffing, and automatic {@link PlaceholderEvalScope}
  * deduplication. Supports {@code %ns_params%}, {@code %rel_ns_params%}, {@code %owner:ns_params%},
  * {@code %viewer:ns_params%}, and {@code %...:-default%}.

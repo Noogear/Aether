@@ -6,8 +6,8 @@ import org.jspecify.annotations.Nullable;
 import java.util.UUID;
 
 /**
- * Reusable zero-allocation pose carrier populated by {@link PlayerSpatialService#readPose(UUID, PlayerPose)}
- * on hot 20Hz ticks (pet gestures, jump impulses, shoulder follow) without heap allocation.
+ * Reusable mutable pose carrier populated by {@link PlayerSpatialService#readPose(UUID, PlayerPose)}
+ * on 20Hz ticks (pet gestures, jump impulses, shoulder follow) without allocating per read.
  */
 public final class PlayerPose {
 

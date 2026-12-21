@@ -5,13 +5,15 @@ import org.gradle.api.Project;
 import org.gradle.api.artifacts.VersionCatalogsExtension;
 import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.tasks.compile.JavaCompile;
+import org.gradle.api.tasks.javadoc.Javadoc;
 import org.gradle.api.tasks.testing.Test;
+import org.gradle.external.javadoc.StandardJavadocDocletOptions;
 import org.gradle.jvm.toolchain.JavaLanguageVersion;
 
 import java.util.List;
 
 /**
- * Aether V3 Java 25 zero-warning compilation & JUnit 5 convention (BUILD-03).
+ * Aether V3 Java 25 strict compilation and JUnit 5 convention (BUILD-03).
  */
 public final class Java25Convention implements Plugin<Project> {
 
@@ -32,6 +34,15 @@ public final class Java25Convention implements Plugin<Project> {
                     "-Xlint:all,-serial,-processing,-try,-classfile",
                     "-Werror"
             ));
+        });
+
+        project.getTasks().withType(Javadoc.class).configureEach(task -> {
+            var options = (StandardJavadocDocletOptions) task.getOptions();
+            options.setEncoding("UTF-8");
+            options.setCharSet("UTF-8");
+            options.setDocEncoding("UTF-8");
+            options.addStringOption("Xdoclint:all,-missing", "-quiet");
+            options.addBooleanOption("Xwerror", true);
         });
 
         var libs = project.getRootProject()

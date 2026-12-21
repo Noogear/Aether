@@ -25,9 +25,9 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
- * Zero-Bukkit-wrapper, aggregated pre-encoded fan-out particle geometry engine backed by NMS
- * {@link ClientboundLevelParticlesPacket}, Moonrise nearby-player buckets, recurrence/early-reject
- * geometry kernels, optional shard-offloaded emission, distance LOD, and pre-baked static shapes.
+ * Packet-based particle emitter backed by NMS {@link ClientboundLevelParticlesPacket}, Moonrise
+ * nearby-player buckets, recurrence and early-reject geometry kernels, optional shard-offloaded
+ * emission, distance LOD, and pre-baked static shapes.
  */
 @HotPath
 @RegionThreadOnly
@@ -178,7 +178,7 @@ public final class ParticleFx {
         return emitRing(world, cx, cy, cz, ringRadius, points, spec, false);
     }
 
-    /** Offloads ring geometry & encoding onto engine shard loops (automatically frame-coalesced). */
+    /** Offloads ring geometry and encoding onto engine shard loops (automatically frame-coalesced). */
     public int ringAsync(World world, double cx, double cy, double cz, double ringRadius, int points, ParticleSpec spec) {
         return emitRing(world, cx, cy, cz, ringRadius, points, spec, true);
     }
@@ -204,7 +204,7 @@ public final class ParticleFx {
         return emitLine(world, fx, fy, fz, tx, ty, tz, steps, spec, false);
     }
 
-    /** Offloads beam stepping & encoding onto engine shard loops (automatically frame-coalesced). */
+    /** Offloads beam stepping and encoding onto engine shard loops (automatically frame-coalesced). */
     public int lineAsync(World world, double fx, double fy, double fz, double tx, double ty, double tz, int steps, ParticleSpec spec) {
         return emitLine(world, fx, fy, fz, tx, ty, tz, steps, spec, true);
     }
@@ -219,7 +219,7 @@ public final class ParticleFx {
         return emitCloud(world, cx, cy, cz, radius, points, seed, spec, false);
     }
 
-    /** Offloads sphere cloud sampling & encoding onto engine shard loops. */
+    /** Offloads sphere cloud sampling and encoding onto engine shard loops. */
     public int jitterCloudAsync(World world, double cx, double cy, double cz, double radius, int points, long seed, ParticleSpec spec) {
         return emitCloud(world, cx, cy, cz, radius, points, seed, spec, true);
     }
@@ -234,7 +234,7 @@ public final class ParticleFx {
                 lodPoints -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, lodPoints, seed, opts, r > 32.0D));
     }
 
-    /** Pre-bakes a static horizontal ring into a reusable zero-encode {@link BakedParticleShape}. */
+    /** Pre-bakes a static horizontal ring into a reusable {@link BakedParticleShape}. */
     public BakedParticleShape bakeRing(double cx, double cy, double cz, double ringRadius, int points, ParticleSpec spec) {
         Objects.requireNonNull(spec, "spec");
         double r = Math.max(spec.viewRadius(), ringRadius + 16.0D);
@@ -243,7 +243,7 @@ public final class ParticleFx {
         return new BakedParticleShape(packets, cx, cy, cz, r, batch);
     }
 
-    /** Pre-bakes a static particle beam into a reusable zero-encode {@link BakedParticleShape}. */
+    /** Pre-bakes a static particle beam into a reusable {@link BakedParticleShape}. */
     public BakedParticleShape bakeLine(double fx, double fy, double fz, double tx, double ty, double tz, int steps, ParticleSpec spec) {
         Objects.requireNonNull(spec, "spec");
         double mx = (fx + tx) * 0.5D, my = (fy + ty) * 0.5D, mz = (fz + tz) * 0.5D;
@@ -253,7 +253,7 @@ public final class ParticleFx {
         return new BakedParticleShape(packets, mx, my, mz, r, batch);
     }
 
-    /** Pre-bakes a static spherical cloud into a reusable zero-encode {@link BakedParticleShape}. */
+    /** Pre-bakes a static spherical cloud into a reusable {@link BakedParticleShape}. */
     public BakedParticleShape bakeJitterCloud(double cx, double cy, double cz, double radius, int points, long seed, ParticleSpec spec) {
         Objects.requireNonNull(spec, "spec");
         double r = Math.max(spec.viewRadius(), radius + 16.0D);

@@ -31,9 +31,9 @@ import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
 /**
- * High-throughput directory scanner using single-stat {@link Files#walkFileTree}, parallel top-level
- * subdirectory traversal, zero-allocation work-stealing batch execution, and bounded-memory
- * streaming for very large (100k–10M+) YAML file sets (100% managed executors, zero naked threads).
+ * Directory scanner using single-stat {@link Files#walkFileTree}, parallel top-level
+ * subdirectory traversal, work-stealing batch execution, and bounded-memory
+ * streaming for very large YAML file sets on managed executors.
  */
 public final class ConfigDirectoryScanner {
 

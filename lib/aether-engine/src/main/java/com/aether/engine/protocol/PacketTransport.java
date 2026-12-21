@@ -21,9 +21,9 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Pure NMS + Netty packet transport for high-throughput virtual entities, scenes, particles, and chunk packets.
+ * NMS and Netty packet transport for virtual entities, scenes, particles, and chunk packets.
  * Provides shard-owned frame flush coalescing, automatic 4,096-packet bundle chunking, single-buffer
- * aggregated zero-copy fan-out, reusable pre-encoded frame handles, and locale-bucketed pre-encoding.
+ * aggregated slice fan-out, reusable pre-encoded frame handles, and locale-bucketed pre-encoding.
  * <p>
  * Note: For player-localized chat, ActionBar, Title, BossBar, and Sound, use Paper 26.3's native Adventure
  * {@code Audience} APIs (or {@code aether-engine.text.MessageCatalog}) rather than bypassing Adventure translation.

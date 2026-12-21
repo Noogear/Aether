@@ -37,7 +37,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Package-private zero-wrapper NMS {@link LevelChunkSection} writer, {@link BlockEntity} restorer,
+ * Package-private direct NMS {@link LevelChunkSection} writer, {@link BlockEntity} restorer,
  * and Anti-Xray-safe viewer notifier.
  */
 @RegionThreadOnly

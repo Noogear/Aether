@@ -42,7 +42,7 @@ public interface SceneHandle extends AutoCloseable {
     /** Moves all nodes with independent body yaw, pitch, and head yaw (zero redundant RotateHead when unchanged). */
     void move(double x, double y, double z, float bodyYaw, float pitch, float headYaw);
 
-    /** Rotates head yaw independently without moving or turning the entity body (zero-allocation single packet). */
+    /** Rotates head yaw independently without moving or turning the entity body. */
     void rotateHead(float headYaw);
 
     /** Applies an in-place metadata/equipment update to node {@code index} without respawning the entity. */

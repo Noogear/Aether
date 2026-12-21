@@ -29,7 +29,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * Package-private zero-reflection LuckPerms 5.5 backend for {@link PermissionService}.
+ * Package-private LuckPerms 5.5 backend for {@link PermissionService}.
  * Only classloaded when {@code ExternalHooks.LUCK_PERMS.isEnabled()} is true.
  */
 final class LuckPermsBridge implements PermissionService.Backend {

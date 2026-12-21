@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Zero-allocation O(K_nearby) player proximity queries backed directly by Moonrise {@link NearbyPlayers}.
+ * Proximity queries over nearby players backed directly by Moonrise {@link NearbyPlayers}.
  * Includes a conservative 1-chunk margin on bucket selection and falls back to world players for radii
  * exceeding Moonrise area buckets so edge or long-range viewers are never silently missed.
  */
@@ -30,7 +30,7 @@ public final class NearbyPlayerQuery {
 
     private static final int CHUNK_MARGIN_BLOCKS = 16;
 
-    /** Zero-allocation callback receiving matched nearby player and pre-computed squared Euclidean distance. */
+    /** Callback receiving a matched nearby player and pre-computed squared Euclidean distance. */
     @FunctionalInterface
     public interface PlayerDistanceConsumer {
         void accept(Player player, double distanceSq);

@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Package-private zero-reflection BlueMap 2.7.4 bridge.
+ * Package-private BlueMap 2.7.4 bridge.
  * Handles full {@code onEnable}/{@code onDisable}/{@code getInstance} lifecycle, replays pure
  * in-memory snapshots asynchronously with zero Bukkit world calls, and strips all managed marker
  * sets + unregisters listeners cleanly on {@link #close()}.

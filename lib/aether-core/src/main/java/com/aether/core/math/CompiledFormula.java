@@ -11,8 +11,7 @@ import java.util.function.ToDoubleFunction;
 
 /**
  * Immutable compiled math expression evaluated on flat RPN opcodes with compile-time constant folding
- * and a 6-deep branchless XMM shift-register stack guaranteeing true 0 B/op evaluation on fixed-arity
- * and pre-allocated-array overloads (verified by JMH {@code -prof gc}).
+ * and a 6-deep register stack avoiding heap allocation on fixed-arity and pre-allocated array overloads.
  */
 @ThreadSafe
 public final class CompiledFormula {
@@ -50,35 +49,35 @@ public final class CompiledFormula {
     public int maxStackDepth() { return maxStackDepth; }
     public int variableIndex(String name) { return variableNames.indexOf(Objects.requireNonNull(name, "name")); }
 
-    /** True 0 B/op fast path for constant (0-variable) formulas. */
+    /** Evaluates a constant (0-variable) formula directly. */
     @ZeroAlloc
     public double evaluateConstant() {
         requireAtMostVars(0);
         return constantOnly ? constantValue : evalWithScalars(0.0D, 0.0D, 0.0D);
     }
 
-    /** True 0 B/op fast path for constant or 1-variable formulas. */
+    /** Evaluates a constant or 1-variable formula directly. */
     @ZeroAlloc
     public double evaluate(double v0) {
         requireAtMostVars(1);
         return constantOnly ? constantValue : evalWithScalars(v0, 0.0D, 0.0D);
     }
 
-    /** True 0 B/op fast path for <= 2-variable formulas. */
+    /** Evaluates a formula with {@code <= 2} variables without map lookup. */
     @ZeroAlloc
     public double evaluate(double v0, double v1) {
         requireAtMostVars(2);
         return constantOnly ? constantValue : evalWithScalars(v0, v1, 0.0D);
     }
 
-    /** True 0 B/op fast path for <= 3-variable formulas. */
+    /** Evaluates a formula with {@code <= 3} variables without map lookup. */
     @ZeroAlloc
     public double evaluate(double v0, double v1, double v2) {
         requireAtMostVars(3);
         return constantOnly ? constantValue : evalWithScalars(v0, v1, v2);
     }
 
-    /** Zero-Map-lookup indexed evaluation (0 B/op when caller passes a pre-allocated {@code double[]}). */
+    /** Evaluates using indexed values without map lookup (caller may reuse a {@code double[]}). */
     @ZeroAlloc
     public double evaluate(double... indexedValues) {
         Objects.requireNonNull(indexedValues, "indexedValues");
@@ -90,7 +89,7 @@ public final class CompiledFormula {
         return constantOnly ? constantValue : evalWithArray(indexedValues);
     }
 
-    /** Zero-allocation evaluation for arbitrarily deep formulas ({@code maxStackDepth > 6}) using caller scratch. */
+    /** Evaluates arbitrarily deep formulas ({@code maxStackDepth > 6}) using caller-supplied scratch storage. */
     @ZeroAlloc
     public double evaluateInto(double[] indexedValues, double[] scratchStack) {
         Objects.requireNonNull(indexedValues, "indexedValues");

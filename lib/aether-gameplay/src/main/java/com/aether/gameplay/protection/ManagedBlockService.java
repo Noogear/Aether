@@ -32,7 +32,7 @@ import java.util.function.Function;
 
 /**
  * Unified protection &amp; lifecycle registry for plugin-managed blocks (e.g. chests, minions, shops)
- * and timed temporary blocks (e.g. skill ice walls/barriers) with zero-allocation chunk presence
+ * and timed temporary blocks (e.g. skill ice walls/barriers) with primitive chunk presence
  * filtering on high-frequency Bukkit events, monotonic overlap tokens, and crash recovery.
  */
 @ThreadSafe

@@ -15,7 +15,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
- * Hierarchical zero-global-state component container for AetherLib (root) and business plugins (children).
+ * Hierarchical component container for AetherLib (root) and business plugins (children).
  */
 @ThreadSafe
 public final class ComponentContainer implements ComponentContext, AutoCloseable {

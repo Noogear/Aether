@@ -25,10 +25,9 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
- * Managed asynchronous skin &amp; player-head resolution service combining Paper 26.3's native
- * {@code PaperFilledProfileCache} (zero-IO L0 reuse), unified positive/negative caching,
- * single-flight deduplication on {@link IoDomain#NETWORK} virtual threads, and zero-reflection
- * SkinsRestorer v15 integration.
+ * Managed asynchronous skin and player-head resolution service combining Paper 26.3's native
+ * {@code PaperFilledProfileCache} (in-memory L0 lookup), unified positive/negative caching,
+ * single-flight deduplication on {@link IoDomain#NETWORK} virtual threads, and SkinsRestorer v15 integration.
  */
 @ThreadSafe
 public final class SkinService implements AutoCloseable {
@@ -103,7 +102,7 @@ public final class SkinService implements AutoCloseable {
     public void invalidatePlayer(UUID playerId) { cache.invalidate(SkinCacheStore.playerKey(Objects.requireNonNull(playerId, "playerId"))); }
     public void clearCaches() { cache.clearAll(); }
 
-    /** Zero-IO synchronous fast path: static textures, live players, PaperFilledProfileCache, or local cache. */
+    /** Synchronous in-memory lookup: static textures, live players, PaperFilledProfileCache, or local cache. */
     public Optional<ResolvedSkin> resolveSync(SkinSource source, @Nullable Player contextPlayer) {
         Objects.requireNonNull(source, "source");
         return switch (source) {
@@ -115,7 +114,7 @@ public final class SkinService implements AutoCloseable {
         };
     }
 
-    /** Resolves {@code source} on L0 fast path or once on {@link IoDomain#NETWORK} virtual threads. */
+    /** Resolves {@code source} from in-memory caches or asynchronously on {@link IoDomain#NETWORK} virtual threads. */
     public CompletableFuture<Optional<ResolvedSkin>> resolveAsync(SkinSource source, @Nullable Player contextPlayer) {
         Objects.requireNonNull(source, "source");
         return switch (source) {

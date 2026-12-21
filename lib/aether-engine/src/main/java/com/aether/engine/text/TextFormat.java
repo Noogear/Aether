@@ -8,7 +8,7 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * Zero-{@code BigDecimal}, zero-regex high-throughput number, duration, and progress-bar formatting
+ * Primitive-arithmetic number, duration, and progress-bar formatting
  * utilities for HUDs, menus, chat messages, and PlaceholderAPI expansions.
  */
 public final class TextFormat {
@@ -124,7 +124,7 @@ public final class TextFormat {
 
     /**
      * Parses composite human duration expressions (e.g. {@code "1d2h3m4s500ms"}, {@code "20t"}, {@code "30s"})
-     * in a single zero-regex scan. Supported units: {@code d}, {@code h}, {@code m}, {@code s}, {@code ms}, {@code t} (50ms).
+     * in a single character scan. Supported units: {@code d}, {@code h}, {@code m}, {@code s}, {@code ms}, {@code t} (50ms).
      */
     public static Duration parseDuration(String raw) {
         Objects.requireNonNull(raw, "raw");

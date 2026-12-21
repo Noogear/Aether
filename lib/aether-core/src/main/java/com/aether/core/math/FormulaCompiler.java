@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Package-private zero-regex recursive-descent parser compiling infix math expressions
+ * Package-private recursive-descent parser compiling infix math expressions
  * directly into flat RPN instructions for {@link CompiledFormula}.
  */
 final class FormulaCompiler {

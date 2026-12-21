@@ -5,7 +5,7 @@ import com.aether.core.spatial.PackedPos;
 import java.util.UUID;
 
 /**
- * Immutable zero-NMS snapshot of a tracked online player's world, coordinates, and high-frequency
+ * Immutable snapshot of a tracked online player's world, coordinates, and high-frequency
  * head/ground pose updated directly from the player's Netty EventLoop without {@code PlayerMoveEvent}.
  */
 public record PlayerSpatialSnapshot(

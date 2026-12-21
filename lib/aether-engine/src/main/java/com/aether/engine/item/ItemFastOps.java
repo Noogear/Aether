@@ -14,8 +14,8 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Single-responsibility, zero-{@code ItemMeta}, zero-copy NMS {@code DataComponents.CUSTOM_DATA}
- * tag reader/writer avoiding {@code editPersistentDataContainer}'s per-call container copy.
+ * Direct NMS {@code DataComponents.CUSTOM_DATA} tag reader and writer avoiding
+ * {@code editPersistentDataContainer}'s per-call container copy.
  * <p>
  * Note: For custom item identification use {@link ItemRegistry#identify(ItemStack)}; for exact
  * similarity checks use Paper 26.3's native {@link ItemStack#isSimilar(ItemStack)} and
@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 @HotPath
 public final class ItemFastOps {
 
-    /** Batched zero-NMS-leak writer mutating multiple {@code DataComponents.CUSTOM_DATA} keys in a single copy. */
+    /** Batched writer mutating multiple {@code DataComponents.CUSTOM_DATA} keys in a single patch copy. */
     public interface CustomDataWriter {
         CustomDataWriter putString(String key, String value);
         CustomDataWriter putInt(String key, int value);

@@ -37,7 +37,7 @@ import java.util.function.Supplier;
 /**
  * Reloadable YAML message catalog built atop {@link ConfigHandle} and {@link CompiledRichText}.
  * Pre-compiles every entry (baking {@code <prefix>}) once on load or two-phase reload for
- * zero-parse static rendering, injection-safe placeholder rendering,
+ * cached static rendering, injection-safe placeholder rendering,
  * frame-deduplicated multi-line list rendering, and native Adventure 5.2 {@link TranslationStore}.
  */
 @ThreadSafe

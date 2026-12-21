@@ -13,7 +13,7 @@ import java.util.List;
 
 /**
  * Package-private packet delivery seam isolating {@link Connection} resolution, play-state guards,
- * localized vs zero-copy broadcast selection, and frame flush coalescing from scene state logic.
+ * localized vs shared pre-encoded broadcast selection, and frame flush coalescing from scene state logic.
  */
 abstract class SceneDelivery {
 

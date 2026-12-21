@@ -8,15 +8,15 @@ import org.jspecify.annotations.Nullable;
 import java.util.Objects;
 
 /**
- * Zero-GC client/server animation interpolation primitives shared by virtual pets, NPCs, armor-stand rigs,
+ * Client/server animation interpolation primitives shared by virtual pets, NPCs, armor-stand rigs,
  * and Display animations: easing curves, keyframe 3D vector/Euler sampling, shortest-arc angle math,
- * quaternion SLERP, and a zero-allocation {@link PoseSmoother} eliminating snap transitions between actions.
+ * quaternion SLERP, and a stateful {@link PoseSmoother} eliminating snap transitions between actions.
  */
 public final class SceneInterpolation {
 
     private SceneInterpolation() {}
 
-    /** Zero-allocation easing curves clamping {@code t} into {@code [0, 1]}. */
+    /** Easing curves clamping {@code t} into {@code [0, 1]}. */
     public enum Easing {
         LINEAR {
             @Override public float apply(float t) { return clamp01(t); }
@@ -101,7 +101,7 @@ public final class SceneInterpolation {
     }
 
     /**
-     * Zero-GC scalar smoother eliminating abrupt render-offset and rotation snaps when actions start,
+     * Primitive scalar smoother eliminating abrupt render-offset and rotation snaps when actions start,
      * switch phases, complete, or are preempted mid-flight (supports independent body and head yaw).
      */
     public static final class PoseSmoother {

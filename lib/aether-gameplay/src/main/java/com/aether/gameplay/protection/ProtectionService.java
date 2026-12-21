@@ -20,11 +20,11 @@ import java.util.UUID;
 /**
  * Multi-provider spatial protection coordinator with deterministic priority ordering:
  * <ul>
- *   <li>Layer 1 (SPI): live zero-allocation evaluation across registered {@link ProtectionProvider}s
+ *   <li>Layer 1 (SPI): live evaluation across registered {@link ProtectionProvider}s
  *       (never stale on permission/membership changes; pre-allocated allow verdicts).</li>
  *   <li>Layer 2 (Fallback Probe): when all providers abstain, online queries optionally run a
  *       short-TTL cached pre-{@code MONITOR} synthetic Bukkit event probe ({@link ProtectionProbe})
- *       to integrate seamlessly with zero-cooperation third-party claim plugins.</li>
+ *       to integrate seamlessly with third-party claim plugins without requiring explicit hooks.</li>
  * </ul>
  */
 @ThreadSafe

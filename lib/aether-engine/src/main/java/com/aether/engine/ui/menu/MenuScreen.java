@@ -24,7 +24,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * Reusable, zero-SparrowUI, zero-NMS-leak container menu builder backed directly by NMS
+ * Reusable container menu builder backed directly by NMS
  * {@link NativeContainerMenu}. Composable by higher-level views strictly via public APIs.
  */
 public final class MenuScreen {

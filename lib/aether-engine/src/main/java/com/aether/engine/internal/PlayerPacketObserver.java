@@ -7,7 +7,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.UUID;
 
 /**
- * Engine-internal Netty-thread observer for zero-main-thread player position, chunk,
+ * Engine-internal Netty-thread observer for off-main-thread player position, chunk,
  * and world lifecycle tracking driven directly by the player's Netty EventLoop.
  * <p>
  * Strictly blocked from external modules ({@code aether-gameplay}, {@code aether-host}, {@code plugins/*})
@@ -24,7 +24,7 @@ public interface PlayerPacketObserver {
     void onPlayerPosition(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, double x, double y, double z);
 
     /**
-     * High-frequency zero-deadband Netty pose update (position + yaw/pitch/onGround) for gesture,
+     * Unfiltered per-packet Netty pose update (position + yaw/pitch/onGround) for gesture,
      * jump-impulse, and shoulder-follow consumers without triggering coarse chunk visibility scans.
      */
     default void onPlayerPose(

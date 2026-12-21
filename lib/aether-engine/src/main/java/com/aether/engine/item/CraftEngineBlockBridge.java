@@ -17,7 +17,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Classloader-isolated zero-reflection CraftEngine 26.10 custom block bridge
+ * Classloader-isolated CraftEngine 26.10 custom block bridge
  * (never loaded unless {@code ExternalHooks.CRAFT_ENGINE.isEnabled()} is true).
  */
 final class CraftEngineBlockBridge {

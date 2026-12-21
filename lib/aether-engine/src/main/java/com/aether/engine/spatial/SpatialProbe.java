@@ -15,7 +15,7 @@ import org.bukkit.craftbukkit.CraftWorld;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Zero-chunk-load, zero-wrapper Moonrise world block collision &amp; AABB entity queries.
+ * Non-chunk-loading Moonrise world block collision and AABB entity queries.
  * Exposes pure Paper/primitive signatures while executing directly against Moonrise internals.
  */
 @HotPath

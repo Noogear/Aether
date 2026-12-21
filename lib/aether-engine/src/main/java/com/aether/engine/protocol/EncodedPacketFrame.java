@@ -144,7 +144,7 @@ final class EncodedPacketFrame implements CompiledPacketFrame {
 
     /**
      * Package-private seam writing slices of {@code aggregated} (consuming caller's 1 ownership ref)
-     * directly past {@code HandlerNames.ENCODER} with zero-allocation {@code voidPromise()} and
+     * directly past {@code HandlerNames.ENCODER} with {@code voidPromise()} and
      * atomic bundle delimiter closing on synchronous failure.
      */
     static void writeAggregatedToContext(

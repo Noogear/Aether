@@ -22,7 +22,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Zero-reflection locale-bucketed encoder delegating directly to Paper 26.3's native
+ * Locale-bucketed encoder delegating directly to Paper 26.3's native
  * {@link PacketEncoder#encode} so {@code PacketEncoder.ADVENTURE_LOCALE} translations match
  * vanilla per-viewer encoding while pre-encoding once per distinct {@link Locale}.
  */

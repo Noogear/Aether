@@ -6,8 +6,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Zero-reflection binary codec enabling {@link CompiledPackCache} to persist and restore compiled
- * domain objects across cold server restarts at sequential binary speed (100× faster than YAML parsing).
+ * Binary codec enabling {@link CompiledPackCache} to persist and restore compiled
+ * domain objects across server restarts without re-parsing YAML.
  *
  * @param <T> immutable domain object type
  */

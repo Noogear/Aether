@@ -5,7 +5,7 @@ import org.gradle.api.Project;
 import org.gradle.api.plugins.JavaPluginExtension;
 
 /**
- * Lean Aether V3 library convention: Java 25 zero-warning compilation + sources JAR.
+ * Aether V3 library convention: Java 25 strict compilation, Javadoc validation, and sources JAR.
  */
 public final class LibraryConvention implements Plugin<Project> {
 
@@ -15,5 +15,8 @@ public final class LibraryConvention implements Plugin<Project> {
 
         var java = project.getExtensions().getByType(JavaPluginExtension.class);
         java.withSourcesJar();
+
+        project.getTasks().named("check").configure(check ->
+                check.dependsOn(project.getTasks().named("javadoc")));
     }
 }

@@ -41,7 +41,7 @@ import java.util.function.Consumer;
  * {@link ChannelInitializeListenerHolder} at channel creation time (zero join-race window).
  * <p>
  * Combines O(1) lock-free primitive-int virtual entity routing ({@link ConcurrentChainedInt2ObjectHashTable})
- * with zero-main-thread player position, chunk load/unload, and world transition observation via
+ * with off-main-thread player position, chunk load/unload, and world transition observation via
  * {@link IngressDuplexHandler}.
  */
 @ThreadSafe
@@ -155,7 +155,7 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
         return routes.size();
     }
 
-    /** Package-private zero-lookup NMS connection access for {@link PacketTransport}. */
+    /** Package-private cached NMS connection lookup for {@link PacketTransport}. */
     @HotPath
     @Nullable Connection connectionOf(UUID playerId) {
         return connections.get(playerId);

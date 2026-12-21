@@ -31,7 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Package-private MC 26.3 NMS & DFU bridge compiling arbitrary YAML/Java data component maps into
+ * Package-private MC 26.3 NMS and DFU bridge compiling arbitrary YAML/Java data component maps into
  * immutable {@link DataComponentPatch} instances, merging {@code custom_data}, cloning static NMS
  * prototypes, and exporting components round-trip without leaking NMS types to public APIs.
  */

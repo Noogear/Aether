@@ -25,7 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Shared zero-main-thread player position, world, and client-loaded-chunk service backed directly by
+ * Shared off-main-thread player position, world, and client-loaded-chunk service backed directly by
  * {@link ProtocolIngress}'s Netty duplex observer and Moonrise's lock-free primitive-long chunk tables.
  * <p>
  * Plugins ({@code AetherPets}, {@code AetherMinions}, {@code AetherSky}, {@code AetherQuests}) and
@@ -50,7 +50,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         EngineInternals.attachPacketObserver(this.ingress, this.nettyObserver);
     }
 
-    /** Zero-allocation lock-free SeqLock read of the player's latest 20Hz position, head rotation, and ground state. */
+    /** Lock-free SeqLock read of the player's latest 20Hz position, head rotation, and ground state into {@code out}. */
     @HotPath
     public boolean readPose(UUID playerId, PlayerPose out) {
         Objects.requireNonNull(playerId, "playerId");

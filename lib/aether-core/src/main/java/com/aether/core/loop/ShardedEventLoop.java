@@ -17,7 +17,7 @@ import java.util.function.Consumer;
 
 /**
  * Single-threaded engine frame loop backed by a dedicated {@link ShardThread} ({@link FastThreadLocalThread}).
- * Strictly scoped to pure in-memory high-throughput packet/scene frame coalescing (never general business IO).
+ * Strictly scoped to pure in-memory packet and scene frame coalescing (never general business IO).
  */
 @ThreadSafe
 public final class ShardedEventLoop implements Executor, AutoCloseable {
@@ -41,7 +41,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
 
     private final int index;
     private final String name;
-    /** Zero-node-allocation JCTools MPSC array queue provided natively by Netty. */
+    /** Array-backed JCTools MPSC queue provided natively by Netty. */
     private final Queue<Runnable> queue = PlatformDependent.newMpscQueue();
     private final Consumer<Throwable> errorHandler;
     private final AtomicBoolean running = new AtomicBoolean(false);

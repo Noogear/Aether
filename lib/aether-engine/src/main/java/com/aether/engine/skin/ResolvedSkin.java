@@ -53,7 +53,7 @@ public record ResolvedSkin(String value, @Nullable String signature) {
         return toResolvableProfile(null, null);
     }
 
-    /** Applies this skin directly onto {@code stack} via zero-{@code ItemMeta} {@code DataComponentTypes.PROFILE}. */
+    /** Applies this skin directly onto {@code stack} via {@code DataComponentTypes.PROFILE}. */
     public ItemStack applyTo(ItemStack stack) {
         Objects.requireNonNull(stack, "stack");
         stack.setData(DataComponentTypes.PROFILE, toResolvableProfile());

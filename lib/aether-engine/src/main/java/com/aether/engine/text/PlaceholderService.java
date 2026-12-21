@@ -20,9 +20,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Lean, zero-regex placeholder hub shared across all Aether plugins: local {@link CompiledNamespace}
+ * Shared placeholder hub across all Aether plugins: local {@link CompiledNamespace}
  * O(1) live routing, generation-stamped Handle Pinning, {@link PlaceholderEvalScope} per-frame
- * deduplication, and injection-safe Adventure {@link MiniMessage} integration.
+ * deduplication, and injection-safe Adventure {@link net.kyori.adventure.text.minimessage.MiniMessage} integration.
  */
 @ThreadSafe
 public final class PlaceholderService implements AutoCloseable {

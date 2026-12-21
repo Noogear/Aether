@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Pure Java 25, zero-reflection compiled mathematical formula engine for pricing curves,
+ * Compiled mathematical formula engine for pricing curves,
  * upgrade costs, island level scaling, and combat damage formulas.
  * <p>
  * Supports {@code + - * / % ^}, unary {@code +/-}, parentheses, constants ({@code pi}, {@code e}),
@@ -24,7 +24,7 @@ public final class FormulaEngine {
 
     /**
      * Compiles an expression with a fixed leading variable order so callers can evaluate with
-     * zero-allocation indexed {@code double...} arguments regardless of expression variable order.
+     * indexed {@code double...} arguments regardless of expression variable order.
      */
     public static CompiledFormula compile(String expression, List<String> fixedVariableOrder) {
         Objects.requireNonNull(expression, "expression");

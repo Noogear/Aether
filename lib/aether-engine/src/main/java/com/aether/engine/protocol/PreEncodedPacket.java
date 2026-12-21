@@ -132,7 +132,7 @@ final class PreEncodedPacket {
         return !hasAnyPlayReady(targets) || encoded.writeToAll(targets, frame);
     }
 
-    /** Pre-encodes a locale-independent Play packet once into a pooled buffer and fans out zero-copy slices. */
+    /** Pre-encodes a locale-independent Play packet once into a pooled buffer and fans out retained slices. */
     boolean fanOutSingle(List<Connection> targets, Packet<? super ClientGamePacketListener> packet, @Nullable FrameBatch frame) {
         if (!hasAnyPlayReady(targets)) return true;
         StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> codec = playOutboundCodec();
@@ -164,7 +164,7 @@ final class PreEncodedPacket {
         return encoder != null && encoder.fanOutSingle(targets, packet, frame, soleFallback);
     }
 
-    /** Locale-bucketed pre-encoded fan-out for a localized bundle slice (<= 4,096 packets). */
+    /** Locale-bucketed pre-encoded fan-out for a localized bundle slice ({@code <= 4,096} packets). */
     boolean fanOutLocalizedBundleSlice(
             List<Connection> targets, List<Packet<? super ClientGamePacketListener>> slice,
             @Nullable FrameBatch frame, Consumer<Connection> soleFallback

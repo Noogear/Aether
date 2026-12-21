@@ -5,7 +5,7 @@ import org.jspecify.annotations.Nullable;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 
-/** Zero-java.sql-leak row reader facade wrapping a {@link ResultSet}. */
+/** Row reader facade wrapping a {@link ResultSet} without exposing {@code java.sql.*}. */
 public final class SqlRow {
 
     private final ResultSet rs;

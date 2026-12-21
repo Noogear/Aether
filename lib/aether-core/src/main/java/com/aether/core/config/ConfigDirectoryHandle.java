@@ -23,7 +23,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * High-throughput, two-phase atomic {@link Reloadable} directory configuration pack loader.
+ * Two-phase atomic {@link Reloadable} directory configuration pack loader.
  * Combines parallel single-stat {@link ConfigDirectoryScanner} discovery, {@code (mtime, size)}
  * incremental reload caching, fixed-worker multi-core YAML parsing, and optional persistent
  * {@link CompiledPackCache} binary snapshots for near-instant cold server restarts.

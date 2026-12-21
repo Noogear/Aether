@@ -30,7 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * High-throughput safe YAML loader wired directly to Paper 26.3's bundled SnakeYAML 2.2
+ * Safe YAML loader wired directly to Paper 26.3's bundled SnakeYAML 2.2
  * ({@link ParserImpl} + {@link Composer} + {@link SafeConstructor}, sharing immutable options/resolver
  * tables and packing 1-based line/column spans into primitive FastUtil {@code long} maps).
  */

@@ -14,7 +14,7 @@ import java.util.function.IntFunction;
 /**
  * Package-private prefix-routing adapter over {@link TypeRegistry} shared by {@link ItemRegistry}
  * and {@link BlockRegistry} to eliminate duplicated namespace splitting, alias normalization,
- * zero-allocation provider array snapshotting, and external reload epoch tracking.
+ * cached provider array snapshots, and external reload epoch tracking.
  */
 @ThreadSafe
 final class NamespacedRouter<P> {

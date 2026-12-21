@@ -10,7 +10,7 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * Engine-internal zero-overhead native packet transport contract shared exclusively between sibling
+ * Engine-internal native packet transport contract shared exclusively between sibling
  * {@code lib:aether-engine} subsystems ({@code protocol}, {@code scene}, {@code world}).
  * <p>
  * Strictly blocked from external modules ({@code aether-gameplay}, {@code aether-host}, {@code plugins/*})
@@ -38,10 +38,10 @@ public interface NativePacketAccess {
     /** Locale-bucketed pre-encoded atomic bundle broadcast preserving {@code PacketEncoder.ADVENTURE_LOCALE}. */
     void broadcastLocalizedBundle(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
 
-    /** Pre-encodes a single locale-independent packet into a reusable zero-copy frame (null if server not booted). */
+    /** Pre-encodes a single locale-independent packet into a reusable pooled frame (null if server not booted). */
     @Nullable CompiledPacketFrame preEncodePacket(Packet<? super ClientGamePacketListener> packet);
 
-    /** Pre-encodes a locale-independent packet batch (<= 4,096 when bundled) into a reusable zero-copy frame. */
+    /** Pre-encodes a locale-independent packet batch ({@code <= 4,096} when bundled) into a reusable pooled frame. */
     @Nullable CompiledPacketFrame preEncodeBatch(List<Packet<? super ClientGamePacketListener>> packets, boolean bundled);
 
     /** Fans out a reusable pre-encoded frame to all Play-ready viewers with zero re-encoding. */

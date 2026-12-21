@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Package-private high-speed particle geometry kernels:
+ * Package-private particle geometry kernels:
  * <ul>
  *   <li>Rotation-recurrence horizontal ring (re-anchored every 256 points to prevent floating drift)</li>
  *   <li>Incremental-addition linear beam (exact endpoint snapping, zero per-step multiplication)</li>

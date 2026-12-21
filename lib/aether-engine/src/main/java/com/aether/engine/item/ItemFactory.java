@@ -24,8 +24,8 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Lean zero-{@code ItemMeta} fluent item builder providing direct access to all 110+ Paper 26.3
- * {@link DataComponentTypes} via {@link #set}/{@link #unset}/{@link #reset}, Mojang Codec raw
+ * Fluent item builder providing direct access to Paper 26.3 {@link DataComponentTypes}
+ * via {@link #set}/{@link #unset}/{@link #reset}, Mojang Codec raw
  * component patches/export, italic-stripped text helpers, NMS {@code CUSTOM_DATA} tags, and
  * pluggable {@link ItemRegistry} custom items.
  */

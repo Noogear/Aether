@@ -11,11 +11,11 @@ import java.util.Objects;
 
 /**
  * Immutable appearance value objects shared by {@link SceneSpec.MobNode} and {@link SceneSpec.MannequinNode}.
- * Entity shared flags and LivingEntity item-use flags map 1:1 to MC 26.3 wire bitmasks for zero-branch encoding.
+ * Entity shared flags and LivingEntity item-use flags map 1:1 to MC 26.3 wire bitmasks directly.
  */
 public final class ActorAppearance {
 
-    // MC 26.3 Entity DATA_SHARED_FLAGS_ID wire bitmask (zero-conversion encoding)
+    // MC 26.3 Entity DATA_SHARED_FLAGS_ID wire bitmask
     public static final byte ENTITY_FLAG_ON_FIRE = 0x01;
     public static final byte ENTITY_FLAG_CROUCHING = 0x02;
     public static final byte ENTITY_FLAG_SPRINTING = 0x08;
@@ -24,7 +24,7 @@ public final class ActorAppearance {
     public static final byte ENTITY_FLAG_GLOWING = 0x40;
     public static final byte ENTITY_FLAG_FALL_FLYING = (byte) 0x80;
 
-    // MC 26.3 LivingEntity DATA_LIVING_ENTITY_FLAGS wire bitmask (zero-conversion encoding)
+    // MC 26.3 LivingEntity DATA_LIVING_ENTITY_FLAGS wire bitmask
     public static final byte LIVING_FLAG_USING_ITEM = 0x01;
     public static final byte LIVING_FLAG_OFF_HAND = 0x02;
     public static final byte LIVING_FLAG_USING_MAIN_HAND = LIVING_FLAG_USING_ITEM;
@@ -35,7 +35,7 @@ public final class ActorAppearance {
 
     private ActorAppearance() {}
 
-    /** Zero-overhead ArmorStand 6-joint Euler rig (degrees) + client flags bitmask. */
+    /** ArmorStand 6-joint Euler rig (degrees) and client flags bitmask. */
     public record ArmorStandRig(
             Vector3fc head,
             Vector3fc body,

@@ -106,7 +106,7 @@ public final class MoneyMath128 {
         return parseUnsignedDecimal(text, scale, suffixDigits);
     }
 
-    /** Zero-BigDecimal fixed-scale string formatting (e.g. 12345, scale 2 -> "123.45"). */
+    /** Fixed-scale primitive string formatting without {@code BigDecimal} (e.g. 12345, scale 2 -> "123.45"). */
     public static String formatMinor(long minor, int scale) {
         if (scale == 0) {
             return Long.toString(minor);

@@ -6,7 +6,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
-/** Marks high-frequency tick/packet/spatial paths subject to zero-alloc & non-blocking rules. */
+/** Marks high-frequency tick/packet/spatial paths subject to zero-alloc and non-blocking rules. */
 @Documented
 @Retention(RetentionPolicy.CLASS)
 @Target({ElementType.TYPE, ElementType.METHOD})

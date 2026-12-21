@@ -29,7 +29,7 @@ import java.util.Objects;
 import java.util.function.ObjIntConsumer;
 
 /**
- * Zero-Bukkit-{@code Block}-wrapper section-level chunk scanner and live template capturer powered
+ * Section-level chunk scanner and live template capturer operating
  * directly by NMS {@link LevelChunkSection}, Moonrise {@link BlockCountingChunkSection}, and
  * {@link BlockEntity#saveWithFullMetadata}.
  */

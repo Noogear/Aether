@@ -17,7 +17,7 @@ import java.util.Set;
 /**
  * Iterative, cycle-safe YAML template inheritance resolver and structural-sharing deep merger.
  * Supports single or multiple {@code extends} parents, {@code abstract: true} template filtering,
- * exact {@link SourceSpan} diagnostics with typo suggestions, and zero-recursion DFS resolution.
+ * exact {@link SourceSpan} diagnostics with typo suggestions, and iterative DFS resolution.
  */
 public final class YamlInheritance {
 

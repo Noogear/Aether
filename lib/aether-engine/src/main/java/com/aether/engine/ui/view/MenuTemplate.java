@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Lean declarative YAML menu skin &amp; layout template composing {@link ItemSpec} directly so
+ * Declarative YAML menu skin and layout template composing {@link ItemSpec} directly so
  * every menu icon inherits full MC 26.3 DataComponent support, {@code ItemRegistry} custom items,
  * static NMS prototype copying, and frame-scoped {@link PlaceholderEvalScope} deduplication.
  */

@@ -12,7 +12,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Composable, zero-{@code ItemMeta} item matching rules built over Paper 26.3 native
+ * Composable item matching rules built over Paper 26.3 native
  * {@link DataComponentType}, {@link ItemStack#matchesWithoutData}, {@link ItemSignature},
  * {@link ItemFastOps}, and pluggable {@link ItemRegistry} custom item namespaces.
  */

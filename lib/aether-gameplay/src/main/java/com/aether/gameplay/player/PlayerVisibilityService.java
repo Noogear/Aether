@@ -30,7 +30,7 @@ import java.util.function.Predicate;
 
 /**
  * Folia-safe, lock-free player visibility, vanish, and spectator snapshot service installed on
- * {@code AetherServiceHub}. Updated exclusively on entity/event threads and read with O(1) zero-lock
+ * {@code AetherServiceHub}. Updated exclusively on entity/event threads and read via lock-free
  * lookups from async engine shards (e.g. {@code SceneHandle#setVisibilityFilter}) with reverse-indexed
  * O(k) quit cleanup and zero global online-player scans.
  */

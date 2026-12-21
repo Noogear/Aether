@@ -27,7 +27,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 /**
- * Classloader-isolated zero-reflection bridge to SkinsRestorer v15.
+ * Classloader-isolated bridge to SkinsRestorer v15.
  * Never loaded unless {@link ExternalHooks#SKINS_RESTORER} is enabled, and degrades gracefully
  * when the backend runs in Velocity/BungeeCord proxy mode without local storage.
  */

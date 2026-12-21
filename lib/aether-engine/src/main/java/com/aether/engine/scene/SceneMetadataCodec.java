@@ -40,7 +40,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Zero-reflection Paper 26.3 NMS packet &amp; {@code SynchedEntityData} encoder for {@link SceneSpec}.
+ * Paper 26.3 NMS packet and {@code SynchedEntityData} encoder for {@link SceneSpec}.
  * Delegates differential updates to {@link SceneMetadataDiff} and builds {@link ClientboundRotateHeadPacket}
  * natively via Mojang's public {@code STREAM_CODEC}.
  */
@@ -182,7 +182,7 @@ final class SceneMetadataCodec {
         );
     }
 
-    /** Zero-reflection head rotation packet constructed via Mojang's native {@code STREAM_CODEC}. */
+    /** Builds a head rotation packet via Mojang's native {@code STREAM_CODEC}. */
     static ClientboundRotateHeadPacket buildRotateHeadPacket(int entityId, float yaw) {
         ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(8, 16);
         try {

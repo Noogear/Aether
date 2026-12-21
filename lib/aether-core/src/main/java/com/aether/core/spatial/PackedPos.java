@@ -4,7 +4,7 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
 
 /**
- * Zero-allocation primitive coordinate packing binary-compatible with Mojang {@code BlockPos#asLong()}
+ * Primitive coordinate packing binary-compatible with Mojang {@code BlockPos#asLong()}
  * (26-bit X, 12-bit Y, 26-bit Z) and Moonrise {@code CoordinateUtils#getChunkKey(int, int)}.
  */
 @HotPath

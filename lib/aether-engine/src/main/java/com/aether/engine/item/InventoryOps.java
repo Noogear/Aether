@@ -19,7 +19,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Zero-{@code ItemMeta}, slot-indexed inventory operations avoiding full {@code getContents()} array copies.
+ * Slot-indexed inventory operations built on DataComponents, avoiding full {@code getContents()} array copies.
  * Automatically scopes {@link PlayerInventory} operations to storage slots {@code 0..35} so armor and
  * offhand slots are never overwritten or stripped.
  */

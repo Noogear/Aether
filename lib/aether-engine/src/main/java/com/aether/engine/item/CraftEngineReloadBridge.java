@@ -6,7 +6,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 
 /**
- * Classloader-isolated zero-reflection CraftEngine 26.10 reload listener
+ * Classloader-isolated CraftEngine 26.10 reload listener
  * (never loaded unless {@code ExternalHooks.CRAFT_ENGINE.isEnabled()} is true).
  */
 final class CraftEngineReloadBridge implements Listener {

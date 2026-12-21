@@ -6,7 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
 
-/** Zero-java.sql-leak parameter binder facade wrapping a {@link PreparedStatement}. */
+/** Parameter binder facade wrapping a {@link PreparedStatement} without exposing {@code java.sql.*}. */
 public final class SqlParams {
 
     private final PreparedStatement statement;

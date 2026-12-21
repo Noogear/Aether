@@ -23,7 +23,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Zero-reflection Vault {@link Economy} soft bridge delegating directly to {@link EconomyLedgerService}'s
+ * Vault {@link Economy} soft bridge delegating directly to {@link EconomyLedgerService}'s
  * primary currency without blocking Mojang offline name lookups.
  */
 @SuppressWarnings("deprecation")

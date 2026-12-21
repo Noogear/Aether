@@ -128,7 +128,7 @@ public final class TypeRegistry<T> {
         return frozen;
     }
 
-    /** Returns an epoch-cached array of active values (O(1) zero-allocation read on hot paths). */
+    /** Returns an epoch-cached array of active values without copying on read. */
     public T[] valuesArray(IntFunction<T[]> arrayFactory) {
         long rev = epoch.get();
         ArraySnapshot<T> cached = arraySnapshot;

@@ -26,7 +26,7 @@ import java.util.function.Supplier;
 
 /**
  * Package-private unified skin cache layer combining Paper 26.3's native {@link PaperFilledProfileCache}
- * (zero-IO L0 reuse), bounded positive/negative Caffeine caching, single-flight virtual-thread
+ * (in-memory L0 lookup), bounded positive/negative Caffeine caching, single-flight virtual-thread
  * deduplication, and offline-UUID-safe Paper {@link PlayerProfile} Mojang fallback.
  */
 @ThreadSafe
@@ -92,7 +92,7 @@ final class SkinCacheStore {
         }
     }
 
-    /** Zero-IO lookup into Paper 26.3's server-wide {@link PaperFilledProfileCache}. */
+    /** In-memory lookup into Paper 26.3's server-wide {@link PaperFilledProfileCache}. */
     static Optional<ResolvedSkin> lookupPaperFilledCache(@Nullable UUID uuid, @Nullable String name) {
         MinecraftServer server = MinecraftServer.getServer();
         if (server == null) return Optional.empty();

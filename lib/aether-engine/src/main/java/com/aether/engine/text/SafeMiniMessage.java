@@ -15,8 +15,8 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Injection-proof MiniMessage parser with tiered {@link SafeProfile} whitelists, pure-plain zero-parser
- * fast paths, control-character &amp; legacy section-code rejection, and dual raw/visible length guards.
+ * Injection-proof MiniMessage parser with tiered {@link SafeProfile} whitelists, direct plain-text
+ * bypasses, control-character and legacy section-code rejection, and dual raw/visible length guards.
  */
 @ThreadSafe
 public final class SafeMiniMessage {
@@ -107,7 +107,7 @@ public final class SafeMiniMessage {
         };
     }
 
-    /** Deserializes untrusted text using {@code profile}, taking a zero-parser fast path for pure plain text. */
+    /** Deserializes untrusted text using {@code profile}, returning plain text directly without MiniMessage parsing. */
     public static Component deserialize(SafeProfile profile, @Nullable String input) {
         Objects.requireNonNull(profile, "profile");
         if (input == null || input.isEmpty()) return Component.empty();

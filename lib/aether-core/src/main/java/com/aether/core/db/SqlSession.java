@@ -12,8 +12,8 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Zero-reflection, explicit-SQL session facade exposing typed queries, updates, and batches
- * with zero {@code java.sql.*} leakage onto callers (enforcing {@code SINK-02} across business plugins).
+ * Explicit-SQL session facade exposing typed queries, updates, and batches
+ * without leaking {@code java.sql.*} types onto callers (enforcing {@code SINK-02} across business plugins).
  */
 public final class SqlSession {
 

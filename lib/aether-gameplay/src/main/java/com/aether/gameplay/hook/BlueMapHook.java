@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Classloader-safe, zero-reflection web-map marker manager backed by BlueMap 2.7.4 when installed.
+ * Classloader-safe web-map marker manager backed by BlueMap 2.7.4 when installed.
  * Maintains a thread-safe in-memory desired-state snapshot so BlueMap reloads replay markers
  * asynchronously without ever touching Bukkit world APIs off-thread, and cleanly removes all
  * managed marker sets &amp; listeners on {@link #close()}.

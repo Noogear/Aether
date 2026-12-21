@@ -45,7 +45,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Zero-reflection compile-time accessor bridge exposing {@code protected static final} Paper 26.3
+ * Compile-time accessor bridge exposing {@code protected static final} Paper 26.3
  * {@code Entity}/{@code Avatar}/{@code Mannequin} metadata IDs, {@code ArmorStand} public limb IDs,
  * {@code ResolvableProfile} conversion, {@code Attributes.SCALE} packets, and {@link SceneAction} encoding.
  * Never instantiated.

@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Package-private zero-reflection, lock-free bidirectional PlaceholderAPI 2.11.6 bridge.
+ * Package-private lock-free bidirectional PlaceholderAPI 2.11.6 bridge.
  * <ul>
  *   <li>Inbound: pre-seeds all already-loaded expansions via {@code LocalExpansionManager#getExpansions()}
  *       and mirrors lifecycle events in a lock-free {@link ConcurrentHashMap}, exposing generation-stamped

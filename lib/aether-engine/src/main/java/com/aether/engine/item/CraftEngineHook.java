@@ -40,7 +40,7 @@ public final class CraftEngineHook {
 
     private CraftEngineHook() {}
 
-    /** Registers CraftEngine item/block providers and zero-reflection reload invalidation bound to {@code scope}. */
+    /** Registers CraftEngine item/block providers and reload invalidation bound to {@code scope}. */
     public static Registration install(
             Plugin hostPlugin, ItemRegistry items, BlockRegistry blocks, ResourceScope scope
     ) {

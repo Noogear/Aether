@@ -20,7 +20,7 @@ public interface ProtectionProvider {
         return 0;
     }
 
-    /** Zero-allocation fast evaluation for a target block coordinate and action. */
+    /** Evaluates whether {@code action} is permitted at the target block coordinate. */
     ProviderDecision evaluate(UUID playerId, World world, int blockX, int blockY, int blockZ, ProtectionAction action);
 
     /** Optional localized denial reason queried only when {@link #evaluate} returns {@link ProviderDecision#DENY}. */
