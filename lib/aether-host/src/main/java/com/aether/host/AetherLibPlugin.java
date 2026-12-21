@@ -28,6 +28,7 @@ import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.hook.BlueMapHook;
 import com.aether.gameplay.hook.PermissionService;
 import com.aether.gameplay.hook.PlaceholderApiHook;
+import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ManagedBlockService;
 import com.aether.gameplay.protection.ProtectionService;
@@ -121,6 +122,11 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
             ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
             ctx.register(CooldownStore.class, new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS));
+
+            PlayerVisibilityService visibility = ctx.scope().own(new PlayerVisibilityService());
+            registerListener(visibility);
+            visibility.attachOnlinePlayers(Bukkit.getOnlinePlayers());
+            ctx.register(PlayerVisibilityService.class, visibility);
 
             ProtectionService protection = ctx.scope().own(ProtectionService.createDefault());
             ctx.register(ProtectionService.class, protection);

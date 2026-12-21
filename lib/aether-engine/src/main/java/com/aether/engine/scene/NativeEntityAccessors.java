@@ -7,6 +7,9 @@ import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
+import io.papermc.paper.adventure.PaperAdventure;
+import net.kyori.adventure.sound.Sound;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Rotations;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
@@ -15,8 +18,11 @@ import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.HumanoidArm;
@@ -34,7 +40,9 @@ import org.joml.Vector3fc;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Zero-reflection compile-time accessor bridge exposing {@code protected static final} Paper 26.3
@@ -159,7 +167,15 @@ abstract class NativeEntityAccessors extends Mannequin {
         }
     }
 
-    private static ClientboundSetPassengersPacket buildPassengersPacket(int entityId, int[] passengers) {
+    static ClientboundSoundPacket buildSoundPacket(double x, double y, double z, Sound sound) {
+        Objects.requireNonNull(sound, "sound");
+        Holder<SoundEvent> holder = PaperAdventure.resolveSound(sound.name());
+        SoundSource source = PaperAdventure.asVanilla(sound.source());
+        long seed = sound.seed().isPresent() ? sound.seed().getAsLong() : ThreadLocalRandom.current().nextLong();
+        return new ClientboundSoundPacket(holder, source, x, y, z, sound.volume(), sound.pitch(), seed);
+    }
+
+    static ClientboundSetPassengersPacket buildPassengersPacket(int entityId, int[] passengers) {
         ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(8 + passengers.length * 4);
         try {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);

@@ -5,6 +5,7 @@ import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.VirtualInteraction;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import net.kyori.adventure.sound.Sound;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -28,13 +29,14 @@ import java.util.function.Predicate;
 
 /**
  * Package-private live state for a single virtual scene group tracked by {@link SceneEngine}.
- * Mutations run on the owning region tick thread while viewer membership and spatial snapshots are
- * strictly lock-free and Folia-safe for concurrent Netty/shard visibility reconciliation.
+ * Mutations run on the owning region tick thread while viewer membership, mounts, and spatial snapshots
+ * are strictly lock-free and Folia-safe for concurrent Netty/shard visibility reconciliation.
  */
 @ThreadSafe
 final class ManagedScene implements SceneHandle {
 
     static final double EXIT_HYSTERESIS_BLOCKS = 6.0D;
+    private static final SceneAction[] NO_ACTIONS = new SceneAction[0];
 
     record Pose(double x, double y, double z, float yaw, float pitch) {}
     record ViewerEntry(UUID playerId, Player player, @Nullable Connection connection) {}
@@ -45,6 +47,7 @@ final class ManagedScene implements SceneHandle {
     private final int[] entityIds;
     private final UUID[] entityUuids;
     private final SceneSpec[] nodes;
+    private final SceneNodeLayout layout;
     private final boolean[] nodeLocalized;
     private final double viewRadiusBlocks, viewRadiusSq, exitRadiusSq;
     private final VecDeltaCodec anchorCodec = new VecDeltaCodec();
@@ -65,9 +68,8 @@ final class ManagedScene implements SceneHandle {
         this.packedYaw = Mth.packDegrees(pose.yaw());
         this.packedPitch = Mth.packDegrees(pose.pitch());
         this.packedHeadYaw = this.packedYaw;
-        this.entityIds = entityIds; this.nodes = nodes;
-        this.entityUuids = new UUID[entityIds.length];
-        this.nodeLocalized = new boolean[nodes.length];
+        this.entityIds = entityIds; this.nodes = nodes; this.layout = new SceneNodeLayout(nodes.length);
+        this.entityUuids = new UUID[entityIds.length]; this.nodeLocalized = new boolean[nodes.length];
         boolean localized = false;
         for (int i = 0; i < entityIds.length; i++) {
             this.entityUuids[i] = UUID.randomUUID();
@@ -89,6 +91,10 @@ final class ManagedScene implements SceneHandle {
     int[] rawEntityIds() { return entityIds; }
     Collection<ViewerEntry> viewerEntries() { return viewers.values(); }
     boolean hasViewer(UUID playerId) { return viewers.containsKey(playerId); }
+    boolean tryRemoveViewer(UUID playerId) { return viewers.remove(playerId) != null; }
+    void appendRemoveIds(IntArrayList out) { for (int id : entityIds) out.add(id); }
+    boolean canSeeAt(Player player, double px, double pz) { return checkVisibility(player, px, pz, viewRadiusSq); }
+    boolean canRetainViewerAt(Player player, double px, double pz) { return checkVisibility(player, px, pz, exitRadiusSq); }
 
     @Override public World world() { return world; }
     @Override public double x() { return x; }
@@ -101,6 +107,7 @@ final class ManagedScene implements SceneHandle {
     @Override public int[] entityIds() { return entityIds.clone(); }
     @Override public int viewerCount() { return viewers.size(); }
     @Override public boolean isAlive() { return alive.get(); }
+    @Override public void close() { if (alive.compareAndSet(true, false)) engine.destroyScene(this); }
 
     boolean tryAddViewer(UUID playerId, Player player, @Nullable Connection connection) {
         if (!alive.get()) return false;
@@ -110,41 +117,17 @@ final class ManagedScene implements SceneHandle {
         return true;
     }
 
-    boolean tryRemoveViewer(UUID playerId) { return viewers.remove(playerId) != null; }
-
     List<ViewerEntry> drainViewers() {
         List<ViewerEntry> drained = new ArrayList<>(viewers.size());
         for (UUID id : viewers.keySet()) { ViewerEntry r = viewers.remove(id); if (r != null) drained.add(r); }
         return drained;
     }
 
-    boolean canSeeAt(Player player, double px, double pz) { return checkVisibility(player, px, pz, viewRadiusSq); }
-
-    /** Applies {@link #EXIT_HYSTERESIS_BLOCKS} cushion to prevent boundary spawn/despawn thrashing. */
-    boolean canRetainViewerAt(Player player, double px, double pz) { return checkVisibility(player, px, pz, exitRadiusSq); }
-
-    private boolean checkVisibility(Player player, double px, double pz, double maxDistSq) {
-        if (!alive.get() || !player.isOnline()) return false;
-        double dx = px - this.x, dz = pz - this.z;
-        if (dx * dx + dz * dz > maxDistSq) return false;
-        Predicate<Player> filter = this.visibilityFilter;
-        return filter == null || filter.test(player);
-    }
-
     void appendSpawnPackets(List<Packet<? super ClientGamePacketListener>> out) {
-        double sx = this.x, sy = this.y, sz = this.z;
-        float syaw = this.yaw, spitch = this.pitch, shead = this.headYaw;
-        for (int i = 0; i < nodes.length; i++) {
-            SceneMetadataCodec.appendSpawnPackets(entityIds[i], entityUuids[i], sx, sy, sz, syaw, spitch, shead, nodes[i], out);
-        }
+        SceneMetadataDiff.appendGroupSpawn(entityIds, entityUuids, nodes, layout, x, y, z, yaw, pitch, headYaw, out);
     }
 
-    void appendRemoveIds(IntArrayList out) { for (int id : entityIds) out.add(id); }
-
-    @Override @TickThreadOnly
-    public void move(double nextX, double nextY, double nextZ, float nextYaw, float nextPitch) {
-        move(nextX, nextY, nextZ, nextYaw, nextPitch, nextYaw);
-    }
+    @Override @TickThreadOnly public void move(double nextX, double nextY, double nextZ, float nextYaw, float nextPitch) { move(nextX, nextY, nextZ, nextYaw, nextPitch, nextYaw); }
 
     @Override @TickThreadOnly
     public void move(double nextX, double nextY, double nextZ, float nextYaw, float nextPitch, float nextHeadYaw) {
@@ -157,9 +140,7 @@ final class ManagedScene implements SceneHandle {
         this.yaw = nextYaw; this.pitch = nextPitch; this.headYaw = nextHeadYaw;
         this.packedYaw = nextPy; this.packedPitch = nextPp; this.packedHeadYaw = nextPh;
         if (delta == VecDelta.ZERO) {
-            if ((bodyRotChanged || headRotChanged) && !viewers.isEmpty()) {
-                broadcastMoveTo(viewers.values(), VecDelta.ZERO, bodyRotChanged, headRotChanged);
-            }
+            if ((bodyRotChanged || headRotChanged) && !viewers.isEmpty()) broadcastMoveTo(viewers.values(), VecDelta.ZERO, bodyRotChanged, headRotChanged);
             return;
         }
         long prevChunk = this.chunkKey;
@@ -179,33 +160,12 @@ final class ManagedScene implements SceneHandle {
         if (headRotChanged && !viewers.isEmpty()) broadcastHeadOnly(viewers.values(), nextHeadYaw);
     }
 
-    private @Nullable VecDelta advanceAnchorPosition(double nextX, double nextY, double nextZ) {
-        Vec3 target = new Vec3(nextX, nextY, nextZ);
-        long qdx = anchorCodec.encodeX(target), qdy = anchorCodec.encodeY(target), qdz = anchorCodec.encodeZ(target);
-        if (qdx == 0L && qdy == 0L && qdz == 0L) return VecDelta.ZERO;
-        VecDelta delta = anchorCodec.tryEncode(target);
-        if (delta != null) {
-            Vec3 q = anchorCodec.decode(qdx, qdy, qdz);
-            anchorCodec.setBase(q);
-            this.x = q.x; this.y = q.y; this.z = q.z;
-            return delta;
-        }
-        anchorCodec.setBase(target);
-        this.x = nextX; this.y = nextY; this.z = nextZ;
-        return null;
-    }
-
-    private static final SceneAction[] NO_ACTIONS = new SceneAction[0];
-
     @Override @TickThreadOnly public void updateNode(int index, SceneSpec nextSpec) { updateAndAct(index, nextSpec, NO_ACTIONS); }
 
     @Override @TickThreadOnly
     public void updateAndAct(int index, SceneSpec nextSpec, SceneAction... actions) {
-        Objects.requireNonNull(nextSpec, "nextSpec");
-        Objects.requireNonNull(actions, "actions");
-        if (!alive.get()) return;
-        engine.ensureWorldTickThread(world, x, z);
-        checkNodeIndex(index);
+        Objects.requireNonNull(nextSpec, "nextSpec"); Objects.requireNonNull(actions, "actions");
+        if (!ensureLiveNode(index)) return;
         SceneSpec prev = nodes[index];
         SceneMetadataDiff.validateSameNodeType(prev, nextSpec);
         nodes[index] = nextSpec;
@@ -218,51 +178,95 @@ final class ManagedScene implements SceneHandle {
         if (viewers.isEmpty()) return;
         var batch = SceneMetadataDiff.appendActions(entityIds[index],
                 SceneMetadataDiff.buildNodeDiffBatch(entityIds[index], x, y, z, yaw, pitch, headYaw, prev, nextSpec), actions);
-        if (batch != null && !batch.isEmpty()) {
-            dispatchBatch(viewers.values(), batch, localized && SceneMetadataDiff.containsMetadataPacket(batch));
-        }
+        if (batch != null && !batch.isEmpty()) dispatchBatch(viewers.values(), batch, localized && SceneMetadataDiff.containsMetadataPacket(batch));
     }
 
     @Override @TickThreadOnly
     public void triggerAction(int index, SceneAction action) {
         Objects.requireNonNull(action, "action");
-        if (!alive.get()) return;
-        engine.ensureWorldTickThread(world, x, z);
-        checkNodeIndex(index);
-        if (!viewers.isEmpty()) engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityIds[index], action), false);
+        if (ensureLiveNode(index) && !viewers.isEmpty()) engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityIds[index], action), false);
     }
 
     @Override @TickThreadOnly
     public void triggerActions(int index, List<SceneAction> actions) {
         Objects.requireNonNull(actions, "actions");
-        if (!alive.get() || actions.isEmpty()) return;
-        engine.ensureWorldTickThread(world, x, z);
-        checkNodeIndex(index);
-        if (viewers.isEmpty()) return;
+        if (actions.isEmpty() || !ensureLiveNode(index) || viewers.isEmpty()) return;
         int entityId = entityIds[index];
-        if (actions.size() == 1) { engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityId, actions.get(0)), false); return; }
-        dispatchBatch(viewers.values(), SceneMetadataDiff.buildActionBatch(entityId, actions), false);
+        if (actions.size() == 1) engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityId, actions.get(0)), false);
+        else dispatchBatch(viewers.values(), SceneMetadataDiff.buildActionBatch(entityId, actions), false);
     }
 
     @Override @TickThreadOnly
-    public void setVisibilityFilter(@Nullable Predicate<Player> filter) {
-        if (alive.get()) engine.ensureWorldTickThread(world, x, z);
-        this.visibilityFilter = filter;
-        if (alive.get()) engine.refreshVisibility(this);
+    public void mountNodes(int vehicleIndex, int... passengerIndices) {
+        Objects.requireNonNull(passengerIndices, "passengerIndices");
+        if (!ensureLiveNode(vehicleIndex)) return;
+        var packets = layout.setPassengers(vehicleIndex, passengerIndices, entityIds);
+        if (packets != null && !viewers.isEmpty()) dispatchBatch(viewers.values(), packets, false);
     }
-
-    @Override public void close() { if (alive.compareAndSet(true, false)) engine.destroyScene(this); }
+    @Override @TickThreadOnly
+    public void moveNode(int index, double nextX, double nextY, double nextZ) {
+        if (!ensureLiveNode(index)) return;
+        var pkt = layout.moveNode(index, entityIds[index], nextX, nextY, nextZ, nodes[index], x, y, z);
+        if (pkt != null && !viewers.isEmpty()) engine.delivery().broadcastSingle(viewers.values(), pkt, false);
+    }
+    @Override @TickThreadOnly
+    public void resetNodeToAnchor(int index) {
+        if (!ensureLiveNode(index)) return;
+        var pkt = layout.resetNodeToAnchor(index, entityIds[index], x, y, z, yaw, pitch, nodes[index]);
+        if (pkt != null && !viewers.isEmpty()) engine.delivery().broadcastSingle(viewers.values(), pkt, false);
+    }
+    @Override @TickThreadOnly
+    public void emitParticle(double px, double py, double pz, ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style) {
+        Objects.requireNonNull(spec, "spec"); Objects.requireNonNull(style, "style");
+        if (alive.get() && !viewers.isEmpty()) { engine.ensureWorldTickThread(world, x, z); engine.delivery().broadcastSingle(viewers.values(), ParticleFx.buildBurstPacket(px, py, pz, spec, style), false); }
+    }
+    @Override @TickThreadOnly
+    public void emitSound(double sx, double sy, double sz, Sound sound) {
+        Objects.requireNonNull(sound, "sound");
+        if (alive.get() && !viewers.isEmpty()) { engine.ensureWorldTickThread(world, x, z); engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildSoundPacket(sx, sy, sz, sound), false); }
+    }
+    @Override @TickThreadOnly
+    public void setVisibilityFilter(@Nullable Predicate<Player> filter) {
+        this.visibilityFilter = filter;
+        refreshVisibility();
+    }
+    @Override @TickThreadOnly
+    public void refreshVisibility() {
+        if (!alive.get()) return;
+        engine.ensureWorldTickThread(world, x, z);
+        engine.refreshVisibility(this);
+    }
 
     void broadcastMoveTo(Collection<ViewerEntry> targets, @Nullable VecDelta delta, boolean bodyRotChanged, boolean headRotChanged) {
         if (targets.isEmpty()) return;
         if (delta == VecDelta.ZERO && !bodyRotChanged) { broadcastHeadOnly(targets, this.headYaw); return; }
         double sx = this.x, sy = this.y, sz = this.z;
         float syaw = this.yaw, spitch = this.pitch, shead = this.headYaw;
-        if (nodes.length == 1 && (!SceneActorCodec.hasHeadRotation(nodes[0]) || (delta != null && !headRotChanged))) {
+        if (nodes.length == 1 && !layout.isSkippedByAnchorMove(0)
+                && (!SceneActorCodec.hasHeadRotation(nodes[0]) || (delta != null && !headRotChanged))) {
             engine.delivery().broadcastSingle(targets, SceneMetadataCodec.buildStepPacket(entityIds[0], sx, sy, sz, syaw, spitch, delta, bodyRotChanged, nodes[0].localOffset()), false);
             return;
         }
-        dispatchBatch(targets, SceneMetadataDiff.buildMoveBatch(entityIds, nodes, sx, sy, sz, syaw, spitch, shead, delta, bodyRotChanged, headRotChanged), false);
+        dispatchBatch(targets, SceneMetadataDiff.buildMoveBatch(entityIds, nodes, layout, sx, sy, sz, syaw, spitch, shead, delta, bodyRotChanged, headRotChanged), false);
+    }
+
+    private boolean checkVisibility(Player player, double px, double pz, double maxDistSq) {
+        if (!alive.get() || !player.isOnline()) return false;
+        double dx = px - this.x, dz = pz - this.z;
+        if (dx * dx + dz * dz > maxDistSq) return false;
+        Predicate<Player> filter = this.visibilityFilter;
+        return filter == null || filter.test(player);
+    }
+
+    private @Nullable VecDelta advanceAnchorPosition(double nextX, double nextY, double nextZ) {
+        Vec3 target = new Vec3(nextX, nextY, nextZ);
+        long qdx = anchorCodec.encodeX(target), qdy = anchorCodec.encodeY(target), qdz = anchorCodec.encodeZ(target);
+        if (qdx == 0L && qdy == 0L && qdz == 0L) return VecDelta.ZERO;
+        VecDelta delta = anchorCodec.tryEncode(target);
+        Vec3 base = delta != null ? anchorCodec.decode(qdx, qdy, qdz) : target;
+        anchorCodec.setBase(base);
+        this.x = base.x; this.y = base.y; this.z = base.z;
+        return delta;
     }
 
     private void broadcastHeadOnly(Collection<ViewerEntry> targets, float targetHeadYaw) {
@@ -274,23 +278,19 @@ final class ManagedScene implements SceneHandle {
     }
 
     private void dispatchBatch(Collection<ViewerEntry> targets, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) {
-        int size = batch.size();
-        if (size == 0) return;
-        if (size == 1) engine.delivery().broadcastSingle(targets, batch.get(0), localized);
+        if (batch.isEmpty()) return;
+        if (batch.size() == 1) engine.delivery().broadcastSingle(targets, batch.get(0), localized);
         else engine.delivery().broadcastBundle(targets, batch, localized);
     }
 
-    private void recomputeAnyLocalized() {
-        for (boolean flag : nodeLocalized) { if (flag) { this.anyLocalized = true; return; } }
-        this.anyLocalized = false;
-    }
-
-    private void updateInteractionRoute(int entityId, @Nullable Consumer<VirtualInteraction> prev, @Nullable Consumer<VirtualInteraction> next) {
-        if (prev == next) return;
-        if (next != null) engine.ingress().registerEntity(entityId, next); else engine.ingress().unregisterEntity(entityId);
-    }
-
-    private void checkNodeIndex(int index) {
+    private boolean ensureLiveNode(int index) {
+        if (!alive.get()) return false;
+        engine.ensureWorldTickThread(world, x, z);
         if (index < 0 || index >= nodes.length) throw new IndexOutOfBoundsException("Node index " + index + " out of bounds for " + nodes.length);
+        return true;
+    }
+    private void recomputeAnyLocalized() { for (boolean flag : nodeLocalized) if (flag) { this.anyLocalized = true; return; } this.anyLocalized = false; }
+    private void updateInteractionRoute(int entityId, @Nullable Consumer<VirtualInteraction> prev, @Nullable Consumer<VirtualInteraction> next) {
+        if (prev != next) { if (next != null) engine.ingress().registerEntity(entityId, next); else engine.ingress().unregisterEntity(entityId); }
     }
 }

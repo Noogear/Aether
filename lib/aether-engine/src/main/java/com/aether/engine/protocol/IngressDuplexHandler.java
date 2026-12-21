@@ -28,13 +28,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Relative;
-import net.minecraft.world.phys.Vec3;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -50,8 +47,6 @@ import static com.aether.engine.protocol.PacketTags.*;
 @NettyThreadSafe
 final class IngressDuplexHandler extends ChannelDuplexHandler {
 
-    private static final double MOVE_DEADBAND_SQ = 4.0D;
-
     private final ShardedEventLoopGroup loops;
     private final ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes;
     private final Supplier<@Nullable PlayerPacketObserver> observerSupplier;
@@ -59,13 +54,10 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     private final @Nullable UUID fixedPlayerId;
     private final @Nullable Player fixedPlayer;
     private final ContainerClickRing clickRing = new ContainerClickRing();
+    private final IngressPoseState pose = new IngressPoseState();
     private volatile @Nullable UUID cachedPlayerId;
     private volatile @Nullable Player cachedPlayer;
     private volatile @Nullable UUID lastWorldId;
-    private volatile double seededX = Double.NaN, seededY = Double.NaN, seededZ = Double.NaN;
-    private double lastX = Double.NaN, lastY = Double.NaN, lastZ = Double.NaN;
-    private double lastNotifiedX = Double.NaN, lastNotifiedZ = Double.NaN;
-    private int lastNotifiedCx = Integer.MIN_VALUE, lastNotifiedCz = Integer.MIN_VALUE;
 
     IngressDuplexHandler(
             ShardedEventLoopGroup loops,
@@ -80,13 +72,14 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     }
 
     /** Seeds immutable/snapshot player identity from the owning entity tick thread (Folia-safe for Netty reads). */
-    void seedFromEntityThread(UUID playerId, Player player, UUID worldId, double x, double y, double z) {
+    void seedFromEntityThread(
+            UUID playerId, Player player, UUID worldId,
+            double x, double y, double z, float yaw, float pitch, boolean onGround
+    ) {
         this.cachedPlayerId = playerId;
         this.cachedPlayer = player;
         this.lastWorldId = worldId;
-        this.seededX = x;
-        this.seededY = y;
-        this.seededZ = z;
+        this.pose.seedFromEntityThread(x, y, z, yaw, pitch, onGround);
     }
 
     @Override
@@ -135,16 +128,16 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
             case IN_ATTACK -> { return !routes.isEmpty() && dispatchAttack((ServerboundAttackPacket) msg); }
             case IN_MOVE -> {
                 PlayerPacketObserver observer = observerSupplier.get();
-                ServerboundMovePlayerPacket move = (ServerboundMovePlayerPacket) msg;
-                if (observer != null && move.hasPosition()) {
-                    observePosition(observer, move.getX(lastX), move.getY(lastY), move.getZ(lastZ), false);
+                if (observer != null) {
+                    pose.observeMove(observer, resolvePlayerId(), resolveBukkitPlayer(), connection,
+                            resolveWorldId(), (ServerboundMovePlayerPacket) msg);
                 }
             }
             case IN_VEHICLE -> {
                 PlayerPacketObserver observer = observerSupplier.get();
                 if (observer != null) {
-                    Vec3 pos = ((ServerboundMoveVehiclePacket) msg).movingTo().position();
-                    observePosition(observer, pos.x, pos.y, pos.z, false);
+                    pose.observeVehicle(observer, resolvePlayerId(), resolveBukkitPlayer(), connection,
+                            resolveWorldId(), (ServerboundMoveVehiclePacket) msg);
                 }
             }
             case IN_CONTAINER_CLICK -> {
@@ -165,7 +158,8 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
             }
             case OUT_RESPAWN -> observeWorldReset(observer, ((ClientboundRespawnPacket) pkt).commonPlayerSpawnInfo());
             case OUT_LOGIN -> observeWorldReset(observer, ((ClientboundLoginPacket) pkt).commonPlayerSpawnInfo());
-            case OUT_POS -> observeTeleport(observer, (ClientboundPlayerPositionPacket) pkt);
+            case OUT_POS -> pose.observeTeleport(observer, resolvePlayerId(), resolveBukkitPlayer(),
+                    connection, resolveWorldId(), (ClientboundPlayerPositionPacket) pkt);
             case OUT_CONFIG -> observeConfigurationReset(observer);
         }
     }
@@ -205,7 +199,7 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
         UUID playerId = resolvePlayerId();
         UUID worldId = resolveWorldIdForSpawnInfo(resolveServerPlayer(), spawnInfo);
         if (worldId != null) this.lastWorldId = worldId;
-        resetCachedCoords();
+        pose.reset();
         if (playerId != null && worldId != null) {
             observer.onPlayerWorldReset(playerId, resolveBukkitPlayer(), connection, worldId);
         }
@@ -213,49 +207,9 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
 
     private void observeConfigurationReset(PlayerPacketObserver observer) {
         this.lastWorldId = null;
-        resetCachedCoords();
+        pose.reset();
         UUID playerId = resolvePlayerId();
         if (playerId != null) observer.onPlayerDisconnected(playerId);
-    }
-
-    private void resetCachedCoords() {
-        this.lastX = Double.NaN; this.lastY = Double.NaN; this.lastZ = Double.NaN;
-        this.lastNotifiedX = Double.NaN; this.lastNotifiedZ = Double.NaN;
-        this.lastNotifiedCx = Integer.MIN_VALUE; this.lastNotifiedCz = Integer.MIN_VALUE;
-    }
-
-    private void observeTeleport(PlayerPacketObserver observer, ClientboundPlayerPositionPacket tp) {
-        Vec3 pos = tp.change().position();
-        Set<Relative> rel = tp.relatives();
-        double fbX = Double.isNaN(seededX) ? 0.0D : seededX;
-        double fbY = Double.isNaN(seededY) ? 0.0D : seededY;
-        double fbZ = Double.isNaN(seededZ) ? 0.0D : seededZ;
-        double nextX = resolveTeleportAxis(lastX, pos.x, rel.contains(Relative.X), fbX);
-        double nextY = resolveTeleportAxis(lastY, pos.y, rel.contains(Relative.Y), fbY);
-        double nextZ = resolveTeleportAxis(lastZ, pos.z, rel.contains(Relative.Z), fbZ);
-        observePosition(observer, nextX, nextY, nextZ, true);
-    }
-
-    private static double resolveTeleportAxis(double cached, double value, boolean relative, double fallback) {
-        if (!relative) return value;
-        return (Double.isNaN(cached) ? fallback : cached) + value;
-    }
-
-    private void observePosition(PlayerPacketObserver observer, double x, double y, double z, boolean forceImmediate) {
-        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return;
-        this.lastX = x; this.lastY = y; this.lastZ = z;
-        int cx = ((int) Math.floor(x)) >> 4, cz = ((int) Math.floor(z)) >> 4;
-        if (!forceImmediate && withinMoveDeadband(x, z, cx, cz)) return;
-        UUID playerId = resolvePlayerId(), worldId = resolveWorldId();
-        if (playerId == null || worldId == null) return;
-        this.lastNotifiedX = x; this.lastNotifiedZ = z; this.lastNotifiedCx = cx; this.lastNotifiedCz = cz;
-        observer.onPlayerPosition(playerId, resolveBukkitPlayer(), connection, worldId, x, y, z);
-    }
-
-    private boolean withinMoveDeadband(double x, double z, int cx, int cz) {
-        if (Double.isNaN(lastNotifiedX) || cx != lastNotifiedCx || cz != lastNotifiedCz) return false;
-        double dx = x - lastNotifiedX, dz = z - lastNotifiedZ;
-        return dx * dx + dz * dz < MOVE_DEADBAND_SQ;
     }
 
     private @Nullable ServerPlayer resolveServerPlayer() {

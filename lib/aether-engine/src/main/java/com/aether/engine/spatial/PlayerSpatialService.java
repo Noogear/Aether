@@ -50,10 +50,19 @@ public final class PlayerSpatialService implements AutoCloseable {
         EngineInternals.attachPacketObserver(this.ingress, this.nettyObserver);
     }
 
-    /** Lock-free read of the player's latest world, coordinates, and chunk coordinates. */
+    /** Zero-allocation lock-free SeqLock read of the player's latest 20Hz position, head rotation, and ground state. */
+    @HotPath
+    public boolean readPose(UUID playerId, PlayerPose out) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(out, "out");
+        PlayerSpatialRecord rec = records.get(playerId);
+        return rec != null && !rec.disconnected && rec.readPose(out);
+    }
+
+    /** Lock-free read of the player's latest world, coordinates, chunk, and pose (lazily cached per pose sequence). */
     public @Nullable PlayerSpatialSnapshot snapshot(UUID playerId) {
         PlayerSpatialRecord rec = records.get(playerId);
-        return rec != null && !rec.disconnected ? rec.snapshot : null;
+        return rec != null && !rec.disconnected ? rec.readSnapshot() : null;
     }
 
     /** Returns whether the player's client currently holds {@code (chunkX, chunkZ)} loaded in {@code worldId}. */
@@ -118,7 +127,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         Connection conn = (player instanceof CraftPlayer craft) ? craft.getHandle().connection.connection : null;
         PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
         rec.seedFromOnlinePlayer(player);
-        PlayerSpatialSnapshot snap = rec.snapshot;
+        PlayerSpatialSnapshot snap = rec.readSnapshot();
         if (snap != null) {
             for (PlayerPacketObserver obs : internalObservers) {
                 obs.onPlayerPosition(playerId, player, conn, worldId, snap.x(), snap.y(), snap.z());
@@ -142,7 +151,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         if (rec.positionNotifyPending.compareAndSet(false, true)) {
             loops.executeFor(rec.playerId, () -> {
                 rec.positionNotifyPending.set(false);
-                PlayerSpatialSnapshot snap = rec.snapshot;
+                PlayerSpatialSnapshot snap = rec.readSnapshot();
                 if (!rec.disconnected && snap != null) {
                     for (PlayerSpatialListener listener : publicListeners) listener.onPositionChanged(snap);
                 }
@@ -194,6 +203,15 @@ public final class PlayerSpatialService implements AutoCloseable {
             rec.updatePosition(worldId, x, y, z);
             for (PlayerPacketObserver obs : internalObservers) obs.onPlayerPosition(playerId, player, conn, worldId, x, y, z);
             schedulePublicPosition(rec);
+        }
+
+        @Override
+        public void onPlayerPose(
+                UUID playerId, @Nullable Player player, @Nullable Connection conn,
+                UUID worldId, double x, double y, double z, float yaw, float pitch, boolean onGround
+        ) {
+            PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+            rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
         }
 
         @Override
@@ -276,8 +294,6 @@ public final class PlayerSpatialService implements AutoCloseable {
         }
 
         @Override
-        public boolean isTracked(UUID playerId) {
-            return PlayerSpatialService.this.isTracked(playerId);
-        }
+        public boolean isTracked(UUID playerId) { return PlayerSpatialService.this.isTracked(playerId); }
     }
 }

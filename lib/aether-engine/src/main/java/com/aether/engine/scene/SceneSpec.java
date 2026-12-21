@@ -9,6 +9,7 @@ import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.ItemDisplay;
+import org.bukkit.entity.TextDisplay;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.joml.Quaternionf;
@@ -98,9 +99,34 @@ public sealed interface SceneSpec permits
         }
     }
 
-    /** TextDisplay formatting options. */
-    record TextStyle(int backgroundArgb, int lineWidth, boolean shadow, boolean seeThrough) {
-        public static final TextStyle DEFAULT = new TextStyle(0x40000000, 200, true, false);
+    /** TextDisplay formatting options covering opacity, default background, alignment, shadow, and see-through. */
+    record TextStyle(
+            int backgroundArgb,
+            int lineWidth,
+            byte textOpacity,
+            boolean shadow,
+            boolean seeThrough,
+            boolean defaultBackground,
+            TextDisplay.TextAlignment alignment
+    ) {
+        public static final byte DEFAULT_OPACITY = (byte) -1;
+        public static final TextStyle DEFAULT = new TextStyle(
+                0x40000000, 200, DEFAULT_OPACITY, true, false, false, TextDisplay.TextAlignment.CENTER
+        );
+
+        public TextStyle(int backgroundArgb, int lineWidth, boolean shadow, boolean seeThrough) {
+            this(backgroundArgb, lineWidth, DEFAULT_OPACITY, shadow, seeThrough, false, TextDisplay.TextAlignment.CENTER);
+        }
+
+        public TextStyle { Objects.requireNonNull(alignment, "alignment"); }
+
+        public TextStyle withBackgroundArgb(int nextArgb) { return new TextStyle(nextArgb, lineWidth, textOpacity, shadow, seeThrough, defaultBackground, alignment); }
+        public TextStyle withLineWidth(int nextWidth) { return new TextStyle(backgroundArgb, nextWidth, textOpacity, shadow, seeThrough, defaultBackground, alignment); }
+        public TextStyle withTextOpacity(byte nextOpacity) { return new TextStyle(backgroundArgb, lineWidth, nextOpacity, shadow, seeThrough, defaultBackground, alignment); }
+        public TextStyle withShadow(boolean nextShadow) { return new TextStyle(backgroundArgb, lineWidth, textOpacity, nextShadow, seeThrough, defaultBackground, alignment); }
+        public TextStyle withSeeThrough(boolean nextSeeThrough) { return new TextStyle(backgroundArgb, lineWidth, textOpacity, shadow, nextSeeThrough, defaultBackground, alignment); }
+        public TextStyle withDefaultBackground(boolean nextDefaultBg) { return new TextStyle(backgroundArgb, lineWidth, textOpacity, shadow, seeThrough, nextDefaultBg, alignment); }
+        public TextStyle withAlignment(TextDisplay.TextAlignment nextAlign) { return new TextStyle(backgroundArgb, lineWidth, textOpacity, shadow, seeThrough, defaultBackground, nextAlign); }
     }
 
     /** Relative local offset from the owning scene's anchor position. */

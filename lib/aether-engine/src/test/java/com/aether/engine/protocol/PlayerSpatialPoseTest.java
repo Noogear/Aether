@@ -1,0 +1,137 @@
+package com.aether.engine.protocol;
+
+import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.EngineInternals;
+import com.aether.engine.internal.PlayerPacketObserver;
+import com.aether.engine.spatial.PlayerPose;
+import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.engine.spatial.PlayerSpatialSnapshot;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.embedded.EmbeddedChannel;
+import net.minecraft.core.PositionAndRotation;
+import net.minecraft.network.Connection;
+import net.minecraft.network.HandlerNames;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
+import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.phys.Vec3;
+import org.bukkit.entity.Player;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Verifies dual-channel Netty high-frequency pose tracking (rotation-only, jump onGround transitions,
+ * vehicle movement, relative teleport rotation, zero-allocation {@link PlayerPose}, and lazy snapshot
+ * caching) without triggering coarse 2-block deadband position scans.
+ */
+final class PlayerSpatialPoseTest {
+
+    @Test
+    void highFrequencyPoseCapturesRotStatusJumpVehicleAndRelativeTeleportWithoutBreakingDeadband() {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        AtomicInteger coarseMoves = new AtomicInteger();
+
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pose-test", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+            loops.startAll();
+            EngineInternals.spatialOf(spatial).addInternalObserver(new PlayerPacketObserver() {
+                @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
+                @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
+                @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
+                @Override public void onPlayerPosition(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
+                    coarseMoves.incrementAndGet();
+                }
+                @Override public void onPlayerDisconnected(UUID pid) {}
+            });
+
+            EmbeddedChannel ch = new EmbeddedChannel();
+            ch.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter() {
+                @Override public void channelRead(ChannelHandlerContext ctx, Object msg) {}
+            });
+            ch.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "aether_protocol_ingress",
+                    ingress.createDuplexHandler(playerId, null, worldId));
+
+            PlayerPose pose = new PlayerPose();
+            assertFalse(spatial.readPose(playerId, pose));
+
+            // 1. Initial PosRot populates pose + triggers 1 coarse move
+            ch.writeInbound(new ServerboundMovePlayerPacket.PosRot(10.0, 64.0, 20.0, 45.0F, -10.0F, true, false));
+            assertEquals(1, coarseMoves.get());
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(10.0, pose.x(), 1e-6);
+            assertEquals(45.0F, pose.yaw(), 1e-4F);
+            assertEquals(-10.0F, pose.pitch(), 1e-4F);
+            assertTrue(pose.onGround());
+            long seq1 = pose.poseSeq();
+
+            // Repeated snapshot() without new packets hits lazy cache (same instance, 0 allocation)
+            PlayerSpatialSnapshot snap1 = spatial.snapshot(playerId);
+            assertNotNull(snap1);
+            assertSame(snap1, spatial.snapshot(playerId));
+            assertEquals(0, snap1.chunkX());
+            assertEquals(1, snap1.chunkZ());
+
+            // 2. In-place head nod/shake (Rot packet) updates yaw/pitch/onGround immediately with 0 coarse moves!
+            ch.writeInbound(new ServerboundMovePlayerPacket.Rot(120.0F, 35.0F, false, false));
+            assertEquals(1, coarseMoves.get());
+            assertTrue(spatial.readPose(playerId, pose));
+            assertTrue(pose.poseSeq() > seq1);
+            assertEquals(120.0F, pose.yaw(), 1e-4F);
+            assertEquals(35.0F, pose.pitch(), 1e-4F);
+            assertFalse(pose.onGround());
+
+            // 3. Sub-deadband jump step (0.42 blocks) updates Y and onGround without firing coarse move
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(10.0, 64.42, 20.0, false, false));
+            assertEquals(1, coarseMoves.get());
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(64.42, pose.y(), 1e-6);
+            assertEquals(120.0F, pose.yaw(), 1e-4F);
+            assertFalse(pose.onGround());
+
+            // 4. StatusOnly landing flips onGround back to true
+            ch.writeInbound(new ServerboundMovePlayerPacket.StatusOnly(true, false));
+            assertEquals(1, coarseMoves.get());
+            assertTrue(spatial.readPose(playerId, pose));
+            assertTrue(pose.onGround());
+
+            // 5. Vehicle packet updates position, yaw, pitch, and onGround
+            ch.writeInbound(new ServerboundMoveVehiclePacket(PositionAndRotation.of(new Vec3(15.0, 65.0, 20.0), -90.0F, 5.0F), false));
+            assertEquals(2, coarseMoves.get());
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(15.0, pose.x(), 1e-6);
+            assertEquals(-90.0F, pose.yaw(), 1e-4F);
+            assertEquals(5.0F, pose.pitch(), 1e-4F);
+            assertFalse(pose.onGround());
+
+            // 6. Outbound relative teleport updates relative Y_ROT and X_ROT accurately
+            ch.writeOutbound(ClientboundPlayerPositionPacket.of(
+                    7, new PositionMoveRotation(new Vec3(2.0, 70.0, 20.0), Vec3.ZERO, 30.0F, 10.0F),
+                    Set.of(Relative.X, Relative.Y_ROT, Relative.X_ROT)
+            ));
+            assertEquals(3, coarseMoves.get());
+            PlayerSpatialSnapshot afterTp = spatial.snapshot(playerId);
+            assertNotNull(afterTp);
+            assertEquals(17.0, afterTp.x(), 1e-6);
+            assertEquals(-60.0F, afterTp.yaw(), 1e-4F);
+            assertEquals(15.0F, afterTp.pitch(), 1e-4F);
+
+            ch.finishAndReleaseAll();
+        }
+    }
+}

@@ -12,13 +12,16 @@ import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.invoke.VarHandle;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Package-private lock-free per-player spatial state owned by {@link PlayerSpatialService}.
- * Coordinates and Moonrise-backed {@code sentChunks} are updated from the player's Netty EventLoop
- * and read concurrently by Folia region threads and engine shards.
+ * Uses a single-writer SeqLock ({@code poseVersion}) so 20Hz Netty pose writes allocate zero objects
+ * while cross-thread readers obtain tear-free {@link PlayerSpatialService.MutablePose} samples or
+ * lazily cached immutable {@link PlayerSpatialSnapshot} instances.
  */
 @ThreadSafe
 final class PlayerSpatialRecord {
@@ -26,14 +29,19 @@ final class PlayerSpatialRecord {
     final UUID playerId;
     final ConcurrentChainedLong2ObjectHashTable<Boolean> sentChunks = new ConcurrentChainedLong2ObjectHashTable<>();
     final AtomicBoolean positionNotifyPending = new AtomicBoolean(false);
+    private final AtomicLong poseVersion = new AtomicLong(0L);
 
     volatile @Nullable Player player;
     volatile @Nullable Connection connection;
     volatile @Nullable UUID worldId;
-    volatile double x = Double.NaN;
-    volatile double y = Double.NaN;
-    volatile double z = Double.NaN;
-    volatile @Nullable PlayerSpatialSnapshot snapshot;
+    private double x = Double.NaN;
+    private double y = Double.NaN;
+    private double z = Double.NaN;
+    private float yaw;
+    private float pitch;
+    private boolean onGround = true;
+    private volatile @Nullable PlayerSpatialSnapshot cachedSnapshot;
+    private volatile long cachedSnapshotVersion;
     volatile boolean disconnected;
 
     PlayerSpatialRecord(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId) {
@@ -43,23 +51,82 @@ final class PlayerSpatialRecord {
         this.worldId = worldId;
     }
 
-    void updatePosition(UUID nextWorldId, double nextX, double nextY, double nextZ) {
+    void updatePose(
+            UUID nextWorldId, double nextX, double nextY, double nextZ,
+            float nextYaw, float nextPitch, boolean nextOnGround
+    ) {
+        long base = poseVersion.getPlain();
+        poseVersion.setOpaque(base + 1L);
+        VarHandle.storeStoreFence();
         this.worldId = nextWorldId;
         this.x = nextX;
         this.y = nextY;
         this.z = nextZ;
-        int cx = ((int) Math.floor(nextX)) >> 4;
-        int cz = ((int) Math.floor(nextZ)) >> 4;
-        this.snapshot = new PlayerSpatialSnapshot(playerId, nextWorldId, nextX, nextY, nextZ, cx, cz);
+        this.yaw = nextYaw;
+        this.pitch = nextPitch;
+        this.onGround = nextOnGround;
+        poseVersion.setRelease(base + 2L);
+    }
+
+    void updatePosition(UUID nextWorldId, double nextX, double nextY, double nextZ) {
+        updatePose(nextWorldId, nextX, nextY, nextZ, this.yaw, this.pitch, this.onGround);
     }
 
     void resetWorld(UUID nextWorldId) {
+        long base = poseVersion.getPlain();
+        poseVersion.setOpaque(base + 1L);
+        VarHandle.storeStoreFence();
         this.worldId = nextWorldId;
         this.x = Double.NaN;
         this.y = Double.NaN;
         this.z = Double.NaN;
-        this.snapshot = null;
+        this.cachedSnapshot = null;
+        this.cachedSnapshotVersion = 0L;
+        poseVersion.setRelease(base + 2L);
         this.sentChunks.clear();
+    }
+
+    boolean readPose(PlayerPose out) {
+        for (int attempt = 0; attempt < 6; attempt++) {
+            long v1 = poseVersion.getAcquire();
+            if ((v1 & 1L) != 0L) {
+                Thread.onSpinWait();
+                continue;
+            }
+            if (v1 == 0L || disconnected) return false;
+            UUID wid = this.worldId;
+            double rx = this.x, ry = this.y, rz = this.z;
+            float ryaw = this.yaw, rpitch = this.pitch;
+            boolean rg = this.onGround;
+            VarHandle.loadLoadFence();
+            if (poseVersion.getAcquire() == v1) {
+                if (disconnected || wid == null || Double.isNaN(rx)) return false;
+                out.assign(playerId, wid, rx, ry, rz, ryaw, rpitch, rg, v1);
+                return true;
+            }
+        }
+        PlayerSpatialSnapshot fallback = this.cachedSnapshot;
+        if (disconnected || fallback == null) return false;
+        out.assign(fallback.playerId(), fallback.worldId(), fallback.x(), fallback.y(), fallback.z(),
+                fallback.yaw(), fallback.pitch(), fallback.onGround(), this.cachedSnapshotVersion);
+        return true;
+    }
+
+    @Nullable PlayerSpatialSnapshot readSnapshot() {
+        long ver = poseVersion.getAcquire();
+        if (ver == 0L || disconnected) return null;
+        if ((ver & 1L) == 0L && ver == this.cachedSnapshotVersion) {
+            PlayerSpatialSnapshot hit = this.cachedSnapshot;
+            if (hit != null) return hit;
+        }
+        PlayerPose tmp = new PlayerPose();
+        if (!readPose(tmp)) return null;
+        PlayerSpatialSnapshot built = new PlayerSpatialSnapshot(
+                playerId, tmp.worldId(), tmp.x(), tmp.y(), tmp.z(), tmp.yaw(), tmp.pitch(), tmp.onGround()
+        );
+        this.cachedSnapshot = built;
+        this.cachedSnapshotVersion = tmp.poseSeq();
+        return built;
     }
 
     boolean hasSentChunk(UUID expectedWorld, long chunkKey) {
@@ -67,14 +134,19 @@ final class PlayerSpatialRecord {
     }
 
     void seedFromOnlinePlayer(Player online) {
+        boolean alreadyLive = poseVersion.getAcquire() != 0L;
         if (online instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
-            updatePosition(sp.level().uuid, sp.getX(), sp.getY(), sp.getZ());
+            if (!alreadyLive) {
+                updatePose(sp.level().uuid, sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot(), sp.onGround());
+            }
             seedFromMoonrise(sp);
             return;
         }
         var loc = online.getLocation();
-        updatePosition(online.getWorld().getUID(), loc.getX(), loc.getY(), loc.getZ());
+        if (!alreadyLive) {
+            updatePose(online.getWorld().getUID(), loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch(), true);
+        }
         sentChunks.put(PackedPos.packChunk(loc.getBlockX() >> 4, loc.getBlockZ() >> 4), Boolean.TRUE);
     }
 
@@ -91,8 +163,12 @@ final class PlayerSpatialRecord {
     }
 
     double resolveX(@Nullable Player fallback) {
-        double cached = this.x;
-        if (!Double.isNaN(cached)) return cached;
+        long v1 = poseVersion.getAcquire();
+        if (v1 != 0L && (v1 & 1L) == 0L) {
+            double rx = this.x;
+            VarHandle.loadLoadFence();
+            if (poseVersion.getAcquire() == v1 && !Double.isNaN(rx)) return rx;
+        }
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
             if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getX();
@@ -101,8 +177,12 @@ final class PlayerSpatialRecord {
     }
 
     double resolveZ(@Nullable Player fallback) {
-        double cached = this.z;
-        if (!Double.isNaN(cached)) return cached;
+        long v1 = poseVersion.getAcquire();
+        if (v1 != 0L && (v1 & 1L) == 0L) {
+            double rz = this.z;
+            VarHandle.loadLoadFence();
+            if (poseVersion.getAcquire() == v1 && !Double.isNaN(rz)) return rz;
+        }
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
             if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getZ();

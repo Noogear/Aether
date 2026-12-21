@@ -23,5 +23,14 @@ public interface PlayerPacketObserver {
 
     void onPlayerPosition(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, double x, double y, double z);
 
+    /**
+     * High-frequency zero-deadband Netty pose update (position + yaw/pitch/onGround) for gesture,
+     * jump-impulse, and shoulder-follow consumers without triggering coarse chunk visibility scans.
+     */
+    default void onPlayerPose(
+            UUID playerId, @Nullable Player player, @Nullable Connection connection,
+            UUID worldId, double x, double y, double z, float yaw, float pitch, boolean onGround
+    ) {}
+
     void onPlayerDisconnected(UUID playerId);
 }

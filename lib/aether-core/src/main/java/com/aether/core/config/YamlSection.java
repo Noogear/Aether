@@ -41,6 +41,7 @@ public final class YamlSection {
     }
 
     boolean wasInterpolated() { return interpolated; }
+    Object2LongMap<String> packedSpans() { return packedSpans; }
 
     static long packSpan(int line, int column) {
         return (((long) line) << 32) | (column & 0xFFFFFFFFL);

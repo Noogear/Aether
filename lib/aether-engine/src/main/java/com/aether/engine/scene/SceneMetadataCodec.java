@@ -36,7 +36,6 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -68,6 +67,7 @@ final class SceneMetadataCodec {
     static final int ID_TEXT_VALUE = 23;
     static final int ID_TEXT_LINE_WIDTH = 24;
     static final int ID_TEXT_BACKGROUND = 25;
+    static final int ID_TEXT_OPACITY = 26;
     static final int ID_TEXT_STYLE_FLAGS = 27;
     static final int ID_ITEM_STACK = 23;
     static final int ID_ITEM_TRANSFORM = 24;
@@ -197,29 +197,25 @@ final class SceneMetadataCodec {
 
     static byte textStyleFlags(SceneSpec.TextNode text) {
         SceneSpec.TextStyle s = text.style();
-        return (byte) ((s.shadow() ? Display.TextDisplay.FLAG_SHADOW : 0) | (s.seeThrough() ? Display.TextDisplay.FLAG_SEE_THROUGH : 0));
+        int flags = (s.shadow() ? Display.TextDisplay.FLAG_SHADOW : 0)
+                | (s.seeThrough() ? Display.TextDisplay.FLAG_SEE_THROUGH : 0)
+                | (s.defaultBackground() ? Display.TextDisplay.FLAG_USE_DEFAULT_BACKGROUND : 0);
+        if (s.alignment() == org.bukkit.entity.TextDisplay.TextAlignment.LEFT) flags |= Display.TextDisplay.FLAG_ALIGN_LEFT;
+        else if (s.alignment() == org.bukkit.entity.TextDisplay.TextAlignment.RIGHT) flags |= Display.TextDisplay.FLAG_ALIGN_RIGHT;
+        return (byte) flags;
     }
 
     static byte billboardId(org.bukkit.entity.Display.Billboard billboard) {
         return switch (billboard) {
-            case FIXED -> (byte) 0;
-            case VERTICAL -> (byte) 1;
-            case HORIZONTAL -> (byte) 2;
-            case CENTER -> (byte) 3;
+            case FIXED -> 0; case VERTICAL -> 1; case HORIZONTAL -> 2; case CENTER -> 3;
         };
     }
 
     static byte itemTransformId(ItemDisplay.ItemDisplayTransform transform) {
         return switch (transform) {
-            case NONE -> (byte) 0;
-            case THIRDPERSON_LEFTHAND -> (byte) 1;
-            case THIRDPERSON_RIGHTHAND -> (byte) 2;
-            case FIRSTPERSON_LEFTHAND -> (byte) 3;
-            case FIRSTPERSON_RIGHTHAND -> (byte) 4;
-            case HEAD -> (byte) 5;
-            case GUI -> (byte) 6;
-            case GROUND -> (byte) 7;
-            case FIXED -> (byte) 8;
+            case NONE -> 0; case THIRDPERSON_LEFTHAND -> 1; case THIRDPERSON_RIGHTHAND -> 2;
+            case FIRSTPERSON_LEFTHAND -> 3; case FIRSTPERSON_RIGHTHAND -> 4; case HEAD -> 5;
+            case GUI -> 6; case GROUND -> 7; case FIXED -> 8;
         };
     }
 
@@ -257,6 +253,9 @@ final class SceneMetadataCodec {
         out.add(new DataValue<>(ID_TEXT_VALUE, EntityDataSerializers.COMPONENT, PaperAdventure.asVanilla(text.text())));
         out.add(new DataValue<>(ID_TEXT_LINE_WIDTH, EntityDataSerializers.INT, text.style().lineWidth()));
         out.add(new DataValue<>(ID_TEXT_BACKGROUND, EntityDataSerializers.INT, text.style().backgroundArgb()));
+        if (text.style().textOpacity() != SceneSpec.TextStyle.DEFAULT_OPACITY) {
+            out.add(new DataValue<>(ID_TEXT_OPACITY, EntityDataSerializers.BYTE, text.style().textOpacity()));
+        }
         out.add(new DataValue<>(ID_TEXT_STYLE_FLAGS, EntityDataSerializers.BYTE, textStyleFlags(text)));
     }
 

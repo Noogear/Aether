@@ -7,7 +7,10 @@ import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.spatial.NearbyPlayerQuery;
+import io.papermc.paper.adventure.PaperAdventure;
 import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleType;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -62,13 +65,27 @@ public final class ParticleFx {
         Objects.requireNonNull(style, "style");
         List<Connection> targets = nearbyConnections(world, x, y, z, spec.viewRadius());
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
-        ClientboundLevelParticlesPacket pkt = new ClientboundLevelParticlesPacket(
-                options, spec.viewRadius() > 32.0D, false, x, y, z,
+        packets.broadcastPacket(targets, buildBurstPacket(x, y, z, spec, style));
+        return targets.size();
+    }
+
+    /** Package-private shared particle burst packet builder reused by viewer-filtered {@link SceneHandle#emitParticle}. */
+    static ClientboundLevelParticlesPacket buildBurstPacket(
+            double x, double y, double z, ParticleSpec spec, BurstStyle style
+    ) {
+        return new ClientboundLevelParticlesPacket(
+                resolveOptions(spec), spec.viewRadius() > 32.0D, false, x, y, z,
                 style.spreadX(), style.spreadY(), style.spreadZ(), style.speed(), style.count()
         );
-        packets.broadcastPacket(targets, pkt);
-        return targets.size();
+    }
+
+    /** Direct BuiltInRegistries fast path for dataless SimpleParticleTypes; CraftParticle fallback for parameterized data. */
+    private static ParticleOptions resolveOptions(ParticleSpec spec) {
+        if (spec.data() == null) {
+            ParticleType<?> type = BuiltInRegistries.PARTICLE_TYPE.getValue(PaperAdventure.asVanilla(spec.particle().key()));
+            if (type instanceof ParticleOptions simple) return simple;
+        }
+        return CraftParticle.createParticleParam(spec.particle(), spec.data());
     }
 
     /** Emits a horizontal ring of {@code points} pre-encoded particles in 1 EventLoop dispatch per viewer. */
@@ -79,7 +96,7 @@ public final class ParticleFx {
         double effectiveRadius = Math.max(spec.viewRadius(), ringRadius + 16.0D);
         List<Connection> targets = nearbyConnections(world, center.x(), center.y(), center.z(), effectiveRadius);
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
+        ParticleOptions options = resolveOptions(spec);
         boolean longDist = effectiveRadius > 32.0D;
         double step = (Math.PI * 2.0D) / safePoints;
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(safePoints);
@@ -107,7 +124,7 @@ public final class ParticleFx {
         double effectiveRadius = spec.viewRadius() + from.distance(to) * 0.5D;
         List<Connection> targets = nearbyConnections(world, midX, midY, midZ, effectiveRadius);
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
+        ParticleOptions options = resolveOptions(spec);
         boolean longDist = effectiveRadius > 32.0D;
         double inv = 1.0D / (safeSteps - 1);
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(safeSteps);
@@ -130,7 +147,7 @@ public final class ParticleFx {
         double effectiveRadius = Math.max(spec.viewRadius(), radius + 16.0D);
         List<Connection> targets = nearbyConnections(world, center.x(), center.y(), center.z(), effectiveRadius);
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
+        ParticleOptions options = resolveOptions(spec);
         boolean longDist = effectiveRadius > 32.0D;
         SimpleThreadUnsafeRandom rng = new SimpleThreadUnsafeRandom(seed);
         int safePoints = Math.max(1, points);

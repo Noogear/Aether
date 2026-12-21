@@ -1,5 +1,6 @@
 package com.aether.engine.scene;
 
+import net.kyori.adventure.sound.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -60,12 +61,53 @@ public interface SceneHandle extends AutoCloseable {
     void triggerActions(int index, List<SceneAction> actions);
 
     /**
+     * Persistently mounts intra-scene passenger nodes onto {@code vehicleIndex}.
+     * Replayed automatically to late-joining viewers after all nodes spawn, and skips redundant
+     * per-tick movement packets for mounted passengers. Passing no passengers unmounts all.
+     */
+    void mountNodes(int vehicleIndex, int... passengerIndices);
+
+    /** Unmounts all persistent intra-scene passengers from {@code vehicleIndex}. */
+    default void unmountNodes(int vehicleIndex) {
+        mountNodes(vehicleIndex);
+    }
+
+    /**
+     * Moves a single non-mounted node (e.g. a {@link SceneSpec.HitboxNode} anchored to physics
+     * coordinates while the rendered model bobs) with quantized zero-delta suppression.
+     * Subsequent anchor {@code move(...)} calls leave this node untouched until {@link #resetNodeToAnchor}.
+     */
+    void moveNode(int index, double x, double y, double z);
+
+    /** Re-attaches an independently moved node back to the scene's shared anchor position. */
+    void resetNodeToAnchor(int index);
+
+    /** Emits a pre-encoded particle burst strictly to this scene's current eligible viewers. */
+    void emitParticle(double x, double y, double z, ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style);
+
+    /** Emits a pre-encoded particle burst at the scene's anchor position strictly to current viewers. */
+    default void emitParticle(ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style) {
+        emitParticle(x(), y(), z(), spec, style);
+    }
+
+    /** Emits a pre-encoded sound effect strictly to this scene's current eligible viewers. */
+    void emitSound(double x, double y, double z, Sound sound);
+
+    /** Emits a pre-encoded sound effect at the scene's anchor position strictly to current viewers. */
+    default void emitSound(Sound sound) {
+        emitSound(x(), y(), z(), sound);
+    }
+
+    /**
      * Sets an optional per-player visibility predicate (e.g. private holograms or quest NPCs).
      * <p>
      * Must be thread-safe and non-blocking: evaluated both on region tick threads and on off-main
      * engine shard threads driven by Netty movement/chunk observation.
      */
     void setVisibilityFilter(@Nullable Predicate<Player> filter);
+
+    /** Re-evaluates viewer visibility immediately (e.g. after owner vanish/spectator state changes). */
+    void refreshVisibility();
 
     @Override
     void close();

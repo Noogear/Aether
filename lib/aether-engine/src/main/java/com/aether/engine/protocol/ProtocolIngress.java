@@ -81,7 +81,8 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
         ServerPlayer sp = ((CraftPlayer) player).getHandle();
         Connection conn = sp.connection.connection;
         connections.put(playerId, conn);
-        ensureHandlerInstalled(conn, playerId, player, sp.level().uuid, sp.getX(), sp.getY(), sp.getZ());
+        ensureHandlerInstalled(conn, playerId, player, sp.level().uuid,
+                sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot(), sp.onGround());
     }
 
     /** Attaches all already-online players (fallback during dynamic load or reload). */
@@ -213,27 +214,28 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
     }
 
     private void ensureHandlerInstalled(
-            Connection conn, UUID playerId, Player player, UUID worldId, double x, double y, double z
+            Connection conn, UUID playerId, Player player, UUID worldId,
+            double x, double y, double z, float yaw, float pitch, boolean onGround
     ) {
         Channel channel = conn.channel;
         if (channel == null || !channel.isActive()) return;
         ChannelHandler existing = channel.pipeline().get(HANDLER_NAME);
         if (existing instanceof IngressDuplexHandler duplex) {
-            duplex.seedFromEntityThread(playerId, player, worldId, x, y, z);
+            duplex.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
             return;
         }
         channel.eventLoop().execute(() -> {
             var pipeline = channel.pipeline();
             ChannelHandler cur = pipeline.get(HANDLER_NAME);
             if (cur instanceof IngressDuplexHandler duplex) {
-                duplex.seedFromEntityThread(playerId, player, worldId, x, y, z);
+                duplex.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
                 return;
             }
             if (cur == null && pipeline.get(HandlerNames.PACKET_HANDLER) != null) {
                 IngressDuplexHandler handler = new IngressDuplexHandler(
                         loops, routes, () -> packetObserver, conn, playerId, player, worldId
                 );
-                handler.seedFromEntityThread(playerId, player, worldId, x, y, z);
+                handler.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
                 pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME, handler);
                 installedChannels.add(channel);
             }
