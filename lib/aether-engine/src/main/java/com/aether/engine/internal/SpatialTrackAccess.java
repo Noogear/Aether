@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Engine-internal bridge exposing lock-free player spatial state and Netty packet fan-out from
@@ -33,6 +34,10 @@ public interface SpatialTrackAccess {
     @Nullable Connection connectionOf(UUID playerId);
 
     List<UUID> trackedPlayersInWorld(UUID worldId);
+
+    void forEachTrackedInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<UUID> visitor);
+
+    long topologyVersion();
 
     boolean isTracked(UUID playerId);
 

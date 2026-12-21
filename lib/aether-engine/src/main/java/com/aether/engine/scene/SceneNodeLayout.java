@@ -3,54 +3,41 @@ package com.aether.engine.scene;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
-import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 
 /**
- * Package-private lazy layout state for {@link ManagedScene}: persistent intra-scene passenger mounts
- * (pre-built immutable spawn packets + O(1) bitmask move skipping), decoupled per-node anchors
- * (lazy {@link VecDeltaCodec} quantization + tear-free spawn coordinates), and viewer-filtered sound packets.
+ * Package-private lazy layout state for {@link ManagedScene}: combines persistent mounts
+ * ({@link SceneMountState}), decoupled per-node anchors (lazy {@link VecDeltaCodec} quantization),
+ * and per-node dynamic visibility into a single 64-bit move-skip bitmask.
  */
 @ThreadSafe
 final class SceneNodeLayout {
 
-    private static final int[] EMPTY_INTS = new int[0];
-
     record NodePos(double x, double y, double z) {}
 
-    private record MountSnapshot(
-            long mountedMask,
-            @Nullable boolean[] extraMounted,
-            int[][] vehiclePassengers,
-            ClientboundSetPassengersPacket[] spawnPackets
-    ) {
-        boolean isMounted(int index) {
-            return index < 64 ? (mountedMask & (1L << index)) != 0L
-                    : (extraMounted != null && index < extraMounted.length && extraMounted[index]);
-        }
-    }
-
     private final int nodeCount;
-    private volatile @Nullable MountSnapshot mountSnapshot;
+    private final SceneMountState mounts;
     private volatile long detachedMask;
     private volatile @Nullable boolean[] extraDetached;
+    private volatile long hiddenMask;
+    private volatile @Nullable boolean[] extraHidden;
     private volatile @Nullable NodePos @Nullable [] detachedPositions;
     private @Nullable VecDeltaCodec @Nullable [] nodeCodecs;
 
     SceneNodeLayout(int nodeCount) {
         this.nodeCount = nodeCount;
+        this.mounts = new SceneMountState(nodeCount);
     }
 
     boolean isMounted(int index) {
-        MountSnapshot snap = this.mountSnapshot;
-        return snap != null && snap.isMounted(index);
+        return mounts.isMounted(index);
     }
 
     boolean isDetached(int index) {
@@ -59,14 +46,19 @@ final class SceneNodeLayout {
         return extra != null && index < extra.length && extra[index];
     }
 
-    /** O(1) hot-path check skipping mounted passengers and independently anchored nodes during anchor moves. */
+    boolean isHidden(int index) {
+        if (index < 64) return (hiddenMask & (1L << index)) != 0L;
+        boolean[] extra = this.extraHidden;
+        return extra != null && index < extra.length && extra[index];
+    }
+
+    /** O(1) hot-path check skipping mounted, independently anchored, or hidden nodes during anchor moves. */
     boolean isSkippedByAnchorMove(int index) {
-        MountSnapshot snap = this.mountSnapshot;
         if (index < 64) {
-            long skip = detachedMask | (snap != null ? snap.mountedMask : 0L);
+            long skip = detachedMask | hiddenMask | mounts.mountedMask();
             return (skip & (1L << index)) != 0L;
         }
-        return isDetached(index) || (snap != null && snap.isMounted(index));
+        return isDetached(index) || isHidden(index) || mounts.isMounted(index);
     }
 
     @Nullable NodePos detachedPositionOf(int index) {
@@ -75,33 +67,93 @@ final class SceneNodeLayout {
     }
 
     void appendSpawnMounts(List<Packet<? super ClientGamePacketListener>> out) {
-        MountSnapshot snap = this.mountSnapshot;
-        if (snap == null) return;
-        for (ClientboundSetPassengersPacket pkt : snap.spawnPackets) out.add(pkt);
+        mounts.appendSpawnMounts(out);
+    }
+
+    void appendGroupSpawn(
+            int[] entityIds, UUID[] entityUuids, SceneSpec[] nodes,
+            double sx, double sy, double sz, float syaw, float spitch, float shead,
+            List<Packet<? super ClientGamePacketListener>> out
+    ) {
+        for (int i = 0; i < nodes.length; i++) {
+            if (!isHidden(i)) appendSingleNodeSpawn(i, entityIds, entityUuids, nodes, sx, sy, sz, syaw, spitch, shead, out);
+        }
+        mounts.appendSpawnMounts(out);
+    }
+
+    void appendSingleNodeSpawn(
+            int i, int[] entityIds, UUID[] entityUuids, SceneSpec[] nodes,
+            double sx, double sy, double sz, float syaw, float spitch, float shead,
+            List<Packet<? super ClientGamePacketListener>> out
+    ) {
+        NodePos detached = detachedPositionOf(i);
+        double nx = detached != null ? detached.x() : sx;
+        double ny = detached != null ? detached.y() : sy;
+        double nz = detached != null ? detached.z() : sz;
+        SceneMetadataCodec.appendSpawnPackets(entityIds[i], entityUuids[i], nx, ny, nz, syaw, spitch, shead, nodes[i], out);
+    }
+
+    List<Packet<? super ClientGamePacketListener>> buildShowNodeBatch(
+            int index, int[] entityIds, UUID[] entityUuids, SceneSpec[] nodes,
+            double sx, double sy, double sz, float syaw, float spitch, float shead
+    ) {
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(5);
+        appendSingleNodeSpawn(index, entityIds, entityUuids, nodes, sx, sy, sz, syaw, spitch, shead, batch);
+        mounts.appendMountPacketsForShownNode(index, entityIds, this::isHidden, batch);
+        return batch;
+    }
+
+    List<Packet<? super ClientGamePacketListener>> buildMoveBatch(
+            int[] entityIds, SceneSpec[] nodes, double x, double y, double z,
+            float yaw, float pitch, float headYaw, @Nullable VecDelta delta,
+            boolean bodyRotChanged, boolean headRotChanged
+    ) {
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length + 1);
+        for (int i = 0; i < nodes.length; i++) {
+            if (!isSkippedByAnchorMove(i)) {
+                SceneMetadataCodec.appendMovePackets(entityIds[i], x, y, z, yaw, pitch, headYaw, delta, bodyRotChanged, headRotChanged, nodes[i], batch);
+            }
+        }
+        return batch;
+    }
+
+    List<Packet<? super ClientGamePacketListener>> buildHeadBatch(int[] entityIds, SceneSpec[] nodes, float headYaw) {
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length);
+        for (int i = 0; i < nodes.length; i++) {
+            if (!isHidden(i) && SceneActorCodec.hasHeadRotation(nodes[i])) {
+                batch.add(SceneMetadataCodec.buildRotateHeadPacket(entityIds[i], headYaw));
+            }
+        }
+        return batch;
     }
 
     /**
-     * Updates persistent intra-scene mounts for {@code vehicleIndex} with idempotency, auto-detachment
-     * from any prior vehicle, cycle protection, and pre-built spawn packets for late-joining viewers.
+     * Toggles hidden state for node {@code index}, rebuilding pre-built spawn mounts when changed.
+     * Returns {@code false} if the node was already in the requested visibility state.
      */
+    boolean setHidden(int index, boolean hidden, int[] entityIds) {
+        if (isHidden(index) == hidden) return false;
+        if (index < 64) {
+            if (hidden) this.hiddenMask |= (1L << index);
+            else this.hiddenMask &= ~(1L << index);
+        } else {
+            boolean[] extra = this.extraHidden;
+            if (extra == null) extra = new boolean[nodeCount];
+            extra[index] = hidden;
+            this.extraHidden = extra;
+        }
+        mounts.rebuildSpawnPackets(entityIds, this::isHidden);
+        return true;
+    }
+
+    void appendShownNodeMounts(int index, int[] entityIds, List<Packet<? super ClientGamePacketListener>> out) {
+        mounts.appendMountPacketsForShownNode(index, entityIds, this::isHidden, out);
+    }
+
     @Nullable List<Packet<? super ClientGamePacketListener>> setPassengers(
             int vehicleIndex, int[] passengerIndices, int[] entityIds
     ) {
-        int[] normalized = normalizePassengers(vehicleIndex, passengerIndices);
-        MountSnapshot prev = this.mountSnapshot;
-        int[][] nextTable = copyMountTable(prev);
-        if (Arrays.equals(nextTable[vehicleIndex], normalized)) return null;
-
-        List<Packet<? super ClientGamePacketListener>> deltaPackets = new ArrayList<>(2);
-        detachFromPreviousVehicles(vehicleIndex, normalized, nextTable, entityIds, deltaPackets);
-        nextTable[vehicleIndex] = normalized;
-        validateAcyclic(nextTable);
-        clearDetachedForMounted(normalized);
-
-        ClientboundSetPassengersPacket primaryPkt = buildMountPacket(vehicleIndex, normalized, entityIds);
-        deltaPackets.add(primaryPkt);
-        this.mountSnapshot = buildSnapshot(nextTable, entityIds);
-        return deltaPackets;
+        return mounts.setPassengers(vehicleIndex, passengerIndices, entityIds, this::isHidden, this::clearDetachedForMounted);
     }
 
     /** Independently moves a non-mounted node with quantized {@link VecDeltaCodec} zero-delta suppression. */
@@ -125,11 +177,13 @@ final class SceneNodeLayout {
             Vec3 q = codec.decode(qdx, qdy, qdz);
             codec.setBase(q);
             publishDetached(index, new NodePos(q.x, q.y, q.z));
-            return SceneMetadataCodec.buildStepPacket(entityId, q.x, q.y, q.z, 0.0F, 0.0F, delta, false, spec.localOffset());
+            return isHidden(index) ? null
+                    : SceneMetadataCodec.buildStepPacket(entityId, q.x, q.y, q.z, 0.0F, 0.0F, delta, false, spec.localOffset());
         }
         codec.setBase(target);
         publishDetached(index, new NodePos(nextX, nextY, nextZ));
-        return SceneMetadataCodec.buildMovePacket(entityId, nextX, nextY, nextZ, 0.0F, 0.0F, spec.localOffset());
+        return isHidden(index) ? null
+                : SceneMetadataCodec.buildMovePacket(entityId, nextX, nextY, nextZ, 0.0F, 0.0F, spec.localOffset());
     }
 
     /** Re-attaches a detached node back to the scene's shared anchor position. */
@@ -141,7 +195,8 @@ final class SceneNodeLayout {
         clearDetachedBit(index);
         if (detachedPositions != null) detachedPositions[index] = null;
         if (nodeCodecs != null) nodeCodecs[index] = null;
-        return SceneMetadataCodec.buildMovePacket(entityId, anchorX, anchorY, anchorZ, yaw, pitch, spec.localOffset());
+        return isHidden(index) ? null
+                : SceneMetadataCodec.buildMovePacket(entityId, anchorX, anchorY, anchorZ, yaw, pitch, spec.localOffset());
     }
 
     private VecDeltaCodec ensureNodeCodec(int index, double anchorX, double anchorY, double anchorZ) {
@@ -187,99 +242,5 @@ final class SceneNodeLayout {
         } else if (extraDetached != null && index < extraDetached.length) {
             extraDetached[index] = false;
         }
-    }
-
-    private int[] normalizePassengers(int vehicleIndex, int[] passengerIndices) {
-        if (passengerIndices.length == 0) return EMPTY_INTS;
-        int[] dedup = new int[passengerIndices.length];
-        int count = 0;
-        for (int idx : passengerIndices) {
-            if (idx < 0 || idx >= nodeCount) {
-                throw new IndexOutOfBoundsException("Passenger node index " + idx + " out of bounds for " + nodeCount);
-            }
-            if (idx == vehicleIndex) {
-                throw new IllegalArgumentException("Node " + idx + " cannot mount itself");
-            }
-            if (!contains(dedup, count, idx)) dedup[count++] = idx;
-        }
-        return count == dedup.length ? dedup : Arrays.copyOf(dedup, count);
-    }
-
-    private int[][] copyMountTable(@Nullable MountSnapshot prev) {
-        int[][] table = new int[nodeCount][];
-        for (int i = 0; i < nodeCount; i++) {
-            table[i] = (prev != null && prev.vehiclePassengers[i].length > 0)
-                    ? prev.vehiclePassengers[i].clone() : EMPTY_INTS;
-        }
-        return table;
-    }
-
-    private void detachFromPreviousVehicles(
-            int targetVehicle, int[] incoming, int[][] table, int[] entityIds,
-            List<Packet<? super ClientGamePacketListener>> deltaPackets
-    ) {
-        if (incoming.length == 0) return;
-        for (int v = 0; v < nodeCount; v++) {
-            if (v == targetVehicle || table[v].length == 0) continue;
-            int[] filtered = removeAll(table[v], incoming);
-            if (filtered != table[v]) {
-                table[v] = filtered;
-                deltaPackets.add(buildMountPacket(v, filtered, entityIds));
-            }
-        }
-    }
-
-    private void validateAcyclic(int[][] table) {
-        byte[] state = new byte[nodeCount];
-        for (int i = 0; i < nodeCount; i++) {
-            if (state[i] == 0 && hasCycle(i, table, state)) {
-                throw new IllegalArgumentException("Circular passenger mount detected in scene");
-            }
-        }
-    }
-
-    private static boolean hasCycle(int node, int[][] table, byte[] state) {
-        state[node] = 1;
-        for (int child : table[node]) {
-            if (state[child] == 1 || (state[child] == 0 && hasCycle(child, table, state))) return true;
-        }
-        state[node] = 2;
-        return false;
-    }
-
-    private @Nullable MountSnapshot buildSnapshot(int[][] table, int[] entityIds) {
-        long mask = 0L;
-        boolean[] extra = nodeCount > 64 ? new boolean[nodeCount] : null;
-        List<ClientboundSetPassengersPacket> spawnPkts = new ArrayList<>(2);
-        for (int v = 0; v < nodeCount; v++) {
-            int[] pax = table[v];
-            if (pax.length == 0) continue;
-            spawnPkts.add(buildMountPacket(v, pax, entityIds));
-            for (int p : pax) {
-                if (p < 64) mask |= (1L << p);
-                else if (extra != null) extra[p] = true;
-            }
-        }
-        return spawnPkts.isEmpty() ? null
-                : new MountSnapshot(mask, extra, table, spawnPkts.toArray(ClientboundSetPassengersPacket[]::new));
-    }
-
-    private static ClientboundSetPassengersPacket buildMountPacket(int vehicleIndex, int[] passengerIndices, int[] entityIds) {
-        int[] paxEntityIds = passengerIndices.length == 0 ? EMPTY_INTS : new int[passengerIndices.length];
-        for (int i = 0; i < passengerIndices.length; i++) paxEntityIds[i] = entityIds[passengerIndices[i]];
-        return NativeEntityAccessors.buildPassengersPacket(entityIds[vehicleIndex], paxEntityIds);
-    }
-
-    private static boolean contains(int[] arr, int len, int val) {
-        for (int i = 0; i < len; i++) if (arr[i] == val) return true;
-        return false;
-    }
-
-    private static int[] removeAll(int[] source, int[] excluded) {
-        int[] buf = new int[source.length];
-        int kept = 0;
-        for (int v : source) if (!contains(excluded, excluded.length, v)) buf[kept++] = v;
-        if (kept == source.length) return source;
-        return kept == 0 ? EMPTY_INTS : Arrays.copyOf(buf, kept);
     }
 }

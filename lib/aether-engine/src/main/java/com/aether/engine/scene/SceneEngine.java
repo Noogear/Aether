@@ -1,14 +1,11 @@
 package com.aether.engine.scene;
 
-import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.protocol.VirtualInteraction;
-import com.aether.engine.spatial.NearbyPlayerQuery;
 import com.aether.engine.spatial.PlayerSpatialService;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -16,7 +13,6 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import org.bukkit.World;
-import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -31,23 +27,29 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.ToIntFunction;
 
 /**
  * Unified virtual scene engine (Display holograms, floating items/blocks, interactive hitboxes,
- * pets, minions, and virtual NPCs) powered by the shared {@link PlayerSpatialService} with zero
- * main-thread {@code PlayerMoveEvent} intrusion and full Folia concurrency safety.
+ * pets, minions, and virtual NPCs) powered by the shared {@link PlayerSpatialService} and lock-free
+ * virtual entity IDs. Safe to drive from engine {@code ShardedEventLoop} shards or tick threads
+ * without main-thread {@code PlayerMoveEvent} hooks or Folia region-boundary lock-in.
  */
 @ThreadSafe
 public final class SceneEngine implements Listener, AutoCloseable {
 
     public static final double DEFAULT_VIEW_RADIUS = 48.0D;
+    /** Lock-free positive ID band [536,870,912 .. 1,073,741,823] isolated from vanilla 1+ and plugin MAX_VALUE-. */
+    static final int VIRTUAL_ID_MIN = 0x2000_0000;
+    private static final int VIRTUAL_ID_MASK = 0x1FFF_FFFF;
 
     private final SceneDelivery delivery;
     private final ProtocolIngress ingress;
     private final SpatialTrackAccess spatial;
     private final SceneTracker tracker;
+    private final AtomicInteger nextVirtualEntityId = new AtomicInteger(VIRTUAL_ID_MIN | VIRTUAL_ID_MASK);
     private final ToIntFunction<World> entityIdAllocator;
     private final Set<ManagedScene> activeScenes = ConcurrentHashMap.newKeySet();
 
@@ -59,7 +61,7 @@ public final class SceneEngine implements Listener, AutoCloseable {
                 ),
                 ingress,
                 spatialService,
-                world -> ((CraftWorld) world).getHandle().getNextEntityId()
+                null
         );
     }
 
@@ -67,24 +69,22 @@ public final class SceneEngine implements Listener, AutoCloseable {
             SceneDelivery delivery,
             ProtocolIngress ingress,
             PlayerSpatialService spatialService,
-            ToIntFunction<World> entityIdAllocator
+            @Nullable ToIntFunction<World> entityIdAllocator
     ) {
         this.delivery = Objects.requireNonNull(delivery, "delivery");
         this.ingress = Objects.requireNonNull(ingress, "ingress");
         this.spatial = EngineInternals.spatialOf(Objects.requireNonNull(spatialService, "spatialService"));
         this.tracker = new SceneTracker(this.delivery, this.spatial);
-        this.entityIdAllocator = Objects.requireNonNull(entityIdAllocator, "entityIdAllocator");
+        this.entityIdAllocator = entityIdAllocator != null ? entityIdAllocator : this::allocateLockFreeEntityId;
         this.spatial.addInternalObserver(this.tracker);
     }
 
     /** Spawns a single-node virtual display/hitbox/mob at {@code (x, y, z)} with default 48-block view range. */
-    @TickThreadOnly
     public SceneHandle spawn(World world, double x, double y, double z, SceneSpec spec) {
         return spawnGroup(world, x, y, z, 0.0F, 0.0F, List.of(spec), DEFAULT_VIEW_RADIUS);
     }
 
     /** Spawns a composite multi-node virtual scene sharing one anchor, chunk bucket, and lifecycle handle. */
-    @TickThreadOnly
     public SceneHandle spawnGroup(
             World world, double x, double y, double z, float yaw, float pitch,
             List<SceneSpec> nodeList, double viewRadiusBlocks
@@ -94,7 +94,6 @@ public final class SceneEngine implements Listener, AutoCloseable {
         if (nodeList.isEmpty()) {
             throw new IllegalArgumentException("Scene group requires at least one SceneSpec node");
         }
-        ensureWorldTickThread(world, x, z);
         double clampedRadius = Math.max(4.0D, viewRadiusBlocks);
         SceneSpec[] nodes = nodeList.toArray(SceneSpec[]::new);
         int[] entityIds = allocateEntityIds(world, nodes);
@@ -103,7 +102,9 @@ public final class SceneEngine implements Listener, AutoCloseable {
         );
         activeScenes.add(scene);
         tracker.addScene(scene);
+        long topo = spatial.topologyVersion();
         spawnToNearbyViewers(scene, clampedRadius);
+        scene.viewers().markSynced(scene.x(), scene.z(), topo);
         return scene;
     }
 
@@ -142,23 +143,37 @@ public final class SceneEngine implements Listener, AutoCloseable {
         tracker.relocateScene(scene, prevChunk, nextChunk);
     }
 
-    void syncSceneAfterMove(ManagedScene scene, @Nullable VecDelta delta, boolean bodyRotChanged, boolean headRotChanged) {
-        List<ManagedScene.ViewerEntry> surviving = new ArrayList<>(scene.viewerCount());
+    void syncSceneAfterMove(
+            ManagedScene scene, @Nullable VecDelta delta,
+            boolean bodyRotChanged, boolean headRotChanged, boolean chunkChanged
+    ) {
+        long topo = spatial.topologyVersion();
+        SceneViewerState viewers = scene.viewers();
+        if (!chunkChanged && viewers.canShortCircuitSync(scene.x(), scene.z(), topo)) {
+            if (!viewers.isEmpty()) {
+                scene.broadcastMoveTo(viewers.entries(), delta, bodyRotChanged, headRotChanged);
+            }
+            return;
+        }
+        List<ManagedScene.ViewerEntry> surviving = new ArrayList<>(viewers.count());
         evictStaleViewers(scene, surviving);
         if (!surviving.isEmpty()) scene.broadcastMoveTo(surviving, delta, bodyRotChanged, headRotChanged);
-        spawnToNearbyViewers(scene, scene.viewRadiusBlocks());
+        spawnToNearbyViewers(scene, viewers.viewRadiusBlocks());
+        viewers.markSynced(scene.x(), scene.z(), topo);
     }
 
     void refreshVisibility(ManagedScene scene) {
+        long topo = spatial.topologyVersion();
         evictStaleViewers(scene, null);
-        spawnToNearbyViewers(scene, scene.viewRadiusBlocks());
+        spawnToNearbyViewers(scene, scene.viewers().viewRadiusBlocks());
+        scene.viewers().markSynced(scene.x(), scene.z(), topo);
     }
 
     void destroyScene(ManagedScene scene) {
         activeScenes.remove(scene);
         tracker.removeScene(scene);
         ingress.unregisterEntities(scene.rawEntityIds());
-        List<ManagedScene.ViewerEntry> drained = scene.drainViewers();
+        List<ManagedScene.ViewerEntry> drained = scene.viewers().drainAll();
         if (drained.isEmpty()) return;
         for (ManagedScene.ViewerEntry entry : drained) {
             tracker.unrecordVisibleScene(entry.playerId(), scene);
@@ -166,20 +181,19 @@ public final class SceneEngine implements Listener, AutoCloseable {
         delivery.broadcastSingle(drained, new ClientboundRemoveEntitiesPacket(scene.rawEntityIds()), false);
     }
 
-    void ensureWorldTickThread(World world, double x, double z) {
-        if (world instanceof CraftWorld craft) {
-            TickThread.ensureTickThread(craft.getHandle(), x, z, "SceneEngine mutations must run on owning region tick thread");
-        }
+    private int allocateLockFreeEntityId(World ignored) {
+        return VIRTUAL_ID_MIN | (nextVirtualEntityId.getAndDecrement() & VIRTUAL_ID_MASK);
     }
 
     private void evictStaleViewers(ManagedScene scene, @Nullable List<ManagedScene.ViewerEntry> survivingOut) {
         List<ManagedScene.ViewerEntry> removed = null;
-        for (ManagedScene.ViewerEntry entry : scene.viewerEntries()) {
+        SceneViewerState viewers = scene.viewers();
+        for (ManagedScene.ViewerEntry entry : viewers.entries()) {
             if (isViewerStillEligible(scene, entry)) {
                 if (survivingOut != null) survivingOut.add(entry);
                 continue;
             }
-            if (scene.tryRemoveViewer(entry.playerId())) {
+            if (viewers.remove(entry.playerId())) {
                 tracker.unrecordVisibleScene(entry.playerId(), scene);
                 if (removed == null) removed = new ArrayList<>(4);
                 removed.add(entry);
@@ -212,24 +226,19 @@ public final class SceneEngine implements Listener, AutoCloseable {
 
     private void spawnToNearbyViewers(ManagedScene scene, double radius) {
         List<ManagedScene.ViewerEntry> targets = new ArrayList<>(8);
-        if (scene.world() instanceof CraftWorld) {
-            NearbyPlayerQuery.forEachWithinRadius(scene.world(), scene.x(), scene.y(), scene.z(), radius,
-                    player -> tryClaimViewer(scene, player.getUniqueId(), player, null, targets));
-        } else {
-            for (UUID pid : spatial.trackedPlayersInWorld(scene.worldId())) {
-                Player player = spatial.playerOf(pid);
-                if (player != null) {
-                    tryClaimViewer(scene, pid, player, spatial.connectionOf(pid), targets);
-                }
+        spatial.forEachTrackedInRadius(scene.worldId(), scene.x(), scene.z(), radius, pid -> {
+            Player player = spatial.playerOf(pid);
+            if (player != null) {
+                tryClaimViewer(scene, pid, player, spatial.connectionOf(pid), targets);
             }
-        }
+        });
         if (!targets.isEmpty()) dispatchSpawnBatch(scene, targets);
     }
 
     private void tryClaimViewer(
             ManagedScene scene, UUID pid, Player player, @Nullable Connection hintedConn, List<ManagedScene.ViewerEntry> targets
     ) {
-        if (scene.hasViewer(pid) || !spatial.hasSentChunk(pid, player, scene.worldId(), scene.chunkKey())) return;
+        if (scene.viewers().contains(pid) || !spatial.hasSentChunk(pid, player, scene.worldId(), scene.chunkKey())) return;
         double px = spatial.resolveX(pid, player);
         double pz = spatial.resolveZ(pid, player);
         if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, pz)) return;

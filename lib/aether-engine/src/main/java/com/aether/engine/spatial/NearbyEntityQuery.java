@@ -1,6 +1,5 @@
 package com.aether.engine.spatial;
 
-import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup;
@@ -71,12 +70,15 @@ public final class NearbyEntityQuery {
         if (radius < 0.0D) return 0;
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
-        TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
+        boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
         Scratch pool = SCRATCH.get();
         ScratchFrame frame = pool.acquire();
         try {
             frame.predicate.configure(x, y, z, radius * radius, false);
-            lookupOf(level).<ItemEntity>getEntities(EntityTypes.ITEM, box, frame.list, frame.predicate, normalizeLimit(maxCount));
+            EntityLookup lookup = lookupOf(level);
+            int limit = normalizeLimit(maxCount);
+            if (fullOwned) lookup.<ItemEntity>getEntities(EntityTypes.ITEM, box, frame.list, frame.predicate, limit);
+            else RegionClampedEntityScan.<ItemEntity>getByType(level, lookup, EntityTypes.ITEM, box, frame.list, frame.predicate, limit);
             int count = frame.list.size();
             for (int i = 0; i < count; i++) consumer.accept((Item) frame.list.get(i).getBukkitEntity());
             return count;
@@ -98,14 +100,15 @@ public final class NearbyEntityQuery {
         if (radius < 0.0D) return 0;
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
-        TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
+        boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
         Scratch pool = SCRATCH.get();
         ScratchFrame frame = pool.acquire();
         try {
             frame.predicate.configure(x, y, z, radius * radius, true);
-            lookupOf(level).getEntities(
-                    net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, normalizeLimit(maxCount)
-            );
+            EntityLookup lookup = lookupOf(level);
+            int limit = normalizeLimit(maxCount);
+            if (fullOwned) lookup.getEntities(net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, limit);
+            else RegionClampedEntityScan.getByClass(level, lookup, net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, limit);
             int count = frame.list.size();
             for (int i = 0; i < count; i++) consumer.accept((LivingEntity) frame.list.get(i).getBukkitEntity());
             return count;
@@ -125,14 +128,14 @@ public final class NearbyEntityQuery {
         if (radius < 0.0D) return null;
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
-        TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
+        boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
         Scratch pool = SCRATCH.get();
         ScratchFrame frame = pool.acquire();
         try {
             frame.predicate.configure(x, y, z, radius * radius, true);
-            lookupOf(level).getEntities(
-                    net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, Integer.MAX_VALUE
-            );
+            EntityLookup lookup = lookupOf(level);
+            if (fullOwned) lookup.getEntities(net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, Integer.MAX_VALUE);
+            else RegionClampedEntityScan.getByClass(level, lookup, net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, Integer.MAX_VALUE);
             return pickNearestLiving(frame.list, x, y, z, filter);
         } finally {
             pool.release(frame);
@@ -152,12 +155,15 @@ public final class NearbyEntityQuery {
         if (nmsType == null) return 0;
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
-        TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
+        boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
         Scratch pool = SCRATCH.get();
         ScratchFrame frame = pool.acquire();
         try {
             frame.predicate.configure(x, y, z, radius * radius, false);
-            lookupOf(level).getEntities(nmsType, box, frame.list, frame.predicate, normalizeLimit(maxCount));
+            EntityLookup lookup = lookupOf(level);
+            int limit = normalizeLimit(maxCount);
+            if (fullOwned) lookup.getEntities(nmsType, box, frame.list, frame.predicate, limit);
+            else RegionClampedEntityScan.getByType(level, lookup, nmsType, box, frame.list, frame.predicate, limit);
             return dispatchAll(frame.list, consumer);
         } finally {
             pool.release(frame);
@@ -177,14 +183,17 @@ public final class NearbyEntityQuery {
                 bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(),
                 bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ()
         );
-        TickThread.ensureTickThread(level, aabb, "Cannot query nearby entities off region thread");
+        boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, aabb);
         Scratch pool = SCRATCH.get();
         ScratchFrame frame = pool.acquire();
         try {
             Predicate<net.minecraft.world.entity.Entity> nmsFilter = filter == null
                     ? NOT_REMOVED
                     : e -> !e.isRemoved() && filter.test(e.getBukkitEntity());
-            lookupOf(level).getEntities((net.minecraft.world.entity.Entity) null, aabb, frame.list, nmsFilter, normalizeLimit(maxCount));
+            EntityLookup lookup = lookupOf(level);
+            int limit = normalizeLimit(maxCount);
+            if (fullOwned) lookup.getEntities((net.minecraft.world.entity.Entity) null, aabb, frame.list, nmsFilter, limit);
+            else RegionClampedEntityScan.getAll(level, lookup, null, aabb, frame.list, nmsFilter, limit);
             return dispatchAll(frame.list, consumer);
         } finally {
             pool.release(frame);
@@ -195,7 +204,7 @@ public final class NearbyEntityQuery {
     public static int countInChunk(World world, int chunkX, int chunkZ, @Nullable EntityType type) {
         Objects.requireNonNull(world, "world");
         ServerLevel level = handleOf(world);
-        TickThread.ensureTickThread(level, chunkX, chunkZ, "Cannot query chunk entities off region thread");
+        if (!RegionClampedEntityScan.isChunkOwnedOrThrow(level, chunkX, chunkZ)) return 0;
         ChunkEntitySlices slices = lookupOf(level).getChunk(chunkX, chunkZ);
         if (slices == null || slices.isEmpty()) return 0;
         net.minecraft.world.entity.EntityType<?> nmsType = type == null ? null : EngineInternals.nmsEntityType(type);

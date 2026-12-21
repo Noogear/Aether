@@ -23,7 +23,6 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.Optional;
 
 import static com.aether.engine.scene.SceneMetadataCodec.*;
@@ -92,43 +91,6 @@ final class SceneMetadataDiff {
             case SceneSpec.BlockNode ignored -> false;
             case SceneSpec.HitboxNode ignored -> false;
         };
-    }
-
-    static void appendGroupSpawn(
-            int[] entityIds, UUID[] entityUuids, SceneSpec[] nodes, SceneNodeLayout layout,
-            double sx, double sy, double sz, float syaw, float spitch, float shead,
-            List<Packet<? super ClientGamePacketListener>> out
-    ) {
-        for (int i = 0; i < nodes.length; i++) {
-            SceneNodeLayout.NodePos detached = layout.detachedPositionOf(i);
-            double nx = detached != null ? detached.x() : sx;
-            double ny = detached != null ? detached.y() : sy;
-            double nz = detached != null ? detached.z() : sz;
-            SceneMetadataCodec.appendSpawnPackets(entityIds[i], entityUuids[i], nx, ny, nz, syaw, spitch, shead, nodes[i], out);
-        }
-        layout.appendSpawnMounts(out);
-    }
-
-    static List<Packet<? super ClientGamePacketListener>> buildMoveBatch(
-            int[] entityIds, SceneSpec[] nodes, SceneNodeLayout layout, double x, double y, double z,
-            float yaw, float pitch, float headYaw,
-            net.minecraft.network.protocol.game.@Nullable VecDelta delta,
-            boolean bodyRotChanged, boolean headRotChanged
-    ) {
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length + 1);
-        for (int i = 0; i < nodes.length; i++) {
-            if (layout.isSkippedByAnchorMove(i)) continue;
-            SceneMetadataCodec.appendMovePackets(entityIds[i], x, y, z, yaw, pitch, headYaw, delta, bodyRotChanged, headRotChanged, nodes[i], batch);
-        }
-        return batch;
-    }
-
-    static List<Packet<? super ClientGamePacketListener>> buildHeadBatch(int[] entityIds, SceneSpec[] nodes, float headYaw) {
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length);
-        for (int i = 0; i < nodes.length; i++) {
-            if (SceneActorCodec.hasHeadRotation(nodes[i])) batch.add(SceneMetadataCodec.buildRotateHeadPacket(entityIds[i], headYaw));
-        }
-        return batch;
     }
 
     static boolean containsMetadataPacket(List<Packet<? super ClientGamePacketListener>> batch) {

@@ -34,6 +34,9 @@ final class PlayerSpatialRecord {
     volatile @Nullable Player player;
     volatile @Nullable Connection connection;
     volatile @Nullable UUID worldId;
+    volatile @Nullable UUID indexedWorldId;
+    volatile long indexedChunkKey;
+    volatile boolean hasIndexedChunk;
     private double x = Double.NaN;
     private double y = Double.NaN;
     private double z = Double.NaN;
@@ -183,6 +186,24 @@ final class PlayerSpatialRecord {
             VarHandle.loadLoadFence();
             if (poseVersion.getAcquire() == v1 && !Double.isNaN(rz)) return rz;
         }
+        if (fallback instanceof CraftPlayer craft) {
+            ServerPlayer sp = craft.getHandle();
+            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getZ();
+        }
+        return Double.NaN;
+    }
+
+    static double resolveX(@Nullable PlayerSpatialRecord rec, @Nullable Player fallback) {
+        if (rec != null) return rec.resolveX(fallback);
+        if (fallback instanceof CraftPlayer craft) {
+            ServerPlayer sp = craft.getHandle();
+            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getX();
+        }
+        return Double.NaN;
+    }
+
+    static double resolveZ(@Nullable PlayerSpatialRecord rec, @Nullable Player fallback) {
+        if (rec != null) return rec.resolveZ(fallback);
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
             if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getZ();

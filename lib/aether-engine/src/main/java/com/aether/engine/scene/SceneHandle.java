@@ -82,6 +82,16 @@ public interface SceneHandle extends AutoCloseable {
     /** Re-attaches an independently moved node back to the scene's shared anchor position. */
     void resetNodeToAnchor(int index);
 
+    /**
+     * Dynamically toggles visibility of a single node within this scene group.
+     * Hidden nodes emit no update/move/action packets, unregister interaction routes while hidden,
+     * and atomically respawn with restored mounts and latest state when shown again.
+     */
+    void setNodeVisible(int index, boolean visible);
+
+    /** Returns whether node {@code index} is currently visible to viewers of this scene. */
+    boolean isNodeVisible(int index);
+
     /** Emits a pre-encoded particle burst strictly to this scene's current eligible viewers. */
     void emitParticle(double x, double y, double z, ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style);
 

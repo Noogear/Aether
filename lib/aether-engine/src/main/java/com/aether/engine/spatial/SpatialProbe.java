@@ -5,22 +5,31 @@ import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState;
 import ca.spottedleaf.moonrise.patches.getblock.GetBlockChunk;
 import com.aether.core.contract.HotPath;
-import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.core.contract.ZeroAlloc;
+import com.aether.engine.runtime.AetherScheduler;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
+
 /**
- * Non-chunk-loading Moonrise world block collision and AABB entity queries.
- * Exposes pure Paper/primitive signatures while executing directly against Moonrise internals.
+ * Non-chunk-loading Moonrise world block collision probe with 3x3x3 voxel bitmask sampling.
+ * Synchronous methods execute at full speed on Paper's tick thread and soft-degrade on cross-region
+ * boundaries under Folia instead of throwing. Async sampling uses single-hop dispatch with lazy
+ * corner backfill only when a 3x3x3 cube spans separate Folia regions.
  */
 @HotPath
-@RegionThreadOnly
 public final class SpatialProbe {
+
+    /** 27-bit mask with every cell in a 3x3x3 neighborhood marked passable. */
+    public static final int ALL_PASSABLE_MASK_27 = 0x07FFFFFF;
 
     public enum BlockPassability {
         PASSABLE,
@@ -29,6 +38,16 @@ public final class SpatialProbe {
     }
 
     private SpatialProbe() {}
+
+    /** O(1) primitive bit lookup against a 27-bit passability mask; out-of-range coordinates return {@code true}. */
+    @ZeroAlloc
+    public static boolean testMask27(int centerX, int centerY, int centerZ, int mask27, int x, int y, int z) {
+        int dx = x - centerX + 1;
+        int dy = y - centerY + 1;
+        int dz = z - centerZ + 1;
+        if ((dx | dy | dz) < 0 || dx > 2 || dy > 2 || dz > 2) return true;
+        return (mask27 & (1 << (dy * 9 + dz * 3 + dx))) != 0;
+    }
 
     /** O(1) cached Moonrise collision check without allocating {@code BlockPos} or loading unloaded chunks. */
     @ZeroAlloc
@@ -57,15 +76,174 @@ public final class SpatialProbe {
         int z0 = Math.min(minChunkZ, maxChunkZ), z1 = Math.max(minChunkZ, maxChunkZ);
         for (int cx = x0; cx <= x1; cx++) {
             for (int cz = z0; cz <= z1; cz++) {
-                TickThread.ensureTickThread(level, cx, cz, "SpatialProbe must run on owning region thread");
+                if (!TickThread.isTickThreadFor(level, cx, cz)) return false;
             }
         }
         return ((ChunkSystemLevel) level).moonrise$areChunksLoaded(x0, z0, x1, z1);
     }
 
+    /**
+     * Synchronously samples a 27-bit passability mask for the 3x3x3 neighborhood around {@code (centerX, centerY, centerZ)}.
+     * Uses the single-subchunk {@link LevelChunkSection#hasOnlyAir()} shortcut whenever all 27 blocks
+     * lie inside one section, and treats unloaded or non-owned Folia chunks conservatively as non-passable.
+     */
+    @ZeroAlloc
+    public static int samplePassabilityMask27(World world, int centerX, int centerY, int centerZ) {
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        int cx0 = (centerX - 1) >> 4, cx1 = (centerX + 1) >> 4;
+        int cz0 = (centerZ - 1) >> 4, cz1 = (centerZ + 1) >> 4;
+        int sy0 = (centerY - 1) >> 4, sy1 = (centerY + 1) >> 4;
+        if (cx0 == cx1 && cz0 == cz1 && sy0 == sy1) {
+            return sampleSingleSectionCube(level, centerX, centerY, centerZ, cx0, cz0, sy0);
+        }
+        int mask = 0;
+        for (int cx = cx0; cx <= cx1; cx++) {
+            for (int cz = cz0; cz <= cz1; cz++) {
+                mask |= sampleChunkSlice27(level, centerX, centerY, centerZ, cx, cz);
+            }
+        }
+        return mask;
+    }
+
+    /**
+     * Adaptive single-hop async 3x3x3 passability sampler.
+     * Dispatches once to the center chunk; on Paper and single-region Folia neighborhoods (including
+     * cross-chunk corners owned by the same thread), completes immediately with zero extra tasks or atomics.
+     * Only when corners belong to distinct Folia regions does it dispatch backfill reads and OR-merge them.
+     */
+    public static void samplePassabilityMask27Async(
+            AetherScheduler scheduler, World world, int centerX, int centerY, int centerZ, IntConsumer callback
+    ) {
+        Objects.requireNonNull(scheduler, "scheduler");
+        Objects.requireNonNull(world, "world");
+        Objects.requireNonNull(callback, "callback");
+        int cx0 = (centerX - 1) >> 4, cx1 = (centerX + 1) >> 4;
+        int cz0 = (centerZ - 1) >> 4, cz1 = (centerZ + 1) >> 4;
+        scheduler.runAtChunk(world, centerX >> 4, centerZ >> 4, () -> {
+            if (cx0 == cx1 && cz0 == cz1) {
+                callback.accept(samplePassabilityMask27(world, centerX, centerY, centerZ));
+                return;
+            }
+            sampleCrossChunkAdaptive(scheduler, world, centerX, centerY, centerZ, cx0, cx1, cz0, cz1, callback);
+        });
+    }
+
+    private static void sampleCrossChunkAdaptive(
+            AetherScheduler scheduler, World world, int centerX, int centerY, int centerZ,
+            int cx0, int cx1, int cz0, int cz1, IntConsumer callback
+    ) {
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        int localMask = 0;
+        int missingBits = 0;
+        for (int cx = cx0; cx <= cx1; cx++) {
+            for (int cz = cz0; cz <= cz1; cz++) {
+                int slot = ((cx - cx0) << 1) | (cz - cz0);
+                if (TickThread.isTickThreadFor(level, cx, cz)) {
+                    localMask |= sampleChunkSlice27(level, centerX, centerY, centerZ, cx, cz);
+                } else {
+                    missingBits |= (1 << slot);
+                }
+            }
+        }
+        if (missingBits == 0) {
+            callback.accept(localMask);
+            return;
+        }
+        dispatchMissingCorners(scheduler, world, centerX, centerY, centerZ, cx0, cx1, cz0, cz1, localMask, missingBits, callback);
+    }
+
+    private static void dispatchMissingCorners(
+            AetherScheduler scheduler, World world, int centerX, int centerY, int centerZ,
+            int cx0, int cx1, int cz0, int cz1, int initialMask, int missingBits, IntConsumer callback
+    ) {
+        AtomicInteger merged = new AtomicInteger(initialMask);
+        AtomicInteger remaining = new AtomicInteger(Integer.bitCount(missingBits));
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        for (int cx = cx0; cx <= cx1; cx++) {
+            for (int cz = cz0; cz <= cz1; cz++) {
+                int slot = ((cx - cx0) << 1) | (cz - cz0);
+                if ((missingBits & (1 << slot)) == 0) continue;
+                int targetCx = cx, targetCz = cz;
+                scheduler.runAtChunk(world, targetCx, targetCz, () -> {
+                    int part = sampleChunkSlice27(level, centerX, centerY, centerZ, targetCx, targetCz);
+                    int combined = merged.accumulateAndGet(part, (a, b) -> a | b);
+                    if (remaining.decrementAndGet() == 0) callback.accept(combined);
+                });
+            }
+        }
+    }
+
+    private static int sampleSingleSectionCube(
+            ServerLevel level, int centerX, int centerY, int centerZ, int cx, int cz, int sectionY
+    ) {
+        if (!TickThread.isTickThreadFor(level, cx, cz)) return 0;
+        LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
+        if (chunk == null) return 0;
+        LevelChunkSection[] sections = chunk.getSections();
+        int secIdx = chunk.getSectionIndexFromSectionY(sectionY);
+        if (secIdx < 0 || secIdx >= sections.length) return ALL_PASSABLE_MASK_27;
+        LevelChunkSection section = sections[secIdx];
+        if (section == null || section.hasOnlyAir()) return ALL_PASSABLE_MASK_27;
+        int lx0 = (centerX - 1) & 15, ly0 = (centerY - 1) & 15, lz0 = (centerZ - 1) & 15;
+        int mask = 0;
+        int bit = 1;
+        for (int dy = 0; dy < 3; dy++) {
+            int ly = ly0 + dy;
+            for (int dz = 0; dz < 3; dz++) {
+                int lz = lz0 + dz;
+                for (int dx = 0; dx < 3; dx++) {
+                    if (((CollisionBlockState) section.getBlockState(lx0 + dx, ly, lz)).moonrise$emptyCollisionShape()) {
+                        mask |= bit;
+                    }
+                    bit <<= 1;
+                }
+            }
+        }
+        return mask;
+    }
+
+    private static int sampleChunkSlice27(
+            ServerLevel level, int centerX, int centerY, int centerZ, int cx, int cz
+    ) {
+        if (!TickThread.isTickThreadFor(level, cx, cz)) return 0;
+        LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
+        if (chunk == null) return 0;
+        LevelChunkSection[] sections = chunk.getSections();
+        int mask = 0;
+        for (int dy = 0; dy < 3; dy++) {
+            int wy = centerY - 1 + dy;
+            int secIdx = chunk.getSectionIndex(wy);
+            LevelChunkSection section = (secIdx >= 0 && secIdx < sections.length) ? sections[secIdx] : null;
+            boolean allAir = section == null || section.hasOnlyAir();
+            mask |= sampleChunkLayer(section, allAir, centerX, wy & 15, centerZ, cx, cz, dy * 9);
+        }
+        return mask;
+    }
+
+    private static int sampleChunkLayer(
+            @Nullable LevelChunkSection section, boolean allAir,
+            int centerX, int ly, int centerZ, int cx, int cz, int rowBaseBit
+    ) {
+        int mask = 0;
+        for (int dz = 0; dz < 3; dz++) {
+            int wz = centerZ - 1 + dz;
+            if ((wz >> 4) != cz) continue;
+            int lz = wz & 15;
+            int zBase = rowBaseBit + dz * 3;
+            for (int dx = 0; dx < 3; dx++) {
+                int wx = centerX - 1 + dx;
+                if ((wx >> 4) != cx) continue;
+                if (allAir || ((CollisionBlockState) section.getBlockState(wx & 15, ly, lz)).moonrise$emptyCollisionShape()) {
+                    mask |= (1 << (zBase + dx));
+                }
+            }
+        }
+        return mask;
+    }
+
     private static @Nullable BlockState blockStateIfLoaded(ServerLevel level, int x, int y, int z) {
         int cx = x >> 4, cz = z >> 4;
-        TickThread.ensureTickThread(level, cx, cz, "SpatialProbe must run on owning region thread");
+        if (!TickThread.isTickThreadFor(level, cx, cz)) return null;
         LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
         return chunk != null ? ((GetBlockChunk) chunk).moonrise$getBlock(x, y, z) : null;
     }

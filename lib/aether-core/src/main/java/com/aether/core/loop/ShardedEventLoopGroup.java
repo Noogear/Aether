@@ -3,6 +3,7 @@ package com.aether.core.loop;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.contract.ZeroAlloc;
+import com.aether.core.kernel.ResourceScope.Registration;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -89,6 +90,16 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
 
     public void executeFor(long key, Runnable task) {
         shardFor(key).execute(task);
+    }
+
+    /** Registers a periodic 20Hz task pinned to the deterministic shard for {@code key}. */
+    public Registration registerTick(UUID key, Runnable task) {
+        return shardFor(key).registerTick(task);
+    }
+
+    /** Registers a periodic 20Hz task pinned to the deterministic shard for packed {@code key}. */
+    public Registration registerTick(long key, Runnable task) {
+        return shardFor(key).registerTick(task);
     }
 
     @Override

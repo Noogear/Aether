@@ -1,6 +1,5 @@
 package com.aether.engine.spatial;
 
-import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
@@ -11,18 +10,16 @@ import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolIngress;
 import net.minecraft.network.Connection;
-import net.minecraft.server.level.ServerPlayer;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Shared off-main-thread player position, world, and client-loaded-chunk service backed directly by
@@ -38,14 +35,16 @@ public final class PlayerSpatialService implements AutoCloseable {
     private final ProtocolIngress ingress;
     private final ShardedEventLoopGroup loops;
     private final Map<UUID, PlayerSpatialRecord> records = new ConcurrentHashMap<>();
+    private final PlayerChunkIndex chunkIndex = new PlayerChunkIndex();
     private final Set<PlayerSpatialListener> publicListeners = ConcurrentHashMap.newKeySet();
     private final Set<PlayerPacketObserver> internalObservers = ConcurrentHashMap.newKeySet();
     private final PlayerPacketObserver nettyObserver = new NettyObserverBridge();
-    private final SpatialTrackAccess internalAccess = new InternalAccessBridge();
+    private final SpatialTrackAccess internalAccess;
 
     public PlayerSpatialService(ProtocolIngress ingress) {
         this.ingress = Objects.requireNonNull(ingress, "ingress");
         this.loops = ingress.eventLoops();
+        this.internalAccess = new SpatialTrackBridge(this, records, chunkIndex, internalObservers, nettyObserver, loops);
         EngineInternals.registerSpatial(this, this.internalAccess);
         EngineInternals.attachPacketObserver(this.ingress, this.nettyObserver);
     }
@@ -94,6 +93,27 @@ public final class PlayerSpatialService implements AutoCloseable {
         return records.size();
     }
 
+    /**
+     * Monotonic version incremented only when any player crosses a 16x16 chunk boundary, switches worlds,
+     * joins, or disconnects. Used by virtual scene engines to short-circuit redundant viewer scans.
+     */
+    public long topologyVersion() {
+        return chunkIndex.topologyVersion();
+    }
+
+    /**
+     * Off-main-thread proximity query visiting every tracked player within horizontal {@code radiusBlocks}
+     * of {@code (x, z)} in {@code worldId} using lock-free chunk buckets.
+     */
+    @HotPath
+    public void forEachTrackedInRadius(
+            UUID worldId, double x, double z, double radiusBlocks, Consumer<UUID> visitor
+    ) {
+        Objects.requireNonNull(worldId, "worldId");
+        Objects.requireNonNull(visitor, "visitor");
+        chunkIndex.forEachInRadius(worldId, x, z, radiusBlocks, visitor);
+    }
+
     /** Registers an off-main-thread spatial delta listener; closing the returned handle unregisters it. */
     public ResourceScope.Registration addListener(PlayerSpatialListener listener) {
         Objects.requireNonNull(listener, "listener");
@@ -116,8 +136,10 @@ public final class PlayerSpatialService implements AutoCloseable {
         internalObservers.clear();
         for (PlayerSpatialRecord rec : records.values()) {
             rec.disconnected = true;
+            chunkIndex.removePlayer(rec);
             rec.sentChunks.clear();
         }
+        chunkIndex.clear();
         records.clear();
     }
 
@@ -129,6 +151,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         rec.seedFromOnlinePlayer(player);
         PlayerSpatialSnapshot snap = rec.readSnapshot();
         if (snap != null) {
+            chunkIndex.syncPosition(rec, worldId, snap.x(), snap.z());
             for (PlayerPacketObserver obs : internalObservers) {
                 obs.onPlayerPosition(playerId, player, conn, worldId, snap.x(), snap.y(), snap.z());
             }
@@ -163,6 +186,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         @Override
         public void onPlayerWorldReset(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+            chunkIndex.removePlayer(rec);
             rec.resetWorld(worldId);
             for (PlayerPacketObserver obs : internalObservers) obs.onPlayerWorldReset(playerId, player, conn, worldId);
             if (!publicListeners.isEmpty()) {
@@ -201,6 +225,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         public void onPlayerPosition(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId, double x, double y, double z) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
             rec.updatePosition(worldId, x, y, z);
+            chunkIndex.syncPosition(rec, worldId, x, z);
             for (PlayerPacketObserver obs : internalObservers) obs.onPlayerPosition(playerId, player, conn, worldId, x, y, z);
             schedulePublicPosition(rec);
         }
@@ -212,6 +237,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         ) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
             rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
+            chunkIndex.syncPosition(rec, worldId, x, z);
         }
 
         @Override
@@ -219,6 +245,7 @@ public final class PlayerSpatialService implements AutoCloseable {
             PlayerSpatialRecord removed = records.remove(playerId);
             if (removed != null) {
                 removed.disconnected = true;
+                chunkIndex.removePlayer(removed);
                 removed.sentChunks.clear();
             }
             for (PlayerPacketObserver obs : internalObservers) obs.onPlayerDisconnected(playerId);
@@ -228,72 +255,5 @@ public final class PlayerSpatialService implements AutoCloseable {
                 });
             }
         }
-    }
-
-    private final class InternalAccessBridge implements SpatialTrackAccess {
-        @Override public PlayerPacketObserver packetObserver() { return nettyObserver; }
-        @Override public void addInternalObserver(PlayerPacketObserver o) { internalObservers.add(o); }
-        @Override public void removeInternalObserver(PlayerPacketObserver o) { internalObservers.remove(o); }
-        @Override public ShardedEventLoopGroup eventLoops() { return loops; }
-
-        @Override
-        public boolean hasSentChunk(UUID playerId, @Nullable Player player, UUID worldId, long chunkKey) {
-            PlayerSpatialRecord rec = records.get(playerId);
-            return rec != null && !rec.disconnected
-                    ? rec.hasSentChunk(worldId, chunkKey)
-                    : PlayerSpatialRecord.moonriseHasSentChunk(player, worldId, chunkKey);
-        }
-
-        @Override
-        public double resolveX(UUID playerId, @Nullable Player fallback) {
-            PlayerSpatialRecord rec = records.get(playerId);
-            if (rec != null) return rec.resolveX(fallback);
-            if (fallback instanceof CraftPlayer craft) {
-                ServerPlayer sp = craft.getHandle();
-                if (TickThread.isTickThreadFor(sp)) return sp.getX();
-            }
-            return Double.NaN;
-        }
-
-        @Override
-        public double resolveZ(UUID playerId, @Nullable Player fallback) {
-            PlayerSpatialRecord rec = records.get(playerId);
-            if (rec != null) return rec.resolveZ(fallback);
-            if (fallback instanceof CraftPlayer craft) {
-                ServerPlayer sp = craft.getHandle();
-                if (TickThread.isTickThreadFor(sp)) return sp.getZ();
-            }
-            return Double.NaN;
-        }
-
-        @Override
-        public @Nullable UUID worldIdOf(UUID playerId) {
-            PlayerSpatialRecord rec = records.get(playerId);
-            return rec != null && !rec.disconnected ? rec.worldId : null;
-        }
-
-        @Override
-        public @Nullable Player playerOf(UUID playerId) {
-            PlayerSpatialRecord rec = records.get(playerId);
-            return rec != null && !rec.disconnected ? rec.player : null;
-        }
-
-        @Override
-        public @Nullable Connection connectionOf(UUID playerId) {
-            PlayerSpatialRecord rec = records.get(playerId);
-            return rec != null && !rec.disconnected ? rec.connection : null;
-        }
-
-        @Override
-        public List<UUID> trackedPlayersInWorld(UUID worldId) {
-            List<UUID> out = new ArrayList<>();
-            for (PlayerSpatialRecord rec : records.values()) {
-                if (!rec.disconnected && worldId.equals(rec.worldId)) out.add(rec.playerId);
-            }
-            return out;
-        }
-
-        @Override
-        public boolean isTracked(UUID playerId) { return PlayerSpatialService.this.isTracked(playerId); }
     }
 }

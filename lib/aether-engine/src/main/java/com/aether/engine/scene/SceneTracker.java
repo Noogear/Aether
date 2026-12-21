@@ -1,10 +1,10 @@
 package com.aether.engine.scene;
 
-import ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ObjectHashTable;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.internal.ChunkBucketGrid;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Lock-free Folia-safe scene chunk index and per-player viewer reconciler backed by the shared
- * {@link SpatialTrackAccess} ({@code PlayerSpatialService}) and Moonrise {@link ConcurrentChainedLong2ObjectHashTable}.
+ * {@link SpatialTrackAccess} ({@code PlayerSpatialService}) and {@link ChunkBucketGrid}.
  */
 @HotPath
 @ThreadSafe
@@ -37,7 +37,7 @@ final class SceneTracker implements PlayerPacketObserver {
     private final SceneDelivery delivery;
     private final SpatialTrackAccess spatial;
     private final ShardedEventLoopGroup loops;
-    private final Map<UUID, ConcurrentChainedLong2ObjectHashTable<ChunkBucket>> worlds = new ConcurrentHashMap<>();
+    private final ChunkBucketGrid<ManagedScene> grid = new ChunkBucketGrid<>();
     private final Map<UUID, RadiusHistogram> worldRadii = new ConcurrentHashMap<>();
     private final Map<UUID, ViewerVisibility> viewerStates = new ConcurrentHashMap<>();
 
@@ -48,22 +48,24 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     void addScene(ManagedScene scene) {
-        worldRadii.computeIfAbsent(scene.worldId(), ignored -> new RadiusHistogram()).increment(chunkRadiusOf(scene.viewRadiusBlocks()));
-        insertIntoChunk(scene.worldId(), scene.chunkKey(), scene);
+        worldRadii.computeIfAbsent(scene.worldId(), ignored -> new RadiusHistogram()).increment(chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
+        grid.add(scene.worldId(), scene.chunkKey(), scene);
     }
 
     void removeScene(ManagedScene scene) {
-        removeFromChunk(scene.worldId(), scene.chunkKey(), scene);
+        grid.remove(scene.worldId(), scene.chunkKey(), scene);
         RadiusHistogram hist = worldRadii.get(scene.worldId());
-        if (hist != null) hist.decrement(chunkRadiusOf(scene.viewRadiusBlocks()));
+        if (hist != null) hist.decrement(chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
     }
 
     void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) {
-        removeFromChunk(scene.worldId(), prevChunk, scene);
-        insertIntoChunk(scene.worldId(), nextChunk, scene);
+        grid.relocate(scene.worldId(), prevChunk, nextChunk, scene);
     }
 
-    void removeWorld(UUID worldId) { worlds.remove(worldId); worldRadii.remove(worldId); }
+    void removeWorld(UUID worldId) {
+        grid.removeWorld(worldId);
+        worldRadii.remove(worldId);
+    }
 
     void recordVisibleScene(UUID playerId, ManagedScene scene) {
         if (!spatial.isTracked(playerId)) return;
@@ -80,7 +82,7 @@ final class SceneTracker implements PlayerPacketObserver {
     void clear() {
         for (ViewerVisibility state : viewerStates.values()) state.visibleScenes.clear();
         viewerStates.clear();
-        worlds.clear();
+        grid.clear();
         worldRadii.clear();
     }
 
@@ -119,13 +121,13 @@ final class SceneTracker implements PlayerPacketObserver {
     private void detachAllVisible(UUID playerId, ViewerVisibility state) {
         for (ManagedScene scene : state.visibleScenes) {
             state.visibleScenes.remove(scene);
-            scene.tryRemoveViewer(playerId);
+            scene.viewers().remove(playerId);
         }
     }
 
     private void handleChunkSent(UUID playerId, UUID worldId, long chunkKey) {
-        ChunkBucket bucket = bucketOf(worldId, chunkKey);
-        if (bucket == null || bucket.scenes.isEmpty()) return;
+        Set<ManagedScene> scenes = grid.bucketSet(worldId, chunkKey);
+        if (scenes == null) return;
         Player player = spatial.playerOf(playerId);
         Connection conn = spatial.connectionOf(playerId);
         if (player == null || !delivery.isReady(player, conn)) return;
@@ -135,17 +137,17 @@ final class SceneTracker implements PlayerPacketObserver {
 
         ViewerVisibility state = viewerState(playerId);
         List<Packet<? super ClientGamePacketListener>> spawnBatch = new ArrayList<>();
-        collectEligibleFromBucket(playerId, state, player, conn, px, pz, bucket.scenes, spawnBatch);
+        collectEligibleFromBucket(playerId, state, player, conn, px, pz, scenes, spawnBatch);
         if (!spawnBatch.isEmpty()) delivery.sendBundle(player, conn, spawnBatch);
     }
 
     private void handleChunkForgotten(UUID playerId, UUID worldId, long chunkKey) {
-        ChunkBucket bucket = bucketOf(worldId, chunkKey);
-        if (bucket == null || bucket.scenes.isEmpty()) return;
+        Set<ManagedScene> scenes = grid.bucketSet(worldId, chunkKey);
+        if (scenes == null) return;
         ViewerVisibility state = viewerStates.get(playerId);
         IntArrayList removeIds = new IntArrayList(4);
-        for (ManagedScene scene : bucket.scenes) {
-            if (scene.tryRemoveViewer(playerId)) {
+        for (ManagedScene scene : scenes) {
+            if (scene.viewers().remove(playerId)) {
                 if (state != null) state.visibleScenes.remove(scene);
                 scene.appendRemoveIds(removeIds);
             }
@@ -181,7 +183,7 @@ final class SceneTracker implements PlayerPacketObserver {
                     && scene.canRetainViewerAt(player, px, pz);
             if (valid) continue;
             state.visibleScenes.remove(scene);
-            if (scene.tryRemoveViewer(playerId) && sendPackets) {
+            if (scene.viewers().remove(playerId) && sendPackets) {
                 if (removeIds == null) removeIds = new IntArrayList(4);
                 scene.appendRemoveIds(removeIds);
             }
@@ -195,8 +197,8 @@ final class SceneTracker implements PlayerPacketObserver {
             UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
             UUID worldId, double px, double pz
     ) {
-        ConcurrentChainedLong2ObjectHashTable<ChunkBucket> table = worlds.get(worldId);
-        if (table == null || table.isEmpty()) return;
+        ChunkBucketGrid.WorldBuckets<ManagedScene> world = grid.world(worldId);
+        if (world == null || world.isEmpty()) return;
         int centerCx = ((int) Math.floor(px)) >> 4;
         int centerCz = ((int) Math.floor(pz)) >> 4;
         int scanRadius = scanChunkRadiusFor(worldId);
@@ -205,9 +207,9 @@ final class SceneTracker implements PlayerPacketObserver {
         for (int dx = -scanRadius; dx <= scanRadius; dx++) {
             for (int dz = -scanRadius; dz <= scanRadius; dz++) {
                 long chunkKey = PackedPos.packChunk(centerCx + dx, centerCz + dz);
-                ChunkBucket bucket = table.get(chunkKey);
-                if (bucket != null && !bucket.scenes.isEmpty() && spatial.hasSentChunk(playerId, player, worldId, chunkKey)) {
-                    collectEligibleFromBucket(playerId, state, player, conn, px, pz, bucket.scenes, spawnBatch);
+                Set<ManagedScene> scenes = world.get(chunkKey);
+                if (scenes != null && spatial.hasSentChunk(playerId, player, worldId, chunkKey)) {
+                    collectEligibleFromBucket(playerId, state, player, conn, px, pz, scenes, spawnBatch);
                 }
             }
         }
@@ -219,7 +221,7 @@ final class SceneTracker implements PlayerPacketObserver {
             double px, double pz, Set<ManagedScene> bucket, List<Packet<? super ClientGamePacketListener>> out
     ) {
         for (ManagedScene scene : bucket) {
-            if (!scene.hasViewer(playerId) && scene.canSeeAt(player, px, pz)
+            if (!scene.viewers().contains(playerId) && scene.canSeeAt(player, px, pz)
                     && scene.tryAddViewer(playerId, player, conn)) {
                 state.visibleScenes.add(scene);
                 scene.appendSpawnPackets(out);
@@ -231,32 +233,6 @@ final class SceneTracker implements PlayerPacketObserver {
         return viewerStates.computeIfAbsent(playerId, ignored -> new ViewerVisibility());
     }
 
-    private @Nullable ChunkBucket bucketOf(UUID worldId, long chunkKey) {
-        ConcurrentChainedLong2ObjectHashTable<ChunkBucket> table = worlds.get(worldId);
-        return table != null ? table.get(chunkKey) : null;
-    }
-
-    private void insertIntoChunk(UUID worldId, long chunkKey, ManagedScene scene) {
-        var table = worlds.computeIfAbsent(worldId, ignored -> new ConcurrentChainedLong2ObjectHashTable<>());
-        while (true) {
-            ChunkBucket bucket = table.get(chunkKey);
-            if (bucket == null) {
-                bucket = new ChunkBucket();
-                ChunkBucket raced = table.putIfAbsent(chunkKey, bucket);
-                if (raced != null) bucket = raced;
-            }
-            if (bucket.tryAdd(scene)) return;
-            table.remove(chunkKey, bucket);
-        }
-    }
-
-    private void removeFromChunk(UUID worldId, long chunkKey, ManagedScene scene) {
-        var table = worlds.get(worldId);
-        if (table == null) return;
-        ChunkBucket bucket = table.get(chunkKey);
-        if (bucket != null && bucket.removeAndRetireIfEmpty(scene)) table.remove(chunkKey, bucket);
-    }
-
     private static int chunkRadiusOf(double viewRadiusBlocks) {
         return Math.min(MAX_SCAN_CHUNK_RADIUS, Math.max(DEFAULT_SCAN_CHUNK_RADIUS, ((int) Math.ceil(viewRadiusBlocks / 16.0D)) + 1));
     }
@@ -264,17 +240,6 @@ final class SceneTracker implements PlayerPacketObserver {
     private int scanChunkRadiusFor(UUID worldId) {
         RadiusHistogram hist = worldRadii.get(worldId);
         return hist != null ? hist.maxRadius : DEFAULT_SCAN_CHUNK_RADIUS;
-    }
-
-    private static final class ChunkBucket {
-        final Set<ManagedScene> scenes = ConcurrentHashMap.newKeySet();
-        private boolean retired;
-        synchronized boolean tryAdd(ManagedScene s) { if (retired) return false; scenes.add(s); return true; }
-        synchronized boolean removeAndRetireIfEmpty(ManagedScene s) {
-            scenes.remove(s);
-            if (scenes.isEmpty()) { retired = true; return true; }
-            return false;
-        }
     }
 
     private static final class RadiusHistogram {
