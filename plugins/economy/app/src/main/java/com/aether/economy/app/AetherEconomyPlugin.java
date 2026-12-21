@@ -41,6 +41,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
     private final class EconomyRuntimeComponent implements ComponentLifecycle, Listener {
 
         private @Nullable MemoryBackedLedger ledger;
+        private @Nullable BackgroundIoExecutor dbIo;
 
         @Override
         public void onStart(ComponentContext ctx) {
@@ -73,12 +74,13 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         }
 
         private MemoryBackedLedger startLedger(ComponentContext ctx, Path dataDir, ConfigHandle<EconomyConfig> config) {
-            BackgroundIoExecutor io = ctx.get(BackgroundIoExecutor.class);
             DatabaseConfig dbConfig = config.get().databaseConfig(dataDir);
-            DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, io));
+            BackgroundIoExecutor lane = createIoBulkhead("economy-db", Math.max(4, dbConfig.readPoolSize() + 2));
+            this.dbIo = lane;
+            DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, lane));
             pool.migrate(EconomyMigrations.ALL);
             return ctx.scope().own(new MemoryBackedLedger(
-                    () -> config.get().currencies(), pool, io,
+                    () -> config.get().currencies(), pool, lane,
                     ex -> getSLF4JLogger().error("Economy write-behind persistence error", ex)
             ));
         }
@@ -94,10 +96,11 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         @EventHandler(priority = EventPriority.MONITOR)
         public void onPlayerJoin(PlayerJoinEvent event) {
             MemoryBackedLedger active = this.ledger;
-            if (active != null && !active.isOnlineLoaded(event.getPlayer().getUniqueId())) {
+            BackgroundIoExecutor lane = this.dbIo;
+            if (active != null && lane != null && !active.isOnlineLoaded(event.getPlayer().getUniqueId())) {
                 UUID id = event.getPlayer().getUniqueId();
                 String name = event.getPlayer().getName();
-                scheduler().runAsync(() -> active.onPlayerJoin(id, name));
+                lane.execute(() -> active.onPlayerJoin(id, name));
             }
         }
 

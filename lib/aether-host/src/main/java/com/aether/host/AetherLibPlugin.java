@@ -113,14 +113,22 @@ public final class AetherLibPlugin extends AetherPlugin {
                             return 1;
                         }))
                         .then(Commands.literal("reload").executes(ctx -> {
-                            switch (reloadComponents()) {
-                                case ReloadReport.Success ok -> ctx.getSource().sendRichSuccess(
-                                        "<green>AetherLib reloaded " + ok.reloadedCount() + " component(s).</green>"
-                                );
-                                case ReloadReport.Failure fail -> ctx.getSource().sendRichFailure(
-                                        "<red>Reload failed at " + fail.phase() + ": " + String.join("; ", fail.errors()) + "</red>"
-                                );
-                            }
+                            var source = ctx.getSource();
+                            reloadComponentsAsync().whenComplete((report, error) -> {
+                                if (error != null) {
+                                    source.sendRichFailure("<red>Reload error: " + error.getMessage() + "</red>");
+                                    return;
+                                }
+                                switch (report) {
+                                    case ReloadReport.Success ok -> source.sendRichSuccess(
+                                            "<green>AetherLib reloaded " + ok.reloadedCount() + " component(s) in "
+                                                    + (ok.elapsedNanos() / 1_000_000L) + "ms.</green>"
+                                    );
+                                    case ReloadReport.Failure fail -> source.sendRichFailure(
+                                            "<red>Reload failed at " + fail.phase() + ": " + String.join("; ", fail.errors()) + "</red>"
+                                    );
+                                }
+                            });
                             return 1;
                         }))
                         .build(),

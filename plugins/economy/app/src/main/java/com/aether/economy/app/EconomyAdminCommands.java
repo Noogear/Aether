@@ -144,16 +144,21 @@ final class EconomyAdminCommands {
     }
 
     private int executeReload(CommandSender sender) {
-        return switch (plugin.reloadComponents()) {
-            case ReloadReport.Success ok -> {
-                messages.send(sender, "common.reloaded", TextTags.of("count", ok.reloadedCount()));
-                yield 1;
-            }
-            case ReloadReport.Failure fail -> {
+        plugin.reloadComponentsAsync().whenComplete((report, error) -> {
+            if (error != null) {
+                plugin.getSLF4JLogger().error("Async economy reload failed", error);
                 messages.send(sender, "common.reload-failed",
-                        TextTags.of("phase", fail.phase(), "errors", String.join("; ", fail.errors())));
-                yield 0;
+                        TextTags.of("phase", "async", "errors", String.valueOf(error.getMessage())));
+                return;
             }
-        };
+            switch (report) {
+                case ReloadReport.Success ok ->
+                        messages.send(sender, "common.reloaded", TextTags.of("count", ok.reloadedCount()));
+                case ReloadReport.Failure fail ->
+                        messages.send(sender, "common.reload-failed",
+                                TextTags.of("phase", fail.phase(), "errors", String.join("; ", fail.errors())));
+            }
+        });
+        return 1;
     }
 }

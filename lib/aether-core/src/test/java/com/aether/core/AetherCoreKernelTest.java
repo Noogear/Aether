@@ -106,10 +106,57 @@ final class AetherCoreKernelTest {
     }
 
     @Test
-    void virtualThreadBackgroundIoExecutorRunsBoundedTasks() throws Exception {
-        try (BackgroundIoExecutor io = new BackgroundIoExecutor("test-io", 4)) {
-            Boolean isVirtual = io.supply(() -> Thread.currentThread().isVirtual()).get(3, TimeUnit.SECONDS);
-            assertTrue(isVirtual);
+    void virtualThreadBackgroundIoExecutorIsolatesDomainBulkheadsAndDrainsIndependently() throws Exception {
+        BackgroundIoExecutor root = new BackgroundIoExecutor("aether-io", 8);
+        try {
+            BackgroundIoExecutor dbLane = root.lane(BackgroundIoExecutor.IoDomain.DATABASE);
+            BackgroundIoExecutor diskLane = root.lane(BackgroundIoExecutor.IoDomain.DISK);
+            BackgroundIoExecutor slowNet = root.bulkhead("slow-net", 2);
+
+            String dbThreadName = dbLane.supply(() -> {
+                assertTrue(Thread.currentThread().isVirtual());
+                return Thread.currentThread().getName();
+            }).get(3, TimeUnit.SECONDS);
+            assertTrue(dbThreadName.startsWith("aether-io-db-"));
+            assertTrue(diskLane.supply(() -> Thread.currentThread().getName()).get(3, TimeUnit.SECONDS).startsWith("aether-io-disk-"));
+
+            // Saturate slow-net completely -> DB lane must stay 100% unblocked!
+            CountDownLatch slowEntered = new CountDownLatch(2);
+            CountDownLatch releaseSlow = new CountDownLatch(1);
+            var s1 = slowNet.run(() -> { slowEntered.countDown(); awaitLatch(releaseSlow); });
+            var s2 = slowNet.run(() -> { slowEntered.countDown(); awaitLatch(releaseSlow); });
+            assertTrue(slowEntered.await(3, TimeUnit.SECONDS));
+            assertEquals(0, slowNet.availablePermits());
+
+            List<java.util.concurrent.CompletableFuture<Integer>> dbFutures = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                int v = i;
+                dbFutures.add(dbLane.supply(() -> v * 2));
+            }
+            for (int i = 0; i < 4; i++) {
+                assertEquals(i * 2, dbFutures.get(i).get(2, TimeUnit.SECONDS));
+            }
+            releaseSlow.countDown();
+            s1.get(3, TimeUnit.SECONDS);
+            s2.get(3, TimeUnit.SECONDS);
+
+            // Closing child bulkhead drains only itself without affecting parent or sibling lanes
+            slowNet.close();
+            assertTrue(slowNet.isShutdown());
+            assertFalse(root.isShutdown());
+            assertFalse(dbLane.isShutdown());
+            assertEquals(42, dbLane.supply(() -> 42).get(3, TimeUnit.SECONDS));
+        } finally {
+            root.close();
+        }
+        assertTrue(root.isShutdown());
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            latch.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -176,6 +223,65 @@ final class AetherCoreKernelTest {
             }
             assertEquals(1, assertInstanceOf(ReloadReport.Success.class, container.reloadAll()).reloadedCount());
             assertEquals(1, childReloads.get());
+        }
+    }
+
+    @Test
+    void asyncReloadSerializesConcurrentCallsAllowsMultipleReloadablesAndAbortsOnClose() throws Exception {
+        try (BackgroundIoExecutor io = new BackgroundIoExecutor("reload-test-io", 8)) {
+            // 1. Multiple Reloadables via registerReloadable + strict mutual exclusion
+            AtomicInteger active = new AtomicInteger();
+            AtomicInteger maxConcurrent = new AtomicInteger();
+            AtomicInteger commits = new AtomicInteger();
+            try (ComponentContainer container = ComponentContainer.root("MultiReload", ex -> { throw new AssertionError(ex); })) {
+                for (int i = 0; i < 3; i++) {
+                    String name = "pack-" + i;
+                    container.registerReloadable(new Reloadable() {
+                        @Override public String reloadName() { return name; }
+                        @Override public Prepared prepareReload() throws Exception {
+                            int now = active.incrementAndGet();
+                            maxConcurrent.accumulateAndGet(now, Math::max);
+                            Thread.sleep(15);
+                            active.decrementAndGet();
+                            return commits::incrementAndGet;
+                        }
+                    });
+                }
+                var f1 = container.reloadAllAsync(io);
+                var f2 = container.reloadAllAsync(io);
+                ReloadReport r1 = f1.get(5, TimeUnit.SECONDS);
+                ReloadReport r2 = f2.get(5, TimeUnit.SECONDS);
+                assertInstanceOf(ReloadReport.Success.class, r1);
+                assertInstanceOf(ReloadReport.Success.class, r2);
+                assertEquals(1, maxConcurrent.get());
+                assertEquals(6, commits.get());
+            }
+
+            // 2. Closing container mid-prepare must abort prepared items and NEVER commit
+            CountDownLatch enteredPrepare = new CountDownLatch(1);
+            CountDownLatch allowProceed = new CountDownLatch(1);
+            AtomicInteger lateCommits = new AtomicInteger();
+            AtomicInteger lateAborts = new AtomicInteger();
+            ComponentContainer closing = ComponentContainer.root("CloseRace", ex -> { throw new AssertionError(ex); });
+            closing.registerReloadable(new Reloadable() {
+                @Override public String reloadName() { return "slow-io"; }
+                @Override public Prepared prepareReload() throws Exception {
+                    enteredPrepare.countDown();
+                    assertTrue(allowProceed.await(5, TimeUnit.SECONDS));
+                    return new Prepared() {
+                        @Override public void commit() { lateCommits.incrementAndGet(); }
+                        @Override public void abort() { lateAborts.incrementAndGet(); }
+                    };
+                }
+            });
+            var inFlight = closing.reloadAllAsync(io);
+            assertTrue(enteredPrepare.await(3, TimeUnit.SECONDS));
+            closing.close(); // must not hang waiting on prepareReload!
+            allowProceed.countDown();
+            ReloadReport.Failure closedFail = assertInstanceOf(ReloadReport.Failure.class, inFlight.get(5, TimeUnit.SECONDS));
+            assertEquals("closed", closedFail.phase());
+            assertEquals(0, lateCommits.get());
+            assertEquals(1, lateAborts.get());
         }
     }
 }

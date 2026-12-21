@@ -19,6 +19,11 @@ final class AetherCoreArchTest {
         GUARD.assertNoPackageCycles("com.aether.core");
         GUARD.assertAllPackagesNullMarked();
         GUARD.assertNoMutableStaticFields();
+        GUARD.assertPublicApiNeverExposes(List.of(
+                "org.yaml.snakeyaml.",
+                "com.github.benmanes.caffeine.",
+                "it.unimi.dsi.fastutil."
+        ));
     }
 
     @Test

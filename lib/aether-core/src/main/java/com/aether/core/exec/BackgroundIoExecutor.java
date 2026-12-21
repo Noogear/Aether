@@ -1,33 +1,105 @@
 package com.aether.core.exec;
 
 import com.aether.core.contract.ThreadContracts.AsyncOnly;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
- * Managed Java 25 virtual-thread executor with bounded concurrency for blocking I/O (SQL, disk, HTTP).
+ * Managed Java 25 virtual-thread executor with bounded bulkhead isolation for blocking I/O
+ * (SQL, local disk, external HTTP/network). Supports shared lifecycle management with per-domain
+ * ({@link #lane(IoDomain)}) and per-plugin ({@link #bulkhead(String, int)}) independent
+ * {@link Semaphore} permits so slow network/disk work can never starve hot database queries.
  */
 @AsyncOnly
 public final class BackgroundIoExecutor implements Executor, AutoCloseable {
 
+    /** Standard latency-isolated I/O bulkhead domains. */
+    public enum IoDomain {
+        /** Relational database queries and write-behind persistence. */
+        DATABASE("db", 12),
+        /** Local YAML config reloads, lazy config directories, and schematic disk I/O. */
+        DISK("disk", Math.min(16, Math.max(4, Runtime.getRuntime().availableProcessors() * 2))),
+        /** External HTTP APIs, Mojang skin fetches, webhooks, and cross-server sync. */
+        NETWORK("net", 48),
+        /** Root general-purpose lane. */
+        GENERAL("general", 32);
+
+        private final String suffix;
+        private final int defaultConcurrency;
+
+        IoDomain(String suffix, int defaultConcurrency) {
+            this.suffix = suffix;
+            this.defaultConcurrency = defaultConcurrency;
+        }
+
+        public String suffix() { return suffix; }
+        public int defaultConcurrency() { return defaultConcurrency; }
+    }
+
+    private final String name;
+    private final int maxConcurrency;
     private final ExecutorService virtualExecutor;
     private final Semaphore concurrencyLimit;
+    private final @Nullable BackgroundIoExecutor parent;
+    private final ConcurrentHashMap<IoDomain, BackgroundIoExecutor> domainLanes = new ConcurrentHashMap<>();
+    private final Set<BackgroundIoExecutor> children = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     public BackgroundIoExecutor(String threadPrefix, int maxConcurrentOps) {
-        Objects.requireNonNull(threadPrefix, "threadPrefix");
-        int permits = Math.max(1, maxConcurrentOps);
-        this.concurrencyLimit = new Semaphore(permits);
+        this(threadPrefix, maxConcurrentOps, null);
+    }
+
+    private BackgroundIoExecutor(String threadPrefix, int maxConcurrentOps, @Nullable BackgroundIoExecutor parent) {
+        this.name = Objects.requireNonNull(threadPrefix, "threadPrefix");
+        this.maxConcurrency = Math.max(1, maxConcurrentOps);
+        this.parent = parent;
+        this.concurrencyLimit = new Semaphore(this.maxConcurrency);
         this.virtualExecutor = Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name(threadPrefix + "-", 0).factory()
+                Thread.ofVirtual().name(this.name + "-", 0).factory()
         );
     }
+
+    /** Returns the cached, latency-isolated bulkhead lane for {@code domain}. */
+    public BackgroundIoExecutor lane(IoDomain domain) {
+        Objects.requireNonNull(domain, "domain");
+        if (domain == IoDomain.GENERAL) return this;
+        ensureOpen();
+        return domainLanes.computeIfAbsent(domain, d -> bulkhead(d.suffix(), d.defaultConcurrency()));
+    }
+
+    /**
+     * Creates a dedicated child bulkhead with its own {@link Semaphore} cap and virtual-thread name prefix.
+     * Closing the returned child drains only that lane; closing this parent cascades shutdown to all children.
+     */
+    public BackgroundIoExecutor bulkhead(String laneName, int maxConcurrentOps) {
+        Objects.requireNonNull(laneName, "laneName");
+        ensureOpen();
+        String trimmed = laneName.strip();
+        if (trimmed.isEmpty()) throw new IllegalArgumentException("laneName must not be blank");
+        BackgroundIoExecutor child = new BackgroundIoExecutor(name + "-" + trimmed, maxConcurrentOps, this);
+        children.add(child);
+        if (closed.get()) {
+            child.close();
+            ensureOpen();
+        }
+        return child;
+    }
+
+    public String name() { return name; }
+    public int maxConcurrency() { return maxConcurrency; }
+    public int availablePermits() { return concurrencyLimit.availablePermits(); }
+    public int activeCount() { return maxConcurrency - concurrencyLimit.availablePermits(); }
 
     @Override
     public void execute(Runnable command) {
@@ -46,11 +118,22 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
     }
 
     public boolean isShutdown() {
-        return virtualExecutor.isShutdown();
+        return closed.get() || virtualExecutor.isShutdown();
     }
 
     @Override
     public void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        if (parent != null) parent.children.remove(this);
+        for (BackgroundIoExecutor child : children) {
+            child.close();
+        }
+        children.clear();
+        domainLanes.clear();
+        shutdownExecutor();
+    }
+
+    private void shutdownExecutor() {
         virtualExecutor.shutdown();
         try {
             if (!virtualExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
@@ -59,6 +142,12 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             virtualExecutor.shutdownNow();
+        }
+    }
+
+    private void ensureOpen() {
+        if (isShutdown()) {
+            throw new IllegalStateException("BackgroundIoExecutor '" + name + "' is shut down");
         }
     }
 
@@ -71,9 +160,7 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
-            if (acquired) {
-                concurrencyLimit.release();
-            }
+            if (acquired) concurrencyLimit.release();
         }
     }
 
@@ -87,9 +174,7 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Background I/O task interrupted", interrupted);
         } finally {
-            if (acquired) {
-                concurrencyLimit.release();
-            }
+            if (acquired) concurrencyLimit.release();
         }
     }
 }

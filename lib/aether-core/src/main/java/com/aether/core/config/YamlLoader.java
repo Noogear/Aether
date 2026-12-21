@@ -1,9 +1,23 @@
 package com.aether.core.config;
 
+import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import org.jspecify.annotations.Nullable;
 import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.composer.Composer;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.Mark;
+import org.yaml.snakeyaml.error.MarkedYAMLException;
+import org.yaml.snakeyaml.error.YAMLException;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.parser.ParserImpl;
+import org.yaml.snakeyaml.reader.StreamReader;
+import org.yaml.snakeyaml.resolver.Resolver;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -11,44 +25,96 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
- * Safe YAML loader built directly on Paper 26.3's bundled {@code org.yaml:snakeyaml:2.2}
- * ({@link SafeConstructor} + hardened {@link LoaderOptions}: zero arbitrary-type construction, zero extra downloads).
+ * High-throughput safe YAML loader wired directly to Paper 26.3's bundled SnakeYAML 2.2
+ * ({@link ParserImpl} + {@link Composer} + {@link SafeConstructor}, skipping unused serializer/dumper
+ * allocations). Packs 1-based line/column spans into primitive FastUtil {@code long} tables
+ * (zero {@link SourceSpan} heap allocation on valid configs).
  */
 public final class YamlLoader {
+
+    private static final LoaderOptions SHARED_OPTIONS = newHardenedLoaderOptions();
+    private static final Resolver SHARED_RESOLVER = new Resolver();
 
     private YamlLoader() {}
 
     public static YamlSection parseString(String yamlText) {
+        return parseString("<inline>", yamlText, ConfigInterpolator.DISABLED, null, true);
+    }
+
+    public static YamlSection parseString(
+            String sourceName, String yamlText, ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics
+    ) {
+        return parseString(sourceName, yamlText, interpolator, diagnostics, true);
+    }
+
+    public static YamlSection parseString(
+            String sourceName, String yamlText, ConfigInterpolator interpolator,
+            @Nullable ConfigDiagnostics diagnostics, boolean trackSpans
+    ) {
+        Objects.requireNonNull(sourceName, "sourceName");
         Objects.requireNonNull(yamlText, "yamlText");
+        Objects.requireNonNull(interpolator, "interpolator");
         if (yamlText.isBlank()) {
-            return YamlSection.EMPTY;
+            return "<inline>".equals(sourceName) ? YamlSection.EMPTY : YamlSection.empty(sourceName);
         }
-        Object loaded = newSafeYaml().load(yamlText);
-        return toSection(loaded);
+        SafeNodeConstructor constructor = new SafeNodeConstructor(SHARED_OPTIONS);
+        try {
+            Composer composer = new Composer(
+                    new ParserImpl(new StreamReader(yamlText), SHARED_OPTIONS), SHARED_RESOLVER, SHARED_OPTIONS
+            );
+            Node root = composer.getSingleNode();
+            return buildSection(sourceName, root, constructor, interpolator, diagnostics, trackSpans);
+        } catch (YAMLException ex) {
+            return handleYamlError(sourceName, ex, diagnostics);
+        }
     }
 
     public static YamlSection loadStream(InputStream input) {
         Objects.requireNonNull(input, "input");
         try {
-            return parseString(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+            return parseString("<stream>", new String(input.readAllBytes(), StandardCharsets.UTF_8),
+                    ConfigInterpolator.DISABLED, null, true);
         } catch (IOException ex) {
             throw new UncheckedIOException("Failed reading YAML stream", ex);
         }
     }
 
     public static YamlSection loadFile(Path path) {
+        return loadFile(path, ConfigInterpolator.DISABLED, null);
+    }
+
+    public static YamlSection loadFile(Path path, ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics) {
         Objects.requireNonNull(path, "path");
-        if (!Files.exists(path)) {
-            return YamlSection.EMPTY;
-        }
+        String source = path.getFileName() != null ? path.getFileName().toString() : path.toString();
+        return loadFile(source, path, interpolator, diagnostics, true);
+    }
+
+    public static YamlSection loadFile(
+            String sourceName, Path path, ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics
+    ) {
+        return loadFile(sourceName, path, interpolator, diagnostics, true);
+    }
+
+    public static YamlSection loadFile(
+            String sourceName, Path path, ConfigInterpolator interpolator,
+            @Nullable ConfigDiagnostics diagnostics, boolean trackSpans
+    ) {
+        Objects.requireNonNull(sourceName, "sourceName");
+        Objects.requireNonNull(path, "path");
+        if (!Files.exists(path)) return YamlSection.empty(sourceName);
         try {
-            return parseString(Files.readString(path, StandardCharsets.UTF_8));
+            return parseString(sourceName, Files.readString(path, StandardCharsets.UTF_8), interpolator, diagnostics, trackSpans);
         } catch (IOException ex) {
+            if (diagnostics != null) {
+                diagnostics.error(SourceSpan.ofSource(sourceName), "", "Failed reading YAML file: " + ex.getMessage());
+                return YamlSection.empty(sourceName);
+            }
             throw new UncheckedIOException("Failed reading YAML file: " + path, ex);
         }
     }
@@ -60,40 +126,93 @@ public final class YamlLoader {
     }
 
     public static void ensureDefaultFile(Path target, @Nullable Supplier<@Nullable InputStream> defaultSupplier) {
-        Objects.requireNonNull(target, "target");
-        if (Files.exists(target) || defaultSupplier == null) {
-            return;
-        }
-        try (InputStream stream = defaultSupplier.get()) {
-            if (stream == null) {
-                return;
-            }
-            Path parent = target.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            Files.copy(stream, target);
-        } catch (IOException ex) {
-            throw new UncheckedIOException("Failed writing default YAML file: " + target, ex);
-        }
+        YamlSync.syncFile(target, defaultSupplier, YamlSync.SyncMode.CREATE_ONLY);
     }
 
-    private static Yaml newSafeYaml() {
+    static LoaderOptions newHardenedLoaderOptions() {
         LoaderOptions options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
         options.setAllowRecursiveKeys(false);
         options.setMaxAliasesForCollections(50);
         options.setNestingDepthLimit(50);
-        return new Yaml(new SafeConstructor(options));
+        return options;
     }
 
-    private static YamlSection toSection(@Nullable Object loaded) {
-        if (loaded == null) {
-            return YamlSection.EMPTY;
+    private static YamlSection buildSection(
+            String sourceName, @Nullable Node root, SafeNodeConstructor constructor,
+            ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics, boolean trackSpans
+    ) {
+        if (root == null) return YamlSection.empty(sourceName);
+        SourceSpan docSpan = spanFromMark(sourceName, root.getStartMark());
+        if (!(root instanceof MappingNode mappingNode)) {
+            String msg = "Expected YAML mapping at document root, got: " + root.getNodeId();
+            if (diagnostics != null) { diagnostics.error(docSpan, "", msg); return YamlSection.empty(sourceName); }
+            throw new IllegalArgumentException(docSpan.format() + ": " + msg);
         }
-        if (!(loaded instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException("Expected YAML mapping at document root, got: " + loaded.getClass().getSimpleName());
+        Object2LongMap<String> packedSpans = collectPackedSpansIfEnabled(mappingNode, trackSpans);
+        Object constructed = constructor.constructSafe(root);
+        if (!(constructed instanceof Map<?, ?> map)) {
+            throw new IllegalArgumentException("Expected YAML mapping at document root");
         }
-        return new YamlSection(YamlSection.normalizeMap(map));
+        Map<String, Object> normalized = YamlSection.normalizeMap(map);
+        boolean[] touched = interpolator.isEnabled() ? new boolean[1] : null;
+        Map<String, Object> finalMap = interpolator.interpolateMapPacked(normalized, sourceName, packedSpans, docSpan, diagnostics, touched);
+        return new YamlSection(finalMap, sourceName, "", packedSpans, touched != null && touched[0]);
+    }
+
+    private static Object2LongMap<String> collectPackedSpansIfEnabled(MappingNode mappingNode, boolean trackSpans) {
+        if (!trackSpans) return Object2LongMaps.emptyMap();
+        Object2LongOpenHashMap<String> spans = new Object2LongOpenHashMap<>(Math.max(4, mappingNode.getValue().size() * 2));
+        spans.defaultReturnValue(0L);
+        collectSpans("", mappingNode, spans);
+        return Object2LongMaps.unmodifiable(spans);
+    }
+
+    private static YamlSection handleYamlError(String sourceName, YAMLException ex, @Nullable ConfigDiagnostics diagnostics) {
+        SourceSpan span = SourceSpan.ofSource(sourceName);
+        String msg = ex.getMessage() != null ? ex.getMessage() : "Invalid YAML syntax";
+        if (ex instanceof MarkedYAMLException marked) {
+            Mark mark = marked.getProblemMark() != null ? marked.getProblemMark() : marked.getContextMark();
+            span = spanFromMark(sourceName, mark);
+            if (marked.getProblem() != null) msg = marked.getProblem();
+        }
+        if (diagnostics != null) { diagnostics.error(span, "", msg); return YamlSection.empty(sourceName); }
+        throw new IllegalArgumentException(span.format() + ": " + msg, ex);
+    }
+
+    private static void collectSpans(String prefix, MappingNode mapping, Object2LongOpenHashMap<String> out) {
+        List<NodeTuple> tuples = mapping.getValue();
+        for (int i = 0, n = tuples.size(); i < n; i++) {
+            NodeTuple tuple = tuples.get(i);
+            if (!(tuple.getKeyNode() instanceof ScalarNode keyNode)) continue;
+            String path = prefix.isEmpty() ? keyNode.getValue() : prefix + "." + keyNode.getValue();
+            Mark mark = keyNode.getStartMark();
+            if (mark != null) out.putIfAbsent(path, YamlSection.packSpan(mark.getLine() + 1, mark.getColumn() + 1));
+            collectValueSpans(path, tuple.getValueNode(), out);
+        }
+    }
+
+    private static void collectValueSpans(String path, Node valueNode, Object2LongOpenHashMap<String> out) {
+        if (valueNode instanceof MappingNode childMap) {
+            collectSpans(path, childMap, out);
+        } else if (valueNode instanceof SequenceNode seq) {
+            List<Node> elems = seq.getValue();
+            for (int i = 0, n = elems.size(); i < n; i++) {
+                Node elem = elems.get(i);
+                String elemPath = path + "[" + i + "]";
+                Mark mark = elem.getStartMark();
+                if (mark != null) out.putIfAbsent(elemPath, YamlSection.packSpan(mark.getLine() + 1, mark.getColumn() + 1));
+                if (elem instanceof MappingNode elemMap) collectSpans(elemPath, elemMap, out);
+            }
+        }
+    }
+
+    private static SourceSpan spanFromMark(String source, @Nullable Mark mark) {
+        return mark == null ? SourceSpan.ofSource(source) : new SourceSpan(source, mark.getLine() + 1, mark.getColumn() + 1);
+    }
+
+    private static final class SafeNodeConstructor extends SafeConstructor {
+        SafeNodeConstructor(LoaderOptions options) { super(options); }
+        Object constructSafe(Node node) { return constructObject(node); }
     }
 }

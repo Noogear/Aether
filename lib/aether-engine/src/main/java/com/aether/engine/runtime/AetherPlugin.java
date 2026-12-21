@@ -1,5 +1,6 @@
 package com.aether.engine.runtime;
 
+import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.core.kernel.ResourceScope;
@@ -11,6 +12,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Unified declarative base plugin for AetherLib and every V3 thin business plugin (ARCH-05).
@@ -53,6 +55,28 @@ public abstract class AetherPlugin extends JavaPlugin {
 
     public final ReloadReport reloadComponents() {
         return container().reloadAll();
+    }
+
+    /** Returns the host virtual-thread I/O bulkhead lane for {@code domain} (DB / DISK / NETWORK / GENERAL). */
+    public final BackgroundIoExecutor io(BackgroundIoExecutor.IoDomain domain) {
+        return container().get(BackgroundIoExecutor.class).lane(domain);
+    }
+
+    /** Creates a plugin-scoped virtual-thread I/O bulkhead that auto-drains when this plugin unloads. */
+    public final BackgroundIoExecutor createIoBulkhead(String laneName, int maxConcurrentOps) {
+        ComponentContainer active = container();
+        BackgroundIoExecutor root = active.get(BackgroundIoExecutor.class);
+        return active.scope().own(root.bulkhead(laneName, maxConcurrentOps));
+    }
+
+    /** Executes non-blocking asynchronous two-phase reload on the {@code DISK} virtual-thread bulkhead. */
+    public final CompletableFuture<ReloadReport> reloadComponentsAsync() {
+        ComponentContainer active = container();
+        BackgroundIoExecutor io = active.findNullable(BackgroundIoExecutor.class);
+        if (io != null && !io.isShutdown()) {
+            return active.reloadAllAsync(io.lane(BackgroundIoExecutor.IoDomain.DISK));
+        }
+        return active.reloadAllAsync(task -> scheduler().runAsync(task));
     }
 
     /** Registers a Bukkit {@link Listener} and guarantees automatic unregistration when this plugin unloads. */

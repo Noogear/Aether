@@ -8,6 +8,7 @@ dependencies {
     api(libs.adventure.key)
     compileOnly(libs.fastutil)
     compileOnly(libs.snakeyaml)
+    compileOnly(libs.caffeine)
     compileOnly(libs.joml)
     compileOnly(libs.hikaricp)
     compileOnly(libs.slf4j.api)
@@ -16,6 +17,7 @@ dependencies {
 
     testImplementation(libs.fastutil)
     testImplementation(libs.snakeyaml)
+    testImplementation(libs.caffeine)
     testImplementation(libs.joml)
     testImplementation(libs.hikaricp)
     testImplementation(libs.sqlite.jdbc)

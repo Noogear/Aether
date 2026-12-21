@@ -1,5 +1,7 @@
 package com.aether.core.config;
 
+import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import net.kyori.adventure.key.Key;
 import org.jspecify.annotations.Nullable;
 
@@ -12,36 +14,83 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Immutable, zero-reflection YAML section view backed by Paper's bundled SnakeYAML 2.2 with dot-path navigation.
+ * Immutable, zero-reflection YAML section view backed by Paper's bundled SnakeYAML 2.2 with
+ * dot-path navigation, list-of-sections traversal, and 1-based {@link SourceSpan} tracking.
  */
 public final class YamlSection {
 
-    public static final YamlSection EMPTY = new YamlSection(Map.of());
+    public static final YamlSection EMPTY = new YamlSection(Map.of(), "<empty>", "", Object2LongMaps.emptyMap());
 
     private final Map<String, Object> raw;
+    private final String sourceName;
+    private final String pathPrefix;
+    private final Object2LongMap<String> packedSpans;
+    private final boolean interpolated;
 
     YamlSection(Map<String, Object> raw) {
+        this(raw, "<unknown>", "", Object2LongMaps.emptyMap(), false);
+    }
+
+    YamlSection(Map<String, Object> raw, String sourceName, String pathPrefix, Object2LongMap<String> packedSpans) {
+        this(raw, sourceName, pathPrefix, packedSpans, false);
+    }
+
+    YamlSection(
+            Map<String, Object> raw, String sourceName, String pathPrefix,
+            Object2LongMap<String> packedSpans, boolean interpolated
+    ) {
         this.raw = Collections.unmodifiableMap(raw);
+        this.sourceName = sourceName;
+        this.pathPrefix = pathPrefix;
+        this.packedSpans = packedSpans;
+        this.interpolated = interpolated;
     }
 
-    public boolean isEmpty() {
-        return raw.isEmpty();
+    static YamlSection empty(String sourceName) {
+        return new YamlSection(Map.of(), sourceName, "", Object2LongMaps.emptyMap(), false);
     }
 
-    public Set<String> keys() {
-        return raw.keySet();
+    boolean wasInterpolated() { return interpolated; }
+
+    static long packSpan(int line, int column) {
+        return (((long) line) << 32) | (column & 0xFFFFFFFFL);
     }
 
-    public boolean contains(String path) {
-        return resolve(path) != null;
+    static SourceSpan unpackSpan(String sourceName, long packed) {
+        return new SourceSpan(sourceName, (int) (packed >>> 32), (int) packed);
+    }
+
+    public boolean isEmpty() { return raw.isEmpty(); }
+    public Set<String> keys() { return raw.keySet(); }
+    public String sourceName() { return sourceName; }
+    public String pathPrefix() { return pathPrefix; }
+    public boolean contains(String path) { return resolve(path) != null; }
+
+    /** Combines this section's prefix with {@code relativePath} for full diagnostic reporting. */
+    public String fullPath(String relativePath) {
+        Objects.requireNonNull(relativePath, "relativePath");
+        if (relativePath.isEmpty()) return pathPrefix;
+        return pathPrefix.isEmpty() ? relativePath : pathPrefix + "." + relativePath;
+    }
+
+    /** Returns the 1-based {@link SourceSpan} of {@code relativePath}, unpacking lazily on demand. */
+    public SourceSpan spanOf(String relativePath) {
+        String full = fullPath(relativePath);
+        long exact = packedSpans.getLong(full);
+        if (exact != 0L) return unpackSpan(sourceName, exact);
+        if (!pathPrefix.isEmpty()) {
+            long parent = packedSpans.getLong(pathPrefix);
+            if (parent != 0L) return unpackSpan(sourceName, parent);
+        }
+        return SourceSpan.ofSource(sourceName);
     }
 
     public YamlSection section(String path) {
         Object value = resolve(path);
         if (value instanceof Map<?, ?> map) {
-            return new YamlSection(normalizeMap(map));
+            return new YamlSection(normalizeMap(map), sourceName, fullPath(path), packedSpans);
         }
-        return EMPTY;
+        return new YamlSection(Map.of(), sourceName, fullPath(path), packedSpans);
     }
 
     public Map<String, YamlSection> sections(String path) {
@@ -52,10 +101,28 @@ public final class YamlSection {
         Map<String, YamlSection> out = new LinkedHashMap<>();
         for (var entry : parent.raw.entrySet()) {
             if (entry.getValue() instanceof Map<?, ?> child) {
-                out.put(entry.getKey(), new YamlSection(normalizeMap(child)));
+                out.put(entry.getKey(), new YamlSection(
+                        normalizeMap(child), sourceName, parent.fullPath(entry.getKey()), packedSpans
+                ));
             }
         }
         return Collections.unmodifiableMap(out);
+    }
+
+    /** Returns every mapping element inside a YAML sequence at {@code path} with indexed diagnostic paths. */
+    public List<YamlSection> sectionList(String path) {
+        Object value = resolve(path);
+        if (!(value instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        String base = fullPath(path);
+        List<YamlSection> out = new ArrayList<>(list.size());
+        for (int i = 0, n = list.size(); i < n; i++) {
+            if (list.get(i) instanceof Map<?, ?> map) {
+                out.add(new YamlSection(normalizeMap(map), sourceName, base + "[" + i + "]", packedSpans));
+            }
+        }
+        return List.copyOf(out);
     }
 
     public String string(String path, String defaultValue) {
@@ -66,7 +133,8 @@ public final class YamlSection {
     public String requireString(String path) {
         Object value = resolve(path);
         if (value == null || value.toString().isBlank()) {
-            throw new IllegalArgumentException("Missing required config string at '" + path + "'");
+            throw new IllegalArgumentException(spanOf(path).format()
+                    + " (" + fullPath(path) + "): Missing required config string");
         }
         return value.toString();
     }
@@ -74,11 +142,9 @@ public final class YamlSection {
     /** Parses an Adventure {@link Key} (defaults to {@code minecraft:} if no namespace is present). */
     public @Nullable Key keyValue(String path, @Nullable Key defaultValue) {
         Object value = resolve(path);
-        if (value == null) {
-            return defaultValue;
-        }
-        String raw = value.toString().strip();
-        return raw.isEmpty() ? defaultValue : Key.key(raw);
+        if (value == null) return defaultValue;
+        String rawText = value.toString().strip();
+        return rawText.isEmpty() ? defaultValue : Key.key(rawText);
     }
 
     public int intValue(String path, int defaultValue) {
@@ -98,12 +164,8 @@ public final class YamlSection {
 
     public boolean boolValue(String path, boolean defaultValue) {
         Object value = resolve(path);
-        if (value instanceof Boolean bool) {
-            return bool;
-        }
-        if (value instanceof String str) {
-            return Boolean.parseBoolean(str.strip());
-        }
+        if (value instanceof Boolean bool) return bool;
+        if (value instanceof String str) return Boolean.parseBoolean(str.strip());
         return defaultValue;
     }
 
@@ -113,10 +175,9 @@ public final class YamlSection {
             return List.of();
         }
         List<String> out = new ArrayList<>(list.size());
-        for (Object item : list) {
-            if (item != null) {
-                out.add(item.toString());
-            }
+        for (int i = 0, n = list.size(); i < n; i++) {
+            Object item = list.get(i);
+            if (item != null) out.add(item.toString());
         }
         return List.copyOf(out);
     }
@@ -140,13 +201,9 @@ public final class YamlSection {
 
     private @Nullable Object resolve(String path) {
         Objects.requireNonNull(path, "path");
-        if (path.isEmpty()) {
-            return raw;
-        }
+        if (path.isEmpty()) return raw;
         Object direct = raw.get(path);
-        if (direct != null) {
-            return direct;
-        }
+        if (direct != null) return direct;
         return walkPath(raw, path);
     }
 
@@ -157,22 +214,16 @@ public final class YamlSection {
         while (start <= len) {
             int dot = path.indexOf('.', start);
             String segment = dot < 0 ? path.substring(start) : path.substring(start, dot);
-            if (!(current instanceof Map<?, ?> map)) {
-                return null;
-            }
+            if (!(current instanceof Map<?, ?> map)) return null;
             current = map.get(segment);
-            if (current == null || dot < 0) {
-                return current;
-            }
+            if (current == null || dot < 0) return current;
             start = dot + 1;
         }
         return current;
     }
 
     private static @Nullable Number numberOrNull(@Nullable Object value) {
-        if (value instanceof Number num) {
-            return num;
-        }
+        if (value instanceof Number num) return num;
         if (value instanceof String str) {
             String trimmed = str.strip();
             if (trimmed.isEmpty()) return null;
@@ -198,7 +249,7 @@ public final class YamlSection {
 
     private static String joinList(List<?> list) {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < list.size(); i++) {
+        for (int i = 0, n = list.size(); i < n; i++) {
             if (i > 0) sb.append('\n');
             Object item = list.get(i);
             if (item != null) sb.append(item);

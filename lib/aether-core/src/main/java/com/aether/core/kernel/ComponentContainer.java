@@ -8,7 +8,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -23,6 +26,8 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     private final Map<Class<?>, Object> services = new ConcurrentHashMap<>();
     private final List<ComponentLifecycle> started = new ArrayList<>();
     private final List<Reloadable> reloadables = new ArrayList<>();
+    private final ReentrantLock reloadLock = new ReentrantLock();
+    private final Object commitCloseGate = new Object();
     private volatile boolean closed;
 
     private ComponentContainer(String ownerName, @Nullable ComponentContainer parent, Consumer<Throwable> errorHandler) {
@@ -63,6 +68,14 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         if (instance instanceof Reloadable reloadable) {
             addReloadableUnique(reloadable);
         }
+    }
+
+    @Override
+    public ResourceScope.Registration registerReloadable(Reloadable reloadable) {
+        ensureActive();
+        Objects.requireNonNull(reloadable, "reloadable");
+        addReloadableUnique(reloadable);
+        return scope.register(() -> removeReloadable(reloadable));
     }
 
     public <T> ResourceScope.Registration registerScoped(Class<T> type, T instance, ResourceScope ownerScope) {
@@ -118,35 +131,75 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         }
     }
 
+    /** Runs two-phase atomic reload asynchronously on {@code ioExecutor} without blocking the caller thread. */
+    public CompletableFuture<ReloadReport> reloadAllAsync(Executor ioExecutor) {
+        Objects.requireNonNull(ioExecutor, "ioExecutor");
+        return CompletableFuture.supplyAsync(this::reloadAll, ioExecutor);
+    }
+
+    /**
+     * Executes serialized, two-phase atomic reload across all registered {@link Reloadable}s.
+     * Concurrent reloads are strictly serialized; if this container closes during {@code prepare},
+     * all prepared snapshots are aborted and never committed.
+     */
     public ReloadReport reloadAll() {
         long startNanos = System.nanoTime();
-        List<Reloadable> snapshot;
-        synchronized (reloadables) {
-            snapshot = List.copyOf(reloadables);
-        }
-        List<Reloadable.Prepared> prepared = new ArrayList<>(snapshot.size());
-        for (Reloadable item : snapshot) {
-            try {
-                prepared.add(item.prepareReload());
-            } catch (Throwable failure) {
-                abortPrepared(prepared);
-                if (failure instanceof Error err) throw err;
-                return new ReloadReport.Failure("prepare", List.of(item.reloadName() + ": " + failure.getMessage()), System.nanoTime() - startNanos);
+        reloadLock.lock();
+        try {
+            if (closed) {
+                return closedFailure(startNanos);
             }
+            List<Reloadable> snapshot;
+            synchronized (reloadables) {
+                snapshot = List.copyOf(reloadables);
+            }
+            List<Reloadable.Prepared> prepared = new ArrayList<>(snapshot.size());
+            for (Reloadable item : snapshot) {
+                if (closed) {
+                    abortPrepared(prepared);
+                    return closedFailure(startNanos);
+                }
+                try {
+                    prepared.add(item.prepareReload());
+                } catch (Throwable failure) {
+                    abortPrepared(prepared);
+                    if (failure instanceof Error err) throw err;
+                    return new ReloadReport.Failure(
+                            "prepare", List.of(item.reloadName() + ": " + failure.getMessage()), System.nanoTime() - startNanos
+                    );
+                }
+            }
+            return commitUnderCloseGate(snapshot, prepared, startNanos);
+        } finally {
+            reloadLock.unlock();
         }
-        List<String> errors = commitPrepared(snapshot, prepared);
+    }
+
+    private ReloadReport commitUnderCloseGate(
+            List<Reloadable> snapshot, List<Reloadable.Prepared> prepared, long startNanos
+    ) {
+        List<String> errors;
+        synchronized (commitCloseGate) {
+            if (closed) {
+                abortPrepared(prepared);
+                return closedFailure(startNanos);
+            }
+            errors = commitPrepared(snapshot, prepared);
+        }
         long elapsed = System.nanoTime() - startNanos;
         return errors.isEmpty()
                 ? new ReloadReport.Success(prepared.size(), elapsed)
                 : new ReloadReport.Failure("commit", List.copyOf(errors), elapsed);
     }
 
+    private ReloadReport.Failure closedFailure(long startNanos) {
+        return new ReloadReport.Failure("closed", List.of("ComponentContainer '" + ownerName + "' is closed"), System.nanoTime() - startNanos);
+    }
+
     private List<String> commitPrepared(List<Reloadable> snapshot, List<Reloadable.Prepared> prepared) {
         List<String> errors = new ArrayList<>();
         for (int i = 0; i < prepared.size(); i++) {
-            try {
-                prepared.get(i).commit();
-            } catch (Throwable failure) {
+            try { prepared.get(i).commit(); } catch (Throwable failure) {
                 errors.add(snapshot.get(i).reloadName() + ": " + failure.getMessage());
                 errorHandler.accept(failure);
                 if (failure instanceof Error err) throw err;
@@ -157,23 +210,13 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
 
     @Override
     public void close() {
-        if (closed) {
-            return;
-        }
-        closed = true;
+        synchronized (commitCloseGate) { if (closed) return; closed = true; }
         List<ComponentLifecycle> toStop;
-        synchronized (started) {
-            toStop = List.copyOf(started);
-            started.clear();
-        }
-        for (int i = toStop.size() - 1; i >= 0; i--) {
-            stopQuietly(toStop.get(i));
-        }
+        synchronized (started) { toStop = List.copyOf(started); started.clear(); }
+        for (int i = toStop.size() - 1; i >= 0; i--) stopQuietly(toStop.get(i));
         scope.close();
         services.clear();
-        synchronized (reloadables) {
-            reloadables.clear();
-        }
+        synchronized (reloadables) { reloadables.clear(); }
     }
 
     private void startSingle(ComponentLifecycle lifecycle) {
