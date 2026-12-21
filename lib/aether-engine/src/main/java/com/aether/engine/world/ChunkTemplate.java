@@ -1,5 +1,7 @@
 package com.aether.engine.world;
 
+import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.io.AtomicFiles;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.bukkit.Bukkit;
 import org.bukkit.block.data.BlockData;
@@ -7,6 +9,7 @@ import org.bukkit.block.structure.StructureRotation;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -14,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -145,14 +149,29 @@ public final class ChunkTemplate {
         return ChunkTemplateCodec.decodeLz4(Objects.requireNonNull(encoded, "encoded"));
     }
 
+    /** Atomically saves this LZ4 template via temp-file move (crash-safe against partial writes). */
     public void saveToFile(Path path) throws IOException {
-        Path parent = path.getParent();
-        if (parent != null) Files.createDirectories(parent);
-        Files.write(path, toLz4Bytes());
+        AtomicFiles.writeAtomic(path, toLz4Bytes());
     }
 
     public static ChunkTemplate loadFromFile(Path path) throws IOException {
-        return fromLz4Bytes(Files.readAllBytes(path));
+        return fromLz4Bytes(Files.readAllBytes(Objects.requireNonNull(path, "path")));
+    }
+
+    /** Saves this template off-tick on the {@link BackgroundIoExecutor.IoDomain#DISK} virtual-thread bulkhead. */
+    public CompletableFuture<Void> saveToFileAsync(Path path, BackgroundIoExecutor diskIo) {
+        Objects.requireNonNull(diskIo, "diskIo");
+        return diskIo.run(() -> {
+            try { saveToFile(path); } catch (IOException ex) { throw new UncheckedIOException(ex); }
+        });
+    }
+
+    /** Loads and decompresses a template off-tick on the {@link BackgroundIoExecutor.IoDomain#DISK} virtual-thread bulkhead. */
+    public static CompletableFuture<ChunkTemplate> loadFromFileAsync(Path path, BackgroundIoExecutor diskIo) {
+        Objects.requireNonNull(diskIo, "diskIo");
+        return diskIo.supply(() -> {
+            try { return loadFromFile(path); } catch (IOException ex) { throw new UncheckedIOException(ex); }
+        });
     }
 
     String[] rawPalette() { return palette; }

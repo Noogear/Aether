@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view;
 
+import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.ui.menu.MenuClick;
@@ -237,11 +238,22 @@ final class MenuViewsTest {
         assertTrue(paintedSymbols.contains('#'));
         assertTrue(paintedSymbols.contains('B'));
 
-        assertThrows(IllegalArgumentException.class, () -> MenuTemplate.parse(YamlLoader.parseString("""
+        assertThrows(ConfigDiagnostics.ValidationException.class, () -> MenuTemplate.parse(YamlLoader.parseString("""
                 layout:
                   a: ["#########"]
                   b: ["#########", "#########"]
                 """)));
+
+        ConfigDiagnostics menuDiag = new ConfigDiagnostics();
+        assertNull(MenuTemplate.parse(YamlLoader.parseString("""
+                kind: UNKNOWN_KIND
+                layout:
+                  - "#########"
+                icons:
+                  AB:
+                    material: NOT_A_MATERIAL
+                """), menuDiag));
+        assertTrue(menuDiag.errorCount() >= 2);
     }
 
     private static final class FakeBridge implements MenuNavigator.OpenBridge {

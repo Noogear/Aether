@@ -2,6 +2,7 @@ package com.aether.core.config;
 
 import com.aether.core.config.CompiledPackCache.SnapshotEntry;
 import com.aether.core.config.ConfigDirectoryScanner.ScannedFile;
+import com.aether.core.io.AtomicFiles;
 import com.aether.core.kernel.Reloadable;
 import org.jspecify.annotations.Nullable;
 
@@ -109,7 +110,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
 
     public void invalidateCache() {
         cache.set(Map.of());
-        if (compiledCacheFile != null) ConfigFiles.deleteQuietly(compiledCacheFile);
+        if (compiledCacheFile != null) AtomicFiles.deleteQuietly(compiledCacheFile);
     }
 
     @Override
@@ -158,7 +159,9 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
             return new FileResult<>(file, hit.value(), replayDiag, true, hit.persistable());
         }
         ConfigDiagnostics fileDiag = new ConfigDiagnostics();
-        YamlSection section = YamlLoader.loadFile(file.relativePath(), file.path(), interpolator, fileDiag, trackSpans);
+        YamlSection section = YamlLoader.loadFile(
+                file.relativePath(), file.path(), YamlLoadOptions.of(interpolator, trackSpans), fileDiag
+        );
         T parsed = (section.isEmpty() && fileDiag.hasErrors()) ? null : parser.parse(file.entryId(), section, fileDiag);
         boolean persistable = !section.wasInterpolated() && fileDiag.isEmpty();
         return new FileResult<>(file, parsed, fileDiag, false, persistable);

@@ -120,7 +120,7 @@ public final class LazyConfigDirectory<T> implements Reloadable {
     private @Nullable CachedSlot<T> parseToSlot(String id, Path file, long mtime, long size) {
         String rel = normalizedRoot.relativize(file.toAbsolutePath().normalize()).toString().replace('\\', '/');
         ConfigDiagnostics diag = new ConfigDiagnostics();
-        YamlSection section = YamlLoader.loadFile(rel, file, interpolator, diag, trackSpans);
+        YamlSection section = YamlLoader.loadFile(rel, file, YamlLoadOptions.of(interpolator, trackSpans), diag);
         T parsed = (section.isEmpty() && diag.hasErrors()) ? null : parser.parse(id, section, diag);
         if (onDiagnostics != null && !diag.isEmpty()) onDiagnostics.accept(diag);
         if (diag.hasErrors()) {

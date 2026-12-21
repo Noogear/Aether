@@ -64,7 +64,7 @@ final class ConfigFrameworkTest {
                   - "$${KEEP_ME}"
                 """;
 
-        YamlSection root = YamlLoader.parseString("config.yml", yaml, interp, diag);
+        YamlSection root = YamlLoader.parseString("config.yml", yaml, YamlLoadOptions.of(interp, true), diag);
         YamlSection db = root.section("database");
 
         assertEquals("db.prod.local", db.string("host", ""));
@@ -158,7 +158,7 @@ final class ConfigFrameworkTest {
                   - type: KIL
                     amount: -5
                 """;
-        YamlSection root = YamlLoader.parseString("quests/daily.yml", yaml, ConfigInterpolator.DISABLED, null);
+        YamlSection root = YamlLoader.parseString("quests/daily.yml", yaml, YamlLoadOptions.DEFAULT, null);
         ConfigDiagnostics diag = new ConfigDiagnostics();
 
         diag.requireString(root, "title");
@@ -327,7 +327,7 @@ final class ConfigFrameworkTest {
             // 3. Bounded-memory streaming parallel scanner processes all 1,500 files without buffering all paths
             AtomicInteger streamed = new AtomicInteger();
             long count = ConfigDirectoryScanner.streamProcess(packDir, true, io, 4, 32, file -> {
-                YamlSection sec = YamlLoader.loadFile(file.relativePath(), file.path(), ConfigInterpolator.DISABLED, null, false);
+                YamlSection sec = YamlLoader.loadFile(file.relativePath(), file.path(), YamlLoadOptions.FAST_NO_SPANS, null);
                 if (sec.intValue("amount", 0) > 0) streamed.incrementAndGet();
             });
             assertEquals(1_500L, count);

@@ -1,5 +1,6 @@
 package com.aether.core.config;
 
+import com.aether.core.io.AtomicFiles;
 import org.jspecify.annotations.Nullable;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
@@ -146,7 +147,7 @@ public final class YamlSync {
         if (bytes == null) {
             return SyncResult.UNCHANGED;
         }
-        ConfigFiles.writeAtomicUnchecked(target, bytes);
+        AtomicFiles.writeAtomicUnchecked(target, bytes);
         return new SyncResult(true, List.of(), null);
     }
 
@@ -169,7 +170,7 @@ public final class YamlSync {
             return SyncResult.UNCHANGED;
         }
         Path backup = createBackup(target, maxBackups);
-        ConfigFiles.writeAtomicUnchecked(target, output.mergedYaml().getBytes(StandardCharsets.UTF_8));
+        AtomicFiles.writeAtomicUnchecked(target, output.mergedYaml().getBytes(StandardCharsets.UTF_8));
         return new SyncResult(false, output.addedPaths(), backup);
     }
 

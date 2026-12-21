@@ -32,9 +32,8 @@ import java.util.function.Supplier;
 
 /**
  * High-throughput safe YAML loader wired directly to Paper 26.3's bundled SnakeYAML 2.2
- * ({@link ParserImpl} + {@link Composer} + {@link SafeConstructor}, skipping unused serializer/dumper
- * allocations). Packs 1-based line/column spans into primitive FastUtil {@code long} tables
- * (zero {@link SourceSpan} heap allocation on valid configs).
+ * ({@link ParserImpl} + {@link Composer} + {@link SafeConstructor}, sharing immutable options/resolver
+ * tables and packing 1-based line/column spans into primitive FastUtil {@code long} maps).
  */
 public final class YamlLoader {
 
@@ -44,22 +43,15 @@ public final class YamlLoader {
     private YamlLoader() {}
 
     public static YamlSection parseString(String yamlText) {
-        return parseString("<inline>", yamlText, ConfigInterpolator.DISABLED, null, true);
+        return parseString("<inline>", yamlText, YamlLoadOptions.DEFAULT, null);
     }
 
     public static YamlSection parseString(
-            String sourceName, String yamlText, ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics
-    ) {
-        return parseString(sourceName, yamlText, interpolator, diagnostics, true);
-    }
-
-    public static YamlSection parseString(
-            String sourceName, String yamlText, ConfigInterpolator interpolator,
-            @Nullable ConfigDiagnostics diagnostics, boolean trackSpans
+            String sourceName, String yamlText, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
     ) {
         Objects.requireNonNull(sourceName, "sourceName");
         Objects.requireNonNull(yamlText, "yamlText");
-        Objects.requireNonNull(interpolator, "interpolator");
+        Objects.requireNonNull(options, "options");
         if (yamlText.isBlank()) {
             return "<inline>".equals(sourceName) ? YamlSection.EMPTY : YamlSection.empty(sourceName);
         }
@@ -68,8 +60,7 @@ public final class YamlLoader {
             Composer composer = new Composer(
                     new ParserImpl(new StreamReader(yamlText), SHARED_OPTIONS), SHARED_RESOLVER, SHARED_OPTIONS
             );
-            Node root = composer.getSingleNode();
-            return buildSection(sourceName, root, constructor, interpolator, diagnostics, trackSpans);
+            return buildSection(sourceName, composer.getSingleNode(), constructor, options, diagnostics);
         } catch (YAMLException ex) {
             return handleYamlError(sourceName, ex, diagnostics);
         }
@@ -79,37 +70,27 @@ public final class YamlLoader {
         Objects.requireNonNull(input, "input");
         try {
             return parseString("<stream>", new String(input.readAllBytes(), StandardCharsets.UTF_8),
-                    ConfigInterpolator.DISABLED, null, true);
+                    YamlLoadOptions.DEFAULT, null);
         } catch (IOException ex) {
             throw new UncheckedIOException("Failed reading YAML stream", ex);
         }
     }
 
     public static YamlSection loadFile(Path path) {
-        return loadFile(path, ConfigInterpolator.DISABLED, null);
-    }
-
-    public static YamlSection loadFile(Path path, ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics) {
         Objects.requireNonNull(path, "path");
         String source = path.getFileName() != null ? path.getFileName().toString() : path.toString();
-        return loadFile(source, path, interpolator, diagnostics, true);
+        return loadFile(source, path, YamlLoadOptions.DEFAULT, null);
     }
 
     public static YamlSection loadFile(
-            String sourceName, Path path, ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics
-    ) {
-        return loadFile(sourceName, path, interpolator, diagnostics, true);
-    }
-
-    public static YamlSection loadFile(
-            String sourceName, Path path, ConfigInterpolator interpolator,
-            @Nullable ConfigDiagnostics diagnostics, boolean trackSpans
+            String sourceName, Path path, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
     ) {
         Objects.requireNonNull(sourceName, "sourceName");
         Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(options, "options");
         if (!Files.exists(path)) return YamlSection.empty(sourceName);
         try {
-            return parseString(sourceName, Files.readString(path, StandardCharsets.UTF_8), interpolator, diagnostics, trackSpans);
+            return parseString(sourceName, Files.readString(path, StandardCharsets.UTF_8), options, diagnostics);
         } catch (IOException ex) {
             if (diagnostics != null) {
                 diagnostics.error(SourceSpan.ofSource(sourceName), "", "Failed reading YAML file: " + ex.getMessage());
@@ -140,7 +121,7 @@ public final class YamlLoader {
 
     private static YamlSection buildSection(
             String sourceName, @Nullable Node root, SafeNodeConstructor constructor,
-            ConfigInterpolator interpolator, @Nullable ConfigDiagnostics diagnostics, boolean trackSpans
+            YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
     ) {
         if (root == null) return YamlSection.empty(sourceName);
         SourceSpan docSpan = spanFromMark(sourceName, root.getStartMark());
@@ -149,14 +130,15 @@ public final class YamlLoader {
             if (diagnostics != null) { diagnostics.error(docSpan, "", msg); return YamlSection.empty(sourceName); }
             throw new IllegalArgumentException(docSpan.format() + ": " + msg);
         }
-        Object2LongMap<String> packedSpans = collectPackedSpansIfEnabled(mappingNode, trackSpans);
+        Object2LongMap<String> packedSpans = collectPackedSpansIfEnabled(mappingNode, options.trackSpans());
         Object constructed = constructor.constructSafe(root);
         if (!(constructed instanceof Map<?, ?> map)) {
             throw new IllegalArgumentException("Expected YAML mapping at document root");
         }
         Map<String, Object> normalized = YamlSection.normalizeMap(map);
-        boolean[] touched = interpolator.isEnabled() ? new boolean[1] : null;
-        Map<String, Object> finalMap = interpolator.interpolateMapPacked(normalized, sourceName, packedSpans, docSpan, diagnostics, touched);
+        ConfigInterpolator interp = options.interpolator();
+        boolean[] touched = interp.isEnabled() ? new boolean[1] : null;
+        Map<String, Object> finalMap = interp.interpolateMapPacked(normalized, sourceName, packedSpans, docSpan, diagnostics, touched);
         return new YamlSection(finalMap, sourceName, "", packedSpans, touched != null && touched[0]);
     }
 

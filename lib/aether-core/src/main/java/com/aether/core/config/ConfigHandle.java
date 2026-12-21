@@ -108,7 +108,8 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     private LoadOutcome<T> loadFresh() {
         YamlSync.SyncResult sync = YamlSync.syncFile(file, defaultResource, syncMode, maxBackups);
         ConfigDiagnostics diagnostics = new ConfigDiagnostics();
-        YamlSection section = YamlLoader.loadFile(file, interpolator, diagnostics);
+        String source = file.getFileName() != null ? file.getFileName().toString() : file.toString();
+        YamlSection section = YamlLoader.loadFile(source, file, YamlLoadOptions.of(interpolator, true), diagnostics);
         T value = null;
         boolean syntaxBlocked = section.isEmpty() && diagnostics.hasErrors();
         if (!syntaxBlocked) {

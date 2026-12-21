@@ -1,6 +1,7 @@
 package com.aether.economy.app;
 
 import com.aether.core.config.ConfigHandle;
+import com.aether.core.config.YamlSync;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.exec.BackgroundIoExecutor;
@@ -46,20 +47,22 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         @Override
         public void onStart(ComponentContext ctx) {
             Path dataDir = getDataPath();
-            ConfigHandle<EconomyConfig> config = ConfigHandle.of(
-                    "economy-config", dataDir.resolve("config.yml"),
-                    () -> getResource("config.yml"), EconomyConfig::fromYaml
-            );
-            ctx.register(ConfigHandle.class, config);
+            ConfigHandle<EconomyConfig> config = ConfigHandle.builder(
+                            "economy-config", dataDir.resolve("config.yml"), EconomyConfig::fromYaml
+                    )
+                    .defaultResource(() -> getResource("config.yml"))
+                    .syncMode(YamlSync.SyncMode.MERGE_MISSING)
+                    .build();
+            ctx.registerReloadable(config);
 
-            MessageCatalog messages = MessageCatalog.of(
-                    "economy-lang", dataDir.resolve("lang/zh_CN.yml"),
-                    () -> getResource("lang/zh_CN.yml")
-            );
+            MessageCatalog messages = MessageCatalog.builder("economy-lang", dataDir.resolve("lang/zh_CN.yml"))
+                    .defaultResource(() -> getResource("lang/zh_CN.yml"))
+                    .syncMode(YamlSync.SyncMode.MERGE_MISSING)
+                    .build();
             messages.registerGlobalTranslations(
                     Key.key("aether", "economy"), "aether.economy", Locale.SIMPLIFIED_CHINESE, ctx.scope()
             );
-            ctx.register(MessageCatalog.class, messages);
+            ctx.registerReloadable(messages);
 
             this.ledger = startLedger(ctx, dataDir, config);
             publishService(EconomyLedgerService.class, ledger);

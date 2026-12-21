@@ -1,5 +1,6 @@
 package com.aether.core.config;
 
+import com.aether.core.io.AtomicFiles;
 import org.jspecify.annotations.Nullable;
 
 import java.io.ByteArrayInputStream;
@@ -77,7 +78,7 @@ public final class CompiledPackCache {
             byte[] payload = encodePayload(codec, entries);
             long checksum = crc32(payload, 0, payload.length);
             byte[] full = encodeFrame(codec.schemaVersion(), payload, checksum);
-            ConfigFiles.writeAtomic(cacheFile, full);
+            AtomicFiles.writeAtomic(cacheFile, full);
             return true;
         } catch (IOException ex) {
             return false;
@@ -86,7 +87,7 @@ public final class CompiledPackCache {
 
     /** Deletes {@code cacheFile} if present, returning {@code true} on deletion and {@code false} otherwise. */
     public static boolean deleteQuietly(Path cacheFile) {
-        return ConfigFiles.deleteQuietly(cacheFile);
+        return AtomicFiles.deleteQuietly(cacheFile);
     }
 
     private static <T> Map<String, SnapshotEntry<T>> readPayload(

@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view;
 
+import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.ui.menu.MenuKind;
@@ -120,18 +121,37 @@ public final class MenuTemplate {
         this.minClickDelayMs = Math.max(0L, minClickDelayMs);
     }
 
-    /** Parses and validates a {@link MenuTemplate} from a {@link YamlSection}. */
+    /** Parses and validates a {@link MenuTemplate} from a {@link YamlSection}, throwing on error. */
     public static MenuTemplate parse(YamlSection root) {
+        ConfigDiagnostics diagnostics = new ConfigDiagnostics();
+        MenuTemplate parsed = parse(root, diagnostics);
+        diagnostics.throwIfErrors(root.sourceName());
+        return Objects.requireNonNull(parsed);
+    }
+
+    /**
+     * Parses a {@link MenuTemplate} collecting all path/line-aware errors into {@code diagnostics}
+     * (compatible with {@link com.aether.core.config.ConfigDirectoryHandle} multi-file packs).
+     */
+    public static @Nullable MenuTemplate parse(YamlSection root, ConfigDiagnostics diagnostics) {
         Objects.requireNonNull(root, "root");
+        Objects.requireNonNull(diagnostics, "diagnostics");
         String title = root.string("title", "Menu");
-        long clickDelay = root.longValue("options.min-click-delay", MenuScreen.DEFAULT_CLICK_THROTTLE_MS);
-        MenuKind explicitKind = parseKind(root.string("kind", ""));
-        Map<String, MenuLayout> parsedLayouts = parseLayouts(root, explicitKind);
+        long clickDelay = diagnostics.requireLongInRange(
+                root, "options.min-click-delay", 0L, 10_000L, MenuScreen.DEFAULT_CLICK_THROTTLE_MS
+        );
+        MenuKind explicitKind = root.contains("kind")
+                ? diagnostics.requireEnum(root, "kind", MenuKind.class, MenuKind.CHEST_3)
+                : null;
+        Map<String, MenuLayout> parsedLayouts = parseLayouts(root, explicitKind, diagnostics);
+        if (parsedLayouts.isEmpty()) return null;
         String defaultId = root.string("options.default-layout", parsedLayouts.keySet().iterator().next());
         if (!parsedLayouts.containsKey(defaultId)) {
-            throw new IllegalArgumentException("options.default-layout '" + defaultId + "' not found in layout map");
+            diagnostics.error(root, "options.default-layout", "Default layout '" + defaultId + "' not found in layout map");
+            return null;
         }
-        Map<Character, IconTemplate> parsedIcons = parseIcons(root.section("icons"));
+        Map<Character, IconTemplate> parsedIcons = parseIcons(root.section("icons"), diagnostics);
+        if (diagnostics.hasErrors()) return null;
         return new MenuTemplate(title, MINI.deserialize(title), defaultId, parsedLayouts, parsedIcons, clickDelay);
     }
 
@@ -191,68 +211,81 @@ public final class MenuTemplate {
         return List.copyOf(out);
     }
 
-    private static @Nullable MenuKind parseKind(String raw) {
-        if (raw.isBlank()) return null;
-        return MenuKind.valueOf(raw.trim().toUpperCase(Locale.ROOT));
-    }
-
-    private static Map<String, MenuLayout> parseLayouts(YamlSection root, @Nullable MenuKind explicitKind) {
+    private static Map<String, MenuLayout> parseLayouts(
+            YamlSection root, @Nullable MenuKind explicitKind, ConfigDiagnostics diagnostics
+    ) {
         List<String> flatRows = root.stringList("layout");
         if (!flatRows.isEmpty()) {
-            return Map.of("default", compileRows(explicitKind, flatRows));
+            MenuLayout compiled = compileRows(root, "layout", explicitKind, flatRows, diagnostics);
+            return compiled != null ? Map.of("default", compiled) : Map.of();
         }
         YamlSection tabMap = root.section("layout");
         if (tabMap.isEmpty()) {
-            throw new IllegalArgumentException("MenuTemplate requires a non-empty 'layout' list or named tab map");
+            diagnostics.error(root, "layout", "MenuTemplate requires a non-empty 'layout' list or named tab map");
+            return Map.of();
         }
         Map<String, MenuLayout> result = new LinkedHashMap<>();
         MenuKind uniformKind = explicitKind;
         for (String tabId : tabMap.keys()) {
             List<String> rows = tabMap.stringList(tabId);
-            if (rows.isEmpty()) throw new IllegalArgumentException("Empty layout rows for tab '" + tabId + "'");
-            MenuLayout compiled = compileRows(uniformKind, rows);
+            if (rows.isEmpty()) {
+                diagnostics.error(tabMap, tabId, "Empty layout rows for tab '" + tabId + "'");
+                continue;
+            }
+            MenuLayout compiled = compileRows(tabMap, tabId, uniformKind, rows, diagnostics);
+            if (compiled == null) continue;
             if (uniformKind == null) uniformKind = compiled.kind();
             else if (compiled.kind() != uniformKind) {
-                throw new IllegalArgumentException("Tab '" + tabId + "' kind " + compiled.kind() + " mismatches " + uniformKind);
+                diagnostics.error(tabMap, tabId, "Tab '" + tabId + "' kind " + compiled.kind() + " mismatches " + uniformKind);
+                continue;
             }
             result.put(tabId, compiled);
         }
         return result;
     }
 
-    private static MenuLayout compileRows(@Nullable MenuKind kind, List<String> rows) {
-        String[] arr = rows.toArray(String[]::new);
-        return kind != null ? MenuLayout.of(kind, arr) : MenuLayout.of(arr);
+    private static @Nullable MenuLayout compileRows(
+            YamlSection owner, String key, @Nullable MenuKind kind, List<String> rows, ConfigDiagnostics diagnostics
+    ) {
+        try {
+            String[] arr = rows.toArray(String[]::new);
+            return kind != null ? MenuLayout.of(kind, arr) : MenuLayout.of(arr);
+        } catch (IllegalArgumentException ex) {
+            diagnostics.error(owner, key, ex.getMessage() != null ? ex.getMessage() : "Invalid layout");
+            return null;
+        }
     }
 
-    private static Map<Character, IconTemplate> parseIcons(YamlSection iconsSec) {
+    private static Map<Character, IconTemplate> parseIcons(YamlSection iconsSec, ConfigDiagnostics diagnostics) {
         if (iconsSec.isEmpty()) return Map.of();
         Map<Character, IconTemplate> result = new LinkedHashMap<>();
         for (String key : iconsSec.keys()) {
-            if (key.length() != 1) throw new IllegalArgumentException("Icon key must be 1 char, got '" + key + "'");
-            result.put(key.charAt(0), parseIcon(key, iconsSec.section(key)));
+            if (key.length() != 1) {
+                diagnostics.error(iconsSec, key, "Icon key must be 1 char, got '" + key + "'");
+                continue;
+            }
+            IconTemplate icon = parseIcon(iconsSec.section(key), diagnostics);
+            if (icon != null) result.put(key.charAt(0), icon);
         }
         return result;
     }
 
-    private static IconTemplate parseIcon(String key, YamlSection s) {
+    private static @Nullable IconTemplate parseIcon(YamlSection s, ConfigDiagnostics diagnostics) {
         String matRaw = s.string("material", "STONE").toUpperCase(Locale.ROOT);
         Material mat = Material.matchMaterial(matRaw);
-        if (mat == null) throw new IllegalArgumentException("Unknown material '" + matRaw + "' for icon '" + key + "'");
+        if (mat == null) {
+            diagnostics.error(s, "material", "Unknown material '" + matRaw + "'");
+            return null;
+        }
         String ceRaw = s.string("craftengine", "");
         String nameRaw = s.contains("name") ? s.string("name", "") : null;
         List<String> loreRaw = s.stringList("lore");
         LoreMode mode = "APPEND".equalsIgnoreCase(s.string("lore-mode", "replace")) ? LoreMode.APPEND : LoreMode.REPLACE;
         return new IconTemplate(
-                mat,
-                ceRaw.isBlank() ? null : ceRaw,
-                nameRaw,
-                nameRaw != null ? MINI.deserialize(nameRaw) : null,
-                loreRaw,
+                mat, ceRaw.isBlank() ? null : ceRaw, nameRaw,
+                nameRaw != null ? MINI.deserialize(nameRaw) : null, loreRaw,
                 loreRaw.isEmpty() ? List.of() : renderTemplates(loreRaw, new TagResolver[0]),
-                s.boolValue("glint", false),
-                s.boolValue("hide-tooltip", false),
-                mode
+                s.boolValue("glint", false), s.boolValue("hide-tooltip", false), mode
         );
     }
 }

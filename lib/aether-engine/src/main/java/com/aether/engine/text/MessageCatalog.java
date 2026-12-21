@@ -1,7 +1,10 @@
 package com.aether.engine.text;
 
-import com.aether.core.config.YamlLoader;
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.ConfigHandle;
+import com.aether.core.config.ConfigInterpolator;
 import com.aether.core.config.YamlSection;
+import com.aether.core.config.YamlSync;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
 import net.kyori.adventure.audience.Audience;
@@ -23,12 +26,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Reloadable YAML message catalog built directly on Paper 26.3's native Adventure 5.2 stack
- * ({@link MiniMessage}, {@link TagResolver}, {@link Audience}, {@link Title}, and optional
- * {@link TranslationStore}/{@link GlobalTranslator} registration for client-locale rendering).
+ * Reloadable YAML message catalog built atop {@link ConfigHandle} and Paper 26.3's native Adventure 5.2
+ * stack ({@link MiniMessage}, {@link TagResolver}, {@link Audience}, {@link Title}, and optional
+ * {@link TranslationStore}/{@link GlobalTranslator} registration). Inherits non-destructive
+ * {@link YamlSync.SyncMode#MERGE_MISSING} key sync and two-phase atomic reload from {@code aether-core}.
  */
 public final class MessageCatalog implements Reloadable {
 
@@ -47,11 +52,7 @@ public final class MessageCatalog implements Reloadable {
             AtomicReference<@Nullable TranslationStore<Component>> activeStore
     ) {}
 
-    private final String name;
-    private final Path file;
-    private final @Nullable Supplier<@Nullable InputStream> defaultResource;
-    private final String prefixKey;
-    private final AtomicReference<Snapshot> current;
+    private final ConfigHandle<Snapshot> handle;
     private final AtomicReference<@Nullable GlobalBinding> globalBinding = new AtomicReference<>();
 
     public MessageCatalog(
@@ -60,43 +61,46 @@ public final class MessageCatalog implements Reloadable {
             @Nullable Supplier<@Nullable InputStream> defaultResource,
             String prefixKey
     ) {
-        this.name = Objects.requireNonNull(name, "name");
-        this.file = Objects.requireNonNull(file, "file");
-        this.defaultResource = defaultResource;
-        this.prefixKey = Objects.requireNonNull(prefixKey, "prefixKey");
-        this.current = new AtomicReference<>(loadSnapshot());
+        this(builder(name, file).defaultResource(defaultResource).prefixKey(prefixKey));
+    }
+
+    private MessageCatalog(Builder b) {
+        String prefix = b.prefixKey;
+        this.handle = ConfigHandle.<Snapshot>builder(b.name, b.file, (section, ignored) -> compileSnapshot(section, prefix))
+                .defaultResource(b.defaultResource)
+                .syncMode(b.syncMode)
+                .interpolator(b.interpolator)
+                .onSync(b.onSync)
+                .onDiagnostics(b.onDiagnostics)
+                .onCommit(this::syncGlobalBinding)
+                .build();
     }
 
     public static MessageCatalog of(
-            String name,
-            Path file,
-            @Nullable Supplier<@Nullable InputStream> defaultResource
+            String name, Path file, @Nullable Supplier<@Nullable InputStream> defaultResource
     ) {
         return new MessageCatalog(name, file, defaultResource, "prefix");
     }
 
+    public static Builder builder(String name, Path file) {
+        return new Builder(name, file);
+    }
+
     /**
-     * Publishes this catalog's pre-rendered static entries into Adventure 5.2's native {@link GlobalTranslator}
-     * via {@link TranslationStore#component(Key)}, enabling {@link Component#translatable(String)} rendering
-     * across chat, item lore, native menu titles, and Paper Dialogs.
+     * Publishes pre-rendered static entries into Adventure 5.2's native {@link GlobalTranslator}
+     * via {@link TranslationStore#component(Key)}, auto-unregistering when {@code scope} closes.
      */
     public ResourceScope.Registration registerGlobalTranslations(
-            Key storeKey,
-            String keyPrefix,
-            Locale locale,
-            ResourceScope scope
+            Key storeKey, String keyPrefix, Locale locale, ResourceScope scope
     ) {
         Objects.requireNonNull(storeKey, "storeKey");
         Objects.requireNonNull(keyPrefix, "keyPrefix");
         Objects.requireNonNull(locale, "locale");
         Objects.requireNonNull(scope, "scope");
-
         GlobalBinding binding = new GlobalBinding(storeKey, keyPrefix, locale, new AtomicReference<>());
         GlobalBinding previous = globalBinding.getAndSet(binding);
-        if (previous != null) {
-            uninstallStore(previous);
-        }
-        publishStore(binding, current.get());
+        if (previous != null) uninstallStore(previous);
+        publishStore(binding, handle.get());
         return scope.register(() -> {
             globalBinding.compareAndSet(binding, null);
             uninstallStore(binding);
@@ -105,21 +109,16 @@ public final class MessageCatalog implements Reloadable {
 
     /** O(1) pre-rendered static component lookup (zero MiniMessage parsing on hot paths). */
     public Component render(String key) {
-        Snapshot snap = current.get();
-        Component cached = snap.staticCache().get(key);
+        Component cached = handle.get().staticCache().get(key);
         return cached != null ? cached : Component.text(key);
     }
 
     /** Renders a dynamic template with native Adventure {@link TagResolver} arguments plus automatic {@code <prefix>}. */
     public Component render(String key, TagResolver... resolvers) {
-        if (resolvers.length == 0) {
-            return render(key);
-        }
-        Snapshot snap = current.get();
+        if (resolvers.length == 0) return render(key);
+        Snapshot snap = handle.get();
         String template = snap.templates().get(key);
-        if (template == null) {
-            return Component.text(key);
-        }
+        if (template == null) return Component.text(key);
         TagResolver combined = TagResolver.builder()
                 .resolver(snap.prefixResolver())
                 .resolvers(resolvers)
@@ -127,55 +126,32 @@ public final class MessageCatalog implements Reloadable {
         return MINI.deserialize(template, combined);
     }
 
-    public void send(Audience audience, String key) {
-        audience.sendMessage(render(key));
-    }
-
-    public void send(Audience audience, String key, TagResolver... resolvers) {
-        audience.sendMessage(render(key, resolvers));
-    }
-
-    public void sendActionBar(Audience audience, String key, TagResolver... resolvers) {
-        audience.sendActionBar(render(key, resolvers));
-    }
+    public void send(Audience audience, String key) { audience.sendMessage(render(key)); }
+    public void send(Audience audience, String key, TagResolver... resolvers) { audience.sendMessage(render(key, resolvers)); }
+    public void sendActionBar(Audience audience, String key, TagResolver... resolvers) { audience.sendActionBar(render(key, resolvers)); }
 
     public void showTitle(
-            Audience audience,
-            String titleKey,
-            @Nullable String subtitleKey,
-            Title.@Nullable Times times,
-            TagResolver... resolvers
+            Audience audience, String titleKey, @Nullable String subtitleKey,
+            Title.@Nullable Times times, TagResolver... resolvers
     ) {
         Component title = render(titleKey, resolvers);
         Component subtitle = subtitleKey != null ? render(subtitleKey, resolvers) : Component.empty();
-        Title nativeTitle = times != null ? Title.title(title, subtitle, times) : Title.title(title, subtitle);
-        audience.showTitle(nativeTitle);
+        audience.showTitle(times != null ? Title.title(title, subtitle, times) : Title.title(title, subtitle));
     }
 
-    @Override
-    public String reloadName() {
-        return name;
+    @Override public String reloadName() { return handle.reloadName(); }
+    @Override public Prepared prepareReload() { return handle.prepareReload(); }
+
+    private void syncGlobalBinding(Snapshot snapshot) {
+        GlobalBinding binding = globalBinding.get();
+        if (binding != null) publishStore(binding, snapshot);
     }
 
-    @Override
-    public Prepared prepareReload() {
-        Snapshot candidate = loadSnapshot();
-        return () -> {
-            current.set(candidate);
-            GlobalBinding binding = globalBinding.get();
-            if (binding != null) {
-                publishStore(binding, candidate);
-            }
-        };
-    }
-
-    private Snapshot loadSnapshot() {
-        YamlSection section = YamlLoader.loadOrCreate(file, defaultResource);
+    private static Snapshot compileSnapshot(YamlSection section, String prefixKey) {
         Map<String, String> flat = section.flattenStrings();
         String rawPrefix = flat.getOrDefault(prefixKey, "");
         Component prefixComponent = rawPrefix.isEmpty() ? Component.empty() : MINI.deserialize(rawPrefix);
         TagResolver prefixResolver = Placeholder.component("prefix", prefixComponent);
-
         Map<String, Component> staticCache = new LinkedHashMap<>(flat.size());
         for (var entry : flat.entrySet()) {
             staticCache.put(entry.getKey(), MINI.deserialize(entry.getValue(), prefixResolver));
@@ -191,16 +167,36 @@ public final class MessageCatalog implements Reloadable {
             store.register(prefix + entry.getKey(), binding.locale(), entry.getValue());
         }
         TranslationStore<Component> prev = binding.activeStore().getAndSet(store);
-        if (prev != null) {
-            GlobalTranslator.translator().removeSource(prev);
-        }
+        if (prev != null) GlobalTranslator.translator().removeSource(prev);
         GlobalTranslator.translator().addSource(store);
     }
 
     private static void uninstallStore(GlobalBinding binding) {
         TranslationStore<Component> prev = binding.activeStore().getAndSet(null);
-        if (prev != null) {
-            GlobalTranslator.translator().removeSource(prev);
+        if (prev != null) GlobalTranslator.translator().removeSource(prev);
+    }
+
+    public static final class Builder {
+        private final String name;
+        private final Path file;
+        private @Nullable Supplier<@Nullable InputStream> defaultResource;
+        private String prefixKey = "prefix";
+        private YamlSync.SyncMode syncMode = YamlSync.SyncMode.CREATE_ONLY;
+        private ConfigInterpolator interpolator = ConfigInterpolator.DISABLED;
+        private @Nullable Consumer<YamlSync.SyncResult> onSync;
+        private @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
+
+        private Builder(String name, Path file) {
+            this.name = Objects.requireNonNull(name, "name");
+            this.file = Objects.requireNonNull(file, "file");
         }
+
+        public Builder defaultResource(@Nullable Supplier<@Nullable InputStream> defaultResource) { this.defaultResource = defaultResource; return this; }
+        public Builder prefixKey(String prefixKey) { this.prefixKey = Objects.requireNonNull(prefixKey, "prefixKey"); return this; }
+        public Builder syncMode(YamlSync.SyncMode syncMode) { this.syncMode = Objects.requireNonNull(syncMode, "syncMode"); return this; }
+        public Builder interpolator(ConfigInterpolator interpolator) { this.interpolator = Objects.requireNonNull(interpolator, "interpolator"); return this; }
+        public Builder onSync(@Nullable Consumer<YamlSync.SyncResult> onSync) { this.onSync = onSync; return this; }
+        public Builder onDiagnostics(@Nullable Consumer<ConfigDiagnostics> onDiagnostics) { this.onDiagnostics = onDiagnostics; return this; }
+        public MessageCatalog build() { return new MessageCatalog(this); }
     }
 }

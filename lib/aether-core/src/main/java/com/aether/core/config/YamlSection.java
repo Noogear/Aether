@@ -19,21 +19,13 @@ import java.util.Set;
  */
 public final class YamlSection {
 
-    public static final YamlSection EMPTY = new YamlSection(Map.of(), "<empty>", "", Object2LongMaps.emptyMap());
+    public static final YamlSection EMPTY = new YamlSection(Map.of(), "<empty>", "", Object2LongMaps.emptyMap(), false);
 
     private final Map<String, Object> raw;
     private final String sourceName;
     private final String pathPrefix;
     private final Object2LongMap<String> packedSpans;
     private final boolean interpolated;
-
-    YamlSection(Map<String, Object> raw) {
-        this(raw, "<unknown>", "", Object2LongMaps.emptyMap(), false);
-    }
-
-    YamlSection(Map<String, Object> raw, String sourceName, String pathPrefix, Object2LongMap<String> packedSpans) {
-        this(raw, sourceName, pathPrefix, packedSpans, false);
-    }
 
     YamlSection(
             Map<String, Object> raw, String sourceName, String pathPrefix,
@@ -88,21 +80,19 @@ public final class YamlSection {
     public YamlSection section(String path) {
         Object value = resolve(path);
         if (value instanceof Map<?, ?> map) {
-            return new YamlSection(normalizeMap(map), sourceName, fullPath(path), packedSpans);
+            return new YamlSection(normalizeMap(map), sourceName, fullPath(path), packedSpans, interpolated);
         }
-        return new YamlSection(Map.of(), sourceName, fullPath(path), packedSpans);
+        return new YamlSection(Map.of(), sourceName, fullPath(path), packedSpans, interpolated);
     }
 
     public Map<String, YamlSection> sections(String path) {
         YamlSection parent = path.isEmpty() ? this : section(path);
-        if (parent.isEmpty()) {
-            return Map.of();
-        }
+        if (parent.isEmpty()) return Map.of();
         Map<String, YamlSection> out = new LinkedHashMap<>();
         for (var entry : parent.raw.entrySet()) {
             if (entry.getValue() instanceof Map<?, ?> child) {
                 out.put(entry.getKey(), new YamlSection(
-                        normalizeMap(child), sourceName, parent.fullPath(entry.getKey()), packedSpans
+                        normalizeMap(child), sourceName, parent.fullPath(entry.getKey()), packedSpans, interpolated
                 ));
             }
         }
@@ -112,14 +102,12 @@ public final class YamlSection {
     /** Returns every mapping element inside a YAML sequence at {@code path} with indexed diagnostic paths. */
     public List<YamlSection> sectionList(String path) {
         Object value = resolve(path);
-        if (!(value instanceof List<?> list) || list.isEmpty()) {
-            return List.of();
-        }
+        if (!(value instanceof List<?> list) || list.isEmpty()) return List.of();
         String base = fullPath(path);
         List<YamlSection> out = new ArrayList<>(list.size());
         for (int i = 0, n = list.size(); i < n; i++) {
             if (list.get(i) instanceof Map<?, ?> map) {
-                out.add(new YamlSection(normalizeMap(map), sourceName, base + "[" + i + "]", packedSpans));
+                out.add(new YamlSection(normalizeMap(map), sourceName, base + "[" + i + "]", packedSpans, interpolated));
             }
         }
         return List.copyOf(out);
