@@ -8,7 +8,6 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
-import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.util.Mth;
@@ -47,15 +46,14 @@ final class ManagedScene implements SceneHandle {
     private final UUID[] entityUuids;
     private final SceneSpec[] nodes;
     private final boolean[] nodeLocalized;
-    private final double viewRadiusBlocks;
-    private final double viewRadiusSq;
-    private final double exitRadiusSq;
+    private final double viewRadiusBlocks, viewRadiusSq, exitRadiusSq;
     private final VecDeltaCodec anchorCodec = new VecDeltaCodec();
     private final ConcurrentHashMap<UUID, ViewerEntry> viewers = new ConcurrentHashMap<>(8);
     private final AtomicBoolean alive = new AtomicBoolean(true);
 
     private volatile double x, y, z;
-    private volatile float yaw, pitch;
+    private volatile float yaw, pitch, headYaw;
+    private byte packedYaw, packedPitch, packedHeadYaw;
     private volatile long chunkKey;
     private volatile boolean anyLocalized;
     private volatile @Nullable Predicate<Player> visibilityFilter;
@@ -63,19 +61,19 @@ final class ManagedScene implements SceneHandle {
     ManagedScene(SceneEngine engine, World world, Pose pose, int[] entityIds, SceneSpec[] nodes, double viewRadiusBlocks) {
         this.engine = engine; this.world = world; this.worldId = world.getUID();
         this.x = pose.x(); this.y = pose.y(); this.z = pose.z();
-        this.yaw = pose.yaw(); this.pitch = pose.pitch();
-        this.entityIds = entityIds;
+        this.yaw = pose.yaw(); this.pitch = pose.pitch(); this.headYaw = pose.yaw();
+        this.packedYaw = Mth.packDegrees(pose.yaw());
+        this.packedPitch = Mth.packDegrees(pose.pitch());
+        this.packedHeadYaw = this.packedYaw;
+        this.entityIds = entityIds; this.nodes = nodes;
         this.entityUuids = new UUID[entityIds.length];
         this.nodeLocalized = new boolean[nodes.length];
         boolean localized = false;
         for (int i = 0; i < entityIds.length; i++) {
             this.entityUuids[i] = UUID.randomUUID();
-            boolean hasTranslations = SceneMetadataCodec.requiresPerViewerLocale(nodes[i]);
-            this.nodeLocalized[i] = hasTranslations;
-            localized |= hasTranslations;
+            localized |= (this.nodeLocalized[i] = SceneMetadataCodec.requiresPerViewerLocale(nodes[i]));
         }
         this.anyLocalized = localized;
-        this.nodes = nodes;
         this.viewRadiusBlocks = viewRadiusBlocks;
         this.viewRadiusSq = viewRadiusBlocks * viewRadiusBlocks;
         double exitRadius = viewRadiusBlocks + EXIT_HYSTERESIS_BLOCKS;
@@ -98,6 +96,7 @@ final class ManagedScene implements SceneHandle {
     @Override public double z() { return z; }
     @Override public float yaw() { return yaw; }
     @Override public float pitch() { return pitch; }
+    @Override public float headYaw() { return headYaw; }
     @Override public int nodeCount() { return nodes.length; }
     @Override public int[] entityIds() { return entityIds.clone(); }
     @Override public int viewerCount() { return viewers.size(); }
@@ -107,10 +106,7 @@ final class ManagedScene implements SceneHandle {
         if (!alive.get()) return false;
         ViewerEntry entry = new ViewerEntry(playerId, player, connection);
         if (viewers.putIfAbsent(playerId, entry) != null) return false;
-        if (!alive.get()) {
-            viewers.remove(playerId, entry);
-            return false;
-        }
+        if (!alive.get()) { viewers.remove(playerId, entry); return false; }
         return true;
     }
 
@@ -137,30 +133,50 @@ final class ManagedScene implements SceneHandle {
 
     void appendSpawnPackets(List<Packet<? super ClientGamePacketListener>> out) {
         double sx = this.x, sy = this.y, sz = this.z;
-        float syaw = this.yaw, spitch = this.pitch;
+        float syaw = this.yaw, spitch = this.pitch, shead = this.headYaw;
         for (int i = 0; i < nodes.length; i++) {
-            SceneMetadataCodec.appendSpawnPackets(entityIds[i], entityUuids[i], sx, sy, sz, syaw, spitch, nodes[i], out);
+            SceneMetadataCodec.appendSpawnPackets(entityIds[i], entityUuids[i], sx, sy, sz, syaw, spitch, shead, nodes[i], out);
         }
     }
 
     void appendRemoveIds(IntArrayList out) { for (int id : entityIds) out.add(id); }
 
-    @Override
-    @TickThreadOnly
+    @Override @TickThreadOnly
     public void move(double nextX, double nextY, double nextZ, float nextYaw, float nextPitch) {
+        move(nextX, nextY, nextZ, nextYaw, nextPitch, nextYaw);
+    }
+
+    @Override @TickThreadOnly
+    public void move(double nextX, double nextY, double nextZ, float nextYaw, float nextPitch, float nextHeadYaw) {
         if (!alive.get()) return;
         engine.ensureWorldTickThread(world, nextX, nextZ);
-        long prevChunk = this.chunkKey;
-        boolean rotChanged = Mth.packDegrees(nextYaw) != Mth.packDegrees(this.yaw)
-                || Mth.packDegrees(nextPitch) != Mth.packDegrees(this.pitch);
+        byte nextPy = Mth.packDegrees(nextYaw), nextPp = Mth.packDegrees(nextPitch), nextPh = Mth.packDegrees(nextHeadYaw);
+        boolean bodyRotChanged = nextPy != this.packedYaw || nextPp != this.packedPitch;
+        boolean headRotChanged = nextPh != this.packedHeadYaw;
         VecDelta delta = advanceAnchorPosition(nextX, nextY, nextZ);
-        this.yaw = nextYaw;
-        this.pitch = nextPitch;
+        this.yaw = nextYaw; this.pitch = nextPitch; this.headYaw = nextHeadYaw;
+        this.packedYaw = nextPy; this.packedPitch = nextPp; this.packedHeadYaw = nextPh;
+        if (delta == VecDelta.ZERO) {
+            if ((bodyRotChanged || headRotChanged) && !viewers.isEmpty()) {
+                broadcastMoveTo(viewers.values(), VecDelta.ZERO, bodyRotChanged, headRotChanged);
+            }
+            return;
+        }
+        long prevChunk = this.chunkKey;
         long nextChunk = PackedPos.packChunkFromBlock((int) Math.floor(this.x), (int) Math.floor(this.z));
         this.chunkKey = nextChunk;
         if (prevChunk != nextChunk) engine.relocateScene(this, prevChunk, nextChunk);
-        if (delta == VecDelta.ZERO && !rotChanged) return;
-        engine.syncSceneAfterMove(this, delta, rotChanged);
+        engine.syncSceneAfterMove(this, delta, bodyRotChanged, headRotChanged);
+    }
+
+    @Override @TickThreadOnly
+    public void rotateHead(float nextHeadYaw) {
+        if (!alive.get()) return;
+        engine.ensureWorldTickThread(world, x, z);
+        byte nextPh = Mth.packDegrees(nextHeadYaw);
+        boolean headRotChanged = nextPh != this.packedHeadYaw;
+        this.headYaw = nextHeadYaw; this.packedHeadYaw = nextPh;
+        if (headRotChanged && !viewers.isEmpty()) broadcastHeadOnly(viewers.values(), nextHeadYaw);
     }
 
     private @Nullable VecDelta advanceAnchorPosition(double nextX, double nextY, double nextZ) {
@@ -179,36 +195,44 @@ final class ManagedScene implements SceneHandle {
         return null;
     }
 
-    @Override
-    @TickThreadOnly
-    public void updateNode(int index, SceneSpec nextSpec) {
+    private static final SceneAction[] NO_ACTIONS = new SceneAction[0];
+
+    @Override @TickThreadOnly public void updateNode(int index, SceneSpec nextSpec) { updateAndAct(index, nextSpec, NO_ACTIONS); }
+
+    @Override @TickThreadOnly
+    public void updateAndAct(int index, SceneSpec nextSpec, SceneAction... actions) {
         Objects.requireNonNull(nextSpec, "nextSpec");
+        Objects.requireNonNull(actions, "actions");
         if (!alive.get()) return;
         engine.ensureWorldTickThread(world, x, z);
         checkNodeIndex(index);
         SceneSpec prev = nodes[index];
-        validateSameNodeType(prev, nextSpec);
+        SceneMetadataDiff.validateSameNodeType(prev, nextSpec);
         nodes[index] = nextSpec;
-        boolean localized = SceneMetadataCodec.requiresPerViewerLocale(nextSpec);
-        nodeLocalized[index] = localized;
-        recomputeAnyLocalized();
+        boolean localized = nodeLocalized[index];
+        if (SceneMetadataDiff.textReferenceChanged(prev, nextSpec)) {
+            localized = SceneMetadataCodec.requiresPerViewerLocale(nextSpec);
+            if (localized != nodeLocalized[index]) { nodeLocalized[index] = localized; recomputeAnyLocalized(); }
+        }
         updateInteractionRoute(entityIds[index], prev.interactionHandler(), nextSpec.interactionHandler());
-        broadcastNodeDiff(index, prev, nextSpec, localized);
+        if (viewers.isEmpty()) return;
+        var batch = SceneMetadataDiff.appendActions(entityIds[index],
+                SceneMetadataDiff.buildNodeDiffBatch(entityIds[index], x, y, z, yaw, pitch, headYaw, prev, nextSpec), actions);
+        if (batch != null && !batch.isEmpty()) {
+            dispatchBatch(viewers.values(), batch, localized && SceneMetadataDiff.containsMetadataPacket(batch));
+        }
     }
 
-    @Override
-    @TickThreadOnly
+    @Override @TickThreadOnly
     public void triggerAction(int index, SceneAction action) {
         Objects.requireNonNull(action, "action");
         if (!alive.get()) return;
         engine.ensureWorldTickThread(world, x, z);
         checkNodeIndex(index);
-        if (viewers.isEmpty()) return;
-        engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityIds[index], action), false);
+        if (!viewers.isEmpty()) engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityIds[index], action), false);
     }
 
-    @Override
-    @TickThreadOnly
+    @Override @TickThreadOnly
     public void triggerActions(int index, List<SceneAction> actions) {
         Objects.requireNonNull(actions, "actions");
         if (!alive.get() || actions.isEmpty()) return;
@@ -216,42 +240,44 @@ final class ManagedScene implements SceneHandle {
         checkNodeIndex(index);
         if (viewers.isEmpty()) return;
         int entityId = entityIds[index];
-        if (actions.size() == 1) {
-            engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityId, actions.get(0)), false);
-            return;
-        }
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(actions.size());
-        for (int i = 0, n = actions.size(); i < n; i++) {
-            batch.add(NativeEntityAccessors.buildActionPacket(entityId, Objects.requireNonNull(actions.get(i), "action")));
-        }
-        engine.delivery().broadcastBundle(viewers.values(), batch, false);
+        if (actions.size() == 1) { engine.delivery().broadcastSingle(viewers.values(), NativeEntityAccessors.buildActionPacket(entityId, actions.get(0)), false); return; }
+        dispatchBatch(viewers.values(), SceneMetadataDiff.buildActionBatch(entityId, actions), false);
     }
 
-    @Override
-    @TickThreadOnly
+    @Override @TickThreadOnly
     public void setVisibilityFilter(@Nullable Predicate<Player> filter) {
         if (alive.get()) engine.ensureWorldTickThread(world, x, z);
         this.visibilityFilter = filter;
         if (alive.get()) engine.refreshVisibility(this);
     }
 
-    @Override
-    public void close() { if (alive.compareAndSet(true, false)) engine.destroyScene(this); }
+    @Override public void close() { if (alive.compareAndSet(true, false)) engine.destroyScene(this); }
 
-    void broadcastMoveTo(List<ViewerEntry> targets, @Nullable VecDelta delta, boolean rotChanged) {
+    void broadcastMoveTo(Collection<ViewerEntry> targets, @Nullable VecDelta delta, boolean bodyRotChanged, boolean headRotChanged) {
         if (targets.isEmpty()) return;
+        if (delta == VecDelta.ZERO && !bodyRotChanged) { broadcastHeadOnly(targets, this.headYaw); return; }
         double sx = this.x, sy = this.y, sz = this.z;
-        float syaw = this.yaw, spitch = this.pitch;
-        if (nodes.length == 1 && !SceneActorCodec.hasHeadRotation(nodes[0])) {
-            engine.delivery().broadcastSingle(targets,
-                    SceneMetadataCodec.buildStepPacket(entityIds[0], sx, sy, sz, syaw, spitch, delta, rotChanged, nodes[0].localOffset()), false);
+        float syaw = this.yaw, spitch = this.pitch, shead = this.headYaw;
+        if (nodes.length == 1 && (!SceneActorCodec.hasHeadRotation(nodes[0]) || (delta != null && !headRotChanged))) {
+            engine.delivery().broadcastSingle(targets, SceneMetadataCodec.buildStepPacket(entityIds[0], sx, sy, sz, syaw, spitch, delta, bodyRotChanged, nodes[0].localOffset()), false);
             return;
         }
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length + 1);
-        for (int i = 0; i < nodes.length; i++) {
-            SceneMetadataCodec.appendMovePackets(entityIds[i], sx, sy, sz, syaw, spitch, delta, rotChanged, nodes[i], batch);
+        dispatchBatch(targets, SceneMetadataDiff.buildMoveBatch(entityIds, nodes, sx, sy, sz, syaw, spitch, shead, delta, bodyRotChanged, headRotChanged), false);
+    }
+
+    private void broadcastHeadOnly(Collection<ViewerEntry> targets, float targetHeadYaw) {
+        if (nodes.length == 1) {
+            if (SceneActorCodec.hasHeadRotation(nodes[0])) engine.delivery().broadcastSingle(targets, SceneMetadataCodec.buildRotateHeadPacket(entityIds[0], targetHeadYaw), false);
+            return;
         }
-        engine.delivery().broadcastBundle(targets, batch, false);
+        dispatchBatch(targets, SceneMetadataDiff.buildHeadBatch(entityIds, nodes, targetHeadYaw), false);
+    }
+
+    private void dispatchBatch(Collection<ViewerEntry> targets, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) {
+        int size = batch.size();
+        if (size == 0) return;
+        if (size == 1) engine.delivery().broadcastSingle(targets, batch.get(0), localized);
+        else engine.delivery().broadcastBundle(targets, batch, localized);
     }
 
     private void recomputeAnyLocalized() {
@@ -261,31 +287,7 @@ final class ManagedScene implements SceneHandle {
 
     private void updateInteractionRoute(int entityId, @Nullable Consumer<VirtualInteraction> prev, @Nullable Consumer<VirtualInteraction> next) {
         if (prev == next) return;
-        if (next != null) engine.ingress().registerEntity(entityId, next);
-        else engine.ingress().unregisterEntity(entityId);
-    }
-
-    private void broadcastNodeDiff(int index, SceneSpec prev, SceneSpec next, boolean localized) {
-        if (viewers.isEmpty()) return;
-        List<Packet<? super ClientGamePacketListener>> batch =
-                SceneMetadataDiff.buildNodeDiffBatch(entityIds[index], x, y, z, yaw, pitch, prev, next);
-        if (batch == null || batch.isEmpty()) return;
-        boolean hasMeta = false;
-        for (int i = 0, n = batch.size(); i < n; i++) {
-            if (batch.get(i) instanceof ClientboundSetEntityDataPacket) { hasMeta = true; break; }
-        }
-        boolean useLocalized = localized && hasMeta;
-        if (batch.size() == 1) engine.delivery().broadcastSingle(viewers.values(), batch.get(0), useLocalized);
-        else engine.delivery().broadcastBundle(viewers.values(), batch, useLocalized);
-    }
-
-    private static void validateSameNodeType(SceneSpec prev, SceneSpec next) {
-        if (prev.getClass() != next.getClass()) {
-            throw new IllegalArgumentException("Cannot change node type from " + prev.getClass().getSimpleName());
-        }
-        if (prev instanceof SceneSpec.MobNode pm && next instanceof SceneSpec.MobNode nm && pm.entityType() != nm.entityType()) {
-            throw new IllegalArgumentException("Cannot change MobNode EntityType from " + pm.entityType() + " to " + nm.entityType());
-        }
+        if (next != null) engine.ingress().registerEntity(entityId, next); else engine.ingress().unregisterEntity(entityId);
     }
 
     private void checkNodeIndex(int index) {

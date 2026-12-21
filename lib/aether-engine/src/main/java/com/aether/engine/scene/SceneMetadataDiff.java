@@ -61,21 +61,94 @@ final class SceneMetadataDiff {
     }
 
     static @Nullable List<Packet<? super ClientGamePacketListener>> buildNodeDiffBatch(
-            int entityId, double x, double y, double z, float yaw, float pitch, SceneSpec prev, SceneSpec next
+            int entityId, double x, double y, double z, float yaw, float pitch, float headYaw, SceneSpec prev, SceneSpec next
     ) {
         ClientboundSetEntityDataPacket metaDiff = buildMetadataDiffPacket(entityId, prev, next);
         var scaleDiff = SceneActorCodec.buildScaleDiffPacket(entityId, prev, next);
-        ClientboundSetEquipmentPacket equipDiff = SceneActorCodec.hasHeadRotation(next)
+        ClientboundSetEquipmentPacket equipDiff = SceneActorCodec.supportsActorExtras(next)
                 ? buildEquipmentDiffPacket(entityId, SceneActorCodec.equipmentOf(prev), SceneActorCodec.equipmentOf(next))
                 : null;
         boolean moved = !prev.localOffset().equals(next.localOffset());
         if (!moved && metaDiff == null && scaleDiff == null && equipDiff == null) return null;
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(4);
-        if (moved) SceneMetadataCodec.appendMovePackets(entityId, x, y, z, yaw, pitch, null, true, next, batch);
+        if (moved) SceneMetadataCodec.appendMovePackets(entityId, x, y, z, yaw, pitch, headYaw, null, true, true, next, batch);
         if (metaDiff != null) batch.add(metaDiff);
         if (scaleDiff != null) batch.add(scaleDiff);
         if (equipDiff != null) batch.add(equipDiff);
         return batch;
+    }
+
+    static boolean textReferenceChanged(SceneSpec prev, SceneSpec next) {
+        return switch (next) {
+            case SceneSpec.TextNode t -> ((SceneSpec.TextNode) prev).text() != t.text();
+            case SceneSpec.MobNode m -> ((SceneSpec.MobNode) prev).profile().customName() != m.profile().customName();
+            case SceneSpec.MannequinNode q -> {
+                var ps = ((SceneSpec.MannequinNode) prev).style();
+                var ns = q.style();
+                yield ps.customName() != ns.customName() || ps.description() != ns.description();
+            }
+            case SceneSpec.ItemNode ignored -> false;
+            case SceneSpec.BlockNode ignored -> false;
+            case SceneSpec.HitboxNode ignored -> false;
+        };
+    }
+
+    static List<Packet<? super ClientGamePacketListener>> buildMoveBatch(
+            int[] entityIds, SceneSpec[] nodes, double x, double y, double z,
+            float yaw, float pitch, float headYaw,
+            net.minecraft.network.protocol.game.@Nullable VecDelta delta,
+            boolean bodyRotChanged, boolean headRotChanged
+    ) {
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length + 1);
+        for (int i = 0; i < nodes.length; i++) {
+            SceneMetadataCodec.appendMovePackets(entityIds[i], x, y, z, yaw, pitch, headYaw, delta, bodyRotChanged, headRotChanged, nodes[i], batch);
+        }
+        return batch;
+    }
+
+    static List<Packet<? super ClientGamePacketListener>> buildHeadBatch(int[] entityIds, SceneSpec[] nodes, float headYaw) {
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length);
+        for (int i = 0; i < nodes.length; i++) {
+            if (SceneActorCodec.hasHeadRotation(nodes[i])) batch.add(SceneMetadataCodec.buildRotateHeadPacket(entityIds[i], headYaw));
+        }
+        return batch;
+    }
+
+    static boolean containsMetadataPacket(List<Packet<? super ClientGamePacketListener>> batch) {
+        for (int i = 0, n = batch.size(); i < n; i++) {
+            if (batch.get(i) instanceof ClientboundSetEntityDataPacket) return true;
+        }
+        return false;
+    }
+
+    static List<Packet<? super ClientGamePacketListener>> buildActionBatch(int entityId, List<SceneAction> actions) {
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(actions.size());
+        for (int i = 0, n = actions.size(); i < n; i++) {
+            batch.add(NativeEntityAccessors.buildActionPacket(entityId, Objects.requireNonNull(actions.get(i), "action")));
+        }
+        return batch;
+    }
+
+    static @Nullable List<Packet<? super ClientGamePacketListener>> appendActions(
+            int entityId,
+            @Nullable List<Packet<? super ClientGamePacketListener>> diffBatch,
+            SceneAction[] actions
+    ) {
+        if (actions.length == 0) return diffBatch;
+        List<Packet<? super ClientGamePacketListener>> out = diffBatch != null ? diffBatch : new ArrayList<>(actions.length);
+        for (int i = 0; i < actions.length; i++) {
+            out.add(NativeEntityAccessors.buildActionPacket(entityId, Objects.requireNonNull(actions[i], "action")));
+        }
+        return out;
+    }
+
+    static void validateSameNodeType(SceneSpec prev, SceneSpec next) {
+        if (prev.getClass() != next.getClass()) {
+            throw new IllegalArgumentException("Cannot change node type from " + prev.getClass().getSimpleName());
+        }
+        if (prev instanceof SceneSpec.MobNode pm && next instanceof SceneSpec.MobNode nm && pm.entityType() != nm.entityType()) {
+            throw new IllegalArgumentException("Cannot change MobNode EntityType from " + pm.entityType() + " to " + nm.entityType());
+        }
     }
 
     static @Nullable ClientboundSetEntityDataPacket buildMetadataDiffPacket(
@@ -100,9 +173,7 @@ final class SceneMetadataDiff {
             Map<org.bukkit.inventory.EquipmentSlot, org.bukkit.inventory.ItemStack> prev,
             Map<org.bukkit.inventory.EquipmentSlot, org.bukkit.inventory.ItemStack> next
     ) {
-        if (prev.isEmpty() && next.isEmpty()) {
-            return null;
-        }
+        if (prev == next || (prev.isEmpty() && next.isEmpty())) return null;
         EnumSet<org.bukkit.inventory.EquipmentSlot> touched = EnumSet.noneOf(org.bukkit.inventory.EquipmentSlot.class);
         touched.addAll(prev.keySet());
         touched.addAll(next.keySet());
@@ -125,29 +196,20 @@ final class SceneMetadataDiff {
     private static void diffDisplayCommon(
             SceneSpec.DisplayTransform prev, SceneSpec.DisplayTransform next, List<DataValue<?>> out
     ) {
+        if (prev == next) return;
+        boolean transChanged = !prev.translation().equals(next.translation());
         boolean scaleChanged = !prev.scale().equals(next.scale());
         boolean rotChanged = !prev.rotation().equals(next.rotation());
-        int clampedPrev = Math.max(0, prev.interpolationTicks());
-        int clampedNext = Math.max(0, next.interpolationTicks());
-        if (scaleChanged || rotChanged) {
-            out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, 0));
-        }
-        if (clampedPrev != clampedNext) {
-            out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, clampedNext));
-            out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, clampedNext));
-        }
-        if (scaleChanged) {
-            out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, next.scale()));
-        }
-        if (rotChanged) {
-            out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, next.rotation()));
-        }
-        if (prev.billboard() != next.billboard()) {
-            out.add(new DataValue<>(ID_DISPLAY_BILLBOARD, EntityDataSerializers.BYTE, billboardId(next.billboard())));
-        }
-        if (Float.compare(prev.viewRange(), next.viewRange()) != 0) {
-            out.add(new DataValue<>(ID_DISPLAY_VIEW_RANGE, EntityDataSerializers.FLOAT, next.viewRange()));
-        }
+        int prevTransInterp = Math.max(0, prev.interpolationTicks()), nextTransInterp = Math.max(0, next.interpolationTicks());
+        int prevPosInterp = Math.max(0, prev.posRotInterpolationTicks()), nextPosInterp = Math.max(0, next.posRotInterpolationTicks());
+        if (transChanged || scaleChanged || rotChanged) out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, 0));
+        if (prevTransInterp != nextTransInterp) out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, nextTransInterp));
+        if (prevPosInterp != nextPosInterp) out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, nextPosInterp));
+        if (transChanged) out.add(new DataValue<>(ID_DISPLAY_TRANSLATION, EntityDataSerializers.VECTOR3, next.translation()));
+        if (scaleChanged) out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, next.scale()));
+        if (rotChanged) out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, next.rotation()));
+        if (prev.billboard() != next.billboard()) out.add(new DataValue<>(ID_DISPLAY_BILLBOARD, EntityDataSerializers.BYTE, billboardId(next.billboard())));
+        if (Float.compare(prev.viewRange(), next.viewRange()) != 0) out.add(new DataValue<>(ID_DISPLAY_VIEW_RANGE, EntityDataSerializers.FLOAT, next.viewRange()));
     }
 
     private static void diffTextDisplay(SceneSpec.TextNode prev, SceneSpec.TextNode next, List<DataValue<?>> out) {

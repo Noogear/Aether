@@ -70,6 +70,13 @@ abstract class SceneDelivery {
                 Packet<? super ClientGamePacketListener> packet,
                 boolean localized
         ) {
+            if (viewers.isEmpty()) return;
+            if (viewers.size() == 1) {
+                ManagedScene.ViewerEntry sole = viewers.iterator().next();
+                Connection conn = resolve(sole.player(), sole.connection());
+                if (conn != null) packets.writePacket(conn, packet);
+                return;
+            }
             List<Connection> targets = collectConnections(viewers);
             if (targets.isEmpty()) return;
             if (localized) packets.broadcastLocalizedPacket(targets, packet);
@@ -82,7 +89,13 @@ abstract class SceneDelivery {
                 List<Packet<? super ClientGamePacketListener>> batch,
                 boolean localized
         ) {
-            if (batch.isEmpty()) return;
+            if (batch.isEmpty() || viewers.isEmpty()) return;
+            if (viewers.size() == 1) {
+                ManagedScene.ViewerEntry sole = viewers.iterator().next();
+                Connection conn = resolve(sole.player(), sole.connection());
+                if (conn != null) packets.sendAtomicBundle(conn, batch);
+                return;
+            }
             List<Connection> targets = collectConnections(viewers);
             if (targets.isEmpty()) return;
             if (localized) packets.broadcastLocalizedBundle(targets, batch);

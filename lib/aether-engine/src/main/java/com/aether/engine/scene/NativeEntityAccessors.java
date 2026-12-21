@@ -48,11 +48,20 @@ abstract class NativeEntityAccessors extends Mannequin {
 
     static final int ID_ENTITY_FLAGS = DATA_SHARED_FLAGS_ID.id();
     static final int ID_POSE = DATA_POSE.id();
+    static final int ID_LIVING_FLAGS = DATA_LIVING_ENTITY_FLAGS.id();
     static final int ID_AVATAR_MAIN_HAND = DATA_PLAYER_MAIN_HAND.id();
     static final int ID_AVATAR_SKIN_LAYERS = DATA_PLAYER_MODE_CUSTOMISATION.id();
     static final int ID_MANNEQUIN_PROFILE = DATA_PROFILE.id();
     static final int ID_MANNEQUIN_IMMOVABLE = DATA_PROFILE.id() + 1;
     static final int ID_MANNEQUIN_DESCRIPTION = DATA_PROFILE.id() + 2;
+
+    static final int BIT_ON_FIRE = 1 << FLAG_ONFIRE;
+    static final int BIT_INVISIBLE = 1 << FLAG_INVISIBLE;
+    static final int BIT_GLOWING = 1 << FLAG_GLOWING;
+    static final int BIT_FALL_FLYING = 1 << FLAG_FALL_FLYING;
+    static final int BIT_LIVING_USING = LIVING_ENTITY_FLAG_IS_USING;
+    static final int BIT_LIVING_OFF_HAND = LIVING_ENTITY_FLAG_OFF_HAND;
+    static final int BIT_LIVING_SPIN_ATTACK = LIVING_ENTITY_FLAG_SPIN_ATTACK;
 
     static final int ID_ARMOR_STAND_FLAGS = ArmorStand.DATA_CLIENT_FLAGS.id();
     static final int ID_ARMOR_STAND_HEAD = ArmorStand.DATA_HEAD_POSE.id();

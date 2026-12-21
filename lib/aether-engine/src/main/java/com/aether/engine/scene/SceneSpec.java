@@ -17,8 +17,6 @@ import org.joml.Vector3f;
 import org.joml.Vector3fc;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Collections;
-import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -40,33 +38,63 @@ public sealed interface SceneSpec permits
     Vector3fc UNIT_SCALE = new Vector3f(1.0F, 1.0F, 1.0F);
     Quaternionfc IDENTITY_QUAT = new Quaternionf();
 
-    /** Shared Display transform &amp; visibility parameters (keeps all node records &le; 8 parameters). */
+    /**
+     * Shared Display transform &amp; interpolation parameters (8 fields, keeping all node records &le; 8 parameters).
+     * Separates matrix {@code translation}/{@code scale}/{@code rotation} interpolation ({@code interpolationTicks})
+     * from entity position/rotation interpolation ({@code posRotInterpolationTicks}).
+     */
     record DisplayTransform(
             Vector3fc localOffset,
+            Vector3fc translation,
             Vector3fc scale,
             Quaternionfc rotation,
             Display.Billboard billboard,
             float viewRange,
-            int interpolationTicks
+            int interpolationTicks,
+            int posRotInterpolationTicks
     ) {
         public static final DisplayTransform DEFAULT_CENTER =
-                new DisplayTransform(ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.CENTER, 1.0F, 2);
+                new DisplayTransform(ZERO_VEC, ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.CENTER, 1.0F, 2, 2);
         public static final DisplayTransform DEFAULT_FIXED =
-                new DisplayTransform(ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.FIXED, 1.0F, 2);
+                new DisplayTransform(ZERO_VEC, ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.FIXED, 1.0F, 2, 2);
+        /** Aligned with vanilla LivingEntity 3-tick movement interpolation for mounted/following pet nametags. */
+        public static final DisplayTransform MOB_FOLLOW_CENTER =
+                new DisplayTransform(ZERO_VEC, ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.CENTER, 1.0F, 2, 3);
+
+        /** Backwards-compatible 6-arg constructor sharing {@code interpolationTicks} for transform and pos/rot. */
+        public DisplayTransform(
+                Vector3fc localOffset, Vector3fc scale, Quaternionfc rotation,
+                Display.Billboard billboard, float viewRange, int interpolationTicks
+        ) {
+            this(localOffset, ZERO_VEC, scale, rotation, billboard, viewRange, interpolationTicks, interpolationTicks);
+        }
 
         public DisplayTransform {
             Objects.requireNonNull(localOffset, "localOffset");
+            Objects.requireNonNull(translation, "translation");
             Objects.requireNonNull(scale, "scale");
             Objects.requireNonNull(rotation, "rotation");
             Objects.requireNonNull(billboard, "billboard");
         }
 
+        public DisplayTransform withTranslation(Vector3fc nextTranslation) {
+            return new DisplayTransform(localOffset, nextTranslation, scale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
+        }
+
         public DisplayTransform withScale(Vector3fc nextScale) {
-            return new DisplayTransform(localOffset, nextScale, rotation, billboard, viewRange, interpolationTicks);
+            return new DisplayTransform(localOffset, translation, nextScale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
+        }
+
+        public DisplayTransform withRotation(Quaternionfc nextRotation) {
+            return new DisplayTransform(localOffset, translation, scale, nextRotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
         }
 
         public DisplayTransform withOffset(Vector3fc nextOffset) {
-            return new DisplayTransform(nextOffset, scale, rotation, billboard, viewRange, interpolationTicks);
+            return new DisplayTransform(nextOffset, translation, scale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
+        }
+
+        public DisplayTransform withInterpolation(int transformTicks, int posRotTicks) {
+            return new DisplayTransform(localOffset, translation, scale, rotation, billboard, viewRange, transformTicks, posRotTicks);
         }
     }
 
@@ -233,10 +261,11 @@ public sealed interface SceneSpec permits
         }
     }
 
+    /**
+     * Returns an immutable equipment map; {@link Map#copyOf} returns the same instance in O(1) with zero
+     * allocation when {@code source} is already an immutable map from a previous {@code with*()} call.
+     */
     private static Map<EquipmentSlot, ItemStack> copyEquipment(Map<EquipmentSlot, ItemStack> source) {
-        if (source.isEmpty()) return Map.of();
-        EnumMap<EquipmentSlot, ItemStack> copy = new EnumMap<>(EquipmentSlot.class);
-        copy.putAll(source);
-        return Collections.unmodifiableMap(copy);
+        return source.isEmpty() ? Map.of() : Map.copyOf(source);
     }
 }

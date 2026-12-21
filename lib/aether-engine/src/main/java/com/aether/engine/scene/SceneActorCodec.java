@@ -9,6 +9,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData.DataValue;
+import org.bukkit.entity.EntityType;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.joml.Vector3fc;
@@ -34,7 +35,14 @@ final class SceneActorCodec {
 
     private SceneActorCodec() {}
 
+    /** ArmorStand ignores RotateHead packets on the client (head rotation uses DATA_HEAD_POSE). */
     static boolean hasHeadRotation(SceneSpec spec) {
+        return spec instanceof SceneSpec.MannequinNode
+                || (spec instanceof SceneSpec.MobNode mob && mob.entityType() != EntityType.ARMOR_STAND);
+    }
+
+    /** True for virtual actor nodes supporting Attributes.SCALE and SetEquipment packets. */
+    static boolean supportsActorExtras(SceneSpec spec) {
         return spec instanceof SceneSpec.MobNode || spec instanceof SceneSpec.MannequinNode;
     }
 
@@ -82,13 +90,14 @@ final class SceneActorCodec {
 
     static void encodeMannequin(SceneSpec.MannequinNode node, List<DataValue<?>> out) {
         MannequinStyle s = node.style();
-        out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, mannequinFlags(s)));
+        out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, s.entityFlags()));
         out.add(new DataValue<>(ID_CUSTOM_NAME, EntityDataSerializers.OPTIONAL_COMPONENT,
                 s.customName() != null ? Optional.of(PaperAdventure.asVanilla(s.customName())) : Optional.empty()));
         out.add(new DataValue<>(ID_CUSTOM_NAME_VISIBLE, EntityDataSerializers.BOOLEAN, s.customNameVisible()));
         out.add(new DataValue<>(ID_SILENT, EntityDataSerializers.BOOLEAN, true));
         out.add(new DataValue<>(ID_NO_GRAVITY, EntityDataSerializers.BOOLEAN, true));
         if (s.pose() != null) out.add(new DataValue<>(ID_POSE, EntityDataSerializers.POSE, toNmsPose(s.pose())));
+        if (s.livingFlags() != 0) out.add(new DataValue<>(ID_LIVING_FLAGS, EntityDataSerializers.BYTE, s.livingFlags()));
         out.add(new DataValue<>(ID_AVATAR_MAIN_HAND, EntityDataSerializers.HUMANOID_ARM, toNmsArm(s.leftHanded())));
         out.add(new DataValue<>(ID_AVATAR_SKIN_LAYERS, EntityDataSerializers.BYTE, s.skinLayers()));
         out.add(new DataValue<>(ID_MANNEQUIN_PROFILE, EntityDataSerializers.RESOLVABLE_PROFILE, toNmsProfile(node.skin())));
@@ -100,8 +109,7 @@ final class SceneActorCodec {
 
     static void diffMannequin(SceneSpec.MannequinNode prev, SceneSpec.MannequinNode next, List<DataValue<?>> out) {
         MannequinStyle ps = prev.style(), ns = next.style();
-        byte nextFlags = mannequinFlags(ns);
-        if (mannequinFlags(ps) != nextFlags) out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, nextFlags));
+        if (ps.entityFlags() != ns.entityFlags()) out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, ns.entityFlags()));
         if (!Objects.equals(ps.customName(), ns.customName())) {
             out.add(new DataValue<>(ID_CUSTOM_NAME, EntityDataSerializers.OPTIONAL_COMPONENT,
                     ns.customName() != null ? Optional.of(PaperAdventure.asVanilla(ns.customName())) : Optional.empty()));
@@ -112,6 +120,7 @@ final class SceneActorCodec {
         if (!Objects.equals(ps.pose(), ns.pose()) && ns.pose() != null) {
             out.add(new DataValue<>(ID_POSE, EntityDataSerializers.POSE, toNmsPose(ns.pose())));
         }
+        if (ps.livingFlags() != ns.livingFlags()) out.add(new DataValue<>(ID_LIVING_FLAGS, EntityDataSerializers.BYTE, ns.livingFlags()));
         diffMannequinSpecific(prev, next, ps, ns, out);
     }
 
@@ -119,23 +128,26 @@ final class SceneActorCodec {
         boolean hasPrev = prev.baseState() != null || prev.stateOverlay() != null;
         boolean hasNext = next.baseState() != null || next.stateOverlay() != null;
         if (!hasPrev && !hasNext) return 0;
+        int prevOwned = profileOwnedMask(prev.profile(), prev.profile());
+        int nextOwned = profileOwnedMask(prev.profile(), next.profile());
+        if (prev.baseState() == next.baseState() && prev.stateOverlay() == next.stateOverlay() && prevOwned == nextOwned) {
+            return resolvePatchFlags(prev);
+        }
         Int2ObjectLinkedOpenHashMap<DataValue<?>> oldMap = buildPatchOnlyMap(prev);
         Int2ObjectLinkedOpenHashMap<DataValue<?>> newMap = buildPatchOnlyMap(next);
-        boolean hasRig = next.profile().armorStandRig() != null;
-        boolean hasPose = next.profile().pose() != null;
-        appendUpdatedPatchEntries(oldMap, newMap, hasPose, hasRig, out);
-        appendRestoredPatchEntries(oldMap, newMap, next, prev, hasPose, hasRig, out);
+        appendUpdatedPatchEntries(oldMap, newMap, nextOwned, out);
+        appendRestoredPatchEntries(oldMap, newMap, next, prev, nextOwned, out);
         return readByteFlag(oldMap.get(ID_ENTITY_FLAGS));
     }
 
     private static void appendUpdatedPatchEntries(
             Int2ObjectLinkedOpenHashMap<DataValue<?>> oldMap,
             Int2ObjectLinkedOpenHashMap<DataValue<?>> newMap,
-            boolean profileOwnsPose, boolean profileOwnsRig, List<DataValue<?>> out
+            int ownedMask, List<DataValue<?>> out
     ) {
         for (Int2ObjectMap.Entry<DataValue<?>> entry : newMap.int2ObjectEntrySet()) {
             int id = entry.getIntKey();
-            if (isProfileOwnedId(id, profileOwnsPose, profileOwnsRig)) continue;
+            if (isProfileOwnedId(id, ownedMask)) continue;
             DataValue<?> nextVal = entry.getValue();
             DataValue<?> prevVal = oldMap.get(id);
             if (prevVal == null || !Objects.equals(prevVal.value(), nextVal.value())) out.add(nextVal);
@@ -146,11 +158,11 @@ final class SceneActorCodec {
             Int2ObjectLinkedOpenHashMap<DataValue<?>> oldMap,
             Int2ObjectLinkedOpenHashMap<DataValue<?>> newMap,
             SceneSpec.MobNode next, SceneSpec.MobNode prev,
-            boolean profileOwnsPose, boolean profileOwnsRig, List<DataValue<?>> out
+            int ownedMask, List<DataValue<?>> out
     ) {
         for (Int2ObjectMap.Entry<DataValue<?>> entry : oldMap.int2ObjectEntrySet()) {
             int id = entry.getIntKey();
-            if (newMap.containsKey(id) || isProfileOwnedId(id, profileOwnsPose, profileOwnsRig)) continue;
+            if (newMap.containsKey(id) || isProfileOwnedId(id, ownedMask)) continue;
             DataValue<?> restored = resolveDefaultValue(id, next, prev);
             if (restored != null) out.add(restored);
         }
@@ -159,8 +171,8 @@ final class SceneActorCodec {
     private static void diffMobProfile(
             MobProfile prev, MobProfile next, byte prevPatchFlags, byte nextPatchFlags, List<DataValue<?>> out
     ) {
-        byte prevFlags = combineMobFlags(prevPatchFlags, prev);
-        byte nextFlags = combineMobFlags(nextPatchFlags, next);
+        byte prevFlags = (byte) (prevPatchFlags | prev.entityFlags());
+        byte nextFlags = (byte) (nextPatchFlags | next.entityFlags());
         if (prevFlags != nextFlags) out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, nextFlags));
         if (!Objects.equals(prev.customName(), next.customName())) {
             out.add(new DataValue<>(ID_CUSTOM_NAME, EntityDataSerializers.OPTIONAL_COMPONENT,
@@ -173,13 +185,14 @@ final class SceneActorCodec {
             var nmsPose = next.pose() != null ? toNmsPose(next.pose()) : net.minecraft.world.entity.Pose.STANDING;
             out.add(new DataValue<>(ID_POSE, EntityDataSerializers.POSE, nmsPose));
         }
+        if (prev.livingFlags() != next.livingFlags()) {
+            out.add(new DataValue<>(ID_LIVING_FLAGS, EntityDataSerializers.BYTE, next.livingFlags()));
+        }
     }
 
     private static void diffArmorStandRig(@Nullable ArmorStandRig prev, @Nullable ArmorStandRig next, List<DataValue<?>> out) {
         if (Objects.equals(prev, next) || next == null) return;
-        if (prev == null || prev.flags() != next.flags()) {
-            out.add(new DataValue<>(ID_ARMOR_STAND_FLAGS, EntityDataSerializers.BYTE, next.flags()));
-        }
+        if (prev == null || prev.flags() != next.flags()) out.add(new DataValue<>(ID_ARMOR_STAND_FLAGS, EntityDataSerializers.BYTE, next.flags()));
         diffLimb(ID_ARMOR_STAND_HEAD, prev != null ? prev.head() : null, next.head(), out);
         diffLimb(ID_ARMOR_STAND_BODY, prev != null ? prev.body() : null, next.body(), out);
         diffLimb(ID_ARMOR_STAND_LEFT_ARM, prev != null ? prev.leftArm() : null, next.leftArm(), out);
@@ -196,18 +209,10 @@ final class SceneActorCodec {
             SceneSpec.MannequinNode prev, SceneSpec.MannequinNode next,
             MannequinStyle ps, MannequinStyle ns, List<DataValue<?>> out
     ) {
-        if (ps.leftHanded() != ns.leftHanded()) {
-            out.add(new DataValue<>(ID_AVATAR_MAIN_HAND, EntityDataSerializers.HUMANOID_ARM, toNmsArm(ns.leftHanded())));
-        }
-        if (ps.skinLayers() != ns.skinLayers()) {
-            out.add(new DataValue<>(ID_AVATAR_SKIN_LAYERS, EntityDataSerializers.BYTE, ns.skinLayers()));
-        }
-        if (!Objects.equals(prev.skin(), next.skin())) {
-            out.add(new DataValue<>(ID_MANNEQUIN_PROFILE, EntityDataSerializers.RESOLVABLE_PROFILE, toNmsProfile(next.skin())));
-        }
-        if (ps.immovable() != ns.immovable()) {
-            out.add(new DataValue<>(ID_MANNEQUIN_IMMOVABLE, EntityDataSerializers.BOOLEAN, ns.immovable()));
-        }
+        if (ps.leftHanded() != ns.leftHanded()) out.add(new DataValue<>(ID_AVATAR_MAIN_HAND, EntityDataSerializers.HUMANOID_ARM, toNmsArm(ns.leftHanded())));
+        if (ps.skinLayers() != ns.skinLayers()) out.add(new DataValue<>(ID_AVATAR_SKIN_LAYERS, EntityDataSerializers.BYTE, ns.skinLayers()));
+        if (!Objects.equals(prev.skin(), next.skin())) out.add(new DataValue<>(ID_MANNEQUIN_PROFILE, EntityDataSerializers.RESOLVABLE_PROFILE, toNmsProfile(next.skin())));
+        if (ps.immovable() != ns.immovable()) out.add(new DataValue<>(ID_MANNEQUIN_IMMOVABLE, EntityDataSerializers.BOOLEAN, ns.immovable()));
         var prevDesc = (!ps.hideDescription() && ps.description() != null) ? ps.description() : null;
         var nextDesc = (!ns.hideDescription() && ns.description() != null) ? ns.description() : null;
         if (!Objects.equals(prevDesc, nextDesc)) {
@@ -230,7 +235,7 @@ final class SceneActorCodec {
     }
 
     private static void applyMobProfile(Int2ObjectLinkedOpenHashMap<DataValue<?>> map, MobProfile p) {
-        byte flags = combineMobFlags(readByteFlag(map.get(ID_ENTITY_FLAGS)), p);
+        byte flags = (byte) (readByteFlag(map.get(ID_ENTITY_FLAGS)) | p.entityFlags());
         map.put(ID_ENTITY_FLAGS, new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, flags));
         map.put(ID_CUSTOM_NAME, new DataValue<>(ID_CUSTOM_NAME, EntityDataSerializers.OPTIONAL_COMPONENT,
                 p.customName() != null ? Optional.of(PaperAdventure.asVanilla(p.customName())) : Optional.empty()));
@@ -238,6 +243,7 @@ final class SceneActorCodec {
         map.put(ID_SILENT, new DataValue<>(ID_SILENT, EntityDataSerializers.BOOLEAN, true));
         map.put(ID_NO_GRAVITY, new DataValue<>(ID_NO_GRAVITY, EntityDataSerializers.BOOLEAN, true));
         if (p.pose() != null) map.put(ID_POSE, new DataValue<>(ID_POSE, EntityDataSerializers.POSE, toNmsPose(p.pose())));
+        if (p.livingFlags() != 0) map.put(ID_LIVING_FLAGS, new DataValue<>(ID_LIVING_FLAGS, EntityDataSerializers.BYTE, p.livingFlags()));
     }
 
     private static void applyArmorStandRig(Int2ObjectLinkedOpenHashMap<DataValue<?>> map, ArmorStandRig rig) {
@@ -250,11 +256,18 @@ final class SceneActorCodec {
         map.put(ID_ARMOR_STAND_RIGHT_LEG, new DataValue<>(ID_ARMOR_STAND_RIGHT_LEG, EntityDataSerializers.ROTATIONS, toNmsRotations(rig.rightLeg())));
     }
 
-    private static boolean isProfileOwnedId(int id, boolean profileOwnsPose, boolean profileOwnsRig) {
+    private static int profileOwnedMask(MobProfile prev, MobProfile next) {
+        return (next.pose() != null ? 1 : 0)
+                | (next.armorStandRig() != null ? 2 : 0)
+                | ((prev.livingFlags() != 0 || next.livingFlags() != 0) ? 4 : 0);
+    }
+
+    private static boolean isProfileOwnedId(int id, int ownedMask) {
         if (id == ID_ENTITY_FLAGS || id == ID_CUSTOM_NAME || id == ID_CUSTOM_NAME_VISIBLE
                 || id == ID_SILENT || id == ID_NO_GRAVITY) return true;
-        if (profileOwnsPose && id == ID_POSE) return true;
-        return profileOwnsRig && id >= ID_ARMOR_STAND_FLAGS && id <= ID_ARMOR_STAND_RIGHT_LEG;
+        if ((ownedMask & 1) != 0 && id == ID_POSE) return true;
+        if ((ownedMask & 4) != 0 && id == ID_LIVING_FLAGS) return true;
+        return (ownedMask & 2) != 0 && id >= ID_ARMOR_STAND_FLAGS && id <= ID_ARMOR_STAND_RIGHT_LEG;
     }
 
     private static byte resolvePatchFlags(SceneSpec.MobNode mob) {
@@ -272,15 +285,7 @@ final class SceneActorCodec {
         return prev.baseState() != null ? prev.baseState().findDefault(id) : null;
     }
 
-    private static byte combineMobFlags(byte patchFlags, MobProfile p) {
-        return (byte) (patchFlags | (p.onFire() ? 0x01 : 0) | (p.invisible() ? 0x20 : 0) | (p.glowing() ? 0x40 : 0));
-    }
-
     private static byte readByteFlag(@Nullable DataValue<?> existing) {
         return (existing != null && existing.value() instanceof Byte b) ? b : (byte) 0;
-    }
-
-    private static byte mannequinFlags(MannequinStyle s) {
-        return (byte) ((s.onFire() ? 0x01 : 0) | (s.invisible() ? 0x20 : 0) | (s.glowing() ? 0x40 : 0));
     }
 }

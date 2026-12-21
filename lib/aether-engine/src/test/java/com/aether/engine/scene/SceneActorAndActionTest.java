@@ -23,6 +23,7 @@ import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
@@ -90,6 +91,14 @@ final class SceneActorAndActionTest {
     void nativeEntityAccessorsMatchPaper263PublicAndProtectedAnchors() {
         assertEquals(0, NativeEntityAccessors.ID_ENTITY_FLAGS);
         assertEquals(6, NativeEntityAccessors.ID_POSE);
+        assertEquals(8, NativeEntityAccessors.ID_LIVING_FLAGS);
+        assertEquals(ActorAppearance.ENTITY_FLAG_ON_FIRE, (byte) NativeEntityAccessors.BIT_ON_FIRE);
+        assertEquals(ActorAppearance.ENTITY_FLAG_INVISIBLE, (byte) NativeEntityAccessors.BIT_INVISIBLE);
+        assertEquals(ActorAppearance.ENTITY_FLAG_GLOWING, (byte) NativeEntityAccessors.BIT_GLOWING);
+        assertEquals(ActorAppearance.ENTITY_FLAG_FALL_FLYING, (byte) NativeEntityAccessors.BIT_FALL_FLYING);
+        assertEquals(ActorAppearance.LIVING_FLAG_USING_ITEM, (byte) NativeEntityAccessors.BIT_LIVING_USING);
+        assertEquals(ActorAppearance.LIVING_FLAG_OFF_HAND, (byte) NativeEntityAccessors.BIT_LIVING_OFF_HAND);
+        assertEquals(ActorAppearance.LIVING_FLAG_SPIN_ATTACK, (byte) NativeEntityAccessors.BIT_LIVING_SPIN_ATTACK);
         assertEquals(Avatar.DATA_PLAYER_MODE_CUSTOMISATION.id(), NativeEntityAccessors.ID_AVATAR_SKIN_LAYERS);
         assertEquals(NativeEntityAccessors.ID_MANNEQUIN_PROFILE + 1, NativeEntityAccessors.ID_MANNEQUIN_IMMOVABLE);
         assertEquals(NativeEntityAccessors.ID_MANNEQUIN_PROFILE + 2, NativeEntityAccessors.ID_MANNEQUIN_DESCRIPTION);
@@ -255,6 +264,164 @@ final class SceneActorAndActionTest {
         ResolvableProfile swapped = assertInstanceOf(ResolvableProfile.class, skinDiff.packedItems().get(0).value());
         assertEquals("sigB", swapped.partialProfile().properties().get(ResolvedSkin.TEXTURES_PROPERTY).iterator().next().signature());
         assertNull(SceneMetadataDiff.buildMetadataDiffPacket(8001, nodeB, nodeB));
+        assertNull(findDataValue(meta, NativeEntityAccessors.ID_LIVING_FLAGS));
+    }
+
+    @Test
+    void playerEntityFlagsLivingUseStatesAndMobLivingFlagsEmitMinimalDiffs() {
+        MannequinStyle idle = MannequinStyle.DEFAULT;
+        SceneSpec.MannequinNode idleNode = new SceneSpec.MannequinNode(SceneSpec.ZERO_VEC, null, idle, Map.of(), null);
+
+        // Crouching sets both Pose.SNEAKING (-> NMS CROUCHING) and ENTITY_FLAG_CROUCHING (0x02)
+        MannequinStyle crouching = idle.withCrouching(true);
+        assertTrue(crouching.crouching());
+        assertEquals(Pose.SNEAKING, crouching.pose());
+        ClientboundSetEntityDataPacket crouchDiff = SceneMetadataDiff.buildMetadataDiffPacket(8101, idleNode, idleNode.withStyle(crouching));
+        assertNotNull(crouchDiff);
+        assertEquals(2, crouchDiff.packedItems().size());
+        assertEquals(ActorAppearance.ENTITY_FLAG_CROUCHING, findDataValue(crouchDiff, NativeEntityAccessors.ID_ENTITY_FLAGS));
+        assertEquals(net.minecraft.world.entity.Pose.CROUCHING, findDataValue(crouchDiff, NativeEntityAccessors.ID_POSE));
+
+        // Disabling crouch while sleeping preserves SLEEPING pose
+        MannequinStyle sleepingThenUncrouch = crouching.withPose(Pose.SLEEPING).withCrouching(false);
+        assertFalse(sleepingThenUncrouch.crouching());
+        assertEquals(Pose.SLEEPING, sleepingThenUncrouch.pose());
+
+        // Sprinting, swimming, fall-flying (elytra), off-hand shield blocking, and riptide spin attack
+        MannequinStyle active = idle
+                .withSprinting(true)
+                .withFallFlying(true)
+                .withUsingHand(EquipmentSlot.OFF_HAND)
+                .withSpinAttack(true);
+        assertTrue(active.sprinting() && active.fallFlying() && active.usingItem() && active.usingOffHand() && active.spinAttack());
+        byte expectedEntityFlags = (byte) (ActorAppearance.ENTITY_FLAG_SPRINTING | ActorAppearance.ENTITY_FLAG_FALL_FLYING);
+        byte expectedLivingFlags = (byte) (ActorAppearance.LIVING_FLAG_USING_OFF_HAND | ActorAppearance.LIVING_FLAG_SPIN_ATTACK);
+        assertEquals(expectedEntityFlags, active.entityFlags());
+        assertEquals(expectedLivingFlags, active.livingFlags());
+        // Clearing hand use keeps SPIN_ATTACK intact
+        MannequinStyle spinOnly = active.withUsingHand(null);
+        assertFalse(spinOnly.usingItem());
+        assertTrue(spinOnly.spinAttack());
+        assertEquals(ActorAppearance.LIVING_FLAG_SPIN_ATTACK, spinOnly.livingFlags());
+        assertThrows(IllegalArgumentException.class, () -> idle.withUsingHand(EquipmentSlot.HEAD));
+
+        // Main-hand bow draw on Mannequin emits ONLY ID_LIVING_FLAGS = 0x01
+        SceneSpec.MannequinNode drawingBow = idleNode.withStyle(idle.withUsingHand(EquipmentSlot.HAND));
+        ClientboundSetEntityDataPacket bowDiff = SceneMetadataDiff.buildMetadataDiffPacket(8101, idleNode, drawingBow);
+        assertNotNull(bowDiff);
+        assertEquals(1, bowDiff.packedItems().size());
+        assertEquals(ActorAppearance.LIVING_FLAG_USING_MAIN_HAND, findDataValue(bowDiff, NativeEntityAccessors.ID_LIVING_FLAGS));
+
+        // MobNode livingFlags omitted at spawn when 0 (safe for non-LivingEntity like BOAT), emitted on diff when set
+        SceneSpec.MobNode skeleton = SceneSpec.MobNode.simple(EntityType.SKELETON, null);
+        List<Packet<? super ClientGamePacketListener>> mobSpawn = new ArrayList<>();
+        SceneMetadataCodec.appendSpawnPackets(8102, UUID.randomUUID(), 0, 64, 0, 0F, 0F, skeleton, mobSpawn);
+        ClientboundSetEntityDataPacket mobMeta = assertInstanceOf(ClientboundSetEntityDataPacket.class, mobSpawn.get(1));
+        assertNull(findDataValue(mobMeta, NativeEntityAccessors.ID_LIVING_FLAGS));
+        SceneSpec.MobNode aiming = skeleton.withProfile(skeleton.profile().withUsingHand(EquipmentSlot.HAND));
+        ClientboundSetEntityDataPacket mobAimDiff = SceneMetadataDiff.buildMetadataDiffPacket(8102, skeleton, aiming);
+        assertNotNull(mobAimDiff);
+        assertEquals(1, mobAimDiff.packedItems().size());
+        assertEquals(ActorAppearance.LIVING_FLAG_USING_MAIN_HAND, findDataValue(mobAimDiff, NativeEntityAccessors.ID_LIVING_FLAGS));
+    }
+
+    @Test
+    void independentHeadYawAndSinglePacketMoveFastPathsAvoidRedundantBundles() throws Exception {
+        UUID worldId = UUID.randomUUID();
+        World world = stubWorld(worldId);
+        UUID playerId = UUID.randomUUID();
+        Player viewer = stubPlayer(playerId, world);
+        RecordingDelivery delivery = new RecordingDelivery();
+        AtomicInteger idSeq = new AtomicInteger(30_000);
+
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("head-yaw-test", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress);
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+            loops.startAll();
+            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            SceneSpec.MannequinNode npc = new SceneSpec.MannequinNode(
+                    SceneSpec.ZERO_VEC, null, MannequinStyle.DEFAULT, Map.of(), null
+            );
+            SceneHandle handle = engine.spawn(world, 8.0, 64.0, 8.0, npc);
+            obs.onPlayerChunkSent(playerId, viewer, null, worldId, 0, 0);
+            obs.onPlayerPosition(playerId, viewer, null, worldId, 10.0, 64.0, 10.0);
+            CountDownLatch drained = new CountDownLatch(1);
+            loops.executeFor(playerId, drained::countDown);
+            assertTrue(drained.await(3, TimeUnit.SECONDS));
+            assertEquals(1, handle.viewerCount());
+
+            // 1. rotateHead emits a single non-bundled RotateHeadPacket without turning body yaw
+            delivery.clear();
+            handle.rotateHead(120.0F);
+            assertEquals(0.0F, handle.yaw(), 1e-4F);
+            assertEquals(120.0F, handle.headYaw(), 1e-4F);
+            assertEquals(1, delivery.singleCalls);
+            assertEquals(0, delivery.bundleCalls);
+            assertEquals(1, delivery.packets.size());
+            assertInstanceOf(ClientboundRotateHeadPacket.class, delivery.packets.get(0));
+
+            // 2. Quantized duplicate headYaw emits 0 packets
+            delivery.clear();
+            handle.rotateHead(120.1F);
+            assertTrue(delivery.packets.isEmpty());
+
+            // 3. Straight walk keeping headYaw unchanged emits ONLY a single Pos packet (no RotateHead, no Bundle)
+            delivery.clear();
+            handle.move(9.0, 64.0, 8.0, 0.0F, 0.0F, 120.0F);
+            assertEquals(1, delivery.singleCalls);
+            assertEquals(0, delivery.bundleCalls);
+            assertEquals(1, delivery.packets.size());
+            assertInstanceOf(ClientboundMoveEntityPacket.Pos.class, delivery.packets.get(0));
+
+            // 4. In-place body rotation keeping headYaw unchanged emits ONLY a single Rot packet
+            delivery.clear();
+            handle.move(9.0, 64.0, 8.0, 45.0F, 10.0F, 120.0F);
+            assertEquals(1, delivery.singleCalls);
+            assertEquals(0, delivery.bundleCalls);
+            assertEquals(1, delivery.packets.size());
+            assertInstanceOf(ClientboundMoveEntityPacket.Rot.class, delivery.packets.get(0));
+
+            // 5. Move + body turn + independent head turn emits bundled PosRot + RotateHead
+            delivery.clear();
+            handle.move(10.0, 64.0, 8.0, 90.0F, 0.0F, -90.0F);
+            assertEquals(0, delivery.singleCalls);
+            assertEquals(1, delivery.bundleCalls);
+            assertEquals(2, delivery.packets.size());
+            assertInstanceOf(ClientboundMoveEntityPacket.PosRot.class, delivery.packets.get(0));
+            assertInstanceOf(ClientboundRotateHeadPacket.class, delivery.packets.get(1));
+            assertEquals(90.0F, handle.yaw(), 1e-4F);
+            assertEquals(-90.0F, handle.headYaw(), 1e-4F);
+
+            // 6. Legacy 5-arg move keeps headYaw synchronized with yaw
+            delivery.clear();
+            handle.move(11.0, 64.0, 8.0, 180.0F, 0.0F);
+            assertEquals(180.0F, handle.headYaw(), 1e-4F);
+            assertTrue(delivery.hasPacket(ClientboundMoveEntityPacket.PosRot.class));
+            assertTrue(delivery.hasPacket(ClientboundRotateHeadPacket.class));
+
+            // 7. TextNode without head rotation emits 0 packets on rotateHead
+            SceneHandle textHandle = engine.spawn(world, 8.0, 66.0, 8.0, SceneSpec.TextNode.simple(Component.text("Hi")));
+            delivery.clear();
+            textHandle.rotateHead(90.0F);
+            assertTrue(delivery.packets.isEmpty());
+
+            // 8. updateAndAct atomically bundles pose/flag update + action into 1 bundle; runInFrame delegates cleanly
+            delivery.clear();
+            engine.runInFrame(() -> handle.updateAndAct(
+                    0,
+                    npc.withStyle(MannequinStyle.DEFAULT.withUsingHand(EquipmentSlot.HAND)),
+                    SceneAction.swingMainHand()
+            ));
+            assertEquals(1, delivery.bundleCalls);
+            assertEquals(2, delivery.packets.size());
+            assertTrue(delivery.hasPacket(ClientboundSetEntityDataPacket.class));
+            assertTrue(delivery.hasPacket(ClientboundSwingAnimationPacket.class));
+
+            textHandle.close();
+            handle.close();
+        }
     }
 
     @Test
@@ -369,15 +536,17 @@ final class SceneActorAndActionTest {
 
     private static final class RecordingDelivery extends SceneDelivery {
         final List<Packet<?>> packets = new CopyOnWriteArrayList<>();
+        int singleCalls;
+        int bundleCalls;
 
-        void clear() { packets.clear(); }
+        void clear() { packets.clear(); singleCalls = 0; bundleCalls = 0; }
         boolean hasPacket(Class<?> cls) { return packets.stream().anyMatch(cls::isInstance); }
 
         @Override boolean isReady(Player player, @Nullable Connection hinted) { return true; }
-        @Override void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) { packets.add(packet); }
-        @Override void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> batch) { packets.addAll(batch); }
-        @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> v, Packet<? super ClientGamePacketListener> p, boolean l) { packets.add(p); }
-        @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> v, List<Packet<? super ClientGamePacketListener>> b, boolean l) { packets.addAll(b); }
+        @Override void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) { singleCalls++; packets.add(packet); }
+        @Override void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> batch) { bundleCalls++; packets.addAll(batch); }
+        @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> v, Packet<? super ClientGamePacketListener> p, boolean l) { singleCalls++; packets.add(p); }
+        @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> v, List<Packet<? super ClientGamePacketListener>> b, boolean l) { bundleCalls++; packets.addAll(b); }
         @Override void runInFrame(Runnable work) { work.run(); }
     }
 }

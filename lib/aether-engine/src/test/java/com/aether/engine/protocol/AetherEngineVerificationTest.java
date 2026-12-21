@@ -55,7 +55,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -266,6 +269,52 @@ final class AetherEngineVerificationTest {
                     new int[]{101, 102}
             );
             assertEquals(2, ingress.registeredRouteCount());
+
+            // PreEncodedPacket caches encoder ChannelHandlerContext, auto-refreshes after pipeline relocation,
+            // writes with voidPromise(), and closes unfinished bundles cleanly on synchronous write failure.
+            var seenVoidPromises = new java.util.concurrent.atomic.AtomicInteger();
+            var downstream = new io.netty.channel.ChannelOutboundHandlerAdapter() {
+                @Override
+                public void write(io.netty.channel.ChannelHandlerContext ctx, Object msg, io.netty.channel.ChannelPromise promise) throws Exception {
+                    if (promise.isVoid()) seenVoidPromises.incrementAndGet();
+                    super.write(ctx, msg, promise);
+                }
+            };
+            EmbeddedChannel ch = new EmbeddedChannel();
+            ch.pipeline().addLast("downstream", downstream);
+            ch.pipeline().addLast(net.minecraft.network.HandlerNames.ENCODER, new io.netty.channel.ChannelOutboundHandlerAdapter());
+            var ctx1 = PreEncodedPacket.resolveEncoderContext(ch);
+            assertNotNull(ctx1);
+            assertSame(ctx1, PreEncodedPacket.resolveEncoderContext(ch));
+
+            // Relocating / replacing encoder invalidates old ctx and refreshes automatically
+            ch.pipeline().replace(net.minecraft.network.HandlerNames.ENCODER, net.minecraft.network.HandlerNames.ENCODER,
+                    new io.netty.channel.ChannelOutboundHandlerAdapter());
+            var ctx2 = PreEncodedPacket.resolveEncoderContext(ch);
+            assertNotNull(ctx2);
+            assertNotSame(ctx1, ctx2);
+
+            // Normal 3-frame bundle writes all frames using zero-allocation voidPromise()
+            var alloc = io.netty.buffer.UnpooledByteBufAllocator.DEFAULT;
+            var b0 = alloc.buffer(4).writeInt(1);
+            var b1 = alloc.buffer(4).writeInt(2);
+            var b2 = alloc.buffer(4).writeInt(3);
+            PreEncodedPacket.writeFramesToContext(ctx2, ch, new io.netty.buffer.ByteBuf[]{b0, b1, b2}, true, true);
+            assertEquals(3, seenVoidPromises.get());
+            assertEquals(3, ch.outboundMessages().size());
+            Object out;
+            while ((out = ch.readOutbound()) != null) io.netty.util.ReferenceCountUtil.safeRelease(out);
+
+            // Synchronous failure mid-bundle releases remaining payloads and writes closing delimiter cleanly
+            var d0 = alloc.buffer(4).writeInt(10);
+            var p2 = alloc.buffer(4).writeInt(20);
+            var dEnd = alloc.buffer(4).writeInt(30);
+            assertThrows(NullPointerException.class, () ->
+                    PreEncodedPacket.writeFramesToContext(ctx2, ch, new io.netty.buffer.ByteBuf[]{d0, null, p2, dEnd}, true, true));
+            assertEquals(0, p2.refCnt()); // skipped payload released with zero leak
+            assertEquals(2, ch.outboundMessages().size()); // opening delimiter + closing delimiter
+            while ((out = ch.readOutbound()) != null) io.netty.util.ReferenceCountUtil.safeRelease(out);
+            ch.finishAndReleaseAll();
         }
     }
 

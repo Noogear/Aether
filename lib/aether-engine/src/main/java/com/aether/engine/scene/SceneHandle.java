@@ -25,6 +25,8 @@ public interface SceneHandle extends AutoCloseable {
 
     float pitch();
 
+    float headYaw();
+
     int nodeCount();
 
     int[] entityIds();
@@ -33,11 +35,23 @@ public interface SceneHandle extends AutoCloseable {
 
     boolean isAlive();
 
-    /** Moves all nodes in this scene to the target anchor position and rotation, syncing nearby viewers. */
+    /** Moves all nodes to the target anchor position and rotation, aligning head yaw with body yaw. */
     void move(double x, double y, double z, float yaw, float pitch);
+
+    /** Moves all nodes with independent body yaw, pitch, and head yaw (zero redundant RotateHead when unchanged). */
+    void move(double x, double y, double z, float bodyYaw, float pitch, float headYaw);
+
+    /** Rotates head yaw independently without moving or turning the entity body (zero-allocation single packet). */
+    void rotateHead(float headYaw);
 
     /** Applies an in-place metadata/equipment update to node {@code index} without respawning the entity. */
     void updateNode(int index, SceneSpec nextSpec);
+
+    /**
+     * Atomically applies a node update and dispatches one or more {@link SceneAction} pulses in a single
+     * {@code ClientboundBundlePacket} frame (eliminates cross-frame tearing between pose/equipment change and action).
+     */
+    void updateAndAct(int index, SceneSpec nextSpec, SceneAction... actions);
 
     /** Dispatches a one-shot protocol action pulse (swing, hurt, entity event, animation, passengers) to live viewers. */
     void triggerAction(int index, SceneAction action);

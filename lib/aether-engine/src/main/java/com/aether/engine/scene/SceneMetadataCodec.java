@@ -104,14 +104,23 @@ final class SceneMetadataCodec {
             int entityId, UUID uuid, double anchorX, double anchorY, double anchorZ,
             float yaw, float pitch, SceneSpec spec, List<Packet<? super ClientGamePacketListener>> out
     ) {
+        appendSpawnPackets(entityId, uuid, anchorX, anchorY, anchorZ, yaw, pitch, yaw, spec, out);
+    }
+
+    static void appendSpawnPackets(
+            int entityId, UUID uuid, double anchorX, double anchorY, double anchorZ,
+            float yaw, float pitch, float headYaw, SceneSpec spec, List<Packet<? super ClientGamePacketListener>> out
+    ) {
         Vector3fc offset = spec.localOffset();
         out.add(new ClientboundAddEntityPacket(
                 entityId, uuid, anchorX + offset.x(), anchorY + offset.y(), anchorZ + offset.z(),
-                pitch, yaw, nmsEntityType(spec), 0, Vec3.ZERO, yaw
+                pitch, yaw, nmsEntityType(spec), 0, Vec3.ZERO, headYaw
         ));
         out.add(buildMetadataPacket(entityId, spec));
         if (SceneActorCodec.hasHeadRotation(spec)) {
-            out.add(buildRotateHeadPacket(entityId, yaw));
+            out.add(buildRotateHeadPacket(entityId, headYaw));
+        }
+        if (SceneActorCodec.supportsActorExtras(spec)) {
             var scalePkt = SceneActorCodec.buildInitialScalePacket(entityId, spec);
             if (scalePkt != null) out.add(scalePkt);
             var equipment = SceneActorCodec.equipmentOf(spec);
@@ -121,12 +130,15 @@ final class SceneMetadataCodec {
 
     static void appendMovePackets(
             int entityId, double anchorX, double anchorY, double anchorZ,
-            float yaw, float pitch, @Nullable VecDelta delta, boolean rotChanged,
+            float yaw, float pitch, float headYaw, @Nullable VecDelta delta,
+            boolean bodyRotChanged, boolean headRotChanged,
             SceneSpec spec, List<Packet<? super ClientGamePacketListener>> out
     ) {
-        out.add(buildStepPacket(entityId, anchorX, anchorY, anchorZ, yaw, pitch, delta, rotChanged, spec.localOffset()));
-        if (SceneActorCodec.hasHeadRotation(spec) && (delta == null || rotChanged)) {
-            out.add(buildRotateHeadPacket(entityId, yaw));
+        if (delta != VecDelta.ZERO || bodyRotChanged) {
+            out.add(buildStepPacket(entityId, anchorX, anchorY, anchorZ, yaw, pitch, delta, bodyRotChanged, spec.localOffset()));
+        }
+        if (SceneActorCodec.hasHeadRotation(spec) && (delta == null || headRotChanged)) {
+            out.add(buildRotateHeadPacket(entityId, headYaw));
         }
     }
 
@@ -228,11 +240,12 @@ final class SceneMetadataCodec {
     }
 
     private static void encodeDisplayCommon(SceneSpec.DisplayTransform t, List<DataValue<?>> out) {
-        int interp = Math.max(0, t.interpolationTicks());
+        int transformInterp = Math.max(0, t.interpolationTicks());
+        int posRotInterp = Math.max(0, t.posRotInterpolationTicks());
         out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, 0));
-        out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, interp));
-        out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, interp));
-        out.add(new DataValue<>(ID_DISPLAY_TRANSLATION, EntityDataSerializers.VECTOR3, SceneSpec.ZERO_VEC));
+        out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, transformInterp));
+        out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, posRotInterp));
+        out.add(new DataValue<>(ID_DISPLAY_TRANSLATION, EntityDataSerializers.VECTOR3, t.translation()));
         out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, t.scale()));
         out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, t.rotation()));
         out.add(new DataValue<>(ID_DISPLAY_BILLBOARD, EntityDataSerializers.BYTE, billboardId(t.billboard())));

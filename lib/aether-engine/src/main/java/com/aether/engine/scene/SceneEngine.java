@@ -109,6 +109,14 @@ public final class SceneEngine implements Listener, AutoCloseable {
 
     public int activeSceneCount() { return activeScenes.size(); }
 
+    /**
+     * Executes multi-scene tick updates while coalescing all viewer packet writes into at most 1 Netty
+     * {@code flush} syscall per viewer (ideal for per-tick pet/NPC fleet updates).
+     */
+    public void runInFrame(Runnable work) {
+        delivery.runInFrame(Objects.requireNonNull(work, "work"));
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onWorldUnload(WorldUnloadEvent event) {
         UUID worldId = event.getWorld().getUID();
@@ -134,10 +142,10 @@ public final class SceneEngine implements Listener, AutoCloseable {
         tracker.relocateScene(scene, prevChunk, nextChunk);
     }
 
-    void syncSceneAfterMove(ManagedScene scene, @Nullable VecDelta delta, boolean rotChanged) {
+    void syncSceneAfterMove(ManagedScene scene, @Nullable VecDelta delta, boolean bodyRotChanged, boolean headRotChanged) {
         List<ManagedScene.ViewerEntry> surviving = new ArrayList<>(scene.viewerCount());
         evictStaleViewers(scene, surviving);
-        if (!surviving.isEmpty()) scene.broadcastMoveTo(surviving, delta, rotChanged);
+        if (!surviving.isEmpty()) scene.broadcastMoveTo(surviving, delta, bodyRotChanged, headRotChanged);
         spawnToNearbyViewers(scene, scene.viewRadiusBlocks());
     }
 
