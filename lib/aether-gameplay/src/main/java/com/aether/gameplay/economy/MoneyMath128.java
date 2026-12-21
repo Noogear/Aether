@@ -72,35 +72,38 @@ public final class MoneyMath128 {
         double rounded = switch (rounding) {
             case FLOOR -> Math.floor(scaled);
             case CEIL -> Math.ceil(scaled);
-            case HALF_UP -> scaled >= 0.0D ? Math.floor(scaled + 0.5D) : Math.ceil(scaled - 0.5D);
+            case HALF_UP -> roundHalfAwayFromZero(scaled);
         };
-        if (rounded > (double) Long.MAX_VALUE || rounded < (double) Long.MIN_VALUE) {
+        if (rounded >= 9223372036854775808.0D || rounded < -9223372036854775808.0D) {
             throw new ArithmeticException("Monetary value exceeds long range: " + value);
         }
         return (long) rounded;
+    }
+
+    private static double roundHalfAwayFromZero(double value) {
+        if (value >= 0.0D) {
+            double floor = Math.floor(value);
+            return (value - floor) >= 0.5D ? floor + 1.0D : floor;
+        }
+        double ceil = Math.ceil(value);
+        return (ceil - value) >= 0.5D ? ceil - 1.0D : ceil;
     }
 
     /** Exact string-to-minor parser supporting optional k/m/b suffixes (e.g. "12.5", "1.5k", "2m"). */
     public static long parseMinor(String input, int scale) {
         Objects.requireNonNull(input, "input");
         String text = input.strip();
-        if (text.isEmpty()) {
-            throw new IllegalArgumentException("Empty monetary amount");
-        }
-        long multiplier = 1L;
+        if (text.isEmpty()) throw new IllegalArgumentException("Empty monetary amount");
+        int suffixDigits = 0;
         char last = Character.toLowerCase(text.charAt(text.length() - 1));
         if (last == 'k' || last == 'm' || last == 'b') {
-            multiplier = switch (last) {
-                case 'k' -> 1_000L;
-                case 'm' -> 1_000_000L;
-                default -> 1_000_000_000L;
-            };
+            suffixDigits = last == 'k' ? 3 : (last == 'm' ? 6 : 9);
             text = text.substring(0, text.length() - 1).strip();
         }
         if (text.isEmpty() || text.startsWith("-")) {
             throw new IllegalArgumentException("Amount must be positive: " + input);
         }
-        return parseUnsignedDecimal(text, scale, multiplier);
+        return parseUnsignedDecimal(text, scale, suffixDigits);
     }
 
     /** Zero-BigDecimal fixed-scale string formatting (e.g. 12345, scale 2 -> "123.45"). */
@@ -122,28 +125,36 @@ public final class MoneyMath128 {
         return new String(buf, pos, buf.length - pos);
     }
 
-    private static long parseUnsignedDecimal(String text, int scale, long suffixMultiplier) {
+    private static long parseUnsignedDecimal(String text, int scale, int suffixDigits) {
         int dot = text.indexOf('.');
         String wholeStr = dot < 0 ? text : text.substring(0, dot);
         String fracStr = dot < 0 ? "" : text.substring(dot + 1);
-        if (fracStr.indexOf('.') >= 0) {
+        if ((wholeStr.isEmpty() && fracStr.isEmpty()) || !isAsciiDigits(wholeStr) || !isAsciiDigits(fracStr)) {
             throw new IllegalArgumentException("Invalid decimal format: " + text);
         }
-        long whole = wholeStr.isEmpty() ? 0L : Long.parseLong(wholeStr);
-        long scaleFactor = pow10(scale);
-        long baseMinor = Math.multiplyExact(whole, scaleFactor);
-        if (!fracStr.isEmpty()) {
-            baseMinor = Math.addExact(baseMinor, parseFraction(fracStr, scale));
+        int totalShift = scale + suffixDigits;
+        if (fracStr.length() > totalShift) {
+            throw new IllegalArgumentException("Too many decimal places (max " + totalShift + "): ." + fracStr);
         }
-        return Math.multiplyExact(baseMinor, suffixMultiplier);
+        long whole = wholeStr.isEmpty() ? 0L : Long.parseLong(wholeStr);
+        long baseMinor = Math.multiplyExact(Math.multiplyExact(whole, pow10(scale)), pow10(suffixDigits));
+        if (!fracStr.isEmpty()) {
+            long fracRaw = Long.parseLong(fracStr);
+            int shift = totalShift - fracStr.length();
+            long fracMinor = shift < POW10.length
+                    ? Math.multiplyExact(fracRaw, POW10[shift])
+                    : Math.multiplyExact(Math.multiplyExact(fracRaw, POW10[9]), pow10(shift - 9));
+            baseMinor = Math.addExact(baseMinor, fracMinor);
+        }
+        return baseMinor;
     }
 
-    private static long parseFraction(String fracStr, int scale) {
-        if (fracStr.length() > scale) {
-            throw new IllegalArgumentException("Too many decimal places (max " + scale + "): ." + fracStr);
+    private static boolean isAsciiDigits(String text) {
+        for (int i = 0, n = text.length(); i < n; i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') return false;
         }
-        long raw = Long.parseLong(fracStr);
-        return Math.multiplyExact(raw, pow10(scale - fracStr.length()));
+        return true;
     }
 
     private static long multiplyDivWide(long a, long b, long divisor, Rounding rounding) {

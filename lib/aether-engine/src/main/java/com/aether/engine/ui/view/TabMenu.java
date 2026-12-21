@@ -165,19 +165,25 @@ public final class TabMenu {
     private int[] resolveClearSlots() {
         if (explicitContentSlots != null) return explicitContentSlots.clone();
         int total = kind.size();
-        boolean[] buttonMask = new boolean[total];
-        int buttonCount = 0;
+        boolean[] preserve = new boolean[total];
+        int preserved = borderItem != null ? markBorderSlots(preserve) : 0;
         for (TabSpec tab : tabs.values()) {
-            if (!buttonMask[tab.buttonSlot()]) {
-                buttonMask[tab.buttonSlot()] = true;
-                buttonCount++;
-            }
+            if (!preserve[tab.buttonSlot()]) { preserve[tab.buttonSlot()] = true; preserved++; }
         }
-        int[] out = new int[total - buttonCount];
-        for (int i = 0, w = 0; i < total; i++) {
-            if (!buttonMask[i]) out[w++] = i;
-        }
+        int[] out = new int[total - preserved];
+        for (int i = 0, w = 0; i < total; i++) { if (!preserve[i]) out[w++] = i; }
         return out;
+    }
+
+    private int markBorderSlots(boolean[] preserve) {
+        int rows = kind.rows(), cols = kind.columns();
+        if (rows < 3 || cols < 3) return 0;
+        int count = 0;
+        for (int i = 0; i < preserve.length; i++) {
+            int r = i / cols, c = i % cols;
+            if (r == 0 || r == rows - 1 || c == 0 || c == cols - 1) { preserve[i] = true; count++; }
+        }
+        return count;
     }
 
     private MenuScreen buildScreen(TabSession controller) {

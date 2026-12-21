@@ -88,15 +88,24 @@ final class HudArbitratorTest {
             hud.onPlayerQuit(playerId);
             assertTrue(sink.visibleBars.isEmpty());
             assertEquals(0, hud.trackedPlayerCount());
+
+            // Offline player auto-pruned during tick even without explicit PlayerQuitEvent
+            hud.setActionBar(playerId, quest, 10, Component.text("Offline"), 0L);
+            assertEquals(1, hud.trackedPlayerCount());
+            sink.online = false;
+            hud.tick();
+            assertEquals(0, hud.trackedPlayerCount());
         }
     }
 
     private static final class RecordingSink implements HudPlayerState.HudSink {
         final List<Component> actionBars = new ArrayList<>();
         final Set<BossBar> visibleBars = new LinkedHashSet<>();
+        boolean online = true;
         int showCalls;
         int hideCalls;
 
+        @Override public boolean isPlayerOnline(UUID playerId) { return online; }
         @Override public void sendActionBar(UUID playerId, Component message) { actionBars.add(message); }
         @Override public void showBossBar(UUID playerId, BossBar bar) { visibleBars.add(bar); showCalls++; }
         @Override public void hideBossBar(UUID playerId, BossBar bar) { visibleBars.remove(bar); hideCalls++; }

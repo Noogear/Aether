@@ -91,43 +91,75 @@ public final class ConfigInterpolator {
 
     /** Interpolates a single string expression (useful for targeted checks and tests). */
     public String interpolateString(String input, @Nullable SourceSpan span, String path, @Nullable ConfigDiagnostics diagnostics) {
-        if (lookup == null || input.indexOf('$') < 0) return input;
-        return resolveText(input, span, path, diagnostics, 0);
+        if (lookup == null || input.indexOf("${") < 0) return input;
+        return resolveText(input, span, path, diagnostics, null, 0);
     }
 
+    @SuppressWarnings("unchecked")
     private Map<String, Object> walkMap(String prefix, Map<?, ?> source, WalkContext ctx) {
-        Map<String, Object> out = new LinkedHashMap<>(source.size());
+        Map<String, Object> copy = null;
+        int seen = 0;
         for (var entry : source.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null) continue;
             String key = entry.getKey().toString();
             String path = prefix.isEmpty() ? key : prefix + "." + key;
-            out.put(key, walkValue(path, entry.getValue(), ctx));
+            Object orig = entry.getValue();
+            Object next = walkValue(path, orig, ctx);
+            if (copy != null) {
+                copy.put(key, next);
+            } else if (next != orig) {
+                copy = copyPrefix(source, seen);
+                copy.put(key, next);
+            }
+            seen++;
+        }
+        return copy != null ? copy : (Map<String, Object>) source;
+    }
+
+    private static Map<String, Object> copyPrefix(Map<?, ?> source, int count) {
+        Map<String, Object> out = new LinkedHashMap<>(source.size());
+        int i = 0;
+        for (var entry : source.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) continue;
+            if (i++ >= count) break;
+            out.put(entry.getKey().toString(), entry.getValue());
         }
         return out;
     }
 
     private Object walkValue(String path, Object value, WalkContext ctx) {
         if (value instanceof String str) {
-            if (str.indexOf('$') < 0) return str;
-            if (ctx.touched() != null) ctx.touched()[0] = true;
-            return resolveText(str, ctx.spans().at(path), path, ctx.diagnostics(), 0);
+            if (str.indexOf("${") < 0) return str;
+            return resolveText(str, ctx.spans().at(path), path, ctx.diagnostics(), ctx.touched(), 0);
         }
         if (value instanceof Map<?, ?> map) {
             return walkMap(path, map, ctx);
         }
         if (value instanceof List<?> list) {
-            List<Object> out = new ArrayList<>(list.size());
-            for (int i = 0, n = list.size(); i < n; i++) {
-                Object elem = list.get(i);
-                out.add(elem == null ? null : walkValue(path + "[" + i + "]", elem, ctx));
-            }
-            return out;
+            return walkList(path, list, ctx);
         }
         return value;
     }
 
+    private Object walkList(String path, List<?> list, WalkContext ctx) {
+        List<Object> copy = null;
+        for (int i = 0, n = list.size(); i < n; i++) {
+            Object elem = list.get(i);
+            Object next = elem == null ? null : walkValue(path + "[" + i + "]", elem, ctx);
+            if (copy != null) {
+                copy.add(next);
+            } else if (next != elem) {
+                copy = new ArrayList<>(n);
+                for (int k = 0; k < i; k++) copy.add(list.get(k));
+                copy.add(next);
+            }
+        }
+        return copy != null ? copy : list;
+    }
+
     private String resolveText(
-            String input, @Nullable SourceSpan span, String path, @Nullable ConfigDiagnostics diagnostics, int depth
+            String input, @Nullable SourceSpan span, String path,
+            @Nullable ConfigDiagnostics diagnostics, boolean @Nullable [] touched, int depth
     ) {
         if (depth > MAX_DEPTH) {
             reportError(span, path, "Interpolation exceeded max nesting depth (" + MAX_DEPTH + ")", diagnostics);
@@ -144,7 +176,8 @@ public final class ConfigInterpolator {
             if (input.charAt(i) == '$' && i + 1 < len && input.charAt(i + 1) == '{') {
                 int close = findMatchingBrace(input, i + 2);
                 if (close < 0) { out.append(input.substring(i)); break; }
-                out.append(evaluatePlaceholder(input.substring(i + 2, close), span, path, diagnostics, depth));
+                if (touched != null) touched[0] = true;
+                out.append(evaluatePlaceholder(input.substring(i + 2, close), span, path, diagnostics, touched, depth));
                 i = close + 1;
                 continue;
             }
@@ -154,7 +187,8 @@ public final class ConfigInterpolator {
     }
 
     private String evaluatePlaceholder(
-            String expr, @Nullable SourceSpan span, String path, @Nullable ConfigDiagnostics diagnostics, int depth
+            String expr, @Nullable SourceSpan span, String path,
+            @Nullable ConfigDiagnostics diagnostics, boolean @Nullable [] touched, int depth
     ) {
         int colon = findTopLevelColon(expr);
         String varName = (colon >= 0 ? expr.substring(0, colon) : expr).strip();
@@ -165,7 +199,7 @@ public final class ConfigInterpolator {
         }
         String resolved = lookup != null ? lookup.apply(varName) : null;
         if (resolved != null) return resolved;
-        if (fallback != null) return resolveText(fallback, span, path, diagnostics, depth + 1);
+        if (fallback != null) return resolveText(fallback, span, path, diagnostics, touched, depth + 1);
         if (failOnMissing) {
             reportError(span, path, "Unresolved environment variable '${" + varName + "}' (provide a value or ':${var:default}')", diagnostics);
             return "";

@@ -104,17 +104,20 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
     @Override
     public void execute(Runnable command) {
         Objects.requireNonNull(command, "command");
-        virtualExecutor.execute(() -> runBounded(command));
+        ensureOpen();
+        virtualExecutor.execute(() -> runBounded(command, false));
     }
 
     public <T> CompletableFuture<T> supply(Supplier<T> supplier) {
         Objects.requireNonNull(supplier, "supplier");
+        ensureOpen();
         return CompletableFuture.supplyAsync(() -> supplyBounded(supplier), virtualExecutor);
     }
 
     public CompletableFuture<Void> run(Runnable action) {
         Objects.requireNonNull(action, "action");
-        return CompletableFuture.runAsync(() -> runBounded(action), virtualExecutor);
+        ensureOpen();
+        return CompletableFuture.runAsync(() -> runBounded(action, true), virtualExecutor);
     }
 
     public boolean isShutdown() {
@@ -125,18 +128,29 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
         if (parent != null) parent.children.remove(this);
+        java.util.List<BackgroundIoExecutor> all = new java.util.ArrayList<>();
+        collectAndInitiateShutdown(all);
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        for (BackgroundIoExecutor node : all) {
+            node.awaitExecutorShutdown(deadlineNanos);
+        }
+    }
+
+    private void collectAndInitiateShutdown(java.util.List<BackgroundIoExecutor> out) {
+        closed.set(true);
         for (BackgroundIoExecutor child : children) {
-            child.close();
+            child.collectAndInitiateShutdown(out);
         }
         children.clear();
         domainLanes.clear();
-        shutdownExecutor();
+        virtualExecutor.shutdown();
+        out.add(this);
     }
 
-    private void shutdownExecutor() {
-        virtualExecutor.shutdown();
+    private void awaitExecutorShutdown(long deadlineNanos) {
+        long remaining = Math.max(1L, deadlineNanos - System.nanoTime());
         try {
-            if (!virtualExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+            if (!virtualExecutor.awaitTermination(remaining, TimeUnit.NANOSECONDS)) {
                 virtualExecutor.shutdownNow();
             }
         } catch (InterruptedException interrupted) {
@@ -151,7 +165,7 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
         }
     }
 
-    private void runBounded(Runnable action) {
+    private void runBounded(Runnable action, boolean failOnInterrupt) {
         boolean acquired = false;
         try {
             concurrencyLimit.acquire();
@@ -159,6 +173,9 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
             action.run();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+            if (failOnInterrupt) {
+                throw new IllegalStateException("Background I/O task interrupted", interrupted);
+            }
         } finally {
             if (acquired) concurrencyLimit.release();
         }

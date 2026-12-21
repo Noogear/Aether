@@ -29,6 +29,7 @@ vault = "1.7.1"
 
 # Quality, testing & benchmarking
 junit = "5.11.4"
+junitPlatform = "1.11.4"
 mockito = "5.23.0"
 jmh = "1.37"
 
@@ -66,6 +67,11 @@ vault-api = { module = "com.github.MilkBowl:VaultAPI", version.ref = "vault" }
 
 # Test & Benchmark
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junitPlatform" }
 mockito-core = { module = "org.mockito:mockito-core", version.ref = "mockito" }
 jmh-core = { module = "org.openjdk.jmh:jmh-core", version.ref = "jmh" }
 jmh-annprocess = { module = "org.openjdk.jmh:jmh-generator-annprocess", version.ref = "jmh" }
+
+[plugins]
+paperweight-userdev = { id = "io.papermc.paperweight.userdev", version.ref = "paperweight" }
+shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }

@@ -26,11 +26,11 @@ dependencies {
 }
 
 val runtimeLibraryCoords = listOf(
-    "com.github.ben-manes.caffeine:caffeine:${libs.versions.caffeine.get()}",
-    "com.zaxxer:HikariCP:${libs.versions.hikaricp.get()}",
-    "org.xerial:sqlite-jdbc:${libs.versions.sqlite.get()}",
-    "org.mariadb.jdbc:mariadb-java-client:${libs.versions.mariadb.get()}",
-    "org.postgresql:postgresql:${libs.versions.postgresql.get()}",
+    libs.caffeine.get().toString(),
+    libs.hikaricp.get().toString(),
+    libs.sqlite.jdbc.get().toString(),
+    libs.mariadb.jdbc.get().toString(),
+    libs.postgresql.jdbc.get().toString(),
 )
 
 tasks.named<ProcessResources>("processResources") {

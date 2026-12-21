@@ -10,14 +10,23 @@ import com.aether.engine.runtime.AetherScheduler;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
+import org.bukkit.Chunk;
 import org.bukkit.World;
 import org.bukkit.block.structure.StructureRotation;
+import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.world.WorldUnloadEvent;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -28,7 +37,7 @@ import java.util.function.Consumer;
  * {@link StarLightLightingProvider#starlight$serverRelightChunks}, and {@link PacketTransport} zero-copy fan-out.
  */
 @ThreadSafe
-public final class WorldEditEngine {
+public final class WorldEditEngine implements Listener, AutoCloseable {
 
     public record PasteOptions(boolean skipAir, boolean relight, boolean notifyViewers, int chunksPerWave) {
         public static final PasteOptions FAST = new PasteOptions(true, false, true, 16);
@@ -87,7 +96,7 @@ public final class WorldEditEngine {
                     writtenTotal.addAndGet(ChunkSectionWriter.applyChunkEdits(level, chunk, edits, immediateDelta, packets))
             ));
         }
-        return runLeasedPipeline(world, level, jobs, writtenTotal, options, startNanos);
+        return runLeasedPipeline(world, level, jobs, writtenTotal, options, true, startNanos);
     }
 
     public CompletableFuture<EditResult> clearChunks(
@@ -112,62 +121,81 @@ public final class WorldEditEngine {
                 }));
             }
         }
-        return runLeasedPipeline(world, level, jobs, clearedTotal, options, startNanos);
+        return runLeasedPipeline(world, level, jobs, clearedTotal, options, false, startNanos);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onWorldUnload(WorldUnloadEvent event) {
+        leases.removeWorld(event.getWorld().getUID());
+    }
+
+    @Override
+    public void close() {
+        HandlerList.unregisterAll(this);
     }
 
     AsyncChunkLease leases() { return leases; }
 
     private CompletableFuture<EditResult> runLeasedPipeline(
             World world, ServerLevel level, List<ChunkWork> jobs,
-            AtomicInteger blocksTotal, PasteOptions options, long startNanos
+            AtomicInteger blocksTotal, PasteOptions options, boolean generateMissing, long startNanos
     ) {
         long[] keys = new long[jobs.size()];
-        List<ChunkPos> touched = new ArrayList<>(jobs.size());
         for (int i = 0; i < jobs.size(); i++) {
-            ChunkWork job = jobs.get(i);
-            keys[i] = PackedPos.packChunk(job.chunkX(), job.chunkZ());
-            touched.add(new ChunkPos(job.chunkX(), job.chunkZ()));
+            keys[i] = PackedPos.packChunk(jobs.get(i).chunkX(), jobs.get(i).chunkZ());
         }
+        ConcurrentLinkedQueue<ChunkPos> touched = new ConcurrentLinkedQueue<>();
         AsyncChunkLease.Reservation lease = leases.reserve(world.getUID(), keys);
         CompletableFuture<EditResult> pipeline = lease.ready()
-                .thenCompose(ignored -> executeWaves(world, level, jobs, 0, options.chunksPerWave()))
-                .thenCompose(ignored -> finishPipeline(world, level, touched, blocksTotal, options, startNanos));
+                .thenCompose(ignored -> executeWaves(world, jobs, 0, options.chunksPerWave(), generateMissing, touched))
+                .thenCompose(ignored -> finishPipeline(world, level, new ArrayList<>(touched), blocksTotal, options, startNanos));
         pipeline.whenComplete((ignoredRes, ignoredErr) -> lease.release().run());
         return pipeline;
     }
 
     private CompletableFuture<Void> executeWaves(
-            World world, ServerLevel level, List<ChunkWork> jobs, int offset, int waveSize
+            World world, List<ChunkWork> jobs, int offset, int waveSize,
+            boolean generateMissing, ConcurrentLinkedQueue<ChunkPos> touched
     ) {
         if (offset >= jobs.size()) return CompletableFuture.completedFuture(null);
         int end = Math.min(offset + waveSize, jobs.size());
         List<CompletableFuture<Void>> waveFutures = new ArrayList<>(end - offset);
         for (int i = offset; i < end; i++) {
-            waveFutures.add(scheduleChunkMutation(world, level, jobs.get(i)));
+            waveFutures.add(scheduleChunkMutation(world, jobs.get(i), generateMissing, touched));
         }
         CompletableFuture<Void> waveDone = CompletableFuture.allOf(waveFutures.toArray(CompletableFuture[]::new));
-        return end >= jobs.size() ? waveDone : waveDone.thenCompose(ignored -> executeWaves(world, level, jobs, end, waveSize));
+        return end >= jobs.size() ? waveDone : waveDone.thenCompose(ignored -> executeWaves(world, jobs, end, waveSize, generateMissing, touched));
     }
 
-    private CompletableFuture<Void> scheduleChunkMutation(World world, ServerLevel level, ChunkWork job) {
+    private CompletableFuture<Void> scheduleChunkMutation(
+            World world, ChunkWork job, boolean generateMissing, ConcurrentLinkedQueue<ChunkPos> touched
+    ) {
         CompletableFuture<Void> done = new CompletableFuture<>();
-        world.getChunkAtAsync(job.chunkX(), job.chunkZ()).whenComplete((ignoredChunk, loadErr) -> {
-            if (loadErr != null) {
-                done.completeExceptionally(loadErr);
-                return;
-            }
-            scheduler.runAtChunk(world, job.chunkX(), job.chunkZ(), () -> {
-                try {
-                    LevelChunk nms = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(job.chunkX(), job.chunkZ());
-                    if (nms != null) job.mutation().accept(nms);
-                    done.complete(null);
-                } catch (Throwable t) {
-                    done.completeExceptionally(t);
-                    if (t instanceof Error err) throw err;
-                }
-            });
+        world.getChunkAtAsync(job.chunkX(), job.chunkZ(), generateMissing).whenComplete((chunk, loadErr) -> {
+            if (loadErr != null) { done.completeExceptionally(loadErr); return; }
+            if (chunk == null) { done.complete(null); return; }
+            applyLoadedChunk(world, chunk, job, touched, done);
         });
         return done;
+    }
+
+    private void applyLoadedChunk(
+            World world, Chunk chunk, ChunkWork job, ConcurrentLinkedQueue<ChunkPos> touched, CompletableFuture<Void> done
+    ) {
+        // getChunkAtAsync already completes on the owning region tick thread, so runAtChunk executes inline with zero ticket gap
+        scheduler.runAtChunk(world, job.chunkX(), job.chunkZ(), () -> {
+            try {
+                if (chunk instanceof CraftChunk craft
+                        && craft.getHandle(ChunkStatus.FULL) instanceof LevelChunk nms) {
+                    job.mutation().accept(nms);
+                    touched.add(nms.getPos());
+                }
+                done.complete(null);
+            } catch (Throwable t) {
+                done.completeExceptionally(t);
+                if (t instanceof Error err) throw err;
+            }
+        });
     }
 
     private CompletableFuture<EditResult> finishPipeline(
@@ -180,21 +208,31 @@ public final class WorldEditEngine {
             );
         }
         CompletableFuture<EditResult> result = new CompletableFuture<>();
+        ConcurrentLinkedQueue<CompletableFuture<Void>> broadcasts = new ConcurrentLinkedQueue<>();
         StarLightLightingProvider light = level.getChunkSource().getLightEngine();
         light.starlight$serverRelightChunks(
                 touched,
                 relitPos -> {
-                    if (options.notifyViewers()) {
-                        scheduler.runAtChunk(world, relitPos.x(), relitPos.z(), () -> {
-                            LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(relitPos.x(), relitPos.z());
-                            if (chunk != null) ChunkSectionWriter.broadcastFullChunk(level, chunk, packets);
-                        });
-                    }
+                    if (options.notifyViewers()) broadcasts.add(scheduleBroadcast(world, level, relitPos));
                 },
-                totalRelit -> result.complete(
-                        new EditResult(touched.size(), blocksTotal.get(), totalRelit, System.nanoTime() - startNanos)
-                )
+                totalRelit -> CompletableFuture.allOf(broadcasts.toArray(CompletableFuture[]::new))
+                        .whenComplete((ignored, err) -> result.complete(
+                                new EditResult(touched.size(), blocksTotal.get(), totalRelit, System.nanoTime() - startNanos)
+                        ))
         );
         return result;
+    }
+
+    private CompletableFuture<Void> scheduleBroadcast(World world, ServerLevel level, ChunkPos relitPos) {
+        CompletableFuture<Void> sent = new CompletableFuture<>();
+        scheduler.runAtChunk(world, relitPos.x(), relitPos.z(), () -> {
+            try {
+                LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(relitPos.x(), relitPos.z());
+                if (chunk != null) ChunkSectionWriter.broadcastFullChunk(level, chunk, packets);
+            } finally {
+                sent.complete(null);
+            }
+        });
+        return sent;
     }
 }

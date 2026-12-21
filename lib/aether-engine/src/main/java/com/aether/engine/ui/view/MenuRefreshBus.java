@@ -41,11 +41,11 @@ public final class MenuRefreshBus implements AutoCloseable {
 
     private final ConcurrentHashMap<Key, Set<Subscription>> topics = new ConcurrentHashMap<>();
 
-    /** Subscribes an open {@link MenuSession} to {@code topic}, dispatching coalesced refreshes onto its entity thread. */
+    /** Subscribes an open {@link MenuSession} to {@code topic}, deferring coalesced refreshes onto its entity thread. */
     public Registration subscribe(MenuSession session, Key topic, Runnable onRefresh, AetherScheduler scheduler) {
         Objects.requireNonNull(scheduler, "scheduler");
         return subscribeWithDispatch(session, topic, onRefresh,
-                task -> scheduler.runOnEntity(session.viewer(), task, null));
+                task -> scheduler.deferOnEntity(session.viewer(), task, null));
     }
 
     Registration subscribeWithDispatch(MenuSession session, Key topic, Runnable onRefresh, Dispatch dispatch) {

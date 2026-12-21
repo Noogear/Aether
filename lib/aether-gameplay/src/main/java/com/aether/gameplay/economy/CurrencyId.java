@@ -18,7 +18,7 @@ public record CurrencyId(String code) implements Keyed {
     public CurrencyId {
         Objects.requireNonNull(code, "code");
         String normalized = code.strip().toLowerCase(Locale.ROOT);
-        if (normalized.isEmpty() || normalized.length() > 32) {
+        if (normalized.isEmpty() || normalized.length() > 32 || !Key.parseableValue(normalized)) {
             throw new IllegalArgumentException("Invalid currency code: " + code);
         }
         code = normalized;

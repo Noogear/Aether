@@ -3,6 +3,7 @@ package com.aether.core.config;
 import com.aether.core.kernel.Reloadable;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -13,6 +14,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -26,10 +28,13 @@ import java.util.function.Function;
 public final class LazyConfigDirectory<T> implements Reloadable {
 
     private static final long DEFAULT_MAX_CACHED = 4_096L;
+    private static final long ABSENT_TTL_NANOS = TimeUnit.SECONDS.toNanos(5L);
 
     private record CachedSlot<T>(boolean present, long lastModifiedMillis, long size, @Nullable T value) {
         static <T> CachedSlot<T> absent() { return new CachedSlot<>(false, 0L, 0L, null); }
     }
+
+    private record ResolvedFile(Path path, BasicFileAttributes attrs) {}
 
     private final String name;
     private final Path rootDir;
@@ -54,9 +59,11 @@ public final class LazyConfigDirectory<T> implements Reloadable {
         this.revalidateOnRead = b.revalidateOnRead;
         this.failOnError = b.failOnError;
         this.onDiagnostics = b.onDiagnostics;
-        Caffeine<Object, Object> builder = Caffeine.newBuilder().maximumSize(b.maxCachedEntries);
-        if (b.expireAfterAccess != null) builder.expireAfterAccess(b.expireAfterAccess);
-        this.cache = builder.build();
+        long presentTtlNanos = b.expireAfterAccess != null ? b.expireAfterAccess.toNanos() : Long.MAX_VALUE;
+        this.cache = Caffeine.newBuilder()
+                .maximumSize(b.maxCachedEntries)
+                .expireAfter(new SlotExpiry<T>(presentTtlNanos))
+                .build();
     }
 
     public static <T> Builder<T> builder(String name, Path directory, ConfigEntryParser<T> parser) {
@@ -104,17 +111,15 @@ public final class LazyConfigDirectory<T> implements Reloadable {
     }
 
     private @Nullable CachedSlot<T> computeSlot(String id, @Nullable CachedSlot<T> existing) {
-        Path file = resolveExistingFile(id);
-        if (file == null) return CachedSlot.absent();
-        BasicFileAttributes attrs = readAttrsOrNull(file);
-        if (attrs == null || !attrs.isRegularFile()) return CachedSlot.absent();
-        long mtime = attrs.lastModifiedTime().toMillis();
-        long size = attrs.size();
+        ResolvedFile resolved = resolveExistingFile(id);
+        if (resolved == null) return CachedSlot.absent();
+        long mtime = resolved.attrs().lastModifiedTime().toMillis();
+        long size = resolved.attrs().size();
         if (existing != null && existing.present() && interpolator.isCacheStable()
                 && ConfigFiles.isFreshFingerprint(existing.lastModifiedMillis(), existing.size(), mtime, size, System.currentTimeMillis())) {
             return existing;
         }
-        return parseToSlot(id, file, mtime, size);
+        return parseToSlot(id, resolved.path(), mtime, size);
     }
 
     private @Nullable CachedSlot<T> parseToSlot(String id, Path file, long mtime, long size) {
@@ -130,15 +135,26 @@ public final class LazyConfigDirectory<T> implements Reloadable {
         return new CachedSlot<>(true, mtime, size, parsed);
     }
 
-    private @Nullable Path resolveExistingFile(String id) {
+    private @Nullable ResolvedFile resolveExistingFile(String id) {
         if (pathResolver != null) {
-            Path custom = ensureContained(pathResolver.apply(id), id);
-            return Files.exists(custom) ? custom : null;
+            return probeRegularFile(ensureContained(pathResolver.apply(id), id));
         }
-        Path yml = ensureContained(normalizedRoot.resolve(id + ".yml"), id);
-        if (Files.exists(yml)) return yml;
-        Path yaml = ensureContained(normalizedRoot.resolve(id + ".yaml"), id);
-        return Files.exists(yaml) ? yaml : null;
+        ResolvedFile yml = probeRegularFile(ensureContained(normalizedRoot.resolve(id + ".yml"), id));
+        if (yml != null) return yml;
+        return probeRegularFile(ensureContained(normalizedRoot.resolve(id + ".yaml"), id));
+    }
+
+    private static @Nullable ResolvedFile probeRegularFile(Path file) {
+        BasicFileAttributes attrs = readAttrsOrNull(file);
+        return (attrs != null && attrs.isRegularFile()) ? new ResolvedFile(file, attrs) : null;
+    }
+
+    private static final class SlotExpiry<T> implements Expiry<String, CachedSlot<T>> {
+        private final long presentAccessNanos;
+        SlotExpiry(long presentAccessNanos) { this.presentAccessNanos = presentAccessNanos; }
+        @Override public long expireAfterCreate(String k, CachedSlot<T> v, long t) { return v.present() ? presentAccessNanos : ABSENT_TTL_NANOS; }
+        @Override public long expireAfterUpdate(String k, CachedSlot<T> v, long t, long cur) { return v.present() ? presentAccessNanos : ABSENT_TTL_NANOS; }
+        @Override public long expireAfterRead(String k, CachedSlot<T> v, long t, long cur) { return v.present() ? presentAccessNanos : cur; }
     }
 
     private Path ensureContained(Path candidate, String id) {

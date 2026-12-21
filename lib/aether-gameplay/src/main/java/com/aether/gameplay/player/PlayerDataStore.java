@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -53,14 +54,18 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
     }
 
     private static final class SessionSlot {
-        long generation;
-        boolean active;
+        final long generation;
         boolean dirty;
+
+        SessionSlot(long generation) {
+            this.generation = generation;
+        }
     }
 
     private final PlayerDataCodec<T> codec;
     private final BackgroundIoExecutor io;
     private final WriteBehindBatcher<DirtyEntry<T>> batcher;
+    private final AtomicLong generationSeq = new AtomicLong();
     private final ReentrantLock[] stripes = new ReentrantLock[STRIPE_MASK + 1];
     private final ConcurrentHashMap<UUID, SessionSlot> sessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, T> online = new ConcurrentHashMap<>();
@@ -91,7 +96,7 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
     public ResourceScope.Registration enableAutoFlush(AetherScheduler scheduler, long intervalMs) {
         Objects.requireNonNull(scheduler, "scheduler");
         long safeInterval = Math.max(250L, intervalMs);
-        return scheduler.runAsyncRepeating(safeInterval, safeInterval, this::flushNow);
+        return scheduler.runAsyncRepeating(safeInterval, safeInterval, batcher::flushAsync);
     }
 
     @HotPath
@@ -119,33 +124,49 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
         Objects.requireNonNull(mutator, "mutator");
         ReentrantLock lock = stripeFor(playerId);
         lock.lock();
-        T next;
         try {
             SessionSlot slot = sessions.get(playerId);
-            boolean isOnline = slot != null && slot.active;
+            boolean isOnline = slot != null;
             T current = isOnline ? online.get(playerId) : cold.getIfPresent(playerId);
             if (current == null) {
                 throw new IllegalStateException("Player data not loaded in cache for " + playerId);
             }
-            next = Objects.requireNonNull(mutator.apply(current), "mutator result");
-            if (isOnline) {
-                online.put(playerId, next);
-                slot.dirty = true;
-            } else {
-                cold.put(playerId, next);
-            }
+            return applyAndEnqueueLocked(playerId, slot, current, mutator);
         } finally {
             lock.unlock();
         }
-        batcher.enqueue(new DirtyEntry<>(playerId, next));
-        return next;
     }
 
     public CompletableFuture<T> mutateAsync(UUID playerId, String fallbackName, UnaryOperator<T> mutator) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(fallbackName, "fallbackName");
         Objects.requireNonNull(mutator, "mutator");
-        return loadAsync(playerId, fallbackName).thenApply(ignored -> mutateLoaded(playerId, mutator));
+        return io.supply(() -> {
+            T preloaded = getCached(playerId);
+            if (preloaded == null) preloaded = loadAndCacheCold(playerId, fallbackName);
+            ReentrantLock lock = stripeFor(playerId);
+            lock.lock();
+            try {
+                SessionSlot slot = sessions.get(playerId);
+                T current = slot != null ? online.get(playerId) : cold.getIfPresent(playerId);
+                return applyAndEnqueueLocked(playerId, slot, current != null ? current : preloaded, mutator);
+            } finally {
+                lock.unlock();
+            }
+        });
+    }
+
+    private T applyAndEnqueueLocked(UUID playerId, @Nullable SessionSlot slot, T current, UnaryOperator<T> mutator) {
+        T next = Objects.requireNonNull(mutator.apply(current), "mutator result");
+        if (slot != null) {
+            online.put(playerId, next);
+            slot.dirty = true;
+        } else {
+            cold.put(playerId, next);
+        }
+        // Enqueue inside stripe lock so FIFO deduplication order strictly matches mutation order
+        batcher.enqueue(new DirtyEntry<>(playerId, next));
+        return next;
     }
 
     /**
@@ -155,13 +176,11 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
     public T preloadPlayer(UUID playerId, String playerName) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(playerName, "playerName");
-        long gen;
+        long gen = generationSeq.incrementAndGet();
         ReentrantLock lock = stripeFor(playerId);
         lock.lock();
         try {
-            SessionSlot slot = sessions.computeIfAbsent(playerId, ignored -> new SessionSlot());
-            gen = ++slot.generation;
-            slot.active = true;
+            sessions.put(playerId, new SessionSlot(gen));
             T hot = online.get(playerId);
             if (hot != null) return hot;
             T cachedCold = cold.getIfPresent(playerId);
@@ -177,8 +196,8 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
         lock.lock();
         try {
             SessionSlot slot = sessions.get(playerId);
-            if (slot == null || !slot.active || slot.generation != gen) {
-                cold.put(playerId, loaded);
+            if (slot == null || slot.generation != gen) {
+                if (!online.containsKey(playerId)) cold.asMap().putIfAbsent(playerId, loaded);
                 return loaded;
             }
             T existing = online.putIfAbsent(playerId, loaded);
@@ -195,20 +214,14 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
         ReentrantLock lock = stripeFor(playerId);
         lock.lock();
         try {
-            SessionSlot slot = sessions.get(playerId);
-            if (slot != null) {
-                slot.active = false;
-                shouldFlush = slot.dirty;
-                slot.dirty = false;
-            }
+            SessionSlot removedSlot = sessions.remove(playerId);
+            if (removedSlot != null) shouldFlush = removedSlot.dirty;
             T removed = online.remove(playerId);
             if (removed != null) cold.put(playerId, removed);
         } finally {
             lock.unlock();
         }
-        if (shouldFlush) {
-            batcher.flushAsync();
-        }
+        if (shouldFlush) batcher.flushAsync();
     }
 
     public CompletableFuture<Integer> flushAsync() { return batcher.flushAsync(); }
@@ -253,19 +266,10 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
     }
 
     private T loadAndCacheCold(UUID playerId, String fallbackName) {
-        T loaded = resolveFromStore(playerId, fallbackName);
-        ReentrantLock lock = stripeFor(playerId);
-        lock.lock();
-        try {
-            T hot = online.get(playerId);
-            if (hot != null) return hot;
-            T racedCold = cold.getIfPresent(playerId);
-            if (racedCold != null) return racedCold;
-            cold.put(playerId, loaded);
-            return loaded;
-        } finally {
-            lock.unlock();
-        }
+        T hot = online.get(playerId);
+        if (hot != null) return hot;
+        // Single-flight load via Caffeine prevents offline cold-cache DB stampedes
+        return Objects.requireNonNull(cold.get(playerId, id -> resolveFromStore(id, fallbackName)), "loaded");
     }
 
     private T resolveFromStore(UUID playerId, String playerName) {

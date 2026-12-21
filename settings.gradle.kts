@@ -31,6 +31,7 @@ include(
     ":lib:aether-engine",
     ":lib:aether-gameplay",
     ":lib:aether-host",
+    ":lib:aether-benchmarks",
 )
 
 // =========================================================================

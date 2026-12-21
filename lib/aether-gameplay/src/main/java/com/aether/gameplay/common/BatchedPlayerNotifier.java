@@ -9,6 +9,8 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 import java.util.UUID;
@@ -28,6 +30,8 @@ import java.util.function.Function;
  */
 @ThreadSafe
 public final class BatchedPlayerNotifier<A> implements AutoCloseable {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(BatchedPlayerNotifier.class);
 
     /** Ready-to-use immutable numeric batch summary (e.g. auto-sell item count + minor currency earned). */
     public record NumericSummary(long count, long amount, int batches) {
@@ -114,8 +118,11 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
         }
         int delivered = 0;
         for (UUID playerId : pending.keySet()) {
-            if (flushPlayer(playerId)) {
-                delivered++;
+            try {
+                if (flushPlayer(playerId)) delivered++;
+            } catch (Throwable failure) {
+                LOGGER.warn("Failed delivering batched notification to {}", playerId, failure);
+                if (failure instanceof Error err) throw err;
             }
         }
         return delivered;

@@ -87,4 +87,11 @@ public final class SlotConfirmTracker {
             session.broadcastChanges();
         }
     }
+
+    /** Clears any armed confirmation state without touching menu slots (e.g. on page flip or tab switch). */
+    public void disarmQuietly() {
+        armedSlot = -1;
+        armedUntilNanos = 0L;
+        restoreIcon = null;
+    }
 }

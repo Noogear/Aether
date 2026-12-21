@@ -192,7 +192,9 @@ public final class FormDialog {
     }
 
     private DialogType resolveDialogType(ClickCallback.Options options, @Nullable AtomicBoolean sharedGate) {
-        if (actions.isEmpty()) return DialogType.notice(buildCancelButton(options, sharedGate, Component.text("OK")));
+        if (actions.isEmpty()) {
+            return DialogType.notice(buildCancelButton(options, sharedGate, cancelLabel != null ? cancelLabel : Component.text("OK")));
+        }
         if (actions.size() == 1 && cancelLabel != null) {
             return DialogType.confirmation(
                     buildActionButton(actions.getFirst(), options, sharedGate),

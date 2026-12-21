@@ -3,6 +3,7 @@ package com.aether.engine.spatial;
 import ca.spottedleaf.moonrise.common.list.ReferenceList;
 import ca.spottedleaf.moonrise.common.misc.NearbyPlayers;
 import ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType;
+import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
@@ -34,6 +35,7 @@ public final class NearbyPlayerQuery {
     /** Iterates all players whose view distance covers the given chunk (zero list copy). */
     public static int forEachInChunkView(World world, int chunkX, int chunkZ, Consumer<Player> consumer) {
         ServerLevel level = ((CraftWorld) world).getHandle();
+        TickThread.ensureTickThread(level, chunkX, chunkZ, "Cannot query chunk viewers off owning region thread");
         ReferenceList<ServerPlayer> list = ((ChunkSystemServerLevel) level)
                 .moonrise$getNearbyPlayers()
                 .getPlayersByChunk(chunkX, chunkZ, NearbyMapType.VIEW_DISTANCE);
@@ -53,14 +55,17 @@ public final class NearbyPlayerQuery {
             return 0;
         }
         ServerLevel level = ((CraftWorld) world).getHandle();
+        int cx = ((int) Math.floor(x)) >> 4;
+        int cz = ((int) Math.floor(z)) >> 4;
+        TickThread.ensureTickThread(level, cx, cz, "Cannot query nearby players off owning region thread");
         double radiusSq = radius * radius;
-        NearbyMapType bucket = selectSafeBucket(world, radius);
+        NearbyMapType bucket = selectSafeBucket(radius);
         if (bucket == null) {
             return scanWorldPlayers(level, x, y, z, radiusSq, consumer);
         }
         ReferenceList<ServerPlayer> list = ((ChunkSystemServerLevel) level)
                 .moonrise$getNearbyPlayers()
-                .getPlayersByChunk(((int) Math.floor(x)) >> 4, ((int) Math.floor(z)) >> 4, bucket);
+                .getPlayersByChunk(cx, cz, bucket);
         return scanBucket(list, x, y, z, radiusSq, consumer);
     }
 
@@ -126,7 +131,7 @@ public final class NearbyPlayerQuery {
         return size;
     }
 
-    private static @Nullable NearbyMapType selectSafeBucket(World world, double radius) {
+    private static @Nullable NearbyMapType selectSafeBucket(double radius) {
         double safeRadius = radius + CHUNK_MARGIN_BLOCKS;
         if (safeRadius <= NearbyPlayers.GENERAL_REALLY_SMALL_AREA_VIEW_DISTANCE_BLOCKS) {
             return NearbyMapType.GENERAL_REALLY_SMALL;
@@ -136,10 +141,6 @@ public final class NearbyPlayerQuery {
         }
         if (safeRadius <= NearbyPlayers.GENERAL_AREA_VIEW_DISTANCE_BLOCKS) {
             return NearbyMapType.GENERAL;
-        }
-        double viewBlocks = world.getViewDistance() * 16.0D;
-        if (safeRadius <= viewBlocks) {
-            return NearbyMapType.VIEW_DISTANCE;
         }
         return null;
     }

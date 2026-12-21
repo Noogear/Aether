@@ -79,7 +79,7 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
     @Override public Player viewer() { return viewer; }
     @Override public int size() { return managedSize; }
     @Override public boolean isClosed() { return closed; }
-    @Override public void close() { viewer.closeInventory(); }
+    @Override public void close() { ensureEntityThread(); viewer.closeInventory(); }
     @Override public void invalidateAsyncSlot(int slot) { if (asyncController != null) asyncController.invalidate(slot); }
     @Override public void invalidateAllAsyncSlots() { if (asyncController != null) asyncController.invalidateAll(); }
     @Override public boolean stillValid(net.minecraft.world.entity.player.Player player) { return !closed; }
@@ -101,34 +101,32 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
     }
 
     @Override
-    public void setAsyncSlot(
-            int slot, org.bukkit.inventory.@Nullable ItemStack placeholder,
-            CompletableFuture<org.bukkit.inventory.@Nullable ItemStack> future, @Nullable Consumer<MenuClick> onClick
-    ) {
+    public void setAsyncSlot(int slot, org.bukkit.inventory.@Nullable ItemStack placeholder,
+                             CompletableFuture<org.bukkit.inventory.@Nullable ItemStack> future, @Nullable Consumer<MenuClick> onClick) {
         ensureEntityThread();
         if (!closed && isMutableButtonSlot(slot)) requireAsyncController().renderAsync(slot, placeholder, future, onClick, true);
     }
 
-    void renderInitialAsyncSlot(
-            int slot, org.bukkit.inventory.@Nullable ItemStack placeholder,
-            CompletableFuture<org.bukkit.inventory.@Nullable ItemStack> future
-    ) {
+    void renderInitialAsyncSlot(int slot, org.bukkit.inventory.@Nullable ItemStack placeholder,
+                                CompletableFuture<org.bukkit.inventory.@Nullable ItemStack> future) {
         if (!closed && isMutableButtonSlot(slot)) requireAsyncController().renderAsync(slot, placeholder, future, null, false);
     }
 
     @Override
-    public void runSlotGuarded(
-            int slot, org.bukkit.inventory.@Nullable ItemStack overlay, CompletableFuture<?> task, org.bukkit.inventory.@Nullable ItemStack restore
-    ) {
+    public void runSlotGuarded(int slot, org.bukkit.inventory.@Nullable ItemStack overlay, CompletableFuture<?> task,
+                               org.bukkit.inventory.@Nullable ItemStack restore) {
         Objects.requireNonNull(task, "task");
         ensureEntityThread();
         if (closed || !isMutableButtonSlot(slot) || !state.tryLockSlot(slot)) return;
+        long expectedGen = state.slotGeneration(slot);
         if (overlay != null) { setManagedItem(slot, toNms(overlay)); broadcastChanges(); }
         AetherScheduler sched = resolveScheduler();
         task.whenComplete((ignored, err) -> sched.runOnEntity(viewer, () -> {
             state.unlockSlot(slot);
-            if (!closed && restore != null) { setManagedItem(slot, toNms(restore)); broadcastChanges(); }
-        }, null));
+            if (!closed && restore != null && state.slotGeneration(slot) == expectedGen) {
+                setManagedItem(slot, toNms(restore)); broadcastChanges();
+            }
+        }, () -> state.unlockSlot(slot)));
     }
 
     @Override
@@ -141,11 +139,16 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
     }
 
     @Override
-    public void broadcastChanges() { super.broadcastChanges(); state.stampPendingBarriers(this.getStateId()); }
+    public void broadcastChanges() {
+        boolean hadPending = state.hasPendingBarriers();
+        int beforeState = this.getStateId();
+        super.broadcastChanges();
+        if (hadPending && this.getStateId() == beforeState) sendAllDataToRemote();
+        state.stampPendingBarriers(this.getStateId());
+    }
 
     @Override public org.bukkit.inventory.@Nullable ItemStack stagingItem(int slot) {
-        ensureEntityThread();
-        return NativeMenuSlots.readStagingItem(topContainer, stagingSpecs, slot);
+        ensureEntityThread(); return NativeMenuSlots.readStagingItem(topContainer, stagingSpecs, slot);
     }
 
     @Override
@@ -158,12 +161,8 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
     }
 
     boolean isOnViewerTickThread() { return TickThread.isTickThreadFor(nmsViewer); }
-
-    AetherScheduler resolveScheduler() {
-        if (scheduler == null) scheduler = AetherServiceHub.require(AetherScheduler.class);
-        return scheduler;
-    }
-
+    AetherScheduler resolveScheduler() { if (scheduler == null) scheduler = AetherServiceHub.require(AetherScheduler.class); return scheduler; }
+    void applySharedSlotSilent(int menuSlot, ItemStack nmsCopy) { if (!closed && menuSlot >= 0 && menuSlot < topSize) topContainer.setItem(menuSlot, nmsCopy); }
     void applySharedSlotUpdate(int menuSlot, ItemStack nmsCopy) {
         if (!closed && menuSlot >= 0 && menuSlot < topSize) { topContainer.setItem(menuSlot, nmsCopy); broadcastChanges(); }
     }
@@ -249,17 +248,23 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
     private void handleLowerPlayerInventoryClick(
             int slotId, int button, ContainerInput input, net.minecraft.world.entity.player.Player player
     ) {
-        if (playerInvClickHandler != null && !mergedLowerCanvas && slotId >= topSize && slotId < slots.size()) {
+        if (tryDispatchPlayerInvCallback(slotId, button, input)) return;
+        if (canForwardLowerClick(slotId, input)) { super.clicked(slotId, button, input, player); return; }
+        NativeMenuSync.syncBlockedInteraction(this, topContainer, playerInventory, topSize, slotId, button, input);
+    }
+
+    private boolean tryDispatchPlayerInvCallback(int slotId, int button, ContainerInput input) {
+        if (playerInvClickHandler == null || mergedLowerCanvas || slotId < topSize || slotId >= slots.size()) return false;
+        if (state.allowThrottledClick()) {
             int hotbar = input == ContainerInput.SWAP ? button : -1;
             playerInvClickHandler.accept(new MenuClick(viewer, this, slotId, NativeMenuGeometry.mapAction(button, input), hotbar, false));
-            if (!closed) NativeMenuSync.syncBlockedInteraction(this, topContainer, playerInventory, topSize, slotId, button, input);
-            return;
         }
-        if (!mergedLowerCanvas && (allowPlayerInventory || hasStagingSlots || shared.isActive()) && isAllowedNonTopClick(slotId, input)) {
-            super.clicked(slotId, button, input, player);
-            return;
-        }
-        NativeMenuSync.syncBlockedInteraction(this, topContainer, playerInventory, topSize, slotId, button, input);
+        if (!closed) NativeMenuSync.syncBlockedInteraction(this, topContainer, playerInventory, topSize, slotId, button, input);
+        return true;
+    }
+
+    private boolean canForwardLowerClick(int slotId, ContainerInput input) {
+        return !mergedLowerCanvas && (allowPlayerInventory || hasStagingSlots || shared.isActive()) && isAllowedNonTopClick(slotId, input);
     }
 
     private boolean moveIntoStagingSlots(ItemStack source) {
@@ -276,24 +281,14 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
         return !mergedLowerCanvas && slot.container == playerInventory && (allowPlayerInventory || hasStagingSlots || shared.isActive());
     }
 
-    private void setManagedItem(int slot, ItemStack item) {
-        if (slot < topSize) topContainer.setItem(slot, item); else if (lowerCanvas != null) lowerCanvas.setItem(slot - topSize, item);
-    }
-
-    private boolean isMutableButtonSlot(int slot) {
-        return slot >= 0 && slot < managedSize && (slot >= topSize || (stagingSpecs[slot] == null && !shared.isSharedSlot(slot)));
-    }
-
+    private void setManagedItem(int slot, ItemStack item) { if (slot < topSize) topContainer.setItem(slot, item); else if (lowerCanvas != null) lowerCanvas.setItem(slot - topSize, item); }
+    private boolean isMutableButtonSlot(int slot) { return slot >= 0 && slot < managedSize && (slot >= topSize || (stagingSpecs[slot] == null && !shared.isSharedSlot(slot))); }
     private boolean isAllowedNonTopClick(int slotId, ContainerInput input) {
-        if (slotId == SLOT_CLICKED_OUTSIDE) return input == ContainerInput.PICKUP || input == ContainerInput.QUICK_CRAFT;
-        return slotId >= topSize && slotId < slots.size() && input != ContainerInput.CLONE;
+        return slotId == SLOT_CLICKED_OUTSIDE ? (input == ContainerInput.PICKUP || input == ContainerInput.QUICK_CRAFT)
+                : (slotId >= topSize && slotId < slots.size() && input != ContainerInput.CLONE);
     }
 
-    private AsyncSlotController requireAsyncController() {
-        if (asyncController == null) asyncController = new AsyncSlotController(this, resolveScheduler());
-        return asyncController;
-    }
-
+    private AsyncSlotController requireAsyncController() { return asyncController != null ? asyncController : (asyncController = new AsyncSlotController(this, resolveScheduler())); }
     private void ensureEntityThread() { TickThread.ensureTickThread(nmsViewer, "Cannot mutate MenuSession off entity tick thread"); }
     private static ItemStack toNms(org.bukkit.inventory.@Nullable ItemStack item) { return (item == null || item.isEmpty()) ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(item); }
 }

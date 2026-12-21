@@ -83,7 +83,12 @@ final class NativeSharedBridge {
             if (taken != null && !taken.isEmpty()) {
                 topContainer.setItem(slotId, ItemStack.EMPTY);
                 int rem = InventoryOps.insertAmount(viewer.getInventory(), taken, taken.getAmount());
-                if (rem > 0) binding.inventory.insertAmount(taken, rem, null);
+                if (rem > 0) {
+                    int unreturned = binding.inventory.insertAmountIntoSlice(
+                            binding.virtualOffset, binding.length, taken, rem, null
+                    );
+                    if (unreturned > 0) InventoryOps.insertOrDrop(viewer, taken, unreturned);
+                }
                 menu.broadcastChanges();
             }
             return;
@@ -107,7 +112,8 @@ final class NativeSharedBridge {
         int remaining = orig;
         org.bukkit.inventory.ItemStack template = CraftItemStack.asBukkitCopy(src);
         for (int i = 0, n = bindings.size(); i < n && remaining > 0; i++) {
-            remaining = bindings.get(i).inventory.insertAmount(template, remaining, null);
+            BindingViewer b = bindings.get(i);
+            remaining = b.inventory.insertAmountIntoSlice(b.virtualOffset, b.length, template, remaining, null);
         }
         if (remaining == orig) return ItemStack.EMPTY;
         src.setCount(remaining);
@@ -139,6 +145,7 @@ final class NativeSharedBridge {
         final int menuSlotOffset;
         final int virtualOffset;
         final int length;
+        final long[] appliedRevisions;
         @Nullable Registration registration;
 
         BindingViewer(
@@ -151,24 +158,55 @@ final class NativeSharedBridge {
             this.menuSlotOffset = menuSlotOffset;
             this.virtualOffset = virtualOffset;
             this.length = length;
+            this.appliedRevisions = new long[length];
         }
 
         @Override
         public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem) {
+            onSlotChanged(virtualSlot, newItem, Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem, long revision) {
             int rel = virtualSlot - virtualOffset;
             if (rel < 0 || rel >= length || menu.isClosed()) return;
             int targetSlot = menuSlotOffset + rel;
             ItemStack nmsCopy = toNms(newItem);
-            if (menu.isOnViewerTickThread()) {
-                menu.applySharedSlotUpdate(targetSlot, nmsCopy);
-            } else {
-                scheduler.runOnEntity(menu.viewer(), () -> menu.applySharedSlotUpdate(targetSlot, nmsCopy), null);
+            Runnable apply = () -> {
+                if (revision >= appliedRevisions[rel]) {
+                    appliedRevisions[rel] = revision;
+                    menu.applySharedSlotUpdate(targetSlot, nmsCopy);
+                }
+            };
+            if (menu.isOnViewerTickThread()) apply.run();
+            else scheduler.runOnEntity(menu.viewer(), apply, null);
+        }
+
+        @Override
+        public void onSlotsReloaded(org.bukkit.inventory.@Nullable ItemStack[] fullSnapshot, long revision) {
+            if (menu.isClosed()) return;
+            ItemStack[] slice = new ItemStack[length];
+            for (int k = 0; k < length; k++) {
+                int idx = virtualOffset + k;
+                slice[k] = idx < fullSnapshot.length ? toNms(fullSnapshot[idx]) : ItemStack.EMPTY;
             }
+            Runnable apply = () -> {
+                for (int k = 0; k < length; k++) {
+                    if (revision >= appliedRevisions[k]) {
+                        appliedRevisions[k] = revision;
+                        menu.applySharedSlotSilent(menuSlotOffset + k, slice[k]);
+                    }
+                }
+                if (!menu.isClosed()) menu.broadcastChanges();
+            };
+            if (menu.isOnViewerTickThread()) apply.run();
+            else scheduler.runOnEntity(menu.viewer(), apply, null);
         }
 
         @Override
         public void onInventoryFrozen() {
-            if (!menu.isClosed()) scheduler.runOnEntity(menu.viewer(), menu::close, null);
+            // Always defer 1 tick so constructor-time opens of already-frozen inventories still close cleanly
+            if (!menu.isClosed()) scheduler.deferOnEntity(menu.viewer(), menu::close, null);
         }
 
         @Override

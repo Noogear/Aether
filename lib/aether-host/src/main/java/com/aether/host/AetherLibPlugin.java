@@ -13,7 +13,6 @@ import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.scene.ParticleFx;
 import com.aether.engine.scene.SceneEngine;
-import com.aether.engine.spatial.PlayerSpatialListener;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.view.MenuExtensionRegistry;
@@ -23,10 +22,10 @@ import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.hook.ExternalHooks;
 import io.papermc.paper.command.brigadier.Commands;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
 
 import java.util.List;
-import java.util.UUID;
 
 /**
  * Single deployable AetherLib host plugin installing {@link AetherServiceHub} and exporting
@@ -76,24 +75,22 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.register(PlayerSpatialService.class, spatial);
 
             SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, ingress, spatial));
+            registerListener(scenes);
             ctx.register(SceneEngine.class, scenes);
             ctx.register(ParticleFx.class, new ParticleFx(transport));
-            ctx.register(WorldEditEngine.class, new WorldEditEngine(scheduler(), transport));
-            registerHudAndGameplayServices(ctx, spatial);
+            WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler(), transport));
+            registerListener(worldEdit);
+            ctx.register(WorldEditEngine.class, worldEdit);
+            registerHudAndGameplayServices(ctx);
             registerAdminCommands(loops);
             getSLF4JLogger().info("AetherLib V3 host online (engine shards={}, hooks={})", loops.workerCount(), formatHookSummary());
         }
 
-        private void registerHudAndGameplayServices(ComponentContext ctx, PlayerSpatialService spatial) {
+        private void registerHudAndGameplayServices(ComponentContext ctx) {
             ctx.register(AetherScheduler.class, scheduler());
             HudArbitrator hud = ctx.scope().own(new HudArbitrator());
+            registerListener(hud);
             hud.start(scheduler());
-            ctx.scope().own(spatial.addListener(new PlayerSpatialListener() {
-                @Override
-                public void onDisconnected(UUID playerId) {
-                    hud.onPlayerQuit(playerId);
-                }
-            }));
             ctx.register(HudArbitrator.class, hud);
             ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
             ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
@@ -112,28 +109,30 @@ public final class AetherLibPlugin extends AetherPlugin {
                             );
                             return 1;
                         }))
-                        .then(Commands.literal("reload").executes(ctx -> {
-                            var source = ctx.getSource();
-                            reloadComponentsAsync().whenComplete((report, error) -> {
-                                if (error != null) {
-                                    source.sendRichFailure("<red>Reload error: " + error.getMessage() + "</red>");
-                                    return;
-                                }
-                                switch (report) {
-                                    case ReloadReport.Success ok -> source.sendRichSuccess(
-                                            "<green>AetherLib reloaded " + ok.reloadedCount() + " component(s) in "
-                                                    + (ok.elapsedNanos() / 1_000_000L) + "ms.</green>"
-                                    );
-                                    case ReloadReport.Failure fail -> source.sendRichFailure(
-                                            "<red>Reload failed at " + fail.phase() + ": " + String.join("; ", fail.errors()) + "</red>"
-                                    );
-                                }
-                            });
-                            return 1;
-                        }))
+                        .then(Commands.literal("reload").executes(ctx -> executeReloadCommand(ctx.getSource())))
                         .build(),
                 "AetherLib V3 diagnostics and reload"
         ));
+    }
+
+    private int executeReloadCommand(io.papermc.paper.command.brigadier.CommandSourceStack source) {
+        reloadComponentsAsync().whenComplete((report, error) -> {
+            if (error != null) {
+                source.sendRichFailure("<red>Reload error: " + MiniMessage.miniMessage().escapeTags(String.valueOf(error.getMessage())) + "</red>");
+                return;
+            }
+            switch (report) {
+                case ReloadReport.Success ok -> source.sendRichSuccess(
+                        "<green>AetherLib reloaded " + ok.reloadedCount() + " component(s) in " + (ok.elapsedNanos() / 1_000_000L) + "ms.</green>"
+                );
+                case ReloadReport.Failure fail -> {
+                    String safePhase = MiniMessage.miniMessage().escapeTags(fail.phase());
+                    String safeMsg = MiniMessage.miniMessage().escapeTags(String.join("; ", fail.errors()));
+                    source.sendRichFailure("<red>Reload failed at " + safePhase + ": " + safeMsg + "</red>");
+                }
+            }
+        });
+        return 1;
     }
 
     private static String formatHookSummary() {

@@ -26,7 +26,7 @@ import java.util.zip.CRC32;
 public final class CompiledPackCache {
 
     private static final int MAGIC = 0x41455448; // "AETH"
-    private static final int FORMAT_VERSION = 1;
+    private static final int FORMAT_VERSION = 2;
     private static final int HEADER_BYTES = 24;
 
     /** Single persisted entry record keyed by normalized relative path. */
@@ -69,18 +69,27 @@ public final class CompiledPackCache {
         }
     }
 
-    /** Atomically serializes {@code entries} with CRC32 integrity header to {@code cacheFile}. */
-    public static <T> boolean saveAtomic(Path cacheFile, PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) {
+    /** Stages an encoded CRC32-protected snapshot into a temp file ready for O(1) commit via {@link AtomicFiles#commitStaged}. */
+    public static <T> @Nullable Path stageAtomic(Path cacheFile, PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) {
         Objects.requireNonNull(cacheFile, "cacheFile");
         Objects.requireNonNull(codec, "codec");
         Objects.requireNonNull(entries, "entries");
         try {
-            byte[] payload = encodePayload(codec, entries);
-            long checksum = crc32(payload, 0, payload.length);
-            byte[] full = encodeFrame(codec.schemaVersion(), payload, checksum);
-            AtomicFiles.writeAtomic(cacheFile, full);
+            return AtomicFiles.stageTemp(cacheFile, encodeSingleBuffer(codec, entries));
+        } catch (IOException ex) {
+            return null;
+        }
+    }
+
+    /** Atomically serializes {@code entries} with CRC32 integrity header to {@code cacheFile}. */
+    public static <T> boolean saveAtomic(Path cacheFile, PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) {
+        Path staged = stageAtomic(cacheFile, codec, entries);
+        if (staged == null) return false;
+        try {
+            AtomicFiles.commitStaged(staged, cacheFile);
             return true;
         } catch (IOException ex) {
+            AtomicFiles.deleteQuietly(staged);
             return false;
         }
     }
@@ -98,8 +107,8 @@ public final class CompiledPackCache {
             if (count < 0) return Map.of();
             Map<String, SnapshotEntry<T>> result = new LinkedHashMap<>(Math.min(count, 16_384));
             for (int i = 0; i < count; i++) {
-                String rel = in.readUTF();
-                String id = in.readUTF();
+                String rel = PackCodec.readString(in);
+                String id = PackCodec.readString(in);
                 long mtime = in.readLong();
                 long size = in.readLong();
                 T val = in.readBoolean() ? codec.read(in) : null;
@@ -109,13 +118,14 @@ public final class CompiledPackCache {
         }
     }
 
-    private static <T> byte[] encodePayload(PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(256, entries.size() * 64));
+    private static <T> byte[] encodeSingleBuffer(PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) throws IOException {
+        PatchableByteArrayOutputStream baos = new PatchableByteArrayOutputStream(HEADER_BYTES + Math.max(256, entries.size() * 64));
+        baos.reserveHeader(HEADER_BYTES);
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeInt(entries.size());
             for (SnapshotEntry<T> entry : entries) {
-                out.writeUTF(entry.relativePath());
-                out.writeUTF(entry.entryId());
+                PackCodec.writeString(out, entry.relativePath());
+                PackCodec.writeString(out, entry.entryId());
                 out.writeLong(entry.lastModifiedMillis());
                 out.writeLong(entry.size());
                 if (entry.value() != null) {
@@ -126,20 +136,32 @@ public final class CompiledPackCache {
                 }
             }
         }
-        return baos.toByteArray();
+        int totalLen = baos.size();
+        int payloadLen = totalLen - HEADER_BYTES;
+        byte[] raw = baos.rawBuffer();
+        long checksum = crc32(raw, HEADER_BYTES, payloadLen);
+        putIntBE(raw, 0, MAGIC);
+        putIntBE(raw, 4, FORMAT_VERSION);
+        putIntBE(raw, 8, codec.schemaVersion());
+        putIntBE(raw, 12, payloadLen);
+        putLongBE(raw, 16, checksum);
+        return raw.length == totalLen ? raw : java.util.Arrays.copyOf(raw, totalLen);
     }
 
-    private static byte[] encodeFrame(int schemaVersion, byte[] payload, long checksum) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(HEADER_BYTES + payload.length);
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeInt(MAGIC);
-            out.writeInt(FORMAT_VERSION);
-            out.writeInt(schemaVersion);
-            out.writeInt(payload.length);
-            out.writeLong(checksum);
-            out.write(payload);
-        }
-        return baos.toByteArray();
+    private static void putIntBE(byte[] b, int off, int v) {
+        b[off] = (byte) (v >>> 24); b[off + 1] = (byte) (v >>> 16);
+        b[off + 2] = (byte) (v >>> 8); b[off + 3] = (byte) v;
+    }
+
+    private static void putLongBE(byte[] b, int off, long v) {
+        putIntBE(b, off, (int) (v >>> 32));
+        putIntBE(b, off + 4, (int) v);
+    }
+
+    private static final class PatchableByteArrayOutputStream extends ByteArrayOutputStream {
+        PatchableByteArrayOutputStream(int capacity) { super(capacity); }
+        void reserveHeader(int bytes) { this.count = bytes; }
+        byte[] rawBuffer() { return this.buf; }
     }
 
     private static long crc32(byte[] data, int offset, int length) {

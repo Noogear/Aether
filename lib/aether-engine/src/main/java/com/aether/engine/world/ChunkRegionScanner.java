@@ -6,6 +6,7 @@ import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
@@ -93,11 +94,12 @@ public final class ChunkRegionScanner {
                 originX - x0, originY - y0, originZ - z0
         );
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        Reference2ObjectOpenHashMap<BlockState, String> stateCache = new Reference2ObjectOpenHashMap<>(64);
         for (int cx = x0 >> 4; cx <= (x1 >> 4); cx++) {
             for (int cz = z0 >> 4; cz <= (z1 >> 4); cz++) {
                 TickThread.ensureTickThread(level, cx, cz, "ChunkRegionScanner#captureRegion must run on region tick thread");
                 LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
-                if (chunk != null) captureChunkSlice(level, chunk, cursor, x0, y0, z0, x1, y1, z1, builder);
+                if (chunk != null) captureChunkSlice(level, chunk, cursor, stateCache, x0, y0, z0, x1, y1, z1, builder);
             }
         }
         return builder.build();
@@ -127,6 +129,7 @@ public final class ChunkRegionScanner {
 
     private static void captureChunkSlice(
             ServerLevel level, LevelChunk chunk, BlockPos.MutableBlockPos cursor,
+            Reference2ObjectOpenHashMap<BlockState, String> stateCache,
             int x0, int y0, int z0, int x1, int y1, int z1, ChunkTemplate.Builder out
     ) {
         int chunkMinX = chunk.getPos().x() << 4, chunkMinZ = chunk.getPos().z() << 4;
@@ -138,12 +141,13 @@ public final class ChunkRegionScanner {
             if (secIdx < 0 || secIdx >= sections.length) continue;
             LevelChunkSection section = sections[secIdx];
             if (section == null || section.hasOnlyAir()) continue;
-            captureSectionRow(level, chunk, section, cursor, x0, y0, z0, y, sx0, sx1, sz0, sz1, out);
+            captureSectionRow(level, chunk, section, cursor, stateCache, x0, y0, z0, y, sx0, sx1, sz0, sz1, out);
         }
     }
 
     private static void captureSectionRow(
             ServerLevel level, LevelChunk chunk, LevelChunkSection section, BlockPos.MutableBlockPos cursor,
+            Reference2ObjectOpenHashMap<BlockState, String> stateCache,
             int x0, int y0, int z0, int y, int sx0, int sx1, int sz0, int sz1, ChunkTemplate.Builder out
     ) {
         int ly = y & 15;
@@ -151,7 +155,12 @@ public final class ChunkRegionScanner {
             for (int x = sx0; x <= sx1; x++) {
                 BlockState state = section.getBlockState(x & 15, ly, z & 15);
                 if (state.isAir()) continue;
-                out.set(x - x0, y - y0, z - z0, CraftBlockData.createData(state).getAsString());
+                String serialized = stateCache.get(state);
+                if (serialized == null) {
+                    serialized = CraftBlockData.createData(state).getAsString();
+                    stateCache.put(state, serialized);
+                }
+                out.set(x - x0, y - y0, z - z0, serialized);
                 if (state.hasBlockEntity()) {
                     cursor.set(x, y, z);
                     BlockEntity be = chunk.getBlockEntity(cursor);

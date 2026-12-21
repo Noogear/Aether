@@ -64,11 +64,14 @@ public record DatabaseConfig(
                 yield new DatabaseConfig(SqlDialect.POSTGRESQL, url, section.string("username", "postgres"),
                         section.string("password", ""), readPool, timeoutMs, poolName);
             }
-            default -> {
+            case "SQLITE" -> {
                 Path file = dataDir.resolve(section.string("file", defaultFileName));
                 yield new DatabaseConfig(SqlDialect.SQLITE, "jdbc:sqlite:" + file.toAbsolutePath(),
                         null, null, readPool, timeoutMs, poolName);
             }
+            default -> throw new IllegalArgumentException(
+                    "Unsupported database type '" + rawType + "' (expected sqlite, mariadb, mysql, or postgresql)"
+            );
         };
     }
 }

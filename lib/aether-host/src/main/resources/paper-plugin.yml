@@ -8,3 +8,25 @@ load: STARTUP
 description: 'Aether V3 Native Platform Engine & Gameplay Foundation'
 authors:
   - Aether
+dependencies:
+  server:
+    Vault:
+      load: OMIT
+      required: false
+      join-classpath: true
+    CraftEngine:
+      load: OMIT
+      required: false
+      join-classpath: true
+    PlaceholderAPI:
+      load: OMIT
+      required: false
+      join-classpath: true
+    LuckPerms:
+      load: OMIT
+      required: false
+      join-classpath: true
+    BlueMap:
+      load: OMIT
+      required: false
+      join-classpath: true

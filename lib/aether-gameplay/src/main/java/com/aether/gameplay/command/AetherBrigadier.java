@@ -19,7 +19,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -62,16 +61,11 @@ public final class AetherBrigadier {
         return stack -> stack.getSender() instanceof Player && stack.getSender().hasPermission(permission);
     }
 
-    /** Prefix-filtered case-insensitive suggestion provider without Stream allocation. */
+    /** Prefix-filtered case-insensitive suggestion provider without Stream or lower-case string allocation. */
     public static SuggestionProvider<CommandSourceStack> suggestStrings(Supplier<Iterable<String>> values) {
         Objects.requireNonNull(values, "values");
         return (context, builder) -> {
-            String remaining = builder.getRemainingLowerCase();
-            for (String candidate : values.get()) {
-                if (candidate != null && candidate.toLowerCase(Locale.ROOT).startsWith(remaining)) {
-                    builder.suggest(candidate);
-                }
-            }
+            suggestFiltered(values.get(), builder);
             return builder.buildFuture();
         };
     }
@@ -113,27 +107,33 @@ public final class AetherBrigadier {
 
         @Override
         public <S> CompletableFuture<Suggestions> listSuggestions(CommandContext<S> ctx, SuggestionsBuilder builder) {
-            String remaining = builder.getRemainingLowerCase();
-            for (String candidate : suggestions.get()) {
-                if (candidate != null && candidate.toLowerCase(Locale.ROOT).startsWith(remaining)) {
-                    builder.suggest(candidate);
-                }
-            }
+            suggestFiltered(suggestions.get(), builder);
             return builder.buildFuture();
         }
     }
 
-    /** Online player name suggestions for cold interactive Brigadier tab-completion. */
+    /** Online player name suggestions respecting vanish visibility ({@link Player#canSee(Player)}). */
     public static SuggestionProvider<CommandSourceStack> suggestOnlinePlayers() {
         return (context, builder) -> {
-            String remaining = builder.getRemainingLowerCase();
+            String remaining = builder.getRemaining();
+            Player viewer = context.getSource().getSender() instanceof Player p ? p : null;
             for (Player player : Bukkit.getOnlinePlayers()) {
+                if (viewer != null && !viewer.canSee(player)) continue;
                 String name = player.getName();
-                if (name.toLowerCase(Locale.ROOT).startsWith(remaining)) {
-                    builder.suggest(name);
-                }
+                if (startsWithIgnoreCase(name, remaining)) builder.suggest(name);
             }
             return builder.buildFuture();
         };
+    }
+
+    private static void suggestFiltered(Iterable<String> values, SuggestionsBuilder builder) {
+        String remaining = builder.getRemaining();
+        for (String candidate : values) {
+            if (candidate != null && startsWithIgnoreCase(candidate, remaining)) builder.suggest(candidate);
+        }
+    }
+
+    private static boolean startsWithIgnoreCase(String candidate, String prefix) {
+        return candidate.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 }

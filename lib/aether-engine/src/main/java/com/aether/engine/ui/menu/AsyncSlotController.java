@@ -3,6 +3,8 @@ package com.aether.engine.ui.menu;
 import com.aether.engine.runtime.AetherScheduler;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -16,6 +18,8 @@ import java.util.function.Consumer;
  * the resolved {@link ItemStack} safely on the viewer's entity tick thread.
  */
 final class AsyncSlotController {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(AsyncSlotController.class);
 
     interface EntityDispatch {
         void run(Runnable task);
@@ -71,9 +75,11 @@ final class AsyncSlotController {
             session.updateSlot(slot, placeholder);
         }
         future.whenComplete((resolved, error) -> {
-            if (error != null || session.isClosed() || generations.get(slot) != token) {
+            if (error != null) {
+                LOGGER.warn("Async menu slot {} failed to resolve", slot, error);
                 return;
             }
+            if (session.isClosed() || generations.get(slot) != token) return;
             dispatch.run(() -> {
                 if (session.isClosed() || generations.get(slot) != token) {
                     return;

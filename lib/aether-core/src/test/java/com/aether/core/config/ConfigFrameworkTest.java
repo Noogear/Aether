@@ -421,7 +421,7 @@ final class ConfigFrameworkTest {
                 Path p = sub.resolve(String.format("e-%03d.yml", f));
                 String content = (s == 0 && f == 0)
                         ? "label: \"${COLD_ENV_TEST:env-default}\"\nval: 777\n"
-                        : "label: \"static-" + s + "-" + f + "\"\nval: " + (s * 125 + f) + "\n";
+                        : "label: \"$price-" + s + "-" + f + "\"\nval: " + (s * 125 + f) + "\n";
                 Files.writeString(p, content, StandardCharsets.UTF_8);
                 Files.setLastModifiedTime(p, oldTime);
             }
@@ -458,7 +458,7 @@ final class ConfigFrameworkTest {
             assertEquals(999, boot2.lastCacheHits());
             assertEquals(1, boot2.lastParsedFiles());
             assertEquals("env-default", boot2.find("s0/e-000").label());
-            assertEquals(new PackItem("static-7-124", 999), boot2.find("s7/e-124"));
+            assertEquals(new PackItem("$price-7-124", 999), boot2.find("s7/e-124"));
 
             // 3. Corrupted cache file (CRC32 mismatch) falls back gracefully without crashing
             byte[] corrupted = Files.readAllBytes(cacheFile);

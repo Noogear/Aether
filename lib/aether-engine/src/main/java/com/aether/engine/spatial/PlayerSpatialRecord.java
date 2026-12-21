@@ -79,6 +79,7 @@ final class PlayerSpatialRecord {
     }
 
     void seedFromMoonrise(ServerPlayer sp) {
+        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return;
         RegionizedPlayerChunkLoader.PlayerChunkLoaderData loader = sp.moonrise$getChunkLoader();
         if (loader == null) return;
         LongOpenHashSet sent = loader.getSentChunksRaw();
@@ -92,18 +93,27 @@ final class PlayerSpatialRecord {
     double resolveX(@Nullable Player fallback) {
         double cached = this.x;
         if (!Double.isNaN(cached)) return cached;
-        return fallback instanceof CraftPlayer craft ? craft.getHandle().getX() : Double.NaN;
+        if (fallback instanceof CraftPlayer craft) {
+            ServerPlayer sp = craft.getHandle();
+            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getX();
+        }
+        return Double.NaN;
     }
 
     double resolveZ(@Nullable Player fallback) {
         double cached = this.z;
         if (!Double.isNaN(cached)) return cached;
-        return fallback instanceof CraftPlayer craft ? craft.getHandle().getZ() : Double.NaN;
+        if (fallback instanceof CraftPlayer craft) {
+            ServerPlayer sp = craft.getHandle();
+            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getZ();
+        }
+        return Double.NaN;
     }
 
     static boolean moonriseHasSentChunk(@Nullable Player player, UUID worldId, long chunkKey) {
         if (!(player instanceof CraftPlayer craft)) return false;
         ServerPlayer sp = craft.getHandle();
+        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return false;
         if (!worldId.equals(sp.level().uuid)) return false;
         RegionizedPlayerChunkLoader.PlayerChunkLoaderData loader = sp.moonrise$getChunkLoader();
         return loader != null && loader.getSentChunksRaw() != null && loader.getSentChunksRaw().contains(chunkKey);

@@ -227,6 +227,9 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
             }
         } catch (Throwable failure) {
             close();
+            if (failure instanceof Error err) {
+                throw err;
+            }
             if (failure instanceof RuntimeException runtime) {
                 throw runtime;
             }

@@ -9,7 +9,6 @@ import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.spatial.NearbyPlayerQuery;
 import com.aether.engine.spatial.PlayerSpatialService;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.kyori.adventure.text.Component;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -18,6 +17,11 @@ import net.minecraft.network.protocol.game.VecDelta;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.world.WorldUnloadEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -35,7 +39,7 @@ import java.util.function.ToIntFunction;
  * main-thread {@code PlayerMoveEvent} intrusion and full Folia concurrency safety.
  */
 @ThreadSafe
-public final class SceneEngine implements AutoCloseable {
+public final class SceneEngine implements Listener, AutoCloseable {
 
     public static final double DEFAULT_VIEW_RADIUS = 48.0D;
 
@@ -113,8 +117,18 @@ public final class SceneEngine implements AutoCloseable {
     public int activeSceneCount() { return activeScenes.size(); }
     public int trackedPlayerCount() { return spatialService.trackedPlayerCount(); }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onWorldUnload(WorldUnloadEvent event) {
+        UUID worldId = event.getWorld().getUID();
+        for (ManagedScene scene : activeScenes) {
+            if (worldId.equals(scene.worldId())) scene.close();
+        }
+        tracker.removeWorld(worldId);
+    }
+
     @Override
     public void close() {
+        HandlerList.unregisterAll(this);
         spatial.removeInternalObserver(tracker);
         for (ManagedScene scene : List.copyOf(activeScenes)) scene.close();
         tracker.clear();
@@ -149,7 +163,7 @@ public final class SceneEngine implements AutoCloseable {
         for (ManagedScene.ViewerEntry entry : drained) {
             tracker.unrecordVisibleScene(entry.playerId(), scene);
         }
-        delivery.broadcastSingle(drained, SceneMetadataCodec.buildRemovePacket(new IntArrayList(scene.rawEntityIds())), false);
+        delivery.broadcastSingle(drained, SceneMetadataCodec.buildRemovePacket(scene.rawEntityIds()), false);
     }
 
     void ensureWorldTickThread(World world, double x, double z) {

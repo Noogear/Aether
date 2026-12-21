@@ -1,0 +1,58 @@
+plugins {
+    id("com.aether.java25")
+}
+
+dependencies {
+    implementation(project(":lib:aether-core"))
+    implementation(project(":lib:aether-engine"))
+    implementation(project(":lib:aether-gameplay"))
+    implementation(libs.paper.api)
+    implementation(libs.fastutil)
+    implementation(libs.caffeine)
+    implementation(libs.snakeyaml)
+    implementation(libs.netty.buffer)
+    implementation(libs.netty.common)
+    implementation(libs.slf4j.api)
+    implementation(libs.jmh.core)
+    annotationProcessor(libs.jmh.annprocess)
+}
+
+// JMH annotation-processor generated stubs emit minor lint notices under -Xlint:all
+tasks.withType<JavaCompile>().configureEach {
+    options.compilerArgs.remove("-Werror")
+}
+
+val jmhReportFile = layout.buildDirectory.file("reports/jmh/results.json")
+
+val runJmhBenchmarks by tasks.registering(JavaExec::class) {
+    group = "benchmark"
+    description = "Executes Aether V3 L4 JMH + -prof gc microbenchmark suite and writes JSON report."
+    dependsOn(tasks.named("classes"))
+    mainClass.set("org.openjdk.jmh.Main")
+    classpath = sourceSets.main.get().runtimeClasspath
+    doFirst {
+        jmhReportFile.get().asFile.parentFile.mkdirs()
+    }
+    val includePattern = providers.gradleProperty("jmhIncludes").orElse("com.aether.benchmarks..*")
+    args(
+        includePattern.get(),
+        "-rf", "json",
+        "-rff", jmhReportFile.get().asFile.absolutePath,
+        "-prof", "gc",
+        "-foe", "true",
+    )
+}
+
+tasks.register<Exec>("verifyJmhBudgets") {
+    group = "benchmark"
+    description = "Runs JMH benchmarks and enforces BENCH-01/02/03 budgets via check-jmh-budget.mjs."
+    dependsOn(runJmhBenchmarks)
+    val workspaceRoot = rootProject.projectDir.parentFile
+    workingDir = workspaceRoot
+    commandLine(
+        "node",
+        "scripts/guard/check-jmh-budget.mjs",
+        "--current", jmhReportFile.get().asFile.absolutePath,
+        "--baseline", "governance/benchmarks/baseline.json",
+    )
+}

@@ -91,7 +91,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         this.lastDiagnostics = new AtomicReference<>(initial.diagnostics());
         this.lastCacheHits = initial.cacheHits();
         this.lastParsedFiles = initial.parsedFiles();
-        persistDiskCacheIfNeeded(initial);
+        commitStagedCache(stageDiskCacheIfNeeded(initial));
         notifyAuxiliary(initial);
     }
 
@@ -116,15 +116,19 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     @Override
     public Prepared prepareReload() {
         LoadOutcome<T> candidate = loadFresh();
-        return () -> {
-            current.set(candidate.entries());
-            cache.set(candidate.nextCache());
-            lastDiagnostics.set(candidate.diagnostics());
-            lastCacheHits = candidate.cacheHits();
-            lastParsedFiles = candidate.parsedFiles();
-            persistDiskCacheIfNeeded(candidate);
-            notifyAuxiliary(candidate);
-            if (onCommit != null) onCommit.accept(candidate.entries());
+        Path stagedCache = stageDiskCacheIfNeeded(candidate);
+        return new Prepared() {
+            @Override public void commit() {
+                current.set(candidate.entries());
+                cache.set(candidate.nextCache());
+                lastDiagnostics.set(candidate.diagnostics());
+                lastCacheHits = candidate.cacheHits();
+                lastParsedFiles = candidate.parsedFiles();
+                commitStagedCache(stagedCache);
+                notifyAuxiliary(candidate);
+                if (onCommit != null) onCommit.accept(candidate.entries());
+            }
+            @Override public void abort() { if (stagedCache != null) AtomicFiles.deleteQuietly(stagedCache); }
         };
     }
 
@@ -208,15 +212,21 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         cache.set(Collections.unmodifiableMap(hydrated));
     }
 
-    private void persistDiskCacheIfNeeded(LoadOutcome<T> outcome) {
-        if (!incrementalReload || compiledCacheFile == null || packCodec == null) return;
-        if (!outcome.diskDirty() && Files.isRegularFile(compiledCacheFile)) return;
+    private @Nullable Path stageDiskCacheIfNeeded(LoadOutcome<T> outcome) {
+        if (!incrementalReload || compiledCacheFile == null || packCodec == null) return null;
+        if (!outcome.diskDirty() && Files.isRegularFile(compiledCacheFile)) return null;
         List<SnapshotEntry<T>> snapshot = new ArrayList<>(outcome.nextCache().size());
         for (var e : outcome.nextCache().entrySet()) {
             CachedEntry<T> c = e.getValue();
             if (c.persistable()) snapshot.add(new SnapshotEntry<>(e.getKey(), c.entryId(), c.lastModifiedMillis(), c.size(), c.value()));
         }
-        CompiledPackCache.saveAtomic(compiledCacheFile, packCodec, snapshot);
+        return CompiledPackCache.stageAtomic(compiledCacheFile, packCodec, snapshot);
+    }
+
+    private void commitStagedCache(@Nullable Path stagedCache) {
+        if (stagedCache == null || compiledCacheFile == null) return;
+        try { AtomicFiles.commitStaged(stagedCache, compiledCacheFile); }
+        catch (java.io.IOException ignored) { AtomicFiles.deleteQuietly(stagedCache); }
     }
 
     private Map<String, YamlSync.SyncResult> syncDefaultPack() {
@@ -263,7 +273,6 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         public Builder<T> parallelism(int workers) { this.parallelism = Math.max(1, workers); return this; }
         public Builder<T> ioExecutor(@Nullable Executor executor) { this.ioExecutor = executor; return this; }
         public Builder<T> compiledCache(PackCodec<T> codec) { return compiledCache(directory.resolve(".cache/pack.bin"), codec); }
-
         public Builder<T> compiledCache(Path cacheFile, PackCodec<T> codec) {
             this.compiledCacheFile = Objects.requireNonNull(cacheFile, "cacheFile");
             this.packCodec = Objects.requireNonNull(codec, "codec");

@@ -8,6 +8,7 @@ import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.FieldModel;
 import java.lang.classfile.MethodModel;
+import java.lang.classfile.attribute.ExceptionsAttribute;
 import java.lang.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
 import java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute;
 import java.lang.classfile.attribute.SignatureAttribute;
@@ -323,33 +324,33 @@ public final class BytecodeArchGuard {
             exposed.add(internalToDot(iface.asInternalName()));
         }
         for (var attr : model.attributes()) {
-            if (attr instanceof SignatureAttribute sig) {
-                extractGenericRefs(sig.signature().stringValue(), exposed);
-            }
+            collectPublicAttrTypes(attr, exposed);
         }
         for (FieldModel field : model.fields()) {
             if (!isExternallyVisible(field.flags())) continue;
             addClassDesc(field.fieldTypeSymbol(), exposed);
-            for (var attr : field.attributes()) {
-                if (attr instanceof SignatureAttribute sig) {
-                    extractGenericRefs(sig.signature().stringValue(), exposed);
-                }
-            }
+            for (var attr : field.attributes()) collectPublicAttrTypes(attr, exposed);
         }
         for (MethodModel method : model.methods()) {
             if (!isExternallyVisible(method.flags())) continue;
             MethodTypeDesc desc = method.methodTypeSymbol();
             addClassDesc(desc.returnType(), exposed);
-            for (int i = 0; i < desc.parameterCount(); i++) {
-                addClassDesc(desc.parameterType(i), exposed);
-            }
-            for (var attr : method.attributes()) {
-                if (attr instanceof SignatureAttribute sig) {
-                    extractGenericRefs(sig.signature().stringValue(), exposed);
-                }
-            }
+            for (int i = 0; i < desc.parameterCount(); i++) addClassDesc(desc.parameterType(i), exposed);
+            for (var attr : method.attributes()) collectPublicAttrTypes(attr, exposed);
         }
         return exposed;
+    }
+
+    private static void collectPublicAttrTypes(java.lang.classfile.Attribute<?> attr, Set<String> exposed) {
+        if (attr instanceof SignatureAttribute sig) {
+            extractGenericRefs(sig.signature().stringValue(), exposed);
+        } else if (attr instanceof ExceptionsAttribute exAttr) {
+            for (ClassEntry ce : exAttr.exceptions()) exposed.add(internalToDot(ce.asInternalName()));
+        } else if (attr instanceof RuntimeVisibleAnnotationsAttribute vis) {
+            collectAnnotationNames(vis.annotations(), exposed);
+        } else if (attr instanceof RuntimeInvisibleAnnotationsAttribute invis) {
+            collectAnnotationNames(invis.annotations(), exposed);
+        }
     }
 
     private static boolean isExternallyVisible(AccessFlags flags) {

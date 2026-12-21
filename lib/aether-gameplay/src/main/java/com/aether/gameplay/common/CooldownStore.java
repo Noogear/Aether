@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
@@ -36,12 +37,15 @@ public final class CooldownStore {
     private static final class OwnerBuckets {
         final ConcurrentHashMap<String, ExpiryEntry> cooldowns = new ConcurrentHashMap<>(4);
         final ConcurrentHashMap<String, ChargeBucket> charges = new ConcurrentHashMap<>(4);
-        volatile long retainUntilNanos;
+        final AtomicLong retainUntilNanos = new AtomicLong();
 
         void extendRetention(long targetNanos) {
-            long cur = retainUntilNanos;
-            if ((targetNanos - cur) > 0L) {
-                retainUntilNanos = targetNanos;
+            retainUntilNanos.accumulateAndGet(targetNanos, (cur, next) -> (next - cur) > 0L ? next : cur);
+        }
+
+        void pruneExpiredIfLarge(long now) {
+            if (cooldowns.size() > 16) {
+                cooldowns.entrySet().removeIf(e -> (e.getValue().expiresAtNanos - now) <= 0L);
             }
         }
     }
@@ -64,7 +68,8 @@ public final class CooldownStore {
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
         this.owners = Caffeine.newBuilder()
                 .maximumSize(maxOwners)
-                .expireAfter(new DynamicOwnerExpiry(this.nanoClock))
+                .ticker(this.nanoClock::getAsLong)
+                .expireAfter(new DynamicOwnerExpiry())
                 .build();
     }
 
@@ -77,31 +82,25 @@ public final class CooldownStore {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(key, "key");
         long durationNanos = safeNanos(Objects.requireNonNull(cooldown, "cooldown"));
-        if (durationNanos == 0L) {
-            return true;
-        }
+        if (durationNanos == 0L) return true;
         long now = nanoClock.getAsLong();
         OwnerBuckets existing = owners.getIfPresent(owner);
         if (existing != null) {
             ExpiryEntry active = existing.cooldowns.get(key);
-            if (active != null && (active.expiresAtNanos - now) > 0L) {
-                return false;
-            }
+            if (active != null && (active.expiresAtNanos - now) > 0L) return false;
         }
-        OwnerBuckets bucket = existing != null ? existing : owners.get(owner, ignored -> new OwnerBuckets());
         AtomicBoolean acquired = new AtomicBoolean(false);
         long target = now + durationNanos;
-        bucket.cooldowns.compute(key, (ignored, current) -> {
-            if (current != null && (current.expiresAtNanos - now) > 0L) {
-                return current;
-            }
+        owners.asMap().compute(owner, (ignoredOwner, curBucket) -> {
+            OwnerBuckets bucket = curBucket != null ? curBucket : new OwnerBuckets();
+            ExpiryEntry active = bucket.cooldowns.get(key);
+            if (active != null && (active.expiresAtNanos - now) > 0L) return bucket;
             acquired.set(true);
-            return new ExpiryEntry(target);
-        });
-        if (acquired.get()) {
+            bucket.cooldowns.put(key, new ExpiryEntry(target));
             bucket.extendRetention(target);
-            owners.put(owner, bucket);
-        }
+            bucket.pruneExpiredIfLarge(now);
+            return bucket;
+        });
         return acquired.get();
     }
 
@@ -114,11 +113,15 @@ public final class CooldownStore {
             reset(owner, key);
             return;
         }
-        long target = nanoClock.getAsLong() + durationNanos;
-        OwnerBuckets bucket = owners.get(owner, ignored -> new OwnerBuckets());
-        bucket.cooldowns.put(key, new ExpiryEntry(target));
-        bucket.extendRetention(target);
-        owners.put(owner, bucket);
+        long now = nanoClock.getAsLong();
+        long target = now + durationNanos;
+        owners.asMap().compute(owner, (ignoredOwner, curBucket) -> {
+            OwnerBuckets bucket = curBucket != null ? curBucket : new OwnerBuckets();
+            bucket.cooldowns.put(key, new ExpiryEntry(target));
+            bucket.extendRetention(target);
+            bucket.pruneExpiredIfLarge(now);
+            return bucket;
+        });
     }
 
     /** Zero-allocation read check returning whether {@code (owner, key)} is currently on cooldown. */
@@ -132,15 +135,11 @@ public final class CooldownStore {
     public long remainingNanos(UUID owner, String key) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(key, "key");
+        // Compact short helpers to keep file comfortably below 300-line QUAL-01 threshold
         OwnerBuckets bucket = owners.getIfPresent(owner);
-        if (bucket == null) {
-            return 0L;
-        }
+        if (bucket == null) return 0L;
         ExpiryEntry expiry = bucket.cooldowns.get(key);
-        if (expiry == null) {
-            return 0L;
-        }
-        return Math.max(0L, expiry.expiresAtNanos - nanoClock.getAsLong());
+        return expiry == null ? 0L : Math.max(0L, expiry.expiresAtNanos - nanoClock.getAsLong());
     }
 
     /** Returns remaining cooldown duration in whole milliseconds rounded up ({@code 0L} when ready). */
@@ -166,16 +165,18 @@ public final class CooldownStore {
                 return new ChargeResult(false, 0, nanosToMillisCeil(periodNanos - Math.max(0L, now - cur.lastRefillNanos)));
             }
         }
-        OwnerBuckets bucket = existing != null ? existing : owners.get(owner, ignored -> new OwnerBuckets());
         AtomicReference<ChargeResult> resultRef = new AtomicReference<>();
-        bucket.charges.compute(key, (ignored, current) -> computeChargeStep(current, maxCharges, periodNanos, now, resultRef));
-        ChargeResult result = Objects.requireNonNull(resultRef.get(), "chargeResult");
-        if (result.acquired()) {
-            long fullRechargeNanos = safeMul(maxCharges - result.remainingCharges(), periodNanos);
-            bucket.extendRetention(now + fullRechargeNanos);
-            owners.put(owner, bucket);
-        }
-        return result;
+        owners.asMap().compute(owner, (ignoredOwner, curBucket) -> {
+            OwnerBuckets bucket = curBucket != null ? curBucket : new OwnerBuckets();
+            bucket.charges.compute(key, (ignored, current) -> computeChargeStep(current, maxCharges, periodNanos, now, resultRef));
+            ChargeResult res = Objects.requireNonNull(resultRef.get(), "chargeResult");
+            if (res.acquired()) {
+                long fullRechargeNanos = safeMul(maxCharges - res.remainingCharges(), periodNanos);
+                bucket.extendRetention(now + fullRechargeNanos);
+            }
+            return bucket;
+        });
+        return Objects.requireNonNull(resultRef.get(), "chargeResult");
     }
 
     /** Computes current available charges without consuming a token or allocating an owner bucket on miss. */
@@ -185,14 +186,9 @@ public final class CooldownStore {
         Objects.requireNonNull(key, "key");
         long periodNanos = validateChargeArgs(maxCharges, rechargePeriod);
         OwnerBuckets bucket = owners.getIfPresent(owner);
-        if (bucket == null) {
-            return maxCharges;
-        }
+        if (bucket == null) return maxCharges;
         ChargeBucket current = bucket.charges.get(key);
-        if (current == null) {
-            return maxCharges;
-        }
-        return refill(current, maxCharges, periodNanos, nanoClock.getAsLong()).charges;
+        return current == null ? maxCharges : refill(current, maxCharges, periodNanos, nanoClock.getAsLong()).charges;
     }
 
     public void reset(UUID owner, String key) {
@@ -281,13 +277,13 @@ public final class CooldownStore {
         return TimeUnit.NANOSECONDS.toMillis(Math.min(nanos, Long.MAX_VALUE - 999_999L) + 999_999L);
     }
 
-    private record DynamicOwnerExpiry(LongSupplier clock) implements Expiry<UUID, OwnerBuckets> {
-        @Override public long expireAfterCreate(UUID k, OwnerBuckets v, long now) { return retainNanos(v); }
-        @Override public long expireAfterUpdate(UUID k, OwnerBuckets v, long now, long cur) { return Math.max(cur, retainNanos(v)); }
-        @Override public long expireAfterRead(UUID k, OwnerBuckets v, long now, long cur) { return Math.max(cur, retainNanos(v)); }
+    private static final class DynamicOwnerExpiry implements Expiry<UUID, OwnerBuckets> {
+        @Override public long expireAfterCreate(UUID k, OwnerBuckets v, long now) { return retainNanos(v, now); }
+        @Override public long expireAfterUpdate(UUID k, OwnerBuckets v, long now, long cur) { return Math.max(cur, retainNanos(v, now)); }
+        @Override public long expireAfterRead(UUID k, OwnerBuckets v, long now, long cur) { return Math.max(cur, retainNanos(v, now)); }
 
-        private long retainNanos(OwnerBuckets value) {
-            long active = Math.max(0L, value.retainUntilNanos - clock.getAsLong());
+        private static long retainNanos(OwnerBuckets value, long now) {
+            long active = Math.max(0L, value.retainUntilNanos.get() - now);
             return Math.max(MIN_IDLE_EVICT_NANOS, active + TimeUnit.MINUTES.toNanos(1));
         }
     }

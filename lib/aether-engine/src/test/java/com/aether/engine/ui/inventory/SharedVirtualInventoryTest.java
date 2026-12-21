@@ -94,5 +94,14 @@ final class SharedVirtualInventoryTest {
             assertEquals(2, frozenCount.get());
             regB.close();
         }
+
+        // Large virtual vault (>54 slots) and bounded slice insertion never spill across pages
+        var vault = new SharedVirtualInventory(120);
+        assertEquals(0, vault.insertNmsSliceForTest(54, 2, diamond, 128));
+        assertTrue(vault.getNmsForTest(53).isEmpty());
+        assertEquals(64, vault.getNmsForTest(54).getCount());
+        assertEquals(64, vault.getNmsForTest(55).getCount());
+        assertTrue(vault.getNmsForTest(56).isEmpty());
+        assertEquals(10, vault.insertNmsSliceForTest(54, 2, diamond, 10));
     }
 }

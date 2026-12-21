@@ -4,7 +4,6 @@ import com.aether.core.contract.ThreadContracts.AsyncOnly;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import org.jspecify.annotations.Nullable;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -24,9 +23,11 @@ public final class DatabasePool implements AutoCloseable {
 
     private static final String MIGRATION_TABLE_DDL = """
             CREATE TABLE IF NOT EXISTS aether_schema_migrations (
-                version     INTEGER PRIMARY KEY,
-                description TEXT    NOT NULL,
-                applied_ms  INTEGER NOT NULL
+                namespace   VARCHAR(128) NOT NULL,
+                version     INTEGER      NOT NULL,
+                description TEXT         NOT NULL,
+                applied_ms  BIGINT       NOT NULL,
+                PRIMARY KEY (namespace, version)
             )
             """;
 
@@ -41,7 +42,12 @@ public final class DatabasePool implements AutoCloseable {
         this.io = Objects.requireNonNull(io, "io");
         if (config.dialect() == SqlDialect.SQLITE) {
             this.writePool = new HikariDataSource(buildSqliteConfig(config, false));
-            this.readPool = new HikariDataSource(buildSqliteConfig(config, true));
+            try {
+                this.readPool = new HikariDataSource(buildSqliteConfig(config, true));
+            } catch (Throwable failure) {
+                this.writePool.close();
+                throw failure;
+            }
             this.separateReadPool = true;
         } else {
             this.writePool = new HikariDataSource(buildNetworkConfig(config));
@@ -92,13 +98,21 @@ public final class DatabasePool implements AutoCloseable {
         return io.supply(() -> read(work));
     }
 
-    /** Executes pending forward migrations atomically and idempotently in ascending version order. */
+    /** Executes pending forward migrations atomically for this pool's default namespace. */
     public int migrate(List<SchemaMigration> migrations) {
+        return migrate(config.poolName(), migrations);
+    }
+
+    /** Executes pending forward migrations atomically and idempotently under {@code namespace}. */
+    public int migrate(String namespace, List<SchemaMigration> migrations) {
+        Objects.requireNonNull(namespace, "namespace");
         Objects.requireNonNull(migrations, "migrations");
+        String trimmed = namespace.strip();
+        if (trimmed.isEmpty()) throw new IllegalArgumentException("Migration namespace must not be blank");
         List<SchemaMigration> ordered = migrations.stream()
                 .sorted(Comparator.comparingInt(SchemaMigration::version))
                 .toList();
-        return writeTransaction(session -> applyMigrations(session, ordered));
+        return writeTransaction(session -> applyMigrations(session, trimmed, ordered));
     }
 
     @Override
@@ -109,27 +123,24 @@ public final class DatabasePool implements AutoCloseable {
         writePool.close();
     }
 
-    private static int applyMigrations(SqlSession session, List<SchemaMigration> ordered) {
+    private static int applyMigrations(SqlSession session, String namespace, List<SchemaMigration> ordered) {
         session.execute(MIGRATION_TABLE_DDL);
         Integer current = session.queryOne(
-                "SELECT COALESCE(MAX(version), 0) FROM aether_schema_migrations",
-                SqlSession.ParamBinder.NONE,
+                "SELECT COALESCE(MAX(version), 0) FROM aether_schema_migrations WHERE namespace = ?",
+                params -> params.setString(1, namespace),
                 row -> row.getInt(1)
         );
         int appliedVersion = current != null ? current : 0;
         int executed = 0;
         for (SchemaMigration migration : ordered) {
-            if (migration.version() <= appliedVersion) {
-                continue;
-            }
-            for (String stmt : migration.statements()) {
-                session.execute(stmt);
-            }
+            if (migration.version() <= appliedVersion) continue;
+            for (String stmt : migration.statements()) session.execute(stmt);
             session.update(
-                    "INSERT INTO aether_schema_migrations (version, description, applied_ms) VALUES (?, ?, ?)",
-                    params -> params.setInt(1, migration.version())
-                            .setString(2, migration.description())
-                            .setLong(3, System.currentTimeMillis())
+                    "INSERT INTO aether_schema_migrations (namespace, version, description, applied_ms) VALUES (?, ?, ?, ?)",
+                    params -> params.setString(1, namespace)
+                            .setInt(2, migration.version())
+                            .setString(3, migration.description())
+                            .setLong(4, System.currentTimeMillis())
             );
             appliedVersion = migration.version();
             executed++;
@@ -140,22 +151,37 @@ public final class DatabasePool implements AutoCloseable {
     private static <T> T runTransaction(Connection conn, SqlSession.SqlWork<T> work) throws SQLException {
         boolean previousAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
+        Throwable primary = null;
         try {
             T result = work.execute(new SqlSession(conn));
             conn.commit();
             return result;
         } catch (Throwable failure) {
-            try {
-                conn.rollback();
-            } catch (SQLException rollbackFailure) {
-                failure.addSuppressed(rollbackFailure);
-            }
+            primary = failure;
+            rollbackQuietly(conn, failure);
             if (failure instanceof SQLException sqlEx) throw sqlEx;
             if (failure instanceof RuntimeException runtime) throw runtime;
             if (failure instanceof Error error) throw error;
             throw new IllegalStateException("Transaction failed", failure);
         } finally {
-            conn.setAutoCommit(previousAutoCommit);
+            restoreAutoCommit(conn, previousAutoCommit, primary);
+        }
+    }
+
+    private static void rollbackQuietly(Connection conn, Throwable primary) {
+        try {
+            conn.rollback();
+        } catch (SQLException rollbackFailure) {
+            primary.addSuppressed(rollbackFailure);
+        }
+    }
+
+    private static void restoreAutoCommit(Connection conn, boolean previous, @org.jspecify.annotations.Nullable Throwable primary) throws SQLException {
+        try {
+            conn.setAutoCommit(previous);
+        } catch (SQLException resetEx) {
+            if (primary != null) primary.addSuppressed(resetEx);
+            else throw resetEx;
         }
     }
 
@@ -166,12 +192,19 @@ public final class DatabasePool implements AutoCloseable {
         hc.setMaximumPoolSize(readOnly ? cfg.readPoolSize() : 1);
         hc.setMinimumIdle(1);
         hc.setConnectionTimeout(cfg.busyTimeoutMs() + 2_000L);
-        String init = "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=" + cfg.busyTimeoutMs()
-                + "; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; "
-                + (readOnly
-                ? "PRAGMA query_only=ON; PRAGMA cache_size=-16384;"
-                : "PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=4000; PRAGMA cache_size=-32768;");
-        hc.setConnectionInitSql(init);
+        hc.addDataSourceProperty("busy_timeout", String.valueOf(cfg.busyTimeoutMs()));
+        hc.addDataSourceProperty("foreign_keys", "true");
+        hc.addDataSourceProperty("temp_store", "MEMORY");
+        if (readOnly) {
+            hc.addDataSourceProperty("cache_size", "-16384");
+            hc.setConnectionInitSql("PRAGMA query_only=ON");
+        } else {
+            hc.addDataSourceProperty("journal_mode", "WAL");
+            hc.addDataSourceProperty("synchronous", "NORMAL");
+            hc.addDataSourceProperty("transaction_mode", "IMMEDIATE");
+            hc.addDataSourceProperty("cache_size", "-32768");
+            hc.setConnectionInitSql("PRAGMA wal_autocheckpoint=4000");
+        }
         return hc;
     }
 
@@ -184,6 +217,15 @@ public final class DatabasePool implements AutoCloseable {
         hc.setMaximumPoolSize(Math.max(4, cfg.readPoolSize()));
         hc.setMinimumIdle(2);
         hc.setConnectionTimeout(cfg.busyTimeoutMs() + 2_000L);
+        if (cfg.dialect() == SqlDialect.MARIADB) {
+            hc.addDataSourceProperty("rewriteBatchedStatements", "true");
+            hc.addDataSourceProperty("cachePrepStmts", "true");
+            hc.addDataSourceProperty("prepStmtCacheSize", "250");
+            hc.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
+        } else if (cfg.dialect() == SqlDialect.POSTGRESQL) {
+            hc.addDataSourceProperty("reWriteBatchedInserts", "true");
+            hc.addDataSourceProperty("prepareThreshold", "3");
+        }
         return hc;
     }
 }

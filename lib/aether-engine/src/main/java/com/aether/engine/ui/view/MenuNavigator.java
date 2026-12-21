@@ -106,15 +106,17 @@ public final class MenuNavigator {
         if (factory == null) return null;
         long expectedEpoch = ++navigationEpoch;
         MenuScreen screen = Objects.requireNonNull(factory.get(), "screenFactory returned null");
+        MenuSession opened;
         transitioning = true;
         try {
-            MenuSession opened = bridge.open(screen, () -> handleUnexpectedClose(expectedEpoch));
+            opened = bridge.open(screen, () -> handleUnexpectedClose(expectedEpoch));
             currentSession = opened;
             if (opened == null) stack.clear();
-            return opened;
         } finally {
             transitioning = false;
         }
+        if (opened == null && onSessionEnd != null) onSessionEnd.run();
+        return opened;
     }
 
     private void handleUnexpectedClose(long closedEpoch) {

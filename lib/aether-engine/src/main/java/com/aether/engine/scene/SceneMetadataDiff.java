@@ -36,7 +36,8 @@ final class SceneMetadataDiff {
     private static final DataComponentType<?>[] VISUAL_ITEM_COMPONENTS = {
             DataComponents.DYED_COLOR, DataComponents.TRIM, DataComponents.CUSTOM_MODEL_DATA,
             DataComponents.ITEM_MODEL, DataComponents.EQUIPPABLE, DataComponents.PROFILE,
-            DataComponents.BANNER_PATTERNS, DataComponents.BASE_COLOR, DataComponents.POTION_CONTENTS
+            DataComponents.BANNER_PATTERNS, DataComponents.BASE_COLOR, DataComponents.POTION_CONTENTS,
+            DataComponents.CHARGED_PROJECTILES
     };
 
     private SceneMetadataDiff() {}
@@ -212,12 +213,9 @@ final class SceneMetadataDiff {
             org.bukkit.inventory.@Nullable ItemStack a,
             org.bukkit.inventory.@Nullable ItemStack b
     ) {
-        if (a == b) {
-            return true;
-        }
-        if (a == null || b == null) {
-            return false;
-        }
-        return a.getAmount() == b.getAmount() && a.isSimilar(b);
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        // stripVisualItem always forces count = 1, so only visual/component similarity matters
+        return a.isSimilar(b);
     }
 }

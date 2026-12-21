@@ -1,5 +1,6 @@
 package com.aether.engine.spatial;
 
+import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState;
 import ca.spottedleaf.moonrise.patches.getblock.GetBlockChunk;
@@ -7,19 +8,17 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.core.contract.ZeroAlloc;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.phys.AABB;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.util.BoundingBox;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.function.Consumer;
 
 /**
- * Zero-chunk-load, zero-wrapper Moonrise world block collision & AABB entity queries.
+ * Zero-chunk-load, zero-wrapper Moonrise world block collision &amp; AABB entity queries.
  * Exposes pure Paper/primitive signatures while executing directly against Moonrise internals.
  */
 @HotPath
@@ -31,13 +30,6 @@ public final class SpatialProbe {
         SOLID,
         UNLOADED
     }
-
-    private static final class EntityScratch {
-        boolean inUse;
-        final ArrayList<Entity> buffer = new ArrayList<>(32);
-    }
-
-    private static final ThreadLocal<EntityScratch> SCRATCH = ThreadLocal.withInitial(EntityScratch::new);
 
     private SpatialProbe() {}
 
@@ -61,71 +53,29 @@ public final class SpatialProbe {
 
     @ZeroAlloc
     public static boolean areChunksLoaded(
-            World world,
-            int minChunkX,
-            int minChunkZ,
-            int maxChunkX,
-            int maxChunkZ
+            World world, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ
     ) {
         ServerLevel level = ((CraftWorld) world).getHandle();
+        TickThread.ensureTickThread(level, minChunkX, minChunkZ, "SpatialProbe must run on owning region thread");
         return ((ChunkSystemLevel) level).moonrise$areChunksLoaded(minChunkX, minChunkZ, maxChunkX, maxChunkZ);
     }
 
-    /**
-     * Reentrant-safe zero-list-allocation entity AABB scan backed directly by Moonrise {@code EntityLookup}
-     * with early-stop limit (replaces {@code World#getNearbyEntities}).
-     */
+    /** Delegates to {@link NearbyEntityQuery#forEachInBox} (filters removed entities and reuses single scratch pool). */
     public static int forEachEntityInBox(
-            World world,
-            double minX,
-            double minY,
-            double minZ,
-            double maxX,
-            double maxY,
-            double maxZ,
-            int maxResults,
+            World world, double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ, int maxResults,
             Consumer<org.bukkit.entity.Entity> consumer
     ) {
-        if (maxResults <= 0) {
-            return 0;
-        }
-        ServerLevel level = ((CraftWorld) world).getHandle();
-        AABB box = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
-        EntityScratch holder = SCRATCH.get();
-        if (!holder.inUse) {
-            holder.inUse = true;
-            try {
-                return collectAndDispatch(level, box, maxResults, holder.buffer, consumer);
-            } finally {
-                boolean oversized = holder.buffer.size() > 128;
-                holder.buffer.clear();
-                if (oversized) {
-                    holder.buffer.trimToSize();
-                }
-                holder.inUse = false;
-            }
-        }
-        ArrayList<Entity> fallback = new ArrayList<>(Math.min(maxResults, 32));
-        return collectAndDispatch(level, box, maxResults, fallback, consumer);
-    }
-
-    private static int collectAndDispatch(
-            ServerLevel level,
-            AABB box,
-            int maxResults,
-            ArrayList<Entity> buffer,
-            Consumer<org.bukkit.entity.Entity> consumer
-    ) {
-        ((ChunkSystemLevel) level).moonrise$getEntityLookup().getEntities((Entity) null, box, buffer, null, maxResults);
-        int count = buffer.size();
-        for (int i = 0; i < count; i++) {
-            consumer.accept(buffer.get(i).getBukkitEntity());
-        }
-        return count;
+        if (maxResults <= 0) return 0;
+        return NearbyEntityQuery.forEachInBox(
+                world, new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ), maxResults, null, consumer
+        );
     }
 
     private static @Nullable BlockState blockStateIfLoaded(ServerLevel level, int x, int y, int z) {
-        LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(x >> 4, z >> 4);
+        int cx = x >> 4, cz = z >> 4;
+        TickThread.ensureTickThread(level, cx, cz, "SpatialProbe must run on owning region thread");
+        LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
         return chunk != null ? ((GetBlockChunk) chunk).moonrise$getBlock(x, y, z) : null;
     }
 }

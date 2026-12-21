@@ -93,6 +93,7 @@ public final class BlockEditBatch {
 
     public static final class Builder {
         private final Long2ObjectOpenHashMap<ChunkEdits> chunks = new Long2ObjectOpenHashMap<>(8);
+        private @Nullable BlockData cachedAir;
         private int totalBlocks;
         private int totalBlockEntities;
 
@@ -120,7 +121,12 @@ public final class BlockEditBatch {
         }
 
         public Builder setAir(int x, int y, int z) {
-            return set(x, y, z, Material.AIR.createBlockData(), null);
+            BlockData air = cachedAir;
+            if (air == null) {
+                air = Material.AIR.createBlockData();
+                cachedAir = air;
+            }
+            return set(x, y, z, air, null);
         }
 
         public Builder fillBox(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, BlockData data) {

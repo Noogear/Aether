@@ -34,5 +34,7 @@ public interface SpatialTrackAccess {
 
     List<UUID> trackedPlayersInWorld(UUID worldId);
 
+    boolean isTracked(UUID playerId);
+
     ShardedEventLoopGroup eventLoops();
 }

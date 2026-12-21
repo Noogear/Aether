@@ -17,7 +17,7 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -44,6 +44,7 @@ import java.util.List;
 final class ChunkSectionWriter {
 
     private static final int FULL_CHUNK_PACKET_THRESHOLD = 128;
+    private static final long MAX_BLOCK_ENTITY_NBT_BYTES = 2_097_152L;
     private static final Heightmap.Types[] TRACKED_HEIGHTMAPS = {
             Heightmap.Types.MOTION_BLOCKING,
             Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
@@ -76,24 +77,30 @@ final class ChunkSectionWriter {
         int cx = chunk.getPos().x(), cz = chunk.getPos().z();
         TickThread.ensureTickThread(level, cx, cz, "ChunkSectionWriter#clearLoadedChunk must run on owning region tick thread");
         LevelChunkSection[] sections = chunk.getSections();
-        BlockState air = Blocks.AIR.defaultBlockState();
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        int minX = cx << 4, minZ = cz << 4;
-        int cleared = 0;
+        int clearedSections = 0;
 
+        if (!chunk.getBlockEntities().isEmpty()) {
+            for (BlockPos bePos : List.copyOf(chunk.getBlockEntities().keySet())) {
+                chunk.removeBlockEntity(bePos);
+            }
+        }
         for (int secIdx = 0; secIdx < sections.length; secIdx++) {
             LevelChunkSection section = sections[secIdx];
             if (section == null || section.hasOnlyAir()) continue;
-            cleared += clearSingleSection(chunk, section, air, cursor, minX, chunk.getSectionYFromSectionIndex(secIdx) << 4, minZ);
+            // O(1) section replacement preserves biomes while resetting vanilla + Moonrise block counters cleanly
+            sections[secIdx] = new LevelChunkSection(
+                    level.palettedContainerFactory().createForBlockStates(), section.getBiomes().recreate()
+            );
+            clearedSections++;
         }
-        if (cleared > 0) {
+        if (clearedSections > 0) {
             Heightmap.primeHeightmaps(chunk, EnumSet.of(
                     Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                     Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.WORLD_SURFACE
             ));
             chunk.markUnsaved();
         }
-        return cleared;
+        return clearedSections * 4096;
     }
 
     static void broadcastFullChunk(ServerLevel level, LevelChunk chunk, NativePacketAccess packets) {
@@ -166,17 +173,24 @@ final class ChunkSectionWriter {
             cursor.set(wx, wy, wz);
             chunk.removeBlockEntity(cursor);
         }
-        if (next.hasBlockEntity() && nbtBytes != null && nbtBytes.length > 0) {
+        if (next.hasBlockEntity()) {
             BlockPos pos = new BlockPos(wx, wy, wz);
-            CompoundTag tag = decodeBlockEntityTag(nbtBytes, wx, wy, wz);
-            BlockEntity loaded = BlockEntity.loadStatic(pos, next, tag, level.registryAccess());
-            if (loaded != null) chunk.setBlockEntity(loaded);
+            BlockEntity be;
+            if (nbtBytes != null && nbtBytes.length > 0) {
+                CompoundTag tag = decodeBlockEntityTag(nbtBytes, wx, wy, wz);
+                be = BlockEntity.loadStatic(pos, next, tag, level.registryAccess());
+            } else if (next.getBlock() instanceof EntityBlock entityBlock) {
+                be = entityBlock.newBlockEntity(pos, next);
+            } else {
+                be = null;
+            }
+            if (be != null) chunk.setBlockEntity(be);
         }
     }
 
     private static CompoundTag decodeBlockEntityTag(byte[] bytes, int wx, int wy, int wz) {
         try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            CompoundTag tag = NbtIo.read(dis, NbtAccounter.unlimitedHeap());
+            CompoundTag tag = NbtIo.read(dis, NbtAccounter.create(MAX_BLOCK_ENTITY_NBT_BYTES));
             tag.putInt("x", wx);
             tag.putInt("y", wy);
             tag.putInt("z", wz);
@@ -184,28 +198,6 @@ final class ChunkSectionWriter {
         } catch (IOException ex) {
             throw new UncheckedIOException("Failed decoding BlockEntity NBT", ex);
         }
-    }
-
-    private static int clearSingleSection(
-            LevelChunk chunk, LevelChunkSection section, BlockState air,
-            BlockPos.MutableBlockPos cursor, int minX, int baseY, int minZ
-    ) {
-        int cleared = 0;
-        for (int ly = 0; ly < 16; ly++) {
-            for (int lz = 0; lz < 16; lz++) {
-                for (int lx = 0; lx < 16; lx++) {
-                    BlockState prev = section.getBlockState(lx, ly, lz);
-                    if (prev.isAir()) continue;
-                    section.setBlockState(lx, ly, lz, air, false);
-                    if (prev.hasBlockEntity()) {
-                        cursor.set(minX + lx, baseY + ly, minZ + lz);
-                        chunk.removeBlockEntity(cursor);
-                    }
-                    cleared++;
-                }
-            }
-        }
-        return cleared;
     }
 
     private static void broadcastChunkDelta(

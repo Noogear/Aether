@@ -1,7 +1,6 @@
 package com.aether.engine.protocol;
 
 import com.aether.core.contract.HotPath;
-import com.aether.core.loop.ShardedEventLoop;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.NativePacketAccess;
 import io.netty.util.concurrent.FastThreadLocal;
@@ -46,7 +45,7 @@ public final class PacketTransport {
             return new FrameFlushBuffer();
         }
     };
-    private final ThreadLocal<ManualFrameState> manualFrame = ThreadLocal.withInitial(ManualFrameState::new);
+    private final ThreadLocal<@Nullable ManualFrameState> manualFrame = new ThreadLocal<>();
     private final NativePacketAccess nativeAccess = new NativeAccessBridge();
 
     public PacketTransport(ShardedEventLoopGroup loops, ProtocolIngress ingress) {
@@ -60,27 +59,33 @@ public final class PacketTransport {
         return transport.nativeAccess;
     }
 
-    /** Flushes coalesced writes queued on the current owned {@link ShardedEventLoop.ShardThread}. */
+    /** Flushes coalesced writes queued on the current owned engine shard thread. */
     @HotPath
     public int flushCurrentShardFrame() {
         FrameFlushBuffer buffer = shardFrame.getIfExists();
         return buffer != null ? buffer.flushAll() : 0;
     }
 
-    /** Executes {@code work} while coalescing all packet writes into 1 Netty flush per dirty viewer (zero-alloc on tick thread). */
+    /** Executes {@code work} while coalescing all packet writes into 1 Netty flush per dirty viewer. */
     public int runInFrame(Runnable work) {
         Objects.requireNonNull(work, "work");
-        Thread current = Thread.currentThread();
-        if (current instanceof ShardedEventLoop.ShardThread shard && loops.owns(shard.owner())) {
+        if (loops.isCurrentThreadOwned()) {
             work.run();
             return 0;
         }
         ManualFrameState state = manualFrame.get();
+        if (state == null) {
+            state = new ManualFrameState();
+            manualFrame.set(state);
+        }
         state.depth++;
         try {
             work.run();
         } finally {
             state.depth--;
+            if (state.depth == 0) {
+                manualFrame.remove();
+            }
         }
         return state.depth == 0 ? state.buffer.flushAll() : 0;
     }
@@ -169,6 +174,24 @@ public final class PacketTransport {
         }
     }
 
+    /** Package-private non-bundled multi-packet fan-out (1 EventLoop dispatch per viewer). */
+    void broadcastPacketBatchInternal(
+            List<Connection> targets,
+            List<Packet<? super ClientGamePacketListener>> packets
+    ) {
+        if (targets.isEmpty() || packets.isEmpty()) return;
+        FrameFlushBuffer frame = activeFrame();
+        if (targets.size() >= 2 && preEncoder.fanOutPacketBatch(targets, packets, frame)) {
+            return;
+        }
+        for (int t = 0, tn = targets.size(); t < tn; t++) {
+            Connection conn = targets.get(t);
+            for (int p = 0, pn = packets.size(); p < pn; p++) {
+                preEncoder.writePlayPacket(conn, packets.get(p), frame);
+            }
+        }
+    }
+
     /** Package-private zero-copy pre-encoded atomic bundle broadcast with 4,096 chunking. */
     void broadcastAtomicBundleInternal(
             List<Connection> targets,
@@ -243,12 +266,11 @@ public final class PacketTransport {
     }
 
     private @Nullable FrameFlushBuffer activeFrame() {
-        Thread current = Thread.currentThread();
-        if (current instanceof ShardedEventLoop.ShardThread shard && loops.owns(shard.owner())) {
+        if (loops.isCurrentThreadOwned()) {
             return shardFrame.get();
         }
         ManualFrameState state = manualFrame.get();
-        return state.depth > 0 ? state.buffer : null;
+        return (state != null && state.depth > 0) ? state.buffer : null;
     }
 
     private static PreEncodedPacket.FrameBatch deferredBatch(@Nullable FrameFlushBuffer frame, Connection conn) {
@@ -259,6 +281,7 @@ public final class PacketTransport {
         @Override public void writePacket(Connection c, Packet<?> p) { PacketTransport.this.writePacket(c, p); }
         @Override public void sendAtomicBundle(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.sendAtomicBundle(c, p); }
         @Override public void broadcastPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastPacketInternal(t, p); }
+        @Override public void broadcastPacketBatch(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastPacketBatchInternal(t, p); }
         @Override public void broadcastAtomicBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastAtomicBundleInternal(t, p); }
         @Override public void broadcastLocalizedPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastLocalizedPacketInternal(t, p); }
         @Override public void broadcastLocalizedBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastLocalizedBundleInternal(t, p); }

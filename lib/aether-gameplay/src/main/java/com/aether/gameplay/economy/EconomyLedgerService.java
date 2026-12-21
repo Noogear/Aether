@@ -1,6 +1,7 @@
 package com.aether.gameplay.economy;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.LoggerFactory;
 
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -54,7 +55,10 @@ public interface EconomyLedgerService {
         if (policy != null) {
             return executeRouted(request, policy.planIncome(request, this));
         }
-        CurrencySpec spec = currencies().require(request.currency());
+        CurrencySpec spec = currencies().find(request.currency()).orElse(null);
+        if (spec == null) {
+            return new TransferResult.Rejected(request.txId(), EconomyError.UNKNOWN_CURRENCY, "Unknown currency: " + request.currency().code());
+        }
         return executeAtomic(LedgerTransfer.mint(
                 request.txId(), request.channel(), request.sourcePlugin(),
                 request.actorId(), AccountId.player(request.ownerId()), spec, request.amountMinor(), request.note()
@@ -67,7 +71,10 @@ public interface EconomyLedgerService {
         if (policy != null) {
             return executeRouted(request, policy.planExpense(request, this));
         }
-        CurrencySpec spec = currencies().require(request.currency());
+        CurrencySpec spec = currencies().find(request.currency()).orElse(null);
+        if (spec == null) {
+            return new TransferResult.Rejected(request.txId(), EconomyError.UNKNOWN_CURRENCY, "Unknown currency: " + request.currency().code());
+        }
         return executeAtomic(LedgerTransfer.burn(
                 request.txId(), request.channel(), request.sourcePlugin(),
                 request.actorId(), AccountId.player(request.ownerId()), spec, request.amountMinor(), request.note()
@@ -84,7 +91,13 @@ public interface EconomyLedgerService {
                         allow.legs(), request.note()
                 ));
                 if (result.isCommitted() && allow.onCommitted() != null) {
-                    allow.onCommitted().run();
+                    try {
+                        allow.onCommitted().run();
+                    } catch (Throwable callbackEx) {
+                        LoggerFactory.getLogger(EconomyLedgerService.class)
+                                .error("Post-commit routing hook failed for tx {}", request.txId(), callbackEx);
+                        if (callbackEx instanceof Error err) throw err;
+                    }
                 }
                 yield result;
             }

@@ -47,10 +47,19 @@ final class FormulaEngineTest {
         assertEquals(32.0D, funcs.evaluate(Map.of("x", 5.0D)), 1e-9);
         assertEquals(32.0D, funcs.evaluate(name -> "x".equals(name) ? 5.0D : 0.0D), 1e-9);
         assertEquals(0.0D, FormulaEngine.compile("1 / x").evaluateFinite(0.0D, 0.0D), 1e-9);
+        assertEquals(0.0D, FormulaEngine.compile("1 / x").evaluateFiniteSingle(0.0D, 0.0D), 1e-9);
+
+        // Fixed-arity zero-alloc overloads & compile-time constant folding
+        assertEquals(14.0D, FormulaEngine.compile("2 + 3 * 4").evaluateConstant(), 1e-9);
+        assertEquals(11.0D, FormulaEngine.compile("a * 2 + b").evaluate(4.0D, 3.0D), 1e-9);
+        assertEquals(10.0D, FormulaEngine.compile("clamp(x, lo, hi)").evaluate(25.0D, 1.0D, 10.0D), 1e-9);
+        CompiledFormula deep = FormulaEngine.compile("v1 + (v2 + (v3 + (v4 + (v5 + (v6 + (v7 + v8))))))");
+        assertEquals(36.0D, deep.evaluateInto(new double[]{1, 2, 3, 4, 5, 6, 7, 8}, new double[deep.maxStackDepth()]), 1e-9);
     }
 
     @Test
     void rejectsMalformedExpressionsAndWrongArity() {
+        assertThrows(IllegalArgumentException.class, () -> FormulaEngine.compile("(".repeat(80) + "1" + ")".repeat(80)));
         assertThrows(IllegalArgumentException.class, () -> FormulaEngine.compile(""));
         assertThrows(IllegalArgumentException.class, () -> FormulaEngine.compile("   "));
         assertThrows(IllegalArgumentException.class, () -> FormulaEngine.compile("(1 + 2"));

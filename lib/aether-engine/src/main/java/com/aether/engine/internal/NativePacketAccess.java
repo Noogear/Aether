@@ -24,6 +24,9 @@ public interface NativePacketAccess {
 
     void broadcastPacket(List<Connection> targets, Packet<? super ClientGamePacketListener> packet);
 
+    /** Non-bundled multi-packet fan-out: encodes each packet once and dispatches 1 EventLoop task per viewer. */
+    void broadcastPacketBatch(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
+
     void broadcastAtomicBundle(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
 
     /** Per-viewer encoded broadcast preserving Paper {@code PacketEncoder.ADVENTURE_LOCALE} translations. */

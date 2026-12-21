@@ -1,9 +1,14 @@
 package com.aether.engine.item;
 
+import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
+import net.minecraft.world.Container;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.inventory.CraftInventory;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
@@ -41,43 +46,71 @@ public final class InventoryOps {
         return total;
     }
 
-    /** Counts total items in storage slots similar to {@code template} via Paper native {@link ItemStack#isSimilar}. */
+    /** Counts total items in storage slots similar to {@code template} with zero CraftItemStack wrapper allocation on NMS containers. */
     public static int countSimilar(Inventory inventory, ItemStack template) {
         Objects.requireNonNull(inventory, "inventory");
         Objects.requireNonNull(template, "template");
-        if (template.isEmpty()) {
-            return 0;
-        }
+        if (template.isEmpty()) return 0;
         int limit = storageLimit(inventory);
+        if (inventory instanceof CraftInventory craftInv) {
+            return countSimilarNative(craftInv.getInventory(), unwrapTemplate(template), limit);
+        }
         int total = 0;
         for (int i = 0; i < limit; i++) {
             ItemStack slot = inventory.getItem(i);
-            if (slot != null && !slot.isEmpty() && slot.isSimilar(template)) {
-                total += slot.getAmount();
+            if (slot != null && !slot.isEmpty() && slot.isSimilar(template)) total += slot.getAmount();
+        }
+        return total;
+    }
+
+    /** Computes maximum additional quantity of {@code template} that fits without mutating or wrapping NMS slots. */
+    public static int availableSpace(Inventory inventory, ItemStack template) {
+        Objects.requireNonNull(inventory, "inventory");
+        Objects.requireNonNull(template, "template");
+        if (template.isEmpty()) return 0;
+        int stackCap = effectiveStackCap(inventory, template);
+        int limit = storageLimit(inventory);
+        if (inventory instanceof CraftInventory craftInv) {
+            return availableSpaceNative(craftInv.getInventory(), unwrapTemplate(template), stackCap, limit);
+        }
+        int space = 0;
+        for (int i = 0; i < limit; i++) {
+            ItemStack slot = inventory.getItem(i);
+            if (slot == null || slot.isEmpty()) space += stackCap;
+            else if (slot.isSimilar(template) && slot.getAmount() < stackCap) space += stackCap - slot.getAmount();
+        }
+        return space;
+    }
+
+    private static int countSimilarNative(Container container, net.minecraft.world.item.ItemStack nmsTemplate, int limit) {
+        int total = 0;
+        int bound = Math.min(limit, container.getContainerSize());
+        for (int i = 0; i < bound; i++) {
+            net.minecraft.world.item.ItemStack slot = container.getItem(i);
+            if (!slot.isEmpty() && net.minecraft.world.item.ItemStack.isSameItemSameComponents(slot, nmsTemplate)) {
+                total += slot.getCount();
             }
         }
         return total;
     }
 
-    /** Computes maximum additional quantity of {@code template} that fits without mutating the inventory. */
-    public static int availableSpace(Inventory inventory, ItemStack template) {
-        Objects.requireNonNull(inventory, "inventory");
-        Objects.requireNonNull(template, "template");
-        if (template.isEmpty()) {
-            return 0;
-        }
-        int stackCap = effectiveStackCap(inventory, template);
-        int limit = storageLimit(inventory);
+    private static int availableSpaceNative(
+            Container container, net.minecraft.world.item.ItemStack nmsTemplate, int stackCap, int limit
+    ) {
         int space = 0;
-        for (int i = 0; i < limit; i++) {
-            ItemStack slot = inventory.getItem(i);
-            if (slot == null || slot.isEmpty()) {
-                space += stackCap;
-            } else if (slot.isSimilar(template) && slot.getAmount() < stackCap) {
-                space += stackCap - slot.getAmount();
+        int bound = Math.min(limit, container.getContainerSize());
+        for (int i = 0; i < bound; i++) {
+            net.minecraft.world.item.ItemStack slot = container.getItem(i);
+            if (slot.isEmpty()) space += stackCap;
+            else if (slot.getCount() < stackCap && net.minecraft.world.item.ItemStack.isSameItemSameComponents(slot, nmsTemplate)) {
+                space += stackCap - slot.getCount();
             }
         }
         return space;
+    }
+
+    private static net.minecraft.world.item.ItemStack unwrapTemplate(ItemStack template) {
+        return template instanceof CraftItemStack ? CraftItemStack.unwrap(template) : CraftItemStack.asNMSCopy(template);
     }
 
     /**
@@ -118,9 +151,10 @@ public final class InventoryOps {
     public static int insertOrDrop(Player player, ItemStack template, int amount) {
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(template, "template");
-        if (template.isEmpty() || amount <= 0) {
-            return 0;
+        if (player instanceof CraftPlayer craft) {
+            TickThread.ensureTickThread(craft.getHandle(), "InventoryOps#insertOrDrop must run on player entity thread");
         }
+        if (template.isEmpty() || amount <= 0) return 0;
         int remaining = insertAmount(player.getInventory(), template, amount);
         if (remaining <= 0) {
             return 0;

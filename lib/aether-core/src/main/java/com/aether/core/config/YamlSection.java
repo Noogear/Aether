@@ -153,7 +153,11 @@ public final class YamlSection {
     public boolean boolValue(String path, boolean defaultValue) {
         Object value = resolve(path);
         if (value instanceof Boolean bool) return bool;
-        if (value instanceof String str) return Boolean.parseBoolean(str.strip());
+        if (value instanceof String str) {
+            String trimmed = str.strip();
+            if ("true".equalsIgnoreCase(trimmed)) return true;
+            if ("false".equalsIgnoreCase(trimmed)) return false;
+        }
         return defaultValue;
     }
 
@@ -215,7 +219,12 @@ public final class YamlSection {
         if (value instanceof String str) {
             String trimmed = str.strip();
             if (trimmed.isEmpty()) return null;
-            return trimmed.indexOf('.') >= 0 ? Double.parseDouble(trimmed) : Long.parseLong(trimmed);
+            try {
+                boolean floating = trimmed.indexOf('.') >= 0 || trimmed.indexOf('e') >= 0 || trimmed.indexOf('E') >= 0;
+                return floating ? Double.parseDouble(trimmed) : Long.parseLong(trimmed);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
         }
         return null;
     }

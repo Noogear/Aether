@@ -89,15 +89,8 @@ public final class ChunkTemplate {
     }
 
     ChunkTemplate rotate(StructureRotation rotation, BiFunction<String, StructureRotation, String> stateRotator) {
-        int turns = switch (rotation) {
-            case NONE -> 0;
-            case CLOCKWISE_90 -> 1;
-            case CLOCKWISE_180 -> 2;
-            case COUNTERCLOCKWISE_90 -> 3;
-        };
-        if (turns == 0) return this;
-        ChunkTemplate geom = this;
-        for (int t = 0; t < turns; t++) geom = geom.rotateGeometryOnce();
+        if (rotation == StructureRotation.NONE) return this;
+        ChunkTemplate geom = rotateGeometrySinglePass(rotation);
         String[] rotatedPalette = new String[geom.palette.length];
         for (int i = 0; i < geom.palette.length; i++) {
             rotatedPalette[i] = isAirState(geom.palette[i]) ? geom.palette[i] : stateRotator.apply(geom.palette[i], rotation);
@@ -178,16 +171,18 @@ public final class ChunkTemplate {
     int[] rawIndices() { return indices; }
     @Nullable Int2ObjectOpenHashMap<byte[]> rawBlockEntities() { return blockEntities; }
 
-    private ChunkTemplate rotateGeometryOnce() {
+    private ChunkTemplate rotateGeometrySinglePass(StructureRotation rotation) {
         int sx = bounds.sizeX(), sy = bounds.sizeY(), sz = bounds.sizeZ();
-        int nextSizeX = sz, nextSizeZ = sx;
+        boolean swap = rotation == StructureRotation.CLOCKWISE_90 || rotation == StructureRotation.COUNTERCLOCKWISE_90;
+        int nextSizeX = swap ? sz : sx, nextSizeZ = swap ? sx : sz;
         int[] rotated = new int[indices.length];
         Int2ObjectOpenHashMap<byte[]> rotatedBe = blockEntities != null ? new Int2ObjectOpenHashMap<>(blockEntities.size()) : null;
         for (int y = 0; y < sy; y++) {
             for (int z = 0; z < sz; z++) {
                 for (int x = 0; x < sx; x++) {
+                    int nx = rotX(rotation, x, z, sx, sz), nz = rotZ(rotation, x, z, sx, sz);
                     int oldIdx = flatIndex(x, y, z, sx, sz);
-                    int newIdx = flatIndex((sz - 1) - z, y, x, nextSizeX, nextSizeZ);
+                    int newIdx = flatIndex(nx, y, nz, nextSizeX, nextSizeZ);
                     rotated[newIdx] = indices[oldIdx];
                     if (rotatedBe != null && blockEntities != null) {
                         byte[] be = blockEntities.get(oldIdx);
@@ -196,8 +191,20 @@ public final class ChunkTemplate {
                 }
             }
         }
-        Bounds nextBounds = new Bounds(nextSizeX, sy, nextSizeZ, (sz - 1) - bounds.originZ(), bounds.originY(), bounds.originX());
+        Bounds nextBounds = new Bounds(
+                nextSizeX, sy, nextSizeZ,
+                rotX(rotation, bounds.originX(), bounds.originZ(), sx, sz), bounds.originY(),
+                rotZ(rotation, bounds.originX(), bounds.originZ(), sx, sz)
+        );
         return new ChunkTemplate(nextBounds, palette, rotated, rotatedBe);
+    }
+
+    private static int rotX(StructureRotation r, int x, int z, int sx, int sz) {
+        return switch (r) { case CLOCKWISE_90 -> (sz - 1) - z; case CLOCKWISE_180 -> (sx - 1) - x; case COUNTERCLOCKWISE_90 -> z; case NONE -> x; };
+    }
+
+    private static int rotZ(StructureRotation r, int x, int z, int sx, int sz) {
+        return switch (r) { case CLOCKWISE_90 -> x; case CLOCKWISE_180 -> (sz - 1) - z; case COUNTERCLOCKWISE_90 -> (sx - 1) - x; case NONE -> z; };
     }
 
     private static BlockData[] resolvePalette(

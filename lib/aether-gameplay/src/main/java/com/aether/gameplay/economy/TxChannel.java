@@ -13,6 +13,8 @@ public enum TxChannel {
     VAULT(9),
     SYSTEM(10);
 
+    private static final TxChannel[] VALUES = values();
+
     private final int code;
 
     TxChannel(int code) {
@@ -24,7 +26,7 @@ public enum TxChannel {
     }
 
     public static TxChannel fromCode(int code) {
-        for (TxChannel ch : values()) {
+        for (TxChannel ch : VALUES) {
             if (ch.code == code) return ch;
         }
         return SYSTEM;

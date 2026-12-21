@@ -72,21 +72,74 @@ public final class AetherScheduler {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(task, "task");
         if (isOnEntityThread(entity)) {
-            if (entity.isValid()) {
-                task.run();
-            } else if (retired != null) {
-                retired.run();
-            }
+            if (entity.isValid()) task.run();
+            else if (retired != null) retired.run();
             return;
         }
-        entity.getScheduler().run(owner, ignored -> task.run(), retired);
+        ScheduledTask scheduled = entity.getScheduler().run(owner, ignored -> task.run(), retired);
+        if (scheduled == null && retired != null) retired.run();
     }
 
     /** Always schedules {@code task} for the next entity tick (never runs inline; safe inside container close hooks). */
-    public void deferOnEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
+    public Registration deferOnEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
+        return runOnEntityDelayed(entity, 1L, task, retired);
+    }
+
+    public Registration runOnEntityDelayed(Entity entity, long delayTicks, Runnable task, @Nullable Runnable retired) {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(task, "task");
-        entity.getScheduler().runDelayed(owner, ignored -> task.run(), retired, 1L);
+        AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
+        AtomicBoolean finished = new AtomicBoolean(false);
+        ScheduledTask handle = entity.getScheduler().runDelayed(owner, ignored -> runOneShotBody(task, ref, finished),
+                () -> runOneShotRetired(retired, ref, finished), Math.max(1L, delayTicks));
+        if (handle == null) {
+            if (retired != null) retired.run();
+            return () -> {};
+        }
+        return bindOneShot(handle, ref, finished);
+    }
+
+    public Registration runOnEntityRepeating(
+            Entity entity, long initialDelayTicks, long periodTicks, Runnable task, @Nullable Runnable retired
+    ) {
+        Objects.requireNonNull(entity, "entity");
+        Objects.requireNonNull(task, "task");
+        ScheduledTask handle = entity.getScheduler().runAtFixedRate(
+                owner, ignored -> task.run(), retired, Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks)
+        );
+        if (handle == null) {
+            if (retired != null) retired.run();
+            return () -> {};
+        }
+        return scope.register(handle::cancel);
+    }
+
+    public Registration runAtChunkDelayed(World world, int chunkX, int chunkZ, long delayTicks, Runnable task) {
+        Objects.requireNonNull(world, "world");
+        Objects.requireNonNull(task, "task");
+        AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
+        AtomicBoolean finished = new AtomicBoolean(false);
+        ScheduledTask handle = Bukkit.getRegionScheduler().runDelayed(
+                owner, world, chunkX, chunkZ, ignored -> runOneShotBody(task, ref, finished), Math.max(1L, delayTicks)
+        );
+        return bindOneShot(handle, ref, finished);
+    }
+
+    public Registration runAtChunkRepeating(
+            World world, int chunkX, int chunkZ, long initialDelayTicks, long periodTicks, Runnable task
+    ) {
+        Objects.requireNonNull(world, "world");
+        Objects.requireNonNull(task, "task");
+        ScheduledTask handle = Bukkit.getRegionScheduler().runAtFixedRate(
+                owner, world, chunkX, chunkZ, ignored -> task.run(),
+                Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks)
+        );
+        return scope.register(handle::cancel);
+    }
+
+    public void runGlobal(Runnable task) {
+        Objects.requireNonNull(task, "task");
+        Bukkit.getGlobalRegionScheduler().execute(owner, task);
     }
 
     public Registration runGlobalRepeating(long initialDelayTicks, long periodTicks, Runnable task) {
@@ -101,15 +154,9 @@ public final class AetherScheduler {
         Objects.requireNonNull(task, "task");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         AtomicBoolean finished = new AtomicBoolean(false);
-        ScheduledTask handle = Bukkit.getGlobalRegionScheduler().runDelayed(owner, ignored -> {
-            try {
-                task.run();
-            } finally {
-                finished.set(true);
-                Registration reg = ref.getAndSet(null);
-                if (reg != null) reg.close();
-            }
-        }, Math.max(1L, delayTicks));
+        ScheduledTask handle = Bukkit.getGlobalRegionScheduler().runDelayed(
+                owner, ignored -> runOneShotBody(task, ref, finished), Math.max(1L, delayTicks)
+        );
         return bindOneShot(handle, ref, finished);
     }
 
@@ -125,21 +172,29 @@ public final class AetherScheduler {
         Objects.requireNonNull(task, "task");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         AtomicBoolean finished = new AtomicBoolean(false);
-        ScheduledTask handle = Bukkit.getAsyncScheduler().runDelayed(owner, ignored -> {
-            try {
-                task.run();
-            } finally {
-                finished.set(true);
-                Registration reg = ref.getAndSet(null);
-                if (reg != null) reg.close();
-            }
-        }, Math.max(1L, delayMs), TimeUnit.MILLISECONDS);
+        ScheduledTask handle = Bukkit.getAsyncScheduler().runDelayed(
+                owner, ignored -> runOneShotBody(task, ref, finished), Math.max(1L, delayMs), TimeUnit.MILLISECONDS
+        );
         return bindOneShot(handle, ref, finished);
     }
 
     public void runAsync(Runnable task) {
         Objects.requireNonNull(task, "task");
         Bukkit.getAsyncScheduler().runNow(owner, ignored -> task.run());
+    }
+
+    private static void runOneShotBody(Runnable task, AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
+        try { task.run(); } finally { detachOneShot(ref, finished); }
+    }
+
+    private static void runOneShotRetired(@Nullable Runnable retired, AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
+        try { if (retired != null) retired.run(); } finally { detachOneShot(ref, finished); }
+    }
+
+    private static void detachOneShot(AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
+        finished.set(true);
+        Registration reg = ref.getAndSet(null);
+        if (reg != null) reg.close();
     }
 
     private Registration bindOneShot(

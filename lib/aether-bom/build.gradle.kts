@@ -6,7 +6,7 @@ plugins {
 dependencies {
     constraints {
         rootProject.subprojects
-            .filter { it.path.startsWith(":lib:") && it != project && it.name != "aether-host" }
+            .filter { it.path.startsWith(":lib:") && it != project && it.name != "aether-host" && it.name != "aether-benchmarks" }
             .forEach { sub ->
                 api("${sub.group}:${sub.name}:${sub.version}")
             }

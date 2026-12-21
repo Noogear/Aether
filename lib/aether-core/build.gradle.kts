@@ -4,8 +4,8 @@ plugins {
 }
 
 dependencies {
-    api(libs.netty.common)
     api(libs.adventure.key)
+    compileOnly(libs.netty.common)
     compileOnly(libs.fastutil)
     compileOnly(libs.snakeyaml)
     compileOnly(libs.caffeine)
@@ -15,6 +15,7 @@ dependencies {
 
     testFixturesApi(libs.junit.jupiter)
 
+    testImplementation(libs.netty.common)
     testImplementation(libs.fastutil)
     testImplementation(libs.snakeyaml)
     testImplementation(libs.caffeine)

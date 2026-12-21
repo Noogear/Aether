@@ -22,7 +22,10 @@ final class AetherCoreArchTest {
         GUARD.assertPublicApiNeverExposes(List.of(
                 "org.yaml.snakeyaml.",
                 "com.github.benmanes.caffeine.",
-                "it.unimi.dsi.fastutil."
+                "it.unimi.dsi.fastutil.",
+                "java.sql.",
+                "com.zaxxer.hikari.",
+                "io.netty."
         ));
     }
 

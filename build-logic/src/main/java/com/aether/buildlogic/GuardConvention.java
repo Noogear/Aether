@@ -31,7 +31,7 @@ public final class GuardConvention implements Plugin<Project> {
                     guardScript.getAbsolutePath(),
                     "--profile", "v3-strict",
                     "--root", root.getProjectDir().getAbsolutePath(),
-                    "--fail-on", "error"
+                    "--fail-on", "warn"
             );
         });
 

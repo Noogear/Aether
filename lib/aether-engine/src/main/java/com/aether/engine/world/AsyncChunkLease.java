@@ -61,6 +61,10 @@ final class AsyncChunkLease {
         return tails != null ? tails.size() : 0;
     }
 
+    void removeWorld(UUID worldId) {
+        worldTails.remove(worldId);
+    }
+
     private static long[] deduplicateSorted(long[] raw) {
         long[] copy = raw.clone();
         Arrays.sort(copy);

@@ -267,5 +267,10 @@ public final class PlayerSpatialService implements AutoCloseable {
             }
             return out;
         }
+
+        @Override
+        public boolean isTracked(UUID playerId) {
+            return PlayerSpatialService.this.isTracked(playerId);
+        }
     }
 }

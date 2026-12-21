@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 
 /**
@@ -29,6 +30,7 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
     private final AtomicInteger pendingCount = new AtomicInteger();
     private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
     private final ReentrantLock drainLock = new ReentrantLock();
+    private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public WriteBehindBatcher(
@@ -45,14 +47,22 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
     }
 
-    /** Enqueues an item in O(1) without blocking; schedules an async drain once {@code triggerThreshold} is met. */
+    /** Enqueues an item without blocking drains; schedules an async drain once {@code triggerThreshold} is met. */
     public void enqueue(T item) {
         Objects.requireNonNull(item, "item");
-        if (closed.get()) {
-            throw new IllegalStateException("WriteBehindBatcher is closed");
+        int count;
+        var readLock = lifecycleLock.readLock();
+        readLock.lock();
+        try {
+            if (closed.get()) {
+                throw new IllegalStateException("WriteBehindBatcher is closed");
+            }
+            queue.add(item);
+            count = pendingCount.incrementAndGet();
+        } finally {
+            readLock.unlock();
         }
-        queue.add(item);
-        if (pendingCount.incrementAndGet() >= triggerThreshold) {
+        if (count >= triggerThreshold) {
             scheduleAsyncDrain();
         }
     }
@@ -81,7 +91,13 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
 
     @Override
     public void close() {
-        closed.set(true);
+        var writeLock = lifecycleLock.writeLock();
+        writeLock.lock();
+        try {
+            closed.set(true);
+        } finally {
+            writeLock.unlock();
+        }
         flushNow();
     }
 
@@ -89,16 +105,24 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         if (!drainScheduled.compareAndSet(false, true)) {
             return;
         }
-        io.execute(() -> {
-            try {
-                flushNow();
-            } finally {
-                drainScheduled.set(false);
-                if (!queue.isEmpty() && !closed.get()) {
-                    scheduleAsyncDrain();
+        try {
+            io.execute(() -> {
+                try {
+                    flushNow();
+                } finally {
+                    drainScheduled.set(false);
+                    if (!queue.isEmpty() && !closed.get()) {
+                        scheduleAsyncDrain();
+                    }
                 }
+            });
+        } catch (Throwable rejected) {
+            drainScheduled.set(false);
+            errorHandler.accept(rejected);
+            if (rejected instanceof Error err) {
+                throw err;
             }
-        });
+        }
     }
 
     private int drainWhileOwned() {
@@ -117,15 +141,27 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
             if (batch.isEmpty()) {
                 return flushedTotal;
             }
+            if (flushBatchWithRetry(batch)) {
+                flushedTotal += batch.size();
+            }
+        }
+    }
+
+    private boolean flushBatchWithRetry(List<T> batch) {
+        for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 flusher.accept(batch);
-                flushedTotal += batch.size();
+                return true;
             } catch (Throwable failure) {
-                errorHandler.accept(failure);
                 if (failure instanceof Error err) {
+                    errorHandler.accept(err);
                     throw err;
+                }
+                if (attempt == 1) {
+                    errorHandler.accept(failure);
                 }
             }
         }
+        return false;
     }
 }

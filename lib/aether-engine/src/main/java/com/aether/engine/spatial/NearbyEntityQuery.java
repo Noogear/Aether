@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -40,6 +41,7 @@ import java.util.function.Predicate;
 public final class NearbyEntityQuery {
 
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+    private static final AtomicReferenceArray<net.minecraft.world.entity.@Nullable EntityType<?>> TYPE_CACHE = new AtomicReferenceArray<>(EntityType.values().length);
 
     private NearbyEntityQuery() {}
 
@@ -74,20 +76,15 @@ public final class NearbyEntityQuery {
         AABB box = sphereBox(x, y, z, radius);
         TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
         Scratch pool = SCRATCH.get();
-        ArrayList<net.minecraft.world.entity.Entity> buf = pool.acquire();
+        ScratchFrame frame = pool.acquire();
         try {
-            double rSq = radius * radius;
-            lookupOf(level).<ItemEntity>getEntities(
-                    EntityTypes.ITEM, box, buf,
-                    e -> !e.isRemoved() && e.distanceToSqr(x, y, z) <= rSq, normalizeLimit(maxCount)
-            );
-            int count = buf.size();
-            for (int i = 0; i < count; i++) {
-                consumer.accept((Item) buf.get(i).getBukkitEntity());
-            }
+            frame.predicate.configure(x, y, z, radius * radius, false);
+            lookupOf(level).<ItemEntity>getEntities(EntityTypes.ITEM, box, frame.list, frame.predicate, normalizeLimit(maxCount));
+            int count = frame.list.size();
+            for (int i = 0; i < count; i++) consumer.accept((Item) frame.list.get(i).getBukkitEntity());
             return count;
         } finally {
-            pool.release(buf);
+            pool.release(frame);
         }
     }
 
@@ -106,20 +103,17 @@ public final class NearbyEntityQuery {
         AABB box = sphereBox(x, y, z, radius);
         TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
         Scratch pool = SCRATCH.get();
-        ArrayList<net.minecraft.world.entity.Entity> buf = pool.acquire();
+        ScratchFrame frame = pool.acquire();
         try {
-            double rSq = radius * radius;
+            frame.predicate.configure(x, y, z, radius * radius, true);
             lookupOf(level).getEntities(
-                    net.minecraft.world.entity.LivingEntity.class, null, box, buf,
-                    e -> e.isAlive() && e.distanceToSqr(x, y, z) <= rSq, normalizeLimit(maxCount)
+                    net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, normalizeLimit(maxCount)
             );
-            int count = buf.size();
-            for (int i = 0; i < count; i++) {
-                consumer.accept((LivingEntity) buf.get(i).getBukkitEntity());
-            }
+            int count = frame.list.size();
+            for (int i = 0; i < count; i++) consumer.accept((LivingEntity) frame.list.get(i).getBukkitEntity());
             return count;
         } finally {
-            pool.release(buf);
+            pool.release(frame);
         }
     }
 
@@ -136,16 +130,15 @@ public final class NearbyEntityQuery {
         AABB box = sphereBox(x, y, z, radius);
         TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
         Scratch pool = SCRATCH.get();
-        ArrayList<net.minecraft.world.entity.Entity> buf = pool.acquire();
+        ScratchFrame frame = pool.acquire();
         try {
-            double rSq = radius * radius;
+            frame.predicate.configure(x, y, z, radius * radius, true);
             lookupOf(level).getEntities(
-                    net.minecraft.world.entity.LivingEntity.class, null, box, buf,
-                    e -> e.isAlive() && e.distanceToSqr(x, y, z) <= rSq, Integer.MAX_VALUE
+                    net.minecraft.world.entity.LivingEntity.class, null, box, frame.list, frame.predicate, Integer.MAX_VALUE
             );
-            return pickNearestLiving(buf, x, y, z, filter);
+            return pickNearestLiving(frame.list, x, y, z, filter);
         } finally {
-            pool.release(buf);
+            pool.release(frame);
         }
     }
 
@@ -164,16 +157,13 @@ public final class NearbyEntityQuery {
         AABB box = sphereBox(x, y, z, radius);
         TickThread.ensureTickThread(level, box, "Cannot query nearby entities off region thread");
         Scratch pool = SCRATCH.get();
-        ArrayList<net.minecraft.world.entity.Entity> buf = pool.acquire();
+        ScratchFrame frame = pool.acquire();
         try {
-            double rSq = radius * radius;
-            lookupOf(level).getEntities(
-                    nmsType, box, buf,
-                    e -> !e.isRemoved() && e.distanceToSqr(x, y, z) <= rSq, normalizeLimit(maxCount)
-            );
-            return dispatchAll(buf, consumer);
+            frame.predicate.configure(x, y, z, radius * radius, false);
+            lookupOf(level).getEntities(nmsType, box, frame.list, frame.predicate, normalizeLimit(maxCount));
+            return dispatchAll(frame.list, consumer);
         } finally {
-            pool.release(buf);
+            pool.release(frame);
         }
     }
 
@@ -192,15 +182,15 @@ public final class NearbyEntityQuery {
         );
         TickThread.ensureTickThread(level, aabb, "Cannot query nearby entities off region thread");
         Scratch pool = SCRATCH.get();
-        ArrayList<net.minecraft.world.entity.Entity> buf = pool.acquire();
+        ScratchFrame frame = pool.acquire();
         try {
             Predicate<net.minecraft.world.entity.Entity> nmsFilter = filter == null
-                    ? e -> !e.isRemoved()
+                    ? NOT_REMOVED
                     : e -> !e.isRemoved() && filter.test(e.getBukkitEntity());
-            lookupOf(level).getEntities((net.minecraft.world.entity.Entity) null, aabb, buf, nmsFilter, normalizeLimit(maxCount));
-            return dispatchAll(buf, consumer);
+            lookupOf(level).getEntities((net.minecraft.world.entity.Entity) null, aabb, frame.list, nmsFilter, normalizeLimit(maxCount));
+            return dispatchAll(frame.list, consumer);
         } finally {
-            pool.release(buf);
+            pool.release(frame);
         }
     }
 
@@ -242,54 +232,61 @@ public final class NearbyEntityQuery {
 
     private static int dispatchAll(ArrayList<net.minecraft.world.entity.Entity> buf, Consumer<Entity> consumer) {
         int count = buf.size();
-        for (int i = 0; i < count; i++) {
-            consumer.accept(buf.get(i).getBukkitEntity());
-        }
+        for (int i = 0; i < count; i++) consumer.accept(buf.get(i).getBukkitEntity());
         return count;
     }
 
-    private static ServerLevel handleOf(World world) {
-        return ((CraftWorld) world).getHandle();
-    }
+    private static ServerLevel handleOf(World world) { return ((CraftWorld) world).getHandle(); }
+    private static EntityLookup lookupOf(World world) { return lookupOf(handleOf(world)); }
+    private static EntityLookup lookupOf(ServerLevel level) { return ((ChunkSystemLevel) level).moonrise$getEntityLookup(); }
+    private static AABB sphereBox(double x, double y, double z, double r) { return new AABB(x - r, y - r, z - r, x + r, y + r, z + r); }
+    private static int normalizeLimit(int maxCount) { return maxCount <= 0 ? Integer.MAX_VALUE : maxCount; }
 
-    private static EntityLookup lookupOf(World world) {
-        return lookupOf(handleOf(world));
-    }
-
-    private static EntityLookup lookupOf(ServerLevel level) {
-        return ((ChunkSystemLevel) level).moonrise$getEntityLookup();
-    }
-
-    private static AABB sphereBox(double x, double y, double z, double radius) {
-        return new AABB(x - radius, y - radius, z - radius, x + radius, y + radius, z + radius);
-    }
-
-    private static int normalizeLimit(int maxCount) {
-        return maxCount <= 0 ? Integer.MAX_VALUE : maxCount;
-    }
+    private static final Predicate<net.minecraft.world.entity.Entity> NOT_REMOVED = e -> !e.isRemoved();
 
     private static net.minecraft.world.entity.@Nullable EntityType<?> resolveNmsType(EntityType bukkitType) {
-        return BuiltInRegistries.ENTITY_TYPE.getValue(PaperAdventure.asVanilla(bukkitType.key()));
+        int ord = bukkitType.ordinal();
+        net.minecraft.world.entity.EntityType<?> cached = TYPE_CACHE.get(ord);
+        if (cached != null) return cached;
+        net.minecraft.world.entity.EntityType<?> resolved =
+                BuiltInRegistries.ENTITY_TYPE.getValue(PaperAdventure.asVanilla(bukkitType.key()));
+        if (resolved != null) TYPE_CACHE.set(ord, resolved);
+        return resolved;
+    }
+
+    private static final class SpherePredicate implements Predicate<net.minecraft.world.entity.Entity> {
+        private double x, y, z, radiusSq;
+        private boolean requireAlive;
+        void configure(double x, double y, double z, double radiusSq, boolean requireAlive) {
+            this.x = x; this.y = y; this.z = z; this.radiusSq = radiusSq; this.requireAlive = requireAlive;
+        }
+        @Override public boolean test(net.minecraft.world.entity.Entity e) {
+            boolean ok = requireAlive ? e.isAlive() : !e.isRemoved();
+            return ok && e.distanceToSqr(x, y, z) <= radiusSq;
+        }
+    }
+
+    private static final class ScratchFrame {
+        ArrayList<net.minecraft.world.entity.Entity> list;
+        final SpherePredicate predicate = new SpherePredicate();
+        ScratchFrame(int cap) { this.list = new ArrayList<>(cap); }
     }
 
     private static final class Scratch {
         private static final int MAX_RETAINED_CAPACITY = 256;
-        private ArrayList<net.minecraft.world.entity.Entity> list = new ArrayList<>(32);
+        private final ScratchFrame primary = new ScratchFrame(32);
         private boolean inUse;
 
-        ArrayList<net.minecraft.world.entity.Entity> acquire() {
-            if (inUse) return new ArrayList<>(16);
+        ScratchFrame acquire() {
+            if (inUse) return new ScratchFrame(16);
             inUse = true;
-            return list;
+            return primary;
         }
 
-        void release(ArrayList<net.minecraft.world.entity.Entity> used) {
-            if (used != list) return;
-            if (list.size() > MAX_RETAINED_CAPACITY) {
-                list = new ArrayList<>(32);
-            } else {
-                list.clear();
-            }
+        void release(ScratchFrame used) {
+            if (used != primary) return;
+            if (primary.list.size() > MAX_RETAINED_CAPACITY) primary.list = new ArrayList<>(32);
+            else primary.list.clear();
             inUse = false;
         }
     }

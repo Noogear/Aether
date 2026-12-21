@@ -1,5 +1,6 @@
 package com.aether.core.config;
 
+import com.aether.core.exec.BackgroundIoExecutor;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -22,7 +23,6 @@ import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -33,13 +33,12 @@ import java.util.function.IntFunction;
 /**
  * High-throughput directory scanner using single-stat {@link Files#walkFileTree}, parallel top-level
  * subdirectory traversal, zero-allocation work-stealing batch execution, and bounded-memory
- * streaming for very large (100k–10M+) YAML file sets.
+ * streaming for very large (100k–10M+) YAML file sets (100% managed executors, zero naked threads).
  */
 public final class ConfigDirectoryScanner {
 
     private static final int PARALLEL_SORT_THRESHOLD = 4_096;
     private static final Comparator<ScannedFile> BY_RELATIVE_PATH = Comparator.comparing(ScannedFile::relativePath);
-    private static final ThreadFactory VIRTUAL_WORKER_FACTORY = Thread.ofVirtual().name("aether-cfg-", 0).factory();
 
     /** Single-stat YAML file descriptor captured directly from {@link BasicFileAttributes}. */
     public record ScannedFile(Path path, String relativePath, String entryId, long lastModifiedMillis, long size) {}
@@ -107,9 +106,13 @@ public final class ConfigDirectoryScanner {
         Semaphore permits = new Semaphore(maxInFlight);
         AtomicReference<@Nullable Throwable> failure = new AtomicReference<>();
         AtomicLong processed = new AtomicLong();
-        if (recursive && workers > 1) streamSharded(directory, executor, workers, chunkCap, permits, failure, processed, processor);
-        else streamSingleTree(directory, directory, recursive ? Integer.MAX_VALUE : 1, chunkCap, executor, permits, failure, processed, processor);
-        permits.acquireUninterruptibly(maxInFlight);
+        try {
+            if (recursive && workers > 1) streamSharded(directory, executor, workers, chunkCap, permits, failure, processed, processor);
+            else streamSingleTree(directory, directory, recursive ? Integer.MAX_VALUE : 1, chunkCap, executor, permits, failure, processed, processor);
+        } catch (Throwable walkFailure) {
+            failure.compareAndSet(null, walkFailure);
+            if (walkFailure instanceof Error err) throw err;
+        } finally { permits.acquireUninterruptibly(maxInFlight); }
         rethrowIfPresent(failure.get());
         return processed.get();
     }
@@ -117,14 +120,18 @@ public final class ConfigDirectoryScanner {
     /** Fixed-worker caller-participating work-stealing loop (0 per-item Future/Runnable allocation). */
     static <R> void runIndexedParallel(int count, int parallelism, @Nullable Executor executor, IntFunction<R> task, R[] output) {
         int workers = Math.min(count, Math.max(1, parallelism));
-        if (workers <= 1 || count < 2) { for (int i = 0; i < count; i++) output[i] = task.apply(i); return; }
+        if (executor == null || workers <= 1 || count < 2) { for (int i = 0; i < count; i++) output[i] = task.apply(i); return; }
         AtomicInteger cursor = new AtomicInteger();
         AtomicReference<@Nullable Throwable> failure = new AtomicReference<>();
         CountDownLatch latch = new CountDownLatch(workers - 1);
         Runnable workerLoop = () -> drainWorkLoop(count, cursor, task, output, failure);
         for (int w = 1; w < workers; w++) {
             Runnable wrapped = () -> { try { workerLoop.run(); } finally { latch.countDown(); } };
-            if (executor != null) executor.execute(wrapped); else VIRTUAL_WORKER_FACTORY.newThread(wrapped).start();
+            try { executor.execute(wrapped); } catch (Throwable rejected) {
+                latch.countDown();
+                failure.compareAndSet(null, rejected);
+                if (rejected instanceof Error err) throw err;
+            }
         }
         workerLoop.run();
         awaitUninterruptibly(latch);
@@ -140,12 +147,19 @@ public final class ConfigDirectoryScanner {
         partitionTopLevel(root, rootFiles, subdirs);
         if (!rootFiles.isEmpty() && failure.get() == null) submitBatch(List.copyOf(rootFiles), executor, permits, failure, processed, processor);
         if (subdirs.isEmpty() || failure.get() != null) return;
-        Void[] ignored = new Void[subdirs.size()];
-        // Dedicated virtual-thread walkers never hold executor semaphore permits while waiting on backpressure
-        runIndexedParallel(subdirs.size(), Math.min(workers, subdirs.size()), null, i -> {
+        int walkWorkers = Math.min(workers, subdirs.size());
+        if (executor instanceof BackgroundIoExecutor io && walkWorkers > 1) {
+            try (BackgroundIoExecutor walkLane = io.bulkhead("cfg-walk", walkWorkers)) {
+                runIndexedParallel(subdirs.size(), walkWorkers, walkLane, i -> {
+                    streamSingleTree(root, subdirs.get(i), Integer.MAX_VALUE, chunkCap, executor, permits, failure, processed, processor);
+                    return null;
+                }, new Void[subdirs.size()]);
+            }
+            return;
+        }
+        for (int i = 0, n = subdirs.size(); i < n && failure.get() == null; i++) {
             streamSingleTree(root, subdirs.get(i), Integer.MAX_VALUE, chunkCap, executor, permits, failure, processed, processor);
-            return null;
-        }, ignored);
+        }
     }
 
     private static void streamSingleTree(
@@ -213,8 +227,7 @@ public final class ConfigDirectoryScanner {
     }
 
     private static void sortArray(ScannedFile[] arr) {
-        if (arr.length >= PARALLEL_SORT_THRESHOLD) Arrays.parallelSort(arr, BY_RELATIVE_PATH);
-        else Arrays.sort(arr, BY_RELATIVE_PATH);
+        if (arr.length >= PARALLEL_SORT_THRESHOLD) Arrays.parallelSort(arr, BY_RELATIVE_PATH); else Arrays.sort(arr, BY_RELATIVE_PATH);
     }
 
     private static <R> void drainWorkLoop(
@@ -223,10 +236,7 @@ public final class ConfigDirectoryScanner {
         try {
             int idx;
             while (failure.get() == null && (idx = cursor.getAndIncrement()) < count) output[idx] = task.apply(idx);
-        } catch (Throwable t) {
-            failure.compareAndSet(null, t);
-            if (t instanceof Error err) throw err;
-        }
+        } catch (Throwable t) { failure.compareAndSet(null, t); if (t instanceof Error err) throw err; }
     }
 
     private static void submitBatch(
@@ -241,10 +251,8 @@ public final class ConfigDirectoryScanner {
                         processor.accept(chunk.get(i));
                         processed.incrementAndGet();
                     }
-                } catch (Throwable t) {
-                    failure.compareAndSet(null, t);
-                    if (t instanceof Error err) throw err;
-                } finally { permits.release(); }
+                } catch (Throwable t) { failure.compareAndSet(null, t); if (t instanceof Error err) throw err; }
+                finally { permits.release(); }
             });
         } catch (Throwable reject) {
             permits.release();

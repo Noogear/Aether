@@ -8,6 +8,8 @@ import com.aether.engine.ui.menu.MenuSession;
 import net.kyori.adventure.text.Component;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +27,8 @@ import java.util.function.Predicate;
  * @param <T> domain item type
  */
 public final class PaginatedSession<T> {
+
+    private static final Logger LOG = LoggerFactory.getLogger(PaginatedSession.class);
 
     private final PaginatedMenu<T> owner;
     private final int[] contentSlots;
@@ -132,7 +136,9 @@ public final class PaginatedSession<T> {
     @Nullable ItemStack prevIcon() { return hasPrevPage() ? owner.prevButton() : owner.disabledNavItem(); }
     @Nullable ItemStack nextIcon() { return hasNextPage() ? owner.nextButton() : owner.disabledNavItem(); }
 
-    private void loadAsyncPage(int targetPage) {
+    private void loadAsyncPage(int targetPage) { loadAsyncPage(targetPage, false); }
+
+    private void loadAsyncPage(int targetPage, boolean retryingShrink) {
         MenuSession live = this.session;
         var source = owner.asyncSource();
         if (live == null || live.isClosed() || source == null) return;
@@ -141,16 +147,38 @@ public final class PaginatedSession<T> {
         showPlaceholders(live);
         CompletableFuture<PaginatedMenu.PageSlice<T>> future = takeOrLoad(source, targetPage);
         future.whenComplete((slice, error) -> {
-            if (error != null || slice == null || asyncEpoch.get() != token || live.isClosed()) return;
-            dispatchToEntity(live, () -> {
-                if (asyncEpoch.get() != token || live.isClosed()) return;
-                this.pageItems = slice.items();
-                this.totalItems = slice.totalItems();
-                this.pageIndex = Math.max(0, Math.min(totalPages() - 1, targetPage));
-                renderSliceInPlace(live, slice.items(), this.pageIndex * contentSlots.length, true);
-                prefetchNextPage(source, this.pageIndex + 1);
-            });
+            if (error != null || slice == null) { handleAsyncFailure(live, targetPage, token, error); return; }
+            if (asyncEpoch.get() != token || live.isClosed()) return;
+            dispatchToEntity(live, () -> applyAsyncSlice(live, source, targetPage, token, slice, retryingShrink));
         });
+    }
+
+    private void handleAsyncFailure(MenuSession live, int targetPage, long token, @Nullable Throwable error) {
+        if (error != null) LOG.warn("Async page {} load failed", targetPage, error);
+        if (asyncEpoch.get() != token || live.isClosed()) return;
+        dispatchToEntity(live, () -> { if (asyncEpoch.get() == token && !live.isClosed()) clearContentSlots(live); });
+    }
+
+    private void applyAsyncSlice(
+            MenuSession live, PaginatedMenu.AsyncPageSource<T> source, int targetPage,
+            long token, PaginatedMenu.PageSlice<T> slice, boolean retryingShrink
+    ) {
+        if (asyncEpoch.get() != token || live.isClosed()) return;
+        this.totalItems = slice.totalItems();
+        int clamped = Math.max(0, Math.min(totalPages() - 1, targetPage));
+        this.pageIndex = clamped;
+        if (!retryingShrink && clamped < targetPage && slice.items().isEmpty() && this.totalItems > 0) {
+            loadAsyncPage(clamped, true);
+            return;
+        }
+        this.pageItems = slice.items();
+        renderSliceInPlace(live, slice.items(), this.pageIndex * contentSlots.length, true);
+        prefetchNextPage(source, this.pageIndex + 1);
+    }
+
+    private void clearContentSlots(MenuSession live) {
+        for (int i = 0; i < contentSlots.length; i++) live.clearSlotWithHandler(contentSlots[i]);
+        live.broadcastChanges();
     }
 
     private CompletableFuture<PaginatedMenu.PageSlice<T>> takeOrLoad(

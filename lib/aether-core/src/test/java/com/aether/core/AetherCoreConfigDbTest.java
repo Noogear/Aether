@@ -109,8 +109,19 @@ final class AetherCoreConfigDbTest {
         );
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("db-test-io", 8);
              DatabasePool pool = new DatabasePool(DatabaseConfig.sqlite(dbFile, "eco-test"), io)) {
-            assertEquals(1, pool.migrate(migrations));
-            assertEquals(0, pool.migrate(migrations)); // idempotent
+            // Verify SQLite PRAGMAs actually took effect on both writer and reader pools
+            assertEquals("wal", pool.writeTransaction(s -> s.queryOne("PRAGMA journal_mode", SqlSession.ParamBinder.NONE, r -> r.getString(1))).toLowerCase());
+            assertEquals(Integer.valueOf(1), pool.writeTransaction(s -> s.queryOne("PRAGMA foreign_keys", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
+            assertEquals(Integer.valueOf(5_000), pool.writeTransaction(s -> s.queryOne("PRAGMA busy_timeout", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
+            assertEquals(Integer.valueOf(1), pool.read(s -> s.queryOne("PRAGMA query_only", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
+            assertEquals(Integer.valueOf(1), pool.read(s -> s.queryOne("PRAGMA foreign_keys", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
+
+            // Multi-namespace migrations on a shared DB must not collide
+            assertEquals(1, pool.migrate("plugin-a", migrations));
+            assertEquals(0, pool.migrate("plugin-a", migrations));
+            assertEquals(1, pool.migrate("plugin-b", List.of(new SchemaMigration(1, "other_table", List.of(
+                    "CREATE TABLE IF NOT EXISTS other_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)"
+            )))));
 
             AtomicInteger batchesWritten = new AtomicInteger();
             try (WriteBehindBatcher<Map.Entry<String, Long>> batcher = new WriteBehindBatcher<>(

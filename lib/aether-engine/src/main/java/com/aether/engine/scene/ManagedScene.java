@@ -126,7 +126,7 @@ final class ManagedScene implements SceneHandle {
 
     List<ViewerEntry> drainViewers() {
         List<ViewerEntry> drained = new ArrayList<>(viewers.size());
-        for (UUID id : List.copyOf(viewers.keySet())) {
+        for (UUID id : viewers.keySet()) {
             ViewerEntry removed = viewers.remove(id);
             if (removed != null) drained.add(removed);
         }

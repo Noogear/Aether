@@ -41,12 +41,16 @@ public final class ResourceScope implements AutoCloseable {
     public Registration register(AutoCloseable resource) {
         Objects.requireNonNull(resource, "resource");
         Handle handle = new Handle(resource);
+        boolean alreadyClosed;
         synchronized (this) {
-            if (closed) {
-                closeQuietly(resource);
-                throw new IllegalStateException("ResourceScope is already closed");
+            alreadyClosed = closed;
+            if (!alreadyClosed) {
+                handles.add(handle);
             }
-            handles.add(handle);
+        }
+        if (alreadyClosed) {
+            closeQuietly(resource);
+            throw new IllegalStateException("ResourceScope is already closed");
         }
         return handle;
     }

@@ -59,7 +59,12 @@ final class PreEncodedPacket {
         if (loop.inEventLoop()) {
             writeObjectInline(conn, channel, packet, flushNow);
         } else {
-            loop.execute(() -> writeObjectInline(conn, channel, packet, flushNow));
+            try {
+                loop.execute(() -> writeObjectInline(conn, channel, packet, flushNow));
+            } catch (Throwable rejected) {
+                if (rejected instanceof Error err) throw err;
+                return;
+            }
         }
         if (frame != null) {
             frame.markDirty(conn);
@@ -68,17 +73,11 @@ final class PreEncodedPacket {
 
     @Nullable StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> playOutboundCodec() {
         StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> codec = cachedCodec;
-        if (codec != null) {
-            return codec;
-        }
+        if (codec != null) return codec;
         MinecraftServer server = MinecraftServer.getServer();
-        if (server == null) {
-            return null;
-        }
+        if (server == null) return null;
         RegistryAccess registries = server.registryAccess();
-        codec = GameProtocols.CLIENTBOUND_TEMPLATE
-                .bind(RegistryFriendlyByteBuf.decorator(registries))
-                .codec();
+        codec = GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(registries)).codec();
         this.cachedCodec = codec;
         return codec;
     }
@@ -89,10 +88,9 @@ final class PreEncodedPacket {
             Packet<? super ClientGamePacketListener> packet,
             @Nullable FrameBatch frame
     ) {
+        if (!hasAnyPlayReady(targets)) return true;
         StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> codec = playOutboundCodec();
-        if (codec == null) {
-            return false;
-        }
+        if (codec == null) return false;
         ByteBuf encoded = PooledByteBufAllocator.DEFAULT.ioBuffer(128);
         try {
             codec.encode(encoded, packet);
@@ -100,6 +98,29 @@ final class PreEncodedPacket {
             return true;
         } finally {
             ReferenceCountUtil.safeRelease(encoded);
+        }
+    }
+
+    /** Pre-encodes a non-bundled list of packets once and dispatches 1 EventLoop task per viewer (e.g. particle shapes). */
+    boolean fanOutPacketBatch(
+            List<Connection> targets,
+            List<Packet<? super ClientGamePacketListener>> packets,
+            @Nullable FrameBatch frame
+    ) {
+        if (packets.isEmpty() || !hasAnyPlayReady(targets)) return true;
+        StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> codec = playOutboundCodec();
+        if (codec == null) return false;
+        ByteBuf[] encoded = new ByteBuf[packets.size()];
+        try {
+            for (int i = 0; i < packets.size(); i++) {
+                ByteBuf buf = PooledByteBufAllocator.DEFAULT.ioBuffer(96);
+                codec.encode(buf, packets.get(i));
+                encoded[i] = buf;
+            }
+            writeFramesToAll(targets, null, encoded, frame);
+            return true;
+        } finally {
+            releaseAll(encoded, 0);
         }
     }
 
@@ -112,10 +133,9 @@ final class PreEncodedPacket {
             List<Packet<? super ClientGamePacketListener>> slice,
             @Nullable FrameBatch frame
     ) {
+        if (slice.isEmpty() || !hasAnyPlayReady(targets)) return true;
         StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> codec = playOutboundCodec();
-        if (codec == null) {
-            return false;
-        }
+        if (codec == null) return false;
         ByteBuf delimiter = PooledByteBufAllocator.DEFAULT.ioBuffer(8);
         ByteBuf[] encodedPackets = new ByteBuf[slice.size()];
         try {
@@ -125,7 +145,7 @@ final class PreEncodedPacket {
                 codec.encode(buf, slice.get(i));
                 encodedPackets[i] = buf;
             }
-            writeBundleToAll(targets, delimiter, encodedPackets, frame);
+            writeFramesToAll(targets, delimiter, encodedPackets, frame);
             return true;
         } finally {
             ReferenceCountUtil.safeRelease(delimiter);
@@ -133,107 +153,87 @@ final class PreEncodedPacket {
         }
     }
 
-    private static void writeBufferToAll(
-            List<Connection> targets,
-            ByteBuf encoded,
-            @Nullable FrameBatch frame
-    ) {
+    private static boolean hasAnyPlayReady(List<Connection> targets) {
+        for (int i = 0, n = targets.size(); i < n; i++) {
+            if (isPlayReady(targets.get(i))) return true;
+        }
+        return false;
+    }
+
+    private static void writeBufferToAll(List<Connection> targets, ByteBuf encoded, @Nullable FrameBatch frame) {
         boolean flushNow = (frame == null);
         for (int i = 0, n = targets.size(); i < n; i++) {
             Connection conn = targets.get(i);
-            if (!isPlayReady(conn)) {
-                continue;
-            }
+            if (!isPlayReady(conn)) continue;
             Channel channel = conn.channel;
             ByteBuf slice = encoded.retainedDuplicate();
             EventLoop loop = channel.eventLoop();
             if (loop.inEventLoop()) {
                 writeSliceInline(conn, channel, slice, flushNow);
             } else {
-                try {
-                    loop.execute(() -> writeSliceInline(conn, channel, slice, flushNow));
-                } catch (Throwable rejected) {
+                try { loop.execute(() -> writeSliceInline(conn, channel, slice, flushNow)); }
+                catch (Throwable rejected) {
                     ReferenceCountUtil.safeRelease(slice);
-                    if (rejected instanceof Error err) {
-                        throw err;
-                    }
+                    if (rejected instanceof Error err) throw err;
                 }
             }
-            if (frame != null) {
-                frame.markDirty(conn);
-            }
+            if (frame != null) frame.markDirty(conn);
         }
     }
 
-    private static void writeBundleToAll(
-            List<Connection> targets,
-            ByteBuf delimiter,
-            ByteBuf[] encodedPackets,
-            @Nullable FrameBatch frame
+    private static void writeFramesToAll(
+            List<Connection> targets, @Nullable ByteBuf delimiter, ByteBuf[] encodedPackets, @Nullable FrameBatch frame
     ) {
         boolean flushNow = (frame == null);
-        int payloadCount = encodedPackets.length;
+        boolean bundled = delimiter != null;
         for (int t = 0, n = targets.size(); t < n; t++) {
             Connection conn = targets.get(t);
-            if (!isPlayReady(conn)) {
-                continue;
-            }
+            if (!isPlayReady(conn)) continue;
             Channel channel = conn.channel;
-            ByteBuf[] bundleFrames = retainBundleFrames(delimiter, encodedPackets, payloadCount);
+            ByteBuf[] frames = retainFrames(delimiter, encodedPackets);
             EventLoop loop = channel.eventLoop();
             if (loop.inEventLoop()) {
-                writeBundleInline(conn, channel, bundleFrames, flushNow);
+                writeFramesInline(conn, channel, frames, bundled, flushNow);
             } else {
                 try {
-                    loop.execute(() -> writeBundleInline(conn, channel, bundleFrames, flushNow));
+                    loop.execute(() -> writeFramesInline(conn, channel, frames, bundled, flushNow));
                 } catch (Throwable rejected) {
-                    releaseAll(bundleFrames, 0);
-                    if (rejected instanceof Error err) {
-                        throw err;
-                    }
+                    releaseAll(frames, 0);
+                    if (rejected instanceof Error err) throw err;
                 }
             }
-            if (frame != null) {
-                frame.markDirty(conn);
-            }
+            if (frame != null) frame.markDirty(conn);
         }
     }
 
-    private static ByteBuf[] retainBundleFrames(ByteBuf delimiter, ByteBuf[] encodedPackets, int payloadCount) {
+    private static ByteBuf[] retainFrames(@Nullable ByteBuf delimiter, ByteBuf[] encodedPackets) {
+        int payloadCount = encodedPackets.length;
+        if (delimiter == null) {
+            ByteBuf[] frames = new ByteBuf[payloadCount];
+            for (int i = 0; i < payloadCount; i++) frames[i] = encodedPackets[i].retainedDuplicate();
+            return frames;
+        }
         ByteBuf[] frames = new ByteBuf[payloadCount + 2];
         frames[0] = delimiter.retainedDuplicate();
-        for (int i = 0; i < payloadCount; i++) {
-            frames[i + 1] = encodedPackets[i].retainedDuplicate();
-        }
+        for (int i = 0; i < payloadCount; i++) frames[i + 1] = encodedPackets[i].retainedDuplicate();
         frames[payloadCount + 1] = delimiter.retainedDuplicate();
         return frames;
     }
 
     private static void writeObjectInline(Connection conn, Channel channel, Packet<?> packet, boolean flush) {
-        if (!isPlayReady(conn)) {
-            return;
-        }
-        if (flush) {
-            channel.writeAndFlush(packet);
-        } else {
-            channel.write(packet);
-        }
+        if (!isPlayReady(conn)) return;
+        if (flush) channel.writeAndFlush(packet); else channel.write(packet);
     }
 
     private static void writeSliceInline(Connection conn, Channel channel, ByteBuf slice, boolean flush) {
         ChannelHandlerContext encoderCtx = playEncoderContext(conn, channel);
-        if (encoderCtx == null) {
-            ReferenceCountUtil.safeRelease(slice);
-            return;
-        }
-        if (flush) {
-            encoderCtx.writeAndFlush(slice);
-        } else {
-            encoderCtx.write(slice);
-        }
+        if (encoderCtx == null) { ReferenceCountUtil.safeRelease(slice); return; }
+        if (flush) encoderCtx.writeAndFlush(slice); else encoderCtx.write(slice);
     }
 
-    private static void writeBundleInline(Connection conn, Channel channel, ByteBuf[] frames, boolean flush) {
+    private static void writeFramesInline(
+            Connection conn, Channel channel, ByteBuf[] frames, boolean bundled, boolean flush
+    ) {
         ChannelHandlerContext encoderCtx = playEncoderContext(conn, channel);
         if (encoderCtx == null) {
             releaseAll(frames, 0);
@@ -246,27 +246,43 @@ final class PreEncodedPacket {
                 written = i + 1;
                 encoderCtx.write(frameBuf);
             }
-            if (flush) {
-                encoderCtx.flush();
-            }
+            if (flush) encoderCtx.flush();
         } catch (Throwable failure) {
-            releaseAll(frames, written);
+            closeUnfinishedBundle(encoderCtx, channel, frames, written, bundled);
             throw failure;
         }
     }
 
-    private static @Nullable ChannelHandlerContext playEncoderContext(Connection conn, Channel channel) {
-        if (!isPlayReady(conn)) {
-            return null;
+    private static void closeUnfinishedBundle(
+            ChannelHandlerContext encoderCtx, Channel channel, ByteBuf[] frames, int written, boolean bundled
+    ) {
+        int lastIdx = frames.length - 1;
+        if (bundled && written > 0 && written <= lastIdx) {
+            releaseAll(frames, written, lastIdx);
+            try {
+                encoderCtx.writeAndFlush(frames[lastIdx]);
+            } catch (Throwable closeFail) {
+                ReferenceCountUtil.safeRelease(frames[lastIdx]);
+                channel.close();
+                if (closeFail instanceof Error err) throw err;
+            }
+            return;
         }
+        releaseAll(frames, written);
+    }
+
+    private static @Nullable ChannelHandlerContext playEncoderContext(Connection conn, Channel channel) {
+        if (!isPlayReady(conn)) return null;
         return channel.pipeline().context(HandlerNames.ENCODER);
     }
 
     private static void releaseAll(ByteBuf[] buffers, int fromIndex) {
-        for (int i = fromIndex; i < buffers.length; i++) {
-            if (buffers[i] != null) {
-                ReferenceCountUtil.safeRelease(buffers[i]);
-            }
+        releaseAll(buffers, fromIndex, buffers.length);
+    }
+
+    private static void releaseAll(ByteBuf[] buffers, int fromIndex, int toExclusive) {
+        for (int i = fromIndex; i < toExclusive; i++) {
+            if (buffers[i] != null) ReferenceCountUtil.safeRelease(buffers[i]);
         }
     }
 

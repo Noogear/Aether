@@ -48,6 +48,14 @@ public final class ContainerClickRing {
         long expectedHeader = packHeader(containerId, slotNum, buttonNum);
         for (int seq = readSeq; seq < available; seq++) {
             long entry = ring[seq & MASK];
+            int latest = writeSeq.get();
+            if (latest - seq > CAPACITY) {
+                // Slot was overwritten mid-read under click flood; jump forward to valid window
+                available = latest;
+                seq = (latest - CAPACITY) - 1;
+                readSeq = latest - CAPACITY;
+                continue;
+            }
             if ((entry & ~0xFFFFL) == expectedHeader) {
                 readSeq = seq + 1;
                 return (int) (entry & STATE_MASK);

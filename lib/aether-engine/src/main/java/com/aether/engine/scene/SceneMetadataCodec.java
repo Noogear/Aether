@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Zero-reflection Paper 26.3 NMS packet &amp; {@code SynchedEntityData} encoder for {@link SceneSpec}.
@@ -79,6 +80,8 @@ final class SceneMetadataCodec {
     static final int ID_INTERACTION_HEIGHT = 9;
     static final int ID_INTERACTION_RESPONSE = 10;
 
+    private static final AtomicReferenceArray<@Nullable EntityType<?>> MOB_TYPE_CACHE = new AtomicReferenceArray<>(org.bukkit.entity.EntityType.values().length);
+
     private SceneMetadataCodec() {}
 
     static boolean requiresPerViewerLocale(SceneSpec spec) {
@@ -92,17 +95,11 @@ final class SceneMetadataCodec {
     }
 
     static boolean containsTranslatable(@Nullable Component component) {
-        if (component == null) {
-            return false;
-        }
-        if (component instanceof TranslatableComponent) {
-            return true;
-        }
+        if (component == null) return false;
+        if (component instanceof TranslatableComponent) return true;
         List<Component> children = component.children();
         for (int i = 0, n = children.size(); i < n; i++) {
-            if (containsTranslatable(children.get(i))) {
-                return true;
-            }
+            if (containsTranslatable(children.get(i))) return true;
         }
         return false;
     }
@@ -151,9 +148,7 @@ final class SceneMetadataCodec {
                 : new ClientboundMoveEntityPacket.Pos(entityId, delta, false);
     }
 
-    static ItemStack stripVisualItem(ItemStack source) {
-        return SceneMetadataDiff.stripVisualItem(source);
-    }
+    static ItemStack stripVisualItem(ItemStack source) { return SceneMetadataDiff.stripVisualItem(source); }
 
     static ClientboundSetEntityDataPacket buildMetadataPacket(int entityId, SceneSpec spec) {
         List<DataValue<?>> values = new ArrayList<>(12);
@@ -202,22 +197,12 @@ final class SceneMetadataCodec {
         }
     }
 
-    static ClientboundRemoveEntitiesPacket buildRemovePacket(IntList entityIds) {
-        return new ClientboundRemoveEntitiesPacket(entityIds);
-    }
-
-    static ClientboundRemoveEntitiesPacket buildRemovePacket(int... entityIds) {
-        return new ClientboundRemoveEntitiesPacket(entityIds);
-    }
-
+    static ClientboundRemoveEntitiesPacket buildRemovePacket(IntList entityIds) { return new ClientboundRemoveEntitiesPacket(entityIds); }
+    static ClientboundRemoveEntitiesPacket buildRemovePacket(int... entityIds) { return new ClientboundRemoveEntitiesPacket(entityIds); }
     static byte textStyleFlags(SceneSpec.TextNode text) {
-        return (byte) ((text.shadow() ? Display.TextDisplay.FLAG_SHADOW : 0)
-                | (text.seeThrough() ? Display.TextDisplay.FLAG_SEE_THROUGH : 0));
+        return (byte) ((text.shadow() ? Display.TextDisplay.FLAG_SHADOW : 0) | (text.seeThrough() ? Display.TextDisplay.FLAG_SEE_THROUGH : 0));
     }
-
-    static byte mobFlags(SceneSpec.MobNode mob) {
-        return (byte) ((mob.invisible() ? 0x20 : 0) | (mob.glowing() ? 0x40 : 0));
-    }
+    static byte mobFlags(SceneSpec.MobNode mob) { return (byte) ((mob.invisible() ? 0x20 : 0) | (mob.glowing() ? 0x40 : 0)); }
 
     private static EntityType<?> nmsEntityType(SceneSpec spec) {
         return switch (spec) {
@@ -225,11 +210,18 @@ final class SceneMetadataCodec {
             case SceneSpec.ItemNode ignored -> EntityTypes.ITEM_DISPLAY;
             case SceneSpec.BlockNode ignored -> EntityTypes.BLOCK_DISPLAY;
             case SceneSpec.HitboxNode ignored -> EntityTypes.INTERACTION;
-            case SceneSpec.MobNode mob -> {
-                EntityType<?> resolved = BuiltInRegistries.ENTITY_TYPE.getValue(PaperAdventure.asVanilla(mob.entityType().key()));
-                yield resolved != null ? resolved : EntityTypes.ARMOR_STAND;
-            }
+            case SceneSpec.MobNode mob -> resolveMobType(mob.entityType());
         };
+    }
+
+    private static EntityType<?> resolveMobType(org.bukkit.entity.EntityType bukkitType) {
+        int ord = bukkitType.ordinal();
+        EntityType<?> cached = MOB_TYPE_CACHE.get(ord);
+        if (cached != null) return cached;
+        EntityType<?> resolved = BuiltInRegistries.ENTITY_TYPE.getValue(PaperAdventure.asVanilla(bukkitType.key()));
+        EntityType<?> result = resolved != null ? resolved : EntityTypes.ARMOR_STAND;
+        MOB_TYPE_CACHE.set(ord, result);
+        return result;
     }
 
     private static void encodeDisplayCommon(

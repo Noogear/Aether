@@ -1,6 +1,7 @@
 package com.aether.engine.ui.inventory;
 
 import com.aether.engine.item.ItemMatcher;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.jspecify.annotations.Nullable;
@@ -114,16 +115,16 @@ final class SharedInventoryClickOps {
     }
 
     static int mergePartial(
-            ItemStack[] slots, ItemStack template, int remaining, int cap,
-            List<int[]> dirtyIndices, List<ItemStack> dirtyValues
+            ItemStack[] slots, int fromInclusive, int toExclusive, ItemStack template, int remaining, int cap,
+            IntArrayList dirtyIndices, List<ItemStack> dirtyValues
     ) {
-        for (int i = 0; i < slots.length && remaining > 0; i++) {
+        for (int i = fromInclusive; i < toExclusive && remaining > 0; i++) {
             ItemStack cur = slots[i];
             if (cur.isEmpty() || !ItemStack.isSameItemSameComponents(cur, template) || cur.getCount() >= cap) continue;
             int add = Math.min(cap - cur.getCount(), remaining);
             ItemStack merged = cur.copyWithCount(cur.getCount() + add);
             slots[i] = merged;
-            dirtyIndices.add(new int[]{i});
+            dirtyIndices.add(i);
             dirtyValues.add(merged.copy());
             remaining -= add;
         }
@@ -131,15 +132,15 @@ final class SharedInventoryClickOps {
     }
 
     static int fillEmpty(
-            ItemStack[] slots, ItemStack template, int remaining, int cap,
-            List<int[]> dirtyIndices, List<ItemStack> dirtyValues
+            ItemStack[] slots, int fromInclusive, int toExclusive, ItemStack template, int remaining, int cap,
+            IntArrayList dirtyIndices, List<ItemStack> dirtyValues
     ) {
-        for (int i = 0; i < slots.length && remaining > 0; i++) {
+        for (int i = fromInclusive; i < toExclusive && remaining > 0; i++) {
             if (!slots[i].isEmpty()) continue;
             int add = Math.min(cap, remaining);
             ItemStack placed = template.copyWithCount(add);
             slots[i] = placed;
-            dirtyIndices.add(new int[]{i});
+            dirtyIndices.add(i);
             dirtyValues.add(placed.copy());
             remaining -= add;
         }
@@ -149,7 +150,7 @@ final class SharedInventoryClickOps {
     static int extractMatching(
             ItemStack[] slots, ItemMatcher matcher, int maxAmount,
             @Nullable List<org.bukkit.inventory.ItemStack> extractedOut,
-            List<int[]> dirtyIndices, List<ItemStack> dirtyValues
+            IntArrayList dirtyIndices, List<ItemStack> dirtyValues
     ) {
         int needed = maxAmount;
         for (int i = 0; i < slots.length && needed > 0; i++) {
@@ -159,7 +160,7 @@ final class SharedInventoryClickOps {
             if (extractedOut != null) extractedOut.add(CraftItemStack.asBukkitCopy(cur.copyWithCount(take)));
             ItemStack next = remainingOf(cur, cur.getCount() - take);
             slots[i] = next;
-            dirtyIndices.add(new int[]{i});
+            dirtyIndices.add(i);
             dirtyValues.add(next.copy());
             needed -= take;
         }

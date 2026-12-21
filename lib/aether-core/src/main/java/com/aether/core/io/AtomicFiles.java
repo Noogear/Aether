@@ -19,6 +19,12 @@ public final class AtomicFiles {
 
     /** Atomically writes {@code bytes} to {@code target}, cleaning up any temporary file on failure. */
     public static void writeAtomic(Path target, byte[] bytes) throws IOException {
+        Path tmp = stageTemp(target, bytes);
+        commitStaged(tmp, target);
+    }
+
+    /** Writes {@code bytes} into a sibling temporary file ready for O(1) atomic commit via {@link #commitStaged}. */
+    public static Path stageTemp(Path target, byte[] bytes) throws IOException {
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(bytes, "bytes");
         Path parent = target.getParent();
@@ -27,13 +33,37 @@ public final class AtomicFiles {
         Path tmp = Files.createTempFile(dir, "." + target.getFileName() + ".", ".tmp");
         try {
             Files.write(tmp, bytes);
+            return tmp;
+        } catch (Throwable failure) {
+            deleteQuietly(tmp);
+            throw failure;
+        }
+    }
+
+    /** Atomically replaces {@code target} with a previously staged temporary file, cleaning up only on failure. */
+    public static void commitStaged(Path staged, Path target) throws IOException {
+        Objects.requireNonNull(staged, "staged");
+        Objects.requireNonNull(target, "target");
+        boolean moved = false;
+        Throwable primary = null;
+        try {
             try {
-                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(staged, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ex) {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING);
             }
+            moved = true;
+        } catch (Throwable failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            Files.deleteIfExists(tmp);
+            if (!moved) {
+                try {
+                    Files.deleteIfExists(staged);
+                } catch (IOException cleanupEx) {
+                    if (primary != null) primary.addSuppressed(cleanupEx);
+                }
+            }
         }
     }
 

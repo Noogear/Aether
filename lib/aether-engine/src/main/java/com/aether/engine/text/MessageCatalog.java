@@ -45,12 +45,40 @@ public final class MessageCatalog implements Reloadable {
             TagResolver prefixResolver
     ) {}
 
-    private record GlobalBinding(
-            Key storeKey,
-            String keyPrefix,
-            Locale locale,
-            AtomicReference<@Nullable TranslationStore<Component>> activeStore
-    ) {}
+    private static final class GlobalBinding {
+        private final Key storeKey;
+        private final String keyPrefix;
+        private final Locale locale;
+        private @Nullable TranslationStore<Component> activeStore;
+        private boolean closed;
+
+        GlobalBinding(Key storeKey, String keyPrefix, Locale locale) {
+            this.storeKey = storeKey;
+            this.keyPrefix = keyPrefix;
+            this.locale = locale;
+        }
+
+        synchronized void publish(Snapshot snapshot) {
+            if (closed) return;
+            TranslationStore<Component> store = TranslationStore.component(storeKey);
+            store.defaultLocale(locale);
+            String prefix = keyPrefix.isEmpty() ? "" : keyPrefix + ".";
+            for (var entry : snapshot.staticCache().entrySet()) {
+                store.register(prefix + entry.getKey(), locale, entry.getValue());
+            }
+            TranslationStore<Component> prev = this.activeStore;
+            if (prev != null) GlobalTranslator.translator().removeSource(prev);
+            GlobalTranslator.translator().addSource(store);
+            this.activeStore = store;
+        }
+
+        synchronized void uninstall() {
+            closed = true;
+            TranslationStore<Component> prev = this.activeStore;
+            this.activeStore = null;
+            if (prev != null) GlobalTranslator.translator().removeSource(prev);
+        }
+    }
 
     private final ConfigHandle<Snapshot> handle;
     private final AtomicReference<@Nullable GlobalBinding> globalBinding = new AtomicReference<>();
@@ -97,13 +125,13 @@ public final class MessageCatalog implements Reloadable {
         Objects.requireNonNull(keyPrefix, "keyPrefix");
         Objects.requireNonNull(locale, "locale");
         Objects.requireNonNull(scope, "scope");
-        GlobalBinding binding = new GlobalBinding(storeKey, keyPrefix, locale, new AtomicReference<>());
+        GlobalBinding binding = new GlobalBinding(storeKey, keyPrefix, locale);
         GlobalBinding previous = globalBinding.getAndSet(binding);
-        if (previous != null) uninstallStore(previous);
-        publishStore(binding, handle.get());
+        if (previous != null) previous.uninstall();
+        binding.publish(handle.get());
         return scope.register(() -> {
             globalBinding.compareAndSet(binding, null);
-            uninstallStore(binding);
+            binding.uninstall();
         });
     }
 
@@ -144,7 +172,7 @@ public final class MessageCatalog implements Reloadable {
 
     private void syncGlobalBinding(Snapshot snapshot) {
         GlobalBinding binding = globalBinding.get();
-        if (binding != null) publishStore(binding, snapshot);
+        if (binding != null) binding.publish(snapshot);
     }
 
     private static Snapshot compileSnapshot(YamlSection section, String prefixKey) {
@@ -159,29 +187,12 @@ public final class MessageCatalog implements Reloadable {
         return new Snapshot(flat, Collections.unmodifiableMap(staticCache), prefixResolver);
     }
 
-    private static void publishStore(GlobalBinding binding, Snapshot snapshot) {
-        TranslationStore<Component> store = TranslationStore.component(binding.storeKey());
-        store.defaultLocale(binding.locale());
-        String prefix = binding.keyPrefix().isEmpty() ? "" : binding.keyPrefix() + ".";
-        for (var entry : snapshot.staticCache().entrySet()) {
-            store.register(prefix + entry.getKey(), binding.locale(), entry.getValue());
-        }
-        TranslationStore<Component> prev = binding.activeStore().getAndSet(store);
-        if (prev != null) GlobalTranslator.translator().removeSource(prev);
-        GlobalTranslator.translator().addSource(store);
-    }
-
-    private static void uninstallStore(GlobalBinding binding) {
-        TranslationStore<Component> prev = binding.activeStore().getAndSet(null);
-        if (prev != null) GlobalTranslator.translator().removeSource(prev);
-    }
-
     public static final class Builder {
         private final String name;
         private final Path file;
         private @Nullable Supplier<@Nullable InputStream> defaultResource;
         private String prefixKey = "prefix";
-        private YamlSync.SyncMode syncMode = YamlSync.SyncMode.CREATE_ONLY;
+        private YamlSync.SyncMode syncMode = YamlSync.SyncMode.MERGE_MISSING;
         private ConfigInterpolator interpolator = ConfigInterpolator.DISABLED;
         private @Nullable Consumer<YamlSync.SyncResult> onSync;
         private @Nullable Consumer<ConfigDiagnostics> onDiagnostics;

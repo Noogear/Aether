@@ -21,7 +21,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Lock-free Folia-safe scene chunk index and per-player viewer reconciler backed by the shared
@@ -37,8 +36,8 @@ final class SceneTracker implements PlayerPacketObserver {
     private final SceneDelivery delivery;
     private final SpatialTrackAccess spatial;
     private final ShardedEventLoopGroup loops;
-    private final Map<UUID, ConcurrentChainedLong2ObjectHashTable<Set<ManagedScene>>> worlds = new ConcurrentHashMap<>();
-    private final Map<UUID, AtomicInteger> worldMaxChunkRadius = new ConcurrentHashMap<>();
+    private final Map<UUID, ConcurrentChainedLong2ObjectHashTable<ChunkBucket>> worlds = new ConcurrentHashMap<>();
+    private final Map<UUID, RadiusHistogram> worldRadii = new ConcurrentHashMap<>();
     private final Map<UUID, ViewerVisibility> viewerStates = new ConcurrentHashMap<>();
 
     SceneTracker(SceneDelivery delivery, SpatialTrackAccess spatial) {
@@ -48,23 +47,28 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     void addScene(ManagedScene scene) {
-        recordChunkRadius(scene.worldId(), scene.viewRadiusBlocks());
-        bucketOf(scene.worldId(), scene.chunkKey(), true).add(scene);
+        worldRadii.computeIfAbsent(scene.worldId(), ignored -> new RadiusHistogram()).increment(chunkRadiusOf(scene.viewRadiusBlocks()));
+        insertIntoChunk(scene.worldId(), scene.chunkKey(), scene);
     }
 
     void removeScene(ManagedScene scene) {
-        Set<ManagedScene> bucket = bucketOf(scene.worldId(), scene.chunkKey(), false);
-        if (bucket != null) bucket.remove(scene);
+        removeFromChunk(scene.worldId(), scene.chunkKey(), scene);
+        RadiusHistogram hist = worldRadii.get(scene.worldId());
+        if (hist != null) hist.decrement(chunkRadiusOf(scene.viewRadiusBlocks()));
     }
 
     void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) {
-        Set<ManagedScene> oldBucket = bucketOf(scene.worldId(), prevChunk, false);
-        if (oldBucket != null) oldBucket.remove(scene);
-        bucketOf(scene.worldId(), nextChunk, true).add(scene);
+        removeFromChunk(scene.worldId(), prevChunk, scene);
+        insertIntoChunk(scene.worldId(), nextChunk, scene);
     }
 
+    void removeWorld(UUID worldId) { worlds.remove(worldId); worldRadii.remove(worldId); }
+
     void recordVisibleScene(UUID playerId, ManagedScene scene) {
-        viewerState(playerId).visibleScenes.add(scene);
+        if (!spatial.isTracked(playerId)) return;
+        ViewerVisibility state = viewerState(playerId);
+        state.visibleScenes.add(scene);
+        if (!spatial.isTracked(playerId)) { state.visibleScenes.remove(scene); viewerStates.remove(playerId, state); }
     }
 
     void unrecordVisibleScene(UUID playerId, ManagedScene scene) {
@@ -73,20 +77,16 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     void clear() {
-        for (ViewerVisibility state : viewerStates.values()) {
-            state.visibleScenes.clear();
-        }
+        for (ViewerVisibility state : viewerStates.values()) state.visibleScenes.clear();
         viewerStates.clear();
         worlds.clear();
-        worldMaxChunkRadius.clear();
+        worldRadii.clear();
     }
 
     @Override
     public void onPlayerWorldReset(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId) {
         ViewerVisibility state = viewerStates.get(playerId);
-        if (state != null) {
-            loops.executeFor(playerId, () -> detachAllVisible(playerId, state));
-        }
+        if (state != null) loops.executeFor(playerId, () -> detachAllVisible(playerId, state));
     }
 
     @Override
@@ -105,31 +105,26 @@ final class SceneTracker implements PlayerPacketObserver {
     public void onPlayerPosition(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, double x, double y, double z) {
         ViewerVisibility state = viewerState(playerId);
         if (state.reconcilePending.compareAndSet(false, true)) {
-            loops.executeFor(playerId, () -> {
-                state.reconcilePending.set(false);
-                reconcilePlayerPosition(playerId, state);
-            });
+            loops.executeFor(playerId, () -> { state.reconcilePending.set(false); reconcilePlayerPosition(playerId, state); });
         }
     }
 
     @Override
     public void onPlayerDisconnected(UUID playerId) {
         ViewerVisibility removed = viewerStates.remove(playerId);
-        if (removed != null) {
-            loops.executeFor(playerId, () -> detachAllVisible(playerId, removed));
-        }
+        if (removed != null) loops.executeFor(playerId, () -> detachAllVisible(playerId, removed));
     }
 
     private void detachAllVisible(UUID playerId, ViewerVisibility state) {
-        for (ManagedScene scene : List.copyOf(state.visibleScenes)) {
+        for (ManagedScene scene : state.visibleScenes) {
             state.visibleScenes.remove(scene);
             scene.tryRemoveViewer(playerId);
         }
     }
 
     private void handleChunkSent(UUID playerId, UUID worldId, long chunkKey) {
-        Set<ManagedScene> bucket = bucketOf(worldId, chunkKey, false);
-        if (bucket == null || bucket.isEmpty()) return;
+        ChunkBucket bucket = bucketOf(worldId, chunkKey);
+        if (bucket == null || bucket.scenes.isEmpty()) return;
         Player player = spatial.playerOf(playerId);
         Connection conn = spatial.connectionOf(playerId);
         if (player == null || !delivery.isReady(player, conn)) return;
@@ -139,16 +134,16 @@ final class SceneTracker implements PlayerPacketObserver {
 
         ViewerVisibility state = viewerState(playerId);
         List<Packet<? super ClientGamePacketListener>> spawnBatch = new ArrayList<>();
-        collectEligibleFromBucket(playerId, state, player, conn, px, pz, bucket, spawnBatch);
+        collectEligibleFromBucket(playerId, state, player, conn, px, pz, bucket.scenes, spawnBatch);
         if (!spawnBatch.isEmpty()) delivery.sendBundle(player, conn, spawnBatch);
     }
 
     private void handleChunkForgotten(UUID playerId, UUID worldId, long chunkKey) {
-        Set<ManagedScene> bucket = bucketOf(worldId, chunkKey, false);
-        if (bucket == null || bucket.isEmpty()) return;
+        ChunkBucket bucket = bucketOf(worldId, chunkKey);
+        if (bucket == null || bucket.scenes.isEmpty()) return;
         ViewerVisibility state = viewerStates.get(playerId);
         IntArrayList removeIds = new IntArrayList(4);
-        for (ManagedScene scene : bucket) {
+        for (ManagedScene scene : bucket.scenes) {
             if (scene.tryRemoveViewer(playerId)) {
                 if (state != null) state.visibleScenes.remove(scene);
                 scene.appendRemoveIds(removeIds);
@@ -178,7 +173,7 @@ final class SceneTracker implements PlayerPacketObserver {
             UUID worldId, double px, double pz, boolean sendPackets
     ) {
         IntArrayList removeIds = null;
-        for (ManagedScene scene : List.copyOf(state.visibleScenes)) {
+        for (ManagedScene scene : state.visibleScenes) {
             boolean valid = scene.isAlive()
                     && worldId.equals(scene.worldId())
                     && spatial.hasSentChunk(playerId, player, worldId, scene.chunkKey())
@@ -199,7 +194,7 @@ final class SceneTracker implements PlayerPacketObserver {
             UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
             UUID worldId, double px, double pz
     ) {
-        ConcurrentChainedLong2ObjectHashTable<Set<ManagedScene>> table = worlds.get(worldId);
+        ConcurrentChainedLong2ObjectHashTable<ChunkBucket> table = worlds.get(worldId);
         if (table == null || table.isEmpty()) return;
         int centerCx = ((int) Math.floor(px)) >> 4;
         int centerCz = ((int) Math.floor(pz)) >> 4;
@@ -209,9 +204,9 @@ final class SceneTracker implements PlayerPacketObserver {
         for (int dx = -scanRadius; dx <= scanRadius; dx++) {
             for (int dz = -scanRadius; dz <= scanRadius; dz++) {
                 long chunkKey = PackedPos.packChunk(centerCx + dx, centerCz + dz);
-                Set<ManagedScene> bucket = table.get(chunkKey);
-                if (bucket != null && !bucket.isEmpty() && spatial.hasSentChunk(playerId, player, worldId, chunkKey)) {
-                    collectEligibleFromBucket(playerId, state, player, conn, px, pz, bucket, spawnBatch);
+                ChunkBucket bucket = table.get(chunkKey);
+                if (bucket != null && !bucket.scenes.isEmpty() && spatial.hasSentChunk(playerId, player, worldId, chunkKey)) {
+                    collectEligibleFromBucket(playerId, state, player, conn, px, pz, bucket.scenes, spawnBatch);
                 }
             }
         }
@@ -235,29 +230,64 @@ final class SceneTracker implements PlayerPacketObserver {
         return viewerStates.computeIfAbsent(playerId, ignored -> new ViewerVisibility());
     }
 
-    private @Nullable Set<ManagedScene> bucketOf(UUID worldId, long chunkKey, boolean create) {
-        ConcurrentChainedLong2ObjectHashTable<Set<ManagedScene>> table = create
-                ? worlds.computeIfAbsent(worldId, ignored -> new ConcurrentChainedLong2ObjectHashTable<>())
-                : worlds.get(worldId);
-        if (table == null) return null;
-        Set<ManagedScene> set = table.get(chunkKey);
-        if (set == null && create) {
-            set = ConcurrentHashMap.newKeySet();
-            Set<ManagedScene> raced = table.putIfAbsent(chunkKey, set);
-            if (raced != null) set = raced;
-        }
-        return set;
+    private @Nullable ChunkBucket bucketOf(UUID worldId, long chunkKey) {
+        ConcurrentChainedLong2ObjectHashTable<ChunkBucket> table = worlds.get(worldId);
+        return table != null ? table.get(chunkKey) : null;
     }
 
-    private void recordChunkRadius(UUID worldId, double viewRadiusBlocks) {
-        int chunks = Math.min(MAX_SCAN_CHUNK_RADIUS, Math.max(DEFAULT_SCAN_CHUNK_RADIUS, ((int) Math.ceil(viewRadiusBlocks / 16.0D)) + 1));
-        worldMaxChunkRadius.computeIfAbsent(worldId, ignored -> new AtomicInteger(DEFAULT_SCAN_CHUNK_RADIUS))
-                .accumulateAndGet(chunks, Math::max);
+    private void insertIntoChunk(UUID worldId, long chunkKey, ManagedScene scene) {
+        var table = worlds.computeIfAbsent(worldId, ignored -> new ConcurrentChainedLong2ObjectHashTable<>());
+        while (true) {
+            ChunkBucket bucket = table.get(chunkKey);
+            if (bucket == null) {
+                bucket = new ChunkBucket();
+                ChunkBucket raced = table.putIfAbsent(chunkKey, bucket);
+                if (raced != null) bucket = raced;
+            }
+            if (bucket.tryAdd(scene)) return;
+            table.remove(chunkKey, bucket);
+        }
+    }
+
+    private void removeFromChunk(UUID worldId, long chunkKey, ManagedScene scene) {
+        var table = worlds.get(worldId);
+        if (table == null) return;
+        ChunkBucket bucket = table.get(chunkKey);
+        if (bucket != null && bucket.removeAndRetireIfEmpty(scene)) table.remove(chunkKey, bucket);
+    }
+
+    private static int chunkRadiusOf(double viewRadiusBlocks) {
+        return Math.min(MAX_SCAN_CHUNK_RADIUS, Math.max(DEFAULT_SCAN_CHUNK_RADIUS, ((int) Math.ceil(viewRadiusBlocks / 16.0D)) + 1));
     }
 
     private int scanChunkRadiusFor(UUID worldId) {
-        AtomicInteger counter = worldMaxChunkRadius.get(worldId);
-        return counter != null ? counter.get() : DEFAULT_SCAN_CHUNK_RADIUS;
+        RadiusHistogram hist = worldRadii.get(worldId);
+        return hist != null ? hist.maxRadius : DEFAULT_SCAN_CHUNK_RADIUS;
+    }
+
+    private static final class ChunkBucket {
+        final Set<ManagedScene> scenes = ConcurrentHashMap.newKeySet();
+        private boolean retired;
+        synchronized boolean tryAdd(ManagedScene s) { if (retired) return false; scenes.add(s); return true; }
+        synchronized boolean removeAndRetireIfEmpty(ManagedScene s) {
+            scenes.remove(s);
+            if (scenes.isEmpty()) { retired = true; return true; }
+            return false;
+        }
+    }
+
+    private static final class RadiusHistogram {
+        private final int[] counts = new int[MAX_SCAN_CHUNK_RADIUS + 1];
+        volatile int maxRadius = DEFAULT_SCAN_CHUNK_RADIUS;
+        synchronized void increment(int r) { counts[r]++; if (r > maxRadius) maxRadius = r; }
+        synchronized void decrement(int r) {
+            if (counts[r] > 0) counts[r]--;
+            if (r == maxRadius && counts[r] == 0) {
+                int next = DEFAULT_SCAN_CHUNK_RADIUS;
+                for (int i = MAX_SCAN_CHUNK_RADIUS; i > DEFAULT_SCAN_CHUNK_RADIUS; i--) { if (counts[i] > 0) { next = i; break; } }
+                maxRadius = next;
+            }
+        }
     }
 
     private static final class ViewerVisibility {

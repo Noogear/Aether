@@ -44,7 +44,7 @@ public final class Java25Convention implements Plugin<Project> {
         project.getDependencies().add("testImplementation", libs.findLibrary("jspecify").orElseThrow());
         project.getDependencies().add("testImplementation", libs.findLibrary("jetbrains-annotations").orElseThrow());
         project.getDependencies().add("testImplementation", libs.findLibrary("junit-jupiter").orElseThrow());
-        project.getDependencies().add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher");
+        project.getDependencies().add("testRuntimeOnly", libs.findLibrary("junit-platform-launcher").orElseThrow());
 
         var sqliteTmp = project.getLayout().getBuildDirectory().dir("tmp/sqlite");
         project.getTasks().withType(Test.class).configureEach(test -> {

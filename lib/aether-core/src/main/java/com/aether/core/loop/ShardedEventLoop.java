@@ -22,8 +22,8 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
 
     private static final int MAX_BATCH_PER_FRAME = 256;
 
-    /** Dedicated worker thread type enabling O(1) ownership verification without ThreadLocal scans. */
-    public static final class ShardThread extends FastThreadLocalThread {
+    /** Dedicated worker thread type enabling O(1) ownership verification without ThreadLocal scans or Netty API leakage. */
+    static final class ShardThread extends FastThreadLocalThread {
         private final ShardedEventLoop owner;
 
         ShardThread(ShardedEventLoop owner, Runnable target, String name) {
@@ -32,7 +32,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             setDaemon(true);
         }
 
-        public ShardedEventLoop owner() {
+        ShardedEventLoop owner() {
             return owner;
         }
     }
@@ -93,7 +93,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             return;
         }
         queue.offer(command);
-        if (parked.compareAndSet(true, false)) {
+        if (parked.get() && parked.compareAndSet(true, false)) {
             ShardThread t = worker;
             if (t != null) {
                 LockSupport.unpark(t);
@@ -138,6 +138,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             }
             invokeFrameEndHook();
         } finally {
+            running.set(false);
             FastThreadLocal.removeAll();
         }
     }

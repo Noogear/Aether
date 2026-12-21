@@ -55,7 +55,15 @@ final class VaultEconomyBridge extends AbstractEconomy {
     @Override public String getName() { return "AetherEconomy"; }
     @Override public boolean hasBankSupport() { return false; }
     @Override public int fractionalDigits() { return primary().scale(); }
-    @Override public String format(double amount) { return primary().format(toMinor(amount)); }
+    @Override
+    public String format(double amount) {
+        if (!Double.isFinite(amount)) return primary().format(0L);
+        try {
+            return primary().format(toMinor(amount));
+        } catch (ArithmeticException overflow) {
+            return primary().symbol() + amount;
+        }
+    }
     @Override public String currencyNamePlural() { return primary().displayName(); }
     @Override public String currencyNameSingular() { return primary().displayName(); }
 
@@ -119,7 +127,11 @@ final class VaultEconomyBridge extends AbstractEconomy {
     private boolean hasAmount(UUID playerId, double amount) {
         if (!Double.isFinite(amount) || amount < 0.0D) return false;
         CurrencySpec spec = primary();
-        return ledger.balanceMinor(AccountId.player(playerId), spec.id()) >= toMinor(amount);
+        try {
+            return ledger.balanceMinor(AccountId.player(playerId), spec.id()) >= toMinor(amount);
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
     }
 
     private @Nullable UUID resolveUuid(@Nullable String playerName) {
@@ -134,7 +146,12 @@ final class VaultEconomyBridge extends AbstractEconomy {
             return fail("Amount must be finite and non-negative");
         }
         CurrencySpec spec = primary();
-        long minor = MoneyMath128.fromDouble(amount, spec.scale(), MoneyMath128.Rounding.HALF_UP);
+        long minor;
+        try {
+            minor = MoneyMath128.fromDouble(amount, spec.scale(), MoneyMath128.Rounding.HALF_UP);
+        } catch (ArithmeticException overflow) {
+            return fail("Amount exceeds supported range");
+        }
         if (minor == 0L) {
             return new EconomyResponse(0.0D, balanceOf(playerId), EconomyResponse.ResponseType.SUCCESS, "");
         }

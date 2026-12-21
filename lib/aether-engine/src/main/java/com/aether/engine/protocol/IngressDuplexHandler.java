@@ -59,9 +59,10 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     private final @Nullable UUID fixedPlayerId;
     private final @Nullable Player fixedPlayer;
     private final ContainerClickRing clickRing = new ContainerClickRing();
-    private @Nullable UUID cachedPlayerId;
-    private @Nullable Player cachedPlayer;
-    private @Nullable UUID lastWorldId;
+    private volatile @Nullable UUID cachedPlayerId;
+    private volatile @Nullable Player cachedPlayer;
+    private volatile @Nullable UUID lastWorldId;
+    private volatile double seededX = Double.NaN, seededY = Double.NaN, seededZ = Double.NaN;
     private double lastX = Double.NaN, lastY = Double.NaN, lastZ = Double.NaN;
     private double lastNotifiedX = Double.NaN, lastNotifiedZ = Double.NaN;
     private int lastNotifiedCx = Integer.MIN_VALUE, lastNotifiedCz = Integer.MIN_VALUE;
@@ -78,6 +79,16 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
         this.cachedPlayerId = fixedPlayerId; this.cachedPlayer = fixedPlayer; this.lastWorldId = initialWorldId;
     }
 
+    /** Seeds immutable/snapshot player identity from the owning entity tick thread (Folia-safe for Netty reads). */
+    void seedFromEntityThread(UUID playerId, Player player, UUID worldId, double x, double y, double z) {
+        this.cachedPlayerId = playerId;
+        this.cachedPlayer = player;
+        this.lastWorldId = worldId;
+        this.seededX = x;
+        this.seededY = y;
+        this.seededZ = z;
+    }
+
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
         ctx.channel().attr(ContainerClickRing.CHANNEL_KEY).set(clickRing);
@@ -86,28 +97,18 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         int tag = PacketTags.INBOUND.get(msg.getClass());
-        if (tag == IN_PASS) {
-            super.channelRead(ctx, msg);
-            return;
-        }
-        if (handleTaggedInbound(tag, msg)) {
-            return;
-        }
+        if (tag == IN_PASS) { super.channelRead(ctx, msg); return; }
+        if (handleTaggedInbound(tag, msg)) return;
         super.channelRead(ctx, msg);
     }
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-        // Forward chunk/respawn/position packet FIRST to preserve strict TCP FIFO ordering
         super.write(ctx, msg, promise);
         int tag = PacketTags.OUTBOUND.get(msg.getClass());
-        if (tag == OUT_PASS) {
-            return;
-        }
+        if (tag == OUT_PASS) return;
         PlayerPacketObserver observer = observerSupplier.get();
-        if (observer == null) {
-            return;
-        }
+        if (observer == null) return;
         if (tag == OUT_BUNDLE) {
             for (Packet<?> sub : ((ClientboundBundlePacket) msg).subPackets()) {
                 int subTag = PacketTags.OUTBOUND.get(sub.getClass());
@@ -226,15 +227,13 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     private void observeTeleport(PlayerPacketObserver observer, ClientboundPlayerPositionPacket tp) {
         Vec3 pos = tp.change().position();
         Set<Relative> rel = tp.relatives();
-        ServerPlayer sp = needsFallbackPos() ? resolveServerPlayer() : null;
-        double nextX = resolveTeleportAxis(lastX, pos.x, rel.contains(Relative.X), sp != null ? sp.getX() : 0.0D);
-        double nextY = resolveTeleportAxis(lastY, pos.y, rel.contains(Relative.Y), sp != null ? sp.getY() : 0.0D);
-        double nextZ = resolveTeleportAxis(lastZ, pos.z, rel.contains(Relative.Z), sp != null ? sp.getZ() : 0.0D);
+        double fbX = Double.isNaN(seededX) ? 0.0D : seededX;
+        double fbY = Double.isNaN(seededY) ? 0.0D : seededY;
+        double fbZ = Double.isNaN(seededZ) ? 0.0D : seededZ;
+        double nextX = resolveTeleportAxis(lastX, pos.x, rel.contains(Relative.X), fbX);
+        double nextY = resolveTeleportAxis(lastY, pos.y, rel.contains(Relative.Y), fbY);
+        double nextZ = resolveTeleportAxis(lastZ, pos.z, rel.contains(Relative.Z), fbZ);
         observePosition(observer, nextX, nextY, nextZ, true);
-    }
-
-    private boolean needsFallbackPos() {
-        return Double.isNaN(lastX) || Double.isNaN(lastY) || Double.isNaN(lastZ);
     }
 
     private static double resolveTeleportAxis(double cached, double value, boolean relative, double fallback) {
@@ -266,30 +265,28 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     }
 
     private @Nullable UUID resolvePlayerId() {
-        if (fixedPlayerId != null) return fixedPlayerId;
+        UUID id = fixedPlayerId != null ? fixedPlayerId : cachedPlayerId;
+        if (id != null) return id;
         ServerPlayer sp = resolveServerPlayer();
-        if (sp != null) this.cachedPlayerId = sp.getUUID();
-        return cachedPlayerId;
+        if (sp != null) {
+            id = sp.getUUID();
+            this.cachedPlayerId = id;
+        }
+        return id;
     }
 
     private @Nullable Player resolveBukkitPlayer() {
-        if (fixedPlayer != null) return fixedPlayer;
-        ServerPlayer sp = resolveServerPlayer();
-        if (sp != null) this.cachedPlayer = sp.getBukkitEntity();
-        return cachedPlayer;
+        return fixedPlayer != null ? fixedPlayer : cachedPlayer;
     }
 
     private @Nullable UUID resolveWorldId() {
-        if (lastWorldId != null) return lastWorldId;
-        ServerPlayer sp = resolveServerPlayer();
-        if (sp != null) this.lastWorldId = sp.level().uuid;
         return lastWorldId;
     }
 
     private @Nullable UUID resolveWorldIdForSpawnInfo(@Nullable ServerPlayer sp, CommonPlayerSpawnInfo spawnInfo) {
         if (sp == null) return lastWorldId;
-        MinecraftServer server = sp.level().getServer();
+        MinecraftServer server = MinecraftServer.getServer();
         ServerLevel target = server != null ? server.getLevel(spawnInfo.dimension()) : null;
-        return target != null ? target.uuid : sp.level().uuid;
+        return target != null ? target.uuid : lastWorldId;
     }
 }

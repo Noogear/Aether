@@ -8,6 +8,10 @@ import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -23,7 +27,7 @@ import java.util.function.LongSupplier;
  * slots capped per player to prevent cross-plugin HUD collisions.
  */
 @ThreadSafe
-public final class HudArbitrator implements AutoCloseable {
+public final class HudArbitrator implements Listener, AutoCloseable {
 
     public static final int DEFAULT_MAX_VISIBLE_BOSSBARS = 3;
     private static final long HEARTBEAT_TICKS = 10L;
@@ -72,8 +76,8 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(sourceKey, "sourceKey");
         Objects.requireNonNull(message, "message");
         HudPlayerState state = players.computeIfAbsent(playerId, ignored -> new HudPlayerState());
-        HudPlayerState.HudDiff diff = state.setActionBar(sourceKey, priority, message, nanoClock.getAsLong(), ttlMillis);
-        HudPlayerState.applyDiff(sink, playerId, diff);
+        state.setActionBar(sourceKey, priority, message, nanoClock.getAsLong(), ttlMillis);
+        state.dispatchPending(sink, playerId);
     }
 
     public void clearActionBar(UUID playerId, Key sourceKey) {
@@ -81,7 +85,8 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(sourceKey, "sourceKey");
         HudPlayerState state = players.get(playerId);
         if (state == null) return;
-        HudPlayerState.applyDiff(sink, playerId, state.clearActionBar(sourceKey, nanoClock.getAsLong()));
+        state.clearActionBar(sourceKey, nanoClock.getAsLong());
+        state.dispatchPending(sink, playerId);
         pruneIfEmpty(playerId, state);
     }
 
@@ -90,7 +95,8 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(barKey, "barKey");
         Objects.requireNonNull(spec, "spec");
         HudPlayerState state = players.computeIfAbsent(playerId, ignored -> new HudPlayerState());
-        HudPlayerState.applyDiff(sink, playerId, state.setBossBar(barKey, spec, nanoClock.getAsLong(), maxVisibleBossBars));
+        state.setBossBar(barKey, spec, nanoClock.getAsLong(), maxVisibleBossBars);
+        state.dispatchPending(sink, playerId);
     }
 
     public void clearBossBar(UUID playerId, Key barKey) {
@@ -98,7 +104,8 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(barKey, "barKey");
         HudPlayerState state = players.get(playerId);
         if (state == null) return;
-        HudPlayerState.applyDiff(sink, playerId, state.clearBossBar(barKey, nanoClock.getAsLong(), maxVisibleBossBars));
+        state.clearBossBar(barKey, nanoClock.getAsLong(), maxVisibleBossBars);
+        state.dispatchPending(sink, playerId);
         pruneIfEmpty(playerId, state);
     }
 
@@ -107,18 +114,28 @@ public final class HudArbitrator implements AutoCloseable {
         long now = nanoClock.getAsLong();
         for (var entry : players.entrySet()) {
             UUID playerId = entry.getKey();
+            if (!sink.isPlayerOnline(playerId)) {
+                onPlayerQuit(playerId);
+                continue;
+            }
             HudPlayerState state = entry.getValue();
-            HudPlayerState.applyDiff(sink, playerId, state.tick(now, maxVisibleBossBars));
+            state.tick(now, maxVisibleBossBars);
+            state.dispatchPending(sink, playerId);
             pruneIfEmpty(playerId, state);
         }
+    }
+
+    @EventHandler
+    public void onPlayerQuitEvent(PlayerQuitEvent event) {
+        onPlayerQuit(event.getPlayer().getUniqueId());
     }
 
     public void onPlayerQuit(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
         HudPlayerState removed = players.remove(playerId);
         if (removed == null) return;
-        List<BossBar> hides = removed.clearAll();
-        for (int i = 0, n = hides.size(); i < n; i++) sink.hideBossBar(playerId, hides.get(i));
+        removed.clearAllAndQueueHides();
+        removed.dispatchPending(sink, playerId);
     }
 
     public int trackedPlayerCount() { return players.size(); }
@@ -127,6 +144,7 @@ public final class HudArbitrator implements AutoCloseable {
     public void close() {
         Registration reg = ticker.getAndSet(null);
         if (reg != null) reg.close();
+        HandlerList.unregisterAll(this);
         for (UUID playerId : List.copyOf(players.keySet())) onPlayerQuit(playerId);
     }
 
@@ -136,6 +154,10 @@ public final class HudArbitrator implements AutoCloseable {
 
     private enum LiveHudSink implements HudPlayerState.HudSink {
         INSTANCE;
+
+        @Override public boolean isPlayerOnline(UUID playerId) {
+            return Bukkit.getServer() == null || Bukkit.getPlayer(playerId) != null;
+        }
 
         @Override public void sendActionBar(UUID playerId, Component message) {
             Player player = Bukkit.getServer() == null ? null : Bukkit.getPlayer(playerId);

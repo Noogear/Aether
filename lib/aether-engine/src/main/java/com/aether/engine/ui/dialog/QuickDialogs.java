@@ -11,8 +11,10 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
- * Symmetric factory shortcuts over {@link FormDialog} and Paper 26.3's native {@link Dialog} API.
- * Every factory returns a reusable {@link Dialog} (display via {@link Audience#showDialog(Dialog)}).
+ * Symmetric factory shortcuts over {@link FormDialog} and Paper 26.3's native {@link Dialog} API
+ * (display via {@link Audience#showDialog(Dialog)}). Interactive factories ({@link #confirm},
+ * {@link #textPrompt}, {@link #numberPrompt}, {@link #multiAction}) build per-viewer single-use
+ * dialogs with double-submit protection; {@link #notice} has no action callback and is reusable.
  */
 public final class QuickDialogs {
 

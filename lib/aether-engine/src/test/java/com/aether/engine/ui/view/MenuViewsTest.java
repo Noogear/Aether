@@ -87,6 +87,24 @@ final class MenuViewsTest {
         assertTrue(asyncPager.nextPage());
         assertEquals(2, loads.get());
         assertEquals("e", ((StubItem) asyncSession.items[10]).label);
+
+        // Async page shrink: page 2 returns empty slice with totalItems=2 -> automatically re-fetches page 0
+        AtomicInteger shrinkLoads = new AtomicInteger();
+        FakeSession shrinkSession = new FakeSession(asyncLayout.size());
+        PaginatedMenu<String> shrinkMenu = PaginatedMenu.<String>builder(asyncLayout)
+                .asyncItems((page, size) -> {
+                    int call = shrinkLoads.incrementAndGet();
+                    if (call == 1) return CompletableFuture.completedFuture(new PaginatedMenu.PageSlice<>(List.of("a", "b", "c", "d"), 8));
+                    if (call == 2) return CompletableFuture.completedFuture(new PaginatedMenu.PageSlice<>(List.of("e", "f", "g", "h"), 8));
+                    if (page > 0) return CompletableFuture.completedFuture(new PaginatedMenu.PageSlice<>(List.of(), 2));
+                    return CompletableFuture.completedFuture(new PaginatedMenu.PageSlice<>(List.of("x", "y"), 2));
+                }, disabledIcon)
+                .renderer((s, i) -> new StubItem(Material.PAPER, s));
+        PaginatedSession<String> shrinkPager = shrinkMenu.openWithSession(shrinkSession);
+        assertTrue(shrinkPager.nextPage());
+        shrinkPager.refresh();
+        assertEquals(0, shrinkPager.page());
+        assertEquals("x", ((StubItem) shrinkSession.items[10]).label);
     }
 
     @Test
@@ -114,6 +132,21 @@ final class MenuViewsTest {
         assertSame(inactive, freeSession.items[0]);
         assertSame(active, freeSession.items[1]);
         assertEquals(List.of(Component.text("Tab B")), freeSession.titles);
+
+        // Free-layout TabMenu with border preserves border slots across open & tab switches
+        ItemStack border = new StubItem(Material.BLACK_STAINED_GLASS_PANE, "border");
+        FakeSession borderSession = new FakeSession(27);
+        borderSession.items[26] = border;
+        TabMenu.TabSession borderedTabs = TabMenu.of(MenuKind.CHEST_3)
+                .border(border)
+                .tab(new TabMenu.TabSpec("a", Component.text("A"), 0, active, inactive, (t, s) -> s.setSlot(10, aItem, null)))
+                .tab(new TabMenu.TabSpec("b", Component.text("B"), 1, active, inactive, (t, s) -> s.setSlot(11, bItem, null)))
+                .openWithSession(borderSession);
+        assertSame(border, borderSession.items[26]);
+        assertTrue(borderedTabs.switchTab("b"));
+        assertSame(border, borderSession.items[26]);
+        assertNull(borderSession.items[10]);
+        assertSame(bItem, borderSession.items[11]);
 
         MenuLayout scrollLayout = MenuLayout.of("XXXXUXXXX", "XOOXXXOOX", "XXXXDXXXX");
         FakeSession scrollSession = new FakeSession(27);
@@ -156,6 +189,12 @@ final class MenuViewsTest {
         nav.push(() -> MenuScreen.create(3, Component.text("NewOverride")));
         deferred.removeFirst().run();
         assertEquals("NewOverride", openedTitles.getLast());
+
+        // Cancelled open clears stack and fires onSessionEnd
+        bridge.cancelNextOpen = true;
+        assertNull(nav.push(() -> MenuScreen.create(3, Component.text("Blocked"))));
+        assertEquals(0, nav.depth());
+        assertEquals(2, sessionEnds.get());
     }
 
     @Test
@@ -261,6 +300,7 @@ final class MenuViewsTest {
         private final List<Runnable> deferred;
         private @Nullable Runnable currentClose;
         private @Nullable FakeSession active;
+        boolean cancelNextOpen;
 
         FakeBridge(List<String> openedTitles, List<Runnable> deferred) {
             this.openedTitles = openedTitles;
@@ -268,7 +308,8 @@ final class MenuViewsTest {
         }
 
         @Override
-        public MenuSession open(MenuScreen screen, Runnable onUnexpectedClose) {
+        public @Nullable MenuSession open(MenuScreen screen, Runnable onUnexpectedClose) {
+            if (cancelNextOpen) { cancelNextOpen = false; return null; }
             openedTitles.add(((net.kyori.adventure.text.TextComponent) screen.title()).content());
             this.currentClose = onUnexpectedClose;
             this.active = new FakeSession(screen.size());
