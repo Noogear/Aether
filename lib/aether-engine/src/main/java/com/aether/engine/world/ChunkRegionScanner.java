@@ -46,7 +46,12 @@ public final class ChunkRegionScanner {
             int x0 = Math.min(minX, maxX), x1 = Math.max(minX, maxX);
             int y0 = Math.min(minY, maxY), y1 = Math.max(minY, maxY);
             int z0 = Math.min(minZ, maxZ), z1 = Math.max(minZ, maxZ);
-            minX = x0; maxX = x1; minY = y0; maxY = y1; minZ = z0; maxZ = z1;
+            minX = x0;
+            maxX = x1;
+            minY = y0;
+            maxY = y1;
+            minZ = z0;
+            maxZ = z1;
         }
     }
 

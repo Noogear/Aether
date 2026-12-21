@@ -60,6 +60,24 @@ public final class YamlSection {
     public @Nullable Object rawValue(String path) { return resolve(path); }
     /** Returns the unmodifiable backing key-value map of this section. */
     public Map<String, Object> rawMap() { return raw; }
+    /** Returns this section as a typed {@link YamlNode.Mapping} preserving exact source spans. */
+    public YamlNode.Mapping asNode() { return YamlNode.ofSection(this); }
+    /** Resolves {@code path} into a typed {@link YamlNode} view, or {@code null} when absent. */
+    public @Nullable YamlNode node(String path) {
+        Object value = resolve(path);
+        return value != null ? YamlNode.fromValue(this, path, value) : null;
+    }
+
+    YamlSection wrapChildMap(String relativePath, Map<?, ?> map) {
+        return new YamlSection(normalizeMap(map), sourceName, fullPath(relativePath), packedSpans, interpolated);
+    }
+
+    YamlSection withoutKey(String key) {
+        if (!raw.containsKey(key)) return this;
+        Map<String, Object> copy = new LinkedHashMap<>(raw);
+        copy.remove(key);
+        return new YamlSection(copy, sourceName, pathPrefix, packedSpans, interpolated);
+    }
 
     /** Combines this section's prefix with {@code relativePath} for full diagnostic reporting. */
     public String fullPath(String relativePath) {
@@ -138,20 +156,9 @@ public final class YamlSection {
         return rawText.isEmpty() ? defaultValue : Key.key(rawText);
     }
 
-    public int intValue(String path, int defaultValue) {
-        Number num = numberOrNull(resolve(path));
-        return num != null ? num.intValue() : defaultValue;
-    }
-
-    public long longValue(String path, long defaultValue) {
-        Number num = numberOrNull(resolve(path));
-        return num != null ? num.longValue() : defaultValue;
-    }
-
-    public double doubleValue(String path, double defaultValue) {
-        Number num = numberOrNull(resolve(path));
-        return num != null ? num.doubleValue() : defaultValue;
-    }
+    public int intValue(String path, int def) { Number n = numberOrNull(resolve(path)); return n != null ? n.intValue() : def; }
+    public long longValue(String path, long def) { Number n = numberOrNull(resolve(path)); return n != null ? n.longValue() : def; }
+    public double doubleValue(String path, double def) { Number n = numberOrNull(resolve(path)); return n != null ? n.doubleValue() : def; }
 
     public boolean boolValue(String path, boolean defaultValue) {
         Object value = resolve(path);
@@ -166,13 +173,7 @@ public final class YamlSection {
 
     public List<String> stringList(String path) {
         Object value = resolve(path);
-        if (!(value instanceof List<?> list) || list.isEmpty()) return List.of();
-        List<String> out = new ArrayList<>(list.size());
-        for (int i = 0, n = list.size(); i < n; i++) {
-            Object item = list.get(i);
-            if (item != null) out.add(item.toString());
-        }
-        return List.copyOf(out);
+        return (value instanceof List<?> list && !list.isEmpty()) ? toStringList(list) : List.of();
     }
 
     /** Flattens nested string/scalar leaves into dot-separated keys (ideal for lang/message catalogs). */
@@ -265,8 +266,7 @@ public final class YamlSection {
             String key = prefix.isEmpty() ? entry.getKey().toString() : prefix + "." + entry.getKey();
             Object val = entry.getValue();
             if (val instanceof Map<?, ?> nested) flattenInto(key, nested, out);
-            else if (val instanceof List<?> list) out.put(key, joinList(list));
-            else out.put(key, val.toString());
+            else out.put(key, val instanceof List<?> list ? joinList(list) : val.toString());
         }
     }
 
@@ -276,20 +276,21 @@ public final class YamlSection {
             String key = prefix.isEmpty() ? entry.getKey().toString() : prefix + "." + entry.getKey();
             Object val = entry.getValue();
             if (val instanceof Map<?, ?> nested) flattenListsInto(key, nested, out);
-            else if (val instanceof List<?> list) {
-                List<String> lines = new ArrayList<>(list.size());
-                for (int i = 0, n = list.size(); i < n; i++) if (list.get(i) != null) lines.add(list.get(i).toString());
-                out.put(key, List.copyOf(lines));
-            }
+            else if (val instanceof List<?> list) out.put(key, toStringList(list));
         }
+    }
+
+    private static List<String> toStringList(List<?> list) {
+        List<String> lines = new ArrayList<>(list.size());
+        for (int i = 0, n = list.size(); i < n; i++) if (list.get(i) != null) lines.add(list.get(i).toString());
+        return List.copyOf(lines);
     }
 
     private static String joinList(List<?> list) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0, n = list.size(); i < n; i++) {
             if (i > 0) sb.append('\n');
-            Object item = list.get(i);
-            if (item != null) sb.append(item);
+            if (list.get(i) != null) sb.append(list.get(i));
         }
         return sb.toString();
     }

@@ -254,7 +254,11 @@ public final class NearbyEntityQuery {
         private double x, y, z, radiusSq;
         private boolean requireAlive;
         void configure(double x, double y, double z, double radiusSq, boolean requireAlive) {
-            this.x = x; this.y = y; this.z = z; this.radiusSq = radiusSq; this.requireAlive = requireAlive;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.radiusSq = radiusSq;
+            this.requireAlive = requireAlive;
         }
         @Override public boolean test(net.minecraft.world.entity.Entity e) {
             boolean ok = requireAlive ? e.isAlive() : !e.isRemoved();

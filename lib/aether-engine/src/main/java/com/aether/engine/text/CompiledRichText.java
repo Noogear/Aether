@@ -2,6 +2,7 @@ package com.aether.engine.text;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.engine.text.CompiledPlaceholderTemplate.CompiledToken;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.Tag;
@@ -10,44 +11,58 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
- * Pre-compiled MiniMessage and {@code %...%} rich text template built directly on Adventure's
- * native {@link MiniMessage}:
- * <ul>
- *   <li>Static templates pre-render once at compile time and return a cached {@link Component}</li>
- *   <li>Dynamic templates pre-rewrite {@code %...%} into synthetic MiniMessage tags ({@code <__ap0>}, ...)
- *       resolved via {@link LegacyTextConverter} to preserve full native Adventure styling while
- *       blocking tag injection</li>
- *   <li>Exposes {@link #evaluateValues} + {@link #renderFromValues} for pre-deserialization diff skips</li>
- * </ul>
+ * Unified pre-compiled rich text template combining Adventure {@link MiniMessage},
+ * {@code %ns_params%} placeholders (via {@link CompiledPlaceholderTemplate}), and
+ * {@code {namespace.key:-default}} {@link TextParams} parameters in a single compile pass.
+ *
+ * <p>Static templates cache their deserialized {@link Component} once at compile time; dynamic
+ * templates rewrite tokens into synthetic MiniMessage tags to preserve native styling while
+ * preventing tag injection. Supports pre-deserialization value snapshots ({@link #evaluateValues}
+ * and {@link #renderFromValues}), plain-text evaluation, and multi-line block expansion.
  */
 @ThreadSafe
 public final class CompiledRichText {
 
     private static final MiniMessage DEFAULT_MINI = MiniMessage.miniMessage();
-    private static final String SYNTHETIC_TAG_PREFIX = "__ap";
+    private static final String[] EMPTY_VALUES = new String[0];
+
+    sealed interface Part permits LiteralPart, PapiPart, ParamPart {}
+    record LiteralPart(String text) implements Part {}
+    record PapiPart(CompiledToken token) implements Part {}
+    record ParamPart(String key, @Nullable String defaultValue) implements Part {}
 
     private final String raw;
     private final MiniMessage miniMessage;
     private final @Nullable TagResolver bakedResolver;
-    private final CompiledPlaceholderTemplate template;
+    private final Part[] parts;
+    private final CompiledToken[] papiTokens;
+    private final boolean hasPapi;
+    private final boolean hasParams;
+    private final boolean requiresViewer;
+    private final @Nullable String pureParamKey;
     private final Component staticComponent;
     private final @Nullable String syntheticTemplate;
 
     private CompiledRichText(
-            String raw, MiniMessage miniMessage, @Nullable TagResolver bakedResolver,
-            CompiledPlaceholderTemplate template
+            String raw, MiniMessage miniMessage, @Nullable TagResolver bakedResolver, RichTextCompiler.CompiledParts compiled
     ) {
         this.raw = raw;
         this.miniMessage = miniMessage;
         this.bakedResolver = bakedResolver;
-        this.template = template;
+        this.parts = compiled.parts();
+        this.papiTokens = compiled.papiTokens();
+        this.hasPapi = papiTokens.length > 0;
+        this.hasParams = compiled.hasParams();
+        this.requiresViewer = compiled.requiresViewer();
+        this.pureParamKey = compiled.pureParamKey();
         this.staticComponent = bakedResolver != null
                 ? miniMessage.deserialize(raw, bakedResolver)
                 : miniMessage.deserialize(raw);
-        this.syntheticTemplate = template.isStatic() ? null : buildSyntheticTemplate(template);
+        this.syntheticTemplate = compiled.syntheticTemplate();
     }
 
     public static CompiledRichText compile(String raw) {
@@ -61,22 +76,51 @@ public final class CompiledRichText {
     public static CompiledRichText compile(String raw, MiniMessage miniMessage, @Nullable TagResolver bakedResolver) {
         Objects.requireNonNull(raw, "raw");
         Objects.requireNonNull(miniMessage, "miniMessage");
-        return new CompiledRichText(raw, miniMessage, bakedResolver, CompiledPlaceholderTemplate.compile(raw));
+        return new CompiledRichText(raw, miniMessage, bakedResolver, RichTextCompiler.compile(raw));
     }
 
     public String raw() { return raw; }
-    public boolean isStatic() { return template.isStatic(); }
-    public boolean hasPlaceholders() { return template.hasTokens(); }
-    public boolean requiresViewer() { return template.requiresViewer(); }
+    public boolean isStatic() { return !hasPapi && !hasParams; }
+    public boolean hasPlaceholders() { return hasPapi; }
+    public boolean hasParams() { return hasParams; }
+    public boolean isDynamic() { return hasPapi || hasParams; }
+    public boolean requiresViewer() { return requiresViewer; }
+    public @Nullable String pureParamKey() { return pureParamKey; }
     public Component staticComponent() { return staticComponent; }
-    public CompiledPlaceholderTemplate placeholderTemplate() { return template; }
 
-    /** Evaluates all placeholder tokens into a pre-deserialization snapshot for diff skipping. */
+    /** Evaluates all {@code %...%} tokens into a pre-deserialization snapshot for diff skipping. */
     @HotPath
     public String[] evaluateValues(
             PlaceholderService service, @Nullable OfflinePlayer primary, @Nullable Player viewer
     ) {
-        return template.evaluateTokenValues(service, primary, viewer);
+        if (papiTokens.length == 0) return EMPTY_VALUES;
+        String[] values = new String[papiTokens.length];
+        for (int i = 0; i < papiTokens.length; i++) {
+            values[i] = papiTokens[i].resolve(service, primary, viewer);
+        }
+        return values;
+    }
+
+    /** Renders plain text resolving both {@code %...%} and {@code {...}} parameters. */
+    @HotPath
+    public String renderPlain(
+            @Nullable PlaceholderService placeholders,
+            @Nullable OfflinePlayer primary,
+            @Nullable Player viewer,
+            @Nullable TextParams params
+    ) {
+        if (isStatic()) return raw;
+        StringBuilder sb = new StringBuilder(raw.length() + 16);
+        for (int i = 0; i < parts.length; i++) {
+            switch (parts[i]) {
+                case LiteralPart lit -> sb.append(lit.text());
+                case PapiPart p -> sb.append(
+                        placeholders != null ? p.token().resolve(placeholders, primary, viewer) : p.token().fallback()
+                );
+                case ParamPart p -> sb.append(resolvePlainParam(p, params));
+            }
+        }
+        return sb.toString();
     }
 
     /** Renders using only the pre-compiled static component or extra Adventure {@link TagResolver}s. */
@@ -86,7 +130,7 @@ public final class CompiledRichText {
         return miniMessage.deserialize(raw, combineResolvers(bakedResolver, extraResolvers));
     }
 
-    /** Renders resolving placeholders via Adventure's native {@link MiniMessage} with injection safety. */
+    /** Renders resolving {@code %...%} placeholders via Adventure's native {@link MiniMessage}. */
     @HotPath
     public Component render(
             @Nullable PlaceholderService service,
@@ -94,34 +138,104 @@ public final class CompiledRichText {
             @Nullable Player viewer,
             TagResolver... extraResolvers
     ) {
-        if (template.isStatic() || service == null) return render(extraResolvers);
-        return renderFromValues(template.evaluateTokenValues(service, primary, viewer), extraResolvers);
+        if (isStatic()) return render(extraResolvers);
+        return render(service, primary, viewer, null, extraResolvers);
+    }
+
+    /** Renders resolving both {@code %...%} placeholders and {@code {...}} {@link TextParams}. */
+    @HotPath
+    public Component render(
+            @Nullable PlaceholderService service,
+            @Nullable OfflinePlayer primary,
+            @Nullable Player viewer,
+            @Nullable TextParams params,
+            TagResolver... extraResolvers
+    ) {
+        if (isStatic()) return render(extraResolvers);
+        TagResolver.Builder builder = startResolverBuilder(extraResolvers);
+        int tagIndex = 0;
+        for (int i = 0; i < parts.length; i++) {
+            switch (parts[i]) {
+                case LiteralPart ignored -> {}
+                case PapiPart p -> {
+                    String val = service != null ? p.token().resolve(service, primary, viewer) : p.token().fallback();
+                    builder.resolver(TagResolver.resolver(
+                            RichTextCompiler.SYNTHETIC_TAG_PREFIX + tagIndex++,
+                            Tag.inserting(LegacyTextConverter.toSafeComponent(val))
+                    ));
+                }
+                case ParamPart p -> builder.resolver(TagResolver.resolver(
+                        RichTextCompiler.SYNTHETIC_TAG_PREFIX + tagIndex++,
+                        Tag.inserting(resolveComponentParam(p, params))
+                ));
+            }
+        }
+        return miniMessage.deserialize(Objects.requireNonNull(syntheticTemplate), builder.build());
     }
 
     /** Renders directly from a pre-evaluated {@link #evaluateValues} snapshot. */
     @HotPath
     public Component renderFromValues(@Nullable String[] values, TagResolver... extraResolvers) {
-        if (template.isStatic()) return render(extraResolvers);
-        TagResolver.Builder builder = TagResolver.builder();
-        if (bakedResolver != null) builder.resolver(bakedResolver);
-        if (extraResolvers.length > 0) builder.resolvers(extraResolvers);
-        for (int i = 0, n = template.tokenCount(); i < n; i++) {
-            CompiledPlaceholderTemplate.CompiledToken token = template.token(i);
-            String val = (values != null && i < values.length && values[i] != null) ? values[i] : token.fallback();
-            builder.resolver(TagResolver.resolver(SYNTHETIC_TAG_PREFIX + i,
-                    Tag.inserting(LegacyTextConverter.toSafeComponent(val))));
+        if (isStatic()) return render(extraResolvers);
+        TagResolver.Builder builder = startResolverBuilder(extraResolvers);
+        int tagIndex = 0;
+        int papiIndex = 0;
+        for (int i = 0; i < parts.length; i++) {
+            switch (parts[i]) {
+                case LiteralPart ignored -> {}
+                case PapiPart p -> {
+                    String val = (values != null && papiIndex < values.length && values[papiIndex] != null)
+                            ? values[papiIndex] : p.token().fallback();
+                    papiIndex++;
+                    builder.resolver(TagResolver.resolver(
+                            RichTextCompiler.SYNTHETIC_TAG_PREFIX + tagIndex++,
+                            Tag.inserting(LegacyTextConverter.toSafeComponent(val))
+                    ));
+                }
+                case ParamPart p -> builder.resolver(TagResolver.resolver(
+                        RichTextCompiler.SYNTHETIC_TAG_PREFIX + tagIndex++,
+                        Tag.inserting(resolveComponentParam(p, null))
+                ));
+            }
         }
         return miniMessage.deserialize(Objects.requireNonNull(syntheticTemplate), builder.build());
     }
 
-    private static String buildSyntheticTemplate(CompiledPlaceholderTemplate tpl) {
-        String[] lits = tpl.literals();
-        int n = tpl.tokenCount();
-        StringBuilder sb = new StringBuilder(tpl.raw().length() + n * 4);
-        for (int i = 0; i < n; i++) {
-            sb.append(lits[i]).append('<').append(SYNTHETIC_TAG_PREFIX).append(i).append('>');
+    /** Expands multi-line templates with lossless {@link Component} blocks and adjacent blank-line folding. */
+    public static List<Component> renderLines(
+            List<CompiledRichText> templates,
+            @Nullable PlaceholderService placeholders,
+            @Nullable OfflinePlayer primary,
+            @Nullable Player viewer,
+            @Nullable TextParams params,
+            TagResolver... extraResolvers
+    ) {
+        return RichTextLines.renderLines(templates, placeholders, primary, viewer, params, extraResolvers);
+    }
+
+    private TagResolver.Builder startResolverBuilder(TagResolver[] extraResolvers) {
+        TagResolver.Builder builder = TagResolver.builder();
+        if (bakedResolver != null) builder.resolver(bakedResolver);
+        if (extraResolvers.length > 0) builder.resolvers(extraResolvers);
+        return builder;
+    }
+
+    private static String resolvePlainParam(ParamPart part, @Nullable TextParams params) {
+        String val = params != null ? params.string(part.key()) : null;
+        if (val != null) return val;
+        return part.defaultValue() != null ? part.defaultValue() : "";
+    }
+
+    private static Component resolveComponentParam(ParamPart part, @Nullable TextParams params) {
+        if (params != null) {
+            Component comp = params.component(part.key());
+            if (comp != null) return comp;
+            String val = params.string(part.key());
+            if (val != null) {
+                return params.isUntrusted(part.key()) ? Component.text(val) : LegacyTextConverter.toSafeComponent(val);
+            }
         }
-        return sb.append(lits[n]).toString();
+        return part.defaultValue() != null ? LegacyTextConverter.toSafeComponent(part.defaultValue()) : Component.empty();
     }
 
     private static TagResolver combineResolvers(@Nullable TagResolver baked, TagResolver[] extra) {

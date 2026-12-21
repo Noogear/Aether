@@ -139,7 +139,9 @@ public final class SceneInterpolation {
             float dHead = angleDelta(headYaw, normHead);
             if (blendInTicks > 0) {
                 blendInTicks--;
-                x += dx * BLEND_POS_ALPHA; y += dy * BLEND_POS_ALPHA; z += dz * BLEND_POS_ALPHA;
+                x += dx * BLEND_POS_ALPHA;
+                y += dy * BLEND_POS_ALPHA;
+                z += dz * BLEND_POS_ALPHA;
                 bodyYaw = normalizeAngle(bodyYaw + dBody * BLEND_ROT_ALPHA);
                 pitch += dPitch * BLEND_ROT_ALPHA;
                 headYaw = normalizeAngle(headYaw + dHead * BLEND_ROT_ALPHA);
@@ -155,7 +157,9 @@ public final class SceneInterpolation {
 
         /** Exponentially decays residual action offsets back to zero when returning to idle locomotion. */
         public void stepRecover() {
-            x = decayPos(x); y = decayPos(y); z = decayPos(z);
+            x = decayPos(x);
+            y = decayPos(y);
+            z = decayPos(z);
             bodyYaw = decayAngle(bodyYaw);
             pitch = Math.abs(pitch) < ROT_EPS ? 0.0F : pitch * RECOVER_ROT_DECAY;
             headYaw = decayAngle(headYaw);

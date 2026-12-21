@@ -165,38 +165,35 @@ final class MenuViewsTest {
     }
 
     @Test
-    void menuNavigatorHandlesStackReplaceBackDeferredEscAndStaleEpoch() {
-        List<String> openedTitles = new ArrayList<>();
-        List<Runnable> deferred = new ArrayList<>();
-        AtomicInteger sessionEnds = new AtomicInteger();
-        FakeBridge bridge = new FakeBridge(openedTitles, deferred);
+    void menuNavHubHandlesStackSnapshotsTransitionsDepthCapAndEpoch() {
+        MenuNavHub hub = new MenuNavHub();
+        java.util.UUID pid = java.util.UUID.randomUUID();
+        List<String> reopened = new ArrayList<>();
+        var rootSnap = new MenuDataSource.PrevMenuSnapshot("hub", "main", 1, java.util.Map.of(), java.util.Map.of());
+        var childSnap = new MenuDataSource.PrevMenuSnapshot("detail", "info", 2, java.util.Map.of("id", "fox"), java.util.Map.of());
 
-        MenuNavigator nav = new MenuNavigator(bridge).backOnEsc(true).onSessionEnd(sessionEnds::incrementAndGet);
-        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("Root")));
-        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("Category")));
-        nav.replace(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("CategoryV2")));
-        assertEquals(List.of("Root", "Category", "CategoryV2"), openedTitles);
+        assertEquals(1, hub.push(pid, new MenuNavHub.NavFrame(rootSnap, () -> reopened.add("root"))));
+        assertEquals(2, hub.push(pid, new MenuNavHub.NavFrame(childSnap, () -> reopened.add("child"))));
+        assertTrue(hub.canGoBack(pid));
+        assertEquals("hub", hub.previousSnapshot(pid).menuId());
 
-        bridge.simulateEscClose();
-        assertEquals(1, deferred.size());
-        deferred.removeFirst().run();
-        assertEquals("Root", openedTitles.getLast());
+        long before = hub.epoch(pid);
+        assertTrue(hub.back(pid));
+        assertEquals(List.of("root"), reopened);
+        assertEquals(1, hub.depth(pid));
+        assertTrue(hub.epoch(pid) > before);
+        assertFalse(hub.back(pid));
+        assertEquals(0, hub.depth(pid));
 
-        bridge.simulateEscClose();
-        assertEquals(1, sessionEnds.get());
-
-        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("OldRoot")));
-        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("OldChild")));
-        bridge.simulateEscClose();
-        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("NewOverride")));
-        deferred.removeFirst().run();
-        assertEquals("NewOverride", openedTitles.getLast());
-
-        // Cancelled open clears stack and fires onSessionEnd
-        bridge.cancelNextOpen = true;
-        assertNull(nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("Blocked"))));
-        assertEquals(0, nav.depth());
-        assertEquals(2, sessionEnds.get());
+        for (int i = 0; i < MenuNavHub.MAX_DEPTH + 4; i++) {
+            String id = "m" + i;
+            hub.push(pid, new MenuNavHub.NavFrame(
+                    new MenuDataSource.PrevMenuSnapshot(id, "default", 1, java.util.Map.of(), java.util.Map.of()), () -> {}
+            ));
+        }
+        assertEquals(MenuNavHub.MAX_DEPTH, hub.depth(pid));
+        hub.clear(pid);
+        assertEquals(0, hub.depth(pid));
     }
 
     @Test
@@ -215,6 +212,13 @@ final class MenuViewsTest {
         assertSame(warn, s.items[4]);
         assertTrue(confirm.clickOrConfirm(s, 4, orig, warn));
         assertSame(orig, s.items[4]);
+        assertEquals(-1, confirm.arm(2, 1_500L));
+        assertTrue(confirm.isArmed(2));
+        assertEquals(2, confirm.arm(5, 1_500L));
+        assertFalse(confirm.isArmed(2));
+        assertTrue(confirm.isArmed(5));
+        clock.addAndGet(2_000_000_000L);
+        assertFalse(confirm.isArmed(5));
 
         List<Runnable> queued = new ArrayList<>();
         AtomicInteger refreshes = new AtomicInteger();
@@ -262,7 +266,6 @@ final class MenuViewsTest {
                     material: EMERALD
                     name: "<green>Bank"
                     lore: ["<gray>Click to open"]
-                    lore-mode: append
                     glint: true
                     rarity: EPIC
                     item-model: "aether:bank_icon"
@@ -273,18 +276,18 @@ final class MenuViewsTest {
         MenuTemplate tpl = MenuTemplate.parse(yaml);
         assertEquals(75L, tpl.minClickDelayMs());
         assertEquals(MenuKind.CHEST_3, tpl.defaultLayout().kind());
-        assertEquals(MenuTemplate.LoreMode.APPEND, tpl.icon('B').loreMode());
-        assertEquals("aether:bank_icon", tpl.icon('B').spec().rawComponents().get("minecraft:item_model"));
-        assertEquals("ce:aether:coin", tpl.icon('C').spec().customItemId());
+        assertNotNull(tpl.slotRule('B'));
+        assertNotNull(tpl.slotRule('B').primaryDisplay());
+        assertEquals("aether:bank_icon", tpl.slotRule('B').primaryDisplay().rawComponents().get("minecraft:item_model"));
+        assertEquals("ce:aether:coin", tpl.slotRule('C').primaryDisplay().customItemId());
+        assertEquals("Island Hub", net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
+                .serialize(tpl.titleFor("main").render()));
 
-        List<Character> paintedSymbols = new ArrayList<>();
-        MenuScreen materialized = tpl.createScreen("main", (sym, icon) -> {
-            paintedSymbols.add(sym);
-            return new StubItem(icon.material(), String.valueOf(sym));
-        });
-        assertEquals(MenuKind.CHEST_3, materialized.kind());
-        assertTrue(paintedSymbols.contains('#'));
-        assertTrue(paintedSymbols.contains('B'));
+        ConfigDiagnostics codecDiag = new ConfigDiagnostics();
+        MenuTemplate viaCodec = MenuTemplate.codec().decode(yaml, codecDiag);
+        assertNotNull(viaCodec);
+        assertFalse(codecDiag.hasErrors());
+        assertEquals(0, codecDiag.warningCount());
 
         assertThrows(ConfigDiagnostics.ValidationException.class, () -> MenuTemplate.parse(YamlLoader.parseString("""
                 layout:
@@ -302,32 +305,6 @@ final class MenuViewsTest {
                     material: NOT_A_MATERIAL
                 """), menuDiag));
         assertTrue(menuDiag.errorCount() >= 2);
-    }
-
-    private static final class FakeBridge implements MenuNavigator.OpenBridge {
-        private final List<String> openedTitles;
-        private final List<Runnable> deferred;
-        private @Nullable Runnable currentClose;
-        private @Nullable FakeSession active;
-        boolean cancelNextOpen;
-
-        FakeBridge(List<String> openedTitles, List<Runnable> deferred) {
-            this.openedTitles = openedTitles;
-            this.deferred = deferred;
-        }
-
-        @Override
-        public @Nullable MenuSession open(MenuScreen screen, Runnable onUnexpectedClose) {
-            if (cancelNextOpen) { cancelNextOpen = false; return null; }
-            openedTitles.add(((net.kyori.adventure.text.TextComponent) screen.title()).content());
-            this.currentClose = onUnexpectedClose;
-            this.active = new FakeSession(screen.size());
-            return active;
-        }
-
-        @Override public void deferToEntity(Runnable task) { deferred.add(task); }
-        @Override public void closeCurrent(@Nullable MenuSession current) { if (active != null) active.close(); }
-        void simulateEscClose() { if (active != null) active.close(); if (currentClose != null) currentClose.run(); }
     }
 
     private static final class FakeSession implements MenuSession {

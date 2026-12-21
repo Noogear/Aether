@@ -1,14 +1,18 @@
 package com.aether.core.db;
 
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
+import com.aether.core.registry.TypeRegistry;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
-import java.util.Locale;
+import java.util.List;
 import java.util.Objects;
 
 /**
- * Immutable connection pool specification for {@link DatabasePool}.
+ * Immutable connection pool specification for {@link DatabasePool} with declarative
+ * {@link YamlCodec} parsing across SQLite WAL, MariaDB/MySQL, and PostgreSQL dialects.
  */
 public record DatabaseConfig(
         SqlDialect dialect,
@@ -19,6 +23,12 @@ public record DatabaseConfig(
         long busyTimeoutMs,
         String poolName
 ) {
+    public static final int DEFAULT_READ_POOL_SIZE = 4;
+    public static final int MAX_READ_POOL_SIZE = 64;
+    public static final long DEFAULT_BUSY_TIMEOUT_MS = 5_000L;
+    public static final long MIN_BUSY_TIMEOUT_MS = 100L;
+    public static final long MAX_BUSY_TIMEOUT_MS = 60_000L;
+
     public DatabaseConfig {
         Objects.requireNonNull(dialect, "dialect");
         Objects.requireNonNull(jdbcUrl, "jdbcUrl");
@@ -29,49 +39,82 @@ public record DatabaseConfig(
         if (readPoolSize < 1) {
             throw new IllegalArgumentException("readPoolSize must be >= 1");
         }
-        if (busyTimeoutMs < 100L) {
-            throw new IllegalArgumentException("busyTimeoutMs must be >= 100");
+        if (busyTimeoutMs < MIN_BUSY_TIMEOUT_MS) {
+            throw new IllegalArgumentException("busyTimeoutMs must be >= " + MIN_BUSY_TIMEOUT_MS);
         }
     }
 
     public static DatabaseConfig sqlite(Path databaseFile, String poolName) {
         Objects.requireNonNull(databaseFile, "databaseFile");
         String url = "jdbc:sqlite:" + databaseFile.toAbsolutePath();
-        return new DatabaseConfig(SqlDialect.SQLITE, url, null, null, 4, 5_000L, poolName);
+        return new DatabaseConfig(
+                SqlDialect.SQLITE, url, null, null, DEFAULT_READ_POOL_SIZE, DEFAULT_BUSY_TIMEOUT_MS, poolName
+        );
     }
 
-    /** Declarative multi-dialect YAML factory shared across all V3 plugins (SQLite WAL / MariaDB / PostgreSQL). */
+    /** Returns a declarative {@link YamlCodec} dispatching {@code type} across SQLite, MariaDB, and PostgreSQL. */
+    public static YamlCodec<DatabaseConfig> codec(Path dataDir, String defaultFileName, String poolName) {
+        Objects.requireNonNull(dataDir, "dataDir");
+        Objects.requireNonNull(defaultFileName, "defaultFileName");
+        Objects.requireNonNull(poolName, "poolName");
+        YamlCodec<Integer> poolCodec = YamlCodec.intRange(1, MAX_READ_POOL_SIZE);
+        YamlCodec<Long> timeoutCodec = YamlCodec.longRange(MIN_BUSY_TIMEOUT_MS, MAX_BUSY_TIMEOUT_MS);
+        YamlCodec<Integer> portCodec = YamlCodec.intRange(1, 65_535);
+
+        YamlCodec<DatabaseConfig> sqliteCodec = YamlCodec.record(
+                YamlCodec.NON_BLANK_STRING.optional("file", defaultFileName),
+                poolCodec.optional("pool-size", DEFAULT_READ_POOL_SIZE),
+                timeoutCodec.optional("busy-timeout-ms", DEFAULT_BUSY_TIMEOUT_MS),
+                (file, pool, timeout) -> new DatabaseConfig(
+                        SqlDialect.SQLITE, "jdbc:sqlite:" + dataDir.resolve(file).toAbsolutePath(),
+                        null, null, pool, timeout, poolName
+                )
+        );
+        YamlCodec<DatabaseConfig> mariaCodec = networkCodec(
+                SqlDialect.MARIADB, "mariadb", 3306, "root", portCodec, poolCodec, timeoutCodec, poolName
+        );
+        YamlCodec<DatabaseConfig> postgresCodec = networkCodec(
+                SqlDialect.POSTGRESQL, "postgresql", 5432, "postgres", portCodec, poolCodec, timeoutCodec, poolName
+        );
+
+        TypeRegistry<YamlCodec<? extends DatabaseConfig>> dialects = new TypeRegistry<>();
+        dialects.register("sqlite", sqliteCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of());
+        dialects.register("mariadb", mariaCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of("mysql"));
+        dialects.register("postgresql", postgresCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of("postgres"));
+        return YamlCodec.dispatch("type", dialects, "sqlite");
+    }
+
+    /** Convenience parser decoding {@code section} via {@link #codec}, throwing on validation errors. */
     public static DatabaseConfig fromYaml(YamlSection section, Path dataDir, String defaultFileName, String poolName) {
         Objects.requireNonNull(section, "section");
-        Objects.requireNonNull(dataDir, "dataDir");
-        String rawType = section.string("type", "sqlite").strip().toUpperCase(Locale.ROOT);
-        int readPool = section.intValue("pool-size", 4);
-        long timeoutMs = section.longValue("busy-timeout-ms", 5_000L);
-        return switch (rawType) {
-            case "MARIADB", "MYSQL" -> {
-                String host = section.string("host", "127.0.0.1");
-                int port = section.intValue("port", 3306);
-                String db = section.requireString("database");
-                String url = "jdbc:mariadb://" + host + ":" + port + "/" + db;
-                yield new DatabaseConfig(SqlDialect.MARIADB, url, section.string("username", "root"),
-                        section.string("password", ""), readPool, timeoutMs, poolName);
-            }
-            case "POSTGRESQL", "POSTGRES" -> {
-                String host = section.string("host", "127.0.0.1");
-                int port = section.intValue("port", 5432);
-                String db = section.requireString("database");
-                String url = "jdbc:postgresql://" + host + ":" + port + "/" + db;
-                yield new DatabaseConfig(SqlDialect.POSTGRESQL, url, section.string("username", "postgres"),
-                        section.string("password", ""), readPool, timeoutMs, poolName);
-            }
-            case "SQLITE" -> {
-                Path file = dataDir.resolve(section.string("file", defaultFileName));
-                yield new DatabaseConfig(SqlDialect.SQLITE, "jdbc:sqlite:" + file.toAbsolutePath(),
-                        null, null, readPool, timeoutMs, poolName);
-            }
-            default -> throw new IllegalArgumentException(
-                    "Unsupported database type '" + rawType + "' (expected sqlite, mariadb, mysql, or postgresql)"
-            );
-        };
+        ConfigDiagnostics diagnostics = new ConfigDiagnostics();
+        DatabaseConfig parsed = codec(dataDir, defaultFileName, poolName).decode(section, diagnostics);
+        diagnostics.throwIfErrors(section.sourceName());
+        return Objects.requireNonNull(parsed);
+    }
+
+    private static YamlCodec<DatabaseConfig> networkCodec(
+            SqlDialect dialect,
+            String scheme,
+            int defaultPort,
+            String defaultUser,
+            YamlCodec<Integer> portCodec,
+            YamlCodec<Integer> poolCodec,
+            YamlCodec<Long> timeoutCodec,
+            String poolName
+    ) {
+        return YamlCodec.record(
+                YamlCodec.NON_BLANK_STRING.optional("host", "127.0.0.1"),
+                portCodec.optional("port", defaultPort),
+                YamlCodec.NON_BLANK_STRING.required("database"),
+                YamlCodec.STRING.optional("username", defaultUser),
+                YamlCodec.STRING.optional("password", ""),
+                poolCodec.optional("pool-size", DEFAULT_READ_POOL_SIZE),
+                timeoutCodec.optional("busy-timeout-ms", DEFAULT_BUSY_TIMEOUT_MS),
+                (host, port, db, user, pass, pool, timeout) -> new DatabaseConfig(
+                        dialect, "jdbc:" + scheme + "://" + host + ":" + port + "/" + db,
+                        user, pass, pool, timeout, poolName
+                )
+        );
     }
 }

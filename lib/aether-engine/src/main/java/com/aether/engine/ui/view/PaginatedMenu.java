@@ -25,7 +25,7 @@ import java.util.function.Supplier;
 /**
  * Flicker-free paginated menu builder supporting synchronous or asynchronous ({@link AsyncPageSource})
  * data sources, single-flight async item rendering, live filtering, customizable layout symbols,
- * session-aware decorations, and seamless {@link MenuNavigator} composition via {@link #asScreen()}.
+ * session-aware decorations, and seamless {@link MenuNavHub} composition via {@link #asScreen()}.
  *
  * @param <T> domain item type
  */
@@ -173,7 +173,7 @@ public final class PaginatedMenu<T> {
         return this;
     }
 
-    /** Materializes a {@link MenuScreen} with Page 1 pre-populated before open (composable with {@link MenuNavigator}). */
+    /** Materializes a {@link MenuScreen} with Page 1 pre-populated before open (composable with {@link MenuNavHub}). */
     public MenuScreen asScreen() {
         ensureRendererConfigured();
         PaginatedSession<T> controller = new PaginatedSession<>(this, initialFilter);

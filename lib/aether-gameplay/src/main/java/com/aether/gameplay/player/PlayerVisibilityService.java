@@ -67,16 +67,32 @@ public final class PlayerVisibilityService implements Listener, AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     /** Lock-free O(1) async check whether {@code playerId} is currently marked vanished. */
-    @HotPath public boolean isVanishedAsync(UUID playerId) { VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId")); return s != null && s.has(FLAG_VANISHED); }
+    @HotPath
+    public boolean isVanishedAsync(UUID playerId) {
+        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        return s != null && s.has(FLAG_VANISHED);
+    }
 
     /** Lock-free O(1) async check whether {@code playerId} is currently in {@link GameMode#SPECTATOR}. */
-    @HotPath public boolean isSpectatorAsync(UUID playerId) { VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId")); return s != null && s.has(FLAG_SPECTATOR); }
+    @HotPath
+    public boolean isSpectatorAsync(UUID playerId) {
+        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        return s != null && s.has(FLAG_SPECTATOR);
+    }
 
     /** Lock-free O(1) async check whether {@code playerId} currently has the {@code INVISIBILITY} potion effect. */
-    @HotPath public boolean isInvisibleAsync(UUID playerId) { VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId")); return s != null && s.has(FLAG_INVISIBLE); }
+    @HotPath
+    public boolean isInvisibleAsync(UUID playerId) {
+        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        return s != null && s.has(FLAG_INVISIBLE);
+    }
 
     /** Lock-free O(1) async check whether {@code playerId} is neither spectator nor vanished. */
-    @HotPath public boolean isPubliclyVisibleAsync(UUID playerId) { VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId")); return s == null || (s.flags.get() & (FLAG_SPECTATOR | FLAG_VANISHED)) == 0; }
+    @HotPath
+    public boolean isPubliclyVisibleAsync(UUID playerId) {
+        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        return s == null || (s.flags.get() & (FLAG_SPECTATOR | FLAG_VANISHED)) == 0;
+    }
 
     /** Lock-free O(1) async check whether {@code viewerId} can currently see {@code targetId}. */
     @HotPath
@@ -203,9 +219,20 @@ public final class PlayerVisibilityService implements Listener, AutoCloseable {
         if (!vanishedPlayers.isEmpty()) syncViewerAgainstVanished(joiner);
     }
     @EventHandler(priority = EventPriority.MONITOR)
-    public void onHideEntity(PlayerHideEntityEvent event) { if (event.getEntity() instanceof Player t) { recordHidden(event.getPlayer().getUniqueId(), t.getUniqueId()); syncVanishedMetadata(t); } }
+    public void onHideEntity(PlayerHideEntityEvent event) {
+        if (event.getEntity() instanceof Player t) {
+            recordHidden(event.getPlayer().getUniqueId(), t.getUniqueId());
+            syncVanishedMetadata(t);
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
-    public void onShowEntity(PlayerShowEntityEvent event) { if (event.getEntity() instanceof Player t) { recordShown(event.getPlayer().getUniqueId(), t.getUniqueId()); syncVanishedMetadata(t); } }
+    public void onShowEntity(PlayerShowEntityEvent event) {
+        if (event.getEntity() instanceof Player t) {
+            recordShown(event.getPlayer().getUniqueId(), t.getUniqueId());
+            syncVanishedMetadata(t);
+        }
+    }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onGameModeChange(PlayerGameModeChangeEvent event) { setSpectator(event.getPlayer().getUniqueId(), event.getNewGameMode() == GameMode.SPECTATOR); }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

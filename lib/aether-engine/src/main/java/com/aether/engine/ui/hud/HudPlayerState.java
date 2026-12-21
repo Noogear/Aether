@@ -59,7 +59,11 @@ final class HudPlayerState {
         @Nullable Overlay appliedOverlay;
 
         BossLayer(Key key, HudArbitrator.BossBarSpec spec, boolean persistent, long expiresAtNanos, long seq) {
-            this.key = key; this.spec = spec; this.persistent = persistent; this.expiresAtNanos = expiresAtNanos; this.seq = seq;
+            this.key = key;
+            this.spec = spec;
+            this.persistent = persistent;
+            this.expiresAtNanos = expiresAtNanos;
+            this.seq = seq;
         }
 
         boolean isExpired(long now) { return !persistent && (now - expiresAtNanos) >= 0L; }
@@ -93,7 +97,10 @@ final class HudPlayerState {
         if (layer == null) {
             bossLayers.put(key, new BossLayer(key, spec, persistent, expiry, seq));
         } else {
-            layer.spec = spec; layer.persistent = persistent; layer.expiresAtNanos = expiry; layer.seq = seq;
+            layer.spec = spec;
+            layer.persistent = persistent;
+            layer.expiresAtNanos = expiry;
+            layer.seq = seq;
         }
         enqueueDiff(reconcileBossBars(now, maxVisible, null));
     }
@@ -181,7 +188,9 @@ final class HudPlayerState {
         }
         boolean changed = !winner.key.equals(activeActionKey) || !winner.message.equals(activeActionMessage);
         if (changed || (now - lastActionSentNanos) >= ACTION_BAR_REFRESH_NANOS) {
-            activeActionKey = winner.key; activeActionMessage = winner.message; lastActionSentNanos = now;
+            activeActionKey = winner.key;
+            activeActionMessage = winner.message;
+            lastActionSentNanos = now;
             return winner.message;
         }
         return null;
@@ -271,7 +280,10 @@ final class HudPlayerState {
     }
 
     private static void recordApplied(BossLayer layer, HudArbitrator.BossBarSpec s) {
-        layer.visible = true; layer.appliedTitle = s.title(); layer.appliedProgress = s.progress();
-        layer.appliedColor = s.color(); layer.appliedOverlay = s.overlay();
+        layer.visible = true;
+        layer.appliedTitle = s.title();
+        layer.appliedProgress = s.progress();
+        layer.appliedColor = s.color();
+        layer.appliedOverlay = s.overlay();
     }
 }

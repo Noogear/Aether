@@ -59,9 +59,13 @@ final class AetherEconomyTest {
 
     @Test
     void sqliteWalLedgerSupportsTaxedTransfersIdempotencyReloadRecoveryAndReports(@TempDir Path tempDir) throws Exception {
-        EconomyConfig config = EconomyConfig.fromYaml(YamlLoader.loadStream(
+        com.aether.core.config.ConfigDiagnostics cfgDiag = new com.aether.core.config.ConfigDiagnostics();
+        EconomyConfig config = EconomyConfig.codec(tempDir).decode(YamlLoader.loadStream(
                 AetherEconomyPlugin.class.getResourceAsStream("/config.yml")
-        ));
+        ), cfgDiag);
+        assertEquals(0, cfgDiag.errorCount(), cfgDiag::formatReport);
+        assertEquals(0, cfgDiag.warningCount(), cfgDiag::formatReport);
+        assertEquals(com.aether.core.db.SqlDialect.SQLITE, config.database().dialect());
         CurrencySpec coins = config.currencies().require(CurrencyId.COINS);
         Path dbFile = tempDir.resolve("economy.db");
 

@@ -123,7 +123,13 @@ public final class ConfigDirectoryScanner {
         CountDownLatch latch = new CountDownLatch(workers - 1);
         Runnable workerLoop = () -> drainWorkLoop(count, cursor, task, output, failure);
         for (int w = 1; w < workers; w++) {
-            Runnable wrapped = () -> { try { workerLoop.run(); } finally { latch.countDown(); } };
+            Runnable wrapped = () -> {
+                try {
+                    workerLoop.run();
+                } finally {
+                    latch.countDown();
+                }
+            };
             try { executor.execute(wrapped); } catch (Throwable rejected) {
                 latch.countDown();
                 failure.compareAndSet(null, rejected);
@@ -282,7 +288,14 @@ public final class ConfigDirectoryScanner {
 
     private static void awaitUninterruptibly(CountDownLatch latch) {
         boolean interrupted = false;
-        while (true) { try { latch.await(); break; } catch (InterruptedException ex) { interrupted = true; } }
+        while (true) {
+            try {
+                latch.await();
+                break;
+            } catch (InterruptedException ex) {
+                interrupted = true;
+            }
+        }
         if (interrupted) Thread.currentThread().interrupt();
     }
 

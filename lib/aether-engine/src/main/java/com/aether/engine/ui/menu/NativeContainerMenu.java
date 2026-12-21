@@ -284,7 +284,10 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
         return !mergedLowerCanvas && slot.container == playerInventory && (allowPlayerInventory || hasStagingSlots || shared.isActive());
     }
 
-    private void setManagedItem(int slot, ItemStack item) { if (slot < topSize) topContainer.setItem(slot, item); else if (lowerCanvas != null) lowerCanvas.setItem(slot - topSize, item); }
+    private void setManagedItem(int slot, ItemStack item) {
+        if (slot < topSize) topContainer.setItem(slot, item);
+        else if (lowerCanvas != null) lowerCanvas.setItem(slot - topSize, item);
+    }
     private boolean isMutableButtonSlot(int slot) { return slot >= 0 && slot < managedSize && (slot >= topSize || (stagingSpecs[slot] == null && !shared.isSharedSlot(slot))); }
     private boolean isAllowedNonTopClick(int slotId, ContainerInput input) {
         return slotId == SLOT_CLICKED_OUTSIDE ? (input == ContainerInput.PICKUP || input == ContainerInput.QUICK_CRAFT)

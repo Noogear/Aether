@@ -40,7 +40,12 @@ final class ManagedScene implements SceneHandle {
         private final Player player;
         private final @Nullable Connection connection;
         private volatile boolean ready;
-        ViewerEntry(UUID pid, Player p, @Nullable Connection c, boolean ready) { this.playerId = pid; this.player = p; this.connection = c; this.ready = ready; }
+        ViewerEntry(UUID pid, Player p, @Nullable Connection c, boolean ready) {
+            this.playerId = pid;
+            this.player = p;
+            this.connection = c;
+            this.ready = ready;
+        }
         UUID playerId() { return playerId; }
         Player player() { return player; }
         @Nullable Connection connection() { return connection; }
@@ -67,8 +72,13 @@ final class ManagedScene implements SceneHandle {
             SceneEngine engine, @Nullable ShardedEventLoop ownerShard, World world, SceneAnchorState anchor,
             int[] entityIds, SceneSpec[] initialNodes, double viewRadiusBlocks
     ) {
-        this.engine = engine; this.ownerShard = ownerShard; this.world = world; this.worldId = world.getUID();
-        this.entityIds = entityIds; this.nodes = new AtomicReferenceArray<>(initialNodes); this.anchor = anchor;
+        this.engine = engine;
+        this.ownerShard = ownerShard;
+        this.world = world;
+        this.worldId = world.getUID();
+        this.entityIds = entityIds;
+        this.nodes = new AtomicReferenceArray<>(initialNodes);
+        this.anchor = anchor;
         this.layout = new SceneNodeLayout(initialNodes.length); this.viewerState = new SceneViewerState(viewRadiusBlocks);
         this.entityUuids = new UUID[entityIds.length]; this.nodeLocalized = new boolean[initialNodes.length];
         boolean localized = false;
@@ -281,7 +291,11 @@ final class ManagedScene implements SceneHandle {
         return localized;
     }
 
-    private boolean ensureLiveNode(int index) { if (!alive.get()) return false; checkNodeIndex(index); return true; }
+    private boolean ensureLiveNode(int index) {
+        if (!alive.get()) return false;
+        checkNodeIndex(index);
+        return true;
+    }
     private void checkNodeIndex(int index) { if (index < 0 || index >= nodes.length()) throw new IndexOutOfBoundsException("Node index " + index + " out of bounds for " + nodes.length()); }
     private void recomputeAnyLocalized() { for (boolean flag : nodeLocalized) { if (flag) { this.anyLocalized = true; return; } } this.anyLocalized = false; }
 

@@ -88,8 +88,16 @@ public final class PaginatedSession<T> {
         var source = owner.syncSource();
         if (source == null) return;
         List<T> raw = source.get();
-        if (raw == null || raw.isEmpty()) { pageItems = List.of(); totalItems = 0; return; }
-        if (filter == null) { pageItems = raw; totalItems = raw.size(); return; }
+        if (raw == null || raw.isEmpty()) {
+            pageItems = List.of();
+            totalItems = 0;
+            return;
+        }
+        if (filter == null) {
+            pageItems = raw;
+            totalItems = raw.size();
+            return;
+        }
         List<T> matched = new ArrayList<>(raw.size());
         for (int i = 0, n = raw.size(); i < n; i++) {
             T elem = raw.get(i);

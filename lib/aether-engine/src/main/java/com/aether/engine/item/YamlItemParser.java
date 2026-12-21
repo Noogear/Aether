@@ -1,6 +1,8 @@
 package com.aether.engine.item;
 
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import net.kyori.adventure.key.Key;
 import org.bukkit.Material;
@@ -22,9 +24,18 @@ import java.util.Set;
  */
 public final class YamlItemParser {
 
-    /** Immutable parsing options avoiding telescoping overloads (e.g. menu-only keys like {@code lore-mode}). */
-    public record ParseOptions(@Nullable Material defaultMaterial, Set<String> ignoredKeys) {
-        public static final ParseOptions DEFAULT = new ParseOptions(null, Set.of());
+    /** Immutable parsing options supporting menu-specific keys, implicit overlays, and air slots. */
+    public record ParseOptions(
+            @Nullable Material defaultMaterial,
+            Set<String> ignoredKeys,
+            boolean allowImplicitBase,
+            boolean allowAir
+    ) {
+        public static final ParseOptions DEFAULT = new ParseOptions(null, Set.of(), false, false);
+
+        public ParseOptions(@Nullable Material defaultMaterial, Set<String> ignoredKeys) {
+            this(defaultMaterial, ignoredKeys, false, false);
+        }
 
         public ParseOptions {
             ignoredKeys = Set.copyOf(Objects.requireNonNull(ignoredKeys, "ignoredKeys"));
@@ -54,13 +65,33 @@ public final class YamlItemParser {
         return parse(section, diagnostics, ParseOptions.DEFAULT);
     }
 
+    /** Returns a composable {@link YamlCodec} decoding {@link ItemSpec} with default options. */
+    public static YamlCodec<ItemSpec> codec() {
+        return codec(ParseOptions.DEFAULT);
+    }
+
+    /** Returns a composable {@link YamlCodec} decoding {@link ItemSpec} with explicit {@link ParseOptions}. */
+    public static YamlCodec<ItemSpec> codec(ParseOptions options) {
+        Objects.requireNonNull(options, "options");
+        return (node, diagnostics) -> {
+            if (node instanceof YamlNode.Mapping mapping) {
+                return parse(mapping.section(), diagnostics, options);
+            }
+            diagnostics.error(node.span(), node.path(), "Expected YAML item mapping");
+            return null;
+        };
+    }
+
     /** Parses an {@link ItemSpec} with explicit {@link ParseOptions} (e.g. from {@code MenuTemplate}). */
     public static @Nullable ItemSpec parse(YamlSection section, ConfigDiagnostics diagnostics, ParseOptions options) {
         Objects.requireNonNull(section, "section");
         Objects.requireNonNull(diagnostics, "diagnostics");
         Objects.requireNonNull(options, "options");
+        int errorsBefore = diagnostics.errorCount();
         String itemRaw = section.string("item", "").strip();
         String customItemId = itemRaw.isEmpty() ? null : itemRaw.toLowerCase(Locale.ROOT);
+        boolean explicitBase = customItemId != null || !section.string("material", "").strip().isEmpty();
+        boolean explicitAmount = section.contains("amount");
         Material mat = parseMaterial(section, customItemId, options, diagnostics);
         int amount = diagnostics.requireIntInRange(section, "amount", 1, 99, 1);
         ItemSpec.TextPart text = parseText(section);
@@ -75,8 +106,8 @@ public final class YamlItemParser {
         NativeItemComponents.CompiledPatch patch = NativeItemComponents.compilePatch(
                 rawComponents, removeComponents, diagnostics, section, diagPaths
         );
-        if (mat == null || diagnostics.hasErrors()) return null;
-        return ItemSpec.precompiled(mat, customItemId, amount, text, rawComponents, removeComponents, patch);
+        if (mat == null || diagnostics.errorCount() > errorsBefore) return null;
+        return ItemSpec.precompiled(mat, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents, patch);
     }
 
     private static @Nullable Material parseMaterial(
@@ -84,13 +115,13 @@ public final class YamlItemParser {
     ) {
         String raw = s.string("material", "").strip();
         if (raw.isEmpty()) {
-            if (customItemId != null) return Material.PAPER;
+            if (customItemId != null || options.allowImplicitBase()) return Material.PAPER;
             if (options.defaultMaterial() != null) return options.defaultMaterial();
             diagnostics.error(s, "material", "Item requires 'material' or 'item'");
             return null;
         }
         Material mat = Material.matchMaterial(raw.toUpperCase(Locale.ROOT));
-        if (mat == null || mat == Material.AIR) {
+        if (mat == null || (mat == Material.AIR && !options.allowAir())) {
             diagnostics.error(s, "material", "Unknown or non-item material '" + raw + "'");
             return null;
         }

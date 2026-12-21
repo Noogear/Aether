@@ -86,15 +86,34 @@ final class FormulaCompiler {
 
     private void parseUnary() {
         skipSpaces();
-        if (match('+')) { enterDepth(); try { parseUnary(); } finally { parseDepth--; } return; }
-        if (match('-')) { enterDepth(); try { parseUnary(); } finally { parseDepth--; } emitUnary(FormulaOps.OP_NEG); return; }
+        if (match('+')) {
+            parseNestedUnary();
+            return;
+        }
+        if (match('-')) {
+            parseNestedUnary();
+            emitUnary(FormulaOps.OP_NEG);
+            return;
+        }
         parsePower();
     }
 
     private void parsePower() {
         parsePrimary();
         skipSpaces();
-        if (match('^')) { enterDepth(); try { parseUnary(); } finally { parseDepth--; } emitBinary(FormulaOps.OP_POW); }
+        if (match('^')) {
+            parseNestedUnary();
+            emitBinary(FormulaOps.OP_POW);
+        }
+    }
+
+    private void parseNestedUnary() {
+        enterDepth();
+        try {
+            parseUnary();
+        } finally {
+            parseDepth--;
+        }
     }
 
     private void parsePrimary() {
@@ -251,7 +270,13 @@ final class FormulaCompiler {
     }
 
     private void skipSpaces() { while (pos < length && Character.isWhitespace(src.charAt(pos))) pos++; }
-    private boolean match(char expected) { if (pos < length && src.charAt(pos) == expected) { pos++; return true; } return false; }
+    private boolean match(char expected) {
+        if (pos < length && src.charAt(pos) == expected) {
+            pos++;
+            return true;
+        }
+        return false;
+    }
     private IllegalArgumentException error(String detail) { return new IllegalArgumentException(detail + " at index " + pos + " in '" + src + "'"); }
     private static boolean isDigitOrDot(char c) { return (c >= '0' && c <= '9') || c == '.'; }
     private static boolean isIdentStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }

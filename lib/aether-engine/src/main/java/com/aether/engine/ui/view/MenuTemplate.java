@@ -1,98 +1,138 @@
 package com.aether.engine.ui.view;
 
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.text.CompiledRichText;
-import com.aether.engine.text.PlaceholderEvalScope;
-import com.aether.engine.text.PlaceholderService;
-import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import org.bukkit.Material;
-import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * Declarative YAML menu skin and layout template composing {@link ItemSpec} directly so
- * every menu icon inherits full MC 26.3 DataComponent support, {@code ItemRegistry} custom items,
- * static NMS prototype copying, and frame-scoped {@link PlaceholderEvalScope} deduplication.
+ * Immutable declarative YAML menu template compiling table metadata, layouts, per-layout titles,
+ * variables, lifecycle events, and canonical {@link SlotRule} definitions.
  */
+@ThreadSafe
 public final class MenuTemplate {
 
-    public enum LoreMode { REPLACE, APPEND }
+    public static final String EXTENSION_SOURCE_ID = "@extensions";
+    public static final String DEFAULT_LAYOUT_ID = "default";
+    public static final String WILDCARD_TITLE_KEY = "*";
+    public static final String DEFAULT_TITLE = "Menu";
+    public static final long MAX_CLICK_DELAY_MS = 10_000L;
 
-    /** Unboxed per-symbol renderer callback for {@link #createScreen}. */
-    @FunctionalInterface
-    public interface IconRenderer {
-        @Nullable ItemStack render(char symbol, IconTemplate icon);
-    }
+    /** Table-level behavioral options. */
+    public record Options(
+            String permission,
+            long minClickDelayMs,
+            String defaultLayout,
+            boolean backOnEsc,
+            String primarySource
+    ) {
+        public static final Options DEFAULT = new Options("", MenuScreen.DEFAULT_CLICK_THROTTLE_MS, "", false, "");
 
-    /** Declarative menu icon wrapping a full {@link ItemSpec} with overlay {@link LoreMode}. */
-    public record IconTemplate(ItemSpec spec, LoreMode loreMode) {
-
-        public IconTemplate {
-            Objects.requireNonNull(spec, "spec");
-            Objects.requireNonNull(loreMode, "loreMode");
-        }
-
-        public Material material() { return spec.material(); }
-        public ItemSpec.TextPart text() { return spec.text(); }
-
-        /** Materializes a standalone {@link ItemStack} via {@link ItemSpec#build}. */
-        public ItemStack render(@Nullable Player player, TagResolver... resolvers) {
-            return spec.build(player, resolvers);
-        }
-
-        /** Materializes a standalone {@link ItemStack} resolving placeholders via {@link CompiledRichText}. */
-        public ItemStack render(
-                @Nullable PlaceholderService placeholders, @Nullable Player player, TagResolver... resolvers
-        ) {
-            return spec.build(placeholders, player, resolvers);
-        }
-
-        /** Decorates an existing prototype item (honoring {@link LoreMode#APPEND}). */
-        public ItemStack applyTo(ItemStack prototype, TagResolver... resolvers) {
-            return spec.applyOverlay(prototype, loreMode == LoreMode.APPEND, null, null, resolvers);
-        }
-
-        /** Decorates an existing prototype item resolving placeholders via {@link CompiledRichText}. */
-        public ItemStack applyTo(
-                ItemStack prototype, @Nullable PlaceholderService placeholders,
-                @Nullable Player viewer, TagResolver... resolvers
-        ) {
-            return spec.applyOverlay(prototype, loreMode == LoreMode.APPEND, placeholders, viewer, resolvers);
+        public Options {
+            permission = permission == null ? "" : permission.strip();
+            minClickDelayMs = Math.max(0L, minClickDelayMs);
+            defaultLayout = defaultLayout == null ? "" : defaultLayout.strip();
+            primarySource = primarySource == null ? "" : primarySource.strip();
         }
     }
 
-    private final CompiledRichText titleRichText;
+    /** Lifecycle open/close action lists. */
+    public record Events(List<MenuAction> open, List<MenuAction> close) {
+        public static final Events EMPTY = new Events(List.of(), List.of());
+
+        public Events {
+            open = List.copyOf(Objects.requireNonNull(open, "open"));
+            close = List.copyOf(Objects.requireNonNull(close, "close"));
+        }
+    }
+
+    /** Conditional icon variant pairing a pre-compiled {@link MenuCondition}, {@link ItemSpec}, and action script. */
+    public record IconBranch(MenuCondition condition, ItemSpec display, MenuAction.Script actions) {
+        public IconBranch {
+            Objects.requireNonNull(condition, "condition");
+            Objects.requireNonNull(display, "display");
+            Objects.requireNonNull(actions, "actions");
+        }
+    }
+
+    /** Canonical lowered rule representing static, conditional, and data-source slots uniformly. */
+    public record SlotRule(
+            @Nullable String sourceId,
+            List<IconBranch> branches,
+            MenuAction.Script fallbackActions,
+            boolean staticSlot
+    ) {
+        public SlotRule {
+            branches = List.copyOf(Objects.requireNonNull(branches, "branches"));
+            Objects.requireNonNull(fallbackActions, "fallbackActions");
+        }
+
+        public static SlotRule ofStatic(ItemSpec spec, MenuAction.Script actions) {
+            IconBranch branch = new IconBranch(MenuCondition.ALWAYS_TRUE, spec, actions);
+            return new SlotRule(null, List.of(branch), MenuAction.Script.EMPTY, spec.isStaticFastPath());
+        }
+
+        public static SlotRule ofBranches(
+                @Nullable String sourceId, List<IconBranch> branches, MenuAction.Script fallbackActions
+        ) {
+            boolean isStatic = sourceId == null && branches.size() == 1
+                    && branches.getFirst().condition() instanceof MenuCondition.Const c && c.value()
+                    && branches.getFirst().display().isStaticFastPath();
+            return new SlotRule(sourceId, branches, fallbackActions, isStatic);
+        }
+
+        public boolean isDataSource() { return sourceId != null; }
+        public @Nullable ItemSpec primaryDisplay() { return branches.isEmpty() ? null : branches.getFirst().display(); }
+    }
+
+    private final String id;
+    private final Options options;
+    private final Map<String, CompiledRichText> titles;
+    private final Map<String, CompiledRichText> vars;
+    private final Events events;
     private final String defaultLayoutId;
     private final Map<String, MenuLayout> layouts;
-    private final Char2ObjectOpenHashMap<IconTemplate> icons;
-    private final long minClickDelayMs;
+    private final Char2ObjectOpenHashMap<SlotRule> slotRules;
+    private final Map<String, String> primarySourcesByLayout;
+    private final Set<String> sourceIds;
 
-    private MenuTemplate(
-            CompiledRichText titleRichText,
-            String defaultLayoutId,
-            Map<String, MenuLayout> layouts,
-            Char2ObjectOpenHashMap<IconTemplate> icons,
-            long minClickDelayMs
+    MenuTemplate(
+            String id, Options options, Map<String, CompiledRichText> titles,
+            Map<String, CompiledRichText> vars, Events events, String defaultLayoutId,
+            Map<String, MenuLayout> layouts, Char2ObjectOpenHashMap<SlotRule> slotRules
     ) {
-        this.titleRichText = titleRichText;
+        this.id = id;
+        this.options = options;
+        this.titles = Collections.unmodifiableMap(new LinkedHashMap<>(titles));
+        this.vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars));
+        this.events = events;
         this.defaultLayoutId = defaultLayoutId;
-        this.layouts = Map.copyOf(layouts);
-        this.icons = icons;
-        this.minClickDelayMs = Math.max(0L, minClickDelayMs);
+        this.layouts = Collections.unmodifiableMap(new LinkedHashMap<>(layouts));
+        this.slotRules = slotRules;
+        this.sourceIds = collectSourceIds(slotRules);
+        this.primarySourcesByLayout = resolvePrimarySources(this.layouts, slotRules, options.primarySource());
     }
 
-    /** Parses and validates a {@link MenuTemplate} from a {@link YamlSection}, throwing on error. */
+    /** Returns the declarative {@link YamlCodec} decoding {@link MenuTemplate} documents. */
+    public static YamlCodec<MenuTemplate> codec() {
+        return MenuTemplateParser.CODEC;
+    }
+
+    /** Parses and validates a {@link MenuTemplate} from {@code root}, throwing on any error. */
     public static MenuTemplate parse(YamlSection root) {
         ConfigDiagnostics diagnostics = new ConfigDiagnostics();
         MenuTemplate parsed = parse(root, diagnostics);
@@ -100,78 +140,60 @@ public final class MenuTemplate {
         return Objects.requireNonNull(parsed);
     }
 
-    /** Parses a {@link MenuTemplate} collecting all path/line-aware errors into {@code diagnostics}. */
+    /** Parses a {@link MenuTemplate} accumulating all line-aware errors into {@code diagnostics}. */
     public static @Nullable MenuTemplate parse(YamlSection root, ConfigDiagnostics diagnostics) {
-        Objects.requireNonNull(root, "root");
-        Objects.requireNonNull(diagnostics, "diagnostics");
-        String title = root.string("title", "Menu");
-        long clickDelay = diagnostics.requireLongInRange(
-                root, "options.min-click-delay", 0L, 10_000L, MenuScreen.DEFAULT_CLICK_THROTTLE_MS
-        );
-        MenuKind explicitKind = root.contains("kind")
-                ? diagnostics.requireEnum(root, "kind", MenuKind.class, MenuKind.CHEST_3)
-                : null;
-        Map<String, MenuLayout> parsedLayouts = MenuTemplateParser.parseLayouts(root, explicitKind, diagnostics);
-        if (parsedLayouts.isEmpty()) return null;
-        String defaultId = root.string("options.default-layout", parsedLayouts.keySet().iterator().next());
-        if (!parsedLayouts.containsKey(defaultId)) {
-            diagnostics.error(root, "options.default-layout", "Default layout '" + defaultId + "' not found in layout map");
-            return null;
-        }
-        Char2ObjectOpenHashMap<IconTemplate> parsedIcons = MenuTemplateParser.parseIcons(root.section("icons"), diagnostics);
-        if (diagnostics.hasErrors()) return null;
-        return new MenuTemplate(CompiledRichText.compile(title), defaultId, parsedLayouts, parsedIcons, clickDelay);
+        return MenuTemplateParser.parse(Objects.requireNonNull(root, "root"), Objects.requireNonNull(diagnostics, "diagnostics"));
     }
 
-    public String titleTemplate() { return titleRichText.raw(); }
-    public CompiledRichText titleRichText() { return titleRichText; }
-
-    public Component renderTitle(TagResolver... resolvers) {
-        return titleRichText.render(resolvers);
-    }
-
-    public Component renderTitle(
-            @Nullable PlaceholderService placeholders, @Nullable Player viewer, TagResolver... resolvers
-    ) {
-        return titleRichText.render(placeholders, viewer, viewer, resolvers);
-    }
-
+    public String id() { return id; }
+    public Options options() { return options; }
+    public Map<String, CompiledRichText> titles() { return titles; }
+    public Map<String, CompiledRichText> vars() { return vars; }
+    public Events events() { return events; }
     public String defaultLayoutId() { return defaultLayoutId; }
     public MenuLayout defaultLayout() { return Objects.requireNonNull(layouts.get(defaultLayoutId)); }
     public @Nullable MenuLayout layout(String tabId) { return layouts.get(tabId); }
     public Map<String, MenuLayout> layouts() { return layouts; }
-    public @Nullable IconTemplate icon(char symbol) { return icons.get(symbol); }
-    public long minClickDelayMs() { return minClickDelayMs; }
+    public @Nullable SlotRule slotRule(char symbol) { return slotRules.get(symbol); }
+    public Set<String> sourceIds() { return sourceIds; }
+    public long minClickDelayMs() { return options.minClickDelayMs(); }
+    public @Nullable String primarySourceFor(String layoutId) { return primarySourcesByLayout.get(layoutId); }
 
-    public MenuScreen createScreen(String layoutId, IconRenderer iconRenderer, TagResolver... resolvers) {
-        return createScreen(layoutId, null, null, iconRenderer, resolvers);
+    public CompiledRichText titleFor(String layoutId) {
+        CompiledRichText exact = titles.get(layoutId);
+        if (exact != null) return exact;
+        CompiledRichText wildcard = titles.get(WILDCARD_TITLE_KEY);
+        if (wildcard != null) return wildcard;
+        CompiledRichText def = titles.get(defaultLayoutId);
+        return def != null ? def : titles.values().iterator().next();
     }
 
-    /**
-     * Materializes a {@link MenuScreen} from {@code layoutId} wrapped in {@link PlaceholderEvalScope}
-     * so repeated placeholders across the title and every slot icon are evaluated at most once.
-     */
-    public MenuScreen createScreen(
-            String layoutId,
-            @Nullable PlaceholderService placeholders,
-            @Nullable Player viewer,
-            IconRenderer iconRenderer,
-            TagResolver... resolvers
+    private static Set<String> collectSourceIds(Char2ObjectOpenHashMap<SlotRule> rules) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (SlotRule rule : rules.values()) {
+            if (rule.sourceId() != null) ids.add(rule.sourceId());
+        }
+        return Set.copyOf(ids);
+    }
+
+    private static Map<String, String> resolvePrimarySources(
+            Map<String, MenuLayout> layouts, Char2ObjectOpenHashMap<SlotRule> rules, String explicit
     ) {
-        Objects.requireNonNull(layoutId, "layoutId");
-        Objects.requireNonNull(iconRenderer, "iconRenderer");
-        MenuLayout target = layouts.get(layoutId);
-        if (target == null) throw new IllegalArgumentException("Unknown layoutId: " + layoutId);
-        return PlaceholderEvalScope.call(() -> {
-            MenuScreen screen = MenuScreen.create(target.kind(), renderTitle(placeholders, viewer, resolvers))
-                    .clickThrottleMillis(minClickDelayMs);
-            for (char symbol : target.symbols()) {
-                IconTemplate icon = icons.get(symbol);
-                if (icon == null) continue;
-                ItemStack rendered = iconRenderer.render(symbol, icon);
-                if (rendered != null) screen.fillSymbol(target, symbol, rendered, null);
+        Map<String, String> out = new LinkedHashMap<>(layouts.size());
+        for (var entry : layouts.entrySet()) {
+            MenuLayout layout = entry.getValue();
+            String first = null;
+            for (int slot = 0, n = layout.size(); slot < n; slot++) {
+                SlotRule rule = rules.get(layout.symbolAt(slot));
+                if (rule == null || rule.sourceId() == null) continue;
+                if (first == null) first = rule.sourceId();
+                if (!explicit.isEmpty() && explicit.equals(rule.sourceId())) {
+                    first = explicit;
+                    break;
+                }
             }
-            return screen;
-        });
+            if (first != null) out.put(entry.getKey(), first);
+        }
+        return Map.copyOf(out);
     }
 }

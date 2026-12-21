@@ -212,14 +212,25 @@ final class SceneMetadataCodec {
     }
 
     static byte billboardId(org.bukkit.entity.Display.Billboard billboard) {
-        return switch (billboard) { case FIXED -> 0; case VERTICAL -> 1; case HORIZONTAL -> 2; case CENTER -> 3; };
+        return switch (billboard) {
+            case FIXED -> 0;
+            case VERTICAL -> 1;
+            case HORIZONTAL -> 2;
+            case CENTER -> 3;
+        };
     }
 
     static byte itemTransformId(ItemDisplay.ItemDisplayTransform transform) {
         return switch (transform) {
-            case NONE -> 0; case THIRDPERSON_LEFTHAND -> 1; case THIRDPERSON_RIGHTHAND -> 2;
-            case FIRSTPERSON_LEFTHAND -> 3; case FIRSTPERSON_RIGHTHAND -> 4; case HEAD -> 5;
-            case GUI -> 6; case GROUND -> 7; case FIXED -> 8;
+            case NONE -> 0;
+            case THIRDPERSON_LEFTHAND -> 1;
+            case THIRDPERSON_RIGHTHAND -> 2;
+            case FIRSTPERSON_LEFTHAND -> 3;
+            case FIRSTPERSON_RIGHTHAND -> 4;
+            case HEAD -> 5;
+            case GUI -> 6;
+            case GROUND -> 7;
+            case FIXED -> 8;
         };
     }
 

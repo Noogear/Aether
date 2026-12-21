@@ -21,7 +21,7 @@ import java.util.function.Supplier;
 /**
  * Smooth row-by-row vertical scrolling container menu scrolling 1 row at a time over a
  * configurable rectangular viewport inside a single {@link MenuSession}, composable with
- * {@link MenuNavigator} via {@link #asScreen()}.
+ * {@link MenuNavHub} via {@link #asScreen()}.
  *
  * @param <T> domain item type
  */
@@ -143,7 +143,11 @@ public final class ScrollMenu<T> {
     }
 
     public ScrollMenu<T> title(Component title) { this.title = Objects.requireNonNull(title, "title"); return this; }
-    public ScrollMenu<T> items(List<T> items) { List<T> copy = List.copyOf(items); this.itemSource = () -> copy; return this; }
+    public ScrollMenu<T> items(List<T> items) {
+        List<T> copy = List.copyOf(items);
+        this.itemSource = () -> copy;
+        return this;
+    }
     public ScrollMenu<T> items(Supplier<List<T>> source) { this.itemSource = Objects.requireNonNull(source, "source"); return this; }
     public ScrollMenu<T> renderer(BiFunction<T, Integer, ItemStack> renderer) { this.renderer = Objects.requireNonNull(renderer, "renderer"); return this; }
     public ScrollMenu<T> onItemClick(@Nullable BiConsumer<T, MenuClick> onClick) { this.onItemClick = onClick; return this; }
@@ -157,7 +161,7 @@ public final class ScrollMenu<T> {
         return this;
     }
 
-    /** Materializes a composable {@link MenuScreen} (compatible with {@link MenuNavigator}). */
+    /** Materializes a composable {@link MenuScreen} (compatible with {@link MenuNavHub}). */
     public MenuScreen asScreen() {
         Objects.requireNonNull(renderer, "renderer must be configured");
         return buildScreen(new ScrollSession<>(this));

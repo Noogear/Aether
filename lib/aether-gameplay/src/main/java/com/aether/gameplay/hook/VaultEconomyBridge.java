@@ -93,12 +93,20 @@ final class VaultEconomyBridge extends AbstractEconomy {
 
     @Override public EconomyResponse withdrawPlayer(OfflinePlayer player, double amount) { return player == null ? fail("Null player") : mutate(player.getUniqueId(), amount, false); }
     @Override public EconomyResponse withdrawPlayer(OfflinePlayer player, String world, double amount) { return withdrawPlayer(player, amount); }
-    @Override public EconomyResponse withdrawPlayer(String playerName, double amount) { UUID id = resolveUuid(playerName); return id == null ? fail("Unknown player") : mutate(id, amount, false); }
+    @Override
+    public EconomyResponse withdrawPlayer(String playerName, double amount) {
+        UUID id = resolveUuid(playerName);
+        return id == null ? fail("Unknown player") : mutate(id, amount, false);
+    }
     @Override public EconomyResponse withdrawPlayer(String playerName, String world, double amount) { return withdrawPlayer(playerName, amount); }
 
     @Override public EconomyResponse depositPlayer(OfflinePlayer player, double amount) { return player == null ? fail("Null player") : mutate(player.getUniqueId(), amount, true); }
     @Override public EconomyResponse depositPlayer(OfflinePlayer player, String world, double amount) { return depositPlayer(player, amount); }
-    @Override public EconomyResponse depositPlayer(String playerName, double amount) { UUID id = resolveUuid(playerName); return id == null ? fail("Unknown player") : mutate(id, amount, true); }
+    @Override
+    public EconomyResponse depositPlayer(String playerName, double amount) {
+        UUID id = resolveUuid(playerName);
+        return id == null ? fail("Unknown player") : mutate(id, amount, true);
+    }
     @Override public EconomyResponse depositPlayer(String playerName, String world, double amount) { return depositPlayer(playerName, amount); }
 
     @Override public EconomyResponse createBank(String name, String player) { return NO_BANKS; }

@@ -51,8 +51,10 @@ public final class FormDialog {
     private final List<DialogBody> bodies = new ArrayList<>();
     private final List<DialogInput> inputs = new ArrayList<>();
     private final List<PendingAction> actions = new ArrayList<>();
+    private @Nullable Component externalTitle;
     private @Nullable Component cancelLabel;
     private @Nullable Consumer<Audience> cancelHandler;
+    private DialogBase.DialogAfterAction afterAction = DialogBase.DialogAfterAction.CLOSE;
     private boolean canCloseWithEscape = true;
     private boolean singleUse = true;
     private Duration callbackLifetime = DEFAULT_LIFETIME;
@@ -166,6 +168,11 @@ public final class FormDialog {
         return this;
     }
 
+    public FormDialog externalTitle(@Nullable Component externalTitle) { this.externalTitle = externalTitle; return this; }
+    public FormDialog afterAction(DialogBase.DialogAfterAction afterAction) {
+        this.afterAction = Objects.requireNonNull(afterAction, "afterAction");
+        return this;
+    }
     public FormDialog canCloseWithEscape(boolean allowed) { this.canCloseWithEscape = allowed; return this; }
     public FormDialog singleUse(boolean singleUse) { this.singleUse = singleUse; return this; }
 
@@ -208,12 +215,14 @@ public final class FormDialog {
     public Dialog build() {
         ClickCallback.Options options = buildCallbackOptions();
         @Nullable AtomicBoolean sharedGate = singleUse ? new AtomicBoolean(false) : null;
-        DialogBase base = DialogBase.builder(title)
+        DialogBase.Builder baseBuilder = DialogBase.builder(title)
                 .body(bodies)
                 .inputs(inputs)
                 .canCloseWithEscape(canCloseWithEscape)
-                .pause(false)
-                .build();
+                .afterAction(afterAction)
+                .pause(false);
+        if (externalTitle != null) baseBuilder.externalTitle(externalTitle);
+        DialogBase base = baseBuilder.build();
         DialogType type = resolveDialogType(options, sharedGate);
         return Dialog.create(factory -> factory.empty().base(base).type(type));
     }

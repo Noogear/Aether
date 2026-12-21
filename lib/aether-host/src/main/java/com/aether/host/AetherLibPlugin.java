@@ -21,6 +21,7 @@ import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.view.MenuExtensionRegistry;
+import com.aether.engine.ui.view.MenuNavHub;
 import com.aether.engine.ui.view.MenuRefreshBus;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.gameplay.command.AetherBrigadier;
@@ -121,6 +122,9 @@ public final class AetherLibPlugin extends AetherPlugin {
 
             ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
             ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
+            MenuNavHub navHub = ctx.scope().own(new MenuNavHub());
+            registerListener(navHub);
+            ctx.register(MenuNavHub.class, navHub);
             ctx.register(CooldownStore.class, new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS));
 
             PlayerVisibilityService visibility = ctx.scope().own(new PlayerVisibilityService());

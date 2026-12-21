@@ -9,7 +9,6 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -27,7 +26,7 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     private final YamlSync.SyncMode syncMode;
     private final int maxBackups;
     private final ConfigInterpolator interpolator;
-    private final BiFunction<YamlSection, ConfigDiagnostics, T> mapper;
+    private final BiFunction<YamlSection, ConfigDiagnostics, @Nullable T> mapper;
     private final @Nullable Consumer<T> onCommit;
     private final @Nullable Consumer<YamlSync.SyncResult> onSync;
     private final @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
@@ -54,14 +53,15 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     }
 
     public static <T> Builder<T> builder(
-            String name, Path file, BiFunction<YamlSection, ConfigDiagnostics, T> mapper
+            String name, Path file, BiFunction<YamlSection, ConfigDiagnostics, @Nullable T> mapper
     ) {
         return new Builder<>(name, file, mapper);
     }
 
-    public static <T> Builder<T> builder(String name, Path file, Function<YamlSection, T> mapper) {
-        Objects.requireNonNull(mapper, "mapper");
-        return new Builder<>(name, file, (section, ignored) -> mapper.apply(section));
+    /** Creates a reloadable handle decoded by a declarative {@link YamlCodec}. */
+    public static <T> Builder<T> ofCodec(String name, Path file, YamlCodec<T> codec) {
+        Objects.requireNonNull(codec, "codec");
+        return new Builder<>(name, file, codec::decode);
     }
 
     @Override public T get() { return current.get(); }
@@ -111,7 +111,7 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     public static final class Builder<T> {
         private final String name;
         private final Path file;
-        private final BiFunction<YamlSection, ConfigDiagnostics, T> mapper;
+        private final BiFunction<YamlSection, ConfigDiagnostics, @Nullable T> mapper;
         private @Nullable Supplier<@Nullable InputStream> defaultResource;
         private YamlSync.SyncMode syncMode = YamlSync.SyncMode.CREATE_ONLY;
         private int maxBackups = YamlSync.DEFAULT_MAX_BACKUPS;
@@ -120,7 +120,7 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         private @Nullable Consumer<YamlSync.SyncResult> onSync;
         private @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
 
-        private Builder(String name, Path file, BiFunction<YamlSection, ConfigDiagnostics, T> mapper) {
+        private Builder(String name, Path file, BiFunction<YamlSection, ConfigDiagnostics, @Nullable T> mapper) {
             this.name = Objects.requireNonNull(name, "name");
             this.file = Objects.requireNonNull(file, "file");
             this.mapper = Objects.requireNonNull(mapper, "mapper");

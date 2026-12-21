@@ -76,14 +76,24 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     private volatile int lastCacheHits, lastParsedFiles;
 
     private ConfigDirectoryHandle(Builder<T> b) {
-        this.name = b.name; this.directory = b.directory; this.parser = b.parser;
-        this.recursive = b.recursive; this.syncMode = b.syncMode; this.maxBackups = b.maxBackups;
-        this.interpolator = b.interpolator; this.errorPolicy = b.errorPolicy;
+        this.name = b.name;
+        this.directory = b.directory;
+        this.parser = b.parser;
+        this.recursive = b.recursive;
+        this.syncMode = b.syncMode;
+        this.maxBackups = b.maxBackups;
+        this.interpolator = b.interpolator;
+        this.errorPolicy = b.errorPolicy;
         this.incrementalReload = b.incrementalReload && b.interpolator.isCacheStable();
-        this.trackSpans = b.trackSpans; this.parallelism = b.parallelism; this.ioExecutor = b.ioExecutor;
-        this.compiledCacheFile = b.compiledCacheFile; this.packCodec = b.packCodec;
+        this.trackSpans = b.trackSpans;
+        this.parallelism = b.parallelism;
+        this.ioExecutor = b.ioExecutor;
+        this.compiledCacheFile = b.compiledCacheFile;
+        this.packCodec = b.packCodec;
         this.defaultFiles = Map.copyOf(b.defaultFiles);
-        this.onCommit = b.onCommit; this.onSync = b.onSync; this.onDiagnostics = b.onDiagnostics;
+        this.onCommit = b.onCommit;
+        this.onSync = b.onSync;
+        this.onDiagnostics = b.onDiagnostics;
         hydrateDiskCache();
         LoadOutcome<T> initial = loadFresh();
         this.current = new AtomicReference<>(initial.entries());
@@ -97,6 +107,11 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
 
     public static <T> Builder<T> builder(String name, Path directory, ConfigEntryParser<T> parser) {
         return new Builder<>(name, directory, parser);
+    }
+
+    /** Creates a reloadable directory pack handle decoded by a declarative {@link YamlCodec}. */
+    public static <T> Builder<T> ofCodec(String name, Path directory, YamlCodec<T> codec) {
+        return new Builder<>(name, directory, ConfigEntryParser.ofCodec(codec));
     }
 
     @Override public Map<String, T> get() { return current.get(); }

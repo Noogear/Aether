@@ -161,7 +161,10 @@ public final class MenuScreen {
     public MenuScreen onOpen(Consumer<MenuSession> listener) {
         Objects.requireNonNull(listener, "listener");
         Consumer<MenuSession> prev = this.openListener;
-        this.openListener = prev == null ? listener : s -> { prev.accept(s); listener.accept(s); };
+        this.openListener = prev == null ? listener : s -> {
+            prev.accept(s);
+            listener.accept(s);
+        };
         return this;
     }
 
@@ -204,7 +207,10 @@ public final class MenuScreen {
     private static @Nullable Consumer<Player> combineClose(@Nullable Consumer<Player> a, @Nullable Consumer<Player> b) {
         if (a == null) return b;
         if (b == null) return a;
-        return p -> { a.accept(p); b.accept(p); };
+        return p -> {
+            a.accept(p);
+            b.accept(p);
+        };
     }
 
     private void checkSlot(int index) {

@@ -67,7 +67,12 @@ public final class SharedVirtualInventory {
         Objects.requireNonNull(viewer, "viewer");
         boolean notifyFrozen = false;
         lock.lock();
-        try { if (frozen) notifyFrozen = true; else viewers.add(viewer); } finally { lock.unlock(); }
+        try {
+            if (frozen) notifyFrozen = true;
+            else viewers.add(viewer);
+        } finally {
+            lock.unlock();
+        }
         if (notifyFrozen) viewer.onInventoryFrozen();
         return () -> viewers.remove(viewer);
     }
@@ -94,7 +99,13 @@ public final class SharedVirtualInventory {
         ItemStack nms = EngineInternals.toNmsCopy(item);
         long rev;
         lock.lock();
-        try { if (frozen) return; slots[slot] = nms; rev = revision.incrementAndGet(); } finally { lock.unlock(); }
+        try {
+            if (frozen) return;
+            slots[slot] = nms;
+            rev = revision.incrementAndGet();
+        } finally {
+            lock.unlock();
+        }
         notifySlotChanged(slot, nms, rev, null);
         fireChangeListener();
     }
@@ -140,7 +151,9 @@ public final class SharedVirtualInventory {
         lock.lock();
         try {
             if (frozen || slots[slot].isEmpty()) return null;
-            taken = slots[slot]; slots[slot] = ItemStack.EMPTY; rev = revision.incrementAndGet();
+            taken = slots[slot];
+            slots[slot] = ItemStack.EMPTY;
+            rev = revision.incrementAndGet();
         } finally { lock.unlock(); }
         notifySlotChanged(slot, ItemStack.EMPTY, rev, excludeViewer);
         fireChangeListener();
@@ -227,9 +240,23 @@ public final class SharedVirtualInventory {
     }
 
     int insertNmsForTest(ItemStack nmsTemplate, int amount) { return insertNmsInternal(0, slots.length, nmsTemplate, amount, null); }
-    int insertNmsSliceForTest(int offset, int length, ItemStack nmsTemplate, int amount) { checkSlice(offset, length); return insertNmsInternal(offset, offset + length, nmsTemplate, amount, null); }
-    boolean replaceNmsForTest(int slot, ItemStack expected, ItemStack replacement) { return replaceLocked(slot, expected, replacement) >= 0L; }
-    ItemStack getNmsForTest(int slot) { lock.lock(); try { return slots[slot].copy(); } finally { lock.unlock(); } }
+    int insertNmsSliceForTest(int offset, int length, ItemStack nmsTemplate, int amount) {
+        checkSlice(offset, length);
+        return insertNmsInternal(offset, offset + length, nmsTemplate, amount, null);
+    }
+
+    boolean replaceNmsForTest(int slot, ItemStack expected, ItemStack replacement) {
+        return replaceLocked(slot, expected, replacement) >= 0L;
+    }
+
+    ItemStack getNmsForTest(int slot) {
+        lock.lock();
+        try {
+            return slots[slot].copy();
+        } finally {
+            lock.unlock();
+        }
+    }
 
     private long replaceLocked(int slot, ItemStack expected, ItemStack replacement) {
         lock.lock();

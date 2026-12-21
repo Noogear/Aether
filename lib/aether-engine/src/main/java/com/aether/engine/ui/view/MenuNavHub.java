@@ -1,0 +1,170 @@
+package com.aether.engine.ui.view;
+
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.engine.ui.view.MenuDataSource.PrevMenuSnapshot;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Managed per-player cross-plugin and cross-view navigation stack storing view-agnostic
+ * {@link NavFrame} entries with command-transition guards, bounded depth ({@value #MAX_DEPTH}),
+ * monotonic epochs, and automatic disconnect cleanup.
+ */
+@ThreadSafe
+public final class MenuNavHub implements Listener, AutoCloseable {
+
+    public static final int MAX_DEPTH = 16;
+
+    /** View-agnostic navigation frame compatible with both Chest menus and Paper Dialogs. */
+    public record NavFrame(PrevMenuSnapshot snapshot, Runnable reopen) {
+        public NavFrame {
+            Objects.requireNonNull(snapshot, "snapshot");
+            Objects.requireNonNull(reopen, "reopen");
+        }
+    }
+
+    private static final class PlayerNav {
+        final Deque<NavFrame> stack = new ArrayDeque<>();
+        int transitionDepth;
+        long epoch;
+    }
+
+    private final ConcurrentHashMap<UUID, PlayerNav> byPlayer = new ConcurrentHashMap<>();
+
+    /** Pushes {@code frame} onto {@code playerId}'s stack (trimming oldest root beyond {@value #MAX_DEPTH}). */
+    public int push(UUID playerId, NavFrame frame) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(frame, "frame");
+        PlayerNav nav = byPlayer.computeIfAbsent(playerId, ignored -> new PlayerNav());
+        synchronized (nav) {
+            nav.epoch++;
+            while (nav.stack.size() >= MAX_DEPTH) nav.stack.removeLast();
+            nav.stack.push(frame);
+            return nav.stack.size();
+        }
+    }
+
+    /** Updates the current top frame snapshot without altering navigation depth. */
+    public void updateTop(UUID playerId, NavFrame frame) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(frame, "frame");
+        PlayerNav nav = byPlayer.get(playerId);
+        if (nav == null) return;
+        synchronized (nav) {
+            if (!nav.stack.isEmpty()) {
+                nav.stack.pop();
+                nav.stack.push(frame);
+            }
+        }
+    }
+
+    /** Returns the snapshot directly beneath the active top frame, or {@link PrevMenuSnapshot#EMPTY}. */
+    public PrevMenuSnapshot previousSnapshot(UUID playerId) {
+        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        if (nav == null) return PrevMenuSnapshot.EMPTY;
+        synchronized (nav) {
+            if (nav.stack.size() <= 1) return PrevMenuSnapshot.EMPTY;
+            var it = nav.stack.iterator();
+            it.next();
+            return it.next().snapshot();
+        }
+    }
+
+    /** Returns the snapshot of the current top frame (used before pushing a child view). */
+    public PrevMenuSnapshot topSnapshot(UUID playerId) {
+        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        if (nav == null) return PrevMenuSnapshot.EMPTY;
+        synchronized (nav) {
+            NavFrame top = nav.stack.peek();
+            return top != null ? top.snapshot() : PrevMenuSnapshot.EMPTY;
+        }
+    }
+
+    public int depth(UUID playerId) {
+        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        if (nav == null) return 0;
+        synchronized (nav) { return nav.stack.size(); }
+    }
+
+    public boolean canGoBack(UUID playerId) { return depth(playerId) > 1; }
+
+    public long epoch(UUID playerId) {
+        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        if (nav == null) return 0L;
+        synchronized (nav) { return nav.epoch; }
+    }
+
+    public long bumpEpoch(UUID playerId) {
+        PlayerNav nav = byPlayer.computeIfAbsent(Objects.requireNonNull(playerId, "playerId"), ignored -> new PlayerNav());
+        synchronized (nav) { return ++nav.epoch; }
+    }
+
+    /** Pops the active frame and reopens the parent frame inside a transition guard. */
+    public boolean back(UUID playerId) {
+        Objects.requireNonNull(playerId, "playerId");
+        PlayerNav nav = byPlayer.get(playerId);
+        if (nav == null) return false;
+        NavFrame parent;
+        synchronized (nav) {
+            if (nav.stack.size() <= 1) {
+                nav.stack.clear();
+                nav.epoch++;
+                return false;
+            }
+            nav.stack.pop();
+            parent = nav.stack.peek();
+            nav.epoch++;
+        }
+        if (parent == null) return false;
+        runInTransition(playerId, parent.reopen());
+        return true;
+    }
+
+    /** Executes {@code action} with the command/view transition guard active for {@code playerId}. */
+    public void runInTransition(UUID playerId, Runnable action) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(action, "action");
+        PlayerNav nav = byPlayer.computeIfAbsent(playerId, ignored -> new PlayerNav());
+        synchronized (nav) { nav.transitionDepth++; }
+        try {
+            action.run();
+        } finally {
+            synchronized (nav) { nav.transitionDepth = Math.max(0, nav.transitionDepth - 1); }
+        }
+    }
+
+    public boolean isInTransition(UUID playerId) {
+        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        if (nav == null) return false;
+        synchronized (nav) { return nav.transitionDepth > 0; }
+    }
+
+    /** Clears all navigation frames for {@code playerId}. */
+    public void clear(UUID playerId) {
+        PlayerNav nav = byPlayer.remove(Objects.requireNonNull(playerId, "playerId"));
+        if (nav != null) {
+            synchronized (nav) {
+                nav.stack.clear();
+                nav.epoch++;
+            }
+        }
+    }
+
+    @EventHandler
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        clear(event.getPlayer().getUniqueId());
+    }
+
+    @Override
+    public void close() {
+        byPlayer.clear();
+    }
+}

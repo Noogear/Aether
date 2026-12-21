@@ -195,11 +195,21 @@ public final class ChunkTemplate {
     }
 
     private static int rotX(StructureRotation r, int x, int z, int sx, int sz) {
-        return switch (r) { case CLOCKWISE_90 -> (sz - 1) - z; case CLOCKWISE_180 -> (sx - 1) - x; case COUNTERCLOCKWISE_90 -> z; case NONE -> x; };
+        return switch (r) {
+            case CLOCKWISE_90 -> (sz - 1) - z;
+            case CLOCKWISE_180 -> (sx - 1) - x;
+            case COUNTERCLOCKWISE_90 -> z;
+            case NONE -> x;
+        };
     }
 
     private static int rotZ(StructureRotation r, int x, int z, int sx, int sz) {
-        return switch (r) { case CLOCKWISE_90 -> x; case CLOCKWISE_180 -> (sz - 1) - z; case COUNTERCLOCKWISE_90 -> (sx - 1) - x; case NONE -> z; };
+        return switch (r) {
+            case CLOCKWISE_90 -> x;
+            case CLOCKWISE_180 -> (sz - 1) - z;
+            case COUNTERCLOCKWISE_90 -> (sx - 1) - x;
+            case NONE -> z;
+        };
     }
 
     private static BlockData[] resolvePalette(

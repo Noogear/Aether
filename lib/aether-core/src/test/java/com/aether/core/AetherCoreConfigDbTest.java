@@ -1,5 +1,6 @@
 package com.aether.core;
 
+import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherCoreConfigDbTest {
@@ -45,7 +47,9 @@ final class AetherCoreConfigDbTest {
                   prefix: "<gold>[Eco]</gold>"
                   paid: "<green>Sent <amount></green>"
                 """;
-        ConfigHandle<YamlSection> handle = ConfigHandle.builder("economy-config", cfgFile, section -> section)
+        ConfigHandle<YamlSection> handle = ConfigHandle.builder(
+                        "economy-config", cfgFile, (section, ignored) -> section
+                )
                 .defaultResource(() -> new ByteArrayInputStream(defaultYaml.getBytes(StandardCharsets.UTF_8)))
                 .build();
         assertTrue(Files.exists(cfgFile));
@@ -89,6 +93,14 @@ final class AetherCoreConfigDbTest {
         assertEquals(SqlDialect.POSTGRESQL, pg.dialect());
         assertEquals("jdbc:postgresql://db.internal:5433/aether_prod", pg.jdbcUrl());
         assertEquals(8, pg.readPoolSize());
+
+        ConfigDiagnostics badDbDiag = new ConfigDiagnostics();
+        assertNull(DatabaseConfig.codec(tempDir, "fallback.db", "bad").decode(YamlLoader.parseString("""
+                type: postgre
+                port: 99999
+                """), badDbDiag));
+        assertTrue(badDbDiag.hasErrors());
+        assertTrue(badDbDiag.entries().getFirst().message().contains("postgresql"));
     }
 
     @Test

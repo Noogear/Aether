@@ -70,6 +70,11 @@ public final class LazyConfigDirectory<T> implements Reloadable {
         return new Builder<>(name, directory, parser);
     }
 
+    /** Creates a lazy directory handle decoded by a declarative {@link YamlCodec}. */
+    public static <T> Builder<T> ofCodec(String name, Path directory, YamlCodec<T> codec) {
+        return new Builder<>(name, directory, ConfigEntryParser.ofCodec(codec));
+    }
+
     public Path directory() { return rootDir; }
     public long estimatedCachedCount() { return cache.estimatedSize(); }
     public void invalidate(String entryId) { cache.invalidate(normalizeId(entryId)); }

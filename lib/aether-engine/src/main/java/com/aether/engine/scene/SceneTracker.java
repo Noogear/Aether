@@ -102,7 +102,10 @@ final class SceneTracker implements PlayerPacketObserver {
     @Override public void onPlayerPosition(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
         ViewerVisibility state = viewerState(playerId);
         if (state.reconcilePending.compareAndSet(false, true)) {
-            loops.executeFor(playerId, () -> { state.reconcilePending.set(false); reconcilePlayerPosition(playerId, state); });
+            loops.executeFor(playerId, () -> {
+                state.reconcilePending.set(false);
+                reconcilePlayerPosition(playerId, state);
+            });
         }
     }
     @Override public void onPlayerDisconnected(UUID playerId) {
@@ -274,7 +277,10 @@ final class SceneTracker implements PlayerPacketObserver {
 
     private ViewerVisibility viewerState(UUID playerId) { return viewerStates.computeIfAbsent(playerId, ignored -> new ViewerVisibility()); }
     private static int chunkRadiusOf(double r) { return Math.min(MAX_SCAN_CHUNK_RADIUS, Math.max(DEFAULT_SCAN_CHUNK_RADIUS, ((int) Math.ceil(r / 16.0D)) + 1)); }
-    private int scanChunkRadiusFor(UUID worldId) { RadiusHistogram h = worldRadii.get(worldId); return h != null ? h.maxRadius : DEFAULT_SCAN_CHUNK_RADIUS; }
+    private int scanChunkRadiusFor(UUID worldId) {
+        RadiusHistogram h = worldRadii.get(worldId);
+        return h != null ? h.maxRadius : DEFAULT_SCAN_CHUNK_RADIUS;
+    }
 
     private static final class RadiusHistogram {
         private final int[] counts = new int[MAX_SCAN_CHUNK_RADIUS + 1];

@@ -9,39 +9,71 @@ import java.util.Objects;
 import java.util.function.LongSupplier;
 
 /**
- * Lightweight inline two-click confirmation tracker for destructive/expensive menu actions
- * (avoids modal dialog fatigue for frequent confirm clicks). First click arms the slot with a
- * warning icon; a second click within {@code confirmWindowMillis} confirms and disarms.
+ * Inline two-click confirmation state tracker for destructive or expensive menu actions.
+ * Supports both declarative dynamic-window arming ({@link #arm(int, long)} / {@link #isArmed(int)})
+ * and imperative slot icon swapping ({@link #clickOrConfirm}).
  */
 @TickThreadOnly
 public final class SlotConfirmTracker {
 
     public static final long DEFAULT_WINDOW_MS = 4_000L;
+    public static final long MIN_WINDOW_MS = 250L;
 
-    private final long windowNanos;
+    private final long defaultWindowMillis;
     private final LongSupplier nanoClock;
     private int armedSlot = -1;
     private long armedUntilNanos;
     private @Nullable ItemStack restoreIcon;
 
-    public SlotConfirmTracker(long confirmWindowMillis) {
-        this(confirmWindowMillis, System::nanoTime);
+    public SlotConfirmTracker() {
+        this(DEFAULT_WINDOW_MS, System::nanoTime);
     }
 
-    SlotConfirmTracker(long confirmWindowMillis, LongSupplier nanoClock) {
-        if (confirmWindowMillis < 250L) {
-            throw new IllegalArgumentException("confirmWindowMillis must be >= 250: " + confirmWindowMillis);
+    public SlotConfirmTracker(long defaultWindowMillis) {
+        this(defaultWindowMillis, System::nanoTime);
+    }
+
+    SlotConfirmTracker(long defaultWindowMillis, LongSupplier nanoClock) {
+        if (defaultWindowMillis < MIN_WINDOW_MS) {
+            throw new IllegalArgumentException("defaultWindowMillis must be >= " + MIN_WINDOW_MS + ": " + defaultWindowMillis);
         }
-        this.windowNanos = confirmWindowMillis * 1_000_000L;
+        this.defaultWindowMillis = defaultWindowMillis;
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
     }
 
+    /** Arms {@code slot} for {@code windowMillis}, returning any previously armed distinct slot or {@code -1}. */
+    public int arm(int slot, long windowMillis) {
+        long clampedMs = Math.max(MIN_WINDOW_MS, windowMillis);
+        int prev = (armedSlot >= 0 && armedSlot != slot) ? armedSlot : -1;
+        armedSlot = slot;
+        armedUntilNanos = nanoClock.getAsLong() + clampedMs * 1_000_000L;
+        restoreIcon = null;
+        return prev;
+    }
+
+    /** Returns the currently armed unexpired slot index, or {@code -1} if none is active. */
+    public int armedSlot() {
+        return (armedSlot >= 0 && (armedUntilNanos - nanoClock.getAsLong()) > 0L) ? armedSlot : -1;
+    }
+
+    /** Returns whether {@code slot} is currently armed and unexpired. */
+    public boolean isArmed(int slot) {
+        return armedSlot == slot && (armedUntilNanos - nanoClock.getAsLong()) > 0L;
+    }
+
+    /** Disarms any active slot without mutating a session, returning the cleared slot index or {@code -1}. */
+    public int disarmQuietly() {
+        int prev = armedSlot;
+        armedSlot = -1;
+        armedUntilNanos = 0L;
+        restoreIcon = null;
+        return prev;
+    }
+
     /**
-     * Evaluates a click on {@code slot}:
-     * <ul>
-     *   <li>First click (or expired): arms {@code slot}, displays {@code confirmIcon}, returns {@code false}.</li>
-     *   <li>Second click on the same armed slot before expiry: disarms, restores {@code originalIcon}, returns {@code true}.</li>
-     * </ul>
+     * Imperative two-click helper swapping icons directly on {@code session}:
+     * first click arms {@code slot} with {@code confirmIcon} and returns {@code false};
+     * second click before expiry disarms, restores {@code originalIcon}, and returns {@code true}.
      */
     public boolean clickOrConfirm(
             MenuSession session,
@@ -60,36 +92,23 @@ public final class SlotConfirmTracker {
             session.updateSlot(armedSlot, restoreIcon);
         }
         armedSlot = slot;
-        armedUntilNanos = now + windowNanos;
+        armedUntilNanos = now + defaultWindowMillis * 1_000_000L;
         restoreIcon = originalIcon;
         session.updateSlot(slot, confirmIcon);
         session.broadcastChanges();
         return false;
     }
 
-    /** Returns whether {@code slot} is currently armed and unexpired. */
-    public boolean isArmed(int slot) {
-        return armedSlot == slot && (armedUntilNanos - nanoClock.getAsLong()) > 0L;
-    }
-
-    /** Clears any armed confirmation and restores the slot's original icon. */
+    /** Clears any armed confirmation and restores the slot's original icon on {@code session}. */
     public void disarm(MenuSession session) {
         Objects.requireNonNull(session, "session");
         if (armedSlot < 0) return;
         int prevSlot = armedSlot;
         ItemStack prevIcon = restoreIcon;
-        armedSlot = -1;
-        restoreIcon = null;
+        disarmQuietly();
         if (!session.isClosed()) {
             session.updateSlot(prevSlot, prevIcon);
             session.broadcastChanges();
         }
-    }
-
-    /** Clears any armed confirmation state without touching menu slots (e.g. on page flip or tab switch). */
-    public void disarmQuietly() {
-        armedSlot = -1;
-        armedUntilNanos = 0L;
-        restoreIcon = null;
     }
 }

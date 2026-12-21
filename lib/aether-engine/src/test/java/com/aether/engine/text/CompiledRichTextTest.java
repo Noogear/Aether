@@ -138,7 +138,7 @@ final class CompiledRichTextTest {
             assertEquals("[Aether] Line 1: EmeraldRank", PlainTextComponentSerializer.plainText().serialize(lines.get(0)));
             assertEquals(1, extCalls.get());
 
-            // 2. MenuTemplate createScreen wraps title + every slot icon in a single PlaceholderEvalScope
+            // 2. MenuTemplate title + slot rules evaluate inside a single PlaceholderEvalScope
             extCalls.set(0);
             MenuTemplate tpl = MenuTemplate.parse(YamlLoader.parseString("""
                     title: "<gold>Hub - %ext_rank%"
@@ -159,14 +159,16 @@ final class CompiledRichTextTest {
                         name: "<yellow>%ext_rank%"
                     """));
             List<String> renderedNames = new ArrayList<>();
-            MenuScreen screen = tpl.createScreen("default", service, alice, (sym, icon) -> {
-                assertTrue(PlaceholderEvalScope.isActive());
-                Component name = icon.text().resolveName(service, alice, new TagResolver[0]);
-                icon.text().resolveLore(null, service, alice, new TagResolver[0]);
-                if (name != null) renderedNames.add(PlainTextComponentSerializer.plainText().serialize(name));
-                return new StubItem(icon.material());
+            Component title = PlaceholderEvalScope.call(() -> {
+                for (char sym : new char[]{'A', 'B', 'C'}) {
+                    ItemSpec spec = tpl.slotRule(sym).primaryDisplay();
+                    Component name = spec.text().resolveName(service, alice, null, new TagResolver[0]);
+                    spec.text().resolveLore(service, alice, null, new TagResolver[0]);
+                    if (name != null) renderedNames.add(PlainTextComponentSerializer.plainText().serialize(name));
+                }
+                return tpl.titleFor(tpl.defaultLayoutId()).render(service, alice, alice);
             });
-            assertEquals("Hub - EmeraldRank", PlainTextComponentSerializer.plainText().serialize(screen.title()));
+            assertEquals("Hub - EmeraldRank", PlainTextComponentSerializer.plainText().serialize(title));
             assertEquals(List.of("EmeraldRank", "EmeraldRank", "EmeraldRank"), renderedNames);
             assertEquals(1, extCalls.get());
 

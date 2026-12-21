@@ -67,9 +67,15 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
             @Nullable Connection connection, @Nullable UUID fixedPlayerId,
             @Nullable Player fixedPlayer, @Nullable UUID initialWorldId
     ) {
-        this.loops = loops; this.routes = routes; this.observerSupplier = observerSupplier;
-        this.connection = connection; this.fixedPlayerId = fixedPlayerId; this.fixedPlayer = fixedPlayer;
-        this.cachedPlayerId = fixedPlayerId; this.cachedPlayer = fixedPlayer; this.lastWorldId = initialWorldId;
+        this.loops = loops;
+        this.routes = routes;
+        this.observerSupplier = observerSupplier;
+        this.connection = connection;
+        this.fixedPlayerId = fixedPlayerId;
+        this.fixedPlayer = fixedPlayer;
+        this.cachedPlayerId = fixedPlayerId;
+        this.cachedPlayer = fixedPlayer;
+        this.lastWorldId = initialWorldId;
     }
 
     /** Seeds immutable/snapshot player identity from the owning entity tick thread (Folia-safe for Netty reads). */

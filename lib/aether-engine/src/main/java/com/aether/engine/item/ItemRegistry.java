@@ -163,7 +163,7 @@ public final class ItemRegistry implements AutoCloseable {
         @Override
         public @Nullable ItemStack buildItem(String localId, @Nullable Player viewer) {
             ItemSpec spec = specs.find(localId);
-            return spec != null ? spec.build(ItemRegistry.this, null, viewer) : null;
+            return spec != null ? spec.build(ItemRegistry.this, null, viewer, null) : null;
         }
 
         @Override public @Nullable String identifyItem(ItemStack stack) { return null; }

@@ -155,15 +155,25 @@ public final class CompiledFormula {
             byte op = ops[pc];
             if (op <= FormulaOps.OP_VAR) {
                 double val = op == FormulaOps.OP_CONST ? consts[args[pc]] : loadVar(args[pc], vars, v0, v1, v2);
-                s5 = s4; s4 = s3; s3 = s2; s2 = s1; s1 = s0; s0 = val;
+                s5 = s4;
+                s4 = s3;
+                s3 = s2;
+                s2 = s1;
+                s1 = s0;
+                s0 = val;
             } else if (op < FormulaOps.OP_BINARY_START) {
                 s0 = FormulaOps.applyUnary(op, s0);
             } else if (op < FormulaOps.OP_CLAMP) {
                 s0 = FormulaOps.applyBinary(op, s1, s0);
-                s1 = s2; s2 = s3; s3 = s4; s4 = s5;
+                s1 = s2;
+                s2 = s3;
+                s3 = s4;
+                s4 = s5;
             } else {
                 s0 = FormulaOps.applyClamp(s2, s1, s0);
-                s1 = s3; s2 = s4; s3 = s5;
+                s1 = s3;
+                s2 = s4;
+                s3 = s5;
             }
         }
         return s0;

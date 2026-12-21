@@ -47,8 +47,8 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         @Override
         public void onStart(ComponentContext ctx) {
             Path dataDir = getDataPath();
-            ConfigHandle<EconomyConfig> config = ConfigHandle.builder(
-                            "economy-config", dataDir.resolve("config.yml"), EconomyConfig::fromYaml
+            ConfigHandle<EconomyConfig> config = ConfigHandle.ofCodec(
+                            "economy-config", dataDir.resolve("config.yml"), EconomyConfig.codec(dataDir)
                     )
                     .defaultResource(() -> getResource("config.yml"))
                     .syncMode(YamlSync.SyncMode.MERGE_MISSING)
@@ -64,7 +64,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             );
             ctx.registerReloadable(messages);
 
-            this.ledger = startLedger(ctx, dataDir, config);
+            this.ledger = startLedger(ctx, config);
             publishService(EconomyLedgerService.class, ledger);
             publishService(EconomyReportService.class, ledger);
             VaultHook.installIfPresent(AetherEconomyPlugin.this, ledger, ctx.scope());
@@ -76,8 +76,8 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                     config.get().currencies().all().size(), config.get().currencies().primaryVault().id().code());
         }
 
-        private MemoryBackedLedger startLedger(ComponentContext ctx, Path dataDir, ConfigHandle<EconomyConfig> config) {
-            DatabaseConfig dbConfig = config.get().databaseConfig(dataDir);
+        private MemoryBackedLedger startLedger(ComponentContext ctx, ConfigHandle<EconomyConfig> config) {
+            DatabaseConfig dbConfig = config.get().database();
             BackgroundIoExecutor lane = createIoBulkhead("economy-db", Math.max(4, dbConfig.readPoolSize() + 2));
             this.dbIo = lane;
             DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, lane));

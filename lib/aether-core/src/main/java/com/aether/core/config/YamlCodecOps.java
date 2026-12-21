@@ -1,0 +1,274 @@
+package com.aether.core.config;
+
+import com.aether.core.registry.TypeRegistry;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/** Package-private decoding helpers backing {@link YamlCodec}. */
+final class YamlCodecOps {
+
+    private YamlCodecOps() {}
+
+    static @Nullable String decodeString(YamlNode node, ConfigDiagnostics diag) {
+        if (node instanceof YamlNode.Scalar scalar) return scalar.asString();
+        diag.error(node.span(), node.path(), "Expected scalar string");
+        return null;
+    }
+
+    static @Nullable Boolean decodeBool(YamlNode node, ConfigDiagnostics diag) {
+        if (node instanceof YamlNode.Scalar scalar) {
+            if (scalar.value() instanceof Boolean bool) return bool;
+            String trimmed = scalar.asString().strip();
+            if ("true".equalsIgnoreCase(trimmed)) return Boolean.TRUE;
+            if ("false".equalsIgnoreCase(trimmed)) return Boolean.FALSE;
+        }
+        diag.error(node.span(), node.path(), "Expected boolean ('true' or 'false')");
+        return null;
+    }
+
+    static @Nullable Integer decodeInt(YamlNode node, ConfigDiagnostics diag) {
+        Long val = decodeLong(node, diag);
+        if (val == null) return null;
+        if (val < Integer.MIN_VALUE || val > Integer.MAX_VALUE) {
+            diag.error(node.span(), node.path(), "Integer out of range: " + val);
+            return null;
+        }
+        return val.intValue();
+    }
+
+    static @Nullable Long decodeLong(YamlNode node, ConfigDiagnostics diag) {
+        if (node instanceof YamlNode.Scalar scalar) {
+            Object raw = scalar.value();
+            if (raw instanceof Byte || raw instanceof Short || raw instanceof Integer || raw instanceof Long) {
+                return ((Number) raw).longValue();
+            }
+            if (raw instanceof String str && !str.isBlank()) {
+                Long parsed = parseLongOrNull(str.strip());
+                if (parsed != null) return parsed;
+            }
+        }
+        diag.error(node.span(), node.path(), "Expected integer value");
+        return null;
+    }
+
+    static @Nullable Double decodeDouble(YamlNode node, ConfigDiagnostics diag) {
+        if (node instanceof YamlNode.Scalar scalar) {
+            Object raw = scalar.value();
+            if (raw instanceof Number num && Double.isFinite(num.doubleValue())) return num.doubleValue();
+            if (raw instanceof String str && !str.isBlank()) {
+                Double parsed = parseFiniteDoubleOrNull(str.strip());
+                if (parsed != null) return parsed;
+            }
+        }
+        diag.error(node.span(), node.path(), "Expected finite number");
+        return null;
+    }
+
+    private static @Nullable Long parseLongOrNull(String value) {
+        try { return Long.parseLong(value); } catch (NumberFormatException ex) { return null; }
+    }
+
+    private static @Nullable Double parseFiniteDoubleOrNull(String value) {
+        try {
+            double parsed = Double.parseDouble(value);
+            return Double.isFinite(parsed) ? parsed : null;
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    static <E extends Enum<E>> @Nullable E decodeEnum(Class<E> enumType, YamlNode node, ConfigDiagnostics diag) {
+        String raw = decodeString(node, diag);
+        if (raw == null) return null;
+        return parseEnumToken(enumType, raw, node.span(), node.path(), diag);
+    }
+
+    static <E extends Enum<E>> @Nullable E parseEnumToken(
+            Class<E> enumType, String raw, SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        String normalized = raw.strip().toUpperCase(Locale.ROOT).replace('-', '_');
+        List<String> names = new ArrayList<>();
+        for (E constant : EnumSet.allOf(enumType)) {
+            if (constant.name().equals(normalized)) return constant;
+            names.add(constant.name());
+        }
+        String hint = ConfigDiagnostics.closestMatch(normalized, names);
+        diag.error(span, path, "Unknown value '" + raw + "' (allowed: " + String.join(", ", names) + ")"
+                + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
+        return null;
+    }
+
+    static <E> @Nullable List<E> decodeList(YamlCodec<E> elemCodec, YamlNode node, ConfigDiagnostics diag) {
+        if (!(node instanceof YamlNode.Seq seq)) {
+            diag.error(node.span(), node.path(), "Expected YAML list");
+            return null;
+        }
+        List<E> out = new ArrayList<>(seq.size());
+        for (int i = 0, n = seq.size(); i < n; i++) {
+            E val = elemCodec.decode(seq.get(i), diag);
+            if (val != null) out.add(val);
+        }
+        return List.copyOf(out);
+    }
+
+    static <V> @Nullable Map<String, V> decodeMap(YamlCodec<V> valueCodec, YamlNode node, ConfigDiagnostics diag) {
+        if (!(node instanceof YamlNode.Mapping mapping)) {
+            diag.error(node.span(), node.path(), "Expected YAML mapping");
+            return null;
+        }
+        Map<String, V> out = new LinkedHashMap<>();
+        for (var entry : mapping.entries().entrySet()) {
+            V val = valueCodec.decode(entry.getValue(), diag);
+            if (val != null) out.put(entry.getKey(), val);
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    static <V> @Nullable Map<Character, V> decodeCharMap(
+            YamlCodec<V> valueCodec, YamlNode node, ConfigDiagnostics diag
+    ) {
+        if (!(node instanceof YamlNode.Mapping mapping)) {
+            diag.error(node.span(), node.path(), "Expected YAML mapping");
+            return null;
+        }
+        Map<Character, V> out = new LinkedHashMap<>();
+        for (var entry : mapping.entries().entrySet()) {
+            String key = entry.getKey();
+            if (key.length() != 1) {
+                diag.error(entry.getValue().span(), entry.getValue().path(), "Key must be 1 character, got '" + key + "'");
+                continue;
+            }
+            V val = valueCodec.decode(entry.getValue(), diag);
+            if (val != null) out.put(key.charAt(0), val);
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    static <E extends Enum<E>, V> @Nullable Map<E, V> decodeEnumKeyMap(
+            Class<E> keyType, YamlCodec<V> valueCodec, YamlNode node, ConfigDiagnostics diag
+    ) {
+        if (!(node instanceof YamlNode.Mapping mapping)) {
+            diag.error(node.span(), node.path(), "Expected YAML mapping");
+            return null;
+        }
+        Map<E, V> out = new EnumMap<>(keyType);
+        for (var entry : mapping.entries().entrySet()) {
+            YamlNode valNode = entry.getValue();
+            E key = parseEnumToken(keyType, entry.getKey(), valNode.span(), valNode.path(), diag);
+            if (key == null) continue;
+            V val = valueCodec.decode(valNode, diag);
+            if (val != null) out.put(key, val);
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    static <T> @Nullable T decodeEither(
+            YamlCodec<T> first, YamlCodec<T> second, YamlNode node, ConfigDiagnostics diag
+    ) {
+        ConfigDiagnostics firstDiag = new ConfigDiagnostics();
+        T firstVal = first.decode(node, firstDiag);
+        if (!firstDiag.hasErrors() && firstVal != null) {
+            diag.merge(firstDiag);
+            return firstVal;
+        }
+        ConfigDiagnostics secondDiag = new ConfigDiagnostics();
+        T secondVal = second.decode(node, secondDiag);
+        if (!secondDiag.hasErrors() && secondVal != null) {
+            diag.merge(secondDiag);
+            return secondVal;
+        }
+        diag.merge(firstDiag.errorCount() <= secondDiag.errorCount() ? firstDiag : secondDiag);
+        return null;
+    }
+
+    static <T> YamlCodec<T> lazy(Supplier<YamlCodec<T>> supplier) {
+        return new YamlCodec<>() {
+            private volatile @Nullable YamlCodec<T> resolved;
+
+            @Override
+            public @Nullable T decode(YamlNode node, ConfigDiagnostics diagnostics) {
+                YamlCodec<T> target = resolved;
+                if (target == null) {
+                    target = java.util.Objects.requireNonNull(supplier.get(), "lazy codec supplier returned null");
+                    resolved = target;
+                }
+                return target.decode(node, diagnostics);
+            }
+        };
+    }
+
+    static <T> @Nullable T decodeDispatch(
+            String typeField, TypeRegistry<YamlCodec<? extends T>> registry, @Nullable String defaultType,
+            YamlNode node, ConfigDiagnostics diag
+    ) {
+        if (!(node instanceof YamlNode.Mapping mapping)) {
+            diag.error(node.span(), node.path(), "Expected YAML mapping");
+            return null;
+        }
+        YamlNode typeNode = mapping.child(typeField);
+        String rawType = typeNode != null ? decodeString(typeNode, diag) : defaultType;
+        if (rawType == null || rawType.isBlank()) {
+            diag.error(node.span(), mapping.section().fullPath(typeField), "Missing required type key '" + typeField + "'");
+            return null;
+        }
+        YamlCodec<? extends T> codec = registry.find(rawType);
+        if (codec != null) {
+            YamlNode.Mapping payload = new YamlNode.Mapping(mapping.section().withoutKey(typeField), mapping.span(), mapping.path());
+            return codec.decode(payload, diag);
+        }
+        String hint = ConfigDiagnostics.closestMatch(rawType, registry.primaryKeys());
+        SourceSpan span = typeNode != null ? typeNode.span() : node.span();
+        String path = typeNode != null ? typeNode.path() : mapping.section().fullPath(typeField);
+        diag.error(span, path, "Unknown type '" + rawType + "'" + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
+        return null;
+    }
+
+    static <R> YamlCodec<R> recordCodec(List<YamlCodec.Field<?>> fields, Function<@Nullable Object[], R> ctor) {
+        Set<String> allowed = new LinkedHashSet<>(fields.size());
+        for (int i = 0, n = fields.size(); i < n; i++) allowed.add(fields.get(i).key());
+        Set<String> declaredKeys = Set.copyOf(allowed);
+        return (node, diag) -> decodeRecord(node, diag, fields, declaredKeys, ctor);
+    }
+
+    private static <R> @Nullable R decodeRecord(
+            YamlNode node, ConfigDiagnostics diag, List<YamlCodec.Field<?>> fields,
+            Set<String> declaredKeys, Function<@Nullable Object[], R> ctor
+    ) {
+        if (!(node instanceof YamlNode.Mapping mapping)) {
+            diag.error(node.span(), node.path(), "Expected YAML mapping");
+            return null;
+        }
+        diag.warnUnknownKeys(mapping.section(), declaredKeys);
+        @Nullable Object[] values = new Object[fields.size()];
+        boolean failed = false;
+        for (int i = 0, n = fields.size(); i < n; i++) {
+            YamlCodec.Field<?> field = fields.get(i);
+            YamlNode child = mapping.child(field.key());
+            if (child == null) {
+                if (field.required()) {
+                    diag.error(mapping.span(), mapping.section().fullPath(field.key()), "Missing required field '" + field.key() + "'");
+                    failed = true;
+                } else {
+                    values[i] = field.defaultValue();
+                }
+                continue;
+            }
+            Object decoded = field.codec().decode(child, diag);
+            if (decoded == null) failed = true;
+            else values[i] = decoded;
+        }
+        return failed ? null : ctor.apply(values);
+    }
+}
