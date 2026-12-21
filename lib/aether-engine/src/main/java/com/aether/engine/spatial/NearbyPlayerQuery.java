@@ -30,6 +30,12 @@ public final class NearbyPlayerQuery {
 
     private static final int CHUNK_MARGIN_BLOCKS = 16;
 
+    /** Zero-allocation callback receiving matched nearby player and pre-computed squared Euclidean distance. */
+    @FunctionalInterface
+    public interface PlayerDistanceConsumer {
+        void accept(Player player, double distanceSq);
+    }
+
     private NearbyPlayerQuery() {}
 
     /** Iterates all players whose view distance covers the given chunk (zero list copy). */
@@ -50,6 +56,18 @@ public final class NearbyPlayerQuery {
             double z,
             double radius,
             Consumer<Player> consumer
+    ) {
+        return forEachWithinRadiusWithDistanceSq(world, x, y, z, radius, (player, ignored) -> consumer.accept(player));
+    }
+
+    /** Iterates all players within Euclidean {@code radius}, forwarding the already-computed {@code distanceSq}. */
+    public static int forEachWithinRadiusWithDistanceSq(
+            World world,
+            double x,
+            double y,
+            double z,
+            double radius,
+            PlayerDistanceConsumer consumer
     ) {
         if (radius < 0.0D) {
             return 0;
@@ -75,7 +93,7 @@ public final class NearbyPlayerQuery {
             double y,
             double z,
             double radiusSq,
-            Consumer<Player> consumer
+            PlayerDistanceConsumer consumer
     ) {
         if (list == null) {
             return 0;
@@ -88,8 +106,9 @@ public final class NearbyPlayerQuery {
         int matched = 0;
         for (int i = 0; i < size; i++) {
             ServerPlayer player = raw[i];
-            if (player.distanceToSqr(x, y, z) <= radiusSq) {
-                consumer.accept(player.getBukkitEntity());
+            double distSq = player.distanceToSqr(x, y, z);
+            if (distSq <= radiusSq) {
+                consumer.accept(player.getBukkitEntity(), distSq);
                 matched++;
             }
         }
@@ -102,14 +121,15 @@ public final class NearbyPlayerQuery {
             double y,
             double z,
             double radiusSq,
-            Consumer<Player> consumer
+            PlayerDistanceConsumer consumer
     ) {
         List<ServerPlayer> players = level.players();
         int matched = 0;
         for (int i = 0, n = players.size(); i < n; i++) {
             ServerPlayer player = players.get(i);
-            if (player.distanceToSqr(x, y, z) <= radiusSq) {
-                consumer.accept(player.getBukkitEntity());
+            double distSq = player.distanceToSqr(x, y, z);
+            if (distSq <= radiusSq) {
+                consumer.accept(player.getBukkitEntity(), distSq);
                 matched++;
             }
         }

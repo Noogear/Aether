@@ -102,13 +102,18 @@ final class ChunkSectionWriter {
     }
 
     static void broadcastFullChunk(ServerLevel level, LevelChunk chunk, NativePacketAccess packets) {
-        List<Connection> targets = collectChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets);
-        if (targets.isEmpty()) return;
-        // modifyBlocks = true preserves Paper Anti-Xray obfuscation (no-op when Anti-Xray is disabled)
-        ClientboundLevelChunkWithLightPacket pkt = new ClientboundLevelChunkWithLightPacket(
-                chunk, level.getLightEngine(), null, null, true
-        );
-        packets.broadcastPacket(targets, pkt);
+        List<Connection> targets = packets.borrowConnectionScratch();
+        try {
+            fillChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets, targets);
+            if (targets.isEmpty()) return;
+            // modifyBlocks = true preserves Paper Anti-Xray obfuscation (no-op when Anti-Xray is disabled)
+            ClientboundLevelChunkWithLightPacket pkt = new ClientboundLevelChunkWithLightPacket(
+                    chunk, level.getLightEngine(), null, null, true
+            );
+            packets.broadcastPacket(targets, pkt);
+        } finally {
+            packets.releaseConnectionScratch(targets);
+        }
     }
 
     private static int applyAllSections(
@@ -207,19 +212,24 @@ final class ChunkSectionWriter {
             return;
         }
         if (deltaPackets.isEmpty()) return;
-        List<Connection> targets = collectChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets);
-        if (targets.isEmpty()) return;
-        if (deltaPackets.size() == 1) packets.broadcastPacket(targets, deltaPackets.get(0));
-        else packets.broadcastAtomicBundle(targets, deltaPackets);
+        List<Connection> targets = packets.borrowConnectionScratch();
+        try {
+            fillChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets, targets);
+            if (targets.isEmpty()) return;
+            if (deltaPackets.size() == 1) packets.broadcastPacket(targets, deltaPackets.get(0));
+            else packets.broadcastAtomicBundle(targets, deltaPackets);
+        } finally {
+            packets.releaseConnectionScratch(targets);
+        }
     }
 
-    private static List<Connection> collectChunkViewers(World world, int cx, int cz, NativePacketAccess packets) {
-        List<Connection> out = new ArrayList<>(8);
+    private static void fillChunkViewers(
+            World world, int cx, int cz, NativePacketAccess packets, List<Connection> out
+    ) {
         NearbyPlayerQuery.forEachInChunkView(world, cx, cz, player -> {
             Connection conn = packets.resolveConnection(player);
             if (conn != null && packets.isPlayReady(conn)) out.add(conn);
         });
-        return out;
     }
 
     private static Heightmap[] resolveHeightmaps(LevelChunk chunk) {

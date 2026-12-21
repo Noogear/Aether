@@ -3,6 +3,7 @@ package com.aether.engine.protocol;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.CompiledPacketFrame;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
 import io.netty.util.concurrent.FastThreadLocal;
@@ -21,8 +22,8 @@ import java.util.Objects;
 
 /**
  * Pure NMS + Netty packet transport for high-throughput virtual entities, scenes, particles, and chunk packets.
- * Provides shard-owned frame flush coalescing, automatic 4,096-packet bundle chunking, and single-encode
- * pooled zero-copy fan-out on a single ordered Netty EventLoop channel.
+ * Provides shard-owned frame flush coalescing, automatic 4,096-packet bundle chunking, single-buffer
+ * aggregated zero-copy fan-out, reusable pre-encoded frame handles, and locale-bucketed pre-encoding.
  * <p>
  * Note: For player-localized chat, ActionBar, Title, BossBar, and Sound, use Paper 26.3's native Adventure
  * {@code Audience} APIs (or {@code aether-engine.text.MessageCatalog}) rather than bypassing Adventure translation.
@@ -32,6 +33,7 @@ public final class PacketTransport {
 
     /** Vanilla protocol hard cap per {@link ClientboundBundlePacket}. */
     public static final int MAX_BUNDLE_PACKETS = 4096;
+    private static final int MAX_RETAINED_SCRATCH_CAPACITY = 256;
 
     private final ShardedEventLoopGroup loops;
     private final ProtocolIngress ingress;
@@ -42,13 +44,17 @@ public final class PacketTransport {
         int depth;
     }
 
+    private static final class ConnectionScratch {
+        final ArrayList<Connection> list = new ArrayList<>(16);
+        boolean inUse;
+    }
+
     private final FastThreadLocal<FrameFlushBuffer> shardFrame = new FastThreadLocal<>() {
         @Override
-        protected FrameFlushBuffer initialValue() {
-            return new FrameFlushBuffer();
-        }
+        protected FrameFlushBuffer initialValue() { return new FrameFlushBuffer(); }
     };
     private final ThreadLocal<@Nullable ManualFrameState> manualFrame = new ThreadLocal<>();
+    private final ThreadLocal<ConnectionScratch> connectionScratch = ThreadLocal.withInitial(ConnectionScratch::new);
     private final NativePacketAccess nativeAccess = new NativeAccessBridge();
 
     public PacketTransport(ShardedEventLoopGroup loops, ProtocolIngress ingress) {
@@ -82,9 +88,7 @@ public final class PacketTransport {
             work.run();
         } finally {
             state.depth--;
-            if (state.depth == 0) {
-                manualFrame.remove();
-            }
+            if (state.depth == 0) manualFrame.remove();
         }
         return state.depth == 0 ? state.buffer.flushAll() : 0;
     }
@@ -96,28 +100,24 @@ public final class PacketTransport {
         void flush();
     }
 
-    /** Package-private direct Play packet write on the viewer's Netty EventLoop FIFO. */
     void writePacket(Connection conn, Packet<?> packet) {
         preEncoder.writePlayPacket(conn, packet, activeFrame());
     }
 
-    void writePacketToSink(TestSink sink, Packet<?> packet) {
-        if (!sink.isConnected()) {
-            return;
-        }
-        FrameFlushBuffer frame = activeFrame();
-        sink.send(packet, frame == null);
-        if (frame != null) {
-            frame.markDirtyObject(sink);
-        }
+    void writePacketBatch(Connection conn, List<Packet<? super ClientGamePacketListener>> packets) {
+        preEncoder.writePacketBatch(conn, packets, activeFrame());
     }
 
-    /** Package-private atomic Play bundle write with automatic 4,096-packet protocol chunking. */
+    void writePacketToSink(TestSink sink, Packet<?> packet) {
+        if (!sink.isConnected()) return;
+        FrameFlushBuffer frame = activeFrame();
+        sink.send(packet, frame == null);
+        if (frame != null) frame.markDirtyObject(sink);
+    }
+
     void sendAtomicBundle(Connection conn, List<Packet<? super ClientGamePacketListener>> packets) {
         int size = packets.size();
-        if (size == 0 || !PreEncodedPacket.isPlayReady(conn)) {
-            return;
-        }
+        if (size == 0 || !PreEncodedPacket.isPlayReady(conn)) return;
         FrameFlushBuffer frame = activeFrame();
         if (size <= MAX_BUNDLE_PACKETS) {
             preEncoder.writePlayPacket(conn, new ClientboundBundlePacket(packets), frame);
@@ -126,15 +126,13 @@ public final class PacketTransport {
         for (int start = 0; start < size; start += MAX_BUNDLE_PACKETS) {
             int end = Math.min(start + MAX_BUNDLE_PACKETS, size);
             ClientboundBundlePacket chunk = new ClientboundBundlePacket(packets.subList(start, end));
-            preEncoder.writePlayPacket(conn, chunk, (end == size) ? frame : deferredBatch(frame, conn));
+            preEncoder.writePlayPacket(conn, chunk, (end == size) ? frame : deferredBatch(frame));
         }
     }
 
     void sendAtomicBundleToSink(TestSink sink, List<Packet<? super ClientGamePacketListener>> packets) {
         int size = packets.size();
-        if (size == 0 || !sink.isConnected()) {
-            return;
-        }
+        if (size == 0 || !sink.isConnected()) return;
         FrameFlushBuffer frame = activeFrame();
         if (size <= MAX_BUNDLE_PACKETS) {
             sink.send(new ClientboundBundlePacket(packets), frame == null);
@@ -143,113 +141,97 @@ public final class PacketTransport {
         }
         for (int start = 0; start < size; start += MAX_BUNDLE_PACKETS) {
             int end = Math.min(start + MAX_BUNDLE_PACKETS, size);
-            boolean flushNow = (frame == null && end == size);
-            sink.send(new ClientboundBundlePacket(packets.subList(start, end)), flushNow);
+            sink.send(new ClientboundBundlePacket(packets.subList(start, end)), frame == null && end == size);
         }
-        if (frame != null) {
-            frame.markDirtyObject(sink);
-        }
+        if (frame != null) frame.markDirtyObject(sink);
     }
 
-    /** Package-private zero-copy pre-encoded broadcast for >= 2 locale-independent Play viewers. */
-    void broadcastPacketInternal(
-            List<Connection> targets,
-            Packet<? super ClientGamePacketListener> packet
-    ) {
+    void broadcastPacketInternal(List<Connection> targets, Packet<? super ClientGamePacketListener> packet) {
         int count = targets.size();
-        if (count == 0) {
-            return;
-        }
-        if (count == 1) {
-            writePacket(targets.get(0), packet);
-            return;
-        }
+        if (count == 0) return;
+        if (count == 1) { writePacket(targets.get(0), packet); return; }
         FrameFlushBuffer frame = activeFrame();
-        if (preEncoder.fanOutSingle(targets, packet, frame)) {
-            return;
-        }
-        for (int i = 0; i < count; i++) {
-            preEncoder.writePlayPacket(targets.get(i), packet, frame);
-        }
+        if (preEncoder.fanOutSingle(targets, packet, frame)) return;
+        for (int i = 0; i < count; i++) preEncoder.writePlayPacket(targets.get(i), packet, frame);
     }
 
-    /** Package-private non-bundled multi-packet fan-out (1 EventLoop dispatch per viewer). */
-    void broadcastPacketBatchInternal(
-            List<Connection> targets,
-            List<Packet<? super ClientGamePacketListener>> packets
-    ) {
-        if (targets.isEmpty() || packets.isEmpty()) return;
+    void broadcastPacketBatchInternal(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets) {
+        int count = targets.size();
+        if (count == 0 || packets.isEmpty()) return;
         FrameFlushBuffer frame = activeFrame();
-        if (targets.size() >= 2 && preEncoder.fanOutPacketBatch(targets, packets, frame)) {
-            return;
-        }
-        for (int t = 0, tn = targets.size(); t < tn; t++) {
-            Connection conn = targets.get(t);
-            for (int p = 0, pn = packets.size(); p < pn; p++) {
-                preEncoder.writePlayPacket(conn, packets.get(p), frame);
-            }
-        }
+        if (count == 1) { preEncoder.writePacketBatch(targets.get(0), packets, frame); return; }
+        if (preEncoder.fanOutPacketBatch(targets, packets, frame)) return;
+        for (int t = 0; t < count; t++) preEncoder.writePacketBatch(targets.get(t), packets, frame);
     }
 
-    /** Package-private zero-copy pre-encoded atomic bundle broadcast with 4,096 chunking. */
-    void broadcastAtomicBundleInternal(
-            List<Connection> targets,
-            List<Packet<? super ClientGamePacketListener>> packets
-    ) {
+    void broadcastAtomicBundleInternal(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets) {
         int viewerCount = targets.size();
         int packetCount = packets.size();
-        if (viewerCount == 0 || packetCount == 0) {
-            return;
-        }
-        if (viewerCount == 1) {
-            sendAtomicBundle(targets.get(0), packets);
-            return;
-        }
+        if (viewerCount == 0 || packetCount == 0) return;
+        if (viewerCount == 1) { sendAtomicBundle(targets.get(0), packets); return; }
         FrameFlushBuffer frame = activeFrame();
         for (int start = 0; start < packetCount; start += MAX_BUNDLE_PACKETS) {
             int end = Math.min(start + MAX_BUNDLE_PACKETS, packetCount);
             List<Packet<? super ClientGamePacketListener>> slice = (start == 0 && end == packetCount)
-                    ? packets
-                    : packets.subList(start, end);
+                    ? packets : packets.subList(start, end);
             if (!preEncoder.fanOutBundleSlice(targets, slice, frame)) {
                 ClientboundBundlePacket bundle = new ClientboundBundlePacket(slice);
-                for (int i = 0; i < viewerCount; i++) {
-                    preEncoder.writePlayPacket(targets.get(i), bundle, frame);
-                }
+                for (int i = 0; i < viewerCount; i++) preEncoder.writePlayPacket(targets.get(i), bundle, frame);
             }
         }
     }
 
-    /** Package-private per-viewer broadcast preserving {@code PacketEncoder.ADVENTURE_LOCALE} translation. */
-    void broadcastLocalizedPacketInternal(
-            List<Connection> targets,
-            Packet<? super ClientGamePacketListener> packet
-    ) {
+    void broadcastLocalizedPacketInternal(List<Connection> targets, Packet<? super ClientGamePacketListener> packet) {
+        int count = targets.size();
+        if (count == 0) return;
+        if (count == 1) { writePacket(targets.get(0), packet); return; }
         FrameFlushBuffer frame = activeFrame();
-        for (int i = 0, n = targets.size(); i < n; i++) {
-            preEncoder.writePlayPacket(targets.get(i), packet, frame);
-        }
-    }
-
-    /** Package-private per-viewer atomic bundle broadcast preserving {@code PacketEncoder.ADVENTURE_LOCALE} translation. */
-    void broadcastLocalizedBundleInternal(
-            List<Connection> targets,
-            List<Packet<? super ClientGamePacketListener>> packets
-    ) {
-        if (packets.isEmpty()) {
+        if (preEncoder.fanOutLocalizedSingle(targets, packet, frame, c -> preEncoder.writePlayPacket(c, packet, frame))) {
             return;
         }
-        for (int i = 0, n = targets.size(); i < n; i++) {
-            sendAtomicBundle(targets.get(i), packets);
+        for (int i = 0; i < count; i++) preEncoder.writePlayPacket(targets.get(i), packet, frame);
+    }
+
+    void broadcastLocalizedBundleInternal(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets) {
+        int viewerCount = targets.size();
+        int packetCount = packets.size();
+        if (viewerCount == 0 || packetCount == 0) return;
+        if (viewerCount == 1) { sendAtomicBundle(targets.get(0), packets); return; }
+        FrameFlushBuffer frame = activeFrame();
+        for (int start = 0; start < packetCount; start += MAX_BUNDLE_PACKETS) {
+            int end = Math.min(start + MAX_BUNDLE_PACKETS, packetCount);
+            List<Packet<? super ClientGamePacketListener>> slice = (start == 0 && end == packetCount)
+                    ? packets : packets.subList(start, end);
+            if (!preEncoder.fanOutLocalizedBundleSlice(targets, slice, frame, c -> sendAtomicBundle(c, slice))) {
+                ClientboundBundlePacket bundle = new ClientboundBundlePacket(slice);
+                for (int i = 0; i < viewerCount; i++) preEncoder.writePlayPacket(targets.get(i), bundle, frame);
+            }
         }
     }
 
-    /** Package-private connection resolution helper for sibling {@code aether-engine} subsystems. */
+    List<Connection> borrowConnectionScratch() {
+        ConnectionScratch scratch = connectionScratch.get();
+        if (!scratch.inUse) {
+            scratch.inUse = true;
+            scratch.list.clear();
+            return scratch.list;
+        }
+        return new ArrayList<>(8);
+    }
+
+    void releaseConnectionScratch(List<Connection> borrowed) {
+        ConnectionScratch scratch = connectionScratch.get();
+        if (borrowed == scratch.list) {
+            boolean oversized = scratch.list.size() > MAX_RETAINED_SCRATCH_CAPACITY;
+            scratch.list.clear();
+            if (oversized) scratch.list.trimToSize();
+            scratch.inUse = false;
+        }
+    }
+
     @Nullable Connection resolveConnection(Player player) {
         Connection cached = ingress.connectionOf(player.getUniqueId());
-        if (cached != null) {
-            return cached;
-        }
+        if (cached != null) return cached;
         return player instanceof CraftPlayer craft ? craft.getHandle().connection.connection : null;
     }
 
@@ -257,33 +239,37 @@ public final class PacketTransport {
         List<Connection> out = new ArrayList<>(players.size());
         for (Player player : players) {
             Connection conn = resolveConnection(player);
-            if (PreEncodedPacket.isPlayReady(conn)) {
-                out.add(conn);
-            }
+            if (PreEncodedPacket.isPlayReady(conn)) out.add(conn);
         }
         return out;
     }
 
     private @Nullable FrameFlushBuffer activeFrame() {
-        if (loops.isCurrentThreadOwned()) {
-            return shardFrame.get();
-        }
+        if (loops.isCurrentThreadOwned()) return shardFrame.get();
         ManualFrameState state = manualFrame.get();
         return (state != null && state.depth > 0) ? state.buffer : null;
     }
 
-    private static PreEncodedPacket.FrameBatch deferredBatch(@Nullable FrameFlushBuffer frame, Connection conn) {
+    private static PreEncodedPacket.FrameBatch deferredBatch(@Nullable FrameFlushBuffer frame) {
         return frame != null ? frame : ignored -> {};
     }
 
     private final class NativeAccessBridge implements NativePacketAccess {
         @Override public void writePacket(Connection c, Packet<?> p) { PacketTransport.this.writePacket(c, p); }
+        @Override public void writePacketBatch(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.writePacketBatch(c, p); }
         @Override public void sendAtomicBundle(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.sendAtomicBundle(c, p); }
         @Override public void broadcastPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastPacketInternal(t, p); }
         @Override public void broadcastPacketBatch(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastPacketBatchInternal(t, p); }
         @Override public void broadcastAtomicBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastAtomicBundleInternal(t, p); }
         @Override public void broadcastLocalizedPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastLocalizedPacketInternal(t, p); }
         @Override public void broadcastLocalizedBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastLocalizedBundleInternal(t, p); }
+        @Override public @Nullable CompiledPacketFrame preEncodePacket(Packet<? super ClientGamePacketListener> p) { return preEncoder.preEncodePacket(p); }
+        @Override public @Nullable CompiledPacketFrame preEncodeBatch(List<Packet<? super ClientGamePacketListener>> p, boolean b) { return preEncoder.preEncodeBatch(p, b); }
+        @Override public boolean broadcastCompiled(List<Connection> t, CompiledPacketFrame f) { return preEncoder.broadcastCompiled(t, f, activeFrame()); }
+        @Override public List<Connection> borrowConnectionScratch() { return PacketTransport.this.borrowConnectionScratch(); }
+        @Override public void releaseConnectionScratch(List<Connection> s) { PacketTransport.this.releaseConnectionScratch(s); }
+        @Override public void executeOnShard(long key, Runnable task) { loops.executeFor(key, task); }
+        @Override public boolean isOnEngineShard() { return loops.isCurrentThreadOwned(); }
         @Override public @Nullable Connection resolveConnection(Player p) { return PacketTransport.this.resolveConnection(p); }
         @Override public List<Connection> collectPlayConnections(Collection<? extends Player> p) { return PacketTransport.this.collectPlayConnections(p); }
         @Override public boolean isPlayReady(@Nullable Connection c) { return PreEncodedPacket.isPlayReady(c); }

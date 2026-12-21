@@ -8,7 +8,6 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
@@ -77,10 +76,15 @@ abstract class SceneDelivery {
                 if (conn != null) packets.writePacket(conn, packet);
                 return;
             }
-            List<Connection> targets = collectConnections(viewers);
-            if (targets.isEmpty()) return;
-            if (localized) packets.broadcastLocalizedPacket(targets, packet);
-            else packets.broadcastPacket(targets, packet);
+            List<Connection> targets = packets.borrowConnectionScratch();
+            try {
+                fillConnections(viewers, targets);
+                if (targets.isEmpty()) return;
+                if (localized) packets.broadcastLocalizedPacket(targets, packet);
+                else packets.broadcastPacket(targets, packet);
+            } finally {
+                packets.releaseConnectionScratch(targets);
+            }
         }
 
         @Override
@@ -96,10 +100,15 @@ abstract class SceneDelivery {
                 if (conn != null) packets.sendAtomicBundle(conn, batch);
                 return;
             }
-            List<Connection> targets = collectConnections(viewers);
-            if (targets.isEmpty()) return;
-            if (localized) packets.broadcastLocalizedBundle(targets, batch);
-            else packets.broadcastAtomicBundle(targets, batch);
+            List<Connection> targets = packets.borrowConnectionScratch();
+            try {
+                fillConnections(viewers, targets);
+                if (targets.isEmpty()) return;
+                if (localized) packets.broadcastLocalizedBundle(targets, batch);
+                else packets.broadcastAtomicBundle(targets, batch);
+            } finally {
+                packets.releaseConnectionScratch(targets);
+            }
         }
 
         @Override
@@ -112,13 +121,11 @@ abstract class SceneDelivery {
             return packets.isPlayReady(conn) ? conn : null;
         }
 
-        private List<Connection> collectConnections(Collection<ManagedScene.ViewerEntry> viewers) {
-            List<Connection> out = new ArrayList<>(viewers.size());
+        private void fillConnections(Collection<ManagedScene.ViewerEntry> viewers, List<Connection> out) {
             for (ManagedScene.ViewerEntry entry : viewers) {
                 Connection conn = resolve(entry.player(), entry.connection());
                 if (conn != null) out.add(conn);
             }
-            return out;
         }
     }
 }

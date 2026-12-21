@@ -294,26 +294,25 @@ final class AetherEngineVerificationTest {
             assertNotNull(ctx2);
             assertNotSame(ctx1, ctx2);
 
-            // Normal 3-frame bundle writes all frames using zero-allocation voidPromise()
+            // Normal 3-frame aggregated bundle writes all frames using zero-allocation voidPromise()
             var alloc = io.netty.buffer.UnpooledByteBufAllocator.DEFAULT;
-            var b0 = alloc.buffer(4).writeInt(1);
-            var b1 = alloc.buffer(4).writeInt(2);
-            var b2 = alloc.buffer(4).writeInt(3);
-            PreEncodedPacket.writeFramesToContext(ctx2, ch, new io.netty.buffer.ByteBuf[]{b0, b1, b2}, true, true);
-            assertEquals(3, seenVoidPromises.get());
-            assertEquals(3, ch.outboundMessages().size());
+            var agg = alloc.buffer(12).writeInt(1).writeInt(2).writeInt(3);
+            var delim = io.netty.buffer.Unpooled.unreleasableBuffer(
+                    io.netty.buffer.Unpooled.wrappedBuffer(new byte[]{0x7F})).asReadOnly();
+            EncodedPacketFrame.writeAggregatedToContext(ctx2, ch, agg.retainedDuplicate(), new int[]{0, 4, 8, 12}, delim, true);
+            assertEquals(5, seenVoidPromises.get());
+            assertEquals(5, ch.outboundMessages().size());
             Object out;
             while ((out = ch.readOutbound()) != null) io.netty.util.ReferenceCountUtil.safeRelease(out);
 
-            // Synchronous failure mid-bundle releases remaining payloads and writes closing delimiter cleanly
-            var d0 = alloc.buffer(4).writeInt(10);
-            var p2 = alloc.buffer(4).writeInt(20);
-            var dEnd = alloc.buffer(4).writeInt(30);
-            assertThrows(NullPointerException.class, () ->
-                    PreEncodedPacket.writeFramesToContext(ctx2, ch, new io.netty.buffer.ByteBuf[]{d0, null, p2, dEnd}, true, true));
-            assertEquals(0, p2.refCnt()); // skipped payload released with zero leak
-            assertEquals(2, ch.outboundMessages().size()); // opening delimiter + closing delimiter
+            // Synchronous failure mid-bundle releases underlying buffer and writes closing delimiter cleanly
+            assertThrows(IndexOutOfBoundsException.class, () ->
+                    EncodedPacketFrame.writeAggregatedToContext(ctx2, ch, agg.retainedDuplicate(), new int[]{0, 4, 999, 12}, delim, true));
+            assertEquals(3, ch.outboundMessages().size()); // opening delimiter + slice 0 + closing delimiter
             while ((out = ch.readOutbound()) != null) io.netty.util.ReferenceCountUtil.safeRelease(out);
+            assertEquals(1, agg.refCnt()); // caller ref intact, zero leaked slice refs
+            agg.release();
+            assertEquals(0, agg.refCnt());
             ch.finishAndReleaseAll();
         }
     }

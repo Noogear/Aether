@@ -20,6 +20,9 @@ public interface NativePacketAccess {
 
     void writePacket(Connection connection, Packet<?> packet);
 
+    /** Writes a non-bundled multi-packet batch to one viewer in a single Netty EventLoop task. */
+    void writePacketBatch(Connection connection, List<Packet<? super ClientGamePacketListener>> packets);
+
     void sendAtomicBundle(Connection connection, List<Packet<? super ClientGamePacketListener>> packets);
 
     void broadcastPacket(List<Connection> targets, Packet<? super ClientGamePacketListener> packet);
@@ -29,11 +32,32 @@ public interface NativePacketAccess {
 
     void broadcastAtomicBundle(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
 
-    /** Per-viewer encoded broadcast preserving Paper {@code PacketEncoder.ADVENTURE_LOCALE} translations. */
+    /** Locale-bucketed pre-encoded broadcast preserving Paper {@code PacketEncoder.ADVENTURE_LOCALE} translations. */
     void broadcastLocalizedPacket(List<Connection> targets, Packet<? super ClientGamePacketListener> packet);
 
-    /** Per-viewer encoded atomic bundle broadcast preserving Paper {@code PacketEncoder.ADVENTURE_LOCALE} translations. */
+    /** Locale-bucketed pre-encoded atomic bundle broadcast preserving {@code PacketEncoder.ADVENTURE_LOCALE}. */
     void broadcastLocalizedBundle(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
+
+    /** Pre-encodes a single locale-independent packet into a reusable zero-copy frame (null if server not booted). */
+    @Nullable CompiledPacketFrame preEncodePacket(Packet<? super ClientGamePacketListener> packet);
+
+    /** Pre-encodes a locale-independent packet batch (<= 4,096 when bundled) into a reusable zero-copy frame. */
+    @Nullable CompiledPacketFrame preEncodeBatch(List<Packet<? super ClientGamePacketListener>> packets, boolean bundled);
+
+    /** Fans out a reusable pre-encoded frame to all Play-ready viewers with zero re-encoding. */
+    boolean broadcastCompiled(List<Connection> targets, CompiledPacketFrame frame);
+
+    /** Borrows a thread-local scratch list for synchronous connection collection (pair with {@link #releaseConnectionScratch}). */
+    List<Connection> borrowConnectionScratch();
+
+    /** Clears and returns a list previously obtained from {@link #borrowConnectionScratch()}. */
+    void releaseConnectionScratch(List<Connection> scratch);
+
+    /** Dispatches off-tick packet generation/encoding onto the transport's shared engine shard loops. */
+    void executeOnShard(long routingKey, Runnable task);
+
+    /** Returns whether the caller is currently running on a shard thread owned by this transport. */
+    boolean isOnEngineShard();
 
     @Nullable Connection resolveConnection(Player player);
 
