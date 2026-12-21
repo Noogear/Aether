@@ -2,6 +2,7 @@ package com.aether.engine.scene;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.loop.ShardedEventLoop;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.ChunkBucketGrid;
@@ -86,43 +87,31 @@ final class SceneTracker implements PlayerPacketObserver {
         worldRadii.clear();
     }
 
-    @Override
-    public void onPlayerWorldReset(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId) {
+    @Override public void onPlayerWorldReset(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid) {
         ViewerVisibility state = viewerStates.get(playerId);
         if (state != null) loops.executeFor(playerId, () -> detachAllVisible(playerId, state));
     }
-
-    @Override
-    public void onPlayerChunkSent(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, int cx, int cz) {
-        long chunkKey = PackedPos.packChunk(cx, cz);
-        loops.executeFor(playerId, () -> handleChunkSent(playerId, worldId, chunkKey));
+    @Override public void onPlayerChunkSent(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {
+        long key = PackedPos.packChunk(cx, cz);
+        loops.executeFor(playerId, () -> handleChunkSent(playerId, wid, key));
     }
-
-    @Override
-    public void onPlayerChunkForgotten(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, int cx, int cz) {
-        long chunkKey = PackedPos.packChunk(cx, cz);
-        loops.executeFor(playerId, () -> handleChunkForgotten(playerId, worldId, chunkKey));
+    @Override public void onPlayerChunkForgotten(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {
+        long key = PackedPos.packChunk(cx, cz);
+        loops.executeFor(playerId, () -> handleChunkForgotten(playerId, wid, key));
     }
-
-    @Override
-    public void onPlayerPosition(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, double x, double y, double z) {
+    @Override public void onPlayerPosition(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
         ViewerVisibility state = viewerState(playerId);
         if (state.reconcilePending.compareAndSet(false, true)) {
             loops.executeFor(playerId, () -> { state.reconcilePending.set(false); reconcilePlayerPosition(playerId, state); });
         }
     }
-
-    @Override
-    public void onPlayerDisconnected(UUID playerId) {
+    @Override public void onPlayerDisconnected(UUID playerId) {
         ViewerVisibility removed = viewerStates.remove(playerId);
         if (removed != null) loops.executeFor(playerId, () -> detachAllVisible(playerId, removed));
     }
 
     private void detachAllVisible(UUID playerId, ViewerVisibility state) {
-        for (ManagedScene scene : state.visibleScenes) {
-            state.visibleScenes.remove(scene);
-            scene.viewers().remove(playerId);
-        }
+        for (ManagedScene scene : state.visibleScenes) { state.visibleScenes.remove(scene); scene.viewers().remove(playerId); }
     }
 
     private void handleChunkSent(UUID playerId, UUID worldId, long chunkKey) {
@@ -131,29 +120,28 @@ final class SceneTracker implements PlayerPacketObserver {
         Player player = spatial.playerOf(playerId);
         Connection conn = spatial.connectionOf(playerId);
         if (player == null || !delivery.isReady(player, conn)) return;
-        double px = spatial.resolveX(playerId, player);
-        double pz = spatial.resolveZ(playerId, player);
+        double px = spatial.resolveX(playerId, player), pz = spatial.resolveZ(playerId, player);
         if (Double.isNaN(px) || Double.isNaN(pz)) return;
-
         ViewerVisibility state = viewerState(playerId);
-        List<Packet<? super ClientGamePacketListener>> spawnBatch = new ArrayList<>();
-        collectEligibleFromBucket(playerId, state, player, conn, px, pz, scenes, spawnBatch);
-        if (!spawnBatch.isEmpty()) delivery.sendBundle(player, conn, spawnBatch);
+        SceneViewerState.ClaimBatch batch = collectFromBucket(scenes, playerId, state, player, conn, px, pz, null);
+        if (batch != null) flushClaimedBatch(playerId, state, player, conn, batch);
     }
 
     private void handleChunkForgotten(UUID playerId, UUID worldId, long chunkKey) {
         Set<ManagedScene> scenes = grid.bucketSet(worldId, chunkKey);
         if (scenes == null) return;
         ViewerVisibility state = viewerStates.get(playerId);
-        IntArrayList removeIds = new IntArrayList(4);
+        IntArrayList removeIds = null;
         for (ManagedScene scene : scenes) {
+            if (dispatchCrossShardEvict(scene, playerId, state, true)) continue;
             if (scene.viewers().remove(playerId)) {
                 if (state != null) state.visibleScenes.remove(scene);
+                if (removeIds == null) removeIds = new IntArrayList(4);
                 scene.appendRemoveIds(removeIds);
             }
         }
         Player player = spatial.playerOf(playerId);
-        if (!removeIds.isEmpty() && player != null) {
+        if (removeIds != null && !removeIds.isEmpty() && player != null) {
             delivery.sendSingle(player, spatial.connectionOf(playerId), new ClientboundRemoveEntitiesPacket(removeIds));
         }
     }
@@ -162,8 +150,7 @@ final class SceneTracker implements PlayerPacketObserver {
         UUID worldId = spatial.worldIdOf(playerId);
         Player player = spatial.playerOf(playerId);
         if (worldId == null || player == null) return;
-        double px = spatial.resolveX(playerId, player);
-        double pz = spatial.resolveZ(playerId, player);
+        double px = spatial.resolveX(playerId, player), pz = spatial.resolveZ(playerId, player);
         if (Double.isNaN(px) || Double.isNaN(pz)) return;
         Connection conn = spatial.connectionOf(playerId);
         boolean ready = delivery.isReady(player, conn);
@@ -177,20 +164,28 @@ final class SceneTracker implements PlayerPacketObserver {
     ) {
         IntArrayList removeIds = null;
         for (ManagedScene scene : state.visibleScenes) {
-            boolean valid = scene.isAlive()
-                    && worldId.equals(scene.worldId())
-                    && spatial.hasSentChunk(playerId, player, worldId, scene.chunkKey())
-                    && scene.canRetainViewerAt(player, px, pz);
-            if (valid) continue;
+            if (isRetainedScene(scene, playerId, player, worldId, px, pz)) continue;
+            if (dispatchCrossShardEvict(scene, playerId, state, sendPackets)) continue;
             state.visibleScenes.remove(scene);
             if (scene.viewers().remove(playerId) && sendPackets) {
                 if (removeIds == null) removeIds = new IntArrayList(4);
                 scene.appendRemoveIds(removeIds);
             }
         }
-        if (removeIds != null && !removeIds.isEmpty()) {
-            delivery.sendSingle(player, conn, new ClientboundRemoveEntitiesPacket(removeIds));
-        }
+        if (removeIds != null && !removeIds.isEmpty()) delivery.sendSingle(player, conn, new ClientboundRemoveEntitiesPacket(removeIds));
+    }
+
+    private boolean isRetainedScene(ManagedScene scene, UUID playerId, Player player, UUID worldId, double px, double pz) {
+        return scene.isAlive() && worldId.equals(scene.worldId())
+                && spatial.hasSentChunk(playerId, player, worldId, scene.chunkKey())
+                && scene.canRetainViewerAt(player, px, pz);
+    }
+
+    private boolean dispatchCrossShardEvict(ManagedScene scene, UUID playerId, @Nullable ViewerVisibility state, boolean sendPacket) {
+        ShardedEventLoop ownerShard = scene.ownerShard();
+        if (ownerShard == null || !ownerShard.isRunning() || ownerShard.inEventLoop()) return false;
+        ownerShard.execute(() -> evictOnOwnerShard(scene, playerId, state, sendPacket));
+        return true;
     }
 
     private void scanNearbyChunks(
@@ -199,48 +194,87 @@ final class SceneTracker implements PlayerPacketObserver {
     ) {
         ChunkBucketGrid.WorldBuckets<ManagedScene> world = grid.world(worldId);
         if (world == null || world.isEmpty()) return;
-        int centerCx = ((int) Math.floor(px)) >> 4;
-        int centerCz = ((int) Math.floor(pz)) >> 4;
+        int centerCx = ((int) Math.floor(px)) >> 4, centerCz = ((int) Math.floor(pz)) >> 4;
         int scanRadius = scanChunkRadiusFor(worldId);
-        List<Packet<? super ClientGamePacketListener>> spawnBatch = new ArrayList<>(4);
-
+        SceneViewerState.ClaimBatch batch = null;
         for (int dx = -scanRadius; dx <= scanRadius; dx++) {
             for (int dz = -scanRadius; dz <= scanRadius; dz++) {
                 long chunkKey = PackedPos.packChunk(centerCx + dx, centerCz + dz);
                 Set<ManagedScene> scenes = world.get(chunkKey);
                 if (scenes != null && spatial.hasSentChunk(playerId, player, worldId, chunkKey)) {
-                    collectEligibleFromBucket(playerId, state, player, conn, px, pz, scenes, spawnBatch);
+                    batch = collectFromBucket(scenes, playerId, state, player, conn, px, pz, batch);
                 }
             }
         }
-        if (!spawnBatch.isEmpty()) delivery.sendBundle(player, conn, spawnBatch);
+        if (batch != null) flushClaimedBatch(playerId, state, player, conn, batch);
     }
 
-    private static void collectEligibleFromBucket(
-            UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
-            double px, double pz, Set<ManagedScene> bucket, List<Packet<? super ClientGamePacketListener>> out
+    private SceneViewerState.@Nullable ClaimBatch collectFromBucket(
+            Set<ManagedScene> scenes, UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
+            double px, double pz, SceneViewerState.@Nullable ClaimBatch batch
     ) {
-        for (ManagedScene scene : bucket) {
-            if (!scene.viewers().contains(playerId) && scene.canSeeAt(player, px, pz)
-                    && scene.tryAddViewer(playerId, player, conn)) {
-                state.visibleScenes.add(scene);
-                scene.appendSpawnPackets(out);
-            }
+        for (ManagedScene scene : scenes) {
+            if (scene.viewers().contains(playerId) || !scene.canSeeAt(player, px, pz)) continue;
+            if (dispatchCrossShardClaim(scene, playerId, state)) continue;
+            if (batch == null) batch = new SceneViewerState.ClaimBatch();
+            batch.claimLocal(scene, playerId, state.visibleScenes, player, conn);
+        }
+        return batch;
+    }
+
+    private boolean dispatchCrossShardClaim(ManagedScene scene, UUID playerId, ViewerVisibility state) {
+        ShardedEventLoop ownerShard = scene.ownerShard();
+        if (ownerShard == null || !ownerShard.isRunning() || ownerShard.inEventLoop()) return false;
+        ownerShard.execute(() -> claimOnOwnerShard(scene, playerId, state));
+        return true;
+    }
+
+    private void claimOnOwnerShard(ManagedScene scene, UUID playerId, ViewerVisibility state) {
+        if (!scene.isAlive() || scene.viewers().contains(playerId)) return;
+        Player player = spatial.playerOf(playerId);
+        Connection conn = spatial.connectionOf(playerId);
+        if (!isClaimableOnOwnerShard(scene, playerId, player, conn)) return;
+        if (scene.tryAddViewer(playerId, player, conn, true) == null) return;
+        state.visibleScenes.add(scene);
+        if (!spatial.isTracked(playerId)) {
+            scene.viewers().remove(playerId);
+            state.visibleScenes.remove(scene);
+            return;
+        }
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(scene.nodeCount() * 3);
+        scene.appendSpawnPackets(batch);
+        if (!batch.isEmpty()) delivery.sendBundle(player, conn, batch);
+    }
+
+    private boolean isClaimableOnOwnerShard(
+            ManagedScene scene, UUID playerId, @Nullable Player player, @Nullable Connection conn
+    ) {
+        if (player == null || !delivery.isReady(player, conn)) return false;
+        if (!spatial.hasSentChunk(playerId, player, scene.worldId(), scene.chunkKey())) return false;
+        double px = spatial.resolveX(playerId, player), pz = spatial.resolveZ(playerId, player);
+        return !Double.isNaN(px) && !Double.isNaN(pz) && scene.canSeeAt(player, px, pz);
+    }
+
+    private void evictOnOwnerShard(ManagedScene scene, UUID playerId, @Nullable ViewerVisibility state, boolean sendPacket) {
+        if (state != null) state.visibleScenes.remove(scene);
+        if (!scene.viewers().remove(playerId) || !sendPacket) return;
+        Player player = spatial.playerOf(playerId);
+        if (player != null) delivery.sendSingle(player, spatial.connectionOf(playerId), new ClientboundRemoveEntitiesPacket(scene.rawEntityIds()));
+    }
+
+    private void flushClaimedBatch(
+            UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn, SceneViewerState.ClaimBatch batch
+    ) {
+        if (!batch.spawnBatch.isEmpty()) delivery.sendBundle(player, conn, batch.spawnBatch);
+        if (batch.unpinned != null && !batch.unpinned.isEmpty()) {
+            var resync = SceneViewerState.finalizeUnpinnedSpawns(playerId, state.visibleScenes, batch.unpinned);
+            if (resync != null && !resync.isEmpty()) delivery.sendBundle(player, conn, resync);
         }
     }
 
-    private ViewerVisibility viewerState(UUID playerId) {
-        return viewerStates.computeIfAbsent(playerId, ignored -> new ViewerVisibility());
-    }
-
-    private static int chunkRadiusOf(double viewRadiusBlocks) {
-        return Math.min(MAX_SCAN_CHUNK_RADIUS, Math.max(DEFAULT_SCAN_CHUNK_RADIUS, ((int) Math.ceil(viewRadiusBlocks / 16.0D)) + 1));
-    }
-
-    private int scanChunkRadiusFor(UUID worldId) {
-        RadiusHistogram hist = worldRadii.get(worldId);
-        return hist != null ? hist.maxRadius : DEFAULT_SCAN_CHUNK_RADIUS;
-    }
+    private ViewerVisibility viewerState(UUID playerId) { return viewerStates.computeIfAbsent(playerId, ignored -> new ViewerVisibility()); }
+    private static int chunkRadiusOf(double r) { return Math.min(MAX_SCAN_CHUNK_RADIUS, Math.max(DEFAULT_SCAN_CHUNK_RADIUS, ((int) Math.ceil(r / 16.0D)) + 1)); }
+    private int scanChunkRadiusFor(UUID worldId) { RadiusHistogram h = worldRadii.get(worldId); return h != null ? h.maxRadius : DEFAULT_SCAN_CHUNK_RADIUS; }
 
     private static final class RadiusHistogram {
         private final int[] counts = new int[MAX_SCAN_CHUNK_RADIUS + 1];

@@ -131,4 +131,73 @@ final class YamlInheritanceTest {
         // Passing null diagnostics fails fast with ValidationException
         assertThrows(ConfigDiagnostics.ValidationException.class, () -> YamlInheritance.resolve(raw, null));
     }
+
+    @Test
+    void resolvePackResolvesCrossFileInheritanceRootKeysAndDetectsCrossFileDuplicates() {
+        Map<String, YamlSection> petFiles = new LinkedHashMap<>();
+        petFiles.put("base.yml", YamlLoader.parseString("pets/base.yml", """
+                pets:
+                  base_mob:
+                    abstract: true
+                    movement:
+                      speed: 1.0
+                      bobbing: 0.14
+                """, YamlLoadOptions.DEFAULT, null));
+        petFiles.put("mobs.yml", YamlLoader.parseString("pets/mobs.yml", """
+                pets:
+                  Fox:
+                    extends: base_mob
+                    movement:
+                      speed: 1.5
+                """, YamlLoadOptions.DEFAULT, null));
+        petFiles.put("dup.yml", YamlLoader.parseString("pets/dup.yml", """
+                pets:
+                  fox:
+                    display: duplicate
+                """, YamlLoadOptions.DEFAULT, null));
+
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        Map<String, YamlSection> resolvedPets = YamlInheritance.resolvePack(petFiles, "pets", true, diag);
+        assertTrue(diag.hasErrors());
+        assertTrue(diag.formatReport().contains("Duplicate entry ID 'fox'"));
+        assertEquals(1, resolvedPets.size());
+        YamlSection fox = resolvedPets.get("fox");
+        assertNotNull(fox);
+        assertEquals(1.5D, fox.doubleValue("movement.speed", 0.0D), 1e-6D);
+        assertEquals(0.14D, fox.doubleValue("movement.bobbing", 0.0D), 1e-6D);
+
+        // Top-level pack (rootKey = null, e.g. actions/*.yml)
+        Map<String, YamlSection> actionFiles = new LinkedHashMap<>();
+        actionFiles.put("general.yml", YamlLoader.parseString("actions/general.yml", """
+                base_hop:
+                  abstract: true
+                  duration: 20
+                """, YamlLoadOptions.DEFAULT, null));
+        actionFiles.put("custom.yml", YamlLoader.parseString("actions/custom.yml", """
+                joy_hop:
+                  extends: base_hop
+                  priority: 30
+                """, YamlLoadOptions.DEFAULT, null));
+        Map<String, YamlSection> resolvedActions = YamlInheritance.resolvePack(actionFiles, null, false, null);
+        assertEquals(1, resolvedActions.size());
+        assertEquals(20, resolvedActions.get("joy_hop").intValue("duration", 0));
+        assertEquals(30, resolvedActions.get("joy_hop").intValue("priority", 0));
+
+        // Case-insensitive pack must also normalize mixed-case extends references
+        Map<String, YamlSection> mixedCasePack = new LinkedHashMap<>();
+        mixedCasePack.put("a.yml", YamlLoader.parseString("a.yml", """
+                Base_Pet:
+                  abstract: true
+                  speed: 1.2
+                """, YamlLoadOptions.DEFAULT, null));
+        mixedCasePack.put("b.yml", YamlLoader.parseString("b.yml", """
+                Wolf_Pet:
+                  extends: Base_Pet
+                  size: 2
+                """, YamlLoadOptions.DEFAULT, null));
+        Map<String, YamlSection> resolvedMixed = YamlInheritance.resolvePack(mixedCasePack, null, true, null);
+        assertEquals(1, resolvedMixed.size());
+        assertEquals(1.2D, resolvedMixed.get("wolf_pet").doubleValue("speed", 0.0D), 1e-6D);
+        assertEquals(2, resolvedMixed.get("wolf_pet").intValue("size", 0));
+    }
 }

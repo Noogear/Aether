@@ -23,6 +23,7 @@ import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -140,6 +141,9 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
                             resolveWorldId(), (ServerboundMoveVehiclePacket) msg);
                 }
             }
+            case IN_PLAYER_INPUT -> pose.observeInput(
+                    observerSupplier.get(), resolvePlayerId(), (ServerboundPlayerInputPacket) msg
+            );
             case IN_CONTAINER_CLICK -> {
                 ServerboundContainerClickPacket click = (ServerboundContainerClickPacket) msg;
                 clickRing.record(click.containerId(), click.slotNum(), click.buttonNum(), click.stateId());
@@ -181,7 +185,7 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
         UUID playerId = target != null ? resolvePlayerId() : null;
         if (target == null || playerId == null) return false;
         VirtualInteraction event = new VirtualInteraction(
-                playerId, attack.entityId(), VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND, false
+                playerId, attack.entityId(), VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND, pose.isSneaking()
         );
         loops.executeFor(playerId, () -> target.accept(event));
         return true;

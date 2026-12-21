@@ -60,10 +60,29 @@ public final class AetherBrigadier {
     /** Prefix-filtered case-insensitive suggestion provider without Stream or lower-case string allocation. */
     public static SuggestionProvider<CommandSourceStack> suggestStrings(Supplier<Iterable<String>> values) {
         Objects.requireNonNull(values, "values");
+        return suggestStrings(ctx -> values.get());
+    }
+
+    /** Context-aware prefix-filtered suggestion provider (e.g. per-player unlocked catalog entries). */
+    public static SuggestionProvider<CommandSourceStack> suggestStrings(
+            Function<CommandContext<CommandSourceStack>, Iterable<String>> values
+    ) {
+        Objects.requireNonNull(values, "values");
         return (context, builder) -> {
-            suggestFiltered(values.get(), builder);
+            suggestFiltered(values.apply(context), builder);
             return builder.buildFuture();
         };
+    }
+
+    /** Async context-aware prefix-filtered suggestion provider (e.g. off-thread lookups without blocking tick threads). */
+    public static SuggestionProvider<CommandSourceStack> suggestStringsAsync(
+            Function<CommandContext<CommandSourceStack>, CompletableFuture<? extends Iterable<String>>> asyncValues
+    ) {
+        Objects.requireNonNull(asyncValues, "asyncValues");
+        return (context, builder) -> asyncValues.apply(context).thenApply(candidates -> {
+            suggestFiltered(candidates, builder);
+            return builder.build();
+        });
     }
 
     /**
@@ -75,19 +94,29 @@ public final class AetherBrigadier {
             Function<String, Component> errorMessage,
             Supplier<Iterable<String>> suggestions
     ) {
+        Objects.requireNonNull(suggestions, "suggestions");
+        return wordArgument(parser, errorMessage, ctx -> suggestions.get());
+    }
+
+    /** Context-aware variant of {@link #wordArgument} tailoring tab-completions to the invoking sender. */
+    public static <T> CustomArgumentType<T, String> wordArgument(
+            Function<String, @Nullable T> parser,
+            Function<String, Component> errorMessage,
+            Function<CommandContext<CommandSourceStack>, Iterable<String>> contextualSuggestions
+    ) {
         Objects.requireNonNull(parser, "parser");
         Objects.requireNonNull(errorMessage, "errorMessage");
-        Objects.requireNonNull(suggestions, "suggestions");
+        Objects.requireNonNull(contextualSuggestions, "contextualSuggestions");
         DynamicCommandExceptionType errorType = new DynamicCommandExceptionType(
                 raw -> MessageComponentSerializer.message().serialize(errorMessage.apply(String.valueOf(raw)))
         );
-        return new WordCustomArgument<>(parser, errorType, suggestions);
+        return new WordCustomArgument<>(parser, errorType, contextualSuggestions);
     }
 
     private record WordCustomArgument<T>(
             Function<String, @Nullable T> parser,
             DynamicCommandExceptionType errorType,
-            Supplier<Iterable<String>> suggestions
+            Function<CommandContext<CommandSourceStack>, Iterable<String>> suggestions
     ) implements CustomArgumentType.Converted<T, String> {
         @Override
         public T convert(String nativeValue) throws CommandSyntaxException {
@@ -102,8 +131,11 @@ public final class AetherBrigadier {
         }
 
         @Override
+        @SuppressWarnings("unchecked")
         public <S> CompletableFuture<Suggestions> listSuggestions(CommandContext<S> ctx, SuggestionsBuilder builder) {
-            suggestFiltered(suggestions.get(), builder);
+            if (ctx.getSource() instanceof CommandSourceStack) {
+                suggestFiltered(suggestions.apply((CommandContext<CommandSourceStack>) ctx), builder);
+            }
             return builder.buildFuture();
         }
     }
@@ -122,7 +154,8 @@ public final class AetherBrigadier {
         };
     }
 
-    private static void suggestFiltered(Iterable<String> values, SuggestionsBuilder builder) {
+    private static void suggestFiltered(@Nullable Iterable<String> values, SuggestionsBuilder builder) {
+        if (values == null) return;
         String remaining = builder.getRemaining();
         for (String candidate : values) {
             if (candidate != null && startsWithIgnoreCase(candidate, remaining)) builder.suggest(candidate);

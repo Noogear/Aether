@@ -7,8 +7,10 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
+import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -33,8 +35,13 @@ final class IngressPoseState {
     private double lastX = Double.NaN, lastY = Double.NaN, lastZ = Double.NaN;
     private float lastYaw, lastPitch;
     private boolean lastOnGround = true;
+    private byte lastInputFlags;
     private double lastNotifiedX = Double.NaN, lastNotifiedZ = Double.NaN;
     private int lastNotifiedCx = Integer.MIN_VALUE, lastNotifiedCz = Integer.MIN_VALUE;
+
+    boolean isSneaking() {
+        return (lastInputFlags & PlayerPacketObserver.INPUT_SHIFT) != 0;
+    }
 
     void seedFromEntityThread(double x, double y, double z, float yaw, float pitch, boolean onGround) {
         this.seededX = x;
@@ -49,10 +56,31 @@ final class IngressPoseState {
         this.lastX = Double.NaN;
         this.lastY = Double.NaN;
         this.lastZ = Double.NaN;
+        this.lastInputFlags = 0;
         this.lastNotifiedX = Double.NaN;
         this.lastNotifiedZ = Double.NaN;
         this.lastNotifiedCx = Integer.MIN_VALUE;
         this.lastNotifiedCz = Integer.MIN_VALUE;
+    }
+
+    void observeInput(
+            @Nullable PlayerPacketObserver observer, @Nullable UUID playerId, ServerboundPlayerInputPacket packet
+    ) {
+        Input in = packet.input();
+        byte next = (byte) ((in.forward() ? PlayerPacketObserver.INPUT_FORWARD : 0)
+                | (in.backward() ? PlayerPacketObserver.INPUT_BACKWARD : 0)
+                | (in.left() ? PlayerPacketObserver.INPUT_LEFT : 0)
+                | (in.right() ? PlayerPacketObserver.INPUT_RIGHT : 0)
+                | (in.jump() ? PlayerPacketObserver.INPUT_JUMP : 0)
+                | (in.shift() ? PlayerPacketObserver.INPUT_SHIFT : 0)
+                | (in.sprint() ? PlayerPacketObserver.INPUT_SPRINT : 0));
+        if (next == this.lastInputFlags) return;
+        boolean jumpEdge = ((next & PlayerPacketObserver.INPUT_JUMP) != 0)
+                && ((this.lastInputFlags & PlayerPacketObserver.INPUT_JUMP) == 0);
+        this.lastInputFlags = next;
+        if (observer != null && playerId != null) {
+            observer.onPlayerInput(playerId, next, jumpEdge);
+        }
     }
 
     void observeMove(

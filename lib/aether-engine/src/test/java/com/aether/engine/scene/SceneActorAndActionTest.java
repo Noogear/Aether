@@ -114,14 +114,16 @@ final class SceneActorAndActionTest {
     }
 
     @Test
-    void nativeEntityCompilerNormalizesShorthandsAndComputesMinimalSortedDiffs() {
-        CompoundTag tag = NativeEntityCompiler.toCompoundTag(Map.of(
-                "baby", true,
-                "sitting", true,
-                "no-gravity", true,
-                "variant", "minecraft:woods",
-                "CollarColor", 14
-        ));
+    void nativeEntityCompilerConvertsPureNbtAndComputesMinimalSortedDiffs() {
+        Map<String, Object> builtNbt = EntityStatePatch.builder(EntityType.WOLF)
+                .baby(true)
+                .sitting(true)
+                .noGravity(true)
+                .nbt("variant", "minecraft:woods")
+                .nbt("CollarColor", 14)
+                .toRequest()
+                .nbt();
+        CompoundTag tag = NativeEntityCompiler.toCompoundTag(builtNbt);
         assertTrue(tag.getBooleanOr("IsBaby", false));
         assertEquals(-24_000, tag.getIntOr("Age", 0));
         assertTrue(tag.getBooleanOr("Sitting", false));

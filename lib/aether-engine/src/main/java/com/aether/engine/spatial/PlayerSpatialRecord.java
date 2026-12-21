@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Package-private lock-free per-player spatial state owned by {@link PlayerSpatialService}.
  * Uses a single-writer SeqLock ({@code poseVersion}) so 20Hz Netty pose writes allocate zero objects
- * while cross-thread readers obtain tear-free {@link PlayerSpatialService.MutablePose} samples or
+ * while cross-thread readers obtain tear-free {@link PlayerPose} samples or
  * lazily cached immutable {@link PlayerSpatialSnapshot} instances.
  */
 @ThreadSafe
@@ -43,6 +43,8 @@ final class PlayerSpatialRecord {
     private float yaw;
     private float pitch;
     private boolean onGround = true;
+    private byte inputFlags;
+    private long jumpSeq;
     private volatile @Nullable PlayerSpatialSnapshot cachedSnapshot;
     private volatile long cachedSnapshotVersion;
     volatile boolean disconnected;
@@ -75,6 +77,15 @@ final class PlayerSpatialRecord {
         updatePose(nextWorldId, nextX, nextY, nextZ, this.yaw, this.pitch, this.onGround);
     }
 
+    void updateInput(byte nextInputFlags, boolean jumpEdge) {
+        long base = poseVersion.getPlain();
+        poseVersion.setOpaque(base + 1L);
+        VarHandle.storeStoreFence();
+        this.inputFlags = nextInputFlags;
+        if (jumpEdge) this.jumpSeq++;
+        poseVersion.setRelease(base + 2L);
+    }
+
     void resetWorld(UUID nextWorldId) {
         long base = poseVersion.getPlain();
         poseVersion.setOpaque(base + 1L);
@@ -83,6 +94,7 @@ final class PlayerSpatialRecord {
         this.x = Double.NaN;
         this.y = Double.NaN;
         this.z = Double.NaN;
+        this.inputFlags = 0;
         this.cachedSnapshot = null;
         this.cachedSnapshotVersion = 0L;
         poseVersion.setRelease(base + 2L);
@@ -101,17 +113,19 @@ final class PlayerSpatialRecord {
             double rx = this.x, ry = this.y, rz = this.z;
             float ryaw = this.yaw, rpitch = this.pitch;
             boolean rg = this.onGround;
+            byte rflags = this.inputFlags;
+            long rjump = this.jumpSeq;
             VarHandle.loadLoadFence();
             if (poseVersion.getAcquire() == v1) {
                 if (disconnected || wid == null || Double.isNaN(rx)) return false;
-                out.assign(playerId, wid, rx, ry, rz, ryaw, rpitch, rg, v1);
+                out.assign(playerId, wid, rx, ry, rz, ryaw, rpitch, rg, rflags, rjump, v1);
                 return true;
             }
         }
         PlayerSpatialSnapshot fallback = this.cachedSnapshot;
         if (disconnected || fallback == null) return false;
         out.assign(fallback.playerId(), fallback.worldId(), fallback.x(), fallback.y(), fallback.z(),
-                fallback.yaw(), fallback.pitch(), fallback.onGround(), this.cachedSnapshotVersion);
+                fallback.yaw(), fallback.pitch(), fallback.onGround(), this.inputFlags, this.jumpSeq, this.cachedSnapshotVersion);
         return true;
     }
 

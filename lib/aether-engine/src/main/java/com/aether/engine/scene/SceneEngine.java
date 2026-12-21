@@ -98,7 +98,8 @@ public final class SceneEngine implements Listener, AutoCloseable {
         SceneSpec[] nodes = nodeList.toArray(SceneSpec[]::new);
         int[] entityIds = allocateEntityIds(world, nodes);
         ManagedScene scene = new ManagedScene(
-                this, world, new ManagedScene.Pose(x, y, z, yaw, pitch), entityIds, nodes, clampedRadius
+                this, spatial.eventLoops().currentShard(), world,
+                new SceneAnchorState(x, y, z, yaw, pitch), entityIds, nodes, clampedRadius
         );
         activeScenes.add(scene);
         tracker.addScene(scene);
@@ -155,9 +156,11 @@ public final class SceneEngine implements Listener, AutoCloseable {
             }
             return;
         }
-        List<ManagedScene.ViewerEntry> surviving = new ArrayList<>(viewers.count());
-        evictStaleViewers(scene, surviving);
-        if (!surviving.isEmpty()) scene.broadcastMoveTo(surviving, delta, bodyRotChanged, headRotChanged);
+        if (!viewers.isEmpty()) {
+            List<ManagedScene.ViewerEntry> surviving = new ArrayList<>(viewers.count());
+            evictStaleViewers(scene, surviving);
+            if (!surviving.isEmpty()) scene.broadcastMoveTo(surviving, delta, bodyRotChanged, headRotChanged);
+        }
         spawnToNearbyViewers(scene, viewers.viewRadiusBlocks());
         viewers.markSynced(scene.x(), scene.z(), topo);
     }
@@ -242,9 +245,12 @@ public final class SceneEngine implements Listener, AutoCloseable {
         double px = spatial.resolveX(pid, player);
         double pz = spatial.resolveZ(pid, player);
         if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, pz)) return;
-        if (delivery.isReady(player, hintedConn) && scene.tryAddViewer(pid, player, hintedConn)) {
-            tracker.recordVisibleScene(pid, scene);
-            targets.add(new ManagedScene.ViewerEntry(pid, player, hintedConn));
+        if (delivery.isReady(player, hintedConn)) {
+            ManagedScene.ViewerEntry added = scene.tryAddViewer(pid, player, hintedConn, true);
+            if (added != null) {
+                tracker.recordVisibleScene(pid, scene);
+                targets.add(added);
+            }
         }
     }
 

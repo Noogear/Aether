@@ -78,25 +78,11 @@ public sealed interface SceneSpec permits
             Objects.requireNonNull(billboard, "billboard");
         }
 
-        public DisplayTransform withTranslation(Vector3fc nextTranslation) {
-            return new DisplayTransform(localOffset, nextTranslation, scale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
-        }
-
-        public DisplayTransform withScale(Vector3fc nextScale) {
-            return new DisplayTransform(localOffset, translation, nextScale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
-        }
-
-        public DisplayTransform withRotation(Quaternionfc nextRotation) {
-            return new DisplayTransform(localOffset, translation, scale, nextRotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
-        }
-
-        public DisplayTransform withOffset(Vector3fc nextOffset) {
-            return new DisplayTransform(nextOffset, translation, scale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks);
-        }
-
-        public DisplayTransform withInterpolation(int transformTicks, int posRotTicks) {
-            return new DisplayTransform(localOffset, translation, scale, rotation, billboard, viewRange, transformTicks, posRotTicks);
-        }
+        public DisplayTransform withTranslation(Vector3fc next) { return new DisplayTransform(localOffset, next, scale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks); }
+        public DisplayTransform withScale(Vector3fc next) { return new DisplayTransform(localOffset, translation, next, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks); }
+        public DisplayTransform withRotation(Quaternionfc next) { return new DisplayTransform(localOffset, translation, scale, next, billboard, viewRange, interpolationTicks, posRotInterpolationTicks); }
+        public DisplayTransform withOffset(Vector3fc next) { return new DisplayTransform(next, translation, scale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks); }
+        public DisplayTransform withInterpolation(int tTicks, int prTicks) { return new DisplayTransform(localOffset, translation, scale, rotation, billboard, viewRange, tTicks, prTicks); }
     }
 
     /** TextDisplay formatting options covering opacity, default background, alignment, shadow, and see-through. */
@@ -138,51 +124,61 @@ public sealed interface SceneSpec permits
     }
 
     /** Native MC 26.3 {@code TEXT_DISPLAY} hologram node supporting full Adventure {@link Component} styling. */
-    record TextNode(Component text, DisplayTransform transform, TextStyle style) implements SceneSpec {
+    record TextNode(Component text, DisplayTransform transform, TextStyle style, DisplayStyle displayStyle) implements SceneSpec {
+        public TextNode(Component text, DisplayTransform transform, TextStyle style) {
+            this(text, transform, style, DisplayStyle.DEFAULT);
+        }
+
         public TextNode {
             Objects.requireNonNull(text, "text");
             Objects.requireNonNull(transform, "transform");
             Objects.requireNonNull(style, "style");
+            Objects.requireNonNull(displayStyle, "displayStyle");
         }
 
         @Override public Vector3fc localOffset() { return transform.localOffset(); }
-
-        public static TextNode simple(Component text) {
-            return new TextNode(text, DisplayTransform.DEFAULT_CENTER, TextStyle.DEFAULT);
-        }
-
-        public TextNode withText(Component nextText) {
-            return new TextNode(nextText, transform, style);
-        }
+        public static TextNode simple(Component text) { return new TextNode(text, DisplayTransform.DEFAULT_CENTER, TextStyle.DEFAULT, DisplayStyle.DEFAULT); }
+        public TextNode withText(Component nextText) { return new TextNode(nextText, transform, style, displayStyle); }
+        public TextNode withDisplayStyle(DisplayStyle next) { return new TextNode(text, transform, style, next); }
     }
 
     /** Native MC 26.3 {@code ITEM_DISPLAY} node for floating shop icons, chest displays, and pet ornaments. */
     record ItemNode(
             ItemStack item,
             ItemDisplay.ItemDisplayTransform displayTransform,
-            DisplayTransform transform
+            DisplayTransform transform,
+            DisplayStyle displayStyle
     ) implements SceneSpec {
+        public ItemNode(ItemStack item, ItemDisplay.ItemDisplayTransform displayTransform, DisplayTransform transform) {
+            this(item, displayTransform, transform, DisplayStyle.DEFAULT);
+        }
+
         public ItemNode {
             Objects.requireNonNull(item, "item");
             Objects.requireNonNull(displayTransform, "displayTransform");
             Objects.requireNonNull(transform, "transform");
+            Objects.requireNonNull(displayStyle, "displayStyle");
         }
 
         @Override public Vector3fc localOffset() { return transform.localOffset(); }
-
-        public static ItemNode floating(ItemStack item) {
-            return new ItemNode(item, ItemDisplay.ItemDisplayTransform.GROUND, DisplayTransform.DEFAULT_FIXED);
-        }
+        public static ItemNode floating(ItemStack item) { return new ItemNode(item, ItemDisplay.ItemDisplayTransform.GROUND, DisplayTransform.DEFAULT_FIXED, DisplayStyle.DEFAULT); }
+        public ItemNode withDisplayStyle(DisplayStyle next) { return new ItemNode(item, displayTransform, transform, next); }
     }
 
     /** Native MC 26.3 {@code BLOCK_DISPLAY} node for dynamic structures, minions, and previews. */
-    record BlockNode(BlockData blockData, DisplayTransform transform) implements SceneSpec {
+    record BlockNode(BlockData blockData, DisplayTransform transform, DisplayStyle displayStyle) implements SceneSpec {
+        public BlockNode(BlockData blockData, DisplayTransform transform) {
+            this(blockData, transform, DisplayStyle.DEFAULT);
+        }
+
         public BlockNode {
             Objects.requireNonNull(blockData, "blockData");
             Objects.requireNonNull(transform, "transform");
+            Objects.requireNonNull(displayStyle, "displayStyle");
         }
 
         @Override public Vector3fc localOffset() { return transform.localOffset(); }
+        public BlockNode withDisplayStyle(DisplayStyle next) { return new BlockNode(blockData, transform, next); }
     }
 
     /** Native MC 26.3 {@code INTERACTION} invisible click hitbox wired directly into {@code ProtocolIngress}. */

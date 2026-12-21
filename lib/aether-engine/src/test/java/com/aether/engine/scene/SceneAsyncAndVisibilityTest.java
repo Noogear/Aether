@@ -264,6 +264,71 @@ final class SceneAsyncAndVisibilityTest {
         assertFalse(SpatialProbe.testMask27(cx, cy, cz, 0, cx, cy, cz));
     }
 
+    @Test
+    void shardPinnedSceneSerializesCrossShardViewerClaimsAndExternalRefreshWithoutOutOfOrderMoves() throws Exception {
+        UUID worldId = UUID.randomUUID();
+        World world = stubWorld(worldId);
+        RecordingDelivery delivery = new RecordingDelivery();
+        AtomicInteger idSeq = new AtomicInteger(60_000);
+
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("cross-shard-test", 4, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress);
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+            loops.startAll();
+            UUID ownerId = UUID.randomUUID();
+            var ownerShard = loops.shardFor(ownerId);
+            // Pick a viewer guaranteed to hash to a DIFFERENT shard than ownerId
+            UUID viewerId = UUID.randomUUID();
+            while (loops.shardFor(viewerId) == ownerShard) viewerId = UUID.randomUUID();
+            Player viewer = stubPlayer(viewerId, world);
+            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+
+            // Spawn scene on ownerShard -> automatically pinned to ownerShard
+            AtomicReference<SceneHandle> handleRef = new AtomicReference<>();
+            CountDownLatch spawned = new CountDownLatch(1);
+            loops.executeFor(ownerId, () -> {
+                SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.FOX, null);
+                handleRef.set(engine.spawnGroup(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob), 32.0D));
+                spawned.countDown();
+            });
+            assertTrue(spawned.await(2, TimeUnit.SECONDS));
+            SceneHandle handle = handleRef.get();
+
+            // Drive rapid ownerShard moves while viewer on another shard enters & triggers external refreshVisibility
+            CountDownLatch doneMoves = new CountDownLatch(1);
+            loops.executeFor(ownerId, () -> {
+                for (int i = 1; i <= 25; i++) {
+                    handle.move(8.0 + i * 0.05, 64.0, 8.0, i * 2.0F, 0.0F, i * 2.0F);
+                }
+                doneMoves.countDown();
+            });
+            obs.onPlayerChunkSent(viewerId, viewer, null, worldId, 0, 0);
+            obs.onPlayerPosition(viewerId, viewer, null, worldId, 9.0, 64.0, 9.0);
+            // Calling refreshVisibility from non-shard thread routes safely onto ownerShard
+            handle.refreshVisibility();
+
+            assertTrue(doneMoves.await(3, TimeUnit.SECONDS));
+            drainShards(loops, viewerId, ownerId);
+            drainShards(loops, ownerId);
+
+            List<Packet<?>> viewerPkts = delivery.packetsFor(viewerId);
+            assertFalse(viewerPkts.isEmpty(), "Cross-shard viewer must receive spawn packets");
+            assertInstanceOf(ClientboundAddEntityPacket.class, viewerPkts.get(0),
+                    "First packet for cross-shard viewer must ALWAYS be AddEntity, never MoveEntity");
+
+            // Viewer moves far out of range -> eviction routes cleanly to ownerShard and removes viewer
+            obs.onPlayerPosition(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0);
+            drainShards(loops, viewerId, ownerId);
+            drainShards(loops, ownerId);
+            assertEquals(0, handle.viewerCount());
+            assertTrue(delivery.packetsFor(viewerId).stream().anyMatch(ClientboundRemoveEntitiesPacket.class::isInstance));
+
+            handle.close();
+        }
+    }
+
     private static void drainShards(ShardedEventLoopGroup loops, UUID... playerIds) throws InterruptedException {
         CountDownLatch latch = new CountDownLatch(playerIds.length);
         for (UUID pid : playerIds) loops.executeFor(pid, latch::countDown);

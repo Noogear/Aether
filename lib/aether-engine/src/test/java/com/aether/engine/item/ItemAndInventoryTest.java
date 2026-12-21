@@ -214,6 +214,27 @@ final class ItemAndInventoryTest {
                 color: "badhex"
                 """), diag));
         assertTrue(diag.errorCount() >= 3);
+
+        // Signed skull shorthand (skull-texture + skull-signature) compiles into ResolvableProfile with signature
+        ItemSpec signedSkull = YamlItemParser.parse(YamlLoader.parseString("""
+                material: PLAYER_HEAD
+                skull-texture: "eyJ0ZXh0dXJlcyI6e319"
+                skull-signature: "test-sig-123"
+                """));
+        var skullNms = new net.minecraft.world.item.ItemStack(Holder.direct(Items.PLAYER_HEAD), 1, DataComponentPatch.EMPTY);
+        NativeItemComponents.applyCompiledPatchNms(skullNms, signedSkull.compiledPatch());
+        var profile = skullNms.get(DataComponents.PROFILE);
+        assertNotNull(profile);
+        var texProp = profile.partialProfile().properties().get("textures").iterator().next();
+        assertEquals("eyJ0ZXh0dXJlcyI6e319", texProp.value());
+        assertEquals("test-sig-123", texProp.signature());
+
+        ConfigDiagnostics sigOnlyDiag = new ConfigDiagnostics();
+        assertNull(YamlItemParser.parse(YamlLoader.parseString("""
+                material: PLAYER_HEAD
+                skull-signature: "orphan-sig"
+                """), sigOnlyDiag));
+        assertTrue(sigOnlyDiag.hasErrors());
     }
 
     @Test

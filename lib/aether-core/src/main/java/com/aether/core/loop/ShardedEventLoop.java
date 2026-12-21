@@ -80,6 +80,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
 
     public int index() { return index; }
     public String name() { return name; }
+    public boolean isRunning() { return running.get(); }
     public void setFrameEndHook(@Nullable Runnable hook) { this.frameEndHook = hook; }
     public int registeredTickCount() { return ticker.publishedCount(); }
 

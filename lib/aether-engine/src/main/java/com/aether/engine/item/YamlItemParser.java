@@ -34,7 +34,7 @@ public final class YamlItemParser {
     private static final Set<String> RESERVED_KEYS = Set.of(
             "material", "item", "amount",
             "name", "item-name", "lore",
-            "skull-texture", "color", "enchantments",
+            "skull-texture", "skull-signature", "color", "enchantments",
             "hide-tooltip", "glint", "custom-model-data", "cooldown",
             "remove-components", "components"
     );
@@ -156,9 +156,15 @@ public final class YamlItemParser {
             diagPaths.put("minecraft:dyed_color", "color");
         }
         String skull = s.string("skull-texture", "").strip();
+        String skullSig = s.string("skull-signature", "").strip();
         if (!skull.isEmpty()) {
-            out.put("minecraft:profile", Map.of("properties", List.of(Map.of("name", "textures", "value", skull))));
+            Map<String, Object> texProp = skullSig.isEmpty()
+                    ? Map.of("name", "textures", "value", skull)
+                    : Map.of("name", "textures", "value", skull, "signature", skullSig);
+            out.put("minecraft:profile", Map.of("properties", List.of(texProp)));
             diagPaths.put("minecraft:profile", "skull-texture");
+        } else if (!skullSig.isEmpty()) {
+            diagnostics.error(s, "skull-signature", "'skull-signature' requires 'skull-texture'");
         }
         Map<String, Object> enchants = parseEnchantments(s.section("enchantments"), diagnostics);
         if (!enchants.isEmpty()) {

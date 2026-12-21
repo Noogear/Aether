@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -41,6 +42,44 @@ public final class YamlInheritance {
                 overlay.packedSpans(), base.wasInterpolated() || overlay.wasInterpolated());
     }
 
+    /**
+     * Collects entries across a multi-file pack (e.g. from {@link ConfigDirectoryHandle}), checks cross-file
+     * duplicate IDs with exact {@link SourceSpan} diagnostics, and resolves cross-file template inheritance.
+     *
+     * @param fileSections map of file ID to parsed root {@link YamlSection}
+     * @param rootKey optional wrapper section key (e.g. {@code "pets"}); {@code null} reads top-level keys
+     * @param caseInsensitiveIds when {@code true}, lowercases collected entry IDs before duplicate &amp; inheritance checks
+     * @param diagnostics optional diagnostics sink; fails fast when {@code null}
+     */
+    public static Map<String, YamlSection> resolvePack(
+            Map<String, YamlSection> fileSections,
+            @Nullable String rootKey,
+            boolean caseInsensitiveIds,
+            @Nullable ConfigDiagnostics diagnostics
+    ) {
+        Objects.requireNonNull(fileSections, "fileSections");
+        if (fileSections.isEmpty()) return Map.of();
+        ConfigDiagnostics targetDiag = diagnostics != null ? diagnostics : new ConfigDiagnostics();
+        Map<String, YamlSection> collected = new LinkedHashMap<>();
+        for (YamlSection fileSec : fileSections.values()) {
+            YamlSection container = rootKey != null ? fileSec.section(rootKey) : fileSec;
+            for (String rawId : container.keys()) {
+                String id = caseInsensitiveIds ? rawId.strip().toLowerCase(Locale.ROOT) : rawId.strip();
+                if (id.isEmpty()) continue;
+                if (collected.containsKey(id)) {
+                    targetDiag.error(container, rawId, "Duplicate entry ID '" + id + "' across config pack");
+                    continue;
+                }
+                collected.put(id, container.section(rawId));
+            }
+        }
+        Map<String, YamlSection> out = new Resolver(
+                collected, DEFAULT_EXTENDS_KEY, DEFAULT_ABSTRACT_KEY, caseInsensitiveIds, targetDiag
+        ).resolveAll();
+        if (diagnostics == null) targetDiag.throwIfErrors("YamlInheritance");
+        return out;
+    }
+
     /** Resolves template inheritance using default {@code "extends"} and {@code "abstract"} directives. */
     public static Map<String, YamlSection> resolve(
             Map<String, YamlSection> entries, @Nullable ConfigDiagnostics diagnostics
@@ -63,7 +102,7 @@ public final class YamlInheritance {
         Objects.requireNonNull(extendsKey, "extendsKey");
         if (entries.isEmpty()) return Map.of();
         ConfigDiagnostics targetDiag = diagnostics != null ? diagnostics : new ConfigDiagnostics();
-        Resolver resolver = new Resolver(entries, extendsKey, abstractKey, targetDiag);
+        Resolver resolver = new Resolver(entries, extendsKey, abstractKey, false, targetDiag);
         Map<String, YamlSection> out = resolver.resolveAll();
         if (diagnostics == null) targetDiag.throwIfErrors("YamlInheritance");
         return out;
@@ -95,6 +134,7 @@ public final class YamlInheritance {
         private final Map<String, YamlSection> rawEntries;
         private final String extendsKey;
         private final @Nullable String abstractKey;
+        private final boolean caseInsensitiveIds;
         private final ConfigDiagnostics diagnostics;
         private final Map<String, YamlSection> resolved;
         private final Set<String> failed = new HashSet<>();
@@ -103,11 +143,12 @@ public final class YamlInheritance {
 
         Resolver(
                 Map<String, YamlSection> rawEntries, String extendsKey,
-                @Nullable String abstractKey, ConfigDiagnostics diagnostics
+                @Nullable String abstractKey, boolean caseInsensitiveIds, ConfigDiagnostics diagnostics
         ) {
             this.rawEntries = rawEntries;
             this.extendsKey = extendsKey;
             this.abstractKey = abstractKey;
+            this.caseInsensitiveIds = caseInsensitiveIds;
             this.diagnostics = diagnostics;
             this.resolved = new HashMap<>(rawEntries.size());
         }
@@ -188,34 +229,25 @@ public final class YamlInheritance {
         private void pushFrame(String id, YamlSection section) {
             Frame frame = new Frame(id, section);
             Object directive = section.rawMap().get(extendsKey);
-            if (directive != null) {
-                parseExtendsDirective(frame, directive);
-            }
+            if (directive != null) parseExtendsDirective(frame, directive);
             activeIndex.put(id, stack.size());
             stack.add(frame);
         }
 
         private void parseExtendsDirective(Frame frame, Object directive) {
-            if (directive instanceof String single) {
-                addParentId(frame, single);
-            } else if (directive instanceof List<?> list) {
+            if (directive instanceof String single) addParentId(frame, single);
+            else if (directive instanceof List<?> list) {
                 for (int i = 0, n = list.size(); i < n; i++) {
-                    Object item = list.get(i);
-                    if (item instanceof String s) addParentId(frame, s);
+                    if (list.get(i) instanceof String s) addParentId(frame, s);
                     else markInvalidParentType(frame);
                 }
-            } else {
-                markInvalidParentType(frame);
-            }
+            } else markInvalidParentType(frame);
         }
 
         private void addParentId(Frame frame, String rawParent) {
-            String trimmed = rawParent.strip();
-            if (trimmed.isEmpty()) {
-                markInvalidParentType(frame);
-            } else {
-                frame.parents.add(trimmed);
-            }
+            String trimmed = caseInsensitiveIds ? rawParent.strip().toLowerCase(Locale.ROOT) : rawParent.strip();
+            if (trimmed.isEmpty()) markInvalidParentType(frame);
+            else frame.parents.add(trimmed);
         }
 
         private void markInvalidParentType(Frame frame) {
@@ -235,9 +267,8 @@ public final class YamlInheritance {
 
         private void reportMissingParent(Frame frame, String parentId) {
             String hint = ConfigDiagnostics.closestMatch(parentId, rawEntries.keySet());
-            String msg = "Missing parent template '" + parentId + "'"
-                    + (hint != null ? ". Did you mean '" + hint + "'?" : "");
-            diagnostics.error(frame.section, extendsKey, msg);
+            diagnostics.error(frame.section, extendsKey, "Missing parent template '" + parentId + "'"
+                    + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
         }
 
         private Map<String, Object> stripDirectives(Map<String, Object> source) {
@@ -247,16 +278,12 @@ public final class YamlInheritance {
             Map<String, Object> copy = new LinkedHashMap<>(source.size());
             for (var entry : source.entrySet()) {
                 String k = entry.getKey();
-                if (!k.equals(extendsKey) && (abstractKey == null || !k.equals(abstractKey))) {
-                    copy.put(k, entry.getValue());
-                }
+                if (!k.equals(extendsKey) && (abstractKey == null || !k.equals(abstractKey))) copy.put(k, entry.getValue());
             }
             return Collections.unmodifiableMap(copy);
         }
 
-        private boolean isAbstract(YamlSection section) {
-            return abstractKey != null && section.boolValue(abstractKey, false);
-        }
+        private boolean isAbstract(YamlSection section) { return abstractKey != null && section.boolValue(abstractKey, false); }
     }
 
     private static final class Frame {
@@ -264,13 +291,8 @@ public final class YamlInheritance {
         final YamlSection section;
         final List<String> parents = new ArrayList<>(2);
         Map<String, Object> mergedMap = Map.of();
-        boolean interpolated;
+        boolean interpolated, invalid;
         int nextParent;
-        boolean invalid;
-
-        Frame(String id, YamlSection section) {
-            this.id = id;
-            this.section = section;
-        }
+        Frame(String id, YamlSection section) { this.id = id; this.section = section; }
     }
 }

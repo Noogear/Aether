@@ -61,7 +61,13 @@ final class SceneMetadataCodec {
     static final int ID_DISPLAY_SCALE = 12;
     static final int ID_DISPLAY_LEFT_ROT = 13;
     static final int ID_DISPLAY_BILLBOARD = 15;
+    static final int ID_DISPLAY_BRIGHTNESS = 16;
     static final int ID_DISPLAY_VIEW_RANGE = 17;
+    static final int ID_DISPLAY_SHADOW_RADIUS = 18;
+    static final int ID_DISPLAY_SHADOW_STRENGTH = 19;
+    static final int ID_DISPLAY_WIDTH = 20;
+    static final int ID_DISPLAY_HEIGHT = 21;
+    static final int ID_DISPLAY_GLOW_COLOR = 22;
 
     // TextDisplay (23..27), ItemDisplay (23..24), BlockDisplay (23), Interaction (8..10)
     static final int ID_TEXT_VALUE = 23;
@@ -206,9 +212,7 @@ final class SceneMetadataCodec {
     }
 
     static byte billboardId(org.bukkit.entity.Display.Billboard billboard) {
-        return switch (billboard) {
-            case FIXED -> 0; case VERTICAL -> 1; case HORIZONTAL -> 2; case CENTER -> 3;
-        };
+        return switch (billboard) { case FIXED -> 0; case VERTICAL -> 1; case HORIZONTAL -> 2; case CENTER -> 3; };
     }
 
     static byte itemTransformId(ItemDisplay.ItemDisplayTransform transform) {
@@ -235,10 +239,11 @@ final class SceneMetadataCodec {
         return resolved != null ? resolved : EntityTypes.ARMOR_STAND;
     }
 
-    private static void encodeDisplayCommon(SceneSpec.DisplayTransform t, List<DataValue<?>> out) {
+    private static void encodeDisplayCommon(SceneSpec.DisplayTransform t, DisplayStyle ds, List<DataValue<?>> out) {
         int transformInterp = Math.max(0, t.interpolationTicks());
         int posRotInterp = Math.max(0, t.posRotInterpolationTicks());
-        out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, 0));
+        if (ds.glowing()) out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, ActorAppearance.ENTITY_FLAG_GLOWING));
+        out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, ds.interpolationDelay()));
         out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, transformInterp));
         out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, posRotInterp));
         out.add(new DataValue<>(ID_DISPLAY_TRANSLATION, EntityDataSerializers.VECTOR3, t.translation()));
@@ -246,28 +251,27 @@ final class SceneMetadataCodec {
         out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, t.rotation()));
         out.add(new DataValue<>(ID_DISPLAY_BILLBOARD, EntityDataSerializers.BYTE, billboardId(t.billboard())));
         out.add(new DataValue<>(ID_DISPLAY_VIEW_RANGE, EntityDataSerializers.FLOAT, t.viewRange()));
+        if (ds.hasCustomVisuals()) SceneMetadataDiff.appendDisplayStyleExtras(ds, out);
     }
 
     private static void encodeTextDisplay(SceneSpec.TextNode text, List<DataValue<?>> out) {
-        encodeDisplayCommon(text.transform(), out);
+        encodeDisplayCommon(text.transform(), text.displayStyle(), out);
         out.add(new DataValue<>(ID_TEXT_VALUE, EntityDataSerializers.COMPONENT, PaperAdventure.asVanilla(text.text())));
         out.add(new DataValue<>(ID_TEXT_LINE_WIDTH, EntityDataSerializers.INT, text.style().lineWidth()));
         out.add(new DataValue<>(ID_TEXT_BACKGROUND, EntityDataSerializers.INT, text.style().backgroundArgb()));
-        if (text.style().textOpacity() != SceneSpec.TextStyle.DEFAULT_OPACITY) {
-            out.add(new DataValue<>(ID_TEXT_OPACITY, EntityDataSerializers.BYTE, text.style().textOpacity()));
-        }
+        if (text.style().textOpacity() != SceneSpec.TextStyle.DEFAULT_OPACITY) out.add(new DataValue<>(ID_TEXT_OPACITY, EntityDataSerializers.BYTE, text.style().textOpacity()));
         out.add(new DataValue<>(ID_TEXT_STYLE_FLAGS, EntityDataSerializers.BYTE, textStyleFlags(text)));
     }
 
     private static void encodeItemDisplay(SceneSpec.ItemNode item, List<DataValue<?>> out) {
-        encodeDisplayCommon(item.transform(), out);
+        encodeDisplayCommon(item.transform(), item.displayStyle(), out);
         out.add(new DataValue<>(ID_ITEM_STACK, EntityDataSerializers.ITEM_STACK,
                 SceneMetadataDiff.stripVisualItem(EngineInternals.unwrapNmsItem(item.item()))));
         out.add(new DataValue<>(ID_ITEM_TRANSFORM, EntityDataSerializers.BYTE, itemTransformId(item.displayTransform())));
     }
 
     private static void encodeBlockDisplay(SceneSpec.BlockNode block, List<DataValue<?>> out) {
-        encodeDisplayCommon(block.transform(), out);
+        encodeDisplayCommon(block.transform(), block.displayStyle(), out);
         out.add(new DataValue<>(ID_BLOCK_STATE, EntityDataSerializers.BLOCK_STATE, ((CraftBlockData) block.blockData()).getState()));
     }
 

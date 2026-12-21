@@ -13,10 +13,13 @@ import net.minecraft.core.PositionAndRotation;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
+import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -24,7 +27,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -130,6 +136,87 @@ final class PlayerSpatialPoseTest {
             assertEquals(17.0, afterTp.x(), 1e-6);
             assertEquals(-60.0F, afterTp.yaw(), 1e-4F);
             assertEquals(15.0F, afterTp.pitch(), 1e-4F);
+
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void playerInputTracksWasdJumpRisingEdgesAndPropagatesSneakingToAttackInteractions() throws Exception {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        int virtualEntityId = 777_001;
+        AtomicInteger coarseMoves = new AtomicInteger();
+
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("input-test", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+            loops.startAll();
+            EngineInternals.spatialOf(spatial).addInternalObserver(new PlayerPacketObserver() {
+                @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
+                @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
+                @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
+                @Override public void onPlayerPosition(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
+                    coarseMoves.incrementAndGet();
+                }
+                @Override public void onPlayerDisconnected(UUID pid) {}
+            });
+
+            AtomicReference<VirtualInteraction> lastAttack = new AtomicReference<>();
+            AtomicReference<CountDownLatch> latchRef = new AtomicReference<>(new CountDownLatch(1));
+            ingress.registerEntity(virtualEntityId, ev -> {
+                lastAttack.set(ev);
+                latchRef.get().countDown();
+            });
+
+            EmbeddedChannel ch = new EmbeddedChannel();
+            ch.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter() {
+                @Override public void channelRead(ChannelHandlerContext ctx, Object msg) {}
+            });
+            ch.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "aether_protocol_ingress",
+                    ingress.createDuplexHandler(playerId, null, worldId));
+
+            // Seed initial position
+            ch.writeInbound(new ServerboundMovePlayerPacket.PosRot(5.0, 64.0, 5.0, 0.0F, 0.0F, true, false));
+            assertEquals(1, coarseMoves.get());
+
+            PlayerPose pose = new PlayerPose();
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(0L, pose.jumpSeq());
+            assertFalse(pose.sneaking());
+
+            // 1. Forward + Jump + Shift + Sprint input increments jumpSeq once and sets all input flags with 0 coarse moves
+            ch.writeInbound(new ServerboundPlayerInputPacket(new Input(true, false, false, true, true, true, true)));
+            assertEquals(1, coarseMoves.get());
+            assertTrue(spatial.readPose(playerId, pose));
+            assertTrue(pose.forward() && pose.right() && pose.jumping() && pose.sneaking() && pose.sprinting());
+            assertFalse(pose.backward() || pose.left());
+            assertEquals(1L, pose.jumpSeq());
+
+            // 2. Holding jump across subsequent packet does NOT re-increment jumpSeq (strict rising edge)
+            ch.writeInbound(new ServerboundPlayerInputPacket(new Input(true, false, false, false, true, true, false)));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(1L, pose.jumpSeq());
+
+            // 3. ServerboundAttackPacket while holding shift delivers VirtualInteraction(ATTACK, sneaking = true)
+            ch.writeInbound(new ServerboundAttackPacket(virtualEntityId));
+            assertTrue(latchRef.get().await(2, TimeUnit.SECONDS));
+            assertNotNull(lastAttack.get());
+            assertEquals(VirtualInteraction.Kind.ATTACK, lastAttack.get().kind());
+            assertTrue(lastAttack.get().sneaking());
+
+            // 4. Release shift & jump, then press jump again -> jumpSeq == 2 and ATTACK delivers sneaking = false
+            ch.writeInbound(new ServerboundPlayerInputPacket(Input.EMPTY));
+            ch.writeInbound(new ServerboundPlayerInputPacket(new Input(false, false, false, false, true, false, false)));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(2L, pose.jumpSeq());
+            assertFalse(pose.sneaking());
+
+            latchRef.set(new CountDownLatch(1));
+            ch.writeInbound(new ServerboundAttackPacket(virtualEntityId));
+            assertTrue(latchRef.get().await(2, TimeUnit.SECONDS));
+            assertFalse(lastAttack.get().sneaking());
 
             ch.finishAndReleaseAll();
         }

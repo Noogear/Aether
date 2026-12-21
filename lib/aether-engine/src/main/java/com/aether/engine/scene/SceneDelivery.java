@@ -72,6 +72,7 @@ abstract class SceneDelivery {
             if (viewers.isEmpty()) return;
             if (viewers.size() == 1) {
                 ManagedScene.ViewerEntry sole = viewers.iterator().next();
+                if (!sole.isReady()) return;
                 Connection conn = resolve(sole.player(), sole.connection());
                 if (conn != null) packets.writePacket(conn, packet);
                 return;
@@ -96,6 +97,7 @@ abstract class SceneDelivery {
             if (batch.isEmpty() || viewers.isEmpty()) return;
             if (viewers.size() == 1) {
                 ManagedScene.ViewerEntry sole = viewers.iterator().next();
+                if (!sole.isReady()) return;
                 Connection conn = resolve(sole.player(), sole.connection());
                 if (conn != null) packets.sendAtomicBundle(conn, batch);
                 return;
@@ -123,6 +125,7 @@ abstract class SceneDelivery {
 
         private void fillConnections(Collection<ManagedScene.ViewerEntry> viewers, List<Connection> out) {
             for (ManagedScene.ViewerEntry entry : viewers) {
+                if (!entry.isReady()) continue;
                 Connection conn = resolve(entry.player(), entry.connection());
                 if (conn != null) out.add(conn);
             }

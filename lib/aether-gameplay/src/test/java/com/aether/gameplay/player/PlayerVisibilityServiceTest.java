@@ -36,10 +36,11 @@ final class PlayerVisibilityServiceTest {
         UUID staffViewerId = UUID.randomUUID();
 
         AtomicBoolean ownerVanishedMeta = new AtomicBoolean(false);
+        AtomicBoolean ownerInvisible = new AtomicBoolean(false);
         AtomicReference<GameMode> ownerMode = new AtomicReference<>(GameMode.SURVIVAL);
-        Player owner = stubPlayer(ownerId, ownerVanishedMeta, ownerMode, Set.of());
-        Player normalViewer = stubPlayer(normalViewerId, new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of(ownerId));
-        Player staffViewer = stubPlayer(staffViewerId, new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of());
+        Player owner = stubPlayer(ownerId, ownerVanishedMeta, ownerInvisible, ownerMode, Set.of());
+        Player normalViewer = stubPlayer(normalViewerId, new AtomicBoolean(false), new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of(ownerId));
+        Player staffViewer = stubPlayer(staffViewerId, new AtomicBoolean(false), new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of());
 
         List<UUID> notifications = new ArrayList<>();
 
@@ -75,7 +76,7 @@ final class PlayerVisibilityServiceTest {
 
             // 3. New player joining while owner is already vanished gets auto-reconciled against vanishedPlayers
             UUID lateJoinerId = UUID.randomUUID();
-            Player lateJoiner = stubPlayer(lateJoinerId, new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of(ownerId));
+            Player lateJoiner = stubPlayer(lateJoinerId, new AtomicBoolean(false), new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of(ownerId));
             service.onPlayerJoin(new PlayerJoinEvent(lateJoiner, net.kyori.adventure.text.Component.empty()));
             assertFalse(service.canSeeAsync(lateJoinerId, ownerId));
 
@@ -95,6 +96,19 @@ final class PlayerVisibilityServiceTest {
             assertFalse(perViewerFilter.test(owner));
             assertFalse(perViewerFilter.test(staffViewer));
 
+            // 5.5 Potion INVISIBILITY hides only when hideWhenInvisible is enabled (both syncFromEntityThread & setInvisible)
+            Predicate<Player> invisAwareFilter = service.viewerFilterForOwner(ownerId, false, false, true);
+            assertTrue(invisAwareFilter.test(owner));
+            ownerInvisible.set(true);
+            service.syncFromEntityThread(owner);
+            assertTrue(service.isInvisibleAsync(ownerId));
+            assertFalse(invisAwareFilter.test(owner));
+            assertFalse(invisAwareFilter.test(staffViewer));
+            ownerInvisible.set(false);
+            service.setInvisible(ownerId, false);
+            assertFalse(service.isInvisibleAsync(ownerId));
+            assertTrue(invisAwareFilter.test(owner));
+
             // 6. Reverse-indexed quit cleanup removes owner from lateJoiner's hiddenTargets in O(k)
             service.onPlayerQuit(new PlayerQuitEvent(owner, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
             assertFalse(service.isVanishedAsync(ownerId));
@@ -110,7 +124,7 @@ final class PlayerVisibilityServiceTest {
 
     @SuppressWarnings("deprecation")
     private static Player stubPlayer(
-            UUID uid, AtomicBoolean vanishedMeta, AtomicReference<GameMode> mode, Set<UUID> hiddenTargetIds
+            UUID uid, AtomicBoolean vanishedMeta, AtomicBoolean invisibleFlag, AtomicReference<GameMode> mode, Set<UUID> hiddenTargetIds
     ) {
         var mv = Proxy.newProxyInstance(
                 org.bukkit.metadata.MetadataValue.class.getClassLoader(),
@@ -126,6 +140,7 @@ final class PlayerVisibilityServiceTest {
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getUniqueId" -> uid;
                     case "isOnline" -> true;
+                    case "isInvisible" -> invisibleFlag.get();
                     case "getGameMode" -> mode.get();
                     case "hasMetadata" -> "vanished".equals(args[0]) && vanishedMeta.get();
                     case "getMetadata" -> "vanished".equals(args[0]) && vanishedMeta.get() ? List.of(mv) : List.of();

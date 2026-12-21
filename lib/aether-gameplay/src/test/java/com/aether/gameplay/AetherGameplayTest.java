@@ -1,16 +1,24 @@
 package com.aether.gameplay;
 
 import com.aether.core.arch.BytecodeArchGuard;
+import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencyRegistry;
 import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.MoneyMath128;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
+import net.kyori.adventure.text.Component;
+import org.bukkit.command.CommandSender;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -94,5 +102,57 @@ final class AetherGameplayTest {
         assertEquals(-1000L, tx.legs().get(0).deltaMinor());
         assertEquals(950L, tx.legs().get(1).deltaMinor());
         assertEquals(50L, tx.legs().get(2).deltaMinor());
+    }
+
+    @Test
+    void brigadierContextualAndAsyncSuggestionsFilterByInvokingSender() throws Exception {
+        CommandSender alice = stubSender("Alice");
+        CommandSender bob = stubSender("Bob");
+        CommandContext<CommandSourceStack> aliceCtx = stubCommandContext(alice);
+        CommandContext<CommandSourceStack> bobCtx = stubCommandContext(bob);
+
+        var syncProvider = AetherBrigadier.suggestStrings(ctx ->
+                "Alice".equals(ctx.getSource().getSender().getName())
+                        ? List.of("allay", "armadillo", "fox")
+                        : List.of("wolf", "warden"));
+        var aliceSug = syncProvider.getSuggestions(aliceCtx, new SuggestionsBuilder("a", 0)).get();
+        assertEquals(List.of("allay", "armadillo"), aliceSug.getList().stream().map(s -> s.getText()).toList());
+        var bobSug = syncProvider.getSuggestions(bobCtx, new SuggestionsBuilder("w", 0)).get();
+        assertEquals(List.of("warden", "wolf"), bobSug.getList().stream().map(s -> s.getText()).toList());
+
+        var asyncProvider = AetherBrigadier.suggestStringsAsync(ctx -> CompletableFuture.completedFuture(
+                List.of("mini_me", "floating_crystal")));
+        var asyncSug = asyncProvider.getSuggestions(aliceCtx, new SuggestionsBuilder("mi", 0)).get();
+        assertEquals(List.of("mini_me"), asyncSug.getList().stream().map(s -> s.getText()).toList());
+
+        var arg = AetherBrigadier.wordArgument(
+                raw -> raw.startsWith("pet_") ? raw : null,
+                raw -> Component.text("Unknown " + raw),
+                ctx -> List.of("pet_fox", "pet_cat")
+        );
+        var argSug = arg.listSuggestions(aliceCtx, new SuggestionsBuilder("pet_f", 0)).get();
+        assertEquals(List.of("pet_fox"), argSug.getList().stream().map(s -> s.getText()).toList());
+    }
+
+    private static CommandSender stubSender(String name) {
+        return (CommandSender) Proxy.newProxyInstance(CommandSender.class.getClassLoader(),
+                new Class<?>[]{CommandSender.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getName" -> name;
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    private static CommandContext<CommandSourceStack> stubCommandContext(CommandSender sender) {
+        CommandSourceStack stack = (CommandSourceStack) Proxy.newProxyInstance(
+                CommandSourceStack.class.getClassLoader(),
+                new Class<?>[]{CommandSourceStack.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getSender" -> sender;
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        return new CommandContext<>(stack, "", java.util.Map.of(), null, null, List.of(), null, null, null, false);
     }
 }

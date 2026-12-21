@@ -12,6 +12,8 @@ import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData.DataValue;
+import net.minecraft.util.LightCoordsUtil;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.craftbukkit.CraftEquipmentSlot;
@@ -172,18 +174,46 @@ final class SceneMetadataDiff {
         return pairs.isEmpty() ? null : new ClientboundSetEquipmentPacket(entityId, pairs);
     }
 
+    static void appendDisplayStyleExtras(DisplayStyle ds, List<DataValue<?>> out) {
+        if (ds.brightness() != null) out.add(new DataValue<>(ID_DISPLAY_BRIGHTNESS, EntityDataSerializers.INT, packBrightness(ds.brightness())));
+        if (Float.compare(ds.shadowRadius(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_RADIUS, EntityDataSerializers.FLOAT, ds.shadowRadius()));
+        if (Float.compare(ds.shadowStrength(), 1.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_STRENGTH, EntityDataSerializers.FLOAT, ds.shadowStrength()));
+        if (Float.compare(ds.width(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_WIDTH, EntityDataSerializers.FLOAT, ds.width()));
+        if (Float.compare(ds.height(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_HEIGHT, EntityDataSerializers.FLOAT, ds.height()));
+        if (ds.glowColorOverride() != DisplayStyle.NO_GLOW_COLOR) out.add(new DataValue<>(ID_DISPLAY_GLOW_COLOR, EntityDataSerializers.INT, ds.glowColorOverride()));
+    }
+
+    private static int packBrightness(org.bukkit.entity.Display.@Nullable Brightness b) {
+        return b == null ? Display.NO_BRIGHTNESS_OVERRIDE : LightCoordsUtil.pack(b.getBlockLight(), b.getSkyLight());
+    }
+
     private static void diffDisplayCommon(
-            SceneSpec.DisplayTransform prev, SceneSpec.DisplayTransform next, List<DataValue<?>> out
+            SceneSpec.DisplayTransform prev, SceneSpec.DisplayTransform next,
+            DisplayStyle prevStyle, DisplayStyle nextStyle, List<DataValue<?>> out
     ) {
-        if (prev == next) return;
+        boolean delayChanged = prevStyle.interpolationDelay() != nextStyle.interpolationDelay();
+        if (prev != next) {
+            diffDisplayTransform(prev, next, nextStyle.interpolationDelay(), delayChanged, out);
+        } else if (delayChanged) {
+            out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, nextStyle.interpolationDelay()));
+        }
+        diffDisplayStyle(prevStyle, nextStyle, out);
+    }
+
+    private static void diffDisplayTransform(
+            SceneSpec.DisplayTransform prev, SceneSpec.DisplayTransform next,
+            int nextDelay, boolean delayChanged, List<DataValue<?>> out
+    ) {
         boolean transChanged = !prev.translation().equals(next.translation());
         boolean scaleChanged = !prev.scale().equals(next.scale());
         boolean rotChanged = !prev.rotation().equals(next.rotation());
-        int prevTransInterp = Math.max(0, prev.interpolationTicks()), nextTransInterp = Math.max(0, next.interpolationTicks());
-        int prevPosInterp = Math.max(0, prev.posRotInterpolationTicks()), nextPosInterp = Math.max(0, next.posRotInterpolationTicks());
-        if (transChanged || scaleChanged || rotChanged) out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, 0));
-        if (prevTransInterp != nextTransInterp) out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, nextTransInterp));
-        if (prevPosInterp != nextPosInterp) out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, nextPosInterp));
+        int prevT = Math.max(0, prev.interpolationTicks()), nextT = Math.max(0, next.interpolationTicks());
+        int prevP = Math.max(0, prev.posRotInterpolationTicks()), nextP = Math.max(0, next.posRotInterpolationTicks());
+        if (transChanged || scaleChanged || rotChanged || delayChanged) {
+            out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, nextDelay));
+        }
+        if (prevT != nextT) out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, nextT));
+        if (prevP != nextP) out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, nextP));
         if (transChanged) out.add(new DataValue<>(ID_DISPLAY_TRANSLATION, EntityDataSerializers.VECTOR3, next.translation()));
         if (scaleChanged) out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, next.scale()));
         if (rotChanged) out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, next.rotation()));
@@ -191,8 +221,23 @@ final class SceneMetadataDiff {
         if (Float.compare(prev.viewRange(), next.viewRange()) != 0) out.add(new DataValue<>(ID_DISPLAY_VIEW_RANGE, EntityDataSerializers.FLOAT, next.viewRange()));
     }
 
+    private static void diffDisplayStyle(DisplayStyle prev, DisplayStyle next, List<DataValue<?>> out) {
+        if (prev == next) return;
+        if (prev.glowing() != next.glowing()) {
+            out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, next.glowing() ? ActorAppearance.ENTITY_FLAG_GLOWING : (byte) 0));
+        }
+        if (!Objects.equals(prev.brightness(), next.brightness())) {
+            out.add(new DataValue<>(ID_DISPLAY_BRIGHTNESS, EntityDataSerializers.INT, packBrightness(next.brightness())));
+        }
+        if (Float.compare(prev.shadowRadius(), next.shadowRadius()) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_RADIUS, EntityDataSerializers.FLOAT, next.shadowRadius()));
+        if (Float.compare(prev.shadowStrength(), next.shadowStrength()) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_STRENGTH, EntityDataSerializers.FLOAT, next.shadowStrength()));
+        if (Float.compare(prev.width(), next.width()) != 0) out.add(new DataValue<>(ID_DISPLAY_WIDTH, EntityDataSerializers.FLOAT, next.width()));
+        if (Float.compare(prev.height(), next.height()) != 0) out.add(new DataValue<>(ID_DISPLAY_HEIGHT, EntityDataSerializers.FLOAT, next.height()));
+        if (prev.glowColorOverride() != next.glowColorOverride()) out.add(new DataValue<>(ID_DISPLAY_GLOW_COLOR, EntityDataSerializers.INT, next.glowColorOverride()));
+    }
+
     private static void diffTextDisplay(SceneSpec.TextNode prev, SceneSpec.TextNode next, List<DataValue<?>> out) {
-        diffDisplayCommon(prev.transform(), next.transform(), out);
+        diffDisplayCommon(prev.transform(), next.transform(), prev.displayStyle(), next.displayStyle(), out);
         if (!Objects.equals(prev.text(), next.text())) {
             out.add(new DataValue<>(ID_TEXT_VALUE, EntityDataSerializers.COMPONENT, PaperAdventure.asVanilla(next.text())));
         }
@@ -212,7 +257,7 @@ final class SceneMetadataDiff {
     }
 
     private static void diffItemDisplay(SceneSpec.ItemNode prev, SceneSpec.ItemNode next, List<DataValue<?>> out) {
-        diffDisplayCommon(prev.transform(), next.transform(), out);
+        diffDisplayCommon(prev.transform(), next.transform(), prev.displayStyle(), next.displayStyle(), out);
         if (!sameItem(prev.item(), next.item())) {
             out.add(new DataValue<>(ID_ITEM_STACK, EntityDataSerializers.ITEM_STACK,
                     stripVisualItem(EngineInternals.unwrapNmsItem(next.item()))));
@@ -223,7 +268,7 @@ final class SceneMetadataDiff {
     }
 
     private static void diffBlockDisplay(SceneSpec.BlockNode prev, SceneSpec.BlockNode next, List<DataValue<?>> out) {
-        diffDisplayCommon(prev.transform(), next.transform(), out);
+        diffDisplayCommon(prev.transform(), next.transform(), prev.displayStyle(), next.displayStyle(), out);
         if (!Objects.equals(prev.blockData(), next.blockData())) {
             out.add(new DataValue<>(ID_BLOCK_STATE, EntityDataSerializers.BLOCK_STATE, ((CraftBlockData) next.blockData()).getState()));
         }

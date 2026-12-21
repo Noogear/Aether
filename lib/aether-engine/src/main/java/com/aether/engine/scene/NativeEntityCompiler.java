@@ -3,6 +3,7 @@ package com.aether.engine.scene;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.internal.EngineInternals;
+import com.aether.engine.runtime.AetherScheduler;
 import com.mojang.serialization.JavaOps;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import net.minecraft.nbt.CompoundTag;
@@ -23,69 +24,67 @@ import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.BiConsumer;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * Cold-path offline MC 26.3 prototype entity compiler.
- * Materializes a detached, never-added {@link Entity}, applies arbitrary vanilla NBT + shorthands
- * via Mojang's native {@link Entity#load(ValueInput)}, extracts minimal non-default
- * {@link DataValue} snapshots and entity dimensions, then discards the prototype entity.
+ * Materializes a detached {@link Entity} ({@code generation = true}), loads pure vanilla NBT via
+ * {@link Entity#load(ValueInput)}, applies strongly typed Paper customizers, snapshots minimal
+ * non-default {@link DataValue} diffs and dimensions, then discards the prototype.
  */
 @TickThreadOnly
 final class NativeEntityCompiler {
 
     private static final DataValue<?>[] EMPTY = new DataValue<?>[0];
     private static final Comparator<DataValue<?>> BY_ID = Comparator.comparingInt(DataValue::id);
-    private static final Map<String, BiConsumer<Map<String, Object>, Object>> SHORTHANDS = Map.of(
-            "baby", NativeEntityCompiler::applyBabyShorthand,
-            "sitting", (out, val) -> out.put("Sitting", Boolean.TRUE.equals(val)),
-            "silent", (out, val) -> out.put("Silent", Boolean.TRUE.equals(val)),
-            "no-gravity", (out, val) -> out.put("NoGravity", Boolean.TRUE.equals(val)),
-            "no_gravity", (out, val) -> out.put("NoGravity", Boolean.TRUE.equals(val)),
-            "invulnerable", (out, val) -> out.put("Invulnerable", Boolean.TRUE.equals(val))
-    );
 
     private NativeEntityCompiler() {}
 
-    static EntityStatePatch compile(@Nullable World templateWorld, EntityType entityType, Map<String, Object> properties) {
+    static EntityStatePatch compile(
+            @Nullable World templateWorld, EntityType entityType, Map<String, Object> nbt,
+            @Nullable Consumer<org.bukkit.entity.Entity> customizer, @Nullable Consumer<String> warningSink
+    ) {
         Objects.requireNonNull(entityType, "entityType");
-        Objects.requireNonNull(properties, "properties");
+        Objects.requireNonNull(nbt, "nbt");
         ensureNotEventLoopOrShardThread();
         Level level = resolveTemplateLevel(templateWorld);
         ensureServerLevelAccessSafe(level);
         Entity prototype = instantiatePrototype(entityType, level);
-        return compileAgainstPrototype(entityType, prototype, level, properties);
+        return compileAgainstPrototype(entityType, prototype, level, nbt, customizer, warningSink);
     }
 
     static EntityStatePatch compileOverlay(
-            @Nullable World templateWorld,
-            EntityType entityType,
-            Map<String, Object> baseProperties,
-            Map<String, Object> overlayProperties
+            @Nullable World templateWorld, EntityType entityType,
+            Map<String, Object> baseNbt, Map<String, Object> overlayNbt,
+            @Nullable Consumer<org.bukkit.entity.Entity> baseCustomizer,
+            @Nullable Consumer<org.bukkit.entity.Entity> overlayCustomizer,
+            @Nullable Consumer<String> warningSink
     ) {
         Objects.requireNonNull(entityType, "entityType");
-        Objects.requireNonNull(baseProperties, "baseProperties");
-        Objects.requireNonNull(overlayProperties, "overlayProperties");
+        Objects.requireNonNull(baseNbt, "baseNbt");
+        Objects.requireNonNull(overlayNbt, "overlayNbt");
         ensureNotEventLoopOrShardThread();
         Level level = resolveTemplateLevel(templateWorld);
         ensureServerLevelAccessSafe(level);
+
         Entity baseEntity = instantiatePrototype(entityType, level);
         DataValue<?>[] defaults = snapshotSorted(baseEntity);
-        if (!baseProperties.isEmpty()) applyProperties(baseEntity, level, baseProperties);
-        DataValue<?>[] baseSnap = snapshotSorted(baseEntity);
+        DataValue<?>[] baseSnap = applyAndSnapshot(baseEntity, level, baseNbt, baseCustomizer, null, warningSink);
 
         Entity overlayEntity = instantiatePrototype(entityType, level);
-        Map<String, Object> merged = new LinkedHashMap<>(baseProperties.size() + overlayProperties.size());
-        merged.putAll(baseProperties);
-        merged.putAll(overlayProperties);
-        if (!merged.isEmpty()) applyProperties(overlayEntity, level, merged);
-        DataValue<?>[] overlaySnap = snapshotSorted(overlayEntity);
+        Map<String, Object> merged = new LinkedHashMap<>(baseNbt.size() + overlayNbt.size());
+        merged.putAll(baseNbt);
+        merged.putAll(overlayNbt);
+        DataValue<?>[] overlaySnap = applyAndSnapshot(
+                overlayEntity, level, merged, baseCustomizer, overlayCustomizer, warningSink
+        );
 
         DataValue<?>[] diff = diffValues(baseSnap, overlaySnap);
         return EntityStatePatch.ofRaw(
@@ -94,12 +93,55 @@ final class NativeEntityCompiler {
         );
     }
 
+    static CompletableFuture<List<EntityStatePatch>> compileBatchAsync(
+            AetherScheduler scheduler, @Nullable World templateWorld, List<EntityStatePatch.CompileRequest> requests
+    ) {
+        Objects.requireNonNull(scheduler, "scheduler");
+        Objects.requireNonNull(requests, "requests");
+        if (requests.isEmpty()) return CompletableFuture.completedFuture(List.of());
+        List<EntityStatePatch.CompileRequest> snapshot = List.copyOf(requests);
+        if (TickThread.isTickThread()) {
+            return CompletableFuture.completedFuture(compileBatchSync(templateWorld, snapshot));
+        }
+        CompletableFuture<List<EntityStatePatch>> future = new CompletableFuture<>();
+        scheduler.runGlobal(() -> {
+            try {
+                future.complete(compileBatchSync(templateWorld, snapshot));
+            } catch (Throwable failure) {
+                future.completeExceptionally(failure);
+                if (failure instanceof Error err) throw err;
+            }
+        });
+        return future;
+    }
+
+    private static List<EntityStatePatch> compileBatchSync(
+            @Nullable World templateWorld, List<EntityStatePatch.CompileRequest> requests
+    ) {
+        List<EntityStatePatch> results = new ArrayList<>(requests.size());
+        for (int i = 0, n = requests.size(); i < n; i++) {
+            EntityStatePatch.CompileRequest req = requests.get(i);
+            if (req.overlayNbt() != null || req.overlayCustomizer() != null) {
+                results.add(compileOverlay(
+                        templateWorld, req.entityType(), req.nbt(),
+                        req.overlayNbt() != null ? req.overlayNbt() : Map.of(),
+                        req.customizer(), req.overlayCustomizer(), req.warningSink()
+                ));
+            } else {
+                results.add(compile(
+                        templateWorld, req.entityType(), req.nbt(), req.customizer(), req.warningSink()
+                ));
+            }
+        }
+        return List.copyOf(results);
+    }
+
     static EntityStatePatch compileAgainstPrototype(
-            EntityType entityType, Entity prototype, Level level, Map<String, Object> properties
+            EntityType entityType, Entity prototype, Level level, Map<String, Object> nbt,
+            @Nullable Consumer<org.bukkit.entity.Entity> customizer, @Nullable Consumer<String> warningSink
     ) {
         DataValue<?>[] defaults = snapshotSorted(prototype);
-        if (!properties.isEmpty()) applyProperties(prototype, level, properties);
-        DataValue<?>[] after = snapshotSorted(prototype);
+        DataValue<?>[] after = applyAndSnapshot(prototype, level, nbt, customizer, null, warningSink);
         DataValue<?>[] nonDefaults = diffValues(defaults, after);
         return EntityStatePatch.ofRaw(
                 entityType, nonDefaults, defaults,
@@ -107,9 +149,8 @@ final class NativeEntityCompiler {
         );
     }
 
-    static CompoundTag toCompoundTag(Map<String, Object> rawProperties) {
-        Map<String, Object> normalized = normalizeShorthands(rawProperties);
-        Tag tag = JavaOps.INSTANCE.convertTo(NbtOps.INSTANCE, normalized);
+    static CompoundTag toCompoundTag(Map<String, Object> nbt) {
+        Tag tag = JavaOps.INSTANCE.convertTo(NbtOps.INSTANCE, nbt);
         if (!(tag instanceof CompoundTag compound)) {
             throw new IllegalArgumentException("Entity properties must convert to an NBT compound");
         }
@@ -137,7 +178,7 @@ final class NativeEntityCompiler {
     static DataValue<?>[] sortById(@Nullable List<DataValue<?>> values) {
         if (values == null || values.isEmpty()) return EMPTY;
         DataValue<?>[] arr = values.toArray(DataValue<?>[]::new);
-        java.util.Arrays.sort(arr, BY_ID);
+        Arrays.sort(arr, BY_ID);
         return arr;
     }
 
@@ -145,10 +186,29 @@ final class NativeEntityCompiler {
         return sortById(entity.getEntityData().packAll());
     }
 
-    private static void applyProperties(Entity entity, Level level, Map<String, Object> properties) {
-        CompoundTag tag = toCompoundTag(properties);
-        ValueInput input = TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag);
+    private static DataValue<?>[] applyAndSnapshot(
+            Entity entity, Level level, Map<String, Object> nbt,
+            @Nullable Consumer<org.bukkit.entity.Entity> firstCustomizer,
+            @Nullable Consumer<org.bukkit.entity.Entity> secondCustomizer,
+            @Nullable Consumer<String> warningSink
+    ) {
+        if (!nbt.isEmpty()) applyNbtProperties(entity, level, nbt, warningSink);
+        if (firstCustomizer != null) firstCustomizer.accept(entity.getBukkitEntity());
+        if (secondCustomizer != null) secondCustomizer.accept(entity.getBukkitEntity());
+        return snapshotSorted(entity);
+    }
+
+    private static void applyNbtProperties(
+            Entity entity, Level level, Map<String, Object> nbt, @Nullable Consumer<String> warningSink
+    ) {
+        CompoundTag compound = toCompoundTag(nbt);
+        ProblemReporter.Collector collector = warningSink != null ? new ProblemReporter.Collector() : null;
+        ProblemReporter reporter = collector != null ? collector : ProblemReporter.DISCARDING;
+        ValueInput input = TagValueInput.create(reporter, level.registryAccess(), compound);
         entity.load(input);
+        if (collector != null && !collector.isEmpty()) {
+            collector.forEach((path, problem) -> warningSink.accept(path + ": " + problem.description()));
+        }
     }
 
     private static Entity instantiatePrototype(EntityType entityType, Level level) {
@@ -160,6 +220,7 @@ final class NativeEntityCompiler {
         if (created == null) {
             throw new IllegalArgumentException("EntityType " + entityType + " cannot be instantiated as a virtual entity");
         }
+        created.generation = true;
         return created;
     }
 
@@ -189,28 +250,5 @@ final class NativeEntityCompiler {
             if (overworld != null) return overworld;
         }
         throw new IllegalStateException("EntityStatePatch compilation requires a live World or running MinecraftServer");
-    }
-
-    private static Map<String, Object> normalizeShorthands(Map<String, Object> raw) {
-        Map<String, Object> out = new LinkedHashMap<>(raw.size() + 2);
-        for (var entry : raw.entrySet()) {
-            String key = entry.getKey();
-            Object val = entry.getValue();
-            if (key == null || val == null) continue;
-            applyShorthandOrPassthrough(out, key, val);
-        }
-        return out;
-    }
-
-    private static void applyShorthandOrPassthrough(Map<String, Object> out, String key, Object val) {
-        BiConsumer<Map<String, Object>, Object> handler = SHORTHANDS.get(key.strip().toLowerCase(Locale.ROOT));
-        if (handler != null) handler.accept(out, val);
-        else out.put(key, val);
-    }
-
-    private static void applyBabyShorthand(Map<String, Object> out, Object val) {
-        boolean baby = Boolean.TRUE.equals(val);
-        out.putIfAbsent("IsBaby", baby);
-        out.putIfAbsent("Age", baby ? -24_000 : 0);
     }
 }

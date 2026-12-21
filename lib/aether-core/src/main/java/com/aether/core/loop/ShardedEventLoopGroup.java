@@ -62,11 +62,20 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         return idx >= 0 && idx < loops.length && loops[idx] == candidate;
     }
 
+    /** Returns the active {@link ShardedEventLoop} owned by this group for the current thread, or {@code null}. */
+    @HotPath
+    @ZeroAlloc
+    public @Nullable ShardedEventLoop currentShard() {
+        Thread current = Thread.currentThread();
+        return current instanceof ShardedEventLoop.ShardThread shard && owns(shard.owner())
+                ? shard.owner()
+                : null;
+    }
+
     @HotPath
     @ZeroAlloc
     public boolean isCurrentThreadOwned() {
-        Thread current = Thread.currentThread();
-        return current instanceof ShardedEventLoop.ShardThread shard && owns(shard.owner());
+        return currentShard() != null;
     }
 
     @HotPath

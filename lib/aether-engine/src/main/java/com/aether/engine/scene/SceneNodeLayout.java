@@ -11,6 +11,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Package-private lazy layout state for {@link ManagedScene}: combines persistent mounts
@@ -20,15 +21,13 @@ import java.util.UUID;
 @ThreadSafe
 final class SceneNodeLayout {
 
-    record NodePos(double x, double y, double z) {}
-
     private final int nodeCount;
     private final SceneMountState mounts;
     private volatile long detachedMask;
     private volatile @Nullable boolean[] extraDetached;
     private volatile long hiddenMask;
     private volatile @Nullable boolean[] extraHidden;
-    private volatile @Nullable NodePos @Nullable [] detachedPositions;
+    private volatile @Nullable Vec3 @Nullable [] detachedPositions;
     private @Nullable VecDeltaCodec @Nullable [] nodeCodecs;
 
     SceneNodeLayout(int nodeCount) {
@@ -61,8 +60,8 @@ final class SceneNodeLayout {
         return isDetached(index) || isHidden(index) || mounts.isMounted(index);
     }
 
-    @Nullable NodePos detachedPositionOf(int index) {
-        NodePos[] arr = this.detachedPositions;
+    @Nullable Vec3 detachedPositionOf(int index) {
+        Vec3[] arr = this.detachedPositions;
         return arr != null ? arr[index] : null;
     }
 
@@ -71,30 +70,51 @@ final class SceneNodeLayout {
     }
 
     void appendGroupSpawn(
-            int[] entityIds, UUID[] entityUuids, SceneSpec[] nodes,
+            int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes,
             double sx, double sy, double sz, float syaw, float spitch, float shead,
             List<Packet<? super ClientGamePacketListener>> out
     ) {
-        for (int i = 0; i < nodes.length; i++) {
+        for (int i = 0, n = nodes.length(); i < n; i++) {
             if (!isHidden(i)) appendSingleNodeSpawn(i, entityIds, entityUuids, nodes, sx, sy, sz, syaw, spitch, shead, out);
         }
         mounts.appendSpawnMounts(out);
     }
 
-    void appendSingleNodeSpawn(
-            int i, int[] entityIds, UUID[] entityUuids, SceneSpec[] nodes,
+    /** Appends absolute position/metadata resync packets when an unpinned scene mutates mid-spawn. */
+    void appendResync(
+            int[] entityIds, AtomicReferenceArray<SceneSpec> nodes,
             double sx, double sy, double sz, float syaw, float spitch, float shead,
             List<Packet<? super ClientGamePacketListener>> out
     ) {
-        NodePos detached = detachedPositionOf(i);
-        double nx = detached != null ? detached.x() : sx;
-        double ny = detached != null ? detached.y() : sy;
-        double nz = detached != null ? detached.z() : sz;
-        SceneMetadataCodec.appendSpawnPackets(entityIds[i], entityUuids[i], nx, ny, nz, syaw, spitch, shead, nodes[i], out);
+        for (int i = 0, n = nodes.length(); i < n; i++) {
+            if (isHidden(i)) continue;
+            SceneSpec spec = nodes.get(i);
+            Vec3 detached = detachedPositionOf(i);
+            double nx = detached != null ? detached.x : sx;
+            double ny = detached != null ? detached.y : sy;
+            double nz = detached != null ? detached.z : sz;
+            if (!isMounted(i)) {
+                SceneMetadataCodec.appendMovePackets(entityIds[i], nx, ny, nz, syaw, spitch, shead, null, true, true, spec, out);
+            }
+            out.add(SceneMetadataCodec.buildMetadataPacket(entityIds[i], spec));
+        }
+        mounts.appendSpawnMounts(out);
+    }
+
+    void appendSingleNodeSpawn(
+            int i, int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes,
+            double sx, double sy, double sz, float syaw, float spitch, float shead,
+            List<Packet<? super ClientGamePacketListener>> out
+    ) {
+        Vec3 detached = detachedPositionOf(i);
+        double nx = detached != null ? detached.x : sx;
+        double ny = detached != null ? detached.y : sy;
+        double nz = detached != null ? detached.z : sz;
+        SceneMetadataCodec.appendSpawnPackets(entityIds[i], entityUuids[i], nx, ny, nz, syaw, spitch, shead, nodes.get(i), out);
     }
 
     List<Packet<? super ClientGamePacketListener>> buildShowNodeBatch(
-            int index, int[] entityIds, UUID[] entityUuids, SceneSpec[] nodes,
+            int index, int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes,
             double sx, double sy, double sz, float syaw, float spitch, float shead
     ) {
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(5);
@@ -104,23 +124,27 @@ final class SceneNodeLayout {
     }
 
     List<Packet<? super ClientGamePacketListener>> buildMoveBatch(
-            int[] entityIds, SceneSpec[] nodes, double x, double y, double z,
+            int[] entityIds, AtomicReferenceArray<SceneSpec> nodes, double x, double y, double z,
             float yaw, float pitch, float headYaw, @Nullable VecDelta delta,
             boolean bodyRotChanged, boolean headRotChanged
     ) {
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length + 1);
-        for (int i = 0; i < nodes.length; i++) {
+        int count = nodes.length();
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(count + 1);
+        for (int i = 0; i < count; i++) {
             if (!isSkippedByAnchorMove(i)) {
-                SceneMetadataCodec.appendMovePackets(entityIds[i], x, y, z, yaw, pitch, headYaw, delta, bodyRotChanged, headRotChanged, nodes[i], batch);
+                SceneMetadataCodec.appendMovePackets(entityIds[i], x, y, z, yaw, pitch, headYaw, delta, bodyRotChanged, headRotChanged, nodes.get(i), batch);
             }
         }
         return batch;
     }
 
-    List<Packet<? super ClientGamePacketListener>> buildHeadBatch(int[] entityIds, SceneSpec[] nodes, float headYaw) {
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(nodes.length);
-        for (int i = 0; i < nodes.length; i++) {
-            if (!isHidden(i) && SceneActorCodec.hasHeadRotation(nodes[i])) {
+    List<Packet<? super ClientGamePacketListener>> buildHeadBatch(
+            int[] entityIds, AtomicReferenceArray<SceneSpec> nodes, float headYaw
+    ) {
+        int count = nodes.length();
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            if (!isHidden(i) && SceneActorCodec.hasHeadRotation(nodes.get(i))) {
                 batch.add(SceneMetadataCodec.buildRotateHeadPacket(entityIds[i], headYaw));
             }
         }
@@ -169,19 +193,19 @@ final class SceneNodeLayout {
         long qdx = codec.encodeX(target), qdy = codec.encodeY(target), qdz = codec.encodeZ(target);
         boolean wasDetached = isDetached(index);
         if (qdx == 0L && qdy == 0L && qdz == 0L) {
-            if (!wasDetached) publishDetached(index, new NodePos(anchorX, anchorY, anchorZ));
+            if (!wasDetached) publishDetached(index, new Vec3(anchorX, anchorY, anchorZ));
             return null;
         }
         VecDelta delta = codec.tryEncode(target);
         if (delta != null) {
             Vec3 q = codec.decode(qdx, qdy, qdz);
             codec.setBase(q);
-            publishDetached(index, new NodePos(q.x, q.y, q.z));
+            publishDetached(index, q);
             return isHidden(index) ? null
                     : SceneMetadataCodec.buildStepPacket(entityId, q.x, q.y, q.z, 0.0F, 0.0F, delta, false, spec.localOffset());
         }
         codec.setBase(target);
-        publishDetached(index, new NodePos(nextX, nextY, nextZ));
+        publishDetached(index, target);
         return isHidden(index) ? null
                 : SceneMetadataCodec.buildMovePacket(entityId, nextX, nextY, nextZ, 0.0F, 0.0F, spec.localOffset());
     }
@@ -204,17 +228,17 @@ final class SceneNodeLayout {
         VecDeltaCodec codec = nodeCodecs[index];
         if (codec == null) {
             codec = new VecDeltaCodec();
-            NodePos existing = detachedPositionOf(index);
-            codec.setBase(existing != null ? new Vec3(existing.x, existing.y, existing.z) : new Vec3(anchorX, anchorY, anchorZ));
+            Vec3 existing = detachedPositionOf(index);
+            codec.setBase(existing != null ? existing : new Vec3(anchorX, anchorY, anchorZ));
             nodeCodecs[index] = codec;
         }
         return codec;
     }
 
-    private void publishDetached(int index, NodePos pos) {
-        NodePos[] arr = this.detachedPositions;
+    private void publishDetached(int index, Vec3 pos) {
+        Vec3[] arr = this.detachedPositions;
         if (arr == null) {
-            arr = new NodePos[nodeCount];
+            arr = new Vec3[nodeCount];
             this.detachedPositions = arr;
         }
         arr[index] = pos;

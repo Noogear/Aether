@@ -241,6 +241,14 @@ public final class PlayerSpatialService implements AutoCloseable {
         }
 
         @Override
+        public void onPlayerInput(UUID playerId, byte inputFlags, boolean jumpEdge) {
+            PlayerSpatialRecord rec = records.get(playerId);
+            if (rec != null && !rec.disconnected) {
+                rec.updateInput(inputFlags, jumpEdge);
+            }
+        }
+
+        @Override
         public void onPlayerDisconnected(UUID playerId) {
             PlayerSpatialRecord removed = records.remove(playerId);
             if (removed != null) {

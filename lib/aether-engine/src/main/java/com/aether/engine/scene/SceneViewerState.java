@@ -2,12 +2,16 @@ package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -64,15 +68,60 @@ final class SceneViewerState {
         return viewers.remove(playerId) != null;
     }
 
-    boolean tryAdd(AtomicBoolean alive, UUID playerId, Player player, @Nullable Connection connection) {
-        if (!alive.get()) return false;
-        ManagedScene.ViewerEntry entry = new ManagedScene.ViewerEntry(playerId, player, connection);
-        if (viewers.putIfAbsent(playerId, entry) != null) return false;
+    record PendingUnpinned(ManagedScene scene, ManagedScene.ViewerEntry entry, long epochBefore) {}
+
+    static final class ClaimBatch {
+        final List<Packet<? super ClientGamePacketListener>> spawnBatch = new ArrayList<>(4);
+        @Nullable List<PendingUnpinned> unpinned;
+
+        void claimLocal(ManagedScene scene, UUID playerId, Set<ManagedScene> visibleScenes, Player player, @Nullable Connection conn) {
+            boolean pinnedLocal = scene.ownerShard() != null;
+            long epochBefore = pinnedLocal ? 0L : scene.mutationEpoch();
+            ManagedScene.ViewerEntry entry = scene.tryAddViewer(playerId, player, conn, pinnedLocal);
+            if (entry == null) return;
+            visibleScenes.add(scene);
+            scene.appendSpawnPackets(spawnBatch);
+            if (!pinnedLocal) {
+                if (unpinned == null) unpinned = new ArrayList<>(2);
+                unpinned.add(new PendingUnpinned(scene, entry, epochBefore));
+            }
+        }
+    }
+
+    static @Nullable List<Packet<? super ClientGamePacketListener>> finalizeUnpinnedSpawns(
+            UUID playerId, Set<ManagedScene> visibleScenes, List<PendingUnpinned> unpinned
+    ) {
+        if (unpinned.isEmpty()) return null;
+        List<Packet<? super ClientGamePacketListener>> resync = null;
+        for (int i = 0, n = unpinned.size(); i < n; i++) {
+            PendingUnpinned p = unpinned.get(i);
+            if (!p.scene().isAlive()) {
+                visibleScenes.remove(p.scene());
+                p.scene().viewers().remove(playerId);
+                if (resync == null) resync = new ArrayList<>(4);
+                resync.add(new ClientboundRemoveEntitiesPacket(p.scene().rawEntityIds()));
+                continue;
+            }
+            p.entry().markReady();
+            if (p.scene().mutationEpoch() != p.epochBefore()) {
+                if (resync == null) resync = new ArrayList<>(4);
+                p.scene().appendResyncPackets(resync);
+            }
+        }
+        return resync;
+    }
+
+    ManagedScene.@Nullable ViewerEntry tryAdd(
+            AtomicBoolean alive, UUID playerId, Player player, @Nullable Connection connection, boolean initiallyReady
+    ) {
+        if (!alive.get()) return null;
+        ManagedScene.ViewerEntry entry = new ManagedScene.ViewerEntry(playerId, player, connection, initiallyReady);
+        if (viewers.putIfAbsent(playerId, entry) != null) return null;
         if (!alive.get()) {
             viewers.remove(playerId, entry);
-            return false;
+            return null;
         }
-        return true;
+        return entry;
     }
 
     List<ManagedScene.ViewerEntry> drainAll() {
