@@ -82,6 +82,13 @@ public final class AetherScheduler {
         entity.getScheduler().run(owner, ignored -> task.run(), retired);
     }
 
+    /** Always schedules {@code task} for the next entity tick (never runs inline; safe inside container close hooks). */
+    public void deferOnEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
+        Objects.requireNonNull(entity, "entity");
+        Objects.requireNonNull(task, "task");
+        entity.getScheduler().runDelayed(owner, ignored -> task.run(), retired, 1L);
+    }
+
     public Registration runGlobalRepeating(long initialDelayTicks, long periodTicks, Runnable task) {
         Objects.requireNonNull(task, "task");
         ScheduledTask handle = Bukkit.getGlobalRegionScheduler().runAtFixedRate(

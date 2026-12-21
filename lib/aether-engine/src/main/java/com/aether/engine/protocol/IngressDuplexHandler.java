@@ -3,6 +3,7 @@ package com.aether.engine.protocol;
 import ca.spottedleaf.concurrentutil.map.concurrent.ints.ConcurrentChainedInt2ObjectHashTable;
 import com.aether.core.contract.ThreadContracts.NettyThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.ContainerClickRing;
 import com.aether.engine.internal.PlayerPacketObserver;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -18,6 +19,7 @@ import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.CommonPlayerSpawnInfo;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
@@ -56,6 +58,7 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     private final @Nullable Connection connection;
     private final @Nullable UUID fixedPlayerId;
     private final @Nullable Player fixedPlayer;
+    private final ContainerClickRing clickRing = new ContainerClickRing();
     private @Nullable UUID cachedPlayerId;
     private @Nullable Player cachedPlayer;
     private @Nullable UUID lastWorldId;
@@ -70,15 +73,14 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
             @Nullable Connection connection, @Nullable UUID fixedPlayerId,
             @Nullable Player fixedPlayer, @Nullable UUID initialWorldId
     ) {
-        this.loops = loops;
-        this.routes = routes;
-        this.observerSupplier = observerSupplier;
-        this.connection = connection;
-        this.fixedPlayerId = fixedPlayerId;
-        this.fixedPlayer = fixedPlayer;
-        this.cachedPlayerId = fixedPlayerId;
-        this.cachedPlayer = fixedPlayer;
-        this.lastWorldId = initialWorldId;
+        this.loops = loops; this.routes = routes; this.observerSupplier = observerSupplier;
+        this.connection = connection; this.fixedPlayerId = fixedPlayerId; this.fixedPlayer = fixedPlayer;
+        this.cachedPlayerId = fixedPlayerId; this.cachedPlayer = fixedPlayer; this.lastWorldId = initialWorldId;
+    }
+
+    @Override
+    public void handlerAdded(ChannelHandlerContext ctx) {
+        ctx.channel().attr(ContainerClickRing.CHANNEL_KEY).set(clickRing);
     }
 
     @Override
@@ -143,6 +145,10 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
                     Vec3 pos = ((ServerboundMoveVehiclePacket) msg).movingTo().position();
                     observePosition(observer, pos.x, pos.y, pos.z, false);
                 }
+            }
+            case IN_CONTAINER_CLICK -> {
+                ServerboundContainerClickPacket click = (ServerboundContainerClickPacket) msg;
+                clickRing.record(click.containerId(), click.slotNum(), click.buttonNum(), click.stateId());
             }
         }
         return false;
@@ -212,13 +218,9 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     }
 
     private void resetCachedCoords() {
-        this.lastX = Double.NaN;
-        this.lastY = Double.NaN;
-        this.lastZ = Double.NaN;
-        this.lastNotifiedX = Double.NaN;
-        this.lastNotifiedZ = Double.NaN;
-        this.lastNotifiedCx = Integer.MIN_VALUE;
-        this.lastNotifiedCz = Integer.MIN_VALUE;
+        this.lastX = Double.NaN; this.lastY = Double.NaN; this.lastZ = Double.NaN;
+        this.lastNotifiedX = Double.NaN; this.lastNotifiedZ = Double.NaN;
+        this.lastNotifiedCx = Integer.MIN_VALUE; this.lastNotifiedCz = Integer.MIN_VALUE;
     }
 
     private void observeTeleport(PlayerPacketObserver observer, ClientboundPlayerPositionPacket tp) {

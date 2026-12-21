@@ -42,6 +42,22 @@ public final class AetherServiceHub {
         return SHARED.get();
     }
 
+    /** Convenience lookup resolving a shared service from the root container when installed. */
+    public static <T> @Nullable T find(Class<T> type) {
+        AetherServiceHub hub = SHARED.get();
+        return hub == null ? null : hub.rootContainer.find(type).orElse(null);
+    }
+
+    /** Convenience lookup requiring a shared service from the installed root container. */
+    public static <T> T require(Class<T> type) {
+        AetherServiceHub hub = SHARED.get();
+        if (hub == null) {
+            throw new IllegalStateException("AetherServiceHub is not installed (cannot resolve " + type.getName() + ")");
+        }
+        return hub.rootContainer.find(type)
+                .orElseThrow(() -> new IllegalStateException("Service not registered: " + type.getName()));
+    }
+
     public Plugin hostPlugin() {
         return hostPlugin;
     }

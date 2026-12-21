@@ -1,0 +1,86 @@
+package com.aether.engine.ui.menu;
+
+import com.aether.engine.runtime.AetherScheduler;
+import org.bukkit.inventory.ItemStack;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.function.Consumer;
+
+/**
+ * Single-flight asynchronous slot renderer.
+ * Displays a placeholder immediately, executes the async render off-tick, discards stale
+ * completions via per-slot generation tokens after page flips or menu closure, and applies
+ * the resolved {@link ItemStack} safely on the viewer's entity tick thread.
+ */
+final class AsyncSlotController {
+
+    interface EntityDispatch {
+        void run(Runnable task);
+    }
+
+    private final MenuSession session;
+    private final EntityDispatch dispatch;
+    private final AtomicLongArray generations;
+
+    AsyncSlotController(MenuSession session, AetherScheduler scheduler) {
+        this(session, task -> scheduler.runOnEntity(session.viewer(), task, null));
+    }
+
+    AsyncSlotController(MenuSession session, EntityDispatch dispatch) {
+        this.session = Objects.requireNonNull(session, "session");
+        this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
+        this.generations = new AtomicLongArray(session.size());
+    }
+
+    /** Invalidates any in-flight async completion targeting {@code slot}. */
+    void invalidate(int slot) {
+        if (slot >= 0 && slot < generations.length()) {
+            generations.incrementAndGet(slot);
+        }
+    }
+
+    /** Invalidates all in-flight completions across the entire session (e.g., on page flip or close). */
+    void invalidateAll() {
+        for (int i = 0, n = generations.length(); i < n; i++) {
+            generations.incrementAndGet(i);
+        }
+    }
+
+    /**
+     * Immediately places {@code placeholder} into {@code slot} (preserving or setting {@code onClick})
+     * and binds {@code future} so its completion updates {@code slot} only if still current and open.
+     */
+    void renderAsync(
+            int slot,
+            @Nullable ItemStack placeholder,
+            CompletableFuture<@Nullable ItemStack> future,
+            @Nullable Consumer<MenuClick> onClick,
+            boolean updateHandler
+    ) {
+        Objects.requireNonNull(future, "future");
+        if (session.isClosed() || slot < 0 || slot >= generations.length()) {
+            return;
+        }
+        long token = generations.incrementAndGet(slot);
+        if (updateHandler) {
+            session.setSlot(slot, placeholder, onClick);
+        } else {
+            session.updateSlot(slot, placeholder);
+        }
+        future.whenComplete((resolved, error) -> {
+            if (error != null || session.isClosed() || generations.get(slot) != token) {
+                return;
+            }
+            dispatch.run(() -> {
+                if (session.isClosed() || generations.get(slot) != token) {
+                    return;
+                }
+                session.updateSlot(slot, resolved);
+                session.broadcastChanges();
+            });
+        });
+    }
+}

@@ -1,0 +1,290 @@
+package com.aether.engine.ui.inventory;
+
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.item.ItemMatcher;
+import net.minecraft.world.item.ItemStack;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+/**
+ * Folia-safe, multi-viewer transactional virtual inventory decoupled from any specific UI layer
+ * via {@link VirtualInventoryViewer}. Supports atomic slot interactions ({@link #applySlotClick}),
+ * CAS updates ({@link #replaceIfUnchanged}), anti-dupe viewer freeze ({@link #invalidateAndFreeze}),
+ * suction deposits, and native Paper binary persistence with zero network IO inside locks ({@code CONC-04}).
+ */
+@ThreadSafe
+public final class SharedVirtualInventory {
+
+    /** Supported atomic click operations against a single virtual slot. */
+    public enum SlotClickKind { LEFT, RIGHT, DROP_ONE, DROP_ALL }
+
+    /** Immutable outcome of an atomic {@link #applySlotClick} operation. */
+    public record SlotClickResult(
+            boolean changed, org.bukkit.inventory.@Nullable ItemStack newSlotItem,
+            org.bukkit.inventory.@Nullable ItemStack newCarried, org.bukkit.inventory.@Nullable ItemStack droppedItem
+    ) {}
+
+    private final ReentrantLock lock = new ReentrantLock();
+    private final ItemStack[] slots;
+    private final int maxStackSize;
+    private final @Nullable Predicate<org.bukkit.inventory.ItemStack> filter;
+    private final Set<VirtualInventoryViewer> viewers = ConcurrentHashMap.newKeySet();
+    private final AtomicLong revision = new AtomicLong();
+    private volatile boolean frozen;
+    private volatile @Nullable Consumer<SharedVirtualInventory> changeListener;
+
+    public SharedVirtualInventory(int size) { this(size, 64, null); }
+
+    public SharedVirtualInventory(int size, int maxStackSize, @Nullable Predicate<org.bukkit.inventory.ItemStack> filter) {
+        if (size < 1 || size > 54) throw new IllegalArgumentException("SharedVirtualInventory size must be 1..54: " + size);
+        this.slots = new ItemStack[size];
+        Arrays.fill(this.slots, ItemStack.EMPTY);
+        this.maxStackSize = Math.max(1, Math.min(99, maxStackSize));
+        this.filter = filter;
+    }
+
+    public int size() { return slots.length; }
+    public int maxStackSize() { return maxStackSize; }
+    public long revision() { return revision.get(); }
+    public int viewerCount() { return viewers.size(); }
+    public boolean isFrozen() { return frozen; }
+    public SharedVirtualInventory onChange(@Nullable Consumer<SharedVirtualInventory> listener) { this.changeListener = listener; return this; }
+
+    /** Registers a viewer observer; closing the returned registration detaches it cleanly. */
+    public Registration addViewer(VirtualInventoryViewer viewer) {
+        Objects.requireNonNull(viewer, "viewer");
+        boolean notifyFrozen = false;
+        lock.lock();
+        try {
+            if (frozen) notifyFrozen = true; else viewers.add(viewer);
+        } finally { lock.unlock(); }
+        if (notifyFrozen) viewer.onInventoryFrozen();
+        return () -> viewers.remove(viewer);
+    }
+
+    /** Returns a detached Bukkit snapshot of slots {@code [offset, offset + length)}. */
+    public org.bukkit.inventory.@Nullable ItemStack[] snapshotSlice(int offset, int length) {
+        if (offset < 0 || length < 0 || offset + length > slots.length) {
+            throw new IndexOutOfBoundsException("Slice [" + offset + ", +" + length + ") out of bounds for " + slots.length);
+        }
+        org.bukkit.inventory.@Nullable ItemStack[] copy = new org.bukkit.inventory.ItemStack[length];
+        lock.lock();
+        try {
+            for (int i = 0; i < length; i++) copy[i] = SharedInventoryClickOps.toBukkitOrNull(slots[offset + i]);
+        } finally { lock.unlock(); }
+        return copy;
+    }
+
+    public org.bukkit.inventory.@Nullable ItemStack getItem(int slot) {
+        checkSlot(slot);
+        lock.lock();
+        try { return SharedInventoryClickOps.toBukkitOrNull(slots[slot]); } finally { lock.unlock(); }
+    }
+
+    public void setItem(int slot, org.bukkit.inventory.@Nullable ItemStack item) {
+        checkSlot(slot);
+        ItemStack nms = SharedInventoryClickOps.toNmsCopy(item);
+        lock.lock();
+        try {
+            if (frozen) return;
+            slots[slot] = nms;
+            revision.incrementAndGet();
+        } finally { lock.unlock(); }
+        notifySlotChanged(slot, nms, null);
+        fireChangeListener();
+    }
+
+    /** Atomic CAS slot update (e.g. tool durability tick without clobbering concurrent swaps). */
+    public boolean replaceIfUnchanged(
+            int slot, org.bukkit.inventory.@Nullable ItemStack expected, org.bukkit.inventory.@Nullable ItemStack replacement
+    ) {
+        checkSlot(slot);
+        ItemStack expNms = SharedInventoryClickOps.toNmsCopy(expected);
+        ItemStack repNms = SharedInventoryClickOps.toNmsCopy(replacement);
+        if (!replaceLocked(slot, expNms, repNms)) return false;
+        notifySlotChanged(slot, repNms, null);
+        fireChangeListener();
+        return true;
+    }
+
+    /** Executes an atomic viewer slot interaction under lock and broadcasts diffs to sibling viewers. */
+    public SlotClickResult applySlotClick(
+            int slot, org.bukkit.inventory.@Nullable ItemStack carried,
+            SlotClickKind kind, @Nullable VirtualInventoryViewer excludeViewer
+    ) {
+        checkSlot(slot);
+        Objects.requireNonNull(kind, "kind");
+        ItemStack nmsCarried = SharedInventoryClickOps.toNmsCopy(carried);
+        SharedInventoryClickOps.ClickDelta delta;
+        ItemStack broadcastCopy;
+        lock.lock();
+        try {
+            if (frozen) return new SlotClickResult(false, SharedInventoryClickOps.toBukkitOrNull(slots[slot]), carried, null);
+            delta = SharedInventoryClickOps.applyClick(slots, slot, nmsCarried, kind, maxStackSize, filter);
+            broadcastCopy = delta.changed() ? delta.newSlotItem().copy() : ItemStack.EMPTY;
+            if (delta.changed()) revision.incrementAndGet();
+        } finally { lock.unlock(); }
+        if (delta.changed()) { notifySlotChanged(slot, broadcastCopy, excludeViewer); fireChangeListener(); }
+        return new SlotClickResult(
+                delta.changed(), SharedInventoryClickOps.toBukkitOrNull(delta.newSlotItem()),
+                SharedInventoryClickOps.toBukkitOrNull(delta.newCarried()),
+                delta.droppedItem() != null ? SharedInventoryClickOps.toBukkitOrNull(delta.droppedItem()) : null
+        );
+    }
+
+    /** Atomically removes and returns the full stack in {@code slot} (for shift-click withdrawal). */
+    public org.bukkit.inventory.@Nullable ItemStack takeSlot(int slot, @Nullable VirtualInventoryViewer excludeViewer) {
+        checkSlot(slot);
+        ItemStack taken;
+        lock.lock();
+        try {
+            if (frozen || slots[slot].isEmpty()) return null;
+            taken = slots[slot];
+            slots[slot] = ItemStack.EMPTY;
+            revision.incrementAndGet();
+        } finally { lock.unlock(); }
+        notifySlotChanged(slot, ItemStack.EMPTY, excludeViewer);
+        fireChangeListener();
+        return SharedInventoryClickOps.toBukkitOrNull(taken);
+    }
+
+    /** Atomically freezes this inventory and notifies every attached viewer (anti-dupe teardown). */
+    public void invalidateAndFreeze() {
+        List<VirtualInventoryViewer> toNotify;
+        lock.lock();
+        try {
+            if (frozen) return;
+            frozen = true;
+            revision.incrementAndGet();
+            toNotify = new ArrayList<>(viewers);
+            viewers.clear();
+        } finally { lock.unlock(); }
+        for (int i = 0, n = toNotify.size(); i < n; i++) toNotify.get(i).onInventoryFrozen();
+    }
+
+    public int insert(org.bukkit.inventory.ItemStack stack) { return insert(stack, null); }
+    public int insert(org.bukkit.inventory.ItemStack stack, @Nullable VirtualInventoryViewer exclude) {
+        Objects.requireNonNull(stack, "stack");
+        return stack.isEmpty() ? 0 : insertAmount(stack, stack.getAmount(), exclude);
+    }
+
+    public int insertAmount(org.bukkit.inventory.ItemStack template, int amount) { return insertAmount(template, amount, null); }
+
+    public int insertAmount(org.bukkit.inventory.ItemStack template, int amount, @Nullable VirtualInventoryViewer exclude) {
+        Objects.requireNonNull(template, "template");
+        if (frozen || template.isEmpty() || amount <= 0) return Math.max(0, amount);
+        if (filter != null && !filter.test(template)) return amount;
+        return insertNmsInternal(SharedInventoryClickOps.toNmsCopy(template), amount, exclude);
+    }
+
+    public int extract(ItemMatcher matcher, int maxAmount, @Nullable Consumer<org.bukkit.inventory.ItemStack> sink) {
+        Objects.requireNonNull(matcher, "matcher");
+        if (frozen || maxAmount <= 0) return 0;
+        List<org.bukkit.inventory.ItemStack> extracted = sink == null ? null : new ArrayList<>(4);
+        List<int[]> dirtyIdx = new ArrayList<>(4);
+        List<ItemStack> dirtyVal = new ArrayList<>(4);
+        int taken;
+        lock.lock();
+        try {
+            if (frozen) return 0;
+            taken = SharedInventoryClickOps.extractMatching(slots, matcher, maxAmount, extracted, dirtyIdx, dirtyVal);
+            if (taken > 0) revision.incrementAndGet();
+        } finally { lock.unlock(); }
+        if (extracted != null && sink != null) {
+            for (int i = 0, n = extracted.size(); i < n; i++) sink.accept(extracted.get(i));
+        }
+        broadcastDirtyList(dirtyIdx, dirtyVal, null);
+        if (taken > 0) fireChangeListener();
+        return taken;
+    }
+
+    public int countMatching(ItemMatcher matcher) {
+        Objects.requireNonNull(matcher, "matcher");
+        lock.lock();
+        try {
+            int total = 0;
+            for (int i = 0; i < slots.length; i++) {
+                if (!slots[i].isEmpty() && matcher.matches(CraftItemStack.asBukkitMirror(slots[i]))) total += slots[i].getCount();
+            }
+            return total;
+        } finally { lock.unlock(); }
+    }
+
+    public byte[] serializeAsBytes() { return org.bukkit.inventory.ItemStack.serializeItemsAsBytes(snapshotSlice(0, slots.length)); }
+
+    public void loadFromBytes(byte[] bytes) {
+        Objects.requireNonNull(bytes, "bytes");
+        org.bukkit.inventory.ItemStack[] loaded = org.bukkit.inventory.ItemStack.deserializeItemsFromBytes(bytes);
+        ItemStack[] snapshot = new ItemStack[slots.length];
+        lock.lock();
+        try {
+            if (frozen) return;
+            for (int i = 0; i < slots.length; i++) {
+                slots[i] = SharedInventoryClickOps.toNmsCopy(i < loaded.length ? loaded[i] : null);
+                snapshot[i] = slots[i].copy();
+            }
+            revision.incrementAndGet();
+        } finally { lock.unlock(); }
+        for (int i = 0; i < snapshot.length; i++) notifySlotChanged(i, snapshot[i], null);
+        fireChangeListener();
+    }
+
+    int insertNmsForTest(ItemStack nmsTemplate, int amount) { return insertNmsInternal(nmsTemplate, amount, null); }
+    boolean replaceNmsForTest(int slot, ItemStack expected, ItemStack replacement) { return replaceLocked(slot, expected, replacement); }
+    ItemStack getNmsForTest(int slot) { lock.lock(); try { return slots[slot].copy(); } finally { lock.unlock(); } }
+
+    private boolean replaceLocked(int slot, ItemStack expected, ItemStack replacement) {
+        lock.lock();
+        try {
+            if (frozen || !SharedInventoryClickOps.exactMatch(slots[slot], expected)) return false;
+            slots[slot] = replacement.copy();
+            revision.incrementAndGet();
+            return true;
+        } finally { lock.unlock(); }
+    }
+
+    private int insertNmsInternal(ItemStack template, int amount, @Nullable VirtualInventoryViewer exclude) {
+        int cap = SharedInventoryClickOps.effectiveCap(template, maxStackSize);
+        List<int[]> dirtyIndices = new ArrayList<>(4);
+        List<ItemStack> dirtyValues = new ArrayList<>(4);
+        int remaining;
+        lock.lock();
+        try {
+            if (frozen) return amount;
+            remaining = SharedInventoryClickOps.mergePartial(slots, template, amount, cap, dirtyIndices, dirtyValues);
+            remaining = SharedInventoryClickOps.fillEmpty(slots, template, remaining, cap, dirtyIndices, dirtyValues);
+            if (!dirtyIndices.isEmpty()) revision.incrementAndGet();
+        } finally { lock.unlock(); }
+        broadcastDirtyList(dirtyIndices, dirtyValues, exclude);
+        if (!dirtyIndices.isEmpty()) fireChangeListener();
+        return remaining;
+    }
+
+    private void broadcastDirtyList(List<int[]> indices, List<ItemStack> values, @Nullable VirtualInventoryViewer exclude) {
+        for (int i = 0, n = indices.size(); i < n; i++) notifySlotChanged(indices.get(i)[0], values.get(i), exclude);
+    }
+
+    private void notifySlotChanged(int virtualSlot, ItemStack nmsCopy, @Nullable VirtualInventoryViewer exclude) {
+        if (viewers.isEmpty()) return;
+        for (VirtualInventoryViewer viewer : viewers) {
+            if (viewer == exclude) continue;
+            if (!viewer.isActive()) { viewers.remove(viewer); continue; }
+            viewer.onSlotChanged(virtualSlot, SharedInventoryClickOps.toBukkitOrNull(nmsCopy));
+        }
+    }
+
+    private void fireChangeListener() { Consumer<SharedVirtualInventory> l = this.changeListener; if (l != null) l.accept(this); }
+    private void checkSlot(int slot) { if (slot < 0 || slot >= slots.length) throw new IndexOutOfBoundsException("Slot " + slot + " out of bounds for size " + slots.length); }
+}

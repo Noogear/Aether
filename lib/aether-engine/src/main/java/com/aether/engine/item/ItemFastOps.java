@@ -62,7 +62,7 @@ public final class ItemFastOps {
     }
 
     public static boolean isCraftEngineEnabled() {
-        return Bukkit.getPluginManager().isPluginEnabled("CraftEngine");
+        return Bukkit.getServer() != null && Bukkit.getPluginManager().isPluginEnabled("CraftEngine");
     }
 
     private static net.minecraft.world.item.ItemStack unwrapOrCopy(ItemStack stack) {

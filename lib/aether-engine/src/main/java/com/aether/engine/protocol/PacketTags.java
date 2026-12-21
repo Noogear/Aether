@@ -8,6 +8,7 @@ import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundStartConfigurationPacket;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
@@ -18,7 +19,7 @@ import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
  */
 final class PacketTags {
 
-    static final int IN_PASS = 0, IN_INTERACT = 1, IN_ATTACK = 2, IN_MOVE = 3, IN_VEHICLE = 4;
+    static final int IN_PASS = 0, IN_INTERACT = 1, IN_ATTACK = 2, IN_MOVE = 3, IN_VEHICLE = 4, IN_CONTAINER_CLICK = 5;
     static final int OUT_PASS = 0, OUT_BUNDLE = 1, OUT_CHUNK = 2, OUT_FORGET = 3,
             OUT_RESPAWN = 4, OUT_LOGIN = 5, OUT_POS = 6, OUT_CONFIG = 7;
 
@@ -29,6 +30,7 @@ final class PacketTags {
             if (ServerboundInteractPacket.class.isAssignableFrom(type)) return IN_INTERACT;
             if (ServerboundAttackPacket.class.isAssignableFrom(type)) return IN_ATTACK;
             if (ServerboundMoveVehiclePacket.class.isAssignableFrom(type)) return IN_VEHICLE;
+            if (ServerboundContainerClickPacket.class.isAssignableFrom(type)) return IN_CONTAINER_CLICK;
             return IN_PASS;
         }
     };

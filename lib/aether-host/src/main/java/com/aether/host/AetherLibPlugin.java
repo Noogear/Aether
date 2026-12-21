@@ -9,17 +9,24 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.scene.ParticleFx;
 import com.aether.engine.scene.SceneEngine;
+import com.aether.engine.spatial.PlayerSpatialListener;
 import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.engine.ui.hud.HudArbitrator;
+import com.aether.engine.ui.view.MenuExtensionRegistry;
+import com.aether.engine.ui.view.MenuRefreshBus;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.gameplay.command.AetherBrigadier;
+import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.hook.ExternalHooks;
 import io.papermc.paper.command.brigadier.Commands;
 import org.bukkit.Bukkit;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Single deployable AetherLib host plugin installing {@link AetherServiceHub} and exporting
@@ -72,13 +79,25 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.register(SceneEngine.class, scenes);
             ctx.register(ParticleFx.class, new ParticleFx(transport));
             ctx.register(WorldEditEngine.class, new WorldEditEngine(scheduler(), transport));
-
+            registerHudAndGameplayServices(ctx, spatial);
             registerAdminCommands(loops);
-            getSLF4JLogger().info(
-                    "AetherLib V3 host online (engine shards={}, hooks={})",
-                    loops.workerCount(),
-                    formatHookSummary()
-            );
+            getSLF4JLogger().info("AetherLib V3 host online (engine shards={}, hooks={})", loops.workerCount(), formatHookSummary());
+        }
+
+        private void registerHudAndGameplayServices(ComponentContext ctx, PlayerSpatialService spatial) {
+            ctx.register(AetherScheduler.class, scheduler());
+            HudArbitrator hud = ctx.scope().own(new HudArbitrator());
+            hud.start(scheduler());
+            ctx.scope().own(spatial.addListener(new PlayerSpatialListener() {
+                @Override
+                public void onDisconnected(UUID playerId) {
+                    hud.onPlayerQuit(playerId);
+                }
+            }));
+            ctx.register(HudArbitrator.class, hud);
+            ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
+            ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
+            ctx.register(CooldownStore.class, new CooldownStore());
         }
     }
 

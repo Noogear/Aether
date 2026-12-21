@@ -1,0 +1,114 @@
+package com.aether.gameplay.common;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class GameplayCommonTest {
+
+    @Test
+    void cooldownStoreHandlesSimpleCooldownsAndMonotonicExpiry() {
+        AtomicLong clock = new AtomicLong(10_000_000_000L);
+        CooldownStore store = new CooldownStore(64, clock::get);
+        UUID player = UUID.randomUUID();
+
+        assertFalse(store.isOnCooldown(player, "heal"));
+        assertEquals(0L, store.remainingMillis(player, "heal"));
+
+        assertTrue(store.tryAcquire(player, "heal", Duration.ofMillis(2500)));
+        assertFalse(store.tryAcquire(player, "heal", Duration.ofMillis(2500)));
+        assertTrue(store.isOnCooldown(player, "heal"));
+        assertEquals(2500L, store.remainingMillis(player, "heal"));
+
+        clock.addAndGet(1_200_000_000L);
+        assertEquals(1300L, store.remainingMillis(player, "heal"));
+
+        clock.addAndGet(1_300_000_000L);
+        assertFalse(store.isOnCooldown(player, "heal"));
+        assertTrue(store.tryAcquire(player, "heal", Duration.ofSeconds(1)));
+
+        store.reset(player, "heal");
+        assertFalse(store.isOnCooldown(player, "heal"));
+
+        // Long 6-hour cooldown must stay alive without premature eviction or nanosecond overflow
+        assertTrue(store.tryAcquire(player, "daily_kit", Duration.ofHours(6)));
+        clock.addAndGet(Duration.ofHours(2).toNanos());
+        assertTrue(store.isOnCooldown(player, "daily_kit"));
+        assertEquals(Duration.ofHours(4).toMillis(), store.remainingMillis(player, "daily_kit"));
+    }
+
+    @Test
+    void cooldownStorePreservesFractionalChargeProgressAcrossConsumptions() {
+        AtomicLong clock = new AtomicLong(5_000_000_000L);
+        CooldownStore store = new CooldownStore(64, clock::get);
+        UUID player = UUID.randomUUID();
+        Duration period = Duration.ofSeconds(4);
+
+        assertEquals(3, store.availableCharges(player, "dash", 3, period));
+
+        // Consume first charge -> 2 left, recharge clock starts at t=0
+        CooldownStore.ChargeResult r1 = store.tryConsumeCharge(player, "dash", 3, period);
+        assertTrue(r1.acquired());
+        assertEquals(2, r1.remainingCharges());
+        assertEquals(4000L, r1.nextRechargeMillis());
+
+        // Advance 2 seconds (halfway to recharge) and consume 2nd charge -> fractional progress preserved
+        clock.addAndGet(2_000_000_000L);
+        CooldownStore.ChargeResult r2 = store.tryConsumeCharge(player, "dash", 3, period);
+        assertTrue(r2.acquired());
+        assertEquals(1, r2.remainingCharges());
+        assertEquals(2000L, r2.nextRechargeMillis());
+
+        // Consume 3rd -> empty, still only 2s left until next charge
+        CooldownStore.ChargeResult r3 = store.tryConsumeCharge(player, "dash", 3, period);
+        assertTrue(r3.acquired());
+        assertEquals(0, r3.remainingCharges());
+        assertEquals(2000L, r3.nextRechargeMillis());
+
+        // 4th fails while empty
+        CooldownStore.ChargeResult r4 = store.tryConsumeCharge(player, "dash", 3, period);
+        assertFalse(r4.acquired());
+        assertEquals(0, r4.remainingCharges());
+
+        // Advance remaining 2 seconds -> regains 1 charge
+        clock.addAndGet(2_000_000_000L);
+        assertEquals(1, store.availableCharges(player, "dash", 3, period));
+    }
+
+    @Test
+    void batchedPlayerNotifierMergesNumericEventsAndFlushesOnce() {
+        List<String> delivered = new ArrayList<>();
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+
+        try (BatchedPlayerNotifier<BatchedPlayerNotifier.NumericSummary> notifier = BatchedPlayerNotifier.numeric(
+                s -> Component.text("items=" + s.count() + ",coins=" + s.amount() + ",batches=" + s.batches()),
+                (id, msg) -> delivered.add(id + ":" + PlainTextComponentSerializer.plainText().serialize(msg))
+        )) {
+            notifier.record(p1, BatchedPlayerNotifier.NumericSummary.of(32, 100));
+            notifier.record(p1, BatchedPlayerNotifier.NumericSummary.of(64, 250));
+            notifier.record(p2, BatchedPlayerNotifier.NumericSummary.of(10, 50));
+            assertEquals(2, notifier.pendingPlayerCount());
+
+            assertEquals(2, notifier.flushAll());
+            assertEquals(0, notifier.pendingPlayerCount());
+            assertTrue(delivered.contains(p1 + ":items=96,coins=350,batches=2"));
+            assertTrue(delivered.contains(p2 + ":items=10,coins=50,batches=1"));
+
+            // Quit cleanup drops pending when deliverPending=false
+            notifier.record(p1, BatchedPlayerNotifier.NumericSummary.of(5, 10));
+            notifier.onPlayerQuit(p1, false);
+            assertEquals(0, notifier.pendingPlayerCount());
+        }
+    }
+}

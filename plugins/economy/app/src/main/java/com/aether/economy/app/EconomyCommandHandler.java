@@ -2,7 +2,7 @@ package com.aether.economy.app;
 
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.TextTags;
-import com.aether.engine.ui.QuickDialogs;
+import com.aether.engine.ui.dialog.QuickDialogs;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencySpec;
@@ -177,8 +177,7 @@ final class EconomyCommandHandler {
     private int dispatchPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
         long threshold = configSupplier.get().payConfirmThresholdMinor();
         if (threshold > 0L && gross >= threshold) {
-            QuickDialogs.showConfirm(
-                    sender,
+            sender.showDialog(QuickDialogs.confirm(
                     messages.render("pay.confirm-title"),
                     List.of(messages.render("pay.confirm-body",
                             TextTags.of("target", targetName, "amount", spec.format(gross), "tax", spec.format(tax), "net", spec.format(gross - tax)))),
@@ -192,7 +191,7 @@ final class EconomyCommandHandler {
                         }
                         commitPay(sender, targetId, targetName, spec, gross, tax);
                     }
-            );
+            ));
             return 1;
         }
         return commitPay(sender, targetId, targetName, spec, gross, tax);

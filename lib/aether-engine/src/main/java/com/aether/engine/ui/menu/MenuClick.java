@@ -1,4 +1,4 @@
-package com.aether.engine.ui;
+package com.aether.engine.ui.menu;
 
 import org.bukkit.entity.Player;
 
@@ -17,15 +17,7 @@ public record MenuClick(
         boolean topInventory
 ) {
     public enum Action {
-        LEFT,
-        RIGHT,
-        SHIFT_LEFT,
-        SHIFT_RIGHT,
-        MIDDLE,
-        HOTBAR_SWAP,
-        DROP,
-        DOUBLE_CLICK,
-        OTHER
+        LEFT, RIGHT, SHIFT_LEFT, SHIFT_RIGHT, MIDDLE, HOTBAR_SWAP, DROP, DOUBLE_CLICK, OTHER
     }
 
     public MenuClick {

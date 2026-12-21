@@ -4,8 +4,10 @@ import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import com.aether.core.arch.BytecodeArchGuard;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.internal.ContainerClickRing;
 import com.aether.engine.internal.PlayerPacketObserver;
-import com.aether.engine.ui.MenuScreen;
+import com.aether.engine.ui.menu.MenuScreen;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import net.kyori.adventure.text.Component;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -15,6 +17,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.PositionAndRotation;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
+import net.minecraft.network.HashedStack;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
@@ -23,12 +26,14 @@ import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundStartConfigurationPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.entity.Player;
@@ -65,6 +70,26 @@ final class AetherEngineVerificationTest {
     void enginePublicApiNeverLeaksNmsCraftBukkitOrMoonrise() {
         assertTrue(GUARD.classCount() >= 22);
         GUARD.assertNoPackageCycles("com.aether.engine");
+        GUARD.assertNoPackageCycles("com.aether.engine.ui");
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.hud", List.of(
+                "net.minecraft.", "org.bukkit.craftbukkit.", "ca.spottedleaf.moonrise.",
+                "com.aether.engine.ui.menu.", "com.aether.engine.ui.view.", "com.aether.engine.ui.inventory."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.dialog", List.of(
+                "net.minecraft.", "org.bukkit.craftbukkit.", "ca.spottedleaf.moonrise.",
+                "com.aether.engine.ui.menu.", "com.aether.engine.ui.view.", "com.aether.engine.ui.inventory."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.inventory", List.of(
+                "com.aether.engine.ui.menu.", "com.aether.engine.ui.view.",
+                "com.aether.engine.ui.hud.", "com.aether.engine.ui.dialog."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.menu", List.of(
+                "com.aether.engine.ui.view.", "com.aether.engine.ui.hud.", "com.aether.engine.ui.dialog."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.view", List.of(
+                "net.minecraft.", "org.bukkit.craftbukkit.", "ca.spottedleaf.moonrise.",
+                "com.aether.engine.ui.inventory."
+        ));
         GUARD.assertAllPackagesNullMarked();
         GUARD.assertNoMutableStaticFields();
         GUARD.assertPublicApiNeverExposesExcept("com.aether.engine.internal", List.of(
@@ -306,6 +331,13 @@ final class AetherEngineVerificationTest {
             // 5. Outbound StartConfiguration resets play session without dropping socket
             channel.writeOutbound(ClientboundStartConfigurationPacket.INSTANCE);
             assertEquals("disconnect:" + playerId, events.getLast());
+
+            // 5b. Inbound container click records exact 15-bit stateId in channel ContainerClickRing without swallowing
+            channel.writeInbound(new ServerboundContainerClickPacket(
+                    9, 42, (short) 13, (byte) 0, ContainerInput.PICKUP, Int2ObjectMaps.emptyMap(), HashedStack.EMPTY
+            ));
+            ContainerClickRing clickRing = channel.attr(ContainerClickRing.CHANNEL_KEY).get();
+            assertEquals(42, clickRing.consumeStateId(9, 13, 0));
 
             // 6. Channel disconnect fires automatic cleanup
             channel.finishAndReleaseAll();

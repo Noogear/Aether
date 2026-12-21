@@ -1,0 +1,161 @@
+package com.aether.gameplay.common;
+
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.ui.hud.HudArbitrator;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.BinaryOperator;
+import java.util.function.Function;
+
+/**
+ * Shared batched/throttled player notification aggregator replacing per-plugin {@code *SellNotifier*}
+ * and progress spam loops ({@code SINK-03}). Merges high-frequency per-player deltas lock-free via
+ * {@link ConcurrentHashMap#merge} and periodically delivers a single formatted Adventure {@link Component}
+ * to chat or {@link HudArbitrator}.
+ *
+ * @param <A> immutable per-player accumulated summary type
+ */
+@ThreadSafe
+public final class BatchedPlayerNotifier<A> implements AutoCloseable {
+
+    /** Ready-to-use immutable numeric batch summary (e.g. auto-sell item count + minor currency earned). */
+    public record NumericSummary(long count, long amount, int batches) {
+        public static NumericSummary of(long count, long amount) {
+            return new NumericSummary(count, amount, 1);
+        }
+
+        public NumericSummary merge(NumericSummary other) {
+            return new NumericSummary(
+                    Math.addExact(this.count, other.count),
+                    Math.addExact(this.amount, other.amount),
+                    this.batches + other.batches
+            );
+        }
+    }
+
+    private final BinaryOperator<A> merger;
+    private final Function<A, @Nullable Component> formatter;
+    private final BiConsumer<UUID, Component> delivery;
+    private final ConcurrentHashMap<UUID, A> pending = new ConcurrentHashMap<>();
+    private final AtomicReference<@Nullable Registration> flushTask = new AtomicReference<>();
+
+    public BatchedPlayerNotifier(
+            BinaryOperator<A> merger,
+            Function<A, @Nullable Component> formatter,
+            BiConsumer<UUID, Component> delivery
+    ) {
+        this.merger = Objects.requireNonNull(merger, "merger");
+        this.formatter = Objects.requireNonNull(formatter, "formatter");
+        this.delivery = Objects.requireNonNull(delivery, "delivery");
+    }
+
+    /** Convenience factory for numeric count+amount summaries (auto-sell, minion loot, XP gain). */
+    public static BatchedPlayerNotifier<NumericSummary> numeric(
+            Function<NumericSummary, @Nullable Component> formatter,
+            BiConsumer<UUID, Component> delivery
+    ) {
+        return new BatchedPlayerNotifier<>(NumericSummary::merge, formatter, delivery);
+    }
+
+    /** Delivery target sending formatted messages to the online player's chat. */
+    public static BiConsumer<UUID, Component> chatDelivery() {
+        return (playerId, message) -> {
+            Player player = Bukkit.getServer() == null ? null : Bukkit.getPlayer(playerId);
+            if (player != null) {
+                player.sendMessage(message);
+            }
+        };
+    }
+
+    /** Delivery target routing formatted notifications into {@link HudArbitrator}'s prioritized ActionBar. */
+    public static BiConsumer<UUID, Component> actionBarDelivery(
+            HudArbitrator hud,
+            Key sourceKey,
+            int priority,
+            long ttlMillis
+    ) {
+        Objects.requireNonNull(hud, "hud");
+        Objects.requireNonNull(sourceKey, "sourceKey");
+        return (playerId, message) -> hud.setActionBar(playerId, sourceKey, priority, message, ttlMillis);
+    }
+
+    /** Atomically records and merges a delta for {@code playerId} without blocking. */
+    public void record(UUID playerId, A delta) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(delta, "delta");
+        pending.merge(playerId, delta, merger);
+    }
+
+    /** Starts periodic asynchronous draining at {@code flushIntervalMs} via {@link AetherScheduler}. */
+    public void start(AetherScheduler scheduler, long flushIntervalMs) {
+        Objects.requireNonNull(scheduler, "scheduler");
+        long interval = Math.max(50L, flushIntervalMs);
+        Registration prev = flushTask.getAndSet(scheduler.runAsyncRepeating(interval, interval, this::flushAll));
+        if (prev != null) {
+            prev.close();
+        }
+    }
+
+    /** Drains all currently pending player summaries and delivers non-null formatted messages. */
+    public int flushAll() {
+        if (pending.isEmpty()) {
+            return 0;
+        }
+        int delivered = 0;
+        for (UUID playerId : pending.keySet()) {
+            if (flushPlayer(playerId)) {
+                delivered++;
+            }
+        }
+        return delivered;
+    }
+
+    /** Atomically drains and delivers any pending summary for a single player. */
+    public boolean flushPlayer(UUID playerId) {
+        Objects.requireNonNull(playerId, "playerId");
+        A summary = pending.remove(playerId);
+        if (summary == null) {
+            return false;
+        }
+        Component message = formatter.apply(summary);
+        if (message == null) {
+            return false;
+        }
+        delivery.accept(playerId, message);
+        return true;
+    }
+
+    /** Cleans up pending state on player disconnect, optionally delivering the final batch first. */
+    public void onPlayerQuit(UUID playerId, boolean deliverPending) {
+        Objects.requireNonNull(playerId, "playerId");
+        if (deliverPending) {
+            flushPlayer(playerId);
+        } else {
+            pending.remove(playerId);
+        }
+    }
+
+    public int pendingPlayerCount() {
+        return pending.size();
+    }
+
+    @Override
+    public void close() {
+        Registration prev = flushTask.getAndSet(null);
+        if (prev != null) {
+            prev.close();
+        }
+        pending.clear();
+    }
+}
