@@ -27,10 +27,8 @@ public final class YamlSection {
     private final Object2LongMap<String> packedSpans;
     private final boolean interpolated;
 
-    YamlSection(
-            Map<String, Object> raw, String sourceName, String pathPrefix,
-            Object2LongMap<String> packedSpans, boolean interpolated
-    ) {
+    YamlSection(Map<String, Object> raw, String sourceName, String pathPrefix,
+            Object2LongMap<String> packedSpans, boolean interpolated) {
         this.raw = Collections.unmodifiableMap(raw);
         this.sourceName = sourceName;
         this.pathPrefix = pathPrefix;
@@ -57,6 +55,10 @@ public final class YamlSection {
     public String sourceName() { return sourceName; }
     public String pathPrefix() { return pathPrefix; }
     public boolean contains(String path) { return resolve(path) != null; }
+    /** Returns the raw SnakeYAML value at {@code path} (Map/List/scalar) for Codec decoding, or {@code null}. */
+    public @Nullable Object rawValue(String path) { return resolve(path); }
+    /** Returns the unmodifiable backing key-value map of this section. */
+    public Map<String, Object> rawMap() { return raw; }
 
     /** Combines this section's prefix with {@code relativePath} for full diagnostic reporting. */
     public String fullPath(String relativePath) {
@@ -163,9 +165,7 @@ public final class YamlSection {
 
     public List<String> stringList(String path) {
         Object value = resolve(path);
-        if (!(value instanceof List<?> list) || list.isEmpty()) {
-            return List.of();
-        }
+        if (!(value instanceof List<?> list) || list.isEmpty()) return List.of();
         List<String> out = new ArrayList<>(list.size());
         for (int i = 0, n = list.size(); i < n; i++) {
             Object item = list.get(i);
@@ -263,13 +263,9 @@ public final class YamlSection {
             if (entry.getKey() == null || entry.getValue() == null) continue;
             String key = prefix.isEmpty() ? entry.getKey().toString() : prefix + "." + entry.getKey();
             Object val = entry.getValue();
-            if (val instanceof Map<?, ?> nested) {
-                flattenInto(key, nested, out);
-            } else if (val instanceof List<?> list) {
-                out.put(key, joinList(list));
-            } else {
-                out.put(key, val.toString());
-            }
+            if (val instanceof Map<?, ?> nested) flattenInto(key, nested, out);
+            else if (val instanceof List<?> list) out.put(key, joinList(list));
+            else out.put(key, val.toString());
         }
     }
 

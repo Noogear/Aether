@@ -3,6 +3,7 @@ package com.aether.gameplay.protection;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.registry.TypeRegistry;
 import com.aether.core.spatial.PackedPos;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -12,8 +13,6 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -39,12 +38,7 @@ public final class ProtectionService implements AutoCloseable {
     private record ProviderEntry(ProtectionProvider provider, ProtectionVerdict allowVerdict) {}
     private record VerdictKey(UUID playerId, UUID worldId, long packedBlock, ProtectionAction action) {}
 
-    private static final Comparator<ProviderEntry> ORDER = Comparator
-            .comparingInt((ProviderEntry e) -> e.provider().priority()).reversed()
-            .thenComparing(e -> e.provider().id());
-
-    private final Object writeLock = new Object();
-    private volatile ProviderEntry[] providers = new ProviderEntry[0];
+    private final TypeRegistry<ProviderEntry> providers = new TypeRegistry<>();
     private final Cache<VerdictKey, ProtectionVerdict> probeCache;
     private final boolean eventProbeEnabled;
     private final ProbeRunner probeRunner;
@@ -75,37 +69,24 @@ public final class ProtectionService implements AutoCloseable {
     /** Registers a protection provider in deterministic priority order; closing the handle removes it. */
     public ResourceScope.Registration registerProvider(ProtectionProvider provider) {
         Objects.requireNonNull(provider, "provider");
-        synchronized (writeLock) {
-            ProviderEntry[] current = this.providers;
-            List<ProviderEntry> next = new ArrayList<>(current.length + 1);
-            for (ProviderEntry existing : current) {
-                if (!existing.provider().id().equals(provider.id())) next.add(existing);
-            }
-            next.add(new ProviderEntry(provider, ProtectionVerdict.allowed(provider.id())));
-            next.sort(ORDER);
-            this.providers = next.toArray(ProviderEntry[]::new);
-        }
+        ResourceScope.Registration reg = providers.register(
+                provider.id(), new ProviderEntry(provider, ProtectionVerdict.allowed(provider.id())),
+                provider.id(), provider.priority(), List.of()
+        );
         probeCache.invalidateAll();
-        return () -> unregisterProvider(provider.id());
+        return () -> {
+            reg.close();
+            probeCache.invalidateAll();
+        };
     }
 
     public boolean unregisterProvider(String providerId) {
-        Objects.requireNonNull(providerId, "providerId");
-        boolean removed;
-        synchronized (writeLock) {
-            ProviderEntry[] current = this.providers;
-            List<ProviderEntry> next = new ArrayList<>(current.length);
-            for (ProviderEntry existing : current) {
-                if (!existing.provider().id().equals(providerId)) next.add(existing);
-            }
-            removed = next.size() != current.length;
-            if (removed) this.providers = next.toArray(ProviderEntry[]::new);
-        }
+        boolean removed = providers.unregister(Objects.requireNonNull(providerId, "providerId"));
         if (removed) probeCache.invalidateAll();
         return removed;
     }
 
-    public int providerCount() { return providers.length; }
+    public int providerCount() { return providers.size(); }
 
     /** Evaluates an online player's action at {@code location} (using cached event probe if all SPIs abstain). */
     @HotPath
@@ -136,7 +117,7 @@ public final class ProtectionService implements AutoCloseable {
 
     @Override
     public void close() {
-        synchronized (writeLock) { providers = new ProviderEntry[0]; }
+        providers.clear();
         probeCache.invalidateAll();
     }
 
@@ -147,7 +128,7 @@ public final class ProtectionService implements AutoCloseable {
         Objects.requireNonNull(action, "action");
         if (ProtectionProbe.isProbing()) return ProtectionVerdict.DEFAULT_ALLOW;
         ProviderEntry firstAllow = null;
-        ProviderEntry[] snapshot = this.providers;
+        ProviderEntry[] snapshot = providers.valuesArray(ProviderEntry[]::new);
         for (int i = 0; i < snapshot.length; i++) {
             ProviderEntry entry = snapshot[i];
             ProtectionProvider provider = entry.provider();

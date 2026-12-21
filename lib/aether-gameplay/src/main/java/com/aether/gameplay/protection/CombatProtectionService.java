@@ -3,6 +3,7 @@ package com.aether.gameplay.protection;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.registry.TypeRegistry;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.GameRules;
@@ -17,8 +18,6 @@ import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -51,19 +50,10 @@ public final class CombatProtectionService implements AutoCloseable {
         ProviderDecision canDamage(Entity attacker, Entity victim);
     }
 
-    private static final Comparator<TeamRelationProvider> TEAM_ORDER = Comparator
-            .comparingInt(TeamRelationProvider::priority).reversed()
-            .thenComparing(TeamRelationProvider::id);
-
-    private static final Comparator<CombatProvider> COMBAT_ORDER = Comparator
-            .comparingInt(CombatProvider::priority).reversed()
-            .thenComparing(CombatProvider::id);
-
     private final @Nullable ProtectionService protectionService;
     private final Predicate<World> pvpEnabledChecker;
-    private final Object writeLock = new Object();
-    private volatile TeamRelationProvider[] teamProviders = new TeamRelationProvider[0];
-    private volatile CombatProvider[] combatProviders = new CombatProvider[0];
+    private final TypeRegistry<TeamRelationProvider> teamProviders = new TypeRegistry<>();
+    private final TypeRegistry<CombatProvider> combatProviders = new TypeRegistry<>();
 
     public CombatProtectionService(@Nullable ProtectionService protectionService) {
         this(protectionService, CombatProtectionService::isWorldPvpEnabled);
@@ -76,56 +66,20 @@ public final class CombatProtectionService implements AutoCloseable {
 
     public ResourceScope.Registration registerTeamProvider(TeamRelationProvider provider) {
         Objects.requireNonNull(provider, "provider");
-        synchronized (writeLock) {
-            List<TeamRelationProvider> next = new ArrayList<>(teamProviders.length + 1);
-            for (TeamRelationProvider existing : teamProviders) {
-                if (!existing.id().equals(provider.id())) next.add(existing);
-            }
-            next.add(provider);
-            next.sort(TEAM_ORDER);
-            teamProviders = next.toArray(TeamRelationProvider[]::new);
-        }
-        return () -> unregisterTeamProvider(provider.id());
+        return teamProviders.register(provider.id(), provider, provider.id(), provider.priority(), List.of());
     }
 
     public boolean unregisterTeamProvider(String id) {
-        Objects.requireNonNull(id, "id");
-        synchronized (writeLock) {
-            List<TeamRelationProvider> next = new ArrayList<>(teamProviders.length);
-            for (TeamRelationProvider existing : teamProviders) {
-                if (!existing.id().equals(id)) next.add(existing);
-            }
-            boolean removed = next.size() != teamProviders.length;
-            if (removed) teamProviders = next.toArray(TeamRelationProvider[]::new);
-            return removed;
-        }
+        return teamProviders.unregister(Objects.requireNonNull(id, "id"));
     }
 
     public ResourceScope.Registration registerCombatProvider(CombatProvider provider) {
         Objects.requireNonNull(provider, "provider");
-        synchronized (writeLock) {
-            List<CombatProvider> next = new ArrayList<>(combatProviders.length + 1);
-            for (CombatProvider existing : combatProviders) {
-                if (!existing.id().equals(provider.id())) next.add(existing);
-            }
-            next.add(provider);
-            next.sort(COMBAT_ORDER);
-            combatProviders = next.toArray(CombatProvider[]::new);
-        }
-        return () -> unregisterCombatProvider(provider.id());
+        return combatProviders.register(provider.id(), provider, provider.id(), provider.priority(), List.of());
     }
 
     public boolean unregisterCombatProvider(String id) {
-        Objects.requireNonNull(id, "id");
-        synchronized (writeLock) {
-            List<CombatProvider> next = new ArrayList<>(combatProviders.length);
-            for (CombatProvider existing : combatProviders) {
-                if (!existing.id().equals(id)) next.add(existing);
-            }
-            boolean removed = next.size() != combatProviders.length;
-            if (removed) combatProviders = next.toArray(CombatProvider[]::new);
-            return removed;
-        }
+        return combatProviders.unregister(Objects.requireNonNull(id, "id"));
     }
 
     /** Resolves team affiliation between two entities (accounting for projectiles, tamed pets, and scoreboard teams). */
@@ -138,7 +92,7 @@ public final class CombatProtectionService implements AutoCloseable {
         if (ownerA.equals(ownerB) || sameOwnerUuid(first, second)) {
             return TeamRelation.SAME_TEAM;
         }
-        TeamRelationProvider[] snapshot = this.teamProviders;
+        TeamRelationProvider[] snapshot = teamProviders.valuesArray(TeamRelationProvider[]::new);
         for (int i = 0; i < snapshot.length; i++) {
             TeamRelation rel = snapshot[i].relation(ownerA, ownerB);
             if (rel != TeamRelation.NEUTRAL) {
@@ -175,15 +129,13 @@ public final class CombatProtectionService implements AutoCloseable {
 
     @Override
     public void close() {
-        synchronized (writeLock) {
-            teamProviders = new TeamRelationProvider[0];
-            combatProviders = new CombatProvider[0];
-        }
+        teamProviders.clear();
+        combatProviders.clear();
     }
 
     private boolean evaluateProviders(Entity attacker, Entity victim) {
         boolean anyAllow = false;
-        CombatProvider[] snapshot = this.combatProviders;
+        CombatProvider[] snapshot = combatProviders.valuesArray(CombatProvider[]::new);
         for (int i = 0; i < snapshot.length; i++) {
             ProviderDecision decision = snapshot[i].canDamage(attacker, victim);
             if (decision == ProviderDecision.DENY) return false;

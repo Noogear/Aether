@@ -1,30 +1,19 @@
 package com.aether.engine.item;
 
-import com.aether.engine.runtime.ExternalHooks;
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.engine.runtime.AetherServiceHub;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import io.papermc.paper.datacomponent.DataComponentType;
 import io.papermc.paper.datacomponent.DataComponentTypes;
-import io.papermc.paper.datacomponent.item.CustomModelData;
-import io.papermc.paper.datacomponent.item.DyedItemColor;
-import io.papermc.paper.datacomponent.item.ItemArmorTrim;
-import io.papermc.paper.datacomponent.item.ItemAttributeModifiers;
 import io.papermc.paper.datacomponent.item.ItemEnchantments;
 import io.papermc.paper.datacomponent.item.ItemLore;
-import io.papermc.paper.datacomponent.item.PotionContents;
 import io.papermc.paper.datacomponent.item.ResolvableProfile;
-import io.papermc.paper.datacomponent.item.TooltipDisplay;
-import io.papermc.paper.datacomponent.item.UseCooldown;
-import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
-import org.bukkit.Color;
 import org.bukkit.Material;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemRarity;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.trim.ArmorTrim;
-import org.bukkit.persistence.PersistentDataContainer;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -33,12 +22,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 /**
- * Zero-{@code ItemMeta} fluent item builder covering Paper 26.3 {@link DataComponentTypes},
- * native {@link PersistentDataContainer} edits, NMS {@code CUSTOM_DATA}, Adventure {@link Component}/{@link Key},
- * and CraftEngine 26.10 custom items.
+ * Lean zero-{@code ItemMeta} fluent item builder providing direct access to all 110+ Paper 26.3
+ * {@link DataComponentTypes} via {@link #set}/{@link #unset}/{@link #reset}, Mojang Codec raw
+ * component patches/export, italic-stripped text helpers, NMS {@code CUSTOM_DATA} tags, and
+ * pluggable {@link ItemRegistry} custom items.
  */
 public final class ItemFactory {
 
@@ -60,22 +49,74 @@ public final class ItemFactory {
         return new ItemFactory(Objects.requireNonNull(base, "base").clone());
     }
 
-    /**
-     * Resolves a CraftEngine 26.10 custom item by id (e.g. {@code "aether:ruby_sword"}), falling back
-     * gracefully to {@code fallback} when CraftEngine is absent or the id is not registered.
-     */
-    public static ItemFactory ofCraftEngine(String id, @Nullable Player player, Material fallback) {
-        Objects.requireNonNull(id, "id");
+    /** Resolves a custom item via the hosted {@link ItemRegistry} (e.g. {@code "ce:aether:ruby"}), falling back to {@code fallback}. */
+    public static ItemFactory ofCustom(String customItemId, @Nullable Player viewer, Material fallback) {
+        return ofCustom(AetherServiceHub.find(ItemRegistry.class), customItemId, viewer, fallback);
+    }
+
+    /** Resolves a custom item via an explicit {@link ItemRegistry}, falling back to {@code fallback}. */
+    public static ItemFactory ofCustom(
+            @Nullable ItemRegistry registry, String customItemId, @Nullable Player viewer, Material fallback
+    ) {
+        Objects.requireNonNull(customItemId, "customItemId");
         Objects.requireNonNull(fallback, "fallback");
-        if (ExternalHooks.CRAFT_ENGINE.isEnabled()) {
-            ItemStack custom = CraftEngineItemBridge.buildItem(id, player);
+        if (registry != null) {
+            ItemStack custom = registry.build(customItemId, viewer);
             if (custom != null) return new ItemFactory(custom);
         }
         return of(fallback);
     }
 
-    public ItemFactory amount(int count) {
-        stack.setAmount(Math.max(1, count));
+    public ItemFactory amount(int count) { stack.setAmount(Math.max(1, count)); return this; }
+
+    /** Sets any valued Paper 26.3 {@link DataComponentType} (covering all 110+ vanilla components). */
+    public <T> ItemFactory set(DataComponentType.Valued<T> type, T value) {
+        stack.setData(Objects.requireNonNull(type, "type"), Objects.requireNonNull(value, "value"));
+        return this;
+    }
+
+    /** Sets any unit/flag Paper 26.3 {@link DataComponentType.NonValued} (e.g. {@code UNBREAKABLE}, {@code GLIDER}). */
+    public ItemFactory set(DataComponentType.NonValued type) {
+        stack.setData(Objects.requireNonNull(type, "type"));
+        return this;
+    }
+
+    /** Explicitly removes a component (including default prototype components such as {@code ATTRIBUTE_MODIFIERS}). */
+    public ItemFactory unset(DataComponentType type) {
+        stack.unsetData(Objects.requireNonNull(type, "type"));
+        return this;
+    }
+
+    /** Resets a component back to the material's vanilla prototype default. */
+    public ItemFactory reset(DataComponentType type) {
+        stack.resetData(Objects.requireNonNull(type, "type"));
+        return this;
+    }
+
+    /** Compiles and applies arbitrary vanilla components represented as standard Java objects via Mojang codecs. */
+    public ItemFactory applyRawComponents(Map<String, Object> rawComponents) {
+        return applyRawComponents(rawComponents, List.of());
+    }
+
+    /** Compiles and applies raw components and explicit component removals via Mojang codecs. */
+    public ItemFactory applyRawComponents(Map<String, Object> rawComponents, List<String> removeComponents) {
+        Objects.requireNonNull(rawComponents, "rawComponents");
+        Objects.requireNonNull(removeComponents, "removeComponents");
+        if (rawComponents.isEmpty() && removeComponents.isEmpty()) return this;
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        NativeItemComponents.CompiledPatch patch =
+                NativeItemComponents.compilePatch(rawComponents, removeComponents, diag, null, null);
+        diag.throwIfErrors("ItemFactory.applyRawComponents");
+        return applyCompiledPatch(patch);
+    }
+
+    /** Exports all non-default data components (including {@code !minecraft:...} removals) as an immutable Java map. */
+    public static Map<String, Object> exportComponents(ItemStack stack) {
+        return NativeItemComponents.exportComponents(Objects.requireNonNull(stack, "stack"));
+    }
+
+    ItemFactory applyCompiledPatch(NativeItemComponents.CompiledPatch patch) {
+        this.stack = NativeItemComponents.applyCompiledPatch(this.stack, patch);
         return this;
     }
 
@@ -95,82 +136,18 @@ public final class ItemFactory {
     public ItemFactory lore(List<? extends Component> lines) {
         Objects.requireNonNull(lines, "lines");
         List<Component> normalized = new ArrayList<>(lines.size());
-        for (int i = 0, n = lines.size(); i < n; i++) {
-            normalized.add(stripDefaultItalic(lines.get(i)));
-        }
+        for (int i = 0, n = lines.size(); i < n; i++) normalized.add(stripDefaultItalic(lines.get(i)));
         stack.setData(DataComponentTypes.LORE, ItemLore.lore(normalized));
         return this;
     }
 
-    public ItemFactory lore(Component... lines) {
-        return lore(List.of(lines));
-    }
-
-    public ItemFactory glint(boolean glowing) {
-        stack.setData(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, glowing);
-        return this;
-    }
-
-    public ItemFactory itemModel(Key modelKey) {
-        stack.setData(DataComponentTypes.ITEM_MODEL, Objects.requireNonNull(modelKey, "modelKey"));
-        return this;
-    }
-
-    public ItemFactory tooltipStyle(Key styleKey) {
-        stack.setData(DataComponentTypes.TOOLTIP_STYLE, Objects.requireNonNull(styleKey, "styleKey"));
-        return this;
-    }
-
-    public ItemFactory hideTooltip(boolean hidden) {
-        stack.setData(DataComponentTypes.TOOLTIP_DISPLAY, TooltipDisplay.tooltipDisplay().hideTooltip(hidden).build());
-        return this;
-    }
-
-    public ItemFactory tooltipDisplay(boolean hideTooltip, DataComponentType... hiddenComponents) {
-        TooltipDisplay.Builder builder = TooltipDisplay.tooltipDisplay().hideTooltip(hideTooltip);
-        if (hiddenComponents.length > 0) builder.addHiddenComponents(hiddenComponents);
-        stack.setData(DataComponentTypes.TOOLTIP_DISPLAY, builder.build());
-        return this;
-    }
-
-    public ItemFactory customModelData(Consumer<CustomModelData.Builder> configurator) {
-        CustomModelData.Builder builder = CustomModelData.customModelData();
-        Objects.requireNonNull(configurator, "configurator").accept(builder);
-        stack.setData(DataComponentTypes.CUSTOM_MODEL_DATA, builder.build());
-        return this;
-    }
-
-    public ItemFactory maxStackSize(int maxStack) {
-        stack.setData(DataComponentTypes.MAX_STACK_SIZE, Math.max(1, Math.min(99, maxStack)));
-        return this;
-    }
-
-    public ItemFactory damage(int damage) {
-        stack.setData(DataComponentTypes.DAMAGE, Math.max(0, damage));
-        return this;
-    }
-
-    public ItemFactory maxDamage(int maxDamage) {
-        stack.setData(DataComponentTypes.MAX_DAMAGE, Math.max(1, maxDamage));
-        return this;
-    }
-
-    public ItemFactory unbreakable(boolean unbreakable) {
-        if (unbreakable) stack.setData(DataComponentTypes.UNBREAKABLE);
-        else stack.unsetData(DataComponentTypes.UNBREAKABLE);
-        return this;
-    }
-
-    public ItemFactory rarity(ItemRarity rarity) {
-        stack.setData(DataComponentTypes.RARITY, Objects.requireNonNull(rarity, "rarity"));
-        return this;
-    }
+    public ItemFactory lore(Component... lines) { return lore(List.of(lines)); }
 
     public ItemFactory enchant(Enchantment enchantment, int level) {
-        Objects.requireNonNull(enchantment, "enchantment");
-        return enchantments(Map.of(enchantment, level));
+        return enchantments(Map.of(Objects.requireNonNull(enchantment, "enchantment"), level));
     }
 
+    /** Merges {@code enchants} into any existing {@code DataComponentTypes.ENCHANTMENTS}. */
     public ItemFactory enchantments(Map<Enchantment, Integer> enchants) {
         Objects.requireNonNull(enchants, "enchants");
         ItemEnchantments existing = stack.getData(DataComponentTypes.ENCHANTMENTS);
@@ -179,36 +156,6 @@ public final class ItemFactory {
                 : new LinkedHashMap<>(enchants.size());
         merged.putAll(enchants);
         stack.setData(DataComponentTypes.ENCHANTMENTS, ItemEnchantments.itemEnchantments(merged));
-        return this;
-    }
-
-    public ItemFactory storedEnchantments(Map<Enchantment, Integer> enchants) {
-        stack.setData(DataComponentTypes.STORED_ENCHANTMENTS,
-                ItemEnchantments.itemEnchantments(Objects.requireNonNull(enchants, "enchants")));
-        return this;
-    }
-
-    public ItemFactory dyedColor(Color color) {
-        stack.setData(DataComponentTypes.DYED_COLOR, DyedItemColor.dyedItemColor(Objects.requireNonNull(color, "color")));
-        return this;
-    }
-
-    public ItemFactory potion(Consumer<PotionContents.Builder> configurator) {
-        PotionContents.Builder builder = PotionContents.potionContents();
-        Objects.requireNonNull(configurator, "configurator").accept(builder);
-        stack.setData(DataComponentTypes.POTION_CONTENTS, builder.build());
-        return this;
-    }
-
-    public ItemFactory attributeModifiers(Consumer<ItemAttributeModifiers.Builder> configurator) {
-        ItemAttributeModifiers.Builder builder = ItemAttributeModifiers.itemAttributes();
-        Objects.requireNonNull(configurator, "configurator").accept(builder);
-        stack.setData(DataComponentTypes.ATTRIBUTE_MODIFIERS, builder.build());
-        return this;
-    }
-
-    public ItemFactory trim(ArmorTrim armorTrim) {
-        stack.setData(DataComponentTypes.TRIM, ItemArmorTrim.itemArmorTrim(Objects.requireNonNull(armorTrim, "armorTrim")).build());
         return this;
     }
 
@@ -224,27 +171,13 @@ public final class ItemFactory {
         return this;
     }
 
-    public ItemFactory useCooldown(float seconds, @Nullable Key cooldownGroup) {
-        UseCooldown.Builder builder = UseCooldown.useCooldown(Math.max(0.05F, seconds));
-        if (cooldownGroup != null) builder.cooldownGroup(cooldownGroup);
-        stack.setData(DataComponentTypes.USE_COOLDOWN, builder.build());
-        return this;
-    }
-
+    /** Writes a string tag directly to NMS {@code DataComponents.CUSTOM_DATA} avoiding PDC container copies. */
     public ItemFactory customTag(String key, String value) {
         this.stack = ItemFastOps.updateCustomData(this.stack, w -> w.putString(key, value));
         return this;
     }
 
-    /** Mutates the item's {@link PersistentDataContainer} in-place via Paper 26.3 zero-{@code ItemMeta} API. */
-    public ItemFactory editPersistentData(Consumer<PersistentDataContainer> editor) {
-        stack.editPersistentDataContainer(Objects.requireNonNull(editor, "editor"));
-        return this;
-    }
-
-    public ItemStack build() {
-        return stack;
-    }
+    public ItemStack build() { return stack; }
 
     private static Component stripDefaultItalic(Component component) {
         return component.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);

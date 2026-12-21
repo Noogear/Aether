@@ -3,18 +3,26 @@ package com.aether.engine.item;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
+import com.aether.core.kernel.ResourceScope;
 import net.kyori.adventure.key.Key;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.Items;
-import org.bukkit.Color;
+import net.minecraft.world.item.Rarity;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.ItemRarity;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.jspecify.annotations.Nullable;
@@ -26,10 +34,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -54,14 +65,14 @@ final class ItemAndInventoryTest {
 
         ItemSignature sig1 = ItemSignature.ofNms(diamond1, Material.DIAMOND, null);
         ItemSignature sig64 = ItemSignature.ofNms(diamond64, Material.DIAMOND, null);
-        ItemSignature sigNamed = ItemSignature.ofNms(namedDiamond, Material.DIAMOND, Key.key("aether", "relic"));
+        ItemSignature sigNamed = ItemSignature.ofNms(namedDiamond, Material.DIAMOND, "craftengine:aether:relic");
 
         assertEquals(sig1, sig64);
         assertEquals(sig1.hashCode(), sig64.hashCode());
         assertNotEquals(sig1, sigNamed);
         assertTrue(sig1.matchesNms(diamond64));
         assertFalse(sig1.matchesNms(namedDiamond));
-        assertEquals(Key.key("aether", "relic"), sigNamed.craftEngineKey());
+        assertEquals("craftengine:aether:relic", sigNamed.customItemId());
 
         Map<ItemSignature, Long> storage = new HashMap<>();
         storage.put(sig1, 100L);
@@ -139,9 +150,10 @@ final class ItemAndInventoryTest {
         assertEquals(36, InventoryOps.countSimilar(source, gold));
         assertEquals(0, InventoryOps.transfer(source, source, ItemMatcher.any(), 10));
 
-        // CustomBlocks gracefully reports unavailable without server bootstrap
-        assertFalse(CustomBlocks.isAvailable());
-        assertTrue(CustomBlocks.loadedBlockIds().isEmpty());
+        // BlockRegistry gracefully degrades without CraftEngine
+        try (BlockRegistry blocks = new BlockRegistry()) {
+            assertTrue(blocks.knownBlockIds().isEmpty());
+        }
 
         YamlSection valid = YamlLoader.parseString("""
                 material: DIAMOND_SWORD
@@ -157,6 +169,7 @@ final class ItemAndInventoryTest {
                 unbreakable: true
                 max-stack-size: 1
                 color: "#33CCFF"
+                skull-texture: "eyJ0ZXh0dXJlcyI6e319"
                 custom-model-data:
                   floats: [101.5]
                   flags: [true]
@@ -170,13 +183,29 @@ final class ItemAndInventoryTest {
                 """);
         ItemSpec spec = YamlItemParser.parse(valid);
         assertEquals(Material.DIAMOND_SWORD, spec.material());
-        assertEquals(ItemRarity.EPIC, spec.visual().rarity());
-        assertEquals(Color.fromRGB(0x33CCFF), spec.visual().dyedColor());
-        assertEquals(Key.key("aether", "blade"), spec.visual().itemModel());
-        assertEquals(1, spec.visual().customModelData().floats().length);
-        assertEquals(101.5F, spec.visual().customModelData().floats()[0], 1e-6F);
-        assertEquals(5, spec.mechanics().enchantments().get(Key.key("minecraft", "sharpness")));
-        assertEquals(2.5F, spec.mechanics().cooldownSeconds(), 1e-6F);
+        assertEquals(0x33CCFF, spec.rawComponents().get("minecraft:dyed_color"));
+        assertTrue(spec.rawComponents().get("minecraft:enchantments") instanceof Map<?, ?> ench && Integer.valueOf(5).equals(ench.get("minecraft:sharpness")));
+        assertTrue(spec.isStaticFastPath());
+
+        var nms = new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND_SWORD), 1, DataComponentPatch.EMPTY);
+        NativeItemComponents.applyCompiledPatchNms(nms, spec.compiledPatch());
+        assertEquals(Rarity.EPIC, nms.get(DataComponents.RARITY));
+        assertEquals(1, nms.get(DataComponents.MAX_STACK_SIZE));
+        assertEquals(Boolean.TRUE, nms.get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE));
+        assertTrue(nms.has(DataComponents.UNBREAKABLE));
+        assertEquals(0x33CCFF, nms.get(DataComponents.DYED_COLOR).rgb());
+        assertTrue(nms.has(DataComponents.PROFILE));
+        assertEquals("aether:blade", String.valueOf(nms.get(DataComponents.ITEM_MODEL)));
+        assertEquals("aether:epic", String.valueOf(nms.get(DataComponents.TOOLTIP_STYLE)));
+        var cmd = nms.get(DataComponents.CUSTOM_MODEL_DATA);
+        assertNotNull(cmd);
+        assertEquals(List.of(101.5F), cmd.floats());
+        assertEquals(List.of(true), cmd.flags());
+        assertEquals(List.of("mythic"), cmd.strings());
+        var cooldown = nms.get(DataComponents.USE_COOLDOWN);
+        assertNotNull(cooldown);
+        assertEquals(2.5F, cooldown.seconds(), 1e-6F);
+        assertEquals("aether:blade_cd", cooldown.cooldownGroup().orElseThrow().toString());
 
         ConfigDiagnostics diag = new ConfigDiagnostics();
         assertNull(YamlItemParser.parse(YamlLoader.parseString("""
@@ -185,6 +214,234 @@ final class ItemAndInventoryTest {
                 color: "badhex"
                 """), diag));
         assertTrue(diag.errorCount() >= 3);
+    }
+
+    @Test
+    void yamlItemParserSupportsFullMc263ComponentsMergeAndRoundTripExport() {
+        YamlSection section = YamlLoader.parseString("""
+                material: DIAMOND_SWORD
+                max-stack-size: 16
+                rarity: EPIC
+                item-model: "aether:solar_blade"
+                tooltip-style: "aether:mythic"
+                unbreakable: true
+                glider: {}
+                hide-tooltip: true
+                attack-range:
+                  min_reach: 0.0
+                  max_reach: 5.5
+                weapon:
+                  item_damage_per_attack: 2
+                  disable_blocking_for_seconds: 3.0
+                food:
+                  nutrition: 8
+                  saturation: 1.5
+                  can_always_eat: true
+                consumable:
+                  consume_seconds: 1.2
+                  animation: "eat"
+                equippable:
+                  slot: "head"
+                  dispensable: true
+                use-cooldown:
+                  seconds: 4.0
+                  cooldown_group: "aether:solar_cd"
+                remove-components:
+                  - "minecraft:attribute_modifiers"
+                components:
+                  custom_data:
+                    aether_id: "solar_blade"
+                    tier: 4
+                """);
+        ItemSpec spec = YamlItemParser.parse(section);
+        assertEquals(List.of("minecraft:attribute_modifiers"), spec.removeComponents());
+
+        // Pre-seed custom_data on the NMS stack to prove merge semantics preserve existing tags
+        var existingTag = new CompoundTag();
+        existingTag.putString("pre_existing", "keep_me");
+        existingTag.putInt("tier", 1);
+        var nms = new net.minecraft.world.item.ItemStack(
+                Holder.direct(Items.DIAMOND_SWORD), 1,
+                DataComponentPatch.builder()
+                        .set(DataComponents.CUSTOM_DATA, CustomData.of(existingTag))
+                        .set(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY)
+                        .build()
+        );
+        assertTrue(nms.has(DataComponents.ATTRIBUTE_MODIFIERS));
+
+        NativeItemComponents.applyCompiledPatchNms(nms, spec.compiledPatch());
+
+        // Assert every strongly typed MC 26.3 component was applied natively
+        assertEquals(16, nms.get(DataComponents.MAX_STACK_SIZE));
+        assertEquals(Rarity.EPIC, nms.get(DataComponents.RARITY));
+        assertTrue(nms.has(DataComponents.UNBREAKABLE));
+        assertTrue(nms.has(DataComponents.GLIDER));
+        assertFalse(nms.has(DataComponents.ATTRIBUTE_MODIFIERS));
+        assertTrue(spec.compiledPatch().patch().split().removed().contains(DataComponents.ATTRIBUTE_MODIFIERS));
+        assertTrue(nms.get(DataComponents.TOOLTIP_DISPLAY).hideTooltip());
+        assertEquals(5.5F, nms.get(DataComponents.ATTACK_RANGE).maxReach(), 1e-6F);
+        assertEquals(2, nms.get(DataComponents.WEAPON).itemDamagePerAttack());
+        assertEquals(3.0F, nms.get(DataComponents.WEAPON).disableBlockingForSeconds(), 1e-6F);
+        assertEquals(8, nms.get(DataComponents.FOOD).nutrition());
+        assertEquals(1.5F, nms.get(DataComponents.FOOD).saturation(), 1e-6F);
+        assertTrue(nms.get(DataComponents.FOOD).canAlwaysEat());
+        assertEquals(1.2F, nms.get(DataComponents.CONSUMABLE).consumeSeconds(), 1e-6F);
+        assertEquals(EquipmentSlot.HEAD, nms.get(DataComponents.EQUIPPABLE).slot());
+        assertEquals(4.0F, nms.get(DataComponents.USE_COOLDOWN).seconds(), 1e-6F);
+
+        // Verify custom_data merge retained 'pre_existing' and updated 'tier' + added 'aether_id'
+        var mergedData = nms.get(DataComponents.CUSTOM_DATA);
+        assertNotNull(mergedData);
+        assertEquals("keep_me", mergedData.copyTag().getString("pre_existing").orElse(null));
+        assertEquals("solar_blade", mergedData.copyTag().getString("aether_id").orElse(null));
+        assertEquals(4, mergedData.copyTag().getIntOr("tier", -1));
+
+        // Round-trip export -> recompile -> apply to fresh sword -> 100% identical DataComponentPatch
+        Map<String, Object> exported = NativeItemComponents.exportComponentsNms(nms);
+        assertTrue(exported.containsKey("minecraft:attack_range"));
+        assertTrue(exported.containsKey("minecraft:food"));
+        assertTrue(exported.containsKey("minecraft:custom_data"));
+
+        // Verify patch export also preserves explicit component removals (!minecraft:...) losslessly
+        Map<String, Object> exportedPatch = NativeItemComponents.exportPatch(spec.compiledPatch().patch());
+        assertTrue(exportedPatch.containsKey("!minecraft:attribute_modifiers"));
+        ConfigDiagnostics patchDiag = new ConfigDiagnostics();
+        NativeItemComponents.CompiledPatch reparsedPatch =
+                NativeItemComponents.compilePatch(exportedPatch, List.of(), patchDiag, null, null);
+        assertFalse(patchDiag.hasErrors(), patchDiag.formatReport());
+        assertEquals(spec.compiledPatch().patch(), reparsedPatch.patch());
+
+        ConfigDiagnostics rtDiag = new ConfigDiagnostics();
+        NativeItemComponents.CompiledPatch recompiled =
+                NativeItemComponents.compilePatch(exported, List.of(), rtDiag, null, null);
+        assertFalse(rtDiag.hasErrors(), rtDiag.formatReport());
+        assertFalse(rtDiag.hasWarnings(), rtDiag.formatReport());
+
+        var roundTripNms = new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND_SWORD), 1, DataComponentPatch.EMPTY);
+        NativeItemComponents.applyCompiledPatchNms(roundTripNms, recompiled);
+        assertEquals(nms.getComponentsPatch(), roundTripNms.getComponentsPatch());
+        assertTrue(net.minecraft.world.item.ItemStack.isSameItemSameComponents(nms, roundTripNms));
+    }
+
+    @Test
+    void yamlItemParserHandlesUnitFalseScalarCmdAndReportsPreciseCodecDiagnostics() {
+        // Unit false skips component; scalar custom-model-data wraps into floats list; unknown removal only warns
+        ConfigDiagnostics okDiag = new ConfigDiagnostics();
+        ItemSpec okSpec = YamlItemParser.parse(YamlLoader.parseString("""
+                material: STICK
+                unbreakable: false
+                custom-model-data: 1001
+                remove-components:
+                  - "minecraft:future_removed_component"
+                """), okDiag);
+        assertNotNull(okSpec);
+        assertFalse(okDiag.hasErrors(), okDiag.formatReport());
+        assertEquals(1, okDiag.warningCount());
+
+        var stick = new net.minecraft.world.item.ItemStack(Holder.direct(Items.STICK), 1, DataComponentPatch.EMPTY);
+        NativeItemComponents.applyCompiledPatchNms(stick, okSpec.compiledPatch());
+        assertFalse(stick.has(DataComponents.UNBREAKABLE));
+        assertEquals(List.of(1001.0F), stick.get(DataComponents.CUSTOM_MODEL_DATA).floats());
+
+        // Malformed components: unknown top-level, unknown nested, out-of-range int, invalid enum, bad field type
+        ConfigDiagnostics badDiag = new ConfigDiagnostics();
+        ItemSpec badSpec = YamlItemParser.parse(YamlLoader.parseString("""
+                material: DIAMOND_SWORD
+                not_a_real_component: 1
+                max-stack-size: 999
+                rarity: not_a_rarity
+                food:
+                  nutrition: "bad"
+                components:
+                  ghost_component: 42
+                """), badDiag);
+        assertNull(badSpec);
+        assertEquals(5, badDiag.errorCount(), badDiag.formatReport());
+        for (ConfigDiagnostics.Entry entry : badDiag.errors()) {
+            assertNotNull(entry.span(), "Expected source span on " + entry.format());
+            assertTrue(entry.span().line() >= 2, "Expected 1-based line number on " + entry.format());
+        }
+        String report = badDiag.formatReport();
+        assertTrue(report.contains("not_a_real_component"), report);
+        assertTrue(report.contains("max-stack-size"), report);
+        assertTrue(report.contains("rarity"), report);
+        assertTrue(report.contains("food"), report);
+        assertTrue(report.contains("components.ghost_component"), report);
+    }
+
+    @Test
+    void itemAndBlockRegistriesRouteProvidersShortCircuitPlainVanillaAndTrackEpochs() {
+        AtomicInteger identifyCalls = new AtomicInteger();
+        var plainNms = new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND), 1, DataComponentPatch.EMPTY);
+        var customNms = new net.minecraft.world.item.ItemStack(
+                Holder.direct(Items.DIAMOND), 1,
+                DataComponentPatch.builder().set(DataComponents.CUSTOM_NAME, Component.literal("Fire Egg")).build()
+        );
+        ItemStack plainMirror = CraftItemStack.asBukkitMirror(plainNms);
+        ItemStack customMirror = CraftItemStack.asBukkitMirror(customNms);
+
+        try (ItemRegistry items = new ItemRegistry();
+             BlockRegistry blocks = new BlockRegistry();
+             ResourceScope scope = new ResourceScope(err -> { throw new AssertionError(err); })) {
+            long e0 = items.epoch();
+            // ItemRegistry is pure and has no hardcoded external plugin prefixes until hooks register them
+            assertFalse(items.hasProviderPrefix("ce:aether:ruby"));
+
+            scope.own(items.registerProvider(new CustomItemProvider() {
+                @Override public String namespace() { return "pets"; }
+                @Override public List<String> aliases() { return List.of("pet"); }
+                @Override public boolean isViewerIndependent() { return true; }
+                @Override public @Nullable ItemStack buildItem(String id, @Nullable Player v) {
+                    return "fire_dragon".equals(id) ? customMirror : null;
+                }
+                @Override public @Nullable String identifyItem(ItemStack stack) {
+                    identifyCalls.incrementAndGet();
+                    return stack == customMirror ? "fire_dragon" : null;
+                }
+                @Override public Set<String> knownItemIds() { return Set.of("fire_dragon"); }
+            }, "AetherPets"));
+            assertTrue(items.epoch() > e0);
+            assertEquals("pets:fire_dragon", items.normalizeId("pet:fire_dragon"));
+            assertTrue(items.isViewerIndependent("pet:fire_dragon"));
+            assertSame(customMirror, items.build("pet:fire_dragon", null));
+            assertEquals(Set.of("fire_dragon"), items.knownItemIds().get("pets"));
+
+            // Plain vanilla item (empty DataComponentPatch) short-circuits in O(1) without calling provider
+            assertNull(items.identify(plainMirror));
+            assertFalse(items.matches(plainMirror, "pet:fire_dragon"));
+            assertEquals(0, identifyCalls.get());
+
+            // Non-plain custom item routes cleanly through ItemRegistry & ItemMatcher.customItem
+            assertEquals("pets:fire_dragon", items.identify(customMirror));
+            assertTrue(ItemMatcher.customItem("pet:fire_dragon", items).matches(customMirror));
+            assertEquals(2, identifyCalls.get());
+
+            // YamlItemParser is pure & stateless: unified 'item:' key with zero hardcoded plugin aliases
+            ItemSpec petSpec = YamlItemParser.parse(YamlLoader.parseString("item: \"pet:fire_dragon\"\n"));
+            assertEquals("pet:fire_dragon", petSpec.customItemId());
+            assertEquals("pets:fire_dragon", items.normalizeId(petSpec.customItemId()));
+            scope.own(items.registerSpec("starter_blade", petSpec, "AetherPets"));
+            assertSame(petSpec, items.findSpec("starter_blade"));
+
+            // BlockRegistry custom provider + alias + epoch + ResourceScope cleanup
+            Block fakeBlock = (Block) Proxy.newProxyInstance(Block.class.getClassLoader(), new Class<?>[]{Block.class},
+                    (p, m, a) -> null);
+            long be0 = blocks.epoch();
+            scope.own(blocks.registerProvider(new CustomBlockProvider() {
+                @Override public String namespace() { return "machines"; }
+                @Override public List<String> aliases() { return List.of("m"); }
+                @Override public @Nullable String identifyBlock(Block b) { return b == fakeBlock ? "crusher" : null; }
+                @Override public boolean place(Location l, String id, Map<String, String> props, boolean s) { return "crusher".equals(id); }
+                @Override public boolean remove(Block b, @Nullable Player p, boolean brk, boolean drop, boolean s) { return b == fakeBlock; }
+                @Override public Set<String> knownBlockIds() { return Set.of("crusher"); }
+            }, "AetherMachines"));
+            assertTrue(blocks.epoch() > be0);
+            assertTrue(blocks.isCustomBlock(fakeBlock));
+            assertEquals("machines:crusher", blocks.identify(fakeBlock));
+            assertTrue(blocks.matches(fakeBlock, "m:crusher"));
+            assertTrue(blocks.remove(fakeBlock, null, true, true, false));
+            assertEquals(Set.of("crusher"), blocks.knownBlockIds().get("machines"));
+        }
     }
 
     private static Inventory fakeInventory(Class<? extends Inventory> iface, int size, int maxStack) {

@@ -2,15 +2,13 @@ package com.aether.engine.ui.view;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlSection;
-import com.aether.engine.item.ItemFactory;
+import com.aether.engine.item.ItemSpec;
 import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.text.PlaceholderEvalScope;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
-import io.papermc.paper.datacomponent.DataComponentTypes;
-import io.papermc.paper.datacomponent.item.ItemLore;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -19,16 +17,13 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * Lean declarative YAML menu skin &amp; layout template parsed from {@link YamlSection}
- * (zero reflection, zero heavy YAML scripting). Pre-compiles titles and icon text into
- * {@link CompiledRichText} at load time and wraps full-screen rendering
- * in {@link PlaceholderEvalScope} so repeated placeholders across title and icons execute once.
+ * Lean declarative YAML menu skin &amp; layout template composing {@link ItemSpec} directly so
+ * every menu icon inherits full MC 26.3 DataComponent support, {@code ItemRegistry} custom items,
+ * static NMS prototype copying, and frame-scoped {@link PlaceholderEvalScope} deduplication.
  */
 public final class MenuTemplate {
 
@@ -40,69 +35,32 @@ public final class MenuTemplate {
         @Nullable ItemStack render(char symbol, IconTemplate icon);
     }
 
-    /** Pre-compiled {@link CompiledRichText} text payload for an {@link IconTemplate}. */
-    public record IconText(
-            @Nullable CompiledRichText name,
-            List<CompiledRichText> lore,
-            List<Component> staticLore,
-            LoreMode loreMode,
-            boolean hasPlaceholders
-    ) {
-        public IconText {
-            lore = List.copyOf(Objects.requireNonNull(lore, "lore"));
-            staticLore = List.copyOf(Objects.requireNonNull(staticLore, "staticLore"));
+    /** Declarative menu icon wrapping a full {@link ItemSpec} with overlay {@link LoreMode}. */
+    public record IconTemplate(ItemSpec spec, LoreMode loreMode) {
+
+        public IconTemplate {
+            Objects.requireNonNull(spec, "spec");
             Objects.requireNonNull(loreMode, "loreMode");
         }
 
-        public @Nullable Component resolveName(
-                @Nullable PlaceholderService placeholders, @Nullable Player viewer, TagResolver[] resolvers
-        ) {
-            return name == null ? null : name.render(placeholders, viewer, viewer, resolvers);
-        }
+        public Material material() { return spec.material(); }
+        public ItemSpec.TextPart text() { return spec.text(); }
 
-        public @Nullable List<Component> resolveLore(
-                @Nullable List<Component> prefix,
-                @Nullable PlaceholderService placeholders,
-                @Nullable Player viewer,
-                TagResolver[] resolvers
-        ) {
-            if (lore.isEmpty()) return null;
-            boolean staticHit = resolvers.length == 0 && (placeholders == null || !hasPlaceholders);
-            List<Component> base = staticHit ? staticLore : renderLore(lore, placeholders, viewer, resolvers);
-            if (prefix == null || prefix.isEmpty()) return base;
-            List<Component> combined = new ArrayList<>(prefix.size() + base.size());
-            combined.addAll(prefix);
-            combined.addAll(base);
-            return combined;
-        }
-    }
-
-    /** Declarative icon skin with pre-compiled {@link CompiledRichText} components. */
-    public record IconTemplate(
-            Material material,
-            @Nullable String craftEngineId,
-            IconText text,
-            boolean glint,
-            boolean hideTooltip
-    ) {
-        /** Materializes a standalone {@link ItemStack} via zero-{@code ItemMeta} {@link ItemFactory}. */
+        /** Materializes a standalone {@link ItemStack} via {@link ItemSpec#build}. */
         public ItemStack render(@Nullable Player player, TagResolver... resolvers) {
-            return render(null, player, resolvers);
+            return spec.build(player, resolvers);
         }
 
         /** Materializes a standalone {@link ItemStack} resolving placeholders via {@link CompiledRichText}. */
         public ItemStack render(
                 @Nullable PlaceholderService placeholders, @Nullable Player player, TagResolver... resolvers
         ) {
-            if (placeholders != null && text.hasPlaceholders() && !PlaceholderEvalScope.isActive()) {
-                return PlaceholderEvalScope.call(() -> renderDirect(placeholders, player, resolvers));
-            }
-            return renderDirect(placeholders, player, resolvers);
+            return spec.build(placeholders, player, resolvers);
         }
 
         /** Decorates an existing prototype item (honoring {@link LoreMode#APPEND}). */
         public ItemStack applyTo(ItemStack prototype, TagResolver... resolvers) {
-            return applyTo(prototype, null, null, resolvers);
+            return spec.applyOverlay(prototype, loreMode == LoreMode.APPEND, null, null, resolvers);
         }
 
         /** Decorates an existing prototype item resolving placeholders via {@link CompiledRichText}. */
@@ -110,45 +68,7 @@ public final class MenuTemplate {
                 ItemStack prototype, @Nullable PlaceholderService placeholders,
                 @Nullable Player viewer, TagResolver... resolvers
         ) {
-            Objects.requireNonNull(prototype, "prototype");
-            if (placeholders != null && text.hasPlaceholders() && !PlaceholderEvalScope.isActive()) {
-                return PlaceholderEvalScope.call(() -> applyToDirect(prototype, placeholders, viewer, resolvers));
-            }
-            return applyToDirect(prototype, placeholders, viewer, resolvers);
-        }
-
-        private ItemStack renderDirect(
-                @Nullable PlaceholderService placeholders, @Nullable Player player, TagResolver[] resolvers
-        ) {
-            ItemFactory factory = craftEngineId != null
-                    ? ItemFactory.ofCraftEngine(craftEngineId, player, material)
-                    : ItemFactory.of(material);
-            return applyOverlay(factory, null, placeholders, player, resolvers);
-        }
-
-        private ItemStack applyToDirect(
-                ItemStack prototype, @Nullable PlaceholderService placeholders,
-                @Nullable Player viewer, TagResolver[] resolvers
-        ) {
-            List<Component> existingLore = null;
-            if (text.loreMode() == LoreMode.APPEND && !text.lore().isEmpty()) {
-                ItemLore current = prototype.getData(DataComponentTypes.LORE);
-                if (current != null) existingLore = current.lines();
-            }
-            return applyOverlay(ItemFactory.of(prototype), existingLore, placeholders, viewer, resolvers);
-        }
-
-        private ItemStack applyOverlay(
-                ItemFactory factory, @Nullable List<Component> prefixLore,
-                @Nullable PlaceholderService placeholders, @Nullable Player viewer, TagResolver[] resolvers
-        ) {
-            Component name = text.resolveName(placeholders, viewer, resolvers);
-            if (name != null) factory.name(name);
-            List<Component> resolvedLore = text.resolveLore(prefixLore, placeholders, viewer, resolvers);
-            if (resolvedLore != null) factory.lore(resolvedLore);
-            if (glint) factory.glint(true);
-            if (hideTooltip) factory.hideTooltip(true);
-            return factory.build();
+            return spec.applyOverlay(prototype, loreMode == LoreMode.APPEND, placeholders, viewer, resolvers);
         }
     }
 
@@ -206,12 +126,10 @@ public final class MenuTemplate {
     public String titleTemplate() { return titleRichText.raw(); }
     public CompiledRichText titleRichText() { return titleRichText; }
 
-    /** O(1) cached title when no dynamic resolvers are provided; otherwise resolves with MiniMessage. */
     public Component renderTitle(TagResolver... resolvers) {
         return titleRichText.render(resolvers);
     }
 
-    /** Renders the pre-compiled title resolving placeholders via {@link CompiledRichText}. */
     public Component renderTitle(
             @Nullable PlaceholderService placeholders, @Nullable Player viewer, TagResolver... resolvers
     ) {
@@ -225,7 +143,6 @@ public final class MenuTemplate {
     public @Nullable IconTemplate icon(char symbol) { return icons.get(symbol); }
     public long minClickDelayMs() { return minClickDelayMs; }
 
-    /** Materializes a {@link MenuScreen} wrapped in a {@link PlaceholderEvalScope} frame. */
     public MenuScreen createScreen(String layoutId, IconRenderer iconRenderer, TagResolver... resolvers) {
         return createScreen(layoutId, null, null, iconRenderer, resolvers);
     }
@@ -256,16 +173,5 @@ public final class MenuTemplate {
             }
             return screen;
         });
-    }
-
-    private static List<Component> renderLore(
-            List<CompiledRichText> templates, @Nullable PlaceholderService placeholders,
-            @Nullable Player viewer, TagResolver[] resolvers
-    ) {
-        List<Component> out = new ArrayList<>(templates.size());
-        for (int i = 0, n = templates.size(); i < n; i++) {
-            out.add(templates.get(i).render(placeholders, viewer, viewer, resolvers));
-        }
-        return List.copyOf(out);
     }
 }

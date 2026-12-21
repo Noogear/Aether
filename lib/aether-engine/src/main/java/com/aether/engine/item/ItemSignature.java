@@ -3,7 +3,7 @@ package com.aether.engine.item;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
 import com.aether.engine.internal.EngineInternals;
-import net.kyori.adventure.key.Key;
+import com.aether.engine.runtime.AetherServiceHub;
 import org.bukkit.Material;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.inventory.ItemStack;
@@ -13,9 +13,9 @@ import java.util.Objects;
 
 /**
  * Immutable, zero-{@code ItemMeta}, count-independent item identity key backed by a detached
- * MC 26.3 {@code net.minecraft.world.item.ItemStack} snapshot and Mojang's native
- * {@code ItemStack.hashItemAndComponents} / {@code isSameItemSameComponents}.
- * Suitable as a {@code Map}/{@code Set} key for virtual storage chests, EMC graphs, auctions, and filters.
+ * MC 26.3 {@code net.minecraft.world.item.ItemStack} snapshot, Mojang's native
+ * {@code hashItemAndComponents}/{@code isSameItemSameComponents}, and optional {@link ItemRegistry}
+ * canonical custom item ID (e.g. {@code "craftengine:aether:relic"}, {@code "pets:fire_dragon"}).
  */
 @HotPath
 public final class ItemSignature {
@@ -23,107 +23,86 @@ public final class ItemSignature {
     private final net.minecraft.world.item.ItemStack nmsSnapshot;
     private final int hash;
     private final Material material;
-    private final @Nullable Key craftEngineKey;
+    private final @Nullable String customItemId;
 
     private ItemSignature(
             net.minecraft.world.item.ItemStack nmsSnapshot,
             Material material,
-            @Nullable Key craftEngineKey
+            @Nullable String customItemId
     ) {
         this.nmsSnapshot = nmsSnapshot;
         this.hash = net.minecraft.world.item.ItemStack.hashItemAndComponents(nmsSnapshot);
         this.material = Objects.requireNonNull(material, "material");
-        this.craftEngineKey = craftEngineKey;
+        this.customItemId = customItemId;
     }
 
-    /** Captures an immutable count-1 signature from a non-empty Bukkit {@link ItemStack}. */
+    /** Captures an immutable count-1 signature using the hosted {@link ItemRegistry} if installed. */
     public static ItemSignature of(ItemStack stack) {
+        return of(stack, AetherServiceHub.find(ItemRegistry.class));
+    }
+
+    /** Captures an immutable count-1 signature resolving {@link #customItemId()} through {@code registry}. */
+    public static ItemSignature of(ItemStack stack, @Nullable ItemRegistry registry) {
         Objects.requireNonNull(stack, "stack");
-        if (stack.isEmpty()) {
-            throw new IllegalArgumentException("Cannot create ItemSignature from empty ItemStack");
-        }
-        return new ItemSignature(EngineInternals.unwrapNmsItem(stack).copyWithCount(1), stack.getType(), ItemFastOps.craftEngineKey(stack));
+        if (stack.isEmpty()) throw new IllegalArgumentException("Cannot create ItemSignature from empty ItemStack");
+        String customId = registry != null ? registry.identify(stack) : null;
+        return new ItemSignature(EngineInternals.unwrapNmsItem(stack).copyWithCount(1), stack.getType(), customId);
     }
 
     /** Restores an {@link ItemSignature} from Paper 26.3 native {@link ItemStack#serializeAsBytes()} bytes. */
     public static ItemSignature fromBytes(byte[] serialized) {
         Objects.requireNonNull(serialized, "serialized");
-        if (serialized.length == 0) {
-            throw new IllegalArgumentException("Serialized ItemSignature bytes cannot be empty");
-        }
+        if (serialized.length == 0) throw new IllegalArgumentException("Serialized ItemSignature bytes cannot be empty");
         return of(ItemStack.deserializeBytes(serialized));
     }
 
     /** Package-private headless factory for deterministic unit tests without CraftServer bootstrap. */
     static ItemSignature ofNms(
-            net.minecraft.world.item.ItemStack nmsStack,
-            Material material,
-            @Nullable Key craftEngineKey
+            net.minecraft.world.item.ItemStack nmsStack, Material material, @Nullable String customItemId
     ) {
         Objects.requireNonNull(nmsStack, "nmsStack");
-        if (nmsStack.isEmpty()) {
-            throw new IllegalArgumentException("Cannot create ItemSignature from empty NMS ItemStack");
-        }
-        return new ItemSignature(nmsStack.copyWithCount(1), material, craftEngineKey);
+        if (nmsStack.isEmpty()) throw new IllegalArgumentException("Cannot create ItemSignature from empty NMS ItemStack");
+        return new ItemSignature(nmsStack.copyWithCount(1), material, customItemId);
     }
 
-    public Material material() {
-        return material;
-    }
-
-    public @Nullable Key craftEngineKey() {
-        return craftEngineKey;
-    }
+    public Material material() { return material; }
+    public @Nullable String customItemId() { return customItemId; }
 
     /** Zero-allocation match check against a Bukkit {@link ItemStack} ignoring stack count. */
     @ZeroAlloc
     public boolean matches(@Nullable ItemStack candidate) {
-        if (candidate == null || candidate.isEmpty() || candidate.getType() != material) {
-            return false;
-        }
+        if (candidate == null || candidate.isEmpty() || candidate.getType() != material) return false;
         return net.minecraft.world.item.ItemStack.isSameItemSameComponents(nmsSnapshot, EngineInternals.unwrapNmsItem(candidate));
     }
 
     boolean matchesNms(net.minecraft.world.item.ItemStack candidate) {
-        if (candidate.isEmpty()) {
-            return false;
-        }
-        return net.minecraft.world.item.ItemStack.isSameItemSameComponents(nmsSnapshot, candidate);
+        return !candidate.isEmpty() && net.minecraft.world.item.ItemStack.isSameItemSameComponents(nmsSnapshot, candidate);
     }
 
     /** Materializes a fresh detached Bukkit {@link ItemStack} copy with the requested stack count. */
     public ItemStack toItemStack(int amount) {
-        int clamped = Math.max(1, amount);
-        return CraftItemStack.asBukkitCopy(nmsSnapshot.copyWithCount(clamped));
+        return CraftItemStack.asBukkitCopy(nmsSnapshot.copyWithCount(Math.max(1, amount)));
     }
 
     /** Serializes this signature using Paper 26.3's native binary {@link ItemStack#serializeAsBytes()} codec. */
-    public byte[] toBytes() {
-        return toItemStack(1).serializeAsBytes();
-    }
+    public byte[] toBytes() { return toItemStack(1).serializeAsBytes(); }
 
     @Override
     public boolean equals(@Nullable Object obj) {
-        if (this == obj) {
-            return true;
-        }
-        if (!(obj instanceof ItemSignature other)) {
-            return false;
-        }
+        if (this == obj) return true;
+        if (!(obj instanceof ItemSignature other)) return false;
         return this.hash == other.hash
                 && this.material == other.material
                 && net.minecraft.world.item.ItemStack.isSameItemSameComponents(this.nmsSnapshot, other.nmsSnapshot);
     }
 
     @Override
-    public int hashCode() {
-        return hash;
-    }
+    public int hashCode() { return hash; }
 
     @Override
     public String toString() {
-        return craftEngineKey != null
-                ? "ItemSignature[" + material + ", ce=" + craftEngineKey.asString() + "]"
+        return customItemId != null
+                ? "ItemSignature[" + material + ", custom=" + customItemId + "]"
                 : "ItemSignature[" + material + "]";
     }
 }

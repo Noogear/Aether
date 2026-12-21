@@ -264,11 +264,18 @@ final class MenuViewsTest {
                     lore: ["<gray>Click to open"]
                     lore-mode: append
                     glint: true
+                    rarity: EPIC
+                    item-model: "aether:bank_icon"
+                  C:
+                    item: "ce:aether:coin"
+                    name: "<gold>Coin"
                 """);
         MenuTemplate tpl = MenuTemplate.parse(yaml);
         assertEquals(75L, tpl.minClickDelayMs());
         assertEquals(MenuKind.CHEST_3, tpl.defaultLayout().kind());
-        assertEquals(MenuTemplate.LoreMode.APPEND, tpl.icon('B').text().loreMode());
+        assertEquals(MenuTemplate.LoreMode.APPEND, tpl.icon('B').loreMode());
+        assertEquals("aether:bank_icon", tpl.icon('B').spec().rawComponents().get("minecraft:item_model"));
+        assertEquals("ce:aether:coin", tpl.icon('C').spec().customItemId());
 
         List<Character> paintedSymbols = new ArrayList<>();
         MenuScreen materialized = tpl.createScreen("main", (sym, icon) -> {

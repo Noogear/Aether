@@ -2,22 +2,24 @@ package com.aether.engine.ui.view;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlSection;
-import com.aether.engine.text.CompiledRichText;
+import com.aether.engine.item.ItemSpec;
+import com.aether.engine.item.YamlItemParser;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
-import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
-/** Package-private YAML parser helper compiling layout grids and pre-compiled icon text for {@link MenuTemplate}. */
+/** Package-private YAML parser helper compiling layout grids and delegating icons directly to {@link YamlItemParser}. */
 final class MenuTemplateParser {
+
+    private static final YamlItemParser.ParseOptions ICON_OPTIONS =
+            new YamlItemParser.ParseOptions(Material.STONE, Set.of("lore-mode"));
 
     private MenuTemplateParser() {}
 
@@ -83,33 +85,10 @@ final class MenuTemplateParser {
     }
 
     private static MenuTemplate.@Nullable IconTemplate parseIcon(YamlSection s, ConfigDiagnostics diagnostics) {
-        String matRaw = s.string("material", "STONE").toUpperCase(Locale.ROOT);
-        Material mat = Material.matchMaterial(matRaw);
-        if (mat == null) {
-            diagnostics.error(s, "material", "Unknown material '" + matRaw + "'");
-            return null;
-        }
-        String ceRaw = s.string("craftengine", "");
-        String nameRaw = s.contains("name") ? s.string("name", "") : null;
-        List<String> loreRaw = s.stringList("lore");
+        ItemSpec spec = YamlItemParser.parse(s, diagnostics, ICON_OPTIONS);
+        if (spec == null) return null;
         MenuTemplate.LoreMode mode = "APPEND".equalsIgnoreCase(s.string("lore-mode", "replace"))
                 ? MenuTemplate.LoreMode.APPEND : MenuTemplate.LoreMode.REPLACE;
-        CompiledRichText compiledName = nameRaw != null ? CompiledRichText.compile(nameRaw) : null;
-        boolean hasPapi = compiledName != null && compiledName.hasPlaceholders();
-        List<CompiledRichText> lore = new ArrayList<>(loreRaw.size());
-        List<Component> staticLore = new ArrayList<>(loreRaw.size());
-        for (int i = 0, n = loreRaw.size(); i < n; i++) {
-            CompiledRichText rt = CompiledRichText.compile(loreRaw.get(i));
-            if (rt.hasPlaceholders()) hasPapi = true;
-            lore.add(rt);
-            staticLore.add(rt.staticComponent());
-        }
-        MenuTemplate.IconText text = new MenuTemplate.IconText(
-                compiledName, List.copyOf(lore), List.copyOf(staticLore), mode, hasPapi
-        );
-        return new MenuTemplate.IconTemplate(
-                mat, ceRaw.isBlank() ? null : ceRaw, text,
-                s.boolValue("glint", false), s.boolValue("hide-tooltip", false)
-        );
+        return new MenuTemplate.IconTemplate(spec, mode);
     }
 }

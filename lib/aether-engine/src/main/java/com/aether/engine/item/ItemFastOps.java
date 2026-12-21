@@ -3,8 +3,6 @@ package com.aether.engine.item;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
 import com.aether.engine.internal.EngineInternals;
-import com.aether.engine.runtime.ExternalHooks;
-import net.kyori.adventure.key.Key;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.component.CustomData;
@@ -16,12 +14,12 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Zero-{@code ItemMeta}, zero-copy NMS {@code DataComponents.CUSTOM_DATA} tag access (avoiding
- * {@code editPersistentDataContainer}'s per-call container copy) plus classloader-safe CraftEngine 26.10
- * custom item identification.
+ * Single-responsibility, zero-{@code ItemMeta}, zero-copy NMS {@code DataComponents.CUSTOM_DATA}
+ * tag reader/writer avoiding {@code editPersistentDataContainer}'s per-call container copy.
  * <p>
- * Note: For exact item/component similarity checks, use Paper 26.3's native {@link ItemStack#isSimilar(ItemStack)}
- * and {@link ItemStack#matchesWithoutData} directly (already zero-{@code ItemMeta} in Paper 26.3).
+ * Note: For custom item identification use {@link ItemRegistry#identify(ItemStack)}; for exact
+ * similarity checks use Paper 26.3's native {@link ItemStack#isSimilar(ItemStack)} and
+ * {@link ItemStack#matchesWithoutData}.
  */
 @HotPath
 public final class ItemFastOps {
@@ -40,7 +38,6 @@ public final class ItemFastOps {
 
     /** Reads a string from NMS {@code DataComponents.CUSTOM_DATA} with zero NBT deep-copy via read-only {@code getUnsafe()}. */
     @ZeroAlloc
-    @SuppressWarnings("deprecation")
     public static @Nullable String readCustomString(@Nullable ItemStack stack, String tagKey) {
         CompoundTag tag = readOnlyCustomTag(stack, tagKey);
         return tag != null ? tag.getString(tagKey).orElse(null) : null;
@@ -78,14 +75,6 @@ public final class ItemFastOps {
         net.minecraft.world.item.ItemStack nms = CraftItemStack.unwrap(craft);
         CustomData.update(DataComponents.CUSTOM_DATA, nms, tag -> mutator.accept(new TagWriter(tag)));
         return craft;
-    }
-
-    /** Returns the CraftEngine custom item {@link Key} if CraftEngine is enabled and the item is custom. */
-    public static @Nullable Key craftEngineKey(@Nullable ItemStack stack) {
-        if (stack == null || stack.isEmpty() || !ExternalHooks.CRAFT_ENGINE.isEnabled()) {
-            return null;
-        }
-        return CraftEngineItemBridge.customItemKey(stack);
     }
 
     @SuppressWarnings("deprecation") // Mojang deprecates getUnsafe() only to warn against mutating the returned CompoundTag

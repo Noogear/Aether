@@ -3,10 +3,9 @@ package com.aether.gameplay.protection;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.registry.TypeRegistry;
 import org.bukkit.World;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
@@ -26,45 +25,22 @@ public final class RegionQuotaService implements AutoCloseable {
         OVERRIDE
     }
 
-    private static final Comparator<RegionQuotaProvider> ORDER = Comparator
-            .comparingInt(RegionQuotaProvider::priority).reversed()
-            .thenComparing(RegionQuotaProvider::id);
-
-    private final Object writeLock = new Object();
-    private volatile RegionQuotaProvider[] providers = new RegionQuotaProvider[0];
+    private final TypeRegistry<RegionQuotaProvider> providers = new TypeRegistry<>();
 
     public ResourceScope.Registration registerProvider(RegionQuotaProvider provider) {
         Objects.requireNonNull(provider, "provider");
-        synchronized (writeLock) {
-            List<RegionQuotaProvider> next = new ArrayList<>(providers.length + 1);
-            for (RegionQuotaProvider existing : providers) {
-                if (!existing.id().equals(provider.id())) next.add(existing);
-            }
-            next.add(provider);
-            next.sort(ORDER);
-            providers = next.toArray(RegionQuotaProvider[]::new);
-        }
-        return () -> unregisterProvider(provider.id());
+        return providers.register(provider.id(), provider, provider.id(), provider.priority(), List.of());
     }
 
     public boolean unregisterProvider(String id) {
-        Objects.requireNonNull(id, "id");
-        synchronized (writeLock) {
-            List<RegionQuotaProvider> next = new ArrayList<>(providers.length);
-            for (RegionQuotaProvider existing : providers) {
-                if (!existing.id().equals(id)) next.add(existing);
-            }
-            boolean removed = next.size() != providers.length;
-            if (removed) providers = next.toArray(RegionQuotaProvider[]::new);
-            return removed;
-        }
+        return providers.unregister(Objects.requireNonNull(id, "id"));
     }
 
     /** Resolves the highest-priority claiming region, falling back to {@link RegionIdentity#world(String)}. */
     @HotPath
     public RegionIdentity resolveRegion(World world, int blockX, int blockY, int blockZ) {
         Objects.requireNonNull(world, "world");
-        RegionQuotaProvider[] snapshot = this.providers;
+        RegionQuotaProvider[] snapshot = providers.valuesArray(RegionQuotaProvider[]::new);
         for (int i = 0; i < snapshot.length; i++) {
             RegionIdentity resolved = snapshot[i].resolveRegion(world, blockX, blockY, blockZ);
             if (resolved != null) {
@@ -82,7 +58,7 @@ public final class RegionQuotaService implements AutoCloseable {
         Objects.requireNonNull(mode, "mode");
         boolean found = false;
         int merged = defaultCap;
-        RegionQuotaProvider[] snapshot = this.providers;
+        RegionQuotaProvider[] snapshot = providers.valuesArray(RegionQuotaProvider[]::new);
         for (int i = 0; i < snapshot.length; i++) {
             int cap = snapshot[i].quotaCap(region, quotaKey);
             if (cap < 0) continue;
@@ -110,8 +86,6 @@ public final class RegionQuotaService implements AutoCloseable {
 
     @Override
     public void close() {
-        synchronized (writeLock) {
-            providers = new RegionQuotaProvider[0];
-        }
+        providers.clear();
     }
 }

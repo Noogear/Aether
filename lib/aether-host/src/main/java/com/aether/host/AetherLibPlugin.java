@@ -6,6 +6,9 @@ import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.item.BlockRegistry;
+import com.aether.engine.item.CraftEngineHook;
+import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.runtime.AetherPlugin;
@@ -107,6 +110,13 @@ public final class AetherLibPlugin extends AetherPlugin {
             registerListener(hud);
             hud.start(scheduler());
             ctx.register(HudArbitrator.class, hud);
+
+            ItemRegistry items = ctx.scope().own(new ItemRegistry());
+            BlockRegistry blocks = ctx.scope().own(new BlockRegistry());
+            ctx.scope().own(items.attachOwnerCleanup(AetherLibPlugin.this, blocks));
+            ctx.register(ItemRegistry.class, items);
+            ctx.register(BlockRegistry.class, blocks);
+
             ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
             ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
             ctx.register(CooldownStore.class, new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS));
@@ -123,6 +133,9 @@ public final class AetherLibPlugin extends AetherPlugin {
         }
 
         private void registerExternalHooks(ComponentContext ctx) {
+            CraftEngineHook.install(
+                    AetherLibPlugin.this, ctx.get(ItemRegistry.class), ctx.get(BlockRegistry.class), ctx.scope()
+            );
             PlaceholderService placeholders = ctx.scope().own(new PlaceholderService());
             ctx.register(PlaceholderService.class, placeholders);
             PlaceholderApiHook.install(AetherLibPlugin.this, placeholders, ctx.scope());
