@@ -22,8 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class MenuCoreTest {
 
     @Test
-    void menuLayoutCompilesGridSymbolsAndStandardPagedPresets() {
-        MenuLayout layout = MenuLayout.standardPaged(4);
+    void menuLayoutCompilesGridSymbolsAndRejectsMalformedRows() {
+        MenuLayout layout = MenuLayout.of(
+                "#########",
+                "#.......#",
+                "#.......#",
+                "#<#B#X#>#"
+        );
         assertEquals(4, layout.rows());
         assertEquals(36, layout.size());
         assertEquals(14, layout.countOf('.'));
@@ -38,7 +43,6 @@ final class MenuCoreTest {
         assertArrayEquals(new int[]{10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25}, layout.slotsOf('.'));
 
         assertThrows(IllegalArgumentException.class, () -> MenuLayout.of("short"));
-        assertThrows(IllegalArgumentException.class, () -> MenuLayout.standardPaged(2));
         assertThrows(IndexOutOfBoundsException.class, () -> layout.symbolAt(36));
     }
 

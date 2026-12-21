@@ -44,11 +44,11 @@ final class MenuViewsTest {
         ItemStack emptyIcon = new StubItem(Material.BARRIER, "empty");
 
         FakeSession session = new FakeSession(layout.size());
-        PaginatedMenu<String> menu = PaginatedMenu.<String>builder(layout, 'I', 'P', 'N', 'B')
+        PaginatedMenu<String> menu = PaginatedMenu.<String>builder(layout, new PaginatedMenu.PagedSymbols('I', 'P', 'N', 'B'))
                 .title((p, total) -> Component.text("Shop " + p + "/" + total))
                 .items(() -> backing)
                 .renderer((name, idx) -> new StubItem(Material.PAPER, name + ":" + idx))
-                .onItemClick((name, click) -> {})
+                .onItemClick((name, pagerSession, click) -> {})
                 .navigationButtons(prevIcon, nextIcon, disabledIcon)
                 .emptyItem(emptyIcon);
 
@@ -73,8 +73,9 @@ final class MenuViewsTest {
 
         AtomicInteger loads = new AtomicInteger();
         MenuLayout asyncLayout = MenuLayout.of("#########", "#..###..#", "#<#####>#");
+        PaginatedMenu.PagedSymbols asyncSymbols = new PaginatedMenu.PagedSymbols('.', '<', '>', '#');
         FakeSession asyncSession = new FakeSession(asyncLayout.size());
-        PaginatedMenu<String> asyncMenu = PaginatedMenu.<String>builder(asyncLayout)
+        PaginatedMenu<String> asyncMenu = PaginatedMenu.<String>builder(asyncLayout, asyncSymbols)
                 .asyncItems((page, size) -> {
                     loads.incrementAndGet();
                     List<String> slice = page == 0 ? List.of("a", "b", "c", "d") : List.of("e", "f");
@@ -91,7 +92,7 @@ final class MenuViewsTest {
         // Async page shrink: page 2 returns empty slice with totalItems=2 -> automatically re-fetches page 0
         AtomicInteger shrinkLoads = new AtomicInteger();
         FakeSession shrinkSession = new FakeSession(asyncLayout.size());
-        PaginatedMenu<String> shrinkMenu = PaginatedMenu.<String>builder(asyncLayout)
+        PaginatedMenu<String> shrinkMenu = PaginatedMenu.<String>builder(asyncLayout, asyncSymbols)
                 .asyncItems((page, size) -> {
                     int call = shrinkLoads.incrementAndGet();
                     if (call == 1) return CompletableFuture.completedFuture(new PaginatedMenu.PageSlice<>(List.of("a", "b", "c", "d"), 8));
@@ -150,11 +151,12 @@ final class MenuViewsTest {
 
         MenuLayout scrollLayout = MenuLayout.of("XXXXUXXXX", "XOOXXXOOX", "XXXXDXXXX");
         FakeSession scrollSession = new FakeSession(27);
-        ScrollMenu<String> scrollMenu = ScrollMenu.<String>builder(scrollLayout, 2, 'O', 'U', 'D', 'X')
+        ScrollMenu<String> scrollMenu = ScrollMenu.<String>builder(scrollLayout, 2, new ScrollMenu.ScrollSymbols('O', 'U', 'D', 'X'))
                 .items(List.of("r0a", "r0b", "r1a", "r1b", "r2a", "r2b"))
                 .renderer((s, i) -> new StubItem(Material.PAPER, s));
         assertNotNull(scrollMenu.asScreen());
         ScrollMenu.ScrollSession<String> scroll = scrollMenu.openWithSession(scrollSession);
+        assertSame(scrollSession, scroll.session());
 
         assertEquals(1, scroll.maxRowOffset());
         assertTrue(scroll.scrollDown());
@@ -170,9 +172,9 @@ final class MenuViewsTest {
         FakeBridge bridge = new FakeBridge(openedTitles, deferred);
 
         MenuNavigator nav = new MenuNavigator(bridge).backOnEsc(true).onSessionEnd(sessionEnds::incrementAndGet);
-        nav.push(() -> MenuScreen.create(3, Component.text("Root")));
-        nav.push(() -> MenuScreen.create(3, Component.text("Category")));
-        nav.replace(() -> MenuScreen.create(3, Component.text("CategoryV2")));
+        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("Root")));
+        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("Category")));
+        nav.replace(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("CategoryV2")));
         assertEquals(List.of("Root", "Category", "CategoryV2"), openedTitles);
 
         bridge.simulateEscClose();
@@ -183,16 +185,16 @@ final class MenuViewsTest {
         bridge.simulateEscClose();
         assertEquals(1, sessionEnds.get());
 
-        nav.push(() -> MenuScreen.create(3, Component.text("OldRoot")));
-        nav.push(() -> MenuScreen.create(3, Component.text("OldChild")));
+        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("OldRoot")));
+        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("OldChild")));
         bridge.simulateEscClose();
-        nav.push(() -> MenuScreen.create(3, Component.text("NewOverride")));
+        nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("NewOverride")));
         deferred.removeFirst().run();
         assertEquals("NewOverride", openedTitles.getLast());
 
         // Cancelled open clears stack and fires onSessionEnd
         bridge.cancelNextOpen = true;
-        assertNull(nav.push(() -> MenuScreen.create(3, Component.text("Blocked"))));
+        assertNull(nav.push(() -> MenuScreen.create(MenuKind.CHEST_3, Component.text("Blocked"))));
         assertEquals(0, nav.depth());
         assertEquals(2, sessionEnds.get());
     }
@@ -266,7 +268,7 @@ final class MenuViewsTest {
         MenuTemplate tpl = MenuTemplate.parse(yaml);
         assertEquals(75L, tpl.minClickDelayMs());
         assertEquals(MenuKind.CHEST_3, tpl.defaultLayout().kind());
-        assertEquals(MenuTemplate.LoreMode.APPEND, tpl.icon('B').loreMode());
+        assertEquals(MenuTemplate.LoreMode.APPEND, tpl.icon('B').text().loreMode());
 
         List<Character> paintedSymbols = new ArrayList<>();
         MenuScreen materialized = tpl.createScreen("main", (sym, icon) -> {

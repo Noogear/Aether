@@ -3,6 +3,7 @@ package com.aether.engine.ui.view;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
+import com.aether.engine.text.PlaceholderEvalScope;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuScreen;
 import com.aether.engine.ui.menu.MenuSession;
@@ -216,6 +217,10 @@ public final class PaginatedSession<T> {
     }
 
     private void renderSliceInPlace(MenuSession live, List<T> slice, int globalOffset, boolean allowTitleUpdate) {
+        PlaceholderEvalScope.run(() -> renderSliceBody(live, slice, globalOffset, allowTitleUpdate));
+    }
+
+    private void renderSliceBody(MenuSession live, List<T> slice, int globalOffset, boolean allowTitleUpdate) {
         int perPage = contentSlots.length;
         if (totalItems == 0 && owner.emptyItem() != null) {
             int center = contentSlots[perPage / 2];

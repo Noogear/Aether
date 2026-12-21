@@ -34,7 +34,7 @@ public class CooldownScaleBenchmark {
     public int n;
 
     private static final String ABILITY_KEY = "aether:dash";
-    private CooldownStore store = new CooldownStore();
+    private CooldownStore store = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
     private UUID[] players = new UUID[0];
     private int cursor;
 

@@ -26,12 +26,13 @@ final class MessageCatalogTest {
                 prefix: "<gold>[Aether]</gold> "
                 ready: "<prefix><green>System online</green>"
                 paid: "<prefix>Sent <amount> to <target>"
+                help:
+                  - "<prefix>Line 1"
+                  - "User: <user>"
                 """;
-        MessageCatalog catalog = MessageCatalog.of(
-                "test-lang",
-                langFile,
-                () -> new ByteArrayInputStream(defaultLang.getBytes(StandardCharsets.UTF_8))
-        );
+        MessageCatalog catalog = MessageCatalog.builder("test-lang", langFile)
+                .defaultResource(() -> new ByteArrayInputStream(defaultLang.getBytes(StandardCharsets.UTF_8)))
+                .build();
 
         // O(1) cached identity for static messages
         Component first = catalog.render("ready");
@@ -42,6 +43,15 @@ final class MessageCatalogTest {
         // Untrusted player input cannot inject MiniMessage tags
         Component injected = catalog.render("paid", TextTags.of("amount", "100", "target", "<red>Hacker</red>"));
         assertEquals("[Aether] Sent 100 to <red>Hacker</red>", PlainTextComponentSerializer.plainText().serialize(injected));
+
+        // Pre-compiled list caching & dynamic TagResolver list rendering
+        var staticList1 = catalog.renderList("help");
+        var staticList2 = catalog.renderList("help");
+        assertSame(staticList1, staticList2);
+        assertEquals(2, staticList1.size());
+        assertEquals("[Aether] Line 1", PlainTextComponentSerializer.plainText().serialize(staticList1.get(0)));
+        var dynamicList = catalog.renderList("help", TextTags.of("user", "Alice"));
+        assertEquals("User: Alice", PlainTextComponentSerializer.plainText().serialize(dynamicList.get(1)));
 
         // Two-phase reload + native Adventure 5.2 TranslationStore / GlobalTranslator integration
         try (ResourceScope scope = new ResourceScope(ex -> {

@@ -1,6 +1,7 @@
 package com.aether.engine.ui.view;
 
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
+import com.aether.engine.text.PlaceholderEvalScope;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
@@ -84,6 +85,10 @@ public final class ScrollMenu<T> {
         private void renderInPlace() {
             MenuSession live = this.session;
             if (live == null || live.isClosed()) return;
+            PlaceholderEvalScope.run(() -> renderViewport(live));
+        }
+
+        private void renderViewport(MenuSession live) {
             var renderer = Objects.requireNonNull(owner.renderer);
             int startIndex = rowOffset * viewportCols;
             for (int i = 0; i < viewportSlots.length; i++) {

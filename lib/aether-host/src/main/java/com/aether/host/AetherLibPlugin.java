@@ -14,12 +14,20 @@ import com.aether.engine.runtime.ExternalHooks;
 import com.aether.engine.scene.ParticleFx;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.view.MenuExtensionRegistry;
 import com.aether.engine.ui.view.MenuRefreshBus;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.hook.BlueMapHook;
+import com.aether.gameplay.hook.PermissionService;
+import com.aether.gameplay.hook.PlaceholderApiHook;
+import com.aether.gameplay.protection.CombatProtectionService;
+import com.aether.gameplay.protection.ManagedBlockService;
+import com.aether.gameplay.protection.ProtectionService;
+import com.aether.gameplay.protection.RegionQuotaService;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import net.kyori.adventure.text.minimessage.MiniMessage;
@@ -63,6 +71,14 @@ public final class AetherLibPlugin extends AetherPlugin {
             loops.startAll();
             ctx.register(ShardedEventLoopGroup.class, loops);
 
+            registerProtocolAndSceneEngines(ctx, loops);
+            registerHudAndGameplayServices(ctx, io);
+            registerExternalHooks(ctx);
+            registerAdminCommands(loops);
+            getSLF4JLogger().info("AetherLib V3 host online (engine shards={}, hooks={})", loops.workerCount(), formatHookSummary());
+        }
+
+        private void registerProtocolAndSceneEngines(ComponentContext ctx, ShardedEventLoopGroup loops) {
             ProtocolIngress ingress = ctx.scope().own(new ProtocolIngress(loops));
             ingress.installChannelListener();
             registerListener(ingress);
@@ -80,15 +96,13 @@ public final class AetherLibPlugin extends AetherPlugin {
             registerListener(scenes);
             ctx.register(SceneEngine.class, scenes);
             ctx.register(ParticleFx.class, new ParticleFx(transport));
+
             WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler(), transport));
             registerListener(worldEdit);
             ctx.register(WorldEditEngine.class, worldEdit);
-            registerHudAndGameplayServices(ctx);
-            registerAdminCommands(loops);
-            getSLF4JLogger().info("AetherLib V3 host online (engine shards={}, hooks={})", loops.workerCount(), formatHookSummary());
         }
 
-        private void registerHudAndGameplayServices(ComponentContext ctx) {
+        private void registerHudAndGameplayServices(ComponentContext ctx, BackgroundIoExecutor io) {
             HudArbitrator hud = ctx.scope().own(new HudArbitrator());
             registerListener(hud);
             hud.start(scheduler());
@@ -96,6 +110,24 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
             ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
             ctx.register(CooldownStore.class, new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS));
+
+            ProtectionService protection = ctx.scope().own(ProtectionService.createDefault());
+            ctx.register(ProtectionService.class, protection);
+            ctx.register(CombatProtectionService.class, ctx.scope().own(new CombatProtectionService(protection)));
+            ctx.register(RegionQuotaService.class, ctx.scope().own(new RegionQuotaService()));
+            ManagedBlockService managedBlocks = ctx.scope().own(new ManagedBlockService(
+                    AetherLibPlugin.this, scheduler(), io, getDataPath().resolve("temp-blocks.bin")
+            ));
+            managedBlocks.recoverFromDisk();
+            ctx.register(ManagedBlockService.class, managedBlocks);
+        }
+
+        private void registerExternalHooks(ComponentContext ctx) {
+            PlaceholderService placeholders = ctx.scope().own(new PlaceholderService());
+            ctx.register(PlaceholderService.class, placeholders);
+            PlaceholderApiHook.install(AetherLibPlugin.this, placeholders, ctx.scope());
+            ctx.register(PermissionService.class, ctx.scope().own(new PermissionService(AetherLibPlugin.this, scheduler())));
+            ctx.register(BlueMapHook.class, ctx.scope().own(new BlueMapHook(AetherLibPlugin.this)));
         }
     }
 

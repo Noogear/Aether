@@ -25,7 +25,14 @@ final class AetherGameplayTest {
         guard.assertNoPackageCycles("com.aether.gameplay");
         guard.assertAllPackagesNullMarked();
         guard.assertNoMutableStaticFields();
-        guard.assertPublicApiNeverExposes(List.of("net.milkbowl.vault.", "com.github.benmanes.caffeine."));
+        guard.assertPublicApiNeverExposes(List.of(
+                "net.milkbowl.vault.",
+                "me.clip.placeholderapi.",
+                "net.luckperms.api.",
+                "de.bluecolored.bluemap.",
+                "com.flowpowered.",
+                "com.github.benmanes.caffeine."
+        ));
         guard.assertNoDependencyOn(List.of(
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",

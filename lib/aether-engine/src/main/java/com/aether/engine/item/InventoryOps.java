@@ -203,6 +203,34 @@ public final class InventoryOps {
         return extract(inventory, matcher, exactAmount, null) == exactAmount;
     }
 
+    /**
+     * Lossless cross-inventory transfer of up to {@code maxAmount} items matching {@code matcher}
+     * from {@code source} into {@code target}. Re-inserts any unexpected remainder back into
+     * {@code source} so items can never vanish during transfer.
+     */
+    public static int transfer(Inventory source, Inventory target, ItemMatcher matcher, int maxAmount) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(matcher, "matcher");
+        if (source == target || maxAmount <= 0) return 0;
+        int limit = storageLimit(source);
+        int remaining = maxAmount;
+        for (int i = 0; i < limit && remaining > 0; i++) {
+            ItemStack slot = source.getItem(i);
+            if (slot == null || slot.isEmpty() || !matcher.matches(slot)) continue;
+            int fit = availableSpace(target, slot);
+            if (fit <= 0) continue;
+            int move = Math.min(Math.min(slot.getAmount(), remaining), fit);
+            int uninserted = insertAmount(target, slot, move);
+            int moved = move - uninserted;
+            if (moved <= 0) continue;
+            if (moved == slot.getAmount()) source.setItem(i, null);
+            else { slot.setAmount(slot.getAmount() - moved); source.setItem(i, slot); }
+            remaining -= moved;
+        }
+        return maxAmount - remaining;
+    }
+
     private static int mergeIntoExisting(
             Inventory inventory,
             ItemStack template,

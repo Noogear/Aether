@@ -2,6 +2,7 @@ package com.aether.engine.ui.view;
 
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.text.PlaceholderEvalScope;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
@@ -196,21 +197,23 @@ public final class PaginatedMenu<T> {
     }
 
     private MenuScreen buildInitialScreen(PaginatedSession<T> controller) {
-        if (syncSource != null) controller.reloadSyncFiltered();
-        MenuScreen screen = MenuScreen.create(layout.kind(), titleFor(1, controller.totalPages()));
-        if (scheduler != null) screen.scheduler(scheduler);
-        if (borderItem != null) screen.fillSymbol(layout, symbols.border(), borderItem, null);
-        for (int i = 0, n = decorations.size(); i < n; i++) {
-            Decoration<T> dec = decorations.get(i);
-            Consumer<MenuClick> click = dec.onClick() == null ? null : c -> dec.onClick().accept(controller, c);
-            screen.fillSymbol(layout, dec.symbol(), dec.item(), click);
-        }
-        screen.fillSymbol(layout, symbols.prev(), controller.prevIcon(), click -> controller.prevPage());
-        screen.fillSymbol(layout, symbols.next(), controller.nextIcon(), click -> controller.nextPage());
-        boolean prePopulated = controller.populateInitialScreen(screen);
-        screen.onClose(closeHandler);
-        screen.onOpen(session -> controller.bind(session, !prePopulated));
-        return screen;
+        return PlaceholderEvalScope.call(() -> {
+            if (syncSource != null) controller.reloadSyncFiltered();
+            MenuScreen screen = MenuScreen.create(layout.kind(), titleFor(1, controller.totalPages()));
+            if (scheduler != null) screen.scheduler(scheduler);
+            if (borderItem != null) screen.fillSymbol(layout, symbols.border(), borderItem, null);
+            for (int i = 0, n = decorations.size(); i < n; i++) {
+                Decoration<T> dec = decorations.get(i);
+                Consumer<MenuClick> click = dec.onClick() == null ? null : c -> dec.onClick().accept(controller, c);
+                screen.fillSymbol(layout, dec.symbol(), dec.item(), click);
+            }
+            screen.fillSymbol(layout, symbols.prev(), controller.prevIcon(), click -> controller.prevPage());
+            screen.fillSymbol(layout, symbols.next(), controller.nextIcon(), click -> controller.nextPage());
+            boolean prePopulated = controller.populateInitialScreen(screen);
+            screen.onClose(closeHandler);
+            screen.onOpen(session -> controller.bind(session, !prePopulated));
+            return screen;
+        });
     }
 
     private void ensureRendererConfigured() {

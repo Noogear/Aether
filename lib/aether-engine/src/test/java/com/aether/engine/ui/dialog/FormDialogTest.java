@@ -13,7 +13,6 @@ import java.util.OptionalLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -40,8 +39,8 @@ final class FormDialogTest {
         assertEquals(8, resp.integer("slider", 0));
         assertEquals(1.0F, resp.number("nan", 1.0F), 1e-6F);
         assertEquals(3, resp.integer("missing_slider", 3));
-        assertEquals("price_desc", resp.option("sort"));
-        assertNull(resp.option("missing_opt"));
+        assertEquals("price_desc", resp.text("sort", ""));
+        assertEquals("", resp.text("missing_opt", ""));
         assertEquals(SortOrder.PRICE_DESC, resp.enumOption("sort", SortOrder.class, SortOrder.NEWEST));
         assertEquals(SortOrder.NEWEST, resp.enumOption("bad", SortOrder.class, SortOrder.NEWEST));
         assertEquals(OptionalLong.of(64L), resp.parseLong("amount"));

@@ -1,6 +1,7 @@
 package com.aether.engine.ui.view;
 
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
+import com.aether.engine.text.PlaceholderEvalScope;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
@@ -81,6 +82,10 @@ public final class TabMenu {
         private void renderActiveTab(boolean allowTitleUpdate) {
             MenuSession live = this.session;
             if (live == null || live.isClosed()) return;
+            PlaceholderEvalScope.run(() -> renderTabBody(live, allowTitleUpdate));
+        }
+
+        private void renderTabBody(MenuSession live, boolean allowTitleUpdate) {
             live.invalidateAllAsyncSlots();
             for (int i = 0; i < clearSlots.length; i++) live.clearSlotWithHandler(clearSlots[i]);
             for (TabSpec tab : owner.tabs.values()) {

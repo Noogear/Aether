@@ -5,6 +5,7 @@ import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.ConfigInterpolator;
 import com.aether.core.config.YamlSection;
 import com.aether.core.config.YamlSync;
+import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
@@ -16,12 +17,16 @@ import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.translation.GlobalTranslator;
 import net.kyori.adventure.translation.TranslationStore;
+import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -30,10 +35,10 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Reloadable YAML message catalog built atop {@link ConfigHandle} and Paper 26.3's native Adventure 5.2
- * stack ({@link MiniMessage}, {@link TagResolver}, {@link Audience}, {@link Title}, and optional
- * {@link TranslationStore}/{@link GlobalTranslator} registration). Inherits non-destructive
- * {@link YamlSync.SyncMode#MERGE_MISSING} key sync and two-phase atomic reload from {@code aether-core}.
+ * Reloadable YAML message catalog built atop {@link ConfigHandle} and {@link CompiledRichText}.
+ * Pre-compiles every entry (baking {@code <prefix>}) once on load or two-phase reload for
+ * zero-parse static rendering, injection-safe placeholder rendering,
+ * frame-deduplicated multi-line list rendering, and native Adventure 5.2 {@link TranslationStore}.
  */
 @ThreadSafe
 public final class MessageCatalog implements Reloadable {
@@ -41,9 +46,9 @@ public final class MessageCatalog implements Reloadable {
     private static final MiniMessage MINI = MiniMessage.miniMessage();
 
     private record Snapshot(
-            Map<String, String> templates,
-            Map<String, Component> staticCache,
-            TagResolver prefixResolver
+            Map<String, CompiledRichText> templates,
+            Map<String, List<CompiledRichText>> listTemplates,
+            Map<String, List<Component>> staticListCache
     ) {}
 
     private static final class GlobalBinding {
@@ -64,8 +69,8 @@ public final class MessageCatalog implements Reloadable {
             TranslationStore<Component> store = TranslationStore.component(storeKey);
             store.defaultLocale(locale);
             String prefix = keyPrefix.isEmpty() ? "" : keyPrefix + ".";
-            for (var entry : snapshot.staticCache().entrySet()) {
-                store.register(prefix + entry.getKey(), locale, entry.getValue());
+            for (var entry : snapshot.templates().entrySet()) {
+                store.register(prefix + entry.getKey(), locale, entry.getValue().staticComponent());
             }
             TranslationStore<Component> prev = this.activeStore;
             if (prev != null) GlobalTranslator.translator().removeSource(prev);
@@ -96,14 +101,9 @@ public final class MessageCatalog implements Reloadable {
                 .build();
     }
 
-    public static Builder builder(String name, Path file) {
-        return new Builder(name, file);
-    }
+    public static Builder builder(String name, Path file) { return new Builder(name, file); }
 
-    /**
-     * Publishes pre-rendered static entries into Adventure 5.2's native {@link GlobalTranslator}
-     * via {@link TranslationStore#component(Key)}, auto-unregistering when {@code scope} closes.
-     */
+    /** Publishes pre-rendered static entries into Adventure's {@link GlobalTranslator}, auto-unregistered on scope close. */
     public ResourceScope.Registration registerGlobalTranslations(
             Key storeKey, String keyPrefix, Locale locale, ResourceScope scope
     ) {
@@ -122,25 +122,78 @@ public final class MessageCatalog implements Reloadable {
     }
 
     /** O(1) pre-rendered static component lookup (zero MiniMessage parsing on hot paths). */
+    @HotPath
     public Component render(String key) {
-        Component cached = handle.get().staticCache().get(key);
-        return cached != null ? cached : Component.text(key);
+        CompiledRichText rich = handle.get().templates().get(key);
+        return rich != null ? rich.staticComponent() : Component.text(key);
     }
 
-    /** Renders a dynamic template with native Adventure {@link TagResolver} arguments plus automatic {@code <prefix>}. */
+    /** Renders a dynamic template with native Adventure {@link TagResolver} arguments plus pre-baked {@code <prefix>}. */
+    @HotPath
     public Component render(String key, TagResolver... resolvers) {
-        if (resolvers.length == 0) return render(key);
-        Snapshot snap = handle.get();
-        String template = snap.templates().get(key);
-        if (template == null) return Component.text(key);
-        TagResolver combined = resolvers.length == 1
-                ? TagResolver.resolver(snap.prefixResolver(), resolvers[0])
-                : TagResolver.builder().resolver(snap.prefixResolver()).resolvers(resolvers).build();
-        return MINI.deserialize(template, combined);
+        CompiledRichText rich = handle.get().templates().get(key);
+        return rich != null ? rich.render(resolvers) : Component.text(key);
+    }
+
+    /** Renders a pre-compiled template resolving {@code %...%} via {@link CompiledRichText}. */
+    @HotPath
+    public Component render(
+            String key,
+            @Nullable PlaceholderService placeholders,
+            @Nullable OfflinePlayer primary,
+            @Nullable Player viewer,
+            TagResolver... resolvers
+    ) {
+        CompiledRichText rich = handle.get().templates().get(key);
+        return rich != null ? rich.render(placeholders, primary, viewer, resolvers) : Component.text(key);
     }
 
     public void send(Audience audience, String key) { audience.sendMessage(render(key)); }
     public void send(Audience audience, String key, TagResolver... resolvers) { audience.sendMessage(render(key, resolvers)); }
+
+    public void send(Player player, String key, PlaceholderService placeholders, TagResolver... resolvers) {
+        player.sendMessage(render(key, placeholders, player, player, resolvers));
+    }
+
+    /** O(1) pre-rendered multi-line YAML list lookup (for item lore, help pages, and dialog bodies). */
+    @HotPath
+    public List<Component> renderList(String key) {
+        List<Component> cached = handle.get().staticListCache().get(key);
+        return cached != null ? cached : List.of();
+    }
+
+    /** Renders a multi-line YAML list with dynamic {@link TagResolver} arguments plus pre-baked {@code <prefix>}. */
+    public List<Component> renderList(String key, TagResolver... resolvers) {
+        if (resolvers.length == 0) return renderList(key);
+        List<CompiledRichText> lines = handle.get().listTemplates().get(key);
+        if (lines == null || lines.isEmpty()) return List.of();
+        List<Component> out = new ArrayList<>(lines.size());
+        for (int i = 0, n = lines.size(); i < n; i++) out.add(lines.get(i).render(resolvers));
+        return List.copyOf(out);
+    }
+
+    /**
+     * Renders a multi-line YAML list with {@link PlaceholderService} inside an automatic
+     * {@link PlaceholderEvalScope} so repeated placeholders across lines execute at most once.
+     */
+    public List<Component> renderList(
+            String key,
+            @Nullable PlaceholderService placeholders,
+            @Nullable OfflinePlayer primary,
+            @Nullable Player viewer,
+            TagResolver... resolvers
+    ) {
+        if (placeholders == null) return renderList(key, resolvers);
+        List<CompiledRichText> lines = handle.get().listTemplates().get(key);
+        if (lines == null || lines.isEmpty()) return List.of();
+        return PlaceholderEvalScope.call(() -> {
+            List<Component> out = new ArrayList<>(lines.size());
+            for (int i = 0, n = lines.size(); i < n; i++) {
+                out.add(lines.get(i).render(placeholders, primary, viewer, resolvers));
+            }
+            return List.copyOf(out);
+        });
+    }
 
     @Override public String reloadName() { return handle.reloadName(); }
     @Override public Prepared prepareReload() { return handle.prepareReload(); }
@@ -155,11 +208,30 @@ public final class MessageCatalog implements Reloadable {
         String rawPrefix = flat.getOrDefault(prefixKey, "");
         Component prefixComponent = rawPrefix.isEmpty() ? Component.empty() : MINI.deserialize(rawPrefix);
         TagResolver prefixResolver = Placeholder.component("prefix", prefixComponent);
-        Map<String, Component> staticCache = new LinkedHashMap<>(flat.size());
+        Map<String, CompiledRichText> compiled = new LinkedHashMap<>(flat.size());
         for (var entry : flat.entrySet()) {
-            staticCache.put(entry.getKey(), MINI.deserialize(entry.getValue(), prefixResolver));
+            compiled.put(entry.getKey(), CompiledRichText.compile(entry.getValue(), MINI, prefixResolver));
         }
-        return new Snapshot(flat, Collections.unmodifiableMap(staticCache), prefixResolver);
+        Map<String, List<String>> flatLists = section.flattenStringLists();
+        Map<String, List<CompiledRichText>> listTemplates = new LinkedHashMap<>(flatLists.size());
+        Map<String, List<Component>> staticLists = new LinkedHashMap<>(flatLists.size());
+        for (var entry : flatLists.entrySet()) {
+            List<String> rawLines = entry.getValue();
+            List<CompiledRichText> richLines = new ArrayList<>(rawLines.size());
+            List<Component> staticLines = new ArrayList<>(rawLines.size());
+            for (int i = 0, n = rawLines.size(); i < n; i++) {
+                CompiledRichText rt = CompiledRichText.compile(rawLines.get(i), MINI, prefixResolver);
+                richLines.add(rt);
+                staticLines.add(rt.staticComponent());
+            }
+            listTemplates.put(entry.getKey(), List.copyOf(richLines));
+            staticLists.put(entry.getKey(), List.copyOf(staticLines));
+        }
+        return new Snapshot(
+                Collections.unmodifiableMap(compiled),
+                Collections.unmodifiableMap(listTemplates),
+                Collections.unmodifiableMap(staticLists)
+        );
     }
 
     public static final class Builder {

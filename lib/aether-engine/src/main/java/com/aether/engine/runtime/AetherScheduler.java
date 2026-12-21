@@ -2,6 +2,7 @@ package com.aether.engine.runtime;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
@@ -15,15 +16,19 @@ import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Folia-native, region-aware scheduler backed by direct Moonrise {@link TickThread} ownership checks.
- * Executes inline with zero dispatch overhead when already on the target region/entity thread,
- * and auto-cancels repeating tasks through {@link ResourceScope} on plugin unload.
+ * Executes inline with zero dispatch overhead when already on the target region/entity/global thread,
+ * auto-detaches {@link ResourceScope} handles on completion or entity retirement, and provides
+ * hang-proof {@code supply*} futures and {@link KeyedCoalescer} factories.
  */
+@ThreadSafe
 public final class AetherScheduler {
 
     private final Plugin owner;
@@ -104,14 +109,17 @@ public final class AetherScheduler {
     ) {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(task, "task");
+        AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
+        AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = entity.getScheduler().runAtFixedRate(
-                owner, ignored -> task.run(), retired, Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks)
+                owner, ignored -> task.run(), () -> runOneShotRetired(retired, ref, finished),
+                Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks)
         );
         if (handle == null) {
             if (retired != null) retired.run();
             return () -> {};
         }
-        return scope.register(handle::cancel);
+        return bindOneShot(handle, ref, finished);
     }
 
     public Registration runAtChunkDelayed(World world, int chunkX, int chunkZ, long delayTicks, Runnable task) {
@@ -137,9 +145,45 @@ public final class AetherScheduler {
         return scope.register(handle::cancel);
     }
 
+    /** Runs inline if already on the global region tick thread; otherwise dispatches to GlobalRegionScheduler. */
     public void runGlobal(Runnable task) {
         Objects.requireNonNull(task, "task");
+        if (Bukkit.getServer() != null && Bukkit.isGlobalTickThread()) {
+            task.run();
+            return;
+        }
         Bukkit.getGlobalRegionScheduler().execute(owner, task);
+    }
+
+    /** Executes {@code supplier} on the entity's tick thread; cancels the returned future if the entity retires. */
+    public <T> CompletableFuture<T> supplyOnEntity(Entity entity, Supplier<T> supplier) {
+        Objects.requireNonNull(entity, "entity");
+        Objects.requireNonNull(supplier, "supplier");
+        CompletableFuture<T> future = new CompletableFuture<>();
+        runOnEntity(entity, () -> completeFrom(future, supplier), () -> future.cancel(false));
+        return future;
+    }
+
+    /** Executes {@code supplier} on the chunk's owning region thread and completes the returned future. */
+    public <T> CompletableFuture<T> supplyAtChunk(World world, int chunkX, int chunkZ, Supplier<T> supplier) {
+        Objects.requireNonNull(world, "world");
+        Objects.requireNonNull(supplier, "supplier");
+        CompletableFuture<T> future = new CompletableFuture<>();
+        runAtChunk(world, chunkX, chunkZ, () -> completeFrom(future, supplier));
+        return future;
+    }
+
+    /** Executes {@code supplier} on the global region thread and completes the returned future. */
+    public <T> CompletableFuture<T> supplyGlobal(Supplier<T> supplier) {
+        Objects.requireNonNull(supplier, "supplier");
+        CompletableFuture<T> future = new CompletableFuture<>();
+        runGlobal(() -> completeFrom(future, supplier));
+        return future;
+    }
+
+    /** Creates an async {@link KeyedCoalescer} bound to this scheduler's {@link ResourceScope}. */
+    public <K> KeyedCoalescer<K> asyncCoalescer(long delayMs, KeyedCoalescer.Mode mode) {
+        return scope.own(new KeyedCoalescer<>(delayMs, mode, this::runAsyncDelayed));
     }
 
     public Registration runGlobalRepeating(long initialDelayTicks, long periodTicks, Runnable task) {
@@ -181,6 +225,16 @@ public final class AetherScheduler {
     public void runAsync(Runnable task) {
         Objects.requireNonNull(task, "task");
         Bukkit.getAsyncScheduler().runNow(owner, ignored -> task.run());
+    }
+
+    private static <T> void completeFrom(CompletableFuture<T> future, Supplier<T> supplier) {
+        if (future.isCancelled()) return;
+        try {
+            future.complete(supplier.get());
+        } catch (Throwable ex) {
+            future.completeExceptionally(ex);
+            if (ex instanceof Error err) throw err;
+        }
     }
 
     private static void runOneShotBody(Runnable task, AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {

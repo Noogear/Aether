@@ -31,7 +31,7 @@ final class SharedVirtualInventoryTest {
 
     @Test
     void sharedVirtualInventoryHandlesAtomicClicksCasUpdatesViewerLifecycleAndFreeze() {
-        var inv = new SharedVirtualInventory(9);
+        var inv = new SharedVirtualInventory(9, 64, null);
         DataComponentPatch stack64 = DataComponentPatch.builder().set(DataComponents.MAX_STACK_SIZE, 64).build();
         var diamond = new ItemStack(Holder.direct(Items.DIAMOND), 1, stack64);
         var emerald = new ItemStack(Holder.direct(Items.EMERALD), 1, stack64);
@@ -65,12 +65,12 @@ final class SharedVirtualInventoryTest {
         AtomicInteger frozenCount = new AtomicInteger();
         AtomicBoolean activeFlag = new AtomicBoolean(true);
         VirtualInventoryViewer viewerA = new VirtualInventoryViewer() {
-            @Override public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem) {}
+            @Override public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem, long revision) {}
             @Override public void onInventoryFrozen() { frozenCount.incrementAndGet(); }
             @Override public boolean isActive() { return activeFlag.get(); }
         };
         VirtualInventoryViewer viewerB = new VirtualInventoryViewer() {
-            @Override public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem) {}
+            @Override public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem, long revision) {}
             @Override public void onInventoryFrozen() { frozenCount.incrementAndGet(); }
         };
         Registration regA = inv.addViewer(viewerA);
@@ -96,7 +96,7 @@ final class SharedVirtualInventoryTest {
         }
 
         // Large virtual vault (>54 slots) and bounded slice insertion never spill across pages
-        var vault = new SharedVirtualInventory(120);
+        var vault = new SharedVirtualInventory(120, 64, null);
         assertEquals(0, vault.insertNmsSliceForTest(54, 2, diamond, 128));
         assertTrue(vault.getNmsForTest(53).isEmpty());
         assertEquals(64, vault.getNmsForTest(54).getCount());

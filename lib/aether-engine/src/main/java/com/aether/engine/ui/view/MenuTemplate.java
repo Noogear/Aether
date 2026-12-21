@@ -3,6 +3,9 @@ package com.aether.engine.ui.view;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.item.ItemFactory;
+import com.aether.engine.text.CompiledRichText;
+import com.aether.engine.text.PlaceholderEvalScope;
+import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
@@ -10,7 +13,6 @@ import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.ItemLore;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -18,25 +20,19 @@ import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
 /**
  * Lean declarative YAML menu skin &amp; layout template parsed from {@link YamlSection}
- * (zero reflection, zero heavy YAML scripting). Pre-compiles static titles and icon text once
- * at load time (O(1) zero-parse rendering) and directly materializes a themed {@link MenuScreen}.
+ * (zero reflection, zero heavy YAML scripting). Pre-compiles titles and icon text into
+ * {@link CompiledRichText} at load time and wraps full-screen rendering
+ * in {@link PlaceholderEvalScope} so repeated placeholders across title and icons execute once.
  */
 public final class MenuTemplate {
 
-    private static final MiniMessage MINI = MiniMessage.miniMessage();
-
-    public enum LoreMode {
-        REPLACE,
-        APPEND
-    }
+    public enum LoreMode { REPLACE, APPEND }
 
     /** Unboxed per-symbol renderer callback for {@link #createScreen}. */
     @FunctionalInterface
@@ -44,22 +40,35 @@ public final class MenuTemplate {
         @Nullable ItemStack render(char symbol, IconTemplate icon);
     }
 
-    /** Pre-compiled text payload for an {@link IconTemplate}. */
+    /** Pre-compiled {@link CompiledRichText} text payload for an {@link IconTemplate}. */
     public record IconText(
-            @Nullable String nameTemplate,
-            @Nullable Component staticName,
-            List<String> loreTemplates,
+            @Nullable CompiledRichText name,
+            List<CompiledRichText> lore,
             List<Component> staticLore,
-            LoreMode loreMode
+            LoreMode loreMode,
+            boolean hasPlaceholders
     ) {
-        public @Nullable Component resolveName(TagResolver[] resolvers) {
-            if (nameTemplate == null) return null;
-            return resolvers.length == 0 ? staticName : MINI.deserialize(nameTemplate, resolvers);
+        public IconText {
+            lore = List.copyOf(Objects.requireNonNull(lore, "lore"));
+            staticLore = List.copyOf(Objects.requireNonNull(staticLore, "staticLore"));
+            Objects.requireNonNull(loreMode, "loreMode");
         }
 
-        public @Nullable List<Component> resolveLore(@Nullable List<Component> prefix, TagResolver[] resolvers) {
-            if (loreTemplates.isEmpty()) return null;
-            List<Component> base = resolvers.length == 0 ? staticLore : renderTemplates(loreTemplates, resolvers);
+        public @Nullable Component resolveName(
+                @Nullable PlaceholderService placeholders, @Nullable Player viewer, TagResolver[] resolvers
+        ) {
+            return name == null ? null : name.render(placeholders, viewer, viewer, resolvers);
+        }
+
+        public @Nullable List<Component> resolveLore(
+                @Nullable List<Component> prefix,
+                @Nullable PlaceholderService placeholders,
+                @Nullable Player viewer,
+                TagResolver[] resolvers
+        ) {
+            if (lore.isEmpty()) return null;
+            boolean staticHit = resolvers.length == 0 && (placeholders == null || !hasPlaceholders);
+            List<Component> base = staticHit ? staticLore : renderLore(lore, placeholders, viewer, resolvers);
             if (prefix == null || prefix.isEmpty()) return base;
             List<Component> combined = new ArrayList<>(prefix.size() + base.size());
             combined.addAll(prefix);
@@ -68,7 +77,7 @@ public final class MenuTemplate {
         }
     }
 
-    /** Declarative icon skin with pre-compiled static Adventure components. */
+    /** Declarative icon skin with pre-compiled {@link CompiledRichText} components. */
     public record IconTemplate(
             Material material,
             @Nullable String craftEngineId,
@@ -78,29 +87,64 @@ public final class MenuTemplate {
     ) {
         /** Materializes a standalone {@link ItemStack} via zero-{@code ItemMeta} {@link ItemFactory}. */
         public ItemStack render(@Nullable Player player, TagResolver... resolvers) {
+            return render(null, player, resolvers);
+        }
+
+        /** Materializes a standalone {@link ItemStack} resolving placeholders via {@link CompiledRichText}. */
+        public ItemStack render(
+                @Nullable PlaceholderService placeholders, @Nullable Player player, TagResolver... resolvers
+        ) {
+            if (placeholders != null && text.hasPlaceholders() && !PlaceholderEvalScope.isActive()) {
+                return PlaceholderEvalScope.call(() -> renderDirect(placeholders, player, resolvers));
+            }
+            return renderDirect(placeholders, player, resolvers);
+        }
+
+        /** Decorates an existing prototype item (honoring {@link LoreMode#APPEND}). */
+        public ItemStack applyTo(ItemStack prototype, TagResolver... resolvers) {
+            return applyTo(prototype, null, null, resolvers);
+        }
+
+        /** Decorates an existing prototype item resolving placeholders via {@link CompiledRichText}. */
+        public ItemStack applyTo(
+                ItemStack prototype, @Nullable PlaceholderService placeholders,
+                @Nullable Player viewer, TagResolver... resolvers
+        ) {
+            Objects.requireNonNull(prototype, "prototype");
+            if (placeholders != null && text.hasPlaceholders() && !PlaceholderEvalScope.isActive()) {
+                return PlaceholderEvalScope.call(() -> applyToDirect(prototype, placeholders, viewer, resolvers));
+            }
+            return applyToDirect(prototype, placeholders, viewer, resolvers);
+        }
+
+        private ItemStack renderDirect(
+                @Nullable PlaceholderService placeholders, @Nullable Player player, TagResolver[] resolvers
+        ) {
             ItemFactory factory = craftEngineId != null
                     ? ItemFactory.ofCraftEngine(craftEngineId, player, material)
                     : ItemFactory.of(material);
-            return applyOverlay(factory, null, resolvers);
+            return applyOverlay(factory, null, placeholders, player, resolvers);
         }
 
-        /** Decorates an existing prototype item (honoring {@link LoreMode#APPEND} to preserve item lore). */
-        public ItemStack applyTo(ItemStack prototype, TagResolver... resolvers) {
-            Objects.requireNonNull(prototype, "prototype");
+        private ItemStack applyToDirect(
+                ItemStack prototype, @Nullable PlaceholderService placeholders,
+                @Nullable Player viewer, TagResolver[] resolvers
+        ) {
             List<Component> existingLore = null;
-            if (text.loreMode() == LoreMode.APPEND && !text.loreTemplates().isEmpty()) {
+            if (text.loreMode() == LoreMode.APPEND && !text.lore().isEmpty()) {
                 ItemLore current = prototype.getData(DataComponentTypes.LORE);
                 if (current != null) existingLore = current.lines();
             }
-            return applyOverlay(ItemFactory.of(prototype), existingLore, resolvers);
+            return applyOverlay(ItemFactory.of(prototype), existingLore, placeholders, viewer, resolvers);
         }
 
         private ItemStack applyOverlay(
-                ItemFactory factory, @Nullable List<Component> prefixLore, TagResolver... resolvers
+                ItemFactory factory, @Nullable List<Component> prefixLore,
+                @Nullable PlaceholderService placeholders, @Nullable Player viewer, TagResolver[] resolvers
         ) {
-            Component name = text.resolveName(resolvers);
+            Component name = text.resolveName(placeholders, viewer, resolvers);
             if (name != null) factory.name(name);
-            List<Component> resolvedLore = text.resolveLore(prefixLore, resolvers);
+            List<Component> resolvedLore = text.resolveLore(prefixLore, placeholders, viewer, resolvers);
             if (resolvedLore != null) factory.lore(resolvedLore);
             if (glint) factory.glint(true);
             if (hideTooltip) factory.hideTooltip(true);
@@ -108,23 +152,20 @@ public final class MenuTemplate {
         }
     }
 
-    private final String titleTemplate;
-    private final Component staticTitle;
+    private final CompiledRichText titleRichText;
     private final String defaultLayoutId;
     private final Map<String, MenuLayout> layouts;
     private final Char2ObjectOpenHashMap<IconTemplate> icons;
     private final long minClickDelayMs;
 
     private MenuTemplate(
-            String titleTemplate,
-            Component staticTitle,
+            CompiledRichText titleRichText,
             String defaultLayoutId,
             Map<String, MenuLayout> layouts,
             Char2ObjectOpenHashMap<IconTemplate> icons,
             long minClickDelayMs
     ) {
-        this.titleTemplate = titleTemplate;
-        this.staticTitle = staticTitle;
+        this.titleRichText = titleRichText;
         this.defaultLayoutId = defaultLayoutId;
         this.layouts = Map.copyOf(layouts);
         this.icons = icons;
@@ -139,10 +180,7 @@ public final class MenuTemplate {
         return Objects.requireNonNull(parsed);
     }
 
-    /**
-     * Parses a {@link MenuTemplate} collecting all path/line-aware errors into {@code diagnostics}
-     * (compatible with {@link com.aether.core.config.ConfigDirectoryHandle} multi-file packs).
-     */
+    /** Parses a {@link MenuTemplate} collecting all path/line-aware errors into {@code diagnostics}. */
     public static @Nullable MenuTemplate parse(YamlSection root, ConfigDiagnostics diagnostics) {
         Objects.requireNonNull(root, "root");
         Objects.requireNonNull(diagnostics, "diagnostics");
@@ -153,23 +191,31 @@ public final class MenuTemplate {
         MenuKind explicitKind = root.contains("kind")
                 ? diagnostics.requireEnum(root, "kind", MenuKind.class, MenuKind.CHEST_3)
                 : null;
-        Map<String, MenuLayout> parsedLayouts = parseLayouts(root, explicitKind, diagnostics);
+        Map<String, MenuLayout> parsedLayouts = MenuTemplateParser.parseLayouts(root, explicitKind, diagnostics);
         if (parsedLayouts.isEmpty()) return null;
         String defaultId = root.string("options.default-layout", parsedLayouts.keySet().iterator().next());
         if (!parsedLayouts.containsKey(defaultId)) {
             diagnostics.error(root, "options.default-layout", "Default layout '" + defaultId + "' not found in layout map");
             return null;
         }
-        Char2ObjectOpenHashMap<IconTemplate> parsedIcons = parseIcons(root.section("icons"), diagnostics);
+        Char2ObjectOpenHashMap<IconTemplate> parsedIcons = MenuTemplateParser.parseIcons(root.section("icons"), diagnostics);
         if (diagnostics.hasErrors()) return null;
-        return new MenuTemplate(title, MINI.deserialize(title), defaultId, parsedLayouts, parsedIcons, clickDelay);
+        return new MenuTemplate(CompiledRichText.compile(title), defaultId, parsedLayouts, parsedIcons, clickDelay);
     }
 
-    public String titleTemplate() { return titleTemplate; }
+    public String titleTemplate() { return titleRichText.raw(); }
+    public CompiledRichText titleRichText() { return titleRichText; }
 
     /** O(1) cached title when no dynamic resolvers are provided; otherwise resolves with MiniMessage. */
     public Component renderTitle(TagResolver... resolvers) {
-        return resolvers.length == 0 ? staticTitle : MINI.deserialize(titleTemplate, resolvers);
+        return titleRichText.render(resolvers);
+    }
+
+    /** Renders the pre-compiled title resolving placeholders via {@link CompiledRichText}. */
+    public Component renderTitle(
+            @Nullable PlaceholderService placeholders, @Nullable Player viewer, TagResolver... resolvers
+    ) {
+        return titleRichText.render(placeholders, viewer, viewer, resolvers);
     }
 
     public String defaultLayoutId() { return defaultLayoutId; }
@@ -179,108 +225,47 @@ public final class MenuTemplate {
     public @Nullable IconTemplate icon(char symbol) { return icons.get(symbol); }
     public long minClickDelayMs() { return minClickDelayMs; }
 
-    /**
-     * Materializes a {@link MenuScreen} from {@code layoutId} using {@code iconRenderer}
-     * (returning {@code null} skips painting a symbol so callers can attach dynamic buttons).
-     */
+    /** Materializes a {@link MenuScreen} wrapped in a {@link PlaceholderEvalScope} frame. */
     public MenuScreen createScreen(String layoutId, IconRenderer iconRenderer, TagResolver... resolvers) {
+        return createScreen(layoutId, null, null, iconRenderer, resolvers);
+    }
+
+    /**
+     * Materializes a {@link MenuScreen} from {@code layoutId} wrapped in {@link PlaceholderEvalScope}
+     * so repeated placeholders across the title and every slot icon are evaluated at most once.
+     */
+    public MenuScreen createScreen(
+            String layoutId,
+            @Nullable PlaceholderService placeholders,
+            @Nullable Player viewer,
+            IconRenderer iconRenderer,
+            TagResolver... resolvers
+    ) {
         Objects.requireNonNull(layoutId, "layoutId");
         Objects.requireNonNull(iconRenderer, "iconRenderer");
         MenuLayout target = layouts.get(layoutId);
         if (target == null) throw new IllegalArgumentException("Unknown layoutId: " + layoutId);
-        MenuScreen screen = MenuScreen.create(target.kind(), renderTitle(resolvers))
-                .clickThrottleMillis(minClickDelayMs);
-        for (char symbol : target.symbols()) {
-            IconTemplate icon = icons.get(symbol);
-            if (icon == null) continue;
-            ItemStack rendered = iconRenderer.render(symbol, icon);
-            if (rendered != null) screen.fillSymbol(target, symbol, rendered, null);
-        }
-        return screen;
+        return PlaceholderEvalScope.call(() -> {
+            MenuScreen screen = MenuScreen.create(target.kind(), renderTitle(placeholders, viewer, resolvers))
+                    .clickThrottleMillis(minClickDelayMs);
+            for (char symbol : target.symbols()) {
+                IconTemplate icon = icons.get(symbol);
+                if (icon == null) continue;
+                ItemStack rendered = iconRenderer.render(symbol, icon);
+                if (rendered != null) screen.fillSymbol(target, symbol, rendered, null);
+            }
+            return screen;
+        });
     }
 
-    private static List<Component> renderTemplates(List<String> templates, TagResolver[] resolvers) {
+    private static List<Component> renderLore(
+            List<CompiledRichText> templates, @Nullable PlaceholderService placeholders,
+            @Nullable Player viewer, TagResolver[] resolvers
+    ) {
         List<Component> out = new ArrayList<>(templates.size());
         for (int i = 0, n = templates.size(); i < n; i++) {
-            out.add(MINI.deserialize(templates.get(i), resolvers));
+            out.add(templates.get(i).render(placeholders, viewer, viewer, resolvers));
         }
         return List.copyOf(out);
-    }
-
-    private static Map<String, MenuLayout> parseLayouts(
-            YamlSection root, @Nullable MenuKind explicitKind, ConfigDiagnostics diagnostics
-    ) {
-        List<String> flatRows = root.stringList("layout");
-        if (!flatRows.isEmpty()) {
-            MenuLayout compiled = compileRows(root, "layout", explicitKind, flatRows, diagnostics);
-            return compiled != null ? Map.of("default", compiled) : Map.of();
-        }
-        YamlSection tabMap = root.section("layout");
-        if (tabMap.isEmpty()) {
-            diagnostics.error(root, "layout", "MenuTemplate requires a non-empty 'layout' list or named tab map");
-            return Map.of();
-        }
-        Map<String, MenuLayout> result = new LinkedHashMap<>();
-        MenuKind uniformKind = explicitKind;
-        for (String tabId : tabMap.keys()) {
-            List<String> rows = tabMap.stringList(tabId);
-            if (rows.isEmpty()) {
-                diagnostics.error(tabMap, tabId, "Empty layout rows for tab '" + tabId + "'");
-                continue;
-            }
-            MenuLayout compiled = compileRows(tabMap, tabId, uniformKind, rows, diagnostics);
-            if (compiled == null) continue;
-            if (uniformKind == null) uniformKind = compiled.kind();
-            else if (compiled.kind() != uniformKind) {
-                diagnostics.error(tabMap, tabId, "Tab '" + tabId + "' kind " + compiled.kind() + " mismatches " + uniformKind);
-                continue;
-            }
-            result.put(tabId, compiled);
-        }
-        return result;
-    }
-
-    private static @Nullable MenuLayout compileRows(
-            YamlSection owner, String key, @Nullable MenuKind kind, List<String> rows, ConfigDiagnostics diagnostics
-    ) {
-        try {
-            String[] arr = rows.toArray(String[]::new);
-            return kind != null ? MenuLayout.of(kind, arr) : MenuLayout.of(arr);
-        } catch (IllegalArgumentException ex) {
-            diagnostics.error(owner, key, ex.getMessage() != null ? ex.getMessage() : "Invalid layout");
-            return null;
-        }
-    }
-
-    private static Char2ObjectOpenHashMap<IconTemplate> parseIcons(YamlSection iconsSec, ConfigDiagnostics diagnostics) {
-        Char2ObjectOpenHashMap<IconTemplate> result = new Char2ObjectOpenHashMap<>();
-        if (iconsSec.isEmpty()) return result;
-        for (String key : iconsSec.keys()) {
-            if (key.length() != 1) {
-                diagnostics.error(iconsSec, key, "Icon key must be 1 char, got '" + key + "'");
-                continue;
-            }
-            IconTemplate icon = parseIcon(iconsSec.section(key), diagnostics);
-            if (icon != null) result.put(key.charAt(0), icon);
-        }
-        return result;
-    }
-
-    private static @Nullable IconTemplate parseIcon(YamlSection s, ConfigDiagnostics diagnostics) {
-        String matRaw = s.string("material", "STONE").toUpperCase(Locale.ROOT);
-        Material mat = Material.matchMaterial(matRaw);
-        if (mat == null) {
-            diagnostics.error(s, "material", "Unknown material '" + matRaw + "'");
-            return null;
-        }
-        String ceRaw = s.string("craftengine", "");
-        String nameRaw = s.contains("name") ? s.string("name", "") : null;
-        List<String> loreRaw = s.stringList("lore");
-        LoreMode mode = "APPEND".equalsIgnoreCase(s.string("lore-mode", "replace")) ? LoreMode.APPEND : LoreMode.REPLACE;
-        IconText text = new IconText(
-                nameRaw, nameRaw != null ? MINI.deserialize(nameRaw) : null, loreRaw,
-                loreRaw.isEmpty() ? List.of() : renderTemplates(loreRaw, new TagResolver[0]), mode
-        );
-        return new IconTemplate(mat, ceRaw.isBlank() ? null : ceRaw, text, s.boolValue("glint", false), s.boolValue("hide-tooltip", false));
     }
 }

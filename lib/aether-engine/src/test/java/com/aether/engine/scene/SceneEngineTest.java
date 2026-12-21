@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.spatial.PlayerSpatialListener;
@@ -96,21 +97,21 @@ final class SceneEngineTest {
         assertEquals(-20.25, add.getZ());
 
         // Differential metadata: text-only update emits ONLY ID_TEXT_VALUE and never resets interpolation
-        ClientboundSetEntityDataPacket textDiff = SceneMetadataCodec.buildMetadataDiffPacket(
+        ClientboundSetEntityDataPacket textDiff = SceneMetadataDiff.buildMetadataDiffPacket(
                 5001, text, text.withText(Component.text("Updated Line"))
         );
         assertNotNull(textDiff);
         assertEquals(1, textDiff.packedItems().size());
         assertEquals(SceneMetadataCodec.ID_TEXT_VALUE, textDiff.packedItems().get(0).id());
-        assertNull(SceneMetadataCodec.buildMetadataDiffPacket(5001, text, text));
+        assertNull(SceneMetadataDiff.buildMetadataDiffPacket(5001, text, text));
 
         // Scale change emits ID_DISPLAY_INTERP_START + ID_DISPLAY_SCALE
         SceneSpec.TextNode scaled = new SceneSpec.TextNode(
-                text.text(), text.localOffset(), new Vector3f(2.0F, 2.0F, 2.0F),
-                text.billboard(), text.backgroundArgb(), text.lineWidth(),
-                text.shadow(), text.seeThrough(), text.viewRange(), text.interpolationTicks()
+                text.text(),
+                text.transform().withScale(new Vector3f(2.0F, 2.0F, 2.0F)),
+                text.style()
         );
-        ClientboundSetEntityDataPacket scaleDiff = SceneMetadataCodec.buildMetadataDiffPacket(5001, text, scaled);
+        ClientboundSetEntityDataPacket scaleDiff = SceneMetadataDiff.buildMetadataDiffPacket(5001, text, scaled);
         assertNotNull(scaleDiff);
         assertEquals(2, scaleDiff.packedItems().size());
         assertEquals(SceneMetadataCodec.ID_DISPLAY_INTERP_START, scaleDiff.packedItems().get(0).id());
@@ -127,15 +128,15 @@ final class SceneEngineTest {
         ItemStack pickaxe = CraftItemStack.asBukkitMirror(
                 new net.minecraft.world.item.ItemStack(Holder.direct(Items.NETHERITE_PICKAXE), 1, DataComponentPatch.EMPTY)
         );
-        ClientboundSetEquipmentPacket eqAdd = SceneMetadataCodec.buildEquipmentDiffPacket(
+        ClientboundSetEquipmentPacket eqAdd = SceneMetadataDiff.buildEquipmentDiffPacket(
                 5001, Map.of(), Map.of(EquipmentSlot.HAND, sword)
         );
         assertNotNull(eqAdd);
         assertEquals(1, eqAdd.getSlots().size());
-        assertNull(SceneMetadataCodec.buildEquipmentDiffPacket(
+        assertNull(SceneMetadataDiff.buildEquipmentDiffPacket(
                 5001, Map.of(EquipmentSlot.HAND, sword), Map.of(EquipmentSlot.HAND, sword)
         ));
-        ClientboundSetEquipmentPacket eqSwapAndClear = SceneMetadataCodec.buildEquipmentDiffPacket(
+        ClientboundSetEquipmentPacket eqSwapAndClear = SceneMetadataDiff.buildEquipmentDiffPacket(
                 5001, Map.of(EquipmentSlot.HAND, sword, EquipmentSlot.OFF_HAND, pickaxe),
                 Map.of(EquipmentSlot.HAND, pickaxe)
         );
@@ -151,7 +152,7 @@ final class SceneEngineTest {
         rawLeather.set(DataComponents.CUSTOM_DATA, CustomData.of(secretTag));
         rawLeather.set(DataComponents.DYED_COLOR, new DyedItemColor(0xFF3366));
         rawLeather.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, Boolean.TRUE);
-        net.minecraft.world.item.ItemStack stripped = SceneMetadataCodec.stripVisualItem(rawLeather);
+        net.minecraft.world.item.ItemStack stripped = SceneMetadataDiff.stripVisualItem(rawLeather);
         assertNull(stripped.get(DataComponents.CUSTOM_DATA));
         assertEquals(new DyedItemColor(0xFF3366), stripped.get(DataComponents.DYED_COLOR));
         assertEquals(Boolean.TRUE, stripped.get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE));
@@ -168,7 +169,7 @@ final class SceneEngineTest {
         assertEquals(5001, move.id());
         assertEquals(66.5, move.change().position().y);
 
-        ClientboundRemoveEntitiesPacket remove = SceneMetadataCodec.buildRemovePacket(5001, 5002);
+        ClientboundRemoveEntitiesPacket remove = new ClientboundRemoveEntitiesPacket(5001, 5002);
         assertEquals(List.of(5001, 5002), remove.entityIds());
     }
 
@@ -188,7 +189,7 @@ final class SceneEngineTest {
         }); ProtocolIngress ingress = new ProtocolIngress(loops);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            PlayerPacketObserver obs = PlayerSpatialService.internalAccess(spatial).packetObserver();
+            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
             List<PlayerSpatialSnapshot> publicSnapshots = new CopyOnWriteArrayList<>();
             var listenerReg = spatial.addListener(new PlayerSpatialListener() {
                 @Override
@@ -336,7 +337,7 @@ final class SceneEngineTest {
              ProtocolIngress ingress = new ProtocolIngress(loops);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            PlayerPacketObserver obs = PlayerSpatialService.internalAccess(spatial).packetObserver();
+            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
             try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet());
                  ExecutorService pool = Executors.newFixedThreadPool(8)) {
 
@@ -397,7 +398,9 @@ final class SceneEngineTest {
                 assertNull(failure.get(), () -> "Unexpected concurrency error: " + failure.get());
                 assertEquals(0, engine.activeSceneCount());
                 assertEquals(0, ingress.registeredRouteCount());
-                assertEquals(0, engine.trackedPlayerCount());
+                for (UUID pid : playerIds) {
+                    assertNull(spatial.snapshot(pid));
+                }
             }
         }
     }

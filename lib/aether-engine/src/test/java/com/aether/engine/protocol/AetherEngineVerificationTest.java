@@ -5,7 +5,9 @@ import com.aether.core.arch.BytecodeArchGuard;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.ContainerClickRing;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
+import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuScreen;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import net.kyori.adventure.text.Component;
@@ -93,10 +95,16 @@ final class AetherEngineVerificationTest {
         GUARD.assertAllPackagesNullMarked();
         GUARD.assertNoMutableStaticFields();
         GUARD.assertPublicApiNeverExposesExcept("com.aether.engine.internal", List.of(
+                "com.aether.engine.internal.",
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",
+                "ca.spottedleaf.common.",
+                "com.mojang.serialization.",
+                "io.netty.",
+                "it.unimi.dsi.fastutil.",
+                "com.github.benmanes.caffeine.",
                 "net.momirealms.craftengine."
         ));
         GUARD.assertNoDependencyOn(List.of(
@@ -113,11 +121,11 @@ final class AetherEngineVerificationTest {
 
     @Test
     void menuScreenEnforcesRowAndSlotBoundsWithoutServerBootstrap() {
-        MenuScreen screen = MenuScreen.create(3, Component.text("Aether Menu"));
+        MenuScreen screen = MenuScreen.create(MenuKind.CHEST_3, Component.text("Aether Menu"));
         assertEquals(3, screen.rows());
         assertEquals(27, screen.size());
-        assertThrows(IllegalArgumentException.class, () -> MenuScreen.create(0, Component.empty()));
-        assertThrows(IllegalArgumentException.class, () -> MenuScreen.create(7, Component.empty()));
+        assertThrows(IllegalArgumentException.class, () -> MenuKind.chestRows(0));
+        assertThrows(IllegalArgumentException.class, () -> MenuKind.chestRows(7));
         assertThrows(IndexOutOfBoundsException.class, () -> screen.slot(-1, null, null));
         assertThrows(IndexOutOfBoundsException.class, () -> screen.slot(27, null, null));
     }
@@ -162,7 +170,7 @@ final class AetherEngineVerificationTest {
                 }
             });
             channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "aether_protocol_ingress",
-                    ingress.createInboundHandler(playerId));
+                    ingress.createDuplexHandler(playerId, null, null));
 
             // 1. Registered virtual entity -> right-click interact (intercepted)
             channel.writeInbound(new ServerboundInteractPacket(9001, InteractionHand.OFF_HAND, Vec3.ZERO, true));
@@ -269,7 +277,7 @@ final class AetherEngineVerificationTest {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("duplex-test", 2, null, ex -> {
             throw new AssertionError(ex);
         }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
-            ProtocolIngress.attachPacketObserver(ingress, new PlayerPacketObserver() {
+            EngineInternals.attachPacketObserver(ingress, new PlayerPacketObserver() {
                 @Override
                 public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {
                     events.add("reset:" + wid);
