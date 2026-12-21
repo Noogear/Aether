@@ -1,5 +1,6 @@
 package com.aether.engine.scene;
 
+import com.aether.engine.internal.EngineInternals;
 import com.mojang.datafixers.util.Pair;
 import io.papermc.paper.adventure.PaperAdventure;
 import net.minecraft.core.component.DataComponentPatch;
@@ -13,9 +14,6 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.craftbukkit.CraftEquipmentSlot;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
-import org.bukkit.craftbukkit.inventory.CraftItemStack;
-import org.joml.Quaternionfc;
-import org.joml.Vector3fc;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -97,24 +95,19 @@ final class SceneMetadataDiff {
             }
             ItemStack nms = (newItem == null || newItem.isEmpty())
                     ? ItemStack.EMPTY
-                    : stripVisualItem(CraftItemStack.asNMSCopy(newItem));
+                    : stripVisualItem(EngineInternals.unwrapNmsItem(newItem));
             pairs.add(Pair.of(CraftEquipmentSlot.getNMS(slot), nms));
         }
         return pairs.isEmpty() ? null : new ClientboundSetEquipmentPacket(entityId, pairs);
     }
 
     private static void diffDisplayCommon(
-            Vector3fc prevScale, Vector3fc nextScale,
-            Quaternionfc prevRot, Quaternionfc nextRot,
-            SceneSpec.Billboard prevBillboard, SceneSpec.Billboard nextBillboard,
-            float prevViewRange, float nextViewRange,
-            int prevInterp, int nextInterp,
-            List<DataValue<?>> out
+            SceneSpec.DisplayTransform prev, SceneSpec.DisplayTransform next, List<DataValue<?>> out
     ) {
-        boolean scaleChanged = !prevScale.equals(nextScale);
-        boolean rotChanged = !prevRot.equals(nextRot);
-        int clampedPrev = Math.max(0, prevInterp);
-        int clampedNext = Math.max(0, nextInterp);
+        boolean scaleChanged = !prev.scale().equals(next.scale());
+        boolean rotChanged = !prev.rotation().equals(next.rotation());
+        int clampedPrev = Math.max(0, prev.interpolationTicks());
+        int clampedNext = Math.max(0, next.interpolationTicks());
         if (scaleChanged || rotChanged) {
             out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, 0));
         }
@@ -123,33 +116,29 @@ final class SceneMetadataDiff {
             out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, clampedNext));
         }
         if (scaleChanged) {
-            out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, nextScale));
+            out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, next.scale()));
         }
         if (rotChanged) {
-            out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, nextRot));
+            out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, next.rotation()));
         }
-        if (prevBillboard != nextBillboard) {
-            out.add(new DataValue<>(ID_DISPLAY_BILLBOARD, EntityDataSerializers.BYTE, nextBillboard.protocolId()));
+        if (prev.billboard() != next.billboard()) {
+            out.add(new DataValue<>(ID_DISPLAY_BILLBOARD, EntityDataSerializers.BYTE, billboardId(next.billboard())));
         }
-        if (Float.compare(prevViewRange, nextViewRange) != 0) {
-            out.add(new DataValue<>(ID_DISPLAY_VIEW_RANGE, EntityDataSerializers.FLOAT, nextViewRange));
+        if (Float.compare(prev.viewRange(), next.viewRange()) != 0) {
+            out.add(new DataValue<>(ID_DISPLAY_VIEW_RANGE, EntityDataSerializers.FLOAT, next.viewRange()));
         }
     }
 
     private static void diffTextDisplay(SceneSpec.TextNode prev, SceneSpec.TextNode next, List<DataValue<?>> out) {
-        diffDisplayCommon(
-                prev.scale(), next.scale(), SceneSpec.IDENTITY_QUAT, SceneSpec.IDENTITY_QUAT,
-                prev.billboard(), next.billboard(), prev.viewRange(), next.viewRange(),
-                prev.interpolationTicks(), next.interpolationTicks(), out
-        );
+        diffDisplayCommon(prev.transform(), next.transform(), out);
         if (!Objects.equals(prev.text(), next.text())) {
             out.add(new DataValue<>(ID_TEXT_VALUE, EntityDataSerializers.COMPONENT, PaperAdventure.asVanilla(next.text())));
         }
-        if (prev.lineWidth() != next.lineWidth()) {
-            out.add(new DataValue<>(ID_TEXT_LINE_WIDTH, EntityDataSerializers.INT, next.lineWidth()));
+        if (prev.style().lineWidth() != next.style().lineWidth()) {
+            out.add(new DataValue<>(ID_TEXT_LINE_WIDTH, EntityDataSerializers.INT, next.style().lineWidth()));
         }
-        if (prev.backgroundArgb() != next.backgroundArgb()) {
-            out.add(new DataValue<>(ID_TEXT_BACKGROUND, EntityDataSerializers.INT, next.backgroundArgb()));
+        if (prev.style().backgroundArgb() != next.style().backgroundArgb()) {
+            out.add(new DataValue<>(ID_TEXT_BACKGROUND, EntityDataSerializers.INT, next.style().backgroundArgb()));
         }
         byte nextFlags = textStyleFlags(next);
         if (textStyleFlags(prev) != nextFlags) {
@@ -158,26 +147,18 @@ final class SceneMetadataDiff {
     }
 
     private static void diffItemDisplay(SceneSpec.ItemNode prev, SceneSpec.ItemNode next, List<DataValue<?>> out) {
-        diffDisplayCommon(
-                prev.scale(), next.scale(), prev.rotation(), next.rotation(),
-                prev.billboard(), next.billboard(), prev.viewRange(), next.viewRange(),
-                prev.interpolationTicks(), next.interpolationTicks(), out
-        );
+        diffDisplayCommon(prev.transform(), next.transform(), out);
         if (!sameItem(prev.item(), next.item())) {
             out.add(new DataValue<>(ID_ITEM_STACK, EntityDataSerializers.ITEM_STACK,
-                    stripVisualItem(CraftItemStack.asNMSCopy(next.item()))));
+                    stripVisualItem(EngineInternals.unwrapNmsItem(next.item()))));
         }
-        if (prev.transform() != next.transform()) {
-            out.add(new DataValue<>(ID_ITEM_TRANSFORM, EntityDataSerializers.BYTE, next.transform().protocolId()));
+        if (prev.displayTransform() != next.displayTransform()) {
+            out.add(new DataValue<>(ID_ITEM_TRANSFORM, EntityDataSerializers.BYTE, itemTransformId(next.displayTransform())));
         }
     }
 
     private static void diffBlockDisplay(SceneSpec.BlockNode prev, SceneSpec.BlockNode next, List<DataValue<?>> out) {
-        diffDisplayCommon(
-                prev.scale(), next.scale(), prev.rotation(), next.rotation(),
-                prev.billboard(), next.billboard(), prev.viewRange(), next.viewRange(),
-                prev.interpolationTicks(), next.interpolationTicks(), out
-        );
+        diffDisplayCommon(prev.transform(), next.transform(), out);
         if (!Objects.equals(prev.blockData(), next.blockData())) {
             out.add(new DataValue<>(ID_BLOCK_STATE, EntityDataSerializers.BLOCK_STATE, ((CraftBlockData) next.blockData()).getState()));
         }

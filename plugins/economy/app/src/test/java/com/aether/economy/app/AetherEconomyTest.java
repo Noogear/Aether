@@ -88,7 +88,7 @@ final class AetherEconomyTest {
                 assertEquals(10_000L, ledger.balanceMinor(aliceAcc, CurrencyId.COINS));
 
                 // Taxed P2P transfer: Alice sends 50.00 (5000 minor) with 1% tax (50 minor)
-                long tax = MoneyMath128.multiplyPpm(5_000L, coins.payTaxPpm(), MoneyMath128.Rounding.HALF_UP);
+                long tax = MoneyMath128.multiplyPpm(5_000L, coins.rules().payTaxPpm(), MoneyMath128.Rounding.HALF_UP);
                 assertEquals(50L, tax);
 
                 TransferResult.Committed first = assertInstanceOf(TransferResult.Committed.class, ledger.executeAtomic(payTx));

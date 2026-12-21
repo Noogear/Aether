@@ -25,7 +25,6 @@ public enum MenuKind {
     public int rows() { return rows; }
     public int columns() { return columns; }
     public int size() { return rows * columns; }
-    public boolean isChest() { return columns == 9; }
 
     public static MenuKind chestRows(int rows) {
         return switch (rows) {

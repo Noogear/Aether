@@ -1,5 +1,6 @@
 package com.aether.engine.runtime;
 
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ComponentContainer;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
@@ -11,6 +12,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * Single shared root container anchor installed by {@code AetherLib} so every business plugin
  * automatically inherits shared engines as an isolated child {@link ComponentContainer}.
  */
+@ThreadSafe
 public final class AetherServiceHub {
 
     private static final AtomicReference<@Nullable AetherServiceHub> SHARED = new AtomicReference<>();
@@ -45,7 +47,7 @@ public final class AetherServiceHub {
     /** Convenience lookup resolving a shared service from the root container when installed. */
     public static <T> @Nullable T find(Class<T> type) {
         AetherServiceHub hub = SHARED.get();
-        return hub == null ? null : hub.rootContainer.find(type).orElse(null);
+        return hub == null ? null : hub.rootContainer.find(type);
     }
 
     /** Convenience lookup requiring a shared service from the installed root container. */
@@ -54,8 +56,7 @@ public final class AetherServiceHub {
         if (hub == null) {
             throw new IllegalStateException("AetherServiceHub is not installed (cannot resolve " + type.getName() + ")");
         }
-        return hub.rootContainer.find(type)
-                .orElseThrow(() -> new IllegalStateException("Service not registered: " + type.getName()));
+        return hub.rootContainer.get(type);
     }
 
     public Plugin hostPlugin() {

@@ -181,6 +181,35 @@ public final class YamlSection {
         return Collections.unmodifiableMap(out);
     }
 
+    /** Flattens YAML sequence leaves into dot-separated keys mapped to immutable string lists. */
+    public Map<String, List<String>> flattenStringLists() {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        flattenListsInto("", raw, out);
+        return Collections.unmodifiableMap(out);
+    }
+
+    int strictInt(String path) {
+        long val = strictLong(path);
+        if (val < Integer.MIN_VALUE || val > Integer.MAX_VALUE) throw new NumberFormatException("Out of int range: " + val);
+        return (int) val;
+    }
+
+    long strictLong(String path) {
+        Object value = resolve(path);
+        if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
+            return ((Number) value).longValue();
+        }
+        if (value instanceof String str && !str.isBlank()) return Long.parseLong(str.strip());
+        throw new NumberFormatException(String.valueOf(value));
+    }
+
+    double strictDouble(String path) {
+        Object value = resolve(path);
+        if (value instanceof Number num) return num.doubleValue();
+        if (value instanceof String str && !str.isBlank()) return Double.parseDouble(str.strip());
+        throw new NumberFormatException(String.valueOf(value));
+    }
+
     static Map<String, Object> normalizeMap(Map<?, ?> source) {
         Map<String, Object> copy = new LinkedHashMap<>(source.size());
         for (var entry : source.entrySet()) {
@@ -240,6 +269,20 @@ public final class YamlSection {
                 out.put(key, joinList(list));
             } else {
                 out.put(key, val.toString());
+            }
+        }
+    }
+
+    private static void flattenListsInto(String prefix, Map<?, ?> map, Map<String, List<String>> out) {
+        for (var entry : map.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) continue;
+            String key = prefix.isEmpty() ? entry.getKey().toString() : prefix + "." + entry.getKey();
+            Object val = entry.getValue();
+            if (val instanceof Map<?, ?> nested) flattenListsInto(key, nested, out);
+            else if (val instanceof List<?> list) {
+                List<String> lines = new ArrayList<>(list.size());
+                for (int i = 0, n = list.size(); i < n; i++) if (list.get(i) != null) lines.add(list.get(i).toString());
+                out.put(key, List.copyOf(lines));
             }
         }
     }

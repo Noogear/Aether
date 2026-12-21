@@ -13,7 +13,6 @@ final class FormulaOps {
     static final byte OP_CONST = 0;
     static final byte OP_VAR = 1;
 
-    static final byte OP_UNARY_START = 2;
     static final byte OP_NEG = 2;
     static final byte OP_ABS = 3;
     static final byte OP_FLOOR = 4;

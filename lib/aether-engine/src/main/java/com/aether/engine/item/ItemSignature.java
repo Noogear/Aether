@@ -2,6 +2,7 @@ package com.aether.engine.item;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
+import com.aether.engine.internal.EngineInternals;
 import net.kyori.adventure.key.Key;
 import org.bukkit.Material;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
@@ -41,10 +42,7 @@ public final class ItemSignature {
         if (stack.isEmpty()) {
             throw new IllegalArgumentException("Cannot create ItemSignature from empty ItemStack");
         }
-        net.minecraft.world.item.ItemStack raw = stack instanceof CraftItemStack
-                ? CraftItemStack.unwrap(stack)
-                : CraftItemStack.asNMSCopy(stack);
-        return new ItemSignature(raw.copyWithCount(1), stack.getType(), ItemFastOps.craftEngineKey(stack));
+        return new ItemSignature(EngineInternals.unwrapNmsItem(stack).copyWithCount(1), stack.getType(), ItemFastOps.craftEngineKey(stack));
     }
 
     /** Restores an {@link ItemSignature} from Paper 26.3 native {@link ItemStack#serializeAsBytes()} bytes. */
@@ -83,10 +81,7 @@ public final class ItemSignature {
         if (candidate == null || candidate.isEmpty() || candidate.getType() != material) {
             return false;
         }
-        net.minecraft.world.item.ItemStack raw = candidate instanceof CraftItemStack
-                ? CraftItemStack.unwrap(candidate)
-                : CraftItemStack.asNMSCopy(candidate);
-        return net.minecraft.world.item.ItemStack.isSameItemSameComponents(nmsSnapshot, raw);
+        return net.minecraft.world.item.ItemStack.isSameItemSameComponents(nmsSnapshot, EngineInternals.unwrapNmsItem(candidate));
     }
 
     boolean matchesNms(net.minecraft.world.item.ItemStack candidate) {
@@ -94,11 +89,6 @@ public final class ItemSignature {
             return false;
         }
         return net.minecraft.world.item.ItemStack.isSameItemSameComponents(nmsSnapshot, candidate);
-    }
-
-    /** Materializes a fresh detached Bukkit {@link ItemStack} copy with count 1. */
-    public ItemStack toItemStack() {
-        return toItemStack(1);
     }
 
     /** Materializes a fresh detached Bukkit {@link ItemStack} copy with the requested stack count. */

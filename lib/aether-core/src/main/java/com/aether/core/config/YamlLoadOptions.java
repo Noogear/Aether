@@ -20,16 +20,4 @@ public record YamlLoadOptions(ConfigInterpolator interpolator, boolean trackSpan
     public YamlLoadOptions {
         Objects.requireNonNull(interpolator, "interpolator");
     }
-
-    public static YamlLoadOptions of(ConfigInterpolator interpolator, boolean trackSpans) {
-        return new YamlLoadOptions(interpolator, trackSpans);
-    }
-
-    public YamlLoadOptions withInterpolator(ConfigInterpolator next) {
-        return new YamlLoadOptions(next, trackSpans);
-    }
-
-    public YamlLoadOptions withTrackSpans(boolean enabled) {
-        return new YamlLoadOptions(interpolator, enabled);
-    }
 }

@@ -63,9 +63,6 @@ public final class ConfigDirectoryScanner {
         return found.get();
     }
 
-    /** Scans all visible YAML files in one single-stat walk, sorted deterministically by relative path. */
-    public static List<ScannedFile> scanAll(Path directory, boolean recursive) { return scanAll(directory, recursive, 1, null); }
-
     /** Scans all visible YAML files, parallelizing top-level subdirectory walks and large sorts across cores. */
     @SuppressWarnings("unchecked")
     public static List<ScannedFile> scanAll(Path directory, boolean recursive, int parallelism, @Nullable Executor executor) {

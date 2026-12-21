@@ -12,10 +12,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
-import org.bukkit.util.BoundingBox;
 import org.jspecify.annotations.Nullable;
-
-import java.util.function.Consumer;
 
 /**
  * Zero-chunk-load, zero-wrapper Moonrise world block collision &amp; AABB entity queries.
@@ -56,20 +53,14 @@ public final class SpatialProbe {
             World world, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ
     ) {
         ServerLevel level = ((CraftWorld) world).getHandle();
-        TickThread.ensureTickThread(level, minChunkX, minChunkZ, "SpatialProbe must run on owning region thread");
-        return ((ChunkSystemLevel) level).moonrise$areChunksLoaded(minChunkX, minChunkZ, maxChunkX, maxChunkZ);
-    }
-
-    /** Delegates to {@link NearbyEntityQuery#forEachInBox} (filters removed entities and reuses single scratch pool). */
-    public static int forEachEntityInBox(
-            World world, double minX, double minY, double minZ,
-            double maxX, double maxY, double maxZ, int maxResults,
-            Consumer<org.bukkit.entity.Entity> consumer
-    ) {
-        if (maxResults <= 0) return 0;
-        return NearbyEntityQuery.forEachInBox(
-                world, new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ), maxResults, null, consumer
-        );
+        int x0 = Math.min(minChunkX, maxChunkX), x1 = Math.max(minChunkX, maxChunkX);
+        int z0 = Math.min(minChunkZ, maxChunkZ), z1 = Math.max(minChunkZ, maxChunkZ);
+        for (int cx = x0; cx <= x1; cx++) {
+            for (int cz = z0; cz <= z1; cz++) {
+                TickThread.ensureTickThread(level, cx, cz, "SpatialProbe must run on owning region thread");
+            }
+        }
+        return ((ChunkSystemLevel) level).moonrise$areChunksLoaded(x0, z0, x1, z1);
     }
 
     private static @Nullable BlockState blockStateIfLoaded(ServerLevel level, int x, int y, int z) {

@@ -64,7 +64,7 @@ final class ConfigFrameworkTest {
                   - "$${KEEP_ME}"
                 """;
 
-        YamlSection root = YamlLoader.parseString("config.yml", yaml, YamlLoadOptions.of(interp, true), diag);
+        YamlSection root = YamlLoader.parseString("config.yml", yaml, new YamlLoadOptions(interp, true), diag);
         YamlSection db = root.section("database");
 
         assertEquals("db.prod.local", db.string("host", ""));
@@ -82,6 +82,14 @@ final class ConfigFrameworkTest {
         assertEquals("config.yml", err.span().source());
         assertEquals(7, err.span().line());
         assertTrue(err.message().contains("REQUIRED_SECRET"));
+
+        // Verify ConfigDiagnostics catches malformed numeric strings & floats for int/long/double
+        YamlSection badNums = YamlLoader.parseString("bad.yml", "port: abc\nfrac: 1.5\nrate: nope\n", YamlLoadOptions.DEFAULT, null);
+        ConfigDiagnostics numDiag = new ConfigDiagnostics();
+        assertEquals(80, numDiag.requireIntInRange(badNums, "port", 1, 65535, 80));
+        assertEquals(10L, numDiag.requireLongInRange(badNums, "frac", 1L, 100L, 10L));
+        assertEquals(1.0D, numDiag.requireDoubleInRange(badNums, "rate", 0.0D, 10.0D, 1.0D));
+        assertEquals(3, numDiag.errorCount());
     }
 
     @Test

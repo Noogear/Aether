@@ -46,7 +46,7 @@ public class FormulaAndMoneyMathBenchmark {
 
     @Benchmark
     public double formulaEvaluateSingle() {
-        return singleVarFormula.evaluateSingle(level);
+        return singleVarFormula.evaluate(level);
     }
 
     @Benchmark

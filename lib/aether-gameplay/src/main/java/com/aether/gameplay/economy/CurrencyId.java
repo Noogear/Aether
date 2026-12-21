@@ -28,11 +28,6 @@ public record CurrencyId(String code) implements Keyed {
         return new CurrencyId(code);
     }
 
-    public static CurrencyId of(Key namespacedKey) {
-        Objects.requireNonNull(namespacedKey, "namespacedKey");
-        return new CurrencyId(namespacedKey.value());
-    }
-
     @Override
     public Key key() {
         return Key.key(NAMESPACE, code);

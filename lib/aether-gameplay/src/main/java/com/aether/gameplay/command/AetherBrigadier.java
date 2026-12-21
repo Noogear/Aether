@@ -52,10 +52,6 @@ public final class AetherBrigadier {
         return stack -> stack.getSender().hasPermission(permission);
     }
 
-    public static Predicate<CommandSourceStack> requirePlayer() {
-        return stack -> stack.getSender() instanceof Player;
-    }
-
     public static Predicate<CommandSourceStack> requirePlayerWithPermission(String permission) {
         Objects.requireNonNull(permission, "permission");
         return stack -> stack.getSender() instanceof Player && stack.getSender().hasPermission(permission);

@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view;
 
+import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.ui.menu.MenuSession;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
@@ -12,6 +13,7 @@ import java.util.function.LongSupplier;
  * (avoids modal dialog fatigue for frequent confirm clicks). First click arms the slot with a
  * warning icon; a second click within {@code confirmWindowMillis} confirms and disarms.
  */
+@TickThreadOnly
 public final class SlotConfirmTracker {
 
     public static final long DEFAULT_WINDOW_MS = 4_000L;
@@ -21,10 +23,6 @@ public final class SlotConfirmTracker {
     private int armedSlot = -1;
     private long armedUntilNanos;
     private @Nullable ItemStack restoreIcon;
-
-    public SlotConfirmTracker() {
-        this(DEFAULT_WINDOW_MS, System::nanoTime);
-    }
 
     public SlotConfirmTracker(long confirmWindowMillis) {
         this(confirmWindowMillis, System::nanoTime);

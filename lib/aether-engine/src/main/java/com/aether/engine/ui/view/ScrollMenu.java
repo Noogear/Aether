@@ -26,7 +26,11 @@ import java.util.function.Supplier;
  */
 public final class ScrollMenu<T> {
 
+    /** Explicit layout symbols mapping viewport, scroll buttons, and border slots. */
+    public record ScrollSymbols(char viewport, char up, char down, char border) {}
+
     /** Live scroll controller mutating the viewport in-place. */
+    @TickThreadOnly
     public static final class ScrollSession<T> {
         private final ScrollMenu<T> owner;
         private final int[] viewportSlots;
@@ -49,6 +53,7 @@ public final class ScrollMenu<T> {
         }
 
         public int rowOffset() { return rowOffset; }
+        public @Nullable MenuSession session() { return session; }
 
         public int maxRowOffset() {
             int totalRows = (items.size() + viewportCols - 1) / viewportCols;
@@ -115,29 +120,21 @@ public final class ScrollMenu<T> {
     private @Nullable ItemStack disabledButton;
     private @Nullable Consumer<Player> closeHandler;
 
-    private ScrollMenu(
-            MenuLayout layout, char viewportSymbol, int viewportColumns,
-            char upSymbol, char downSymbol, char borderSymbol
-    ) {
+    private ScrollMenu(MenuLayout layout, int viewportColumns, ScrollSymbols symbols) {
         this.layout = Objects.requireNonNull(layout, "layout");
-        this.viewportSymbol = viewportSymbol;
-        this.borderSymbol = borderSymbol;
+        Objects.requireNonNull(symbols, "symbols");
+        this.viewportSymbol = symbols.viewport();
+        this.borderSymbol = symbols.border();
         if (viewportColumns < 1) throw new IllegalArgumentException("viewportColumns must be >= 1");
         if (layout.countOf(viewportSymbol) == 0) throw new IllegalArgumentException("No viewport slots for '" + viewportSymbol + "'");
         this.viewportColumns = viewportColumns;
-        this.upSlot = layout.firstSlot(upSymbol);
-        this.downSlot = layout.firstSlot(downSymbol);
+        this.upSlot = layout.firstSlot(symbols.up());
+        this.downSlot = layout.firstSlot(symbols.down());
     }
 
-    public static <T> ScrollMenu<T> builder(MenuLayout layout, int viewportColumns) {
-        return builder(layout, viewportColumns, '.', '^', 'v', '#');
-    }
-
-    /** Creates a scroll menu using custom layout symbols for viewport, scroll buttons, and border. */
-    public static <T> ScrollMenu<T> builder(
-            MenuLayout layout, int viewportColumns, char viewportSymbol, char upSymbol, char downSymbol, char borderSymbol
-    ) {
-        return new ScrollMenu<>(layout, viewportSymbol, viewportColumns, upSymbol, downSymbol, borderSymbol);
+    /** Creates a scroll menu using explicit layout symbols for viewport, scroll buttons, and border. */
+    public static <T> ScrollMenu<T> builder(MenuLayout layout, int viewportColumns, ScrollSymbols symbols) {
+        return new ScrollMenu<>(layout, viewportColumns, symbols);
     }
 
     public ScrollMenu<T> title(Component title) { this.title = Objects.requireNonNull(title, "title"); return this; }
@@ -177,7 +174,7 @@ public final class ScrollMenu<T> {
     }
 
     private MenuScreen buildScreen(ScrollSession<T> controller) {
-        MenuScreen screen = MenuScreen.fromLayout(layout, title);
+        MenuScreen screen = MenuScreen.create(layout.kind(), title);
         if (borderItem != null) screen.fillSymbol(layout, borderSymbol, borderItem, null);
         if (upSlot >= 0) screen.slot(upSlot, disabledButton, c -> controller.scrollUp());
         if (downSlot >= 0) screen.slot(downSlot, disabledButton, c -> controller.scrollDown());

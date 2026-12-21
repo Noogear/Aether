@@ -59,7 +59,7 @@ public final class CompiledFormula {
 
     /** True 0 B/op fast path for constant or 1-variable formulas. */
     @ZeroAlloc
-    public double evaluateSingle(double v0) {
+    public double evaluate(double v0) {
         requireAtMostVars(1);
         return constantOnly ? constantValue : evalWithScalars(v0, 0.0D, 0.0D);
     }
@@ -126,20 +126,6 @@ public final class CompiledFormula {
             indexed[i] = val != null ? val : defaultValue;
         }
         return evalWithArray(indexed);
-    }
-
-    /** Evaluates a single-variable formula and replaces {@code NaN} or {@code Infinity} with {@code fallback}. */
-    @ZeroAlloc
-    public double evaluateFiniteSingle(double fallback, double v0) {
-        double result = evaluateSingle(v0);
-        return Double.isFinite(result) ? result : fallback;
-    }
-
-    /** Evaluates indexed values and replaces {@code NaN} or {@code Infinity} with {@code fallback}. */
-    @ZeroAlloc
-    public double evaluateFinite(double fallback, double... indexedValues) {
-        double result = evaluate(indexedValues);
-        return Double.isFinite(result) ? result : fallback;
     }
 
     private void requireAtMostVars(int maxAllowed) {

@@ -14,13 +14,12 @@ import java.io.IOException;
 
 /**
  * Package-private native Paper 26.3 {@code LZ4} binary serializer for {@link ChunkTemplate}
- * supporting both v1 (block states only) and v2 (block states + optional BlockEntity NBT payloads).
+ * storing palette-indexed block states and optional BlockEntity NBT payloads.
  */
 final class ChunkTemplateCodec {
 
     private static final int MAGIC = 0x41455448; // "AETH"
-    private static final short VERSION_V1 = 1;
-    private static final short VERSION_V2 = 2;
+    private static final short FORMAT_VERSION = 2;
     private static final int MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
     private static final LZ4Factory LZ4 = LZ4Factory.fastestInstance();
 
@@ -36,7 +35,7 @@ final class ChunkTemplateCodec {
         ByteArrayOutputStream out = new ByteArrayOutputStream(14 + compressedLen);
         try (DataOutputStream dos = new DataOutputStream(out)) {
             dos.writeInt(MAGIC);
-            dos.writeShort(VERSION_V2);
+            dos.writeShort(FORMAT_VERSION);
             dos.writeInt(raw.length);
             dos.writeInt(compressedLen);
             dos.write(compressed, 0, compressedLen);
@@ -49,7 +48,7 @@ final class ChunkTemplateCodec {
             int magic = dis.readInt();
             if (magic != MAGIC) throw new IOException("Invalid ChunkTemplate magic: 0x" + Integer.toHexString(magic));
             short version = dis.readShort();
-            if (version != VERSION_V1 && version != VERSION_V2) {
+            if (version != FORMAT_VERSION) {
                 throw new IOException("Unsupported ChunkTemplate version: " + version);
             }
             int rawLen = dis.readInt();
@@ -62,7 +61,7 @@ final class ChunkTemplateCodec {
             byte[] raw = new byte[rawLen];
             LZ4FastDecompressor decompressor = LZ4.fastDecompressor();
             decompressor.decompress(compressed, 0, raw, 0, rawLen);
-            return decodePayload(raw, version);
+            return decodePayload(raw);
         }
     }
 
@@ -106,7 +105,7 @@ final class ChunkTemplateCodec {
         }
     }
 
-    private static ChunkTemplate decodePayload(byte[] raw, short version) throws IOException {
+    private static ChunkTemplate decodePayload(byte[] raw) throws IOException {
         try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw))) {
             int sx = dis.readInt(), sy = dis.readInt(), sz = dis.readInt();
             int ox = dis.readInt(), oy = dis.readInt(), oz = dis.readInt();
@@ -120,8 +119,7 @@ final class ChunkTemplateCodec {
             for (int i = 0; i < volume; i++) {
                 indices[i] = useShort ? dis.readUnsignedShort() : dis.readInt();
             }
-            Int2ObjectOpenHashMap<byte[]> beMap = version >= VERSION_V2 ? readBlockEntities(dis) : null;
-            return new ChunkTemplate(bounds, palette, indices, beMap);
+            return new ChunkTemplate(bounds, palette, indices, readBlockEntities(dis));
         }
     }
 

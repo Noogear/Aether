@@ -77,14 +77,6 @@ public final class YamlSync {
 
     private YamlSync() {}
 
-    public static SyncResult syncFile(
-            Path target,
-            @Nullable Supplier<@Nullable InputStream> defaultSupplier,
-            SyncMode mode
-    ) {
-        return syncFile(target, defaultSupplier, mode, DEFAULT_MAX_BACKUPS);
-    }
-
     /** Synchronizes {@code target} against {@code defaultSupplier} according to {@code mode}. */
     public static SyncResult syncFile(
             Path target,
@@ -126,7 +118,7 @@ public final class YamlSync {
             return new MergeOutput(userYaml, List.of());
         }
         if (userNode == null && userYaml.isBlank()) {
-            List<String> allAdded = collectTopPaths("", defaultMap);
+            List<String> allAdded = collectTopPaths(defaultMap);
             return new MergeOutput(defaultYaml, allAdded);
         }
         if (!(userNode instanceof MappingNode userMap)) {
@@ -200,11 +192,11 @@ public final class YamlSync {
         }
     }
 
-    private static List<String> collectTopPaths(String prefix, MappingNode map) {
+    private static List<String> collectTopPaths(MappingNode map) {
         List<String> paths = new ArrayList<>();
         for (NodeTuple tuple : map.getValue()) {
             if (tuple.getKeyNode() instanceof ScalarNode key) {
-                paths.add(prefix.isEmpty() ? key.getValue() : prefix + "." + key.getValue());
+                paths.add(key.getValue());
             }
         }
         return paths;

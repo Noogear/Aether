@@ -5,6 +5,7 @@ import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.ConfigInterpolator;
 import com.aether.core.config.YamlSection;
 import com.aether.core.config.YamlSync;
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
 import net.kyori.adventure.audience.Audience;
@@ -13,7 +14,6 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import net.kyori.adventure.title.Title;
 import net.kyori.adventure.translation.GlobalTranslator;
 import net.kyori.adventure.translation.TranslationStore;
 import org.jspecify.annotations.Nullable;
@@ -35,6 +35,7 @@ import java.util.function.Supplier;
  * {@link TranslationStore}/{@link GlobalTranslator} registration). Inherits non-destructive
  * {@link YamlSync.SyncMode#MERGE_MISSING} key sync and two-phase atomic reload from {@code aether-core}.
  */
+@ThreadSafe
 public final class MessageCatalog implements Reloadable {
 
     private static final MiniMessage MINI = MiniMessage.miniMessage();
@@ -83,15 +84,6 @@ public final class MessageCatalog implements Reloadable {
     private final ConfigHandle<Snapshot> handle;
     private final AtomicReference<@Nullable GlobalBinding> globalBinding = new AtomicReference<>();
 
-    public MessageCatalog(
-            String name,
-            Path file,
-            @Nullable Supplier<@Nullable InputStream> defaultResource,
-            String prefixKey
-    ) {
-        this(builder(name, file).defaultResource(defaultResource).prefixKey(prefixKey));
-    }
-
     private MessageCatalog(Builder b) {
         String prefix = b.prefixKey;
         this.handle = ConfigHandle.<Snapshot>builder(b.name, b.file, (section, ignored) -> compileSnapshot(section, prefix))
@@ -102,12 +94,6 @@ public final class MessageCatalog implements Reloadable {
                 .onDiagnostics(b.onDiagnostics)
                 .onCommit(this::syncGlobalBinding)
                 .build();
-    }
-
-    public static MessageCatalog of(
-            String name, Path file, @Nullable Supplier<@Nullable InputStream> defaultResource
-    ) {
-        return new MessageCatalog(name, file, defaultResource, "prefix");
     }
 
     public static Builder builder(String name, Path file) {
@@ -147,25 +133,14 @@ public final class MessageCatalog implements Reloadable {
         Snapshot snap = handle.get();
         String template = snap.templates().get(key);
         if (template == null) return Component.text(key);
-        TagResolver combined = TagResolver.builder()
-                .resolver(snap.prefixResolver())
-                .resolvers(resolvers)
-                .build();
+        TagResolver combined = resolvers.length == 1
+                ? TagResolver.resolver(snap.prefixResolver(), resolvers[0])
+                : TagResolver.builder().resolver(snap.prefixResolver()).resolvers(resolvers).build();
         return MINI.deserialize(template, combined);
     }
 
     public void send(Audience audience, String key) { audience.sendMessage(render(key)); }
     public void send(Audience audience, String key, TagResolver... resolvers) { audience.sendMessage(render(key, resolvers)); }
-    public void sendActionBar(Audience audience, String key, TagResolver... resolvers) { audience.sendActionBar(render(key, resolvers)); }
-
-    public void showTitle(
-            Audience audience, String titleKey, @Nullable String subtitleKey,
-            Title.@Nullable Times times, TagResolver... resolvers
-    ) {
-        Component title = render(titleKey, resolvers);
-        Component subtitle = subtitleKey != null ? render(subtitleKey, resolvers) : Component.empty();
-        audience.showTitle(times != null ? Title.title(title, subtitle, times) : Title.title(title, subtitle));
-    }
 
     @Override public String reloadName() { return handle.reloadName(); }
     @Override public Prepared prepareReload() { return handle.prepareReload(); }

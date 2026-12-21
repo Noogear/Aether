@@ -71,10 +71,6 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
     private final ConcurrentHashMap<UUID, T> online = new ConcurrentHashMap<>();
     private final Cache<UUID, T> cold;
 
-    public PlayerDataStore(PlayerDataCodec<T> codec, BackgroundIoExecutor io, Consumer<Throwable> errorHandler) {
-        this(codec, io, Options.DEFAULT, errorHandler);
-    }
-
     public PlayerDataStore(
             PlayerDataCodec<T> codec, BackgroundIoExecutor io, Options options, Consumer<Throwable> errorHandler
     ) {
@@ -108,7 +104,6 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
         return hot != null ? hot : cold.getIfPresent(playerId);
     }
 
-    public boolean isOnlineLoaded(UUID playerId) { return online.containsKey(playerId); }
     public int onlineCount() { return online.size(); }
 
     public CompletableFuture<T> loadAsync(UUID playerId, String fallbackName) {

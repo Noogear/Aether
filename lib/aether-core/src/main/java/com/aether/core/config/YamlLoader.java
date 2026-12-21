@@ -28,7 +28,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Supplier;
 
 /**
  * High-throughput safe YAML loader wired directly to Paper 26.3's bundled SnakeYAML 2.2
@@ -98,16 +97,6 @@ public final class YamlLoader {
             }
             throw new UncheckedIOException("Failed reading YAML file: " + path, ex);
         }
-    }
-
-    /** Copies the default resource to {@code target} if missing, then loads and parses {@code target}. */
-    public static YamlSection loadOrCreate(Path target, @Nullable Supplier<@Nullable InputStream> defaultSupplier) {
-        ensureDefaultFile(target, defaultSupplier);
-        return loadFile(target);
-    }
-
-    public static void ensureDefaultFile(Path target, @Nullable Supplier<@Nullable InputStream> defaultSupplier) {
-        YamlSync.syncFile(target, defaultSupplier, YamlSync.SyncMode.CREATE_ONLY);
     }
 
     static LoaderOptions newHardenedLoaderOptions() {

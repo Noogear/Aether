@@ -2,7 +2,7 @@ package com.aether.economy.app;
 
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.TextTags;
-import com.aether.engine.ui.dialog.QuickDialogs;
+import com.aether.engine.ui.dialog.FormDialog;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencySpec;
@@ -63,7 +63,7 @@ final class EconomyCommandHandler {
 
     CustomArgumentType<CurrencySpec, String> currencyArgument() {
         return AetherBrigadier.wordArgument(
-                raw -> ledger.currencies().find(raw).orElse(null),
+                raw -> ledger.currencies().find(raw),
                 raw -> messages.render("common.unknown-currency", TextTags.of("currency", raw)),
                 this::currencyKeys
         );
@@ -160,7 +160,7 @@ final class EconomyCommandHandler {
             return 0;
         }
         CurrencySpec spec = explicit != null ? explicit : ledger.currencies().primaryVault();
-        if (!spec.payable()) {
+        if (!spec.rules().payable()) {
             messages.send(sender, "pay.not-payable", TextTags.of("currency", spec.displayName()));
             return 0;
         }
@@ -170,14 +170,14 @@ final class EconomyCommandHandler {
         }
         Long gross = parseNonNegativeMinor(sender, rawAmount, spec, false);
         if (gross == null) return 0;
-        long tax = MoneyMath128.multiplyPpm(gross, spec.payTaxPpm(), MoneyMath128.Rounding.HALF_UP);
+        long tax = MoneyMath128.multiplyPpm(gross, spec.rules().payTaxPpm(), MoneyMath128.Rounding.HALF_UP);
         return dispatchPay(sender, targetId, targetName, spec, gross, tax);
     }
 
     private int dispatchPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
         long threshold = configSupplier.get().payConfirmThresholdMinor();
         if (threshold > 0L && gross >= threshold) {
-            sender.showDialog(QuickDialogs.confirm(
+            sender.showDialog(FormDialog.confirm(
                     messages.render("pay.confirm-title"),
                     List.of(messages.render("pay.confirm-body",
                             TextTags.of("target", targetName, "amount", spec.format(gross), "tax", spec.format(tax), "net", spec.format(gross - tax)))),

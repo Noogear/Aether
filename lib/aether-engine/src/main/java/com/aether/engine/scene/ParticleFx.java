@@ -3,6 +3,7 @@ package com.aether.engine.scene;
 import ca.spottedleaf.moonrise.common.util.SimpleThreadUnsafeRandom;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.spatial.NearbyPlayerQuery;
@@ -14,6 +15,7 @@ import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import org.bukkit.Particle;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftParticle;
+import org.joml.Vector3dc;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -29,65 +31,64 @@ import java.util.Objects;
 @RegionThreadOnly
 public final class ParticleFx {
 
-    private static final double DEFAULT_RADIUS = 36.0D;
+    public static final double DEFAULT_RADIUS = 36.0D;
+
+    /** Immutable particle descriptor carrying type, optional Bukkit data, and view radius. */
+    public record ParticleSpec(Particle particle, @Nullable Object data, double viewRadius) {
+        public ParticleSpec {
+            Objects.requireNonNull(particle, "particle");
+            viewRadius = Math.max(4.0D, viewRadius);
+        }
+
+        public static ParticleSpec of(Particle particle) { return new ParticleSpec(particle, null, DEFAULT_RADIUS); }
+        public static ParticleSpec of(Particle particle, @Nullable Object data) { return new ParticleSpec(particle, data, DEFAULT_RADIUS); }
+    }
+
+    /** Immutable burst count, XYZ spread, and particle speed options. */
+    public record BurstStyle(int count, float spreadX, float spreadY, float spreadZ, float speed) {
+        public static final BurstStyle SINGLE = new BurstStyle(1, 0.0F, 0.0F, 0.0F, 0.0F);
+        public BurstStyle { count = Math.max(1, count); }
+    }
 
     private final NativePacketAccess packets;
 
     public ParticleFx(PacketTransport transport) {
-        this.packets = PacketTransport.internalAccess(Objects.requireNonNull(transport, "transport"));
+        this.packets = EngineInternals.packetsOf(Objects.requireNonNull(transport, "transport"));
     }
 
-    /** Emits a single pre-encoded particle burst to all players within {@code viewRadius}. */
-    public <T> int burst(
-            World world,
-            Particle particle,
-            @Nullable T data,
-            double x,
-            double y,
-            double z,
-            int count,
-            float spreadX,
-            float spreadY,
-            float spreadZ,
-            float speed,
-            double viewRadius
-    ) {
-        List<Connection> targets = nearbyConnections(world, x, y, z, viewRadius);
+    /** Emits a single pre-encoded particle burst to all players within {@code spec.viewRadius()}. */
+    public int burst(World world, double x, double y, double z, ParticleSpec spec, BurstStyle style) {
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(style, "style");
+        List<Connection> targets = nearbyConnections(world, x, y, z, spec.viewRadius());
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(particle, data);
+        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
         ClientboundLevelParticlesPacket pkt = new ClientboundLevelParticlesPacket(
-                options, viewRadius > 32.0D, false, x, y, z, spreadX, spreadY, spreadZ, speed, Math.max(1, count)
+                options, spec.viewRadius() > 32.0D, false, x, y, z,
+                style.spreadX(), style.spreadY(), style.spreadZ(), style.speed(), style.count()
         );
         packets.broadcastPacket(targets, pkt);
         return targets.size();
     }
 
     /** Emits a horizontal ring of {@code points} pre-encoded particles in 1 EventLoop dispatch per viewer. */
-    public <T> int ring(
-            World world,
-            Particle particle,
-            @Nullable T data,
-            double centerX,
-            double centerY,
-            double centerZ,
-            double ringRadius,
-            int points,
-            double viewRadius
-    ) {
+    public int ring(World world, Vector3dc center, double ringRadius, int points, ParticleSpec spec) {
+        Objects.requireNonNull(center, "center");
+        Objects.requireNonNull(spec, "spec");
         int safePoints = Math.max(3, points);
-        double effectiveRadius = Math.max(viewRadius, ringRadius + 16.0D);
-        List<Connection> targets = nearbyConnections(world, centerX, centerY, centerZ, effectiveRadius);
+        double effectiveRadius = Math.max(spec.viewRadius(), ringRadius + 16.0D);
+        List<Connection> targets = nearbyConnections(world, center.x(), center.y(), center.z(), effectiveRadius);
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(particle, data);
+        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
         boolean longDist = effectiveRadius > 32.0D;
         double step = (Math.PI * 2.0D) / safePoints;
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(safePoints);
         for (int i = 0; i < safePoints; i++) {
             double angle = i * step;
-            double px = centerX + Math.cos(angle) * ringRadius;
-            double pz = centerZ + Math.sin(angle) * ringRadius;
             batch.add(new ClientboundLevelParticlesPacket(
-                    options, longDist, false, px, centerY, pz, 0.0F, 0.0F, 0.0F, 0.0F, 1
+                    options, longDist, false,
+                    center.x() + Math.cos(angle) * ringRadius, center.y(), center.z() + Math.sin(angle) * ringRadius,
+                    0.0F, 0.0F, 0.0F, 0.0F, 1
             ));
         }
         packets.broadcastPacketBatch(targets, batch);
@@ -95,26 +96,18 @@ public final class ParticleFx {
     }
 
     /** Emits a straight particle beam between two points in 1 EventLoop dispatch per viewer. */
-    public <T> int line(
-            World world,
-            Particle particle,
-            @Nullable T data,
-            double x1,
-            double y1,
-            double z1,
-            double x2,
-            double y2,
-            double z2,
-            int steps
-    ) {
+    public int line(World world, Vector3dc from, Vector3dc to, int steps, ParticleSpec spec) {
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(to, "to");
+        Objects.requireNonNull(spec, "spec");
         int safeSteps = Math.max(2, steps);
-        double midX = (x1 + x2) * 0.5D;
-        double midY = (y1 + y2) * 0.5D;
-        double midZ = (z1 + z2) * 0.5D;
-        double effectiveRadius = DEFAULT_RADIUS + Math.hypot(Math.hypot(x2 - x1, y2 - y1), z2 - z1) * 0.5D;
+        double midX = (from.x() + to.x()) * 0.5D;
+        double midY = (from.y() + to.y()) * 0.5D;
+        double midZ = (from.z() + to.z()) * 0.5D;
+        double effectiveRadius = spec.viewRadius() + from.distance(to) * 0.5D;
         List<Connection> targets = nearbyConnections(world, midX, midY, midZ, effectiveRadius);
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(particle, data);
+        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
         boolean longDist = effectiveRadius > 32.0D;
         double inv = 1.0D / (safeSteps - 1);
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(safeSteps);
@@ -122,7 +115,7 @@ public final class ParticleFx {
             double t = i * inv;
             batch.add(new ClientboundLevelParticlesPacket(
                     options, longDist, false,
-                    x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, z1 + (z2 - z1) * t,
+                    from.x() + (to.x() - from.x()) * t, from.y() + (to.y() - from.y()) * t, from.z() + (to.z() - from.z()) * t,
                     0.0F, 0.0F, 0.0F, 0.0F, 1
             ));
         }
@@ -131,27 +124,19 @@ public final class ParticleFx {
     }
 
     /** Emits a jittered spherical cloud using Moonrise {@link SimpleThreadUnsafeRandom} in 1 dispatch per viewer. */
-    public <T> int jitterCloud(
-            World world,
-            Particle particle,
-            @Nullable T data,
-            double centerX,
-            double centerY,
-            double centerZ,
-            double radius,
-            int points,
-            long seed
-    ) {
-        double effectiveRadius = Math.max(DEFAULT_RADIUS, radius + 16.0D);
-        List<Connection> targets = nearbyConnections(world, centerX, centerY, centerZ, effectiveRadius);
+    public int jitterCloud(World world, Vector3dc center, double radius, int points, long seed, ParticleSpec spec) {
+        Objects.requireNonNull(center, "center");
+        Objects.requireNonNull(spec, "spec");
+        double effectiveRadius = Math.max(spec.viewRadius(), radius + 16.0D);
+        List<Connection> targets = nearbyConnections(world, center.x(), center.y(), center.z(), effectiveRadius);
         if (targets.isEmpty()) return 0;
-        ParticleOptions options = CraftParticle.createParticleParam(particle, data);
+        ParticleOptions options = CraftParticle.createParticleParam(spec.particle(), spec.data());
         boolean longDist = effectiveRadius > 32.0D;
         SimpleThreadUnsafeRandom rng = new SimpleThreadUnsafeRandom(seed);
         int safePoints = Math.max(1, points);
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(safePoints);
         for (int i = 0; i < safePoints; i++) {
-            batch.add(buildSpherePoint(options, longDist, rng, centerX, centerY, centerZ, radius));
+            batch.add(buildSpherePoint(options, longDist, rng, center.x(), center.y(), center.z(), radius));
         }
         packets.broadcastPacketBatch(targets, batch);
         return targets.size();
@@ -177,9 +162,7 @@ public final class ParticleFx {
         List<Connection> targets = new ArrayList<>(8);
         NearbyPlayerQuery.forEachWithinRadius(world, x, y, z, radius, player -> {
             Connection conn = packets.resolveConnection(player);
-            if (conn != null && packets.isPlayReady(conn)) {
-                targets.add(conn);
-            }
+            if (conn != null && packets.isPlayReady(conn)) targets.add(conn);
         });
         return targets;
     }

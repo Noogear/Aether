@@ -47,8 +47,6 @@ public interface MenuSession {
             @Nullable ItemStack restoreItem
     );
 
-    default void clearSlot(int slot) { updateSlot(slot, null); }
-
     default void clearSlotWithHandler(int slot) { setSlot(slot, null, null); }
 
     /** Updates the window title in-place via a single atomic {@code ClientboundBundlePacket} with zero cursor reset. */

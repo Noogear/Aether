@@ -72,12 +72,8 @@ public final class MenuScreen {
         this.stagingSpecs = new StagingSpec[kind.size()];
     }
 
-    public static MenuScreen create(int rows, Component title) { return new MenuScreen(MenuKind.chestRows(rows), title, false); }
     public static MenuScreen create(MenuKind kind, Component title) { return new MenuScreen(kind, title, false); }
     public static MenuScreen createMerged(MenuKind kind, Component title) { return new MenuScreen(kind, title, true); }
-    public static MenuScreen fromLayout(MenuLayout layout, Component title) {
-        return new MenuScreen(Objects.requireNonNull(layout, "layout").kind(), title, false);
-    }
 
     public MenuKind kind() { return kind; }
     public int rows() { return kind.rows(); }
@@ -99,8 +95,6 @@ public final class MenuScreen {
         return this;
     }
 
-    public MenuScreen item(int index, @Nullable ItemStack item) { return slot(index, item, null); }
-
     public MenuScreen asyncSlot(
             int index, @Nullable ItemStack placeholder,
             Supplier<CompletableFuture<@Nullable ItemStack>> futureFactory, @Nullable Consumer<MenuClick> onClick
@@ -121,8 +115,6 @@ public final class MenuScreen {
         return this;
     }
 
-    public MenuScreen stagingSlot(int index, Predicate<ItemStack> filter) { return stagingSlot(index, filter, 64, null); }
-
     /** Binds a slice of a multi-viewer {@link SharedVirtualInventory} to top slots starting at {@code menuSlotOffset}. */
     public MenuScreen bindSharedInventory(int menuSlotOffset, SharedVirtualInventory shared, int virtualOffset, int length) {
         Objects.requireNonNull(shared, "shared");
@@ -132,10 +124,6 @@ public final class MenuScreen {
         }
         sharedBindings.add(new MenuScreenConfig.SharedBinding(menuSlotOffset, shared, virtualOffset, length));
         return this;
-    }
-
-    public MenuScreen bindSharedInventory(int menuSlotOffset, SharedVirtualInventory shared) {
-        return bindSharedInventory(menuSlotOffset, shared, 0, shared.size());
     }
 
     public MenuScreen fillSymbol(MenuLayout layout, char symbol, @Nullable ItemStack item, @Nullable Consumer<MenuClick> onClick) {
@@ -187,10 +175,11 @@ public final class MenuScreen {
         ServerPlayer nmsPlayer = ((CraftPlayer) player).getHandle();
         TickThread.ensureTickThread(nmsPlayer, "Cannot open MenuScreen off entity tick thread");
         MenuScreenConfig.Snapshot config = new MenuScreenConfig.Snapshot(
-                kind, mergedLowerCanvas, items.clone(), handlers.clone(), stagingSpecs.clone(),
-                List.copyOf(sharedBindings), scheduler, combineClose(closeHandler, extraCloseHook),
-                playerInventoryClickHandler, stagingOverflowHandler,
-                allowPlayerInventory, returnStagingOnClose, clickThrottleMillis * 1_000_000L
+                kind,
+                new MenuScreenConfig.Slots(items.clone(), handlers.clone(), stagingSpecs.clone(), List.copyOf(sharedBindings)),
+                new MenuScreenConfig.Callbacks(combineClose(closeHandler, extraCloseHook), playerInventoryClickHandler, stagingOverflowHandler),
+                new MenuScreenConfig.Options(mergedLowerCanvas, allowPlayerInventory, returnStagingOnClose, clickThrottleMillis * 1_000_000L),
+                scheduler
         );
         AtomicReference<@Nullable NativeContainerMenu> created = new AtomicReference<>();
         nmsPlayer.openMenu(new SimpleMenuProvider(

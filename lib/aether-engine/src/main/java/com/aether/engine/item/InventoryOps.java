@@ -3,12 +3,12 @@ package com.aether.engine.item;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
+import com.aether.engine.internal.EngineInternals;
 import net.minecraft.world.Container;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.craftbukkit.inventory.CraftInventory;
-import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
@@ -53,7 +53,7 @@ public final class InventoryOps {
         if (template.isEmpty()) return 0;
         int limit = storageLimit(inventory);
         if (inventory instanceof CraftInventory craftInv) {
-            return countSimilarNative(craftInv.getInventory(), unwrapTemplate(template), limit);
+            return countSimilarNative(craftInv.getInventory(), EngineInternals.unwrapNmsItem(template), limit);
         }
         int total = 0;
         for (int i = 0; i < limit; i++) {
@@ -71,7 +71,7 @@ public final class InventoryOps {
         int stackCap = effectiveStackCap(inventory, template);
         int limit = storageLimit(inventory);
         if (inventory instanceof CraftInventory craftInv) {
-            return availableSpaceNative(craftInv.getInventory(), unwrapTemplate(template), stackCap, limit);
+            return availableSpaceNative(craftInv.getInventory(), EngineInternals.unwrapNmsItem(template), stackCap, limit);
         }
         int space = 0;
         for (int i = 0; i < limit; i++) {
@@ -107,22 +107,6 @@ public final class InventoryOps {
             }
         }
         return space;
-    }
-
-    private static net.minecraft.world.item.ItemStack unwrapTemplate(ItemStack template) {
-        return template instanceof CraftItemStack ? CraftItemStack.unwrap(template) : CraftItemStack.asNMSCopy(template);
-    }
-
-    /**
-     * Inserts up to {@code stack.getAmount()} items without mutating {@code stack}.
-     * Returns the remaining uninserted amount ({@code 0} when fully inserted).
-     */
-    public static int insert(Inventory inventory, ItemStack stack) {
-        Objects.requireNonNull(stack, "stack");
-        if (stack.isEmpty()) {
-            return 0;
-        }
-        return insertAmount(inventory, stack, stack.getAmount());
     }
 
     /**
@@ -206,11 +190,6 @@ public final class InventoryOps {
             needed -= take;
         }
         return maxAmount - needed;
-    }
-
-    /** Removes up to {@code maxAmount} matching items and returns the actual removed count. */
-    public static int remove(Inventory inventory, ItemMatcher matcher, int maxAmount) {
-        return extract(inventory, matcher, maxAmount, null);
     }
 
     /** Atomically removes {@code exactAmount} matching items only if enough items are present. */

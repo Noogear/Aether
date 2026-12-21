@@ -2,6 +2,7 @@ package com.aether.engine.ui.menu;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
 import net.kyori.adventure.text.Component;
@@ -56,21 +57,24 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
         super(NativeMenuGeometry.menuTypeFor(config.kind()), syncId);
         this.nmsViewer = playerInventory.player; this.viewer = (Player) playerInventory.player.getBukkitEntity();
         this.playerInventory = playerInventory; this.topSize = config.kind().size();
-        this.mergedLowerCanvas = config.mergedLowerCanvas();
+        MenuScreenConfig.Slots slotCfg = config.slots();
+        MenuScreenConfig.Callbacks cb = config.callbacks();
+        MenuScreenConfig.Options opt = config.options();
+        this.mergedLowerCanvas = opt.mergedLowerCanvas();
         this.managedSize = topSize + (mergedLowerCanvas ? MenuScreen.LOWER_CANVAS_SLOTS : 0);
         this.topContainer = new SimpleContainer(topSize);
         this.lowerCanvas = mergedLowerCanvas ? new SimpleContainer(MenuScreen.LOWER_CANVAS_SLOTS) : null;
-        this.handlers = config.handlers(); this.stagingSpecs = config.stagingSpecs();
-        this.allowPlayerInventory = config.allowPlayerInventory();
-        this.returnStagingOnClose = config.returnStagingOnClose();
-        this.closeHandler = config.closeHandler(); this.playerInvClickHandler = config.playerInventoryClickHandler();
-        this.stagingOverflowHandler = config.stagingOverflowHandler(); this.scheduler = config.scheduler();
-        this.state = new NativeMenuState(managedSize, config.clickThrottleNanos(), NativeMenuSync.resolveClickRing(nmsViewer));
-        this.shared = new NativeSharedBridge(this, topContainer, topSize, config.sharedBindings());
+        this.handlers = slotCfg.handlers(); this.stagingSpecs = slotCfg.stagingSpecs();
+        this.allowPlayerInventory = opt.allowPlayerInventory();
+        this.returnStagingOnClose = opt.returnStagingOnClose();
+        this.closeHandler = cb.closeHandler(); this.playerInvClickHandler = cb.playerInventoryClickHandler();
+        this.stagingOverflowHandler = cb.stagingOverflowHandler(); this.scheduler = config.scheduler();
+        this.state = new NativeMenuState(managedSize, opt.clickThrottleNanos(), NativeMenuSync.resolveClickRing(nmsViewer));
+        this.shared = new NativeSharedBridge(this, topContainer, topSize, slotCfg.sharedBindings());
         this.hasStagingSlots = NativeMenuSlots.buildTopSlots(this, topContainer, shared, config, this::addSlot);
         int baseY = NativeMenuGeometry.playerInventoryY(config.kind());
         if (mergedLowerCanvas && lowerCanvas != null) {
-            NativeMenuSlots.buildMergedLowerSlots(lowerCanvas, topSize, baseY, config.items(), this::addSlot);
+            NativeMenuSlots.buildMergedLowerSlots(lowerCanvas, topSize, baseY, slotCfg.items(), this::addSlot);
         } else {
             addStandardInventorySlots(playerInventory, 8, baseY);
         }
@@ -87,7 +91,7 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
     @Override
     public void updateSlot(int slot, org.bukkit.inventory.@Nullable ItemStack item) {
         ensureEntityThread();
-        if (!closed && isMutableButtonSlot(slot)) setManagedItem(slot, toNms(item));
+        if (!closed && isMutableButtonSlot(slot)) setManagedItem(slot, EngineInternals.toNmsCopy(item));
     }
 
     @Override
@@ -95,7 +99,7 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
         ensureEntityThread();
         if (closed || !isMutableButtonSlot(slot)) return;
         if (asyncController != null) asyncController.invalidate(slot);
-        setManagedItem(slot, toNms(item));
+        setManagedItem(slot, EngineInternals.toNmsCopy(item));
         handlers[slot] = onClick;
         state.markSlotStructureChanged(slot);
     }
@@ -119,12 +123,12 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
         ensureEntityThread();
         if (closed || !isMutableButtonSlot(slot) || !state.tryLockSlot(slot)) return;
         long expectedGen = state.slotGeneration(slot);
-        if (overlay != null) { setManagedItem(slot, toNms(overlay)); broadcastChanges(); }
+        if (overlay != null) { setManagedItem(slot, EngineInternals.toNmsCopy(overlay)); broadcastChanges(); }
         AetherScheduler sched = resolveScheduler();
         task.whenComplete((ignored, err) -> sched.runOnEntity(viewer, () -> {
             state.unlockSlot(slot);
             if (!closed && restore != null && state.slotGeneration(slot) == expectedGen) {
-                setManagedItem(slot, toNms(restore)); broadcastChanges();
+                setManagedItem(slot, EngineInternals.toNmsCopy(restore)); broadcastChanges();
             }
         }, () -> state.unlockSlot(slot)));
     }
@@ -160,7 +164,6 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
         return drained;
     }
 
-    boolean isOnViewerTickThread() { return TickThread.isTickThreadFor(nmsViewer); }
     AetherScheduler resolveScheduler() { if (scheduler == null) scheduler = AetherServiceHub.require(AetherScheduler.class); return scheduler; }
     void applySharedSlotSilent(int menuSlot, ItemStack nmsCopy) { if (!closed && menuSlot >= 0 && menuSlot < topSize) topContainer.setItem(menuSlot, nmsCopy); }
     void applySharedSlotUpdate(int menuSlot, ItemStack nmsCopy) {
@@ -290,5 +293,4 @@ final class NativeContainerMenu extends AbstractContainerMenu implements MenuSes
 
     private AsyncSlotController requireAsyncController() { return asyncController != null ? asyncController : (asyncController = new AsyncSlotController(this, resolveScheduler())); }
     private void ensureEntityThread() { TickThread.ensureTickThread(nmsViewer, "Cannot mutate MenuSession off entity tick thread"); }
-    private static ItemStack toNms(org.bukkit.inventory.@Nullable ItemStack item) { return (item == null || item.isEmpty()) ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(item); }
 }

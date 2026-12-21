@@ -3,7 +3,9 @@ package com.aether.engine.scene;
 import com.aether.engine.protocol.VirtualInteraction;
 import net.kyori.adventure.text.Component;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.ItemDisplay;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.joml.Quaternionf;
@@ -20,7 +22,8 @@ import java.util.function.Consumer;
 
 /**
  * Immutable Java 25 {@code sealed} declarative specifications for virtual scene nodes (Display entities,
- * Interaction hitboxes, and virtual mobs/NPCs) built directly on Adventure {@link Component} and JOML math.
+ * Interaction hitboxes, and virtual mobs/NPCs) reusing native Paper {@link Display.Billboard},
+ * {@link ItemDisplay.ItemDisplayTransform}, Adventure {@link Component}, and JOML math.
  */
 public sealed interface SceneSpec permits
         SceneSpec.TextNode,
@@ -33,43 +36,39 @@ public sealed interface SceneSpec permits
     Vector3fc UNIT_SCALE = new Vector3f(1.0F, 1.0F, 1.0F);
     Quaternionfc IDENTITY_QUAT = new Quaternionf();
 
-    enum Billboard {
-        FIXED((byte) 0),
-        VERTICAL((byte) 1),
-        HORIZONTAL((byte) 2),
-        CENTER((byte) 3);
+    /** Shared Display transform &amp; visibility parameters (keeps all node records &le; 8 parameters). */
+    record DisplayTransform(
+            Vector3fc localOffset,
+            Vector3fc scale,
+            Quaternionfc rotation,
+            Display.Billboard billboard,
+            float viewRange,
+            int interpolationTicks
+    ) {
+        public static final DisplayTransform DEFAULT_CENTER =
+                new DisplayTransform(ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.CENTER, 1.0F, 2);
+        public static final DisplayTransform DEFAULT_FIXED =
+                new DisplayTransform(ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.FIXED, 1.0F, 2);
 
-        private final byte protocolId;
-
-        Billboard(byte protocolId) {
-            this.protocolId = protocolId;
+        public DisplayTransform {
+            Objects.requireNonNull(localOffset, "localOffset");
+            Objects.requireNonNull(scale, "scale");
+            Objects.requireNonNull(rotation, "rotation");
+            Objects.requireNonNull(billboard, "billboard");
         }
 
-        byte protocolId() {
-            return protocolId;
+        public DisplayTransform withScale(Vector3fc nextScale) {
+            return new DisplayTransform(localOffset, nextScale, rotation, billboard, viewRange, interpolationTicks);
+        }
+
+        public DisplayTransform withOffset(Vector3fc nextOffset) {
+            return new DisplayTransform(nextOffset, scale, rotation, billboard, viewRange, interpolationTicks);
         }
     }
 
-    enum ItemTransform {
-        NONE((byte) 0),
-        THIRD_PERSON_LEFT((byte) 1),
-        THIRD_PERSON_RIGHT((byte) 2),
-        FIRST_PERSON_LEFT((byte) 3),
-        FIRST_PERSON_RIGHT((byte) 4),
-        HEAD((byte) 5),
-        GUI((byte) 6),
-        GROUND((byte) 7),
-        FIXED((byte) 8);
-
-        private final byte protocolId;
-
-        ItemTransform(byte protocolId) {
-            this.protocolId = protocolId;
-        }
-
-        byte protocolId() {
-            return protocolId;
-        }
+    /** TextDisplay formatting options. */
+    record TextStyle(int backgroundArgb, int lineWidth, boolean shadow, boolean seeThrough) {
+        public static final TextStyle DEFAULT = new TextStyle(0x40000000, 200, true, false);
     }
 
     /** Relative local offset from the owning scene's anchor position. */
@@ -81,76 +80,51 @@ public sealed interface SceneSpec permits
     }
 
     /** Native MC 26.3 {@code TEXT_DISPLAY} hologram node supporting full Adventure {@link Component} styling. */
-    record TextNode(
-            Component text,
-            Vector3fc localOffset,
-            Vector3fc scale,
-            Billboard billboard,
-            int backgroundArgb,
-            int lineWidth,
-            boolean shadow,
-            boolean seeThrough,
-            float viewRange,
-            int interpolationTicks
-    ) implements SceneSpec {
+    record TextNode(Component text, DisplayTransform transform, TextStyle style) implements SceneSpec {
         public TextNode {
             Objects.requireNonNull(text, "text");
-            Objects.requireNonNull(localOffset, "localOffset");
-            Objects.requireNonNull(scale, "scale");
-            Objects.requireNonNull(billboard, "billboard");
+            Objects.requireNonNull(transform, "transform");
+            Objects.requireNonNull(style, "style");
         }
 
+        @Override public Vector3fc localOffset() { return transform.localOffset(); }
+
         public static TextNode simple(Component text) {
-            return new TextNode(text, ZERO_VEC, UNIT_SCALE, Billboard.CENTER, 0x40000000, 200, true, false, 1.0F, 2);
+            return new TextNode(text, DisplayTransform.DEFAULT_CENTER, TextStyle.DEFAULT);
         }
 
         public TextNode withText(Component nextText) {
-            return new TextNode(nextText, localOffset, scale, billboard, backgroundArgb, lineWidth, shadow, seeThrough, viewRange, interpolationTicks);
+            return new TextNode(nextText, transform, style);
         }
     }
 
     /** Native MC 26.3 {@code ITEM_DISPLAY} node for floating shop icons, chest displays, and pet ornaments. */
     record ItemNode(
             ItemStack item,
-            ItemTransform transform,
-            Vector3fc localOffset,
-            Vector3fc scale,
-            Quaternionfc rotation,
-            Billboard billboard,
-            float viewRange,
-            int interpolationTicks
+            ItemDisplay.ItemDisplayTransform displayTransform,
+            DisplayTransform transform
     ) implements SceneSpec {
         public ItemNode {
             Objects.requireNonNull(item, "item");
+            Objects.requireNonNull(displayTransform, "displayTransform");
             Objects.requireNonNull(transform, "transform");
-            Objects.requireNonNull(localOffset, "localOffset");
-            Objects.requireNonNull(scale, "scale");
-            Objects.requireNonNull(rotation, "rotation");
-            Objects.requireNonNull(billboard, "billboard");
         }
 
+        @Override public Vector3fc localOffset() { return transform.localOffset(); }
+
         public static ItemNode floating(ItemStack item) {
-            return new ItemNode(item, ItemTransform.GROUND, ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Billboard.FIXED, 1.0F, 2);
+            return new ItemNode(item, ItemDisplay.ItemDisplayTransform.GROUND, DisplayTransform.DEFAULT_FIXED);
         }
     }
 
     /** Native MC 26.3 {@code BLOCK_DISPLAY} node for dynamic structures, minions, and previews. */
-    record BlockNode(
-            BlockData blockData,
-            Vector3fc localOffset,
-            Vector3fc scale,
-            Quaternionfc rotation,
-            Billboard billboard,
-            float viewRange,
-            int interpolationTicks
-    ) implements SceneSpec {
+    record BlockNode(BlockData blockData, DisplayTransform transform) implements SceneSpec {
         public BlockNode {
             Objects.requireNonNull(blockData, "blockData");
-            Objects.requireNonNull(localOffset, "localOffset");
-            Objects.requireNonNull(scale, "scale");
-            Objects.requireNonNull(rotation, "rotation");
-            Objects.requireNonNull(billboard, "billboard");
+            Objects.requireNonNull(transform, "transform");
         }
+
+        @Override public Vector3fc localOffset() { return transform.localOffset(); }
     }
 
     /** Native MC 26.3 {@code INTERACTION} invisible click hitbox wired directly into {@code ProtocolIngress}. */

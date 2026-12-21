@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view;
 
+import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.ui.menu.MenuClick;
@@ -26,6 +27,7 @@ import java.util.function.Predicate;
  *
  * @param <T> domain item type
  */
+@TickThreadOnly
 public final class PaginatedSession<T> {
 
     private static final Logger LOG = LoggerFactory.getLogger(PaginatedSession.class);
@@ -46,9 +48,10 @@ public final class PaginatedSession<T> {
 
     PaginatedSession(PaginatedMenu<T> owner, @Nullable Predicate<T> initialFilter) {
         this.owner = owner;
-        this.contentSlots = owner.layout().slotsOf(owner.contentSymbol());
-        this.prevSlots = owner.layout().slotsOf(owner.prevSymbol());
-        this.nextSlots = owner.layout().slotsOf(owner.nextSymbol());
+        PaginatedMenu.PagedSymbols sym = owner.symbols();
+        this.contentSlots = owner.layout().slotsOf(sym.content());
+        this.prevSlots = owner.layout().slotsOf(sym.prev());
+        this.nextSlots = owner.layout().slotsOf(sym.next());
         this.filter = initialFilter;
     }
 

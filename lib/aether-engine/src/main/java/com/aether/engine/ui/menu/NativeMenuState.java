@@ -1,5 +1,6 @@
 package com.aether.engine.ui.menu;
 
+import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.internal.ContainerClickRing;
 import org.jspecify.annotations.Nullable;
 
@@ -9,6 +10,7 @@ import java.util.Arrays;
  * Package-private click guard state for {@link NativeContainerMenu}: exact 15-bit Netty {@code stateId}
  * per-slot structural barriers, click rate throttling, and async slot-lock flags.
  */
+@TickThreadOnly
 final class NativeMenuState {
 
     enum ClickDecision { ALLOW, THROTTLED_OR_LOCKED, STALE_STRUCTURE }

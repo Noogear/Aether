@@ -1,6 +1,7 @@
 package com.aether.gameplay.hook;
 
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.runtime.ExternalHooks;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;

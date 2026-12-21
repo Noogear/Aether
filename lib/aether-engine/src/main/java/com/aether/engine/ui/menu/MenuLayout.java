@@ -2,6 +2,7 @@ package com.aether.engine.ui.menu;
 
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.Objects;
@@ -60,17 +61,6 @@ public final class MenuLayout {
         return new MenuLayout(kind, grid, compiled);
     }
 
-    public static MenuLayout standardPaged(int rows) {
-        if (rows < 3 || rows > MAX_ROWS) {
-            throw new IllegalArgumentException("Standard paged layout requires 3..6 rows: " + rows);
-        }
-        String[] lines = new String[rows];
-        lines[0] = "#########";
-        for (int r = 1; r < rows - 1; r++) lines[r] = "#.......#";
-        lines[rows - 1] = "#<#B#X#>#";
-        return of(MenuKind.chestRows(rows), lines);
-    }
-
     public MenuKind kind() { return kind; }
     public int rows() { return kind.rows(); }
     public int columns() { return kind.columns(); }
@@ -103,5 +93,5 @@ public final class MenuLayout {
         return slotsBySymbol.keySet().toCharArray();
     }
 
-    int @org.jspecify.annotations.Nullable [] rawSlotsOf(char symbol) { return slotsBySymbol.get(symbol); }
+    int @Nullable [] rawSlotsOf(char symbol) { return slotsBySymbol.get(symbol); }
 }

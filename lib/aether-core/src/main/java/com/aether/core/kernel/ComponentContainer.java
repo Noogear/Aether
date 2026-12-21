@@ -1,5 +1,6 @@
 package com.aether.core.kernel;
 
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -7,7 +8,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 /**
  * Hierarchical zero-global-state component container for AetherLib (root) and business plugins (children).
  */
+@ThreadSafe
 public final class ComponentContainer implements ComponentContext, AutoCloseable {
 
     private final String ownerName;
@@ -90,7 +91,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
 
     @Override
     public <T> T get(Class<T> type) {
-        T found = findNullable(type);
+        T found = find(type);
         if (found == null) {
             throw new IllegalStateException("Missing required service in " + ownerName + ": " + type.getName());
         }
@@ -98,19 +99,14 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     }
 
     @Override
-    public <T> Optional<T> find(Class<T> type) {
-        return Optional.ofNullable(findNullable(type));
-    }
-
-    @Override
     @SuppressWarnings("unchecked")
-    public <T> @Nullable T findNullable(Class<T> type) {
+    public <T> @Nullable T find(Class<T> type) {
         Objects.requireNonNull(type, "type");
         Object local = services.get(type);
         if (local != null) {
             return (T) local;
         }
-        return parent != null ? parent.findNullable(type) : null;
+        return parent != null ? parent.find(type) : null;
     }
 
     public void start(List<Object> components) {

@@ -48,8 +48,6 @@ public final class ConfigDiagnostics {
         private final List<Entry> entries;
         private final int suppressedCount;
 
-        public ValidationException(String context, List<Entry> entries) { this(context, entries, 0); }
-
         public ValidationException(String context, List<Entry> entries, int suppressedCount) {
             super(buildMessage(context, entries, suppressedCount));
             this.entries = List.copyOf(entries);
@@ -109,7 +107,7 @@ public final class ConfigDiagnostics {
     public int requireIntInRange(YamlSection section, String path, int min, int max, int defaultValue) {
         if (!section.contains(path)) return defaultValue;
         try {
-            int val = section.intValue(path, defaultValue);
+            int val = section.strictInt(path);
             if (val < min || val > max) {
                 error(section, path, "Expected integer in [" + min + ", " + max + "], got " + val);
                 return defaultValue;
@@ -125,7 +123,7 @@ public final class ConfigDiagnostics {
     public long requireLongInRange(YamlSection section, String path, long min, long max, long defaultValue) {
         if (!section.contains(path)) return defaultValue;
         try {
-            long val = section.longValue(path, defaultValue);
+            long val = section.strictLong(path);
             if (val < min || val > max) {
                 error(section, path, "Expected long in [" + min + ", " + max + "], got " + val);
                 return defaultValue;
@@ -141,7 +139,7 @@ public final class ConfigDiagnostics {
     public double requireDoubleInRange(YamlSection section, String path, double min, double max, double defaultValue) {
         if (!section.contains(path)) return defaultValue;
         try {
-            double val = section.doubleValue(path, defaultValue);
+            double val = section.strictDouble(path);
             if (!Double.isFinite(val) || val < min || val > max) {
                 error(section, path, "Expected finite number in [" + min + ", " + max + "], got " + val);
                 return defaultValue;

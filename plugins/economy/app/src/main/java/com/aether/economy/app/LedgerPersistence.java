@@ -27,8 +27,8 @@ final class LedgerPersistence {
     record BalanceWrite(AccountId account, CurrencyId currency, long balanceMinor, long updatedAtMs) implements PersistOp {}
 
     record AuditWrite(
-            UUID txId, long tsMs, TxChannel channel, AccountId account, CurrencyId currency,
-            long deltaMinor, long balanceAfter, @Nullable UUID actorId, String note
+            EconomyReportService.TxMeta meta, AccountId account, CurrencyId currency,
+            long deltaMinor, long balanceAfter
     ) implements PersistOp {}
 
     record PrefWrite(UUID playerId, String playerName, boolean payBlocked, long updatedAtMs) implements PersistOp {}
@@ -158,12 +158,15 @@ final class LedgerPersistence {
                 p -> p.setInt(1, AccountId.Type.PLAYER.code()).setString(2, playerId.toString()).setInt(3, safeSize).setInt(4, offset),
                 row -> {
                     String rawActor = row.nullableString(10);
-                    return new EconomyReportService.LedgerRecord(
-                            row.getLong(1), UUID.fromString(row.getString(2)), row.getLong(3),
+                    EconomyReportService.TxMeta meta = new EconomyReportService.TxMeta(
+                            UUID.fromString(row.getString(2)), row.getLong(3),
                             TxChannel.fromCode(row.getInt(4)),
-                            new AccountId(AccountId.Type.fromCode(row.getInt(5)), row.getString(6)),
-                            CurrencyId.of(row.getString(7)), row.getLong(8), row.getLong(9),
                             rawActor != null ? UUID.fromString(rawActor) : null, row.getString(11)
+                    );
+                    return new EconomyReportService.LedgerRecord(
+                            row.getLong(1), meta,
+                            new AccountId(AccountId.Type.fromCode(row.getInt(5)), row.getString(6)),
+                            CurrencyId.of(row.getString(7)), row.getLong(8), row.getLong(9)
                     );
                 }
         ));
@@ -191,11 +194,13 @@ final class LedgerPersistence {
         session.batch(EconomyMigrations.UPSERT_ACCOUNT_SQL, balOps, (p, item) -> p
                 .setInt(1, item.account().type().code()).setString(2, item.account().ownerKey())
                 .setString(3, item.currency().code()).setLong(4, item.balanceMinor()).setLong(5, item.updatedAtMs()));
-        session.batch(EconomyMigrations.INSERT_LEDGER_SQL, auditOps, (p, item) -> p
-                .setString(1, item.txId().toString()).setLong(2, item.tsMs()).setInt(3, item.channel().code())
-                .setInt(4, item.account().type().code()).setString(5, item.account().ownerKey())
-                .setString(6, item.currency().code()).setLong(7, item.deltaMinor()).setLong(8, item.balanceAfter())
-                .setString(9, item.actorId() != null ? item.actorId().toString() : null).setString(10, item.note()));
+        session.batch(EconomyMigrations.INSERT_LEDGER_SQL, auditOps, (p, item) -> {
+            EconomyReportService.TxMeta meta = item.meta();
+            p.setString(1, meta.txId().toString()).setLong(2, meta.timestampMs()).setInt(3, meta.channel().code())
+                    .setInt(4, item.account().type().code()).setString(5, item.account().ownerKey())
+                    .setString(6, item.currency().code()).setLong(7, item.deltaMinor()).setLong(8, item.balanceAfter())
+                    .setString(9, meta.actorId() != null ? meta.actorId().toString() : null).setString(10, meta.note());
+        });
         session.batch(EconomyMigrations.UPSERT_PLAYER_PREF_SQL, prefOps, (p, item) -> p
                 .setString(1, item.playerId().toString()).setString(2, item.playerName())
                 .setInt(3, item.payBlocked() ? 1 : 0).setLong(4, item.updatedAtMs()));

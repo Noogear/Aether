@@ -1,5 +1,7 @@
 package com.aether.core.kernel;
 
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -11,6 +13,7 @@ import java.util.function.Consumer;
  * Deterministic LIFO cleanup scope preventing resource leaks across plugin reloads and shutdowns.
  * Returned handles auto-detach from the scope when closed early so short-lived tasks never accumulate.
  */
+@ThreadSafe
 public final class ResourceScope implements AutoCloseable {
 
     private final LinkedHashSet<Handle> handles = new LinkedHashSet<>();

@@ -28,6 +28,7 @@ public final class CompiledPackCache {
     private static final int MAGIC = 0x41455448; // "AETH"
     private static final int FORMAT_VERSION = 2;
     private static final int HEADER_BYTES = 24;
+    private static final long MTIME_GUARD_MILLIS = 2_000L;
 
     /** Single persisted entry record keyed by normalized relative path. */
     public record SnapshotEntry<T>(
@@ -81,22 +82,13 @@ public final class CompiledPackCache {
         }
     }
 
-    /** Atomically serializes {@code entries} with CRC32 integrity header to {@code cacheFile}. */
-    public static <T> boolean saveAtomic(Path cacheFile, PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) {
-        Path staged = stageAtomic(cacheFile, codec, entries);
-        if (staged == null) return false;
-        try {
-            AtomicFiles.commitStaged(staged, cacheFile);
-            return true;
-        } catch (IOException ex) {
-            AtomicFiles.deleteQuietly(staged);
-            return false;
-        }
-    }
-
-    /** Deletes {@code cacheFile} if present, returning {@code true} on deletion and {@code false} otherwise. */
-    public static boolean deleteQuietly(Path cacheFile) {
-        return AtomicFiles.deleteQuietly(cacheFile);
+    /** Guards against stale cache hits on filesystems with 1-second mtime granularity. */
+    static boolean isFreshFingerprint(
+            long cachedMtime, long cachedSize, long diskMtime, long diskSize, long nowMillis
+    ) {
+        return cachedMtime == diskMtime
+                && cachedSize == diskSize
+                && (nowMillis - diskMtime) > MTIME_GUARD_MILLIS;
     }
 
     private static <T> Map<String, SnapshotEntry<T>> readPayload(

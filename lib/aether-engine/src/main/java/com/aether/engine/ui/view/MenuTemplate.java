@@ -8,6 +8,7 @@ import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.ItemLore;
+import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -22,13 +23,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.BiFunction;
 
 /**
  * Lean declarative YAML menu skin &amp; layout template parsed from {@link YamlSection}
  * (zero reflection, zero heavy YAML scripting). Pre-compiles static titles and icon text once
- * at load time (O(1) zero-parse rendering) and can directly materialize a themed {@link MenuScreen}
- * via {@link #createScreen} / {@link #createDefaultScreen}.
+ * at load time (O(1) zero-parse rendering) and directly materializes a themed {@link MenuScreen}.
  */
 public final class MenuTemplate {
 
@@ -39,17 +38,43 @@ public final class MenuTemplate {
         APPEND
     }
 
-    /** Declarative icon skin with pre-compiled static Adventure components. */
-    public record IconTemplate(
-            Material material,
-            @Nullable String craftEngineId,
+    /** Unboxed per-symbol renderer callback for {@link #createScreen}. */
+    @FunctionalInterface
+    public interface IconRenderer {
+        @Nullable ItemStack render(char symbol, IconTemplate icon);
+    }
+
+    /** Pre-compiled text payload for an {@link IconTemplate}. */
+    public record IconText(
             @Nullable String nameTemplate,
             @Nullable Component staticName,
             List<String> loreTemplates,
             List<Component> staticLore,
-            boolean glint,
-            boolean hideTooltip,
             LoreMode loreMode
+    ) {
+        public @Nullable Component resolveName(TagResolver[] resolvers) {
+            if (nameTemplate == null) return null;
+            return resolvers.length == 0 ? staticName : MINI.deserialize(nameTemplate, resolvers);
+        }
+
+        public @Nullable List<Component> resolveLore(@Nullable List<Component> prefix, TagResolver[] resolvers) {
+            if (loreTemplates.isEmpty()) return null;
+            List<Component> base = resolvers.length == 0 ? staticLore : renderTemplates(loreTemplates, resolvers);
+            if (prefix == null || prefix.isEmpty()) return base;
+            List<Component> combined = new ArrayList<>(prefix.size() + base.size());
+            combined.addAll(prefix);
+            combined.addAll(base);
+            return combined;
+        }
+    }
+
+    /** Declarative icon skin with pre-compiled static Adventure components. */
+    public record IconTemplate(
+            Material material,
+            @Nullable String craftEngineId,
+            IconText text,
+            boolean glint,
+            boolean hideTooltip
     ) {
         /** Materializes a standalone {@link ItemStack} via zero-{@code ItemMeta} {@link ItemFactory}. */
         public ItemStack render(@Nullable Player player, TagResolver... resolvers) {
@@ -63,7 +88,7 @@ public final class MenuTemplate {
         public ItemStack applyTo(ItemStack prototype, TagResolver... resolvers) {
             Objects.requireNonNull(prototype, "prototype");
             List<Component> existingLore = null;
-            if (loreMode == LoreMode.APPEND && !loreTemplates.isEmpty()) {
+            if (text.loreMode() == LoreMode.APPEND && !text.loreTemplates().isEmpty()) {
                 ItemLore current = prototype.getData(DataComponentTypes.LORE);
                 if (current != null) existingLore = current.lines();
             }
@@ -73,28 +98,13 @@ public final class MenuTemplate {
         private ItemStack applyOverlay(
                 ItemFactory factory, @Nullable List<Component> prefixLore, TagResolver... resolvers
         ) {
-            Component name = resolveName(resolvers);
+            Component name = text.resolveName(resolvers);
             if (name != null) factory.name(name);
-            List<Component> resolvedLore = resolveLore(prefixLore, resolvers);
+            List<Component> resolvedLore = text.resolveLore(prefixLore, resolvers);
             if (resolvedLore != null) factory.lore(resolvedLore);
             if (glint) factory.glint(true);
             if (hideTooltip) factory.hideTooltip(true);
             return factory.build();
-        }
-
-        private @Nullable Component resolveName(TagResolver[] resolvers) {
-            if (nameTemplate == null) return null;
-            return resolvers.length == 0 ? staticName : MINI.deserialize(nameTemplate, resolvers);
-        }
-
-        private @Nullable List<Component> resolveLore(@Nullable List<Component> prefix, TagResolver[] resolvers) {
-            if (loreTemplates.isEmpty()) return null;
-            List<Component> base = resolvers.length == 0 ? staticLore : renderTemplates(loreTemplates, resolvers);
-            if (prefix == null || prefix.isEmpty()) return base;
-            List<Component> combined = new ArrayList<>(prefix.size() + base.size());
-            combined.addAll(prefix);
-            combined.addAll(base);
-            return combined;
         }
     }
 
@@ -102,7 +112,7 @@ public final class MenuTemplate {
     private final Component staticTitle;
     private final String defaultLayoutId;
     private final Map<String, MenuLayout> layouts;
-    private final Map<Character, IconTemplate> icons;
+    private final Char2ObjectOpenHashMap<IconTemplate> icons;
     private final long minClickDelayMs;
 
     private MenuTemplate(
@@ -110,14 +120,14 @@ public final class MenuTemplate {
             Component staticTitle,
             String defaultLayoutId,
             Map<String, MenuLayout> layouts,
-            Map<Character, IconTemplate> icons,
+            Char2ObjectOpenHashMap<IconTemplate> icons,
             long minClickDelayMs
     ) {
         this.titleTemplate = titleTemplate;
         this.staticTitle = staticTitle;
         this.defaultLayoutId = defaultLayoutId;
         this.layouts = Map.copyOf(layouts);
-        this.icons = Map.copyOf(icons);
+        this.icons = icons;
         this.minClickDelayMs = Math.max(0L, minClickDelayMs);
     }
 
@@ -150,7 +160,7 @@ public final class MenuTemplate {
             diagnostics.error(root, "options.default-layout", "Default layout '" + defaultId + "' not found in layout map");
             return null;
         }
-        Map<Character, IconTemplate> parsedIcons = parseIcons(root.section("icons"), diagnostics);
+        Char2ObjectOpenHashMap<IconTemplate> parsedIcons = parseIcons(root.section("icons"), diagnostics);
         if (diagnostics.hasErrors()) return null;
         return new MenuTemplate(title, MINI.deserialize(title), defaultId, parsedLayouts, parsedIcons, clickDelay);
     }
@@ -169,35 +179,21 @@ public final class MenuTemplate {
     public @Nullable IconTemplate icon(char symbol) { return icons.get(symbol); }
     public long minClickDelayMs() { return minClickDelayMs; }
 
-    /** Materializes a {@link MenuScreen} from the default layout, painting every declared static icon. */
-    public MenuScreen createDefaultScreen(@Nullable Player viewer, TagResolver... resolvers) {
-        return createScreen(defaultLayoutId, viewer, resolvers);
-    }
-
-    /** Materializes a {@link MenuScreen} from {@code layoutId}, painting every declared static icon. */
-    public MenuScreen createScreen(String layoutId, @Nullable Player viewer, TagResolver... resolvers) {
-        return createScreen(layoutId, (sym, icon) -> icon.render(viewer, resolvers), resolvers);
-    }
-
     /**
-     * Materializes a {@link MenuScreen} from {@code layoutId} using a custom icon renderer
+     * Materializes a {@link MenuScreen} from {@code layoutId} using {@code iconRenderer}
      * (returning {@code null} skips painting a symbol so callers can attach dynamic buttons).
      */
-    public MenuScreen createScreen(
-            String layoutId,
-            BiFunction<Character, IconTemplate, @Nullable ItemStack> iconRenderer,
-            TagResolver... resolvers
-    ) {
+    public MenuScreen createScreen(String layoutId, IconRenderer iconRenderer, TagResolver... resolvers) {
         Objects.requireNonNull(layoutId, "layoutId");
         Objects.requireNonNull(iconRenderer, "iconRenderer");
         MenuLayout target = layouts.get(layoutId);
         if (target == null) throw new IllegalArgumentException("Unknown layoutId: " + layoutId);
-        MenuScreen screen = MenuScreen.fromLayout(target, renderTitle(resolvers))
+        MenuScreen screen = MenuScreen.create(target.kind(), renderTitle(resolvers))
                 .clickThrottleMillis(minClickDelayMs);
         for (char symbol : target.symbols()) {
             IconTemplate icon = icons.get(symbol);
             if (icon == null) continue;
-            ItemStack rendered = iconRenderer.apply(symbol, icon);
+            ItemStack rendered = iconRenderer.render(symbol, icon);
             if (rendered != null) screen.fillSymbol(target, symbol, rendered, null);
         }
         return screen;
@@ -256,9 +252,9 @@ public final class MenuTemplate {
         }
     }
 
-    private static Map<Character, IconTemplate> parseIcons(YamlSection iconsSec, ConfigDiagnostics diagnostics) {
-        if (iconsSec.isEmpty()) return Map.of();
-        Map<Character, IconTemplate> result = new LinkedHashMap<>();
+    private static Char2ObjectOpenHashMap<IconTemplate> parseIcons(YamlSection iconsSec, ConfigDiagnostics diagnostics) {
+        Char2ObjectOpenHashMap<IconTemplate> result = new Char2ObjectOpenHashMap<>();
+        if (iconsSec.isEmpty()) return result;
         for (String key : iconsSec.keys()) {
             if (key.length() != 1) {
                 diagnostics.error(iconsSec, key, "Icon key must be 1 char, got '" + key + "'");
@@ -281,11 +277,10 @@ public final class MenuTemplate {
         String nameRaw = s.contains("name") ? s.string("name", "") : null;
         List<String> loreRaw = s.stringList("lore");
         LoreMode mode = "APPEND".equalsIgnoreCase(s.string("lore-mode", "replace")) ? LoreMode.APPEND : LoreMode.REPLACE;
-        return new IconTemplate(
-                mat, ceRaw.isBlank() ? null : ceRaw, nameRaw,
-                nameRaw != null ? MINI.deserialize(nameRaw) : null, loreRaw,
-                loreRaw.isEmpty() ? List.of() : renderTemplates(loreRaw, new TagResolver[0]),
-                s.boolValue("glint", false), s.boolValue("hide-tooltip", false), mode
+        IconText text = new IconText(
+                nameRaw, nameRaw != null ? MINI.deserialize(nameRaw) : null, loreRaw,
+                loreRaw.isEmpty() ? List.of() : renderTemplates(loreRaw, new TagResolver[0]), mode
         );
+        return new IconTemplate(mat, ceRaw.isBlank() ? null : ceRaw, text, s.boolValue("glint", false), s.boolValue("hide-tooltip", false));
     }
 }

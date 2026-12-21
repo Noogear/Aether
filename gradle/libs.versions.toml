@@ -23,7 +23,7 @@ jetbrainsAnnotations = "26.0.2"
 # Confirmed external server hooks (compileOnly soft bridges inside aether-hook / aether-item)
 craftEngine = "26.10"
 placeholderApi = "2.11.6"
-luckperms = "5.4"
+luckperms = "5.5"
 bluemap = "2.7.4"
 vault = "1.7.1"
 

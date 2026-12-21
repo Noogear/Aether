@@ -97,7 +97,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             for (CurrencySpec spec : currencies().all()) {
                 BalanceKey key = new BalanceKey(account, spec.id());
                 Long cold = coldBalances.getIfPresent(key);
-                long value = cold != null ? cold : loaded.getOrDefault(spec.id(), spec.defaultBalanceMinor());
+                long value = cold != null ? cold : loaded.getOrDefault(spec.id(), spec.rules().defaultBalanceMinor());
                 onlineBalances.putIfAbsent(key, value);
             }
         } finally {
@@ -132,9 +132,8 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         Long cold = coldBalances.getIfPresent(key);
         if (cold != null) return cold;
         Long dbVal = persistence.loadAccountBalance(account, currency);
-        long resolved = dbVal != null
-                ? dbVal
-                : (account.isSystem() ? 0L : currencies().find(currency).map(CurrencySpec::defaultBalanceMinor).orElse(0L));
+        CurrencySpec spec = dbVal == null && !account.isSystem() ? currencies().find(currency) : null;
+        long resolved = dbVal != null ? dbVal : (spec != null ? spec.rules().defaultBalanceMinor() : 0L);
         coldBalances.put(key, resolved);
         return resolved;
     }
@@ -167,9 +166,10 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             AccountId account, CurrencyId currency, long targetMinor, String note
     ) {
         if (targetMinor < 0L) return new TransferResult.Rejected(txId, EconomyError.INVALID_AMOUNT, "Negative target");
-        CurrencySpec spec = currencies().find(currency).orElse(null);
+        CurrencySpec spec = currencies().find(currency);
         if (spec == null) return new TransferResult.Rejected(txId, EconomyError.UNKNOWN_CURRENCY, currency.code());
-        if (targetMinor > spec.maxBalanceMinor()) return new TransferResult.Rejected(txId, EconomyError.BALANCE_CAP_EXCEEDED, "Cap exceeded");
+        long maxBalance = spec.rules().maxBalanceMinor();
+        if (targetMinor > maxBalance) return new TransferResult.Rejected(txId, EconomyError.BALANCE_CAP_EXCEEDED, "Cap exceeded");
         int stripe = stripes.stripeOf(account);
         stripes.lockSingle(stripe);
         try {
@@ -177,7 +177,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             if (delta == 0L) return new TransferResult.Committed(txId, Map.of(account, targetMinor), false);
             return applyLockedTransfer(new LedgerTransfer(
                     txId, TxChannel.ADMIN, sourcePlugin, actorId,
-                    List.of(new LedgerTransfer.Leg(account, currency, delta, true, spec.maxBalanceMinor())), note
+                    List.of(new LedgerTransfer.Leg(account, currency, delta, true, maxBalance)), note
             ));
         } finally {
             stripes.unlockSingle(stripe);
@@ -194,7 +194,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     }
 
     private TransferResult.@Nullable Rejected stageLeg(UUID txId, LedgerTransfer.Leg leg, Map<BalanceKey, Long> staged) {
-        if (currencies().find(leg.currency()).isEmpty()) {
+        if (currencies().find(leg.currency()) == null) {
             return new TransferResult.Rejected(txId, EconomyError.UNKNOWN_CURRENCY, leg.currency().code());
         }
         BalanceKey key = new BalanceKey(leg.account(), leg.currency());
@@ -223,10 +223,12 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             postBalances.put(entry.getKey().account(), entry.getValue());
             batcher.enqueue(new BalanceWrite(entry.getKey().account(), entry.getKey().currency(), entry.getValue(), now));
         }
+        EconomyReportService.TxMeta meta = new EconomyReportService.TxMeta(
+                transfer.txId(), now, transfer.channel(), transfer.actorId(), transfer.note()
+        );
         for (LedgerTransfer.Leg leg : transfer.legs()) {
             long after = staged.get(new BalanceKey(leg.account(), leg.currency()));
-            batcher.enqueue(new AuditWrite(transfer.txId(), now, transfer.channel(), leg.account(), leg.currency(),
-                    leg.deltaMinor(), after, transfer.actorId(), transfer.note()));
+            batcher.enqueue(new AuditWrite(meta, leg.account(), leg.currency(), leg.deltaMinor(), after));
         }
         batcher.enqueue(new IdempotencyWrite(transfer.txId(), postBalances, now));
         TransferResult.Committed committed = new TransferResult.Committed(transfer.txId(), postBalances, false);

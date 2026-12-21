@@ -11,12 +11,7 @@ import org.jspecify.annotations.Nullable;
 public interface VirtualInventoryViewer {
 
     /** Invoked outside the inventory lock whenever {@code virtualSlot} changes to {@code newItem} ({@code null} = empty). */
-    void onSlotChanged(int virtualSlot, @Nullable ItemStack newItem);
-
-    /** Revision-tagged variant preventing out-of-order cross-region ghost-item delivery. */
-    default void onSlotChanged(int virtualSlot, @Nullable ItemStack newItem, long revision) {
-        onSlotChanged(virtualSlot, newItem);
-    }
+    void onSlotChanged(int virtualSlot, @Nullable ItemStack newItem, long revision);
 
     /** Batched reload notification (e.g. {@code loadFromBytes}) so viewers flush once instead of N times. */
     default void onSlotsReloaded(@Nullable ItemStack[] fullSnapshot, long revision) {

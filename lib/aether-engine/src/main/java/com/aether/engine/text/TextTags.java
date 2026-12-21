@@ -39,11 +39,4 @@ public final class TextTags {
     ) {
         return TagResolver.resolver(of(k1, v1), of(k2, v2), of(k3, v3), of(k4, v4));
     }
-
-    /** Explicitly parses a trusted MiniMessage snippet as a tag value. */
-    public static TagResolver parsed(String key, String miniMessage) {
-        Objects.requireNonNull(key, "key");
-        Objects.requireNonNull(miniMessage, "miniMessage");
-        return Placeholder.parsed(key, miniMessage);
-    }
 }

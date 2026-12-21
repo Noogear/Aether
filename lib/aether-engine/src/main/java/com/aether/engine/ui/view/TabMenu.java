@@ -42,6 +42,7 @@ public final class TabMenu {
     }
 
     /** Live controller for an open {@link TabMenu}. */
+    @TickThreadOnly
     public static final class TabSession {
         private final TabMenu owner;
         private final int[] clearSlots;
@@ -177,7 +178,6 @@ public final class TabMenu {
 
     private int markBorderSlots(boolean[] preserve) {
         int rows = kind.rows(), cols = kind.columns();
-        if (rows < 3 || cols < 3) return 0;
         int count = 0;
         for (int i = 0; i < preserve.length; i++) {
             int r = i / cols, c = i % cols;

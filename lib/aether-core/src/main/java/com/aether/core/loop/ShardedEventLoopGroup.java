@@ -1,6 +1,7 @@
 package com.aether.core.loop;
 
 import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.contract.ZeroAlloc;
 import org.jspecify.annotations.Nullable;
 
@@ -12,6 +13,7 @@ import java.util.function.Consumer;
 /**
  * Power-of-two sharded event loop group providing O(1) deterministic routing by player UUID or packed long key.
  */
+@ThreadSafe
 public final class ShardedEventLoopGroup implements AutoCloseable {
 
     private final ShardedEventLoop[] loops;

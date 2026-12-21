@@ -22,28 +22,28 @@ final class GameplayCommonTest {
         CooldownStore store = new CooldownStore(64, clock::get);
         UUID player = UUID.randomUUID();
 
-        assertFalse(store.isOnCooldown(player, "heal"));
+        assertEquals(0L, store.remainingNanos(player, "heal"));
         assertEquals(0L, store.remainingMillis(player, "heal"));
 
         assertTrue(store.tryAcquire(player, "heal", Duration.ofMillis(2500)));
         assertFalse(store.tryAcquire(player, "heal", Duration.ofMillis(2500)));
-        assertTrue(store.isOnCooldown(player, "heal"));
+        assertTrue(store.remainingNanos(player, "heal") > 0L);
         assertEquals(2500L, store.remainingMillis(player, "heal"));
 
         clock.addAndGet(1_200_000_000L);
         assertEquals(1300L, store.remainingMillis(player, "heal"));
 
         clock.addAndGet(1_300_000_000L);
-        assertFalse(store.isOnCooldown(player, "heal"));
+        assertEquals(0L, store.remainingNanos(player, "heal"));
         assertTrue(store.tryAcquire(player, "heal", Duration.ofSeconds(1)));
 
         store.reset(player, "heal");
-        assertFalse(store.isOnCooldown(player, "heal"));
+        assertEquals(0L, store.remainingNanos(player, "heal"));
 
         // Long 6-hour cooldown must stay alive without premature eviction or nanosecond overflow
         assertTrue(store.tryAcquire(player, "daily_kit", Duration.ofHours(6)));
         clock.addAndGet(Duration.ofHours(2).toNanos());
-        assertTrue(store.isOnCooldown(player, "daily_kit"));
+        assertTrue(store.remainingNanos(player, "daily_kit") > 0L);
         assertEquals(Duration.ofHours(4).toMillis(), store.remainingMillis(player, "daily_kit"));
     }
 

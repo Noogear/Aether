@@ -61,18 +61,6 @@ public final class ConfigInterpolator {
     /** Returns {@code true} when interpolation depends only on process-immutable OS env or is disabled. */
     boolean isCacheStable() { return this == DISABLED || this == ENV; }
 
-    /** Recursively interpolates all string scalars inside {@code root}, returning a fresh map. */
-    public Map<String, Object> interpolateMap(
-            Map<String, Object> root,
-            Map<String, SourceSpan> spans,
-            @Nullable SourceSpan docSpan,
-            @Nullable ConfigDiagnostics diagnostics
-    ) {
-        if (lookup == null || root.isEmpty()) return root;
-        SpanLookup resolver = path -> spans.getOrDefault(path, docSpan);
-        return walkMap("", root, new WalkContext(resolver, diagnostics, null));
-    }
-
     Map<String, Object> interpolateMapPacked(
             Map<String, Object> root,
             String sourceName,

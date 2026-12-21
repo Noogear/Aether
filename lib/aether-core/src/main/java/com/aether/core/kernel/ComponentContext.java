@@ -2,8 +2,6 @@ package com.aether.core.kernel;
 
 import org.jspecify.annotations.Nullable;
 
-import java.util.Optional;
-
 /** Read/register facade passed to components during {@link ComponentLifecycle#onStart}. */
 public interface ComponentContext {
 
@@ -18,7 +16,5 @@ public interface ComponentContext {
 
     <T> T get(Class<T> type);
 
-    <T> Optional<T> find(Class<T> type);
-
-    @Nullable <T> T findNullable(Class<T> type);
+    @Nullable <T> T find(Class<T> type);
 }

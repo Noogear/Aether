@@ -1,5 +1,6 @@
 package com.aether.engine.item;
 
+import com.aether.engine.runtime.ExternalHooks;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.ItemLore;
 import io.papermc.paper.datacomponent.item.TooltipDisplay;
@@ -42,18 +43,13 @@ public final class ItemFactory {
     public static ItemFactory ofCraftEngine(String id, @Nullable Player player, Material fallback) {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(fallback, "fallback");
-        if (ItemFastOps.isCraftEngineEnabled()) {
+        if (ExternalHooks.CRAFT_ENGINE.isEnabled()) {
             ItemStack custom = CraftEngineItemBridge.buildItem(id, player);
             if (custom != null) {
                 return new ItemFactory(custom);
             }
         }
         return of(fallback);
-    }
-
-    /** Adventure {@link Key} overload for {@link #ofCraftEngine(String, Player, Material)}. */
-    public static ItemFactory ofCraftEngine(Key id, @Nullable Player player, Material fallback) {
-        return ofCraftEngine(Objects.requireNonNull(id, "id").asString(), player, fallback);
     }
 
     public ItemFactory amount(int count) {
@@ -97,7 +93,7 @@ public final class ItemFactory {
     }
 
     public ItemFactory customTag(String key, String value) {
-        this.stack = ItemFastOps.writeCustomString(this.stack, key, value);
+        this.stack = ItemFastOps.updateCustomData(this.stack, w -> w.putString(key, value));
         return this;
     }
 

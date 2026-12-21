@@ -5,6 +5,7 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -52,10 +53,6 @@ public final class CooldownStore {
 
     private final Cache<UUID, OwnerBuckets> owners;
     private final LongSupplier nanoClock;
-
-    public CooldownStore() {
-        this(DEFAULT_MAX_OWNERS, System::nanoTime);
-    }
 
     public CooldownStore(int maxOwners) {
         this(maxOwners, System::nanoTime);
@@ -124,18 +121,11 @@ public final class CooldownStore {
         });
     }
 
-    /** Zero-allocation read check returning whether {@code (owner, key)} is currently on cooldown. */
-    @HotPath
-    public boolean isOnCooldown(UUID owner, String key) {
-        return remainingNanos(owner, key) > 0L;
-    }
-
     /** Returns remaining cooldown duration in nanoseconds ({@code 0L} when ready). */
     @HotPath
     public long remainingNanos(UUID owner, String key) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(key, "key");
-        // Compact short helpers to keep file comfortably below 300-line QUAL-01 threshold
         OwnerBuckets bucket = owners.getIfPresent(owner);
         if (bucket == null) return 0L;
         ExpiryEntry expiry = bucket.cooldowns.get(key);
@@ -210,7 +200,7 @@ public final class CooldownStore {
     }
 
     private static ChargeBucket computeChargeStep(
-            @org.jspecify.annotations.Nullable ChargeBucket current,
+            @Nullable ChargeBucket current,
             int maxCharges,
             long periodNanos,
             long now,
@@ -230,7 +220,7 @@ public final class CooldownStore {
     }
 
     private static ChargeBucket refill(
-            @org.jspecify.annotations.Nullable ChargeBucket current,
+            @Nullable ChargeBucket current,
             int maxCharges,
             long periodNanos,
             long now

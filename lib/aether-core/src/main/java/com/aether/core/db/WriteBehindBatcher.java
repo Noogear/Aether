@@ -1,5 +1,6 @@
 package com.aether.core.db;
 
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.exec.BackgroundIoExecutor;
 
 import java.util.ArrayList;
@@ -14,10 +15,11 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 
 /**
- * Lock-free-ingress write-behind batcher offloading high-frequency state mutations (ledger entries,
+ * Concurrent-ingress write-behind batcher offloading high-frequency state mutations (ledger entries,
  * chest/quest deltas) onto {@link BackgroundIoExecutor} in strictly ordered chunks, with guaranteed
  * post-commit synchronous drain on {@link #close()}.
  */
+@ThreadSafe
 public final class WriteBehindBatcher<T> implements AutoCloseable {
 
     private final BackgroundIoExecutor io;

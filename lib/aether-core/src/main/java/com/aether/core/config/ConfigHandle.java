@@ -35,18 +35,6 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     private final AtomicReference<ConfigDiagnostics> lastDiagnostics;
     private final AtomicReference<YamlSync.SyncResult> lastSyncResult;
 
-    public ConfigHandle(
-            String name,
-            Path file,
-            @Nullable Supplier<@Nullable InputStream> defaultResource,
-            Function<YamlSection, T> mapper,
-            @Nullable Consumer<T> onCommit
-    ) {
-        this(builder(name, file, mapper)
-                .defaultResource(defaultResource)
-                .onCommit(onCommit));
-    }
-
     private ConfigHandle(Builder<T> b) {
         this.name = b.name;
         this.file = b.file;
@@ -63,15 +51,6 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         this.lastDiagnostics = new AtomicReference<>(initial.diagnostics());
         this.lastSyncResult = new AtomicReference<>(initial.syncResult());
         notifyAuxiliary(initial);
-    }
-
-    public static <T> ConfigHandle<T> of(
-            String name,
-            Path file,
-            @Nullable Supplier<@Nullable InputStream> defaultResource,
-            Function<YamlSection, T> mapper
-    ) {
-        return new ConfigHandle<>(name, file, defaultResource, mapper, null);
     }
 
     public static <T> Builder<T> builder(
@@ -109,7 +88,7 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         YamlSync.SyncResult sync = YamlSync.syncFile(file, defaultResource, syncMode, maxBackups);
         ConfigDiagnostics diagnostics = new ConfigDiagnostics();
         String source = file.getFileName() != null ? file.getFileName().toString() : file.toString();
-        YamlSection section = YamlLoader.loadFile(source, file, YamlLoadOptions.of(interpolator, true), diagnostics);
+        YamlSection section = YamlLoader.loadFile(source, file, new YamlLoadOptions(interpolator, true), diagnostics);
         T value = null;
         boolean syntaxBlocked = section.isEmpty() && diagnostics.hasErrors();
         if (!syntaxBlocked) {

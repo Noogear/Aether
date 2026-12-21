@@ -65,13 +65,13 @@ final class PlayerDataStoreTest {
         backingDb.put(bob, new Profile("Bob", 500));
 
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("pdata-test", 4);
-             PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, ex -> error.compareAndSet(null, ex))) {
+             PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, ex -> error.compareAndSet(null, ex))) {
 
             // 1. Pre-login preload loads default for brand-new player into L1 hot storage
             Profile preloaded = store.preloadPlayer(alice, "Alice");
             assertEquals(new Profile("Alice", 0), preloaded);
             assertEquals(1, dbLoads.get());
-            assertTrue(store.isOnlineLoaded(alice));
+            assertNotNull(store.getOnline(alice));
             assertEquals(preloaded, store.getOnline(alice));
 
             // 2. Five rapid mutations coalesce into ONE deduplicated DB save on flush
@@ -85,7 +85,6 @@ final class PlayerDataStoreTest {
 
             // 3. Release demotes hot -> cold LRU; quick reconnect hits cold cache with 0 extra DB loads
             store.releasePlayer(alice);
-            assertFalse(store.isOnlineLoaded(alice));
             assertNull(store.getOnline(alice));
             assertEquals(50, store.getCached(alice).xp());
 
@@ -117,7 +116,7 @@ final class PlayerDataStoreTest {
 
         UUID player = UUID.randomUUID();
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("pdata-stress", 4);
-             PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, ex -> error.compareAndSet(null, ex));
+             PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, ex -> error.compareAndSet(null, ex));
              ExecutorService pool = Executors.newFixedThreadPool(8)) {
 
             store.preloadPlayer(player, "StressUser");
@@ -180,7 +179,7 @@ final class PlayerDataStoreTest {
         UUID dropper = UUID.randomUUID();
         UUID quitter = UUID.randomUUID();
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("pdata-race", 4);
-             PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, ex -> {
+             PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, ex -> {
                  throw new AssertionError(ex);
              })) {
 
@@ -191,7 +190,6 @@ final class PlayerDataStoreTest {
             allowLoadFinish.countDown();
             preloadFuture.get(3, TimeUnit.SECONDS);
 
-            assertFalse(store.isOnlineLoaded(dropper));
             assertNull(store.getOnline(dropper));
             assertNotNull(store.getCached(dropper));
 

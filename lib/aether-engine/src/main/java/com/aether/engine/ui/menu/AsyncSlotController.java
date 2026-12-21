@@ -1,5 +1,6 @@
 package com.aether.engine.ui.menu;
 
+import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.runtime.AetherScheduler;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
@@ -8,6 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.function.Consumer;
 
@@ -17,23 +19,20 @@ import java.util.function.Consumer;
  * completions via per-slot generation tokens after page flips or menu closure, and applies
  * the resolved {@link ItemStack} safely on the viewer's entity tick thread.
  */
+@TickThreadOnly
 final class AsyncSlotController {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AsyncSlotController.class);
 
-    interface EntityDispatch {
-        void run(Runnable task);
-    }
-
     private final MenuSession session;
-    private final EntityDispatch dispatch;
+    private final Executor dispatch;
     private final AtomicLongArray generations;
 
     AsyncSlotController(MenuSession session, AetherScheduler scheduler) {
         this(session, task -> scheduler.runOnEntity(session.viewer(), task, null));
     }
 
-    AsyncSlotController(MenuSession session, EntityDispatch dispatch) {
+    AsyncSlotController(MenuSession session, Executor dispatch) {
         this.session = Objects.requireNonNull(session, "session");
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
         this.generations = new AtomicLongArray(session.size());
@@ -80,7 +79,7 @@ final class AsyncSlotController {
                 return;
             }
             if (session.isClosed() || generations.get(slot) != token) return;
-            dispatch.run(() -> {
+            dispatch.execute(() -> {
                 if (session.isClosed() || generations.get(slot) != token) {
                     return;
                 }

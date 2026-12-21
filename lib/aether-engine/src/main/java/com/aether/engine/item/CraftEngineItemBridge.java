@@ -29,8 +29,4 @@ final class CraftEngineItemBridge {
         }
         return Key.key(ceKey.namespace(), ceKey.value());
     }
-
-    static boolean isCustomItem(ItemStack stack) {
-        return CraftEngineItems.isCustomItem(stack);
-    }
 }

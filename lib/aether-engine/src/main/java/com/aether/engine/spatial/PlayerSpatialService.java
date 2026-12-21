@@ -1,14 +1,17 @@
 package com.aether.engine.spatial;
 
+import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolIngress;
 import net.minecraft.network.Connection;
+import net.minecraft.server.level.ServerPlayer;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -43,12 +46,8 @@ public final class PlayerSpatialService implements AutoCloseable {
     public PlayerSpatialService(ProtocolIngress ingress) {
         this.ingress = Objects.requireNonNull(ingress, "ingress");
         this.loops = ingress.eventLoops();
-        ProtocolIngress.attachPacketObserver(this.ingress, this.nettyObserver);
-    }
-
-    /** Engine-internal access bridge for sibling {@code aether-engine} subsystems (never exposed to plugins). */
-    public static SpatialTrackAccess internalAccess(PlayerSpatialService service) {
-        return Objects.requireNonNull(service, "service").internalAccess;
+        EngineInternals.registerSpatial(this, this.internalAccess);
+        EngineInternals.attachPacketObserver(this.ingress, this.nettyObserver);
     }
 
     /** Lock-free read of the player's latest world, coordinates, and chunk coordinates. */
@@ -103,7 +102,7 @@ public final class PlayerSpatialService implements AutoCloseable {
 
     @Override
     public void close() {
-        ProtocolIngress.attachPacketObserver(ingress, null);
+        EngineInternals.attachPacketObserver(ingress, null);
         publicListeners.clear();
         internalObservers.clear();
         for (PlayerSpatialRecord rec : records.values()) {
@@ -231,14 +230,22 @@ public final class PlayerSpatialService implements AutoCloseable {
         public double resolveX(UUID playerId, @Nullable Player fallback) {
             PlayerSpatialRecord rec = records.get(playerId);
             if (rec != null) return rec.resolveX(fallback);
-            return fallback instanceof CraftPlayer craft ? craft.getHandle().getX() : Double.NaN;
+            if (fallback instanceof CraftPlayer craft) {
+                ServerPlayer sp = craft.getHandle();
+                if (TickThread.isTickThreadFor(sp)) return sp.getX();
+            }
+            return Double.NaN;
         }
 
         @Override
         public double resolveZ(UUID playerId, @Nullable Player fallback) {
             PlayerSpatialRecord rec = records.get(playerId);
             if (rec != null) return rec.resolveZ(fallback);
-            return fallback instanceof CraftPlayer craft ? craft.getHandle().getZ() : Double.NaN;
+            if (fallback instanceof CraftPlayer craft) {
+                ServerPlayer sp = craft.getHandle();
+                if (TickThread.isTickThreadFor(sp)) return sp.getZ();
+            }
+            return Double.NaN;
         }
 
         @Override

@@ -40,6 +40,21 @@ public final class ChunkRegionScanner {
     /** True O(sections) metadata summary (zero per-block iteration). */
     public record ChunkSummary(int nonAirSections, int tickingBlocks, boolean hasSpecialColliders) {}
 
+    /** Normalized inclusive 3D block bounding box for region capture. */
+    public record RegionBox(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        public RegionBox {
+            int x0 = Math.min(minX, maxX), x1 = Math.max(minX, maxX);
+            int y0 = Math.min(minY, maxY), y1 = Math.max(minY, maxY);
+            int z0 = Math.min(minZ, maxZ), z1 = Math.max(minZ, maxZ);
+            minX = x0; maxX = x1; minY = y0; maxY = y1; minZ = z0; maxZ = z1;
+        }
+    }
+
+    private record CaptureCtx(
+            ServerLevel level, RegionBox box, BlockPos.MutableBlockPos cursor,
+            Reference2ObjectOpenHashMap<BlockState, String> stateCache, ChunkTemplate.Builder out
+    ) {}
+
     private ChunkRegionScanner() {}
 
     /** True O(sections) chunk summary using {@link LevelChunkSection#hasOnlyAir()} and Moonrise block counters. */
@@ -80,26 +95,20 @@ public final class ChunkRegionScanner {
     }
 
     /** Captures a live 3D region (both block states and BlockEntity NBT such as chests/signs) into a {@link ChunkTemplate}. */
-    public static ChunkTemplate captureRegion(
-            World world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
-            int originX, int originY, int originZ
-    ) {
+    public static ChunkTemplate captureRegion(World world, RegionBox box, int originX, int originY, int originZ) {
         Objects.requireNonNull(world, "world");
+        Objects.requireNonNull(box, "box");
         ServerLevel level = ((CraftWorld) world).getHandle();
-        int x0 = Math.min(minX, maxX), x1 = Math.max(minX, maxX);
-        int y0 = Math.min(minY, maxY), y1 = Math.max(minY, maxY);
-        int z0 = Math.min(minZ, maxZ), z1 = Math.max(minZ, maxZ);
         ChunkTemplate.Builder builder = ChunkTemplate.builder(
-                x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1,
-                originX - x0, originY - y0, originZ - z0
+                box.maxX() - box.minX() + 1, box.maxY() - box.minY() + 1, box.maxZ() - box.minZ() + 1,
+                originX - box.minX(), originY - box.minY(), originZ - box.minZ()
         );
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        Reference2ObjectOpenHashMap<BlockState, String> stateCache = new Reference2ObjectOpenHashMap<>(64);
-        for (int cx = x0 >> 4; cx <= (x1 >> 4); cx++) {
-            for (int cz = z0 >> 4; cz <= (z1 >> 4); cz++) {
+        CaptureCtx ctx = new CaptureCtx(level, box, new BlockPos.MutableBlockPos(), new Reference2ObjectOpenHashMap<>(64), builder);
+        for (int cx = box.minX() >> 4; cx <= (box.maxX() >> 4); cx++) {
+            for (int cz = box.minZ() >> 4; cz <= (box.maxZ() >> 4); cz++) {
                 TickThread.ensureTickThread(level, cx, cz, "ChunkRegionScanner#captureRegion must run on region tick thread");
                 LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
-                if (chunk != null) captureChunkSlice(level, chunk, cursor, stateCache, x0, y0, z0, x1, y1, z1, builder);
+                if (chunk != null) captureChunkSlice(ctx, chunk);
             }
         }
         return builder.build();
@@ -127,44 +136,42 @@ public final class ChunkRegionScanner {
         return total;
     }
 
-    private static void captureChunkSlice(
-            ServerLevel level, LevelChunk chunk, BlockPos.MutableBlockPos cursor,
-            Reference2ObjectOpenHashMap<BlockState, String> stateCache,
-            int x0, int y0, int z0, int x1, int y1, int z1, ChunkTemplate.Builder out
-    ) {
+    private static void captureChunkSlice(CaptureCtx ctx, LevelChunk chunk) {
+        RegionBox box = ctx.box();
         int chunkMinX = chunk.getPos().x() << 4, chunkMinZ = chunk.getPos().z() << 4;
-        int sx0 = Math.max(x0, chunkMinX), sx1 = Math.min(x1, chunkMinX + 15);
-        int sz0 = Math.max(z0, chunkMinZ), sz1 = Math.min(z1, chunkMinZ + 15);
+        int sx0 = Math.max(box.minX(), chunkMinX), sx1 = Math.min(box.maxX(), chunkMinX + 15);
+        int sz0 = Math.max(box.minZ(), chunkMinZ), sz1 = Math.min(box.maxZ(), chunkMinZ + 15);
         LevelChunkSection[] sections = chunk.getSections();
-        for (int y = y0; y <= y1; y++) {
+        for (int y = box.minY(); y <= box.maxY(); y++) {
             int secIdx = chunk.getSectionIndex(y);
             if (secIdx < 0 || secIdx >= sections.length) continue;
             LevelChunkSection section = sections[secIdx];
             if (section == null || section.hasOnlyAir()) continue;
-            captureSectionRow(level, chunk, section, cursor, stateCache, x0, y0, z0, y, sx0, sx1, sz0, sz1, out);
+            captureSectionRow(ctx, chunk, section, y, sx0, sx1, sz0, sz1);
         }
     }
 
     private static void captureSectionRow(
-            ServerLevel level, LevelChunk chunk, LevelChunkSection section, BlockPos.MutableBlockPos cursor,
-            Reference2ObjectOpenHashMap<BlockState, String> stateCache,
-            int x0, int y0, int z0, int y, int sx0, int sx1, int sz0, int sz1, ChunkTemplate.Builder out
+            CaptureCtx ctx, LevelChunk chunk, LevelChunkSection section, int y, int sx0, int sx1, int sz0, int sz1
     ) {
+        RegionBox box = ctx.box();
         int ly = y & 15;
         for (int z = sz0; z <= sz1; z++) {
             for (int x = sx0; x <= sx1; x++) {
                 BlockState state = section.getBlockState(x & 15, ly, z & 15);
                 if (state.isAir()) continue;
-                String serialized = stateCache.get(state);
+                String serialized = ctx.stateCache().get(state);
                 if (serialized == null) {
                     serialized = CraftBlockData.createData(state).getAsString();
-                    stateCache.put(state, serialized);
+                    ctx.stateCache().put(state, serialized);
                 }
-                out.set(x - x0, y - y0, z - z0, serialized);
+                ctx.out().set(x - box.minX(), y - box.minY(), z - box.minZ(), serialized);
                 if (state.hasBlockEntity()) {
-                    cursor.set(x, y, z);
-                    BlockEntity be = chunk.getBlockEntity(cursor);
-                    if (be != null) out.setBlockEntityNbt(x - x0, y - y0, z - z0, encodeBlockEntity(level, be));
+                    ctx.cursor().set(x, y, z);
+                    BlockEntity be = chunk.getBlockEntity(ctx.cursor());
+                    if (be != null) {
+                        ctx.out().setBlockEntityNbt(x - box.minX(), y - box.minY(), z - box.minZ(), encodeBlockEntity(ctx.level(), be));
+                    }
                 }
             }
         }

@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 
 /** Immutable O(1) lookup registry for all configured currencies and the Vault primary currency. */
 public final class CurrencyRegistry {
@@ -25,7 +24,7 @@ public final class CurrencyRegistry {
             if (map.putIfAbsent(spec.id().code(), spec) != null) {
                 throw new IllegalArgumentException("Duplicate currency key: " + spec.id().code());
             }
-            if (spec.vaultPrimary()) {
+            if (spec.rules().vaultPrimary()) {
                 if (primary != null) {
                     throw new IllegalArgumentException("Multiple vault-primary currencies configured");
                 }
@@ -40,13 +39,13 @@ public final class CurrencyRegistry {
         return byKey.values();
     }
 
-    public Optional<CurrencySpec> find(String key) {
-        if (key.isBlank()) return Optional.empty();
-        return Optional.ofNullable(byKey.get(key.strip().toLowerCase(Locale.ROOT)));
+    public @Nullable CurrencySpec find(String key) {
+        if (key.isBlank()) return null;
+        return byKey.get(key.strip().toLowerCase(Locale.ROOT));
     }
 
-    public Optional<CurrencySpec> find(CurrencyId id) {
-        return Optional.ofNullable(byKey.get(id.code()));
+    public @Nullable CurrencySpec find(CurrencyId id) {
+        return byKey.get(id.code());
     }
 
     public CurrencySpec require(CurrencyId id) {
@@ -55,10 +54,6 @@ public final class CurrencyRegistry {
             throw new IllegalArgumentException("Unknown currency: " + id.code());
         }
         return spec;
-    }
-
-    public CurrencySpec require(String key) {
-        return find(key).orElseThrow(() -> new IllegalArgumentException("Unknown currency: " + key));
     }
 
     public CurrencySpec primaryVault() {

@@ -1,7 +1,9 @@
 package com.aether.engine.protocol;
 
 import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
 import io.netty.util.concurrent.FastThreadLocal;
 import net.minecraft.network.Connection;
@@ -25,6 +27,7 @@ import java.util.Objects;
  * Note: For player-localized chat, ActionBar, Title, BossBar, and Sound, use Paper 26.3's native Adventure
  * {@code Audience} APIs (or {@code aether-engine.text.MessageCatalog}) rather than bypassing Adventure translation.
  */
+@ThreadSafe
 public final class PacketTransport {
 
     /** Vanilla protocol hard cap per {@link ClientboundBundlePacket}. */
@@ -52,11 +55,7 @@ public final class PacketTransport {
         this.loops = Objects.requireNonNull(loops, "loops");
         this.ingress = Objects.requireNonNull(ingress, "ingress");
         this.loops.setFrameEndHook(this::flushCurrentShardFrame);
-    }
-
-    /** Engine-internal access bridge for sibling {@code aether-engine} subsystems (never exposed to plugins). */
-    public static NativePacketAccess internalAccess(PacketTransport transport) {
-        return transport.nativeAccess;
+        EngineInternals.registerPackets(this, this.nativeAccess);
     }
 
     /** Flushes coalesced writes queued on the current owned engine shard thread. */

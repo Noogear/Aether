@@ -4,6 +4,7 @@ import com.aether.core.contract.ThreadContracts.AsyncOnly;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.jspecify.annotations.Nullable;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -65,7 +66,7 @@ public final class DatabasePool implements AutoCloseable {
         try (Connection conn = writePool.getConnection()) {
             return runTransaction(conn, work);
         } catch (SQLException ex) {
-            throw new IllegalStateException("Database write transaction failed in " + config.poolName(), ex);
+            throw new UncheckedSqlException("Database write transaction failed in " + config.poolName(), ex);
         }
     }
 
@@ -82,7 +83,7 @@ public final class DatabasePool implements AutoCloseable {
         try (Connection conn = readPool.getConnection()) {
             return work.execute(new SqlSession(conn));
         } catch (SQLException ex) {
-            throw new IllegalStateException("Database read failed in " + config.poolName(), ex);
+            throw new UncheckedSqlException("Database read failed in " + config.poolName(), ex);
         }
     }
 
@@ -176,7 +177,7 @@ public final class DatabasePool implements AutoCloseable {
         }
     }
 
-    private static void restoreAutoCommit(Connection conn, boolean previous, @org.jspecify.annotations.Nullable Throwable primary) throws SQLException {
+    private static void restoreAutoCommit(Connection conn, boolean previous, @Nullable Throwable primary) throws SQLException {
         try {
             conn.setAutoCommit(previous);
         } catch (SQLException resetEx) {

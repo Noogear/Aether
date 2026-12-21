@@ -33,8 +33,8 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Package-private zero-wrapper NMS {@link LevelChunkSection} writer, {@link BlockEntity} restorer,
@@ -51,6 +51,7 @@ final class ChunkSectionWriter {
             Heightmap.Types.OCEAN_FLOOR,
             Heightmap.Types.WORLD_SURFACE
     };
+    private static final Set<Heightmap.Types> TRACKED_HEIGHTMAP_SET = Set.of(TRACKED_HEIGHTMAPS);
 
     private ChunkSectionWriter() {}
 
@@ -94,10 +95,7 @@ final class ChunkSectionWriter {
             clearedSections++;
         }
         if (clearedSections > 0) {
-            Heightmap.primeHeightmaps(chunk, EnumSet.of(
-                    Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                    Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.WORLD_SURFACE
-            ));
+            Heightmap.primeHeightmaps(chunk, TRACKED_HEIGHTMAP_SET);
             chunk.markUnsaved();
         }
         return clearedSections * 4096;

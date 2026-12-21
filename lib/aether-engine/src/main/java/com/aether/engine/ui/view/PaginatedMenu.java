@@ -44,6 +44,9 @@ public final class PaginatedMenu<T> {
         }
     }
 
+    /** Explicit layout symbols mapping content, navigation buttons, and border slots. */
+    public record PagedSymbols(char content, char prev, char next, char border) {}
+
     /** Click callback receiving the domain item, live {@link PaginatedSession}, and {@link MenuClick}. */
     @FunctionalInterface
     public interface ItemClickHandler<T> {
@@ -57,10 +60,7 @@ public final class PaginatedMenu<T> {
     ) {}
 
     private final MenuLayout layout;
-    private final char contentSymbol;
-    private final char prevSymbol;
-    private final char nextSymbol;
-    private final char borderSymbol;
+    private final PagedSymbols symbols;
     private BiFunction<Integer, Integer, Component> titleFactory = (page, total) -> Component.text("Page " + page + "/" + total);
     private @Nullable Supplier<List<T>> syncSource = List::of;
     private @Nullable AsyncPageSource<T> asyncSource;
@@ -78,29 +78,18 @@ public final class PaginatedMenu<T> {
     private @Nullable Consumer<Player> closeHandler;
     private final List<Decoration<T>> decorations = new ArrayList<>();
 
-    private PaginatedMenu(MenuLayout layout, char contentSymbol, char prevSymbol, char nextSymbol, char borderSymbol) {
+    private PaginatedMenu(MenuLayout layout, PagedSymbols symbols) {
         this.layout = Objects.requireNonNull(layout, "layout");
-        this.contentSymbol = contentSymbol;
-        this.prevSymbol = prevSymbol;
-        this.nextSymbol = nextSymbol;
-        this.borderSymbol = borderSymbol;
-        if (layout.countOf(contentSymbol) == 0) {
-            throw new IllegalArgumentException("MenuLayout contains no content slots for symbol '" + contentSymbol + "'");
+        this.symbols = Objects.requireNonNull(symbols, "symbols");
+        if (layout.countOf(symbols.content()) == 0) {
+            throw new IllegalArgumentException("MenuLayout contains no content slots for symbol '" + symbols.content() + "'");
         }
     }
 
-    public static <T> PaginatedMenu<T> builder(MenuLayout layout) {
-        return builder(layout, '.', '<', '>', '#');
+    /** Creates a paginated menu using explicit layout symbols for content, navigation, and border slots. */
+    public static <T> PaginatedMenu<T> builder(MenuLayout layout, PagedSymbols symbols) {
+        return new PaginatedMenu<>(layout, symbols);
     }
-
-    /** Creates a paginated menu using custom layout symbols for content, navigation, and border slots. */
-    public static <T> PaginatedMenu<T> builder(
-            MenuLayout layout, char contentSymbol, char prevSymbol, char nextSymbol, char borderSymbol
-    ) {
-        return new PaginatedMenu<>(layout, contentSymbol, prevSymbol, nextSymbol, borderSymbol);
-    }
-
-    public static <T> PaginatedMenu<T> standard(int rows) { return builder(MenuLayout.standardPaged(rows)); }
 
     public PaginatedMenu<T> title(Component staticTitle) {
         Objects.requireNonNull(staticTitle, "staticTitle");
@@ -156,11 +145,6 @@ public final class PaginatedMenu<T> {
         return this;
     }
 
-    public PaginatedMenu<T> onItemClick(@Nullable BiConsumer<T, MenuClick> handler) {
-        this.onItemClick = handler == null ? null : (item, session, click) -> handler.accept(item, click);
-        return this;
-    }
-
     public PaginatedMenu<T> onItemClick(@Nullable ItemClickHandler<T> handler) {
         this.onItemClick = handler;
         return this;
@@ -180,17 +164,11 @@ public final class PaginatedMenu<T> {
         return this;
     }
 
-    public PaginatedMenu<T> decoration(char symbol, @Nullable ItemStack item, @Nullable Consumer<MenuClick> onClick) {
-        BiConsumer<PaginatedSession<T>, MenuClick> wrapped = onClick == null ? null : (s, c) -> onClick.accept(c);
-        decorations.add(new Decoration<>(symbol, item, wrapped));
-        return this;
-    }
-
-    /** Adds a layout decoration whose click handler receives the live {@link PaginatedSession}. */
-    public PaginatedMenu<T> sessionDecoration(
-            char symbol, @Nullable ItemStack item, BiConsumer<PaginatedSession<T>, MenuClick> onClick
+    /** Adds a layout decoration whose optional click handler receives the live {@link PaginatedSession}. */
+    public PaginatedMenu<T> decoration(
+            char symbol, @Nullable ItemStack item, @Nullable BiConsumer<PaginatedSession<T>, MenuClick> onClick
     ) {
-        decorations.add(new Decoration<>(symbol, item, Objects.requireNonNull(onClick, "onClick")));
+        decorations.add(new Decoration<>(symbol, item, onClick));
         return this;
     }
 
@@ -219,16 +197,16 @@ public final class PaginatedMenu<T> {
 
     private MenuScreen buildInitialScreen(PaginatedSession<T> controller) {
         if (syncSource != null) controller.reloadSyncFiltered();
-        MenuScreen screen = MenuScreen.fromLayout(layout, titleFor(1, controller.totalPages()));
+        MenuScreen screen = MenuScreen.create(layout.kind(), titleFor(1, controller.totalPages()));
         if (scheduler != null) screen.scheduler(scheduler);
-        if (borderItem != null) screen.fillSymbol(layout, borderSymbol, borderItem, null);
+        if (borderItem != null) screen.fillSymbol(layout, symbols.border(), borderItem, null);
         for (int i = 0, n = decorations.size(); i < n; i++) {
             Decoration<T> dec = decorations.get(i);
             Consumer<MenuClick> click = dec.onClick() == null ? null : c -> dec.onClick().accept(controller, c);
             screen.fillSymbol(layout, dec.symbol(), dec.item(), click);
         }
-        screen.fillSymbol(layout, prevSymbol, controller.prevIcon(), click -> controller.prevPage());
-        screen.fillSymbol(layout, nextSymbol, controller.nextIcon(), click -> controller.nextPage());
+        screen.fillSymbol(layout, symbols.prev(), controller.prevIcon(), click -> controller.prevPage());
+        screen.fillSymbol(layout, symbols.next(), controller.nextIcon(), click -> controller.nextPage());
         boolean prePopulated = controller.populateInitialScreen(screen);
         screen.onClose(closeHandler);
         screen.onOpen(session -> controller.bind(session, !prePopulated));
@@ -242,9 +220,7 @@ public final class PaginatedMenu<T> {
     }
 
     MenuLayout layout() { return layout; }
-    char contentSymbol() { return contentSymbol; }
-    char prevSymbol() { return prevSymbol; }
-    char nextSymbol() { return nextSymbol; }
+    PagedSymbols symbols() { return symbols; }
     @Nullable Supplier<List<T>> syncSource() { return syncSource; }
     @Nullable AsyncPageSource<T> asyncSource() { return asyncSource; }
     @Nullable BiFunction<T, Integer, ItemStack> syncRenderer() { return syncRenderer; }

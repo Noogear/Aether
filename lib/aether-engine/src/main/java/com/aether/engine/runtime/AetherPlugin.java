@@ -11,7 +11,6 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -49,12 +48,8 @@ public abstract class AetherPlugin extends JavaPlugin {
         return container().get(type);
     }
 
-    public final <T> Optional<T> find(Class<T> type) {
+    public final <T> @Nullable T find(Class<T> type) {
         return container().find(type);
-    }
-
-    public final ReloadReport reloadComponents() {
-        return container().reloadAll();
     }
 
     /** Returns the host virtual-thread I/O bulkhead lane for {@code domain} (DB / DISK / NETWORK / GENERAL). */
@@ -72,7 +67,7 @@ public abstract class AetherPlugin extends JavaPlugin {
     /** Executes non-blocking asynchronous two-phase reload on the {@code DISK} virtual-thread bulkhead. */
     public final CompletableFuture<ReloadReport> reloadComponentsAsync() {
         ComponentContainer active = container();
-        BackgroundIoExecutor io = active.findNullable(BackgroundIoExecutor.class);
+        BackgroundIoExecutor io = active.find(BackgroundIoExecutor.class);
         if (io != null && !io.isShutdown()) {
             return active.reloadAllAsync(io.lane(BackgroundIoExecutor.IoDomain.DISK));
         }

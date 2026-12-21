@@ -13,17 +13,15 @@ public interface EconomyReportService {
 
     record BalanceRow(UUID playerId, @Nullable String playerName, long balanceMinor) {}
 
+    record TxMeta(UUID txId, long timestampMs, TxChannel channel, @Nullable UUID actorId, String note) {}
+
     record LedgerRecord(
             long seqId,
-            UUID txId,
-            long timestampMs,
-            TxChannel channel,
+            TxMeta meta,
             AccountId account,
             CurrencyId currency,
             long deltaMinor,
-            long balanceAfterMinor,
-            @Nullable UUID actorId,
-            String note
+            long balanceAfterMinor
     ) {}
 
     CompletableFuture<List<BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize);

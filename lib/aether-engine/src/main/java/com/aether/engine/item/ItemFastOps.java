@@ -2,11 +2,12 @@ package com.aether.engine.item;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
+import com.aether.engine.internal.EngineInternals;
+import com.aether.engine.runtime.ExternalHooks;
 import net.kyori.adventure.key.Key;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.component.CustomData;
-import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
@@ -79,37 +80,19 @@ public final class ItemFastOps {
         return craft;
     }
 
-    /** Writes a string into NMS {@code DataComponents.CUSTOM_DATA} on a CraftItemStack with zero ItemMeta copy. */
-    public static ItemStack writeCustomString(ItemStack stack, String tagKey, String value) {
-        return updateCustomData(stack, w -> w.putString(tagKey, value));
-    }
-
-    /** Removes a key from NMS {@code DataComponents.CUSTOM_DATA}. */
-    public static ItemStack removeCustomTag(ItemStack stack, String tagKey) {
-        return updateCustomData(stack, w -> w.remove(tagKey));
-    }
-
     /** Returns the CraftEngine custom item {@link Key} if CraftEngine is enabled and the item is custom. */
     public static @Nullable Key craftEngineKey(@Nullable ItemStack stack) {
-        if (stack == null || stack.isEmpty() || !isCraftEngineEnabled()) {
+        if (stack == null || stack.isEmpty() || !ExternalHooks.CRAFT_ENGINE.isEnabled()) {
             return null;
         }
         return CraftEngineItemBridge.customItemKey(stack);
     }
 
-    public static boolean isCraftEngineEnabled() {
-        return Bukkit.getServer() != null && Bukkit.getPluginManager().isPluginEnabled("CraftEngine");
-    }
-
     @SuppressWarnings("deprecation") // Mojang deprecates getUnsafe() only to warn against mutating the returned CompoundTag
     private static @Nullable CompoundTag readOnlyCustomTag(@Nullable ItemStack stack, String tagKey) {
         if (stack == null || stack.isEmpty()) return null;
-        CustomData customData = unwrapOrCopy(stack).get(DataComponents.CUSTOM_DATA);
+        CustomData customData = EngineInternals.unwrapNmsItem(stack).get(DataComponents.CUSTOM_DATA);
         return (customData != null && customData.contains(tagKey)) ? customData.getUnsafe() : null;
-    }
-
-    private static net.minecraft.world.item.ItemStack unwrapOrCopy(ItemStack stack) {
-        return stack instanceof CraftItemStack ? CraftItemStack.unwrap(stack) : CraftItemStack.asNMSCopy(stack);
     }
 
     private static ItemStack ensureCraftStack(ItemStack stack) {

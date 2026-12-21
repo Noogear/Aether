@@ -15,33 +15,36 @@ import java.util.function.Supplier;
 /** Package-private immutable configuration records transferred from {@link MenuScreen} to {@link NativeContainerMenu}. */
 final class MenuScreenConfig {
 
-    record SharedBinding(
-            int menuSlotOffset,
-            SharedVirtualInventory inventory,
-            int virtualOffset,
-            int length
+    record SharedBinding(int menuSlotOffset, SharedVirtualInventory inventory, int virtualOffset, int length) {}
+
+    record AsyncSlotSpec(int slot, @Nullable ItemStack placeholder, Supplier<CompletableFuture<@Nullable ItemStack>> futureFactory) {}
+
+    record Slots(
+            @Nullable ItemStack[] items,
+            @Nullable Consumer<MenuClick>[] handlers,
+            MenuScreen.@Nullable StagingSpec[] stagingSpecs,
+            List<SharedBinding> sharedBindings
     ) {}
 
-    record AsyncSlotSpec(
-            int slot,
-            @Nullable ItemStack placeholder,
-            Supplier<CompletableFuture<@Nullable ItemStack>> futureFactory
+    record Callbacks(
+            @Nullable Consumer<Player> closeHandler,
+            @Nullable Consumer<MenuClick> playerInventoryClickHandler,
+            @Nullable BiConsumer<Player, List<ItemStack>> stagingOverflowHandler
+    ) {}
+
+    record Options(
+            boolean mergedLowerCanvas,
+            boolean allowPlayerInventory,
+            boolean returnStagingOnClose,
+            long clickThrottleNanos
     ) {}
 
     record Snapshot(
             MenuKind kind,
-            boolean mergedLowerCanvas,
-            @Nullable ItemStack[] items,
-            @Nullable Consumer<MenuClick>[] handlers,
-            MenuScreen.@Nullable StagingSpec[] stagingSpecs,
-            List<SharedBinding> sharedBindings,
-            @Nullable AetherScheduler scheduler,
-            @Nullable Consumer<Player> closeHandler,
-            @Nullable Consumer<MenuClick> playerInventoryClickHandler,
-            @Nullable BiConsumer<Player, List<ItemStack>> stagingOverflowHandler,
-            boolean allowPlayerInventory,
-            boolean returnStagingOnClose,
-            long clickThrottleNanos
+            Slots slots,
+            Callbacks callbacks,
+            Options options,
+            @Nullable AetherScheduler scheduler
     ) {}
 
     private MenuScreenConfig() {}

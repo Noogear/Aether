@@ -47,14 +47,10 @@ public final class FormResponse {
         return val != null && Float.isFinite(val) ? Math.round(val) : fallback;
     }
 
-    public @Nullable String option(String key) {
-        return view.getText(Objects.requireNonNull(key, "key"));
-    }
-
     public <E extends Enum<E>> E enumOption(String key, Class<E> enumType, E fallback) {
         Objects.requireNonNull(enumType, "enumType");
         Objects.requireNonNull(fallback, "fallback");
-        String raw = option(key);
+        String raw = view.getText(Objects.requireNonNull(key, "key"));
         if (raw == null || raw.isBlank()) return fallback;
         try {
             return Enum.valueOf(enumType, raw.trim().toUpperCase(Locale.ROOT));

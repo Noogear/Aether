@@ -1,6 +1,7 @@
 package com.aether.core.loop;
 
 import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import io.netty.util.concurrent.FastThreadLocal;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import io.netty.util.internal.PlatformDependent;
@@ -18,6 +19,7 @@ import java.util.function.Consumer;
  * Single-threaded engine frame loop backed by a dedicated {@link ShardThread} ({@link FastThreadLocalThread}).
  * Strictly scoped to pure in-memory high-throughput packet/scene frame coalescing (never general business IO).
  */
+@ThreadSafe
 public final class ShardedEventLoop implements Executor, AutoCloseable {
 
     private static final int MAX_BATCH_PER_FRAME = 256;
@@ -92,7 +94,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         if (!running.get()) {
             return;
         }
-        queue.offer(command);
+        queue.offer(command); // JCTools MPSC offer performs producer-index CAS (StoreLoad barrier before parked.get)
         if (parked.get() && parked.compareAndSet(true, false)) {
             ShardThread t = worker;
             if (t != null) {

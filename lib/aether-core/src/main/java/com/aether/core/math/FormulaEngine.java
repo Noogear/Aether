@@ -1,7 +1,6 @@
 package com.aether.core.math;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -35,11 +34,6 @@ public final class FormulaEngine {
 
     /** Convenience one-shot evaluation for constant expressions (compile once for hot paths). */
     public static double evaluate(String expression) {
-        return compile(expression).evaluateSingle(0.0D);
-    }
-
-    /** Convenience one-shot evaluation with named variables (compile once for hot paths). */
-    public static double evaluate(String expression, Map<String, Double> variables) {
-        return compile(expression).evaluate(variables);
+        return compile(expression).evaluateConstant();
     }
 }

@@ -9,6 +9,7 @@ import net.kyori.adventure.key.Key;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -19,19 +20,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @ThreadSafe
 public final class MenuRefreshBus implements AutoCloseable {
 
-    interface Dispatch {
-        void run(Runnable task);
-    }
-
     private static final class Subscription {
         final Key topic;
         final MenuSession session;
         final Runnable callback;
-        final Dispatch dispatch;
+        final Executor dispatch;
         final AtomicBoolean scheduled = new AtomicBoolean(false);
         volatile boolean cancelled;
 
-        Subscription(Key topic, MenuSession session, Runnable callback, Dispatch dispatch) {
+        Subscription(Key topic, MenuSession session, Runnable callback, Executor dispatch) {
             this.topic = topic;
             this.session = session;
             this.callback = callback;
@@ -48,7 +45,7 @@ public final class MenuRefreshBus implements AutoCloseable {
                 task -> scheduler.deferOnEntity(session.viewer(), task, null));
     }
 
-    Registration subscribeWithDispatch(MenuSession session, Key topic, Runnable onRefresh, Dispatch dispatch) {
+    Registration subscribeWithDispatch(MenuSession session, Key topic, Runnable onRefresh, Executor dispatch) {
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(onRefresh, "onRefresh");
@@ -73,7 +70,7 @@ public final class MenuRefreshBus implements AutoCloseable {
             }
             if (sub.scheduled.compareAndSet(false, true)) {
                 notified++;
-                sub.dispatch.run(() -> {
+                sub.dispatch.execute(() -> {
                     sub.scheduled.set(false);
                     if (sub.cancelled || sub.session.isClosed()) {
                         removeSubscription(sub);

@@ -58,11 +58,12 @@ public record LedgerTransfer(
         if (amountMinor <= 0L) {
             throw new IllegalArgumentException("Mint amount must be positive: " + amountMinor);
         }
+        long maxBalance = currency.rules().maxBalanceMinor();
         return new LedgerTransfer(
                 txId, channel, sourcePlugin, actorId,
                 List.of(
                         new Leg(AccountId.SYSTEM_FAUCET, currency.id(), -amountMinor, false, Long.MAX_VALUE),
-                        new Leg(receiver, currency.id(), amountMinor, false, currency.maxBalanceMinor())
+                        new Leg(receiver, currency.id(), amountMinor, false, maxBalance)
                 ),
                 note
         );
@@ -81,10 +82,11 @@ public record LedgerTransfer(
         if (amountMinor <= 0L) {
             throw new IllegalArgumentException("Burn amount must be positive: " + amountMinor);
         }
+        long maxBalance = currency.rules().maxBalanceMinor();
         return new LedgerTransfer(
                 txId, channel, sourcePlugin, actorId,
                 List.of(
-                        new Leg(payer, currency.id(), -amountMinor, true, currency.maxBalanceMinor()),
+                        new Leg(payer, currency.id(), -amountMinor, true, maxBalance),
                         new Leg(AccountId.SYSTEM_SINK, currency.id(), amountMinor, false, Long.MAX_VALUE)
                 ),
                 note
@@ -105,15 +107,16 @@ public record LedgerTransfer(
             throw new IllegalArgumentException("Invalid transfer amounts: gross=" + grossAmountMinor + ", tax=" + taxMinor);
         }
         long netMinor = grossAmountMinor - taxMinor;
+        long maxBalance = currency.rules().maxBalanceMinor();
         List<Leg> legs = taxMinor > 0L
                 ? List.of(
-                        new Leg(AccountId.player(senderId), currency.id(), -grossAmountMinor, true, currency.maxBalanceMinor()),
-                        new Leg(AccountId.player(receiverId), currency.id(), netMinor, false, currency.maxBalanceMinor()),
+                        new Leg(AccountId.player(senderId), currency.id(), -grossAmountMinor, true, maxBalance),
+                        new Leg(AccountId.player(receiverId), currency.id(), netMinor, false, maxBalance),
                         new Leg(AccountId.SYSTEM_TAX, currency.id(), taxMinor, false, Long.MAX_VALUE)
                 )
                 : List.of(
-                        new Leg(AccountId.player(senderId), currency.id(), -grossAmountMinor, true, currency.maxBalanceMinor()),
-                        new Leg(AccountId.player(receiverId), currency.id(), netMinor, false, currency.maxBalanceMinor())
+                        new Leg(AccountId.player(senderId), currency.id(), -grossAmountMinor, true, maxBalance),
+                        new Leg(AccountId.player(receiverId), currency.id(), netMinor, false, maxBalance)
                 );
         return new LedgerTransfer(txId, TxChannel.PAY, sourcePlugin, senderId, legs, note);
     }

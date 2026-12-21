@@ -3,16 +3,17 @@ package com.aether.engine.scene;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.spatial.NearbyPlayerQuery;
 import com.aether.engine.spatial.PlayerSpatialService;
-import net.kyori.adventure.text.Component;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
@@ -45,7 +46,6 @@ public final class SceneEngine implements Listener, AutoCloseable {
 
     private final SceneDelivery delivery;
     private final ProtocolIngress ingress;
-    private final PlayerSpatialService spatialService;
     private final SpatialTrackAccess spatial;
     private final SceneTracker tracker;
     private final ToIntFunction<World> entityIdAllocator;
@@ -55,7 +55,7 @@ public final class SceneEngine implements Listener, AutoCloseable {
         this(
                 new SceneDelivery.Native(
                         Objects.requireNonNull(transport, "transport"),
-                        PacketTransport.internalAccess(transport)
+                        EngineInternals.packetsOf(transport)
                 ),
                 ingress,
                 spatialService,
@@ -71,8 +71,7 @@ public final class SceneEngine implements Listener, AutoCloseable {
     ) {
         this.delivery = Objects.requireNonNull(delivery, "delivery");
         this.ingress = Objects.requireNonNull(ingress, "ingress");
-        this.spatialService = Objects.requireNonNull(spatialService, "spatialService");
-        this.spatial = PlayerSpatialService.internalAccess(spatialService);
+        this.spatial = EngineInternals.spatialOf(Objects.requireNonNull(spatialService, "spatialService"));
         this.tracker = new SceneTracker(this.delivery, this.spatial);
         this.entityIdAllocator = Objects.requireNonNull(entityIdAllocator, "entityIdAllocator");
         this.spatial.addInternalObserver(this.tracker);
@@ -82,12 +81,6 @@ public final class SceneEngine implements Listener, AutoCloseable {
     @TickThreadOnly
     public SceneHandle spawn(World world, double x, double y, double z, SceneSpec spec) {
         return spawnGroup(world, x, y, z, 0.0F, 0.0F, List.of(spec), DEFAULT_VIEW_RADIUS);
-    }
-
-    /** Convenience helper spawning a native MC 26.3 {@code TEXT_DISPLAY} hologram. */
-    @TickThreadOnly
-    public SceneHandle spawnHologram(World world, double x, double y, double z, Component text) {
-        return spawn(world, x, y, z, SceneSpec.TextNode.simple(text));
     }
 
     /** Spawns a composite multi-node virtual scene sharing one anchor, chunk bucket, and lifecycle handle. */
@@ -115,7 +108,6 @@ public final class SceneEngine implements Listener, AutoCloseable {
     }
 
     public int activeSceneCount() { return activeScenes.size(); }
-    public int trackedPlayerCount() { return spatialService.trackedPlayerCount(); }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onWorldUnload(WorldUnloadEvent event) {
@@ -163,7 +155,7 @@ public final class SceneEngine implements Listener, AutoCloseable {
         for (ManagedScene.ViewerEntry entry : drained) {
             tracker.unrecordVisibleScene(entry.playerId(), scene);
         }
-        delivery.broadcastSingle(drained, SceneMetadataCodec.buildRemovePacket(scene.rawEntityIds()), false);
+        delivery.broadcastSingle(drained, new ClientboundRemoveEntitiesPacket(scene.rawEntityIds()), false);
     }
 
     void ensureWorldTickThread(World world, double x, double z) {
@@ -186,7 +178,7 @@ public final class SceneEngine implements Listener, AutoCloseable {
             }
         }
         if (removed != null && !removed.isEmpty()) {
-            delivery.broadcastSingle(removed, SceneMetadataCodec.buildRemovePacket(scene.rawEntityIds()), false);
+            delivery.broadcastSingle(removed, new ClientboundRemoveEntitiesPacket(scene.rawEntityIds()), false);
         }
     }
 

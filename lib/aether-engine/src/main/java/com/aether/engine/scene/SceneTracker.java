@@ -11,6 +11,7 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
@@ -151,7 +152,7 @@ final class SceneTracker implements PlayerPacketObserver {
         }
         Player player = spatial.playerOf(playerId);
         if (!removeIds.isEmpty() && player != null) {
-            delivery.sendSingle(player, spatial.connectionOf(playerId), SceneMetadataCodec.buildRemovePacket(removeIds));
+            delivery.sendSingle(player, spatial.connectionOf(playerId), new ClientboundRemoveEntitiesPacket(removeIds));
         }
     }
 
@@ -186,7 +187,7 @@ final class SceneTracker implements PlayerPacketObserver {
             }
         }
         if (removeIds != null && !removeIds.isEmpty()) {
-            delivery.sendSingle(player, conn, SceneMetadataCodec.buildRemovePacket(removeIds));
+            delivery.sendSingle(player, conn, new ClientboundRemoveEntitiesPacket(removeIds));
         }
     }
 

@@ -1,6 +1,7 @@
 package com.aether.engine.ui.menu;
 
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.item.InventoryOps;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.ui.inventory.SharedVirtualInventory;
@@ -54,7 +55,7 @@ final class NativeSharedBridge {
             for (int k = 0; k < spec.length(); k++) {
                 int s = spec.menuSlotOffset() + k;
                 slotBindings[s] = binding;
-                topContainer.setItem(s, toNms(initial[k]));
+                topContainer.setItem(s, EngineInternals.toNmsCopy(initial[k]));
             }
         }
         this.active = true;
@@ -95,10 +96,10 @@ final class NativeSharedBridge {
         }
         SlotClickKind kind = mapClickKind(button, input);
         if (kind == null) return;
-        SlotClickResult res = binding.inventory.applySlotClick(virtualSlot, toBukkitOrNull(menu.getCarried()), kind, binding);
+        SlotClickResult res = binding.inventory.applySlotClick(virtualSlot, EngineInternals.toBukkitCopyOrNull(menu.getCarried()), kind, binding);
         if (res.changed()) {
-            topContainer.setItem(slotId, toNms(res.newSlotItem()));
-            menu.setCarried(toNms(res.newCarried()));
+            topContainer.setItem(slotId, EngineInternals.toNmsCopy(res.newSlotItem()));
+            menu.setCarried(EngineInternals.toNmsCopy(res.newCarried()));
             if (res.droppedItem() != null && !res.droppedItem().isEmpty()) {
                 viewer.getWorld().dropItemNaturally(viewer.getLocation(), res.droppedItem());
             }
@@ -130,14 +131,6 @@ final class NativeSharedBridge {
         };
     }
 
-    private static ItemStack toNms(org.bukkit.inventory.@Nullable ItemStack item) {
-        return (item == null || item.isEmpty()) ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(item);
-    }
-
-    private static org.bukkit.inventory.@Nullable ItemStack toBukkitOrNull(ItemStack item) {
-        return item.isEmpty() ? null : CraftItemStack.asBukkitCopy(item);
-    }
-
     private static final class BindingViewer implements VirtualInventoryViewer {
         final NativeContainerMenu menu;
         final AetherScheduler scheduler;
@@ -162,24 +155,17 @@ final class NativeSharedBridge {
         }
 
         @Override
-        public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem) {
-            onSlotChanged(virtualSlot, newItem, Long.MAX_VALUE);
-        }
-
-        @Override
         public void onSlotChanged(int virtualSlot, org.bukkit.inventory.@Nullable ItemStack newItem, long revision) {
             int rel = virtualSlot - virtualOffset;
             if (rel < 0 || rel >= length || menu.isClosed()) return;
             int targetSlot = menuSlotOffset + rel;
-            ItemStack nmsCopy = toNms(newItem);
-            Runnable apply = () -> {
+            ItemStack nmsCopy = EngineInternals.toNmsCopy(newItem);
+            scheduler.runOnEntity(menu.viewer(), () -> {
                 if (revision >= appliedRevisions[rel]) {
                     appliedRevisions[rel] = revision;
                     menu.applySharedSlotUpdate(targetSlot, nmsCopy);
                 }
-            };
-            if (menu.isOnViewerTickThread()) apply.run();
-            else scheduler.runOnEntity(menu.viewer(), apply, null);
+            }, null);
         }
 
         @Override
@@ -188,9 +174,9 @@ final class NativeSharedBridge {
             ItemStack[] slice = new ItemStack[length];
             for (int k = 0; k < length; k++) {
                 int idx = virtualOffset + k;
-                slice[k] = idx < fullSnapshot.length ? toNms(fullSnapshot[idx]) : ItemStack.EMPTY;
+                slice[k] = idx < fullSnapshot.length ? EngineInternals.toNmsCopy(fullSnapshot[idx]) : ItemStack.EMPTY;
             }
-            Runnable apply = () -> {
+            scheduler.runOnEntity(menu.viewer(), () -> {
                 for (int k = 0; k < length; k++) {
                     if (revision >= appliedRevisions[k]) {
                         appliedRevisions[k] = revision;
@@ -198,9 +184,7 @@ final class NativeSharedBridge {
                     }
                 }
                 if (!menu.isClosed()) menu.broadcastChanges();
-            };
-            if (menu.isOnViewerTickThread()) apply.run();
-            else scheduler.runOnEntity(menu.viewer(), apply, null);
+            }, null);
         }
 
         @Override

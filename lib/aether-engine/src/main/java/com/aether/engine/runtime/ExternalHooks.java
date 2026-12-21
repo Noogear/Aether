@@ -1,9 +1,10 @@
-package com.aether.gameplay.hook;
+package com.aether.engine.runtime;
 
 import org.bukkit.Bukkit;
 
 /**
- * Unified runtime availability checks for the five confirmed external plugins (zero reflection).
+ * Single authoritative runtime availability probe for the five confirmed soft-integrated external
+ * plugins (zero reflection, safe in headless unit tests where {@code Bukkit.getServer()} is null).
  */
 public enum ExternalHooks {
     CRAFT_ENGINE("CraftEngine"),
@@ -23,6 +24,6 @@ public enum ExternalHooks {
     }
 
     public boolean isEnabled() {
-        return Bukkit.getPluginManager().isPluginEnabled(pluginName);
+        return Bukkit.getServer() != null && Bukkit.getPluginManager().isPluginEnabled(pluginName);
     }
 }

@@ -3,6 +3,7 @@ package com.aether.engine.world;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.io.AtomicFiles;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import org.bukkit.Bukkit;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.structure.StructureRotation;
@@ -13,9 +14,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
@@ -96,10 +95,6 @@ public final class ChunkTemplate {
             rotatedPalette[i] = isAirState(geom.palette[i]) ? geom.palette[i] : stateRotator.apply(geom.palette[i], rotation);
         }
         return new ChunkTemplate(geom.bounds, rotatedPalette, geom.indices, geom.blockEntities);
-    }
-
-    public BlockEditBatch toEditBatch(int anchorX, int anchorY, int anchorZ, boolean skipAir) {
-        return toEditBatch(anchorX, anchorY, anchorZ, StructureRotation.NONE, skipAir);
     }
 
     /** Compiles this template (with native {@link BlockData#rotate} directional rotation) into a {@link BlockEditBatch}. */
@@ -238,13 +233,14 @@ public final class ChunkTemplate {
     public static final class Builder {
         private final Bounds bounds;
         private final List<String> palette = new ArrayList<>(16);
-        private final Map<String, Integer> paletteIndex = new HashMap<>(16);
+        private final Object2IntOpenHashMap<String> paletteIndex = new Object2IntOpenHashMap<>(16);
         private final int[] indices;
         private @Nullable Int2ObjectOpenHashMap<byte[]> blockEntities;
 
         private Builder(Bounds bounds) {
             this.bounds = bounds;
             this.indices = new int[bounds.volume()];
+            this.paletteIndex.defaultReturnValue(-1);
             intern(AIR_STATE);
         }
 
@@ -280,8 +276,8 @@ public final class ChunkTemplate {
         }
 
         private int intern(String state) {
-            Integer existing = paletteIndex.get(state);
-            if (existing != null) return existing;
+            int existing = paletteIndex.getInt(state);
+            if (existing >= 0) return existing;
             int id = palette.size();
             palette.add(state);
             paletteIndex.put(state, id);

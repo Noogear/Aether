@@ -51,51 +51,47 @@ public interface EconomyLedgerService {
 
     /** Routes an income payout through the active {@link LedgerRoutingPolicy} or directly mints to the player. */
     default TransferResult routeIncome(LedgerRoutingPolicy.RoutingRequest request) {
-        LedgerRoutingPolicy policy = routingPolicy();
-        if (policy != null) {
-            return executeRouted(request, policy.planIncome(request, this));
-        }
-        CurrencySpec spec = currencies().find(request.currency()).orElse(null);
-        if (spec == null) {
-            return new TransferResult.Rejected(request.txId(), EconomyError.UNKNOWN_CURRENCY, "Unknown currency: " + request.currency().code());
-        }
-        return executeAtomic(LedgerTransfer.mint(
-                request.txId(), request.channel(), request.sourcePlugin(),
-                request.actorId(), AccountId.player(request.ownerId()), spec, request.amountMinor(), request.note()
-        ));
+        return route(request, true);
     }
 
     /** Routes an expense charge through the active {@link LedgerRoutingPolicy} or directly burns from the player. */
     default TransferResult routeExpense(LedgerRoutingPolicy.RoutingRequest request) {
+        return route(request, false);
+    }
+
+    private TransferResult route(LedgerRoutingPolicy.RoutingRequest request, boolean income) {
         LedgerRoutingPolicy policy = routingPolicy();
         if (policy != null) {
-            return executeRouted(request, policy.planExpense(request, this));
+            return executeRouted(request, income ? policy.planIncome(request, this) : policy.planExpense(request, this));
         }
-        CurrencySpec spec = currencies().find(request.currency()).orElse(null);
+        LedgerRoutingPolicy.Context ctx = request.context();
+        CurrencySpec spec = currencies().find(request.currency());
         if (spec == null) {
-            return new TransferResult.Rejected(request.txId(), EconomyError.UNKNOWN_CURRENCY, "Unknown currency: " + request.currency().code());
+            return new TransferResult.Rejected(ctx.txId(), EconomyError.UNKNOWN_CURRENCY, "Unknown currency: " + request.currency().code());
         }
-        return executeAtomic(LedgerTransfer.burn(
-                request.txId(), request.channel(), request.sourcePlugin(),
-                request.actorId(), AccountId.player(request.ownerId()), spec, request.amountMinor(), request.note()
-        ));
+        AccountId account = AccountId.player(request.ownerId());
+        LedgerTransfer tx = income
+                ? LedgerTransfer.mint(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), request.actorId(), account, spec, request.amountMinor(), ctx.note())
+                : LedgerTransfer.burn(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), request.actorId(), account, spec, request.amountMinor(), ctx.note());
+        return executeAtomic(tx);
     }
 
     private TransferResult executeRouted(LedgerRoutingPolicy.RoutingRequest request, LedgerRoutingPolicy.Decision decision) {
+        LedgerRoutingPolicy.Context ctx = request.context();
         return switch (decision) {
-            case LedgerRoutingPolicy.Decision.Deny deny -> new TransferResult.Rejected(request.txId(), deny.error(), deny.detail());
+            case LedgerRoutingPolicy.Decision.Deny deny -> new TransferResult.Rejected(ctx.txId(), deny.error(), deny.detail());
             case LedgerRoutingPolicy.Decision.Allow allow -> {
                 TransferResult result = executeAtomic(new LedgerTransfer(
-                        request.txId(), request.channel(), request.sourcePlugin(),
+                        ctx.txId(), ctx.channel(), ctx.sourcePlugin(),
                         request.actorId() != null ? request.actorId() : request.ownerId(),
-                        allow.legs(), request.note()
+                        allow.legs(), ctx.note()
                 ));
                 if (result.isCommitted() && allow.onCommitted() != null) {
                     try {
                         allow.onCommitted().run();
                     } catch (Throwable callbackEx) {
                         LoggerFactory.getLogger(EconomyLedgerService.class)
-                                .error("Post-commit routing hook failed for tx {}", request.txId(), callbackEx);
+                                .error("Post-commit routing hook failed for tx {}", ctx.txId(), callbackEx);
                         if (callbackEx instanceof Error err) throw err;
                     }
                 }

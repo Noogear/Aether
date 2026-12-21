@@ -9,8 +9,8 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
+import com.aether.engine.runtime.ExternalHooks;
 import com.aether.engine.scene.ParticleFx;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.spatial.PlayerSpatialService;
@@ -20,7 +20,7 @@ import com.aether.engine.ui.view.MenuRefreshBus;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
-import com.aether.gameplay.hook.ExternalHooks;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
@@ -52,7 +52,9 @@ public final class AetherLibPlugin extends AetherPlugin {
 
         @Override
         public void onStart(ComponentContext ctx) {
-            BackgroundIoExecutor io = ctx.scope().own(new BackgroundIoExecutor("aether-io", 32));
+            BackgroundIoExecutor io = ctx.scope().own(new BackgroundIoExecutor(
+                    "aether-io", BackgroundIoExecutor.IoDomain.GENERAL.defaultConcurrency()
+            ));
             ctx.register(BackgroundIoExecutor.class, io);
 
             ShardedEventLoopGroup loops = ctx.scope().own(new ShardedEventLoopGroup(
@@ -87,14 +89,13 @@ public final class AetherLibPlugin extends AetherPlugin {
         }
 
         private void registerHudAndGameplayServices(ComponentContext ctx) {
-            ctx.register(AetherScheduler.class, scheduler());
             HudArbitrator hud = ctx.scope().own(new HudArbitrator());
             registerListener(hud);
             hud.start(scheduler());
             ctx.register(HudArbitrator.class, hud);
             ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
             ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
-            ctx.register(CooldownStore.class, new CooldownStore());
+            ctx.register(CooldownStore.class, new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS));
         }
     }
 
@@ -115,7 +116,7 @@ public final class AetherLibPlugin extends AetherPlugin {
         ));
     }
 
-    private int executeReloadCommand(io.papermc.paper.command.brigadier.CommandSourceStack source) {
+    private int executeReloadCommand(CommandSourceStack source) {
         reloadComponentsAsync().whenComplete((report, error) -> {
             if (error != null) {
                 source.sendRichFailure("<red>Reload error: " + MiniMessage.miniMessage().escapeTags(String.valueOf(error.getMessage())) + "</red>");

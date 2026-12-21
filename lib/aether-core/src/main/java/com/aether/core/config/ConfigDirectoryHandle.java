@@ -153,7 +153,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     ) {
         CachedEntry<T> hit = prevCache.get(file.relativePath());
         if (hit != null && !syncedPaths.contains(file.relativePath())
-                && ConfigFiles.isFreshFingerprint(
+                && CompiledPackCache.isFreshFingerprint(
                         hit.lastModifiedMillis(), hit.size(), file.lastModifiedMillis(), file.size(), nowMillis)) {
             ConfigDiagnostics replayDiag = new ConfigDiagnostics();
             for (int i = 0, n = hit.warnings().size(); i < n; i++) {
@@ -164,7 +164,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         }
         ConfigDiagnostics fileDiag = new ConfigDiagnostics();
         YamlSection section = YamlLoader.loadFile(
-                file.relativePath(), file.path(), YamlLoadOptions.of(interpolator, trackSpans), fileDiag
+                file.relativePath(), file.path(), new YamlLoadOptions(interpolator, trackSpans), fileDiag
         );
         T parsed = (section.isEmpty() && fileDiag.hasErrors()) ? null : parser.parse(file.entryId(), section, fileDiag);
         boolean persistable = !section.wasInterpolated() && fileDiag.isEmpty();

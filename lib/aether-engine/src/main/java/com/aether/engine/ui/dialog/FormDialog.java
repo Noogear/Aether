@@ -62,6 +62,37 @@ public final class FormDialog {
 
     public static FormDialog builder(Component title) { return new FormDialog(title); }
 
+    /** Builds a single-use confirmation {@link Dialog} (display via {@link Audience#showDialog(Dialog)}). */
+    public static Dialog confirm(
+            Component title, List<Component> bodyLines,
+            Component confirmLabel, Component cancelLabel, Consumer<Audience> onConfirm
+    ) {
+        Objects.requireNonNull(onConfirm, "onConfirm");
+        return builder(title)
+                .bodyLines(bodyLines)
+                .submitButton(confirmLabel, (audience, ignored) -> onConfirm.accept(audience))
+                .cancelButton(cancelLabel)
+                .build();
+    }
+
+    /** Builds a reusable notice {@link Dialog} with no action callback. */
+    public static Dialog notice(Component title, List<Component> bodyLines, Component okLabel) {
+        return builder(title).bodyLines(bodyLines).cancelButton(okLabel).build();
+    }
+
+    /** Builds a single-use single-line text prompt {@link Dialog}. */
+    public static Dialog textPrompt(
+            Component title, Component inputLabel, String initial, int maxLength,
+            Component confirmLabel, Component cancelLabel, BiConsumer<Audience, String> onSubmit
+    ) {
+        Objects.requireNonNull(onSubmit, "onSubmit");
+        return builder(title)
+                .text("value", inputLabel, initial, maxLength)
+                .submitButton(confirmLabel, (aud, resp) -> onSubmit.accept(aud, resp.trimmedText("value")))
+                .cancelButton(cancelLabel)
+                .build();
+    }
+
     public FormDialog body(Component line) {
         bodies.add(DialogBody.plainMessage(Objects.requireNonNull(line, "line")));
         return this;
@@ -185,10 +216,6 @@ public final class FormDialog {
                 .build();
         DialogType type = resolveDialogType(options, sharedGate);
         return Dialog.create(factory -> factory.empty().base(base).type(type));
-    }
-
-    public void show(Audience audience) {
-        Objects.requireNonNull(audience, "audience").showDialog(build());
     }
 
     private DialogType resolveDialogType(ClickCallback.Options options, @Nullable AtomicBoolean sharedGate) {

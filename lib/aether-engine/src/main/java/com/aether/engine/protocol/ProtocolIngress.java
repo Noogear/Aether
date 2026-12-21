@@ -4,6 +4,7 @@ import ca.spottedleaf.concurrentutil.map.concurrent.ints.ConcurrentChainedInt2Ob
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
@@ -59,11 +60,7 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
 
     public ProtocolIngress(ShardedEventLoopGroup loops) {
         this.loops = Objects.requireNonNull(loops, "loops");
-    }
-
-    /** Engine-internal hook wiring sibling {@code aether-engine} packet observers onto the single Netty duplex bridge. */
-    public static void attachPacketObserver(ProtocolIngress ingress, @Nullable PlayerPacketObserver observer) {
-        Objects.requireNonNull(ingress, "ingress").packetObserver = observer;
+        EngineInternals.registerIngressBinder(this, observer -> this.packetObserver = observer);
     }
 
     /** Returns the backing {@link ShardedEventLoopGroup} shared with engine subsystems. */
@@ -194,11 +191,6 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
         }
         connections.clear();
         routes.clear();
-    }
-
-    /** Package-private factory enabling deterministic Netty EmbeddedChannel unit tests. */
-    ChannelDuplexHandler createInboundHandler(UUID playerId) {
-        return createDuplexHandler(playerId, null, null);
     }
 
     /** Package-private factory enabling deterministic Netty EmbeddedChannel duplex spatial tests. */

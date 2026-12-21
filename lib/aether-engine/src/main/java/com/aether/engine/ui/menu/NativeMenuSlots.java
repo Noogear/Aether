@@ -30,17 +30,18 @@ final class NativeMenuSlots {
             Consumer<Slot> slotAdder
     ) {
         int topSize = config.kind().size();
+        MenuScreenConfig.Slots slotCfg = config.slots();
         boolean anyStaging = false;
         for (int i = 0; i < topSize; i++) {
             int x = NativeMenuGeometry.topSlotX(config.kind(), i);
             int y = NativeMenuGeometry.topSlotY(config.kind(), i);
             if (shared.isSharedSlot(i)) {
                 slotAdder.accept(new LockedSlot(topContainer, i, x, y));
-            } else if (config.stagingSpecs()[i] != null) {
+            } else if (slotCfg.stagingSpecs()[i] != null) {
                 anyStaging = true;
-                slotAdder.accept(new StagingSlot(menu, topContainer, i, x, y, config.stagingSpecs()[i], menu::isClosed));
+                slotAdder.accept(new StagingSlot(menu, topContainer, i, x, y, slotCfg.stagingSpecs()[i], menu::isClosed));
             } else {
-                org.bukkit.inventory.ItemStack item = config.items()[i];
+                org.bukkit.inventory.ItemStack item = slotCfg.items()[i];
                 if (item != null && !item.isEmpty()) topContainer.setItem(i, CraftItemStack.asNMSCopy(item));
                 slotAdder.accept(new LockedSlot(topContainer, i, x, y));
             }

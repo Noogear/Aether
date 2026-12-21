@@ -133,8 +133,8 @@ final class EconomyAdminCommands {
             for (EconomyReportService.LedgerRecord rec : rows) {
                 String deltaStr = rec.deltaMinor() >= 0 ? "+" + rec.deltaMinor() : Long.toString(rec.deltaMinor());
                 messages.send(sender, "eco.log-entry",
-                        TextTags.of("channel", rec.channel().name(), "currency", rec.currency().code(), "delta", deltaStr),
-                        TextTags.of("after", rec.balanceAfterMinor(), "note", rec.note()));
+                        TextTags.of("channel", rec.meta().channel().name(), "currency", rec.currency().code(), "delta", deltaStr),
+                        TextTags.of("after", rec.balanceAfterMinor(), "note", rec.meta().note()));
             }
         }).exceptionally(ex -> {
             plugin.getSLF4JLogger().error("Failed querying economy audit history for {}", targetName, ex);

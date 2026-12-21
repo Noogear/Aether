@@ -183,12 +183,4 @@ final class SharedInventoryClickOps {
         if (a.isEmpty() && b.isEmpty()) return true;
         return a.getCount() == b.getCount() && ItemStack.isSameItemSameComponents(a, b);
     }
-
-    static ItemStack toNmsCopy(org.bukkit.inventory.@Nullable ItemStack item) {
-        return (item == null || item.isEmpty()) ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(item);
-    }
-
-    static org.bukkit.inventory.@Nullable ItemStack toBukkitOrNull(ItemStack nms) {
-        return nms.isEmpty() ? null : CraftItemStack.asBukkitCopy(nms);
-    }
 }

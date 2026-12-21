@@ -268,9 +268,9 @@ final class ManagedScene implements SceneHandle {
         Collection<ViewerEntry> targets = viewers.values();
 
         int entityId = entityIds[index];
-        ClientboundSetEntityDataPacket metaDiff = SceneMetadataCodec.buildMetadataDiffPacket(entityId, prev, next);
+        ClientboundSetEntityDataPacket metaDiff = SceneMetadataDiff.buildMetadataDiffPacket(entityId, prev, next);
         ClientboundSetEquipmentPacket equipDiff = (next instanceof SceneSpec.MobNode nextMob)
-                ? SceneMetadataCodec.buildEquipmentDiffPacket(entityId, ((SceneSpec.MobNode) prev).equipment(), nextMob.equipment())
+                ? SceneMetadataDiff.buildEquipmentDiffPacket(entityId, ((SceneSpec.MobNode) prev).equipment(), nextMob.equipment())
                 : null;
         boolean offsetChanged = !prev.localOffset().equals(next.localOffset());
 

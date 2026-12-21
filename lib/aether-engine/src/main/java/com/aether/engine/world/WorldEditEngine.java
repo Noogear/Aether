@@ -4,6 +4,7 @@ import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.starlight.light.StarLightLightingProvider;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.runtime.AetherScheduler;
@@ -59,13 +60,7 @@ public final class WorldEditEngine implements Listener, AutoCloseable {
 
     public WorldEditEngine(AetherScheduler scheduler, PacketTransport transport) {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
-        this.packets = PacketTransport.internalAccess(Objects.requireNonNull(transport, "transport"));
-    }
-
-    public CompletableFuture<EditResult> pasteTemplate(
-            World world, int anchorX, int anchorY, int anchorZ, ChunkTemplate template, PasteOptions options
-    ) {
-        return pasteTemplate(world, anchorX, anchorY, anchorZ, StructureRotation.NONE, template, options);
+        this.packets = EngineInternals.packetsOf(Objects.requireNonNull(transport, "transport"));
     }
 
     public CompletableFuture<EditResult> pasteTemplate(

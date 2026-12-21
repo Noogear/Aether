@@ -45,12 +45,9 @@ final class AetherCoreConfigDbTest {
                   prefix: "<gold>[Eco]</gold>"
                   paid: "<green>Sent <amount></green>"
                 """;
-        ConfigHandle<YamlSection> handle = ConfigHandle.of(
-                "economy-config",
-                cfgFile,
-                () -> new ByteArrayInputStream(defaultYaml.getBytes(StandardCharsets.UTF_8)),
-                section -> section
-        );
+        ConfigHandle<YamlSection> handle = ConfigHandle.builder("economy-config", cfgFile, section -> section)
+                .defaultResource(() -> new ByteArrayInputStream(defaultYaml.getBytes(StandardCharsets.UTF_8)))
+                .build();
         assertTrue(Files.exists(cfgFile));
         assertEquals(100000L, handle.get().longValue("pay-threshold", 0L));
         assertEquals(2, handle.get().intValue("currencies.coins.scale", 0));

@@ -7,8 +7,7 @@ import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.core.contract.ZeroAlloc;
-import io.papermc.paper.adventure.PaperAdventure;
-import net.minecraft.core.registries.BuiltInRegistries;
+import com.aether.engine.internal.EngineInternals;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -26,7 +25,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -41,7 +39,6 @@ import java.util.function.Predicate;
 public final class NearbyEntityQuery {
 
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
-    private static final AtomicReferenceArray<net.minecraft.world.entity.@Nullable EntityType<?>> TYPE_CACHE = new AtomicReferenceArray<>(EntityType.values().length);
 
     private NearbyEntityQuery() {}
 
@@ -151,7 +148,7 @@ public final class NearbyEntityQuery {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(consumer, "consumer");
         if (radius < 0.0D) return 0;
-        net.minecraft.world.entity.EntityType<?> nmsType = resolveNmsType(type);
+        net.minecraft.world.entity.EntityType<?> nmsType = EngineInternals.nmsEntityType(type);
         if (nmsType == null) return 0;
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
@@ -201,7 +198,7 @@ public final class NearbyEntityQuery {
         TickThread.ensureTickThread(level, chunkX, chunkZ, "Cannot query chunk entities off region thread");
         ChunkEntitySlices slices = lookupOf(level).getChunk(chunkX, chunkZ);
         if (slices == null || slices.isEmpty()) return 0;
-        net.minecraft.world.entity.EntityType<?> nmsType = type == null ? null : resolveNmsType(type);
+        net.minecraft.world.entity.EntityType<?> nmsType = type == null ? null : EngineInternals.nmsEntityType(type);
         if (type != null && nmsType == null) return 0;
         List<net.minecraft.world.entity.Entity> all = slices.getAllEntities();
         int count = 0;
@@ -243,16 +240,6 @@ public final class NearbyEntityQuery {
     private static int normalizeLimit(int maxCount) { return maxCount <= 0 ? Integer.MAX_VALUE : maxCount; }
 
     private static final Predicate<net.minecraft.world.entity.Entity> NOT_REMOVED = e -> !e.isRemoved();
-
-    private static net.minecraft.world.entity.@Nullable EntityType<?> resolveNmsType(EntityType bukkitType) {
-        int ord = bukkitType.ordinal();
-        net.minecraft.world.entity.EntityType<?> cached = TYPE_CACHE.get(ord);
-        if (cached != null) return cached;
-        net.minecraft.world.entity.EntityType<?> resolved =
-                BuiltInRegistries.ENTITY_TYPE.getValue(PaperAdventure.asVanilla(bukkitType.key()));
-        if (resolved != null) TYPE_CACHE.set(ord, resolved);
-        return resolved;
-    }
 
     private static final class SpherePredicate implements Predicate<net.minecraft.world.entity.Entity> {
         private double x, y, z, radiusSq;

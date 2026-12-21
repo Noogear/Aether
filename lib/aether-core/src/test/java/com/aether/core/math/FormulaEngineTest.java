@@ -43,11 +43,9 @@ final class FormulaEngineTest {
                 "abs(-x) + floor(2.9) + ceil(2.1) + sqrt(16) + log(2, 8) + min(9, 4) + max(1, 3) + pow(2, 3)"
         );
         // 5 + 2 + 3 + 4 + 3 + 4 + 3 + 8 = 32
-        assertEquals(32.0D, funcs.evaluateSingle(5.0D), 1e-9);
+        assertEquals(32.0D, funcs.evaluate(5.0D), 1e-9);
         assertEquals(32.0D, funcs.evaluate(Map.of("x", 5.0D)), 1e-9);
         assertEquals(32.0D, funcs.evaluate(name -> "x".equals(name) ? 5.0D : 0.0D), 1e-9);
-        assertEquals(0.0D, FormulaEngine.compile("1 / x").evaluateFinite(0.0D, 0.0D), 1e-9);
-        assertEquals(0.0D, FormulaEngine.compile("1 / x").evaluateFiniteSingle(0.0D, 0.0D), 1e-9);
 
         // Fixed-arity zero-alloc overloads & compile-time constant folding
         assertEquals(14.0D, FormulaEngine.compile("2 + 3 * 4").evaluateConstant(), 1e-9);
@@ -70,6 +68,6 @@ final class FormulaEngineTest {
 
         CompiledFormula twoVars = FormulaEngine.compile("a + b");
         assertThrows(IllegalArgumentException.class, () -> twoVars.evaluate(1.0D));
-        assertThrows(IllegalArgumentException.class, () -> twoVars.evaluateSingle(1.0D));
+        assertThrows(IllegalArgumentException.class, () -> FormulaEngine.evaluate("x + 1"));
     }
 }

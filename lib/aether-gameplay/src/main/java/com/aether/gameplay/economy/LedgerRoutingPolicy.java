@@ -12,24 +12,27 @@ import java.util.UUID;
  */
 public interface LedgerRoutingPolicy {
 
+    record Context(UUID txId, TxChannel channel, String sourcePlugin, String note) {
+        public Context {
+            Objects.requireNonNull(txId, "txId");
+            Objects.requireNonNull(channel, "channel");
+            Objects.requireNonNull(sourcePlugin, "sourcePlugin");
+            Objects.requireNonNull(note, "note");
+        }
+    }
+
     record RoutingRequest(
-            UUID txId,
-            TxChannel channel,
-            String sourcePlugin,
+            Context context,
             UUID ownerId,
             @Nullable UUID actorId,
             @Nullable UUID islandId,
             CurrencyId currency,
-            long amountMinor,
-            String note
+            long amountMinor
     ) {
         public RoutingRequest {
-            Objects.requireNonNull(txId, "txId");
-            Objects.requireNonNull(channel, "channel");
-            Objects.requireNonNull(sourcePlugin, "sourcePlugin");
+            Objects.requireNonNull(context, "context");
             Objects.requireNonNull(ownerId, "ownerId");
             Objects.requireNonNull(currency, "currency");
-            Objects.requireNonNull(note, "note");
             if (amountMinor <= 0L) {
                 throw new IllegalArgumentException("amountMinor must be positive: " + amountMinor);
             }

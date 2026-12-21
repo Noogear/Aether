@@ -116,7 +116,7 @@ public final class LazyConfigDirectory<T> implements Reloadable {
         long mtime = resolved.attrs().lastModifiedTime().toMillis();
         long size = resolved.attrs().size();
         if (existing != null && existing.present() && interpolator.isCacheStable()
-                && ConfigFiles.isFreshFingerprint(existing.lastModifiedMillis(), existing.size(), mtime, size, System.currentTimeMillis())) {
+                && CompiledPackCache.isFreshFingerprint(existing.lastModifiedMillis(), existing.size(), mtime, size, System.currentTimeMillis())) {
             return existing;
         }
         return parseToSlot(id, resolved.path(), mtime, size);
@@ -125,7 +125,7 @@ public final class LazyConfigDirectory<T> implements Reloadable {
     private @Nullable CachedSlot<T> parseToSlot(String id, Path file, long mtime, long size) {
         String rel = normalizedRoot.relativize(file.toAbsolutePath().normalize()).toString().replace('\\', '/');
         ConfigDiagnostics diag = new ConfigDiagnostics();
-        YamlSection section = YamlLoader.loadFile(rel, file, YamlLoadOptions.of(interpolator, trackSpans), diag);
+        YamlSection section = YamlLoader.loadFile(rel, file, new YamlLoadOptions(interpolator, trackSpans), diag);
         T parsed = (section.isEmpty() && diag.hasErrors()) ? null : parser.parse(id, section, diag);
         if (onDiagnostics != null && !diag.isEmpty()) onDiagnostics.accept(diag);
         if (diag.hasErrors()) {
