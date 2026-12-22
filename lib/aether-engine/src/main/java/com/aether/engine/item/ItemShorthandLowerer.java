@@ -10,6 +10,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -24,6 +25,16 @@ final class ItemShorthandLowerer {
     private static final YamlCodec<Integer> ENCHANT_LEVEL = YamlCodec.intRange(1, 255);
 
     private ItemShorthandLowerer() {}
+
+    static @Nullable Key normalizeComponentKey(String rawKey) {
+        String trimmed = rawKey.strip().toLowerCase(Locale.ROOT);
+        if (trimmed.isEmpty()) return null;
+        int colon = trimmed.indexOf(':');
+        String ns = colon > 0 ? trimmed.substring(0, colon) : "minecraft";
+        String val = (colon > 0 ? trimmed.substring(colon + 1) : trimmed).replace('-', '_');
+        if (!Key.parseableNamespace(ns) || !Key.parseableValue(val)) return null;
+        return Key.key(ns, val);
+    }
 
     static void lowerBasicShorthands(
             YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths
@@ -92,7 +103,7 @@ final class ItemShorthandLowerer {
         for (int i = 0, n = raw.size(); i < n; i++) {
             String item = raw.get(i).strip();
             if (item.isEmpty()) continue;
-            Key key = NativeItemComponents.normalizeComponentKey(item);
+            Key key = normalizeComponentKey(item);
             out.add(key != null ? key.asString() : item);
         }
         return List.copyOf(out);
@@ -135,7 +146,7 @@ final class ItemShorthandLowerer {
         Map<String, Object> out = new LinkedHashMap<>();
         for (var entry : enchMap.entries().entrySet()) {
             String rawKey = entry.getKey();
-            Key parsed = NativeItemComponents.normalizeComponentKey(rawKey);
+            Key parsed = normalizeComponentKey(rawKey);
             if (parsed == null) {
                 diagnostics.error(enchMap, rawKey, "Invalid enchantment key '" + rawKey + "'");
                 continue;
@@ -153,7 +164,7 @@ final class ItemShorthandLowerer {
         String decoded = YamlCodec.STRING.decode(node, diagnostics);
         if (decoded == null) return null;
         String raw = decoded.strip();
-        Key key = NativeItemComponents.normalizeComponentKey(raw);
+        Key key = normalizeComponentKey(raw);
         if (key == null) diagnostics.error(node.span(), node.path(), "Invalid namespaced key '" + raw + "'");
         return key;
     }

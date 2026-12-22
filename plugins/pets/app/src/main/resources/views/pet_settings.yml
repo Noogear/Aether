@@ -1,0 +1,58 @@
+id: pet_settings
+mode: dialog
+title: '<lang:aether.pets.ui.settings.title>'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+options:
+  fallback-menu: pets
+  back-on-esc: true
+body:
+  intro:
+    type: plain_message
+    display:
+      contents:
+        - '<lang:aether.pets.ui.settings.body>'
+      width: 240
+inputs:
+  nickname:
+    type: text
+    display:
+      label: '<lang:aether.pets.ui.prompt.rename-label>'
+      initial: '%aetherpets_nickname_raw%'
+      max-length: 32
+  mode:
+    type: single_option
+    display:
+      label: '<lang:aether.pets.ui.settings.mode-label>'
+      options:
+        - id: hover
+          display: '<lang:aether.pets.mode.hover>'
+        - id: shoulder
+          display: '<lang:aether.pets.mode.shoulder>'
+        - id: head
+          display: '<lang:aether.pets.mode.head>'
+        - id: perch_left
+          display: '<lang:aether.pets.mode.perch_left>'
+        - id: perch_right
+          display: '<lang:aether.pets.mode.perch_right>'
+buttons:
+  apply:
+    display:
+      label: '<lang:aether.pets.ui.prompt.submit>'
+    actions:
+      - 'player: aetherpets -s rename {input.nickname}'
+      - 'player: aetherpets -s mode {input.mode}'
+      - 'open: pets'
+  toggle_others:
+    display:
+      label: '<lang:aether.pets.ui.settings.hide-others>'
+    actions:
+      - 'player: aetherpets -s hideothers toggle'
+      - 'open: pets'
+exit-action:
+  display:
+    label: '<lang:aether.pets.ui.prompt.cancel>'
+  actions:
+    - 'open: pets'

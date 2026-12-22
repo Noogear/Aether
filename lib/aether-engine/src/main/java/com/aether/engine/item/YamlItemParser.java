@@ -44,6 +44,8 @@ public final class YamlItemParser {
         }
     }
 
+    private static final boolean HAS_NATIVE_CODECS =
+            YamlItemParser.class.getClassLoader().getResource("com/mojang/serialization/DynamicOps.class") != null;
     private static final YamlCodec<Integer> AMOUNT_CODEC = YamlCodec.intRange(1, 99);
     private static final Map<String, Material> NORMALIZED_MATERIALS = buildNormalizedMaterials();
 
@@ -101,6 +103,10 @@ public final class YamlItemParser {
         Map<String, Object> rawComponents = new LinkedHashMap<>();
         Map<String, String> diagPaths = new LinkedHashMap<>();
         List<String> removeComponents = collectAllComponents(r, rawComponents, diagPaths);
+        if (!HAS_NATIVE_CODECS) {
+            return (mat == null || r.hasErrors()) ? null
+                    : new ItemSpec(mat, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents);
+        }
         NativeItemComponents.CompiledPatch patch = NativeItemComponents.compilePatch(
                 rawComponents, removeComponents, diagnostics, m, diagPaths
         );
@@ -179,7 +185,7 @@ public final class YamlItemParser {
         Boolean registryReady = null;
         for (var entry : r.unconsumedEntries().entrySet()) {
             String key = entry.getKey();
-            if (registryReady == null) registryReady = NativeItemComponents.isRegistryReady();
+            if (registryReady == null) registryReady = HAS_NATIVE_CODECS && NativeItemComponents.isRegistryReady();
             if (registryReady && !NativeItemComponents.isKnownComponentKey(key)) {
                 String hint = ConfigDiagnostics.closestMatch(key, r.declaredKeys());
                 String msg = hint != null
@@ -207,7 +213,7 @@ public final class YamlItemParser {
     ) {
         String trimmed = rawKey.strip();
         boolean removal = trimmed.startsWith("!");
-        Key key = NativeItemComponents.normalizeComponentKey(removal ? trimmed.substring(1) : trimmed);
+        Key key = ItemShorthandLowerer.normalizeComponentKey(removal ? trimmed.substring(1) : trimmed);
         String canonical = key != null ? (removal ? "!" + key.asString() : key.asString()) : trimmed;
         out.put(canonical, rawVal);
         diagPaths.put(canonical, diagPath);

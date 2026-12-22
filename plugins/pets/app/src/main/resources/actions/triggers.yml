@@ -1,0 +1,300 @@
+################################################################
+#                AetherPets 动作触发时机与物种动作映射            #
+#  统一管理全局音效/粒子倍率、待机/交互/主人反应开关与随机权重池  #
+#  修改后执行 /apets reload 即可重新加载并热更新全部配置         #
+################################################################
+
+# 1. 全局音效与粒子缩放
+global:
+  # 是否开启全部动作音效
+  sound-enabled: true
+  # 全局动作音效音量倍率（范围 0.0 ~ 4.0，1.0 为原始音量）
+  sound-volume-scale: 1.0
+  # 是否开启全部动作粒子效果
+  particle-enabled: true
+  # 全局动作粒子数量倍率（范围 0.0 ~ 5.0，1.0 为原始数量）
+  particle-count-scale: 1.0
+
+# 2. 主人静止待机自动动作
+idle:
+  enabled: true
+  # 主人静止多久（tick，20 ticks = 1秒）后开始随机播放待机动作
+  delay-ticks: 100
+  # 两次待机随机触发尝试之间的最小间隔（tick）
+  attempt-interval-ticks: 120
+  # 每次尝试实际播放待机动作的概率（0.0 ~ 1.0）
+  chance: 1.0
+  # 若 pets/*.yml 未单独指定 actions.idle，则从以下权重随机池挑选（格式：动作名:权重）
+  default-actions:
+    - 'idle_look_around:3'
+    - 'idle_curious_look:2'
+    - 'idle_orbit:2'
+    - 'idle_figure_eight:1'
+    - 'idle_nap:2'
+
+# 3. 玩家点击宠物交互触发（支持单一动作名，或使用 YAML 列表配置 '动作名:权重' 随机池）
+# 触发优先级（从高到低）：
+#   1) 穿戴/卸装（受 config.yml 的 interaction.equip-* 控制）
+#   2) 潜行右键打开菜单（config.yml 的 interaction.sneak-right-click-menu）
+#   3) 主人手持食物右键喂食（feed）
+#   4) 主人左键 / 潜行左键（left-click / shift-left-click）
+#   5) 主人右键抚摸（petting）
+#   6) 其他玩家右键交互（non-owner）
+# 所有 cooldown-ms 单位均为毫秒（范围 0 ~ 60000）
+interaction:
+  # 主人右键抚摸宠物
+  petting:
+    enabled: true
+    cooldown-ms: 1200
+    actions:
+      - 'petted:4'
+      - 'wave_hello:2'
+      - 'celebrate:1'
+      - 'spin:1'
+  # 其他玩家点击宠物
+  non-owner:
+    enabled: true
+    cooldown-ms: 800
+    actions:
+      - 'shy_dodge:3'
+      - 'spin:1'
+  # 主人手持下方食物右键喂食（consume-item 为 true 时非创造模式消耗 1 个物品）
+  # 注意：若 items 列表留空，插件会自动回退到内置默认食物列表；如需关闭喂食请将 enabled 设为 false
+  feed:
+    enabled: true
+    cooldown-ms: 1000
+    consume-item: false
+    actions:
+      - 'feed_happy:4'
+      - 'celebrate:1'
+    items:
+      - SWEET_BERRIES
+      - GLOW_BERRIES
+      - COOKIE
+      - APPLE
+      - GOLDEN_APPLE
+      - GOLDEN_CARROT
+      - CARROT
+      - MELON_SLICE
+      - COOKED_BEEF
+      - COOKED_COD
+      - COOKED_SALMON
+      - BONE
+      - WHEAT
+      - SUGAR
+      - CAKE
+  # 主人普通左键点击宠物（默认关闭）
+  left-click:
+    enabled: false
+    cooldown-ms: 1000
+    actions:
+      - 'wave_hello'
+  # 主人潜行左键点击宠物（默认关闭）
+  shift-left-click:
+    enabled: false
+    cooldown-ms: 1000
+    actions:
+      - 'celebrate'
+
+# 4. 主人状态 / 事件 / 头动识别联动反应（按需微调开关、触发延迟、冷却或动作权重）
+reactions:
+  enabled: true
+  # 持续状态联动：主人连续保持对应状态达到 hold-ticks（单位：tick，20 ticks = 1 秒，范围 1~200）后触发，状态结束自动停止
+  sustained:
+    sleep:
+      enabled: true
+      hold-ticks: 4
+      actions: 'react_sleep'
+    glide:
+      enabled: true
+      hold-ticks: 8
+      actions: 'react_boost'
+    swim:
+      enabled: true
+      hold-ticks: 10
+      actions: 'react_boost'
+    sprint:
+      enabled: true
+      hold-ticks: 14
+      actions: 'react_sprint'
+    sneak:
+      enabled: true
+      hold-ticks: 12
+      actions: 'react_rest'
+    ride:
+      enabled: true
+      hold-ticks: 12
+      actions: 'react_rest'
+
+  # 瞬时事件联动：cooldown-ticks 为触发冷却（单位：tick，20 ticks = 1 秒）
+  impulses:
+    hurt:
+      enabled: true
+      # 最低受伤血量阈值（1.0 = 半颗心，2.0 = 一颗心）
+      min-damage: 0.5
+      cooldown-ticks: 30
+      actions: 'react_alarm'
+    attack:
+      enabled: true
+      # 是否连带响应非战斗左键挥臂（如挖矿）；开启后每次挥手都可联动
+      include-swing: false
+      cooldown-ticks: 30
+      actions: 'react_strike'
+    consume:
+      enabled: true
+      cooldown-ticks: 30
+      actions: 'react_beg'
+    jump:
+      enabled: true
+      # 主人潜行跳跃时是否忽略触发
+      ignore-while-sneaking: true
+      cooldown-ticks: 30
+      actions: 'react_hop'
+    # 点头识别：在 window-ticks（tick）窗口内上下俯仰幅度达到 min-delta-deg（度）时触发
+    gesture-nod:
+      enabled: true
+      min-delta-deg: 10.0
+      window-ticks: 18
+      cooldown-ticks: 50
+      actions: 'react_nod'
+    # 摇头识别：在 window-ticks（tick）窗口内左右转头幅度达到 min-delta-deg（度）时触发
+    gesture-shake:
+      enabled: true
+      min-delta-deg: 18.0
+      window-ticks: 18
+      cooldown-ticks: 50
+      actions: 'react_shake'
+
+# 5. 物种专属动作映射表
+# 当触发某个通用入口动作（如 special 或 react_alarm 等）时，若当前宠物生物在下方有配置，则改播对应专属动作。
+# 写法支持：
+#   - 单个动作：wolf: 'wolf_shake'
+#   - 权重随机池（使用 YAML 列表）：
+#       allay:
+#         - 'allay_dance:3'
+#         - 'celebrate:1'
+# 实体兼容说明：如服务端协议未定义表中某类生物，加载时会自动安全跳过，无需手动删减。
+species-routes:
+  special:
+    allay:
+      - 'allay_dance:3'
+      - 'celebrate:1'
+    armadillo: 'armadillo_roll'
+    wolf: 'wolf_shake'
+    cat: 'cat_stretch'
+    fox: 'fox_pounce'
+    warden: 'warden_roar'
+    bee: 'bee_pollinate'
+    creeper: 'creeper_charge'
+    sniffer: 'sniffer_sniff'
+    armor_stand: 'armor_stand_cheer'
+    item_display: 'display_gyro'
+    block_display: 'display_gyro'
+    text_display: 'display_gyro'
+    player: 'wave_hello'
+    mannequin: 'wave_hello'
+    parched: 'wave_hello'
+    panda: 'panda_play'
+    axolotl: 'axolotl_play_dead'
+    breeze: 'breeze_whirl'
+    frog: 'frog_tongue'
+    pufferfish: 'puffer_puff'
+    shulker: 'shulker_peek'
+    enderman: 'enderman_stare'
+    iron_golem: 'iron_golem_flower'
+    evoker: 'evoker_cast'
+    illusioner: 'evoker_cast'
+    blaze: 'blaze_flare'
+    ghast: 'ghast_charge'
+    vex: 'vex_charge'
+    piglin: 'piglin_dance'
+    camel: 'camel_rest'
+    camel_husk: 'camel_rest'
+    goat: 'goat_ram'
+    creaking: 'creaking_twitch'
+    happy_ghast: 'happy_ghast_float'
+    copper_golem: 'copper_golem_spin'
+    nautilus: 'nautilus_glide'
+    zombie_nautilus: 'nautilus_glide'
+    bat: 'bat_hang'
+    parrot: 'parrot_party'
+    phantom: 'phantom_swoop'
+    dolphin: 'dolphin_flip'
+    slime: 'slime_bounce'
+    magma_cube: 'slime_bounce'
+    polar_bear: 'polar_bear_stand'
+    strider: 'strider_shiver'
+    llama: 'llama_spit'
+    trader_llama: 'llama_spit'
+    rabbit: 'rabbit_binky'
+    squid: 'squid_ink'
+    glow_squid: 'glow_squid_ink'
+    guardian: 'guardian_beam'
+    elder_guardian: 'guardian_beam'
+    ravager: 'ravager_roar'
+    horse: 'horse_rear'
+    donkey: 'horse_rear'
+    mule: 'horse_rear'
+    skeleton_horse: 'horse_rear'
+    zombie_horse: 'horse_rear'
+    snow_golem: 'snow_golem_toss'
+    sheep: 'sheep_graze'
+    ender_dragon: 'dragon_flap'
+    wither: 'dragon_flap'
+
+  react_boost:
+    player: 'react_boost_elytra'
+    mannequin: 'react_boost_elytra'
+    breeze: 'breeze_whirl'
+    phantom: 'phantom_swoop'
+    dolphin: 'dolphin_flip'
+    nautilus: 'nautilus_glide'
+    zombie_nautilus: 'nautilus_glide'
+
+  react_alarm:
+    armadillo: 'armadillo_roll'
+    pufferfish: 'puffer_puff'
+    creeper: 'creeper_charge'
+    enderman: 'enderman_stare'
+    creaking: 'creaking_twitch'
+    polar_bear: 'polar_bear_stand'
+    squid: 'squid_ink'
+    glow_squid: 'glow_squid_ink'
+
+  react_strike:
+    breeze: 'breeze_whirl'
+    vex: 'vex_charge'
+    warden: 'warden_roar'
+    goat: 'goat_ram'
+    ravager: 'ravager_roar'
+    llama: 'llama_spit'
+    trader_llama: 'llama_spit'
+    snow_golem: 'snow_golem_toss'
+    guardian: 'guardian_beam'
+    elder_guardian: 'guardian_beam'
+
+  react_beg:
+    wolf: 'react_beg_wolf'
+    panda: 'panda_play'
+    cat: 'cat_stretch'
+    happy_ghast: 'happy_ghast_float'
+    parrot: 'parrot_party'
+
+  react_nod:
+    allay: 'allay_dance'
+    frog: 'frog_tongue'
+    parrot: 'parrot_party'
+    copper_golem: 'copper_golem_spin'
+
+  react_shake:
+    wolf: 'wolf_shake'
+    shulker: 'shulker_peek'
+    strider: 'strider_shiver'
+
+  react_hop:
+    rabbit: 'rabbit_binky'
+    slime: 'slime_bounce'
+    magma_cube: 'slime_bounce'
+    horse: 'horse_rear'
+    donkey: 'horse_rear'
+    mule: 'horse_rear'

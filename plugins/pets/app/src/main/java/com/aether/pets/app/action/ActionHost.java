@@ -1,0 +1,173 @@
+package com.aether.pets.app.action;
+
+import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.scene.ActorAppearance;
+import com.aether.engine.scene.EntityStatePatch;
+import com.aether.engine.scene.SceneHandle;
+import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.pets.api.ActivePet;
+import com.aether.pets.api.PetAction;
+import com.aether.pets.app.appearance.EntityCapabilityTable;
+import com.aether.pets.app.appearance.PetAppearanceCompiler;
+import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
+import com.aether.pets.app.appearance.SpeciesTraitCatalog;
+import com.aether.pets.app.config.PetsVisualConfig;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Pose;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
+
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Runtime host contract decoupling {@link ActionStateMachine} from concrete pet and preview
+ * implementations so package dependencies remain strictly acyclic.
+ */
+public interface ActionHost {
+
+    /** Mutable per-pet temporary visual overrides applied during an action and cleared on stop. */
+    final class ActionVisualState {
+        public @Nullable Pose pose;
+        public SpeciesTraitCatalog.@Nullable PetTrait trait;
+        public boolean elytraFlying;
+        public final EnumMap<EquipmentSlot, ItemStack> tempEquipment = new EnumMap<>(EquipmentSlot.class);
+        public boolean hasRigOverride;
+        public ActorAppearance.@Nullable ArmorStandRig rigOverride;
+        public boolean hasDisplayOverride;
+        public final Vector3f displayScale = new Vector3f(1.0F, 1.0F, 1.0F);
+        public final Quaternionf displayRotation = new Quaternionf();
+        public int displayInterpTicks = -1;
+        public boolean dirty;
+
+        public void clear() {
+            boolean hadState = pose != null || trait != null || elytraFlying
+                    || !tempEquipment.isEmpty() || hasRigOverride || hasDisplayOverride;
+            pose = null;
+            trait = null;
+            elytraFlying = false;
+            tempEquipment.clear();
+            hasRigOverride = false;
+            rigOverride = null;
+            hasDisplayOverride = false;
+            displayScale.set(1.0F, 1.0F, 1.0F);
+            displayRotation.identity();
+            displayInterpTicks = -1;
+            dirty = hadState;
+        }
+
+        public Map<EquipmentSlot, ItemStack> tempEquipmentView() {
+            return tempEquipment;
+        }
+
+        void applyTrait(ActionOp.TraitOp op, EntityType entityType) {
+            if (op.reset()) {
+                trait = null;
+                elytraFlying = false;
+                dirty = true;
+            } else if (op.elytraFlying()) {
+                elytraFlying = true;
+                dirty = true;
+            } else if (op.trait() != null && SpeciesTraitCatalog.supportsTrait(op.trait(), entityType)) {
+                trait = op.trait();
+                dirty = true;
+            }
+        }
+
+        void applyEquip(ActionOp.EquipOp op, ItemRegistry items) {
+            if (op.material() == null && op.customItemId() == null) {
+                tempEquipment.remove(op.slot());
+                dirty = true;
+                return;
+            }
+            ItemStack stack = op.material() != null ? ItemStack.of(op.material()) : items.build(op.customItemId(), null);
+            if (stack != null && !EntityCapabilityTable.isAir(stack.getType())) {
+                tempEquipment.put(op.slot(), stack);
+                dirty = true;
+            }
+        }
+
+        void applyLimb(ActionHost host, ActionOp.LimbPart part, float x, float y, float z) {
+            if (host.template().definition().appearance().entityType() != EntityType.ARMOR_STAND) {
+                return;
+            }
+            ActorAppearance.ArmorStandRig base = rigOverride != null
+                    ? rigOverride
+                    : PetAppearanceCompiler.buildArmorStandRig(host.template().armorStandOptions(), host.visualConfig(), pose);
+            Vector3f vec = new Vector3f(x, y, z);
+            rigOverride = switch (part) {
+                case HEAD -> base.withHead(vec);
+                case BODY -> base.withBody(vec);
+                case LEFT_ARM -> base.withLeftArm(vec);
+                case RIGHT_ARM -> base.withRightArm(vec);
+                case LEFT_LEG -> base.withLeftLeg(vec);
+                case RIGHT_LEG -> base.withRightLeg(vec);
+            };
+            hasRigOverride = true;
+            dirty = true;
+        }
+
+        void applyDisplay(ActionOp.DisplayOp op, float baseScale) {
+            if (op.reset()) {
+                hasDisplayOverride = false;
+                displayInterpTicks = -1;
+            } else {
+                hasDisplayOverride = true;
+                displayScale.set(baseScale * op.sx(), baseScale * op.sy(), baseScale * op.sz());
+                displayRotation.set(op.rx(), op.ry(), op.rz(), op.rw());
+                displayInterpTicks = op.interpolationTicks();
+            }
+            dirty = true;
+        }
+
+        void applyDisplayGyro(float scale, float rotY, float rotW, int interp) {
+            hasDisplayOverride = true;
+            displayScale.set(scale, scale, scale);
+            displayRotation.set(0.0F, rotY, 0.0F, rotW);
+            displayInterpTicks = interp;
+            dirty = true;
+        }
+    }
+
+    ActivePet pet();
+
+    CompiledPetTemplate template();
+
+    SceneHandle scene();
+
+    PlayerSpatialService spatial();
+
+    ItemRegistry items();
+
+    PetsVisualConfig visualConfig();
+
+    @Nullable EntityStatePatch traitPatch(EntityType type, SpeciesTraitCatalog.PetTrait trait);
+
+    UUID worldId();
+
+    double renderX();
+
+    double renderY();
+
+    double renderZ();
+
+    double ownerX();
+
+    double ownerZ();
+
+    float baseBodyYaw();
+
+    float basePitch();
+
+    void applyVisualOverrides(ActionVisualState state);
+
+    void notifyActionState(@Nullable String actionId, int priority);
+
+    boolean fireActionStart(String actionId, PetAction.Category category);
+
+    void fireActionEnd(String actionId, PetAction.StopReason reason);
+}

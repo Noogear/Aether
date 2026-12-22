@@ -1,0 +1,161 @@
+config-version: 1
+
+locale: "zh_CN"
+
+commands:
+  primary: "aetherpets"
+  aliases:
+    - "pet"
+    - "pets"
+    - "ap"
+    - "apets"
+  description: "AetherPets management command"
+
+menus:
+  enabled: true
+
+database:
+  type: sqlite
+  file: "data/pets.db"
+  pool-size: 4
+  busy-timeout-ms: 5000
+
+settings:
+  default-pet: "allay"
+  default-enabled: true
+  default-nickname-visible: false
+  default-mode: "COMFORT_HOVER"
+  auto-show-nametag-on-rename: true
+  despawn-on-death: true
+  default-scale: 0.65
+  default-height-offset: 0.0
+  world-filter-mode: BLACK_LIST
+  world-blacklist:
+    - blacklisted_world
+  world-whitelist: []
+
+visibility:
+  hide-when-invisible: true
+  hide-when-vanished: true
+  hide-in-combat: false
+  combat-hide-seconds: 10
+  hidden-gamemodes:
+    - SPECTATOR
+
+nickname:
+  min-length: 1
+  max-length: 32
+  allowed-pattern: ""
+  blocked-words: []
+  cooldown-seconds: 0
+  allow-mini-message: false
+
+hooks:
+  placeholder-api-enabled: true
+  parse-external-placeholders: true
+
+movement:
+  comfort-radius: 2.2
+  stop-radius: 1.5
+  personal-radius: 0.85
+  shoulder-offset:
+    x: 0.9
+    y: 0.35
+    z: -0.75
+  max-speed: 11.0
+  spring-stiffness: 26.0
+  spring-damping: 9.8
+  bobbing-amplitude: 0.14
+  bobbing-frequency: 0.12
+  avoidance-strength: 16.0
+  teleport-distance: 24.0
+  idle-delay-ticks: 20
+
+perch:
+  head-scale-multiplier: 0.85
+  hide-from-owner-first-person: false
+  shoulder-offsets:
+    display-x: 0.42
+    display-y: -0.32
+    mob-x: 0.46
+    mob-y: -0.22
+  mob-body-yaw-deadzone-deg: 50.0
+  detach-on-sprint: true
+  detach-on-glide: true
+  auto-unperch-on-swim: true
+
+performance:
+  view-distance: 36.0
+  lod-idle-interval-ticks: 1
+  move-epsilon: 0.002
+  rotation-epsilon: 1.0
+  force-teleport-interval-ticks: 40
+  auto-save-interval-seconds: 60
+
+interaction:
+  hitbox-mode: INTERACTION_ENTITY
+  default-hitbox-width: 0.8
+  default-hitbox-height: 0.9
+  debounce-ms: 150
+  sneak-right-click-menu: true
+  equip-enabled: true
+  equip-mode: COSMETIC
+  equip-require-sneak: true
+  equip-filter:
+    filter-mode: BLACK_LIST
+    materials: []
+    block-named-items: false
+    block-enchanted-items: false
+    block-custom-items: false
+    unequip-material: "SHEARS"
+    allow-custom-hats: true
+  equip-sound: "item.armor.equip_generic;0.75;1.15"
+  unequip-sound: "entity.sheep.shear;0.7;1.2"
+
+nametag:
+  format: "<gradient:#7dd3fc:#c084fc>{pet.nickname}</gradient>"
+  apply-format-without-nickname: true
+  billboard: VERTICAL
+  line-width: 200
+  background-color: "transparent"
+  text-opacity: -1
+  shadow: true
+  see-through: false
+  min-scale: 0.5
+  scale-bonus: 0.25
+  y-offset: 0.25
+  marker-y-offset: 0.65
+
+visual:
+  item-display-transform: "FIXED"
+  display-interpolation-duration: 2
+  particle-speed: 0.02
+  armor-stand-poses:
+    standing:
+      head: { x: 0.0, y: 0.0, z: 0.0 }
+      body: { x: 0.0, y: 0.0, z: 0.0 }
+      left-arm: { x: -10.0, y: 0.0, z: -10.0 }
+      right-arm: { x: -15.0, y: 0.0, z: 10.0 }
+      left-leg: { x: -1.0, y: 0.0, z: -1.0 }
+      right-leg: { x: 1.0, y: 0.0, z: 1.0 }
+    sitting:
+      head: { x: 5.0, y: 0.0, z: 0.0 }
+      body: { x: 0.0, y: 0.0, z: 0.0 }
+      left-arm: { x: -45.0, y: 0.0, z: -10.0 }
+      right-arm: { x: -45.0, y: 0.0, z: 10.0 }
+      left-leg: { x: -80.0, y: -12.0, z: 0.0 }
+      right-leg: { x: -80.0, y: 12.0, z: 0.0 }
+    crouching:
+      head: { x: 18.0, y: 0.0, z: 0.0 }
+      body: { x: 15.0, y: 0.0, z: 0.0 }
+      left-arm: { x: -45.0, y: 0.0, z: -10.0 }
+      right-arm: { x: -45.0, y: 0.0, z: 10.0 }
+      left-leg: { x: -80.0, y: -12.0, z: 0.0 }
+      right-leg: { x: -80.0, y: 12.0, z: 0.0 }
+    sleeping:
+      head: { x: 75.0, y: 0.0, z: 0.0 }
+      body: { x: 80.0, y: 0.0, z: 0.0 }
+      left-arm: { x: 65.0, y: 0.0, z: -5.0 }
+      right-arm: { x: 65.0, y: 0.0, z: 5.0 }
+      left-leg: { x: 75.0, y: 0.0, z: -2.0 }
+      right-leg: { x: 75.0, y: 0.0, z: 2.0 }

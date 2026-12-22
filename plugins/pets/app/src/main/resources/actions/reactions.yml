@@ -1,0 +1,184 @@
+################################################################
+#                     主人姿态与事件联动动作集                   #
+#  持续类动作（duration: 0）会在主人结束对应状态时由系统自动停止 #
+#  具体触发开关、持续判定时间、冷却及按生物差异化切换均在         #
+#  actions/triggers.yml 的 reactions 与 species-routes 中配置    #
+################################################################
+
+actions:
+  react_rest:
+    category: REACTION
+    description: '响应主人潜行/骑乘：进入休息/坐下姿态'
+    duration: 0
+    suppress-bobbing: true
+    timeline:
+      0:
+        - 'pose SITTING'
+    motion:
+      - type: offset
+        up: -0.22
+        pitch: 8.0
+        fade-in: 6
+
+  react_sleep:
+    category: REACTION
+    description: '响应主人入睡：同步小憩/躺卧/倒挂'
+    duration: 0
+    suppress-bobbing: true
+    timeline:
+      0:
+        - 'pose SLEEPING'
+    repeat:
+      - every: 20
+        do: 'particle cloud 0,0.25,0 count=1 spread=0.06'
+    motion:
+      - type: offset
+        up: -0.26
+        pitch: 14.0
+        fade-in: 6
+
+  react_sprint:
+    category: REACTION
+    description: '响应主人疾跑：轻盈前倾贴地伴跑'
+    duration: 0
+    repeat:
+      - every: 10
+        do: 'particle cloud 0,0.08,-0.25 count=1 spread=0.05'
+    motion:
+      - type: offset
+        up: -0.06
+        pitch: 12.0
+        fade-in: 5
+
+  react_boost:
+    category: REACTION
+    description: '响应主人滑翔/游泳：流线加速追随'
+    duration: 0
+    repeat:
+      - every: 5
+        do: 'particle cloud 0,0.15,-0.2 count=1 spread=0.08'
+    motion:
+      - type: offset
+        pitch: -15.0
+        fade-in: 5
+
+  react_boost_elytra:
+    category: REACTION
+    description: '响应主人滑翔：人形宠物展开鞘翅滑行'
+    duration: 0
+    timeline:
+      0:
+        - 'trait elytra_flying'
+    repeat:
+      - every: 4
+        do: 'particle cloud 0,0.1,-0.2 count=2 spread=0.1'
+    motion:
+      - type: offset
+        pitch: -20.0
+        fade-in: 5
+
+  react_alarm:
+    category: REACTION
+    priority: 25
+    description: '响应主人受伤：受惊跳跃高举警戒'
+    duration: 24
+    timeline:
+      0:
+        - 'particle crit 0,0.4,0 count=5 spread=0.25'
+        - 'limb LEFT_ARM -135,0,-25'
+        - 'limb RIGHT_ARM -135,0,25'
+      18:
+        - 'limb LEFT_ARM -65,0,-15'
+        - 'limb RIGHT_ARM -65,0,15'
+    motion:
+      - type: shiver
+        right: 0.08
+        up: 0.28
+        forward: 0.08
+        interval: 1
+        fade-in: 4
+        fade-out: 4
+
+  react_strike:
+    category: REACTION
+    description: '响应主人战斗攻击：协同前冲挥击'
+    duration: 16
+    timeline:
+      0:
+        - 'limb RIGHT_ARM -110,0,15'
+      2:
+        - 'anim SWING_MAIN_ARM'
+        - 'particle crit 0,0.3,0.45 count=2 spread=0.12'
+      11:
+        - 'limb RIGHT_ARM -55,0,12'
+    motion:
+      - type: lunge
+        height: 0.08
+        forward: 0.35
+
+  react_beg:
+    category: REACTION
+    description: '响应主人进食：撒娇仰首乞食回应'
+    duration: 30
+    timeline:
+      0:
+        - 'particle heart 0,0.5,0 count=3 spread=0.22'
+        - 'sound block.note_block.chime 0.55 1.35'
+    motion:
+      - type: nod
+        angle: 12.0
+        cycles: 3.0
+        bob: 0.20
+        fade-in: 4
+        fade-out: 4
+
+  react_beg_wolf:
+    category: REACTION
+    description: '小狼独占歪头乞食姿态'
+    duration: 36
+    timeline:
+      0:
+        - 'trait wolf_begging'
+        - 'particle heart 0,0.5,0 count=3 spread=0.2'
+    motion:
+      - type: hop
+        height: 0.16
+        bounces: 3.0
+
+  react_nod:
+    category: REACTION
+    description: '响应主人点头：同步点头音符赞同'
+    duration: 20
+    timeline:
+      0:
+        - 'particle note 0,0.65,0 count=1 spread=0.05'
+        - 'sound block.note_block.chime 0.5 1.5'
+    motion:
+      - type: nod
+        angle: 28.0
+        cycles: 2.0
+        fade-in: 3
+        fade-out: 3
+
+  react_shake:
+    category: REACTION
+    description: '响应主人摇头：摇摆叹气否定'
+    duration: 20
+    timeline:
+      0:
+        - 'particle cloud 0,0.4,0 count=2 spread=0.15'
+    motion:
+      - type: shake
+        angle: 32.0
+        cycles: 2.0
+        fade-in: 3
+        fade-out: 3
+
+  react_hop:
+    category: REACTION
+    description: '响应主人跳跃：同步轻盈欢跳'
+    duration: 14
+    motion:
+      - type: hop
+        height: 0.38
+        bounces: 1.0

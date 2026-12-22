@@ -3,7 +3,6 @@ package com.aether.engine.scene;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.runtime.AetherScheduler;
-import net.minecraft.network.syncher.SynchedEntityData.DataValue;
 import org.bukkit.World;
 import org.bukkit.entity.Armadillo;
 import org.bukkit.entity.Entity;
@@ -29,17 +28,17 @@ import java.util.function.Consumer;
 @ThreadSafe
 public final class EntityStatePatch {
 
-    private static final DataValue<?>[] EMPTY_VALUES = new DataValue<?>[0];
+    private static final Object[] EMPTY_VALUES = new Object[0];
 
     private final EntityType entityType;
-    private final DataValue<?>[] values;
-    private final DataValue<?>[] defaults;
+    private final Object[] values;
+    private final Object[] defaults;
     private final float width;
     private final float height;
     private final float eyeHeight;
 
     private EntityStatePatch(
-            EntityType entityType, DataValue<?>[] values, DataValue<?>[] defaults,
+            EntityType entityType, Object[] values, Object[] defaults,
             float width, float height, float eyeHeight
     ) {
         this.entityType = Objects.requireNonNull(entityType, "entityType");
@@ -122,7 +121,7 @@ public final class EntityStatePatch {
     }
 
     static EntityStatePatch ofRaw(
-            EntityType entityType, DataValue<?>[] sortedValues, DataValue<?>[] sortedDefaults,
+            EntityType entityType, Object[] sortedValues, Object[] sortedDefaults,
             float width, float height, float eyeHeight
     ) {
         return new EntityStatePatch(entityType, sortedValues, sortedDefaults, width, height, eyeHeight);
@@ -135,24 +134,8 @@ public final class EntityStatePatch {
     public float height() { return height; }
     public float eyeHeight() { return eyeHeight; }
 
-    DataValue<?>[] rawValues() { return values; }
-    DataValue<?>[] rawDefaults() { return defaults; }
-
-    @Nullable DataValue<?> findValue(int id) { return binarySearchById(values, id); }
-    @Nullable DataValue<?> findDefault(int id) { return binarySearchById(defaults, id); }
-
-    static @Nullable DataValue<?> binarySearchById(DataValue<?>[] sorted, int targetId) {
-        int lo = 0;
-        int hi = sorted.length - 1;
-        while (lo <= hi) {
-            int mid = (lo + hi) >>> 1;
-            int id = sorted[mid].id();
-            if (id == targetId) return sorted[mid];
-            if (id < targetId) lo = mid + 1;
-            else hi = mid - 1;
-        }
-        return null;
-    }
+    Object[] rawValues() { return values; }
+    Object[] rawDefaults() { return defaults; }
 
     @Override
     public boolean equals(@Nullable Object obj) {

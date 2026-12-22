@@ -1,0 +1,125 @@
+prefix: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>»</dark_gray> '
+
+common:
+  no-permission: '<red>You do not have permission to perform this action.'
+  player-only: '<red>This command can only be executed by a player.'
+  invalid-player: '<red>Online player not found: <white><player></white>.'
+  reload-success: '<green>Configuration, language, and pet templates <aqua>reloaded</aqua> (<yellow><count></yellow> pets).'
+  reload-partial-failure: '<yellow>Some configuration files had errors; previous valid snapshot retained.'
+  save-started: '<gray>Saving pending pet data in the <aqua>background</aqua>...'
+  save-finished: '<green>Save completed, committed <yellow><count></yellow> records.'
+
+pet:
+  not-found: '<red>Pet template not found: <white><pet></white>.'
+  no-permission: '<red>You have not unlocked pet <white><pet></white>.'
+  switched: '<green>Summoned pet <aqua><pet_name></aqua> <dark_gray>(<gray><pet></gray>)</dark_gray>.'
+  enabled: '<green>Your floating pet is now <aqua>enabled</aqua>.'
+  disabled: '<yellow>Your floating pet is now <gold>hidden</gold>.'
+  world-blacklisted: '<red>Pets are not allowed in world <white><world></white>.'
+  renamed: '<green>Pet nickname set to <white><nickname></white>.'
+  rename-cleared: '<gray>Custom pet nickname cleared.'
+  rename-too-short: '<red>Nickname is too short; minimum length is <yellow><min></yellow> characters.'
+  rename-too-long: '<red>Nickname exceeds max length of <yellow><max></yellow> characters.'
+  rename-invalid-chars: '<red>Nickname contains disallowed characters.'
+  rename-blocked-word: '<red>Nickname contains a restricted word.'
+  rename-cooldown: '<yellow>Please wait <white><seconds></white>s before renaming again.'
+  nametag-shown: '<green>Pet nametag is now <aqua>visible</aqua>.'
+  nametag-hidden: '<yellow>Pet nametag is now <gray>hidden</gray>.'
+  random-enabled: '<aqua>Random pet on respawn <green>enabled</green>.'
+  random-disabled: '<gray>Random pet on respawn <yellow>disabled</yellow>.'
+  mode-changed: '<green>Pet mode switched to <aqua><mode></aqua>.'
+  mode-invalid: '<red>Unknown pet mode: <white><mode></white> (valid: hover, shoulder, head, perch_left, perch_right).'
+  hide-others-enabled: '<yellow>Other players'' pets are now <gold>hidden</gold>.'
+  hide-others-disabled: '<green>Other players'' pets are now <aqua>visible</aqua>.'
+  no-active: '<red>You do not have an active pet.'
+  menus-disabled: '<yellow>Built-in pet menus are disabled; use commands or external GUIs.'
+  prompt-rename: '<aqua>Enter a new pet nickname (leave empty or cancel to abort):'
+  rename-cancelled: '<gray>Pet rename cancelled.'
+  equipped: '<green>Equipped <aqua><item></aqua> (slot <white><slot></white>).'
+  equip-cleared: '<yellow>Cleared all custom pet equipment.'
+  equip-unsupported: '<red>This pet model does not support equipping that item.'
+  equip-blocked: '<red>This item is not allowed to be equipped on pets.'
+
+mode:
+  hover: 'Comfort Hover'
+  shoulder: 'Shoulder Follow'
+  head: 'Head Mount'
+  perch_left: 'Left Shoulder'
+  perch_right: 'Right Shoulder'
+
+admin:
+  target-updated: '<green>Updated pet state for <aqua><player></aqua>: <white><detail></white>.'
+
+equipment:
+  slot:
+    main-hand: 'Main Hand'
+    off-hand: 'Off Hand'
+    helmet: 'Helmet'
+    chest-plate: 'Chestplate'
+    leggings: 'Leggings'
+    boots: 'Boots'
+    body: 'Body/Armor'
+    saddle: 'Saddle'
+
+preview:
+  nametag: '<aqua>[Preview] <entity></aqua>'
+  nametag-baby: '<aqua>[Preview] baby <entity></aqua>'
+  showcase-actionbar: '<aqua>[Preview <current>/<total>] <action></aqua>'
+
+action:
+  started: '<green>Triggered pet action <aqua><action></aqua>.'
+  blocked: '<yellow>Action <aqua><action></aqua> was blocked by a higher-priority action.'
+  stopped: '<yellow>Stopped current pet action.'
+  not-found: '<red>Registered action not found: <white><action></white>.'
+  test-started: '<green>Spawned <aqua><entity></aqua> preview for action <yellow><action></yellow> (use <white>/<command> action restore</white> to restore).'
+  test-showcase: '<aqua>Starting action showcase for <white><entity></white> (<yellow><count></yellow> actions).'
+  test-unsupported: '<red>Entity <white><entity></white> is not supported on this server version.'
+  restored: '<green>Exited preview and restored your pet.'
+  list-header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>Actions: <entity> (<archetype>)</gradient> <dark_gray>──────'
+  list-line: '<gray><label>: <items>'
+  list-footer: '<dark_gray>── <gray>Click any action name to preview <dark_gray>──'
+
+list:
+  header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>Loaded Pet Templates (<count>)</gradient> <dark_gray>──────'
+  entry: '<gray>- <aqua><id></aqua> <dark_gray>(<white><entity></white>) <gray>→ <display>'
+
+info:
+  header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>Pet Template: <id></gradient> <dark_gray>──────'
+  line: '<gray><key>: <white><value>'
+  footer: '<dark_gray>──────────────────────────────────'
+
+debug:
+  header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>AetherPets Runtime Status</gradient> <dark_gray>──────'
+  summary: '<gray>Active pets: <aqua><active_pets></aqua> <dark_gray>| <gray>Tracked players: <aqua><tracked_players></aqua> <dark_gray>| <gray>Templates: <white><definitions></white>'
+  footer: '<dark_gray>──────────────────────────────────'
+
+status:
+  enabled: '<green>Enabled'
+  disabled: '<red>Disabled'
+  shown: '<aqua>Shown'
+  hidden: '<gray>Hidden'
+  none: '<gray>None'
+
+ui:
+  pets:
+    title: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>» <white>Pet Wardrobe'
+    entry-selected-lore: '<green>Currently active'
+    entry-available-lore: '<gray>Click to summon'
+    empty-name: '<gray>No unlocked pets'
+    prev-page: '<yellow>Previous'
+    next-page: '<yellow>Next'
+    random-name: '<aqua>Random on Respawn'
+    mode-name: '<light_purple>Cycle Follow Mode'
+    enable-name: '<green>Show / Hide Pet'
+    settings-name: '<gold>Advanced Settings'
+    nickname-name: '<yellow>Nickname & Nametag'
+  settings:
+    title: '<gold>Pet Settings'
+    body: '<gray>Update nickname, select follow mode, or hide other players'' pets.'
+    mode-label: '<aqua>Follow Mode'
+    hide-others: '<yellow>Toggle Hide Others'
+  prompt:
+    rename-title: '<gold>Custom Pet Nickname'
+    rename-label: '<gray>New nickname'
+    submit: '<green>Confirm'
+    cancel: '<red>Cancel'

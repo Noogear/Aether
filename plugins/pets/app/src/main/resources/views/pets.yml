@@ -1,0 +1,132 @@
+id: pets
+mode: container
+title: '<lang:aether.pets.ui.pets.title>'
+options:
+  min-click-delay: 100
+events:
+  open:
+    - 'sound: minecraft:block.chest.open 0.7 1.1'
+  close:
+    - 'sound: minecraft:block.chest.close 0.7 1.0'
+layout:
+  - '#########'
+  - '#.......#'
+  - '#.......#'
+  - '#.......#'
+  - '#.......#'
+  - '<#RMESN#>'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  '.':
+    source: 'pets:unlocked'
+    display:
+      name: '{pet.name}'
+      lore:
+        - '<lang:aether.pets.ui.pets.entry-available-lore>'
+    icons:
+      - condition: '{slot.has_item} == false'
+        display:
+          material: AIR
+      - condition: '{pet.selected} == true'
+        display:
+          name: '{pet.name} <green>✔</green>'
+          lore:
+            - '<lang:aether.pets.ui.pets.entry-selected-lore>'
+          glint: true
+    actions:
+      all:
+        - 'sound: minecraft:ui.button.click 0.8 1.2'
+        - 'player: aetherpets -s set {pet.id}'
+  '<':
+    display:
+      material: ARROW
+      name: '<lang:aether.pets.ui.pets.prev-page> <gray>({page.current}/{page.total})'
+    icons:
+      - condition: '{page.has_prev} == false'
+        display:
+          material: GRAY_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    actions:
+      all:
+        - 'sound: minecraft:ui.button.click 0.8 1.0'
+        - 'page: prev'
+  '>':
+    display:
+      material: ARROW
+      name: '<lang:aether.pets.ui.pets.next-page> <gray>({page.current}/{page.total})'
+    icons:
+      - condition: '{page.has_next} == false'
+        display:
+          material: GRAY_STAINED_GLASS_PANE
+          name: ' '
+          hide-tooltip: true
+    actions:
+      all:
+        - 'sound: minecraft:ui.button.click 0.8 1.0'
+        - 'page: next'
+  R:
+    display:
+      material: ENDER_PEARL
+      name: '<lang:aether.pets.ui.pets.random-name>'
+      lore:
+        - '<gray>%aetherpets_random_status%'
+    icons:
+      - condition: '%aetherpets_random% == true'
+        display:
+          material: ENDER_EYE
+          glint: true
+    actions:
+      all:
+        - 'sound: minecraft:ui.button.click 0.8 1.1'
+        - 'player: aetherpets -s random toggle'
+  M:
+    display:
+      material: FEATHER
+      name: '<lang:aether.pets.ui.pets.mode-name>'
+      lore:
+        - '<gray>%aetherpets_mode_display%'
+    actions:
+      all:
+        - 'sound: minecraft:ui.button.click 0.8 1.2'
+        - 'player: aetherpets -s mode cycle'
+  E:
+    display:
+      material: GRAY_DYE
+      name: '<lang:aether.pets.ui.pets.enable-name>'
+      lore:
+        - '<gray>%aetherpets_enabled_status%'
+    icons:
+      - condition: '%aetherpets_enabled% == true'
+        display:
+          material: LIME_DYE
+          glint: true
+    actions:
+      all:
+        - 'sound: minecraft:ui.button.click 0.8 1.1'
+        - 'player: aetherpets -s toggle'
+  S:
+    display:
+      material: COMPARATOR
+      name: '<lang:aether.pets.ui.pets.settings-name>'
+    actions:
+      all:
+        - 'sound: minecraft:ui.button.click 0.8 1.1'
+        - 'open: pet_settings'
+  N:
+    display:
+      material: NAME_TAG
+      name: '<lang:aether.pets.ui.pets.nickname-name>'
+      lore:
+        - '<gray>%aetherpets_nickname% <dark_gray>(%aetherpets_nametag_status%)'
+    actions:
+      left:
+        - 'prompt: nick;<lang:aether.pets.ui.prompt.rename-title>;<lang:aether.pets.ui.prompt.rename-label>;%aetherpets_nickname_raw%;32'
+        - 'player: aetherpets -s rename {var.nick}'
+      right:
+        - 'sound: minecraft:ui.button.click 0.8 1.1'
+        - 'player: aetherpets -s nametag toggle'

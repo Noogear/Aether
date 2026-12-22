@@ -1,0 +1,158 @@
+package com.aether.pets.app.navigation;
+
+import com.aether.core.contract.HotPath;
+import com.aether.core.contract.ZeroAlloc;
+import com.aether.core.math.FastTrig;
+import com.aether.engine.scene.SceneInterpolation;
+
+/**
+ * Primitive critically damped spring solver keeping render-layer sinusoidal bobbing
+ * strictly separated from physical coordinates used by hitboxes and steering.
+ */
+@HotPath
+public final class SpringMover {
+
+    private static final double DT = 0.05D;
+
+    private final double stiffness;
+    private final double damping;
+    private final double maxSpeed;
+    private final double maxSpeedSq;
+    private final double bobbingAmplitude;
+    private final double bobbingFrequency;
+
+    private double px;
+    private double py;
+    private double pz;
+    private double vx;
+    private double vy;
+    private double vz;
+    private float yaw;
+    private float pitch;
+    private double bobbingFactor = 1.0D;
+
+    public SpringMover(
+            double initialX, double initialY, double initialZ,
+            double stiffness, double damping, double maxSpeed,
+            double bobbingAmplitude, double bobbingFrequency
+    ) {
+        this.px = initialX;
+        this.py = initialY;
+        this.pz = initialZ;
+        this.stiffness = stiffness;
+        this.damping = damping;
+        this.maxSpeed = maxSpeed;
+        this.maxSpeedSq = maxSpeed * maxSpeed;
+        this.bobbingAmplitude = bobbingAmplitude;
+        this.bobbingFrequency = bobbingFrequency;
+    }
+
+    public double x() { return px; }
+    public double y() { return py; }
+    public double z() { return pz; }
+    public double velocityLengthSq() { return vx * vx + vy * vy + vz * vz; }
+    public float yaw() { return yaw; }
+    public float pitch() { return pitch; }
+    public double bobbingFactor() { return bobbingFactor; }
+
+    /** Resets position and clears velocity immediately without interpolation. */
+    @ZeroAlloc
+    public void snapTo(double x, double y, double z, float yaw, float pitch) {
+        this.px = x;
+        this.py = y;
+        this.pz = z;
+        this.vx = 0.0D;
+        this.vy = 0.0D;
+        this.vz = 0.0D;
+        this.yaw = SceneInterpolation.normalizeAngle(yaw);
+        this.pitch = clampPitch(pitch);
+    }
+
+    /** Advances spring physics by one 50ms tick using primitive scalars. */
+    @ZeroAlloc
+    public void step(
+            double targetX, double targetY, double targetZ,
+            double steerX, double steerY, double steerZ,
+            float desiredYaw, float desiredPitch
+    ) {
+        double dx = targetX - px;
+        double dy = targetY - py;
+        double dz = targetZ - pz;
+        double distSq = dx * dx + dy * dy + dz * dz;
+        double velSq = vx * vx + vy * vy + vz * vz;
+        double steerSq = steerX * steerX + steerY * steerY + steerZ * steerZ;
+        if (distSq < 1.0e-5D && velSq < 1.0e-5D && steerSq < 1.0e-5D) {
+            vx = 0.0D;
+            vy = 0.0D;
+            vz = 0.0D;
+        } else {
+            double ax = dx * stiffness + steerX - vx * damping;
+            double ay = dy * stiffness + steerY - vy * damping;
+            double az = dz * stiffness + steerZ - vz * damping;
+            double nvx = vx + ax * DT;
+            double nvy = vy + ay * DT;
+            double nvz = vz + az * DT;
+            double newVelSq = nvx * nvx + nvy * nvy + nvz * nvz;
+            if (newVelSq > maxSpeedSq && newVelSq > 1.0e-12D) {
+                double scale = maxSpeed / Math.sqrt(newVelSq);
+                nvx *= scale;
+                nvy *= scale;
+                nvz *= scale;
+            }
+            vx = nvx;
+            vy = nvy;
+            vz = nvz;
+            px += nvx * DT;
+            py += nvy * DT;
+            pz += nvz * DT;
+        }
+        float yawDiff = SceneInterpolation.angleDelta(this.yaw, desiredYaw);
+        this.yaw = SceneInterpolation.normalizeAngle(this.yaw + yawDiff * 0.35F);
+        this.pitch = clampPitch(this.pitch + (clampPitch(desiredPitch) - this.pitch) * 0.35F);
+    }
+
+    /** Writes the visual render coordinates (physics + smoothed breathing bobbing + action offset). */
+    @ZeroAlloc
+    public void computeRenderPosition(
+            long tick, int phaseSeed, double offX, double offY, double offZ,
+            boolean suppressBobbing, double[] outXyz
+    ) {
+        bobbingFactor = suppressBobbing
+                ? Math.max(0.0D, bobbingFactor - 0.2D)
+                : Math.min(1.0D, bobbingFactor + 0.2D);
+        double bobbingY = bobbingAmplitude * bobbingFactor * FastTrig.sin(bobbingFrequency * (tick + phaseSeed));
+        outXyz[0] = px + offX;
+        outXyz[1] = py + bobbingY + offY;
+        outXyz[2] = pz + offZ;
+    }
+
+    /** Computes Minecraft yaw degrees pointing horizontally from source toward target. */
+    @ZeroAlloc
+    public static float computeYawTo(double fromX, double fromZ, double toX, double toZ) {
+        double dx = toX - fromX;
+        double dz = toZ - fromZ;
+        if (dx * dx + dz * dz < 1.0e-6D) {
+            return 0.0F;
+        }
+        return (float) -Math.toDegrees(Math.atan2(dx, dz));
+    }
+
+    /** Computes clamped Minecraft pitch degrees pointing from source toward target. */
+    @ZeroAlloc
+    public static float computePitchTo(
+            double fromX, double fromY, double fromZ, double toX, double toY, double toZ
+    ) {
+        double dx = toX - fromX;
+        double dy = toY - fromY;
+        double dz = toZ - fromZ;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        if (horiz < 1.0e-6D) {
+            return dy >= 0.0D ? -60.0F : 60.0F;
+        }
+        return clampPitch((float) Math.toDegrees(Math.atan2(-dy, horiz)));
+    }
+
+    private static float clampPitch(float pitch) {
+        return Math.max(-60.0F, Math.min(60.0F, pitch));
+    }
+}

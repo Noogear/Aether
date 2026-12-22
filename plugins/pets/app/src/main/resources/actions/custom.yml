@@ -1,0 +1,40 @@
+################################################################
+#                     服主自定义动作脚本示例                     #
+#  使用说明：                                                   #
+#  1) 可直接在本文件新增动作，或在 actions/ 目录新建任意 .yml    #
+#     文件（除 triggers.yml 外均会自动加载，同 ID 后者覆盖前者） #
+#  2) extends：继承任意内置动作并微调音效/粒子/时长（timeline    #
+#     按 tick 合并，其余配置项直接覆写）                         #
+#  3) type: expr 数学公式轨迹：                                  #
+#     - 位移单位为格：right(右) / up(上) / forward(前)           #
+#     - 旋转单位为度：yaw(水平偏航) / pitch(俯仰角)              #
+#     - 可配合 fade-in / fade-out（tick）与 from / to 控制过渡   #
+#     - 可用变量：t(当前tick), p(进度 0~1), env(平滑包络 0~1),   #
+#       PI, TAU                                                  #
+#     - 常用函数：sin, cos, abs, min, max, clamp, smoothstep,    #
+#       sqrt                                                     #
+#  4) 保存后执行 /apets reload 热重载，用                        #
+#     /apets action test <实体> <动作名> 预览效果，              #
+#     再在 triggers.yml 中绑定到待机/交互/反应/物种入口即可生效  #
+################################################################
+
+actions:
+  custom_star_vortex:
+    category: EMOTE
+    description: '双叶玫瑰线星芒漩涡（数学表达式示例动作）'
+    duration: 48
+    timeline:
+      0:
+        - 'sound block.amethyst_block.chime 0.75 1.4'
+      24:
+        - 'particle end_rod 0,0.55,0 count=6 spread=0.25'
+    repeat:
+      - every: 3
+        do: 'particle end_rod 0,0.35,0 count=1 spread=0.06'
+    motion:
+      - type: expr
+        right: 'cos(p * TAU * 2) * (0.28 + 0.14 * sin(p * TAU)) * env'
+        up: 'sin(p * PI) * 0.55'
+        forward: 'sin(p * TAU * 2) * (0.28 + 0.14 * sin(p * TAU)) * env'
+        yaw: 'p * 720'
+        pitch: 'sin(p * TAU * 2) * -18 * env'

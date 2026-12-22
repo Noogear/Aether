@@ -27,7 +27,9 @@ final class NativeEntityModifiers {
     private static final float BABY_DIMENSION_SCALE = 0.5F;
     private static final byte BLAZE_ON_FIRE_BIT = 0x01;
 
-    private static final EntityDataAccessor<Byte> BLAZE_DATA_FLAGS = resolveBlazeFlagsAccessor();
+    private static final class BlazeHolder {
+        static final EntityDataAccessor<Byte> DATA_FLAGS = resolveBlazeFlagsAccessor();
+    }
 
     private NativeEntityModifiers() {}
 
@@ -43,9 +45,11 @@ final class NativeEntityModifiers {
     }
 
     static Consumer<Entity> pose(Pose pose) {
-        net.minecraft.world.entity.Pose nmsPose = NativeEntityAccessors.toNmsPose(Objects.requireNonNull(pose, "pose"));
+        Objects.requireNonNull(pose, "pose");
         return entity -> {
-            if (entity instanceof CraftEntity craft) craft.getHandle().setPose(nmsPose);
+            if (entity instanceof CraftEntity craft) {
+                craft.getHandle().setPose(NativeEntityAccessors.toNmsPose(pose));
+            }
         };
     }
 
@@ -62,9 +66,9 @@ final class NativeEntityModifiers {
     static Consumer<Entity> blazeCharged(boolean charged) {
         return entity -> {
             if (entity instanceof CraftEntity craft && craft.getHandle() instanceof Blaze blaze) {
-                byte current = blaze.getEntityData().get(BLAZE_DATA_FLAGS);
+                byte current = blaze.getEntityData().get(BlazeHolder.DATA_FLAGS);
                 byte next = charged ? (byte) (current | BLAZE_ON_FIRE_BIT) : (byte) (current & ~BLAZE_ON_FIRE_BIT);
-                if (next != current) blaze.getEntityData().set(BLAZE_DATA_FLAGS, next);
+                if (next != current) blaze.getEntityData().set(BlazeHolder.DATA_FLAGS, next);
             }
         };
     }
@@ -78,18 +82,16 @@ final class NativeEntityModifiers {
     }
 
     static Consumer<Entity> armadilloState(org.bukkit.entity.Armadillo.State state) {
-        Armadillo.ArmadilloState nmsState = Armadillo.ArmadilloState.valueOf(
-                Objects.requireNonNull(state, "state").name()
-        );
+        Objects.requireNonNull(state, "state");
         return entity -> {
             if (entity instanceof CraftEntity craft && craft.getHandle() instanceof Armadillo armadillo) {
-                armadillo.switchToState(nmsState);
+                armadillo.switchToState(Armadillo.ArmadilloState.valueOf(state.name()));
             }
         };
     }
 
     static EntityDataAccessor<Byte> blazeDataFlagsAccessor() {
-        return BLAZE_DATA_FLAGS;
+        return BlazeHolder.DATA_FLAGS;
     }
 
     @SuppressWarnings("unchecked")

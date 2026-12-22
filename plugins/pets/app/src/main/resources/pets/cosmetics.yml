@@ -1,0 +1,66 @@
+pets:
+  alex:
+    display-name: '<green>迷你艾利克斯</green>'
+    permission: 'aetherpets.pet.alex'
+    appearance:
+      type: armor_stand
+      entity: armor_stand
+      visible: true
+      small: true
+      arms: true
+      scale: 0.55
+      equipment:
+        head:
+          material: PLAYER_HEAD
+          skull-texture: 'e3RleHR1cmVzOntTS0lOOnt1cmw6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvNDJjOWQ0ODUxMTUwNzllMzdjMWNlZjMyNDQ2YzM3NjE1MWJhNGYxYzJhZDlmYTQ2Zjk5MmY1NDQ4Njk2ZTNiNyJ9fX0='
+        chest:
+          material: LEATHER_CHESTPLATE
+          color: '7EB173'
+        legs:
+          material: LEATHER_LEGGINGS
+        feet:
+          material: LEATHER_BOOTS
+          color: '4F4F4F'
+        mainHand:
+          material: DIAMOND_PICKAXE
+    menu-item:
+      material: PLAYER_HEAD
+      name: '<green>迷你艾利克斯</green>'
+      skull-texture: 'e3RleHR1cmVzOntTS0lOOnt1cmw6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvNDJjOWQ0ODUxMTUwNzllMzdjMWNlZjMyNDQ2YzM3NjE1MWJhNGYxYzJhZDlmYTQ2Zjk5MmY1NDQ4Njk2ZTNiNyJ9fX0='
+    actions:
+      idle:
+        - idle_look_around
+        - idle_curious_look
+
+  mini_me:
+    display-name: '<light_purple>镜像分身</light_purple>'
+    permission: 'aetherpets.pet.mini_me'
+    appearance:
+      type: player
+      entity: player
+      skin: mirror
+      scale: 0.48
+    menu-item:
+      material: PLAYER_HEAD
+      name: '<light_purple>镜像分身</light_purple>'
+      skull-source: mirror
+    actions:
+      idle:
+        - idle_look_around
+        - idle_orbit
+        - idle_figure_eight
+
+  floating_crystal:
+    display-name: '<gradient:#67e8f9:#a855f7>以太浮晶</gradient>'
+    permission: 'aetherpets.pet.floating_crystal'
+    appearance:
+      type: item_display
+      entity: item_display
+      scale: 0.65
+    menu-item:
+      material: AMETHYST_CLUSTER
+      name: '<light_purple>以太浮晶</light_purple>'
+    actions:
+      idle:
+        - idle_orbit
+        - idle_figure_eight

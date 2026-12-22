@@ -1,0 +1,26 @@
+name: AetherPets
+version: '${version}'
+main: com.aether.pets.app.AetherPetsPlugin
+api-version: '26.3'
+folia-supported: true
+description: 'Aether V3 Headless-First Floating 3D Virtual Pets Plugin'
+authors:
+  - Aether
+dependencies:
+  server:
+    AetherLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    PlaceholderAPI:
+      load: BEFORE
+      required: false
+    SkinsRestorer:
+      load: BEFORE
+      required: false
+    LuckPerms:
+      load: BEFORE
+      required: false
+    CraftEngine:
+      load: BEFORE
+      required: false

@@ -1,0 +1,125 @@
+prefix: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>»</dark_gray> '
+
+common:
+  no-permission: '<red>你没有权限执行此操作。'
+  player-only: '<red>该命令仅限玩家在游戏内执行。'
+  invalid-player: '<red>找不到在线玩家 <white><player></white>。'
+  reload-success: '<green>配置、语言与宠物模板已 <aqua>重载完成</aqua>（共 <yellow><count></yellow> 个宠物）。'
+  reload-partial-failure: '<yellow>部分配置存在错误，已自动回滚保留先前有效快照。'
+  save-started: '<gray>正在后台保存玩家宠物数据...'
+  save-finished: '<green>保存完成，本次共提交 <yellow><count></yellow> 条变更数据。'
+
+pet:
+  not-found: '<red>未找到名为 <white><pet></white> 的宠物模板。'
+  no-permission: '<red>你尚未解锁宠物 <white><pet></white>。'
+  switched: '<green>已召唤宠物 <aqua><pet_name></aqua> <dark_gray>(<gray><pet></gray>)</dark_gray>。'
+  enabled: '<green>你的浮空宠物已 <aqua>开启</aqua>。'
+  disabled: '<yellow>你的浮空宠物已 <gold>隐藏</gold>。'
+  world-blacklisted: '<red>当前所在世界 <white><world></white> 已禁止宠物出现。'
+  renamed: '<green>宠物昵称已设置为 <white><nickname></white>。'
+  rename-cleared: '<gray>已清除自定义宠物昵称。'
+  rename-too-short: '<red>昵称过短，至少需要 <yellow><min></yellow> 个字符。'
+  rename-too-long: '<red>昵称长度超出限制，最多允许 <yellow><max></yellow> 个字符。'
+  rename-invalid-chars: '<red>昵称包含不允许的字符。'
+  rename-blocked-word: '<red>昵称包含受限制的敏感词，请重新输入。'
+  rename-cooldown: '<yellow>改名操作冷却中，请等待 <white><seconds></white> 秒后再试。'
+  nametag-shown: '<green>宠物头顶名牌已 <aqua>显示</aqua>。'
+  nametag-hidden: '<yellow>宠物头顶名牌已 <gray>隐藏</gray>。'
+  random-enabled: '<aqua>复活随机切换宠物已 <green>开启</green>。'
+  random-disabled: '<gray>复活随机切换宠物已 <yellow>关闭</yellow>。'
+  mode-changed: '<green>宠物姿态已切换为 <aqua><mode></aqua>。'
+  mode-invalid: '<red>未知的宠物姿态: <white><mode></white>（可选: hover, shoulder, head, perch_left, perch_right）。'
+  hide-others-enabled: '<yellow>已开启 <gold>隐藏他人宠物</gold>。'
+  hide-others-disabled: '<green>已恢复显示 <aqua>他人宠物</aqua>。'
+  no-active: '<red>你当前没有正在激活的宠物。'
+  menus-disabled: '<yellow>内置宠物菜单已关闭，请直接使用命令或外部菜单。'
+  prompt-rename: '<aqua>请输入新的宠物昵称（留空或点击取消以放弃）：'
+  rename-cancelled: '<gray>已取消宠物昵称修改。'
+  equipped: '<green>已为宠物装备 <aqua><item></aqua>（槽位 <white><slot></white>）。'
+  equip-cleared: '<yellow>已卸下宠物的全部自定义穿戴装备。'
+  equip-unsupported: '<red>当前宠物模型不支持穿戴此物品。'
+  equip-blocked: '<red>服务器禁止将此物品穿戴到宠物身上。'
+
+mode:
+  hover: '舒适悬停'
+  shoulder: '肩侧伴飞'
+  head: '顶头挂载'
+  perch_left: '左肩栖息'
+  perch_right: '右肩栖息'
+
+admin:
+  target-updated: '<green>已更新玩家 <aqua><player></aqua> 的宠物状态: <white><detail></white>。'
+
+equipment:
+  slot:
+    main-hand: '主手'
+    off-hand: '副手'
+    helmet: '头盔'
+    chest-plate: '胸甲'
+    leggings: '护腿'
+    boots: '靴子'
+    body: '身体/鞍具'
+    saddle: '鞍具'
+
+preview:
+  nametag: '<aqua>[预览] <entity></aqua>'
+  nametag-baby: '<aqua>[预览] baby <entity></aqua>'
+  showcase-actionbar: '<aqua>[预览动作 <current>/<total>] <action></aqua>'
+
+action:
+  started: '<green>已触发宠物动作 <aqua><action></aqua>。'
+  blocked: '<yellow>动作 <aqua><action></aqua> 被更高优先级的动作阻止。'
+  stopped: '<yellow>已停止当前正在执行的宠物动作。'
+  not-found: '<red>未找到名为 <white><action></white> 的已注册动作。'
+  test-started: '<green>已生成 <aqua><entity></aqua> 临时预览，正在测试动作 <yellow><action></yellow>（使用 <white>/<command> action restore</white> 恢复）。'
+  test-showcase: '<aqua>开始顺序演示 <white><entity></white> 的全部可执行动作（共 <yellow><count></yellow> 个）。'
+  test-unsupported: '<red>实体 <white><entity></white> 在当前服务端版本不受支持。'
+  restored: '<green>已退出临时动作预览并恢复原本的宠物。'
+  list-header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>动作列表: <entity> (<archetype>)</gradient> <dark_gray>──────'
+  list-line: '<gray><label>: <items>'
+  list-footer: '<dark_gray>── <gray>点击任意动作名即可直接在当前/预览宠物上试播 <dark_gray>──'
+
+list:
+  header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>已加载宠物模板 (<count>)</gradient> <dark_gray>──────'
+  entry: '<gray>- <aqua><id></aqua> <dark_gray>(<white><entity></white>) <gray>→ <display>'
+
+info:
+  header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>宠物模板详情: <id></gradient> <dark_gray>──────'
+  line: '<gray><key>: <white><value>'
+  footer: '<dark_gray>──────────────────────────────────'
+
+debug:
+  header: '<dark_gray>────── <gradient:#38bdf8:#c084fc>AetherPets 运行状态</gradient> <dark_gray>──────'
+  summary: '<gray>活跃宠物: <aqua><active_pets></aqua> <dark_gray>| <gray>追踪玩家: <aqua><tracked_players></aqua> <dark_gray>| <gray>模板数: <white><definitions></white>'
+  footer: '<dark_gray>──────────────────────────────────'
+
+status:
+  enabled: '<green>已开启'
+  disabled: '<red>已关闭'
+  shown: '<aqua>显示'
+  hidden: '<gray>隐藏'
+  none: '<gray>无'
+
+ui:
+  pets:
+    title: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>» <white>宠物仓库'
+    entry-selected-lore: '<green>当前使用中'
+    entry-available-lore: '<gray>点击召唤此宠物'
+    empty-name: '<gray>暂无已解锁的宠物'
+    prev-page: '<yellow>上一页'
+    next-page: '<yellow>下一页'
+    random-name: '<aqua>复活随机宠物'
+    mode-name: '<light_purple>切换跟随姿态'
+    enable-name: '<green>显示/隐藏宠物'
+    settings-name: '<gold>高级设置'
+    nickname-name: '<yellow>昵称与名牌'
+  settings:
+    title: '<gold>宠物高级设置'
+    body: '<gray>修改昵称、切换跟随姿态或隐藏他人宠物。'
+    mode-label: '<aqua>跟随姿态'
+    hide-others: '<yellow>切换隐藏他人宠物'
+  prompt:
+    rename-title: '<gold>自定义宠物昵称'
+    rename-label: '<gray>新昵称'
+    submit: '<green>确认'
+    cancel: '<red>取消'

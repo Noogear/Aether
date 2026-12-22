@@ -1,6 +1,9 @@
 package com.aether.engine.particle;
 
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.YamlLoader;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.math.FastTrig;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.protocol.PacketTransport;
@@ -28,7 +31,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -214,6 +220,76 @@ final class ParticleFxOptimizationTest {
                 cloud.close();
                 cloud.close(); // idempotent
                 assertTrue(cloud.isClosed());
+            }
+        }
+    }
+
+    @Test
+    void parametricTrajectorySupportsFastTrigYawRotationYamlCodecAndAsyncBaking() throws Exception {
+        ParametricParticleSpec orbit = ParametricParticleSpec.compile(
+                "fcos(p * tau + t) * r", "p * 0.5", "fsin(p * tau + t) * r", 6.0D, true
+        );
+        ParametricParticleSpec.Frame frame = ParametricParticleSpec.Frame.at(10.0D, 64.0D, -5.0D, 0.25D, 2.0D);
+        List<double[]> loopPoints = new ArrayList<>();
+        ParticleGeometry.emitParametricPoints(frame, 8, orbit, (x, y, z) -> loopPoints.add(new double[]{x, y, z}));
+        assertEquals(8, loopPoints.size());
+        for (int i = 0; i < 8; i++) {
+            double p = i / 8.0D;
+            double angle = p * Math.PI * 2.0D + 0.25D;
+            assertEquals(10.0D + FastTrig.cos(angle) * 2.0D, loopPoints.get(i)[0], 1e-12D);
+            assertEquals(64.0D + p * 0.5D, loopPoints.get(i)[1], 1e-12D);
+            assertEquals(-5.0D + FastTrig.sin(angle) * 2.0D, loopPoints.get(i)[2], 1e-12D);
+        }
+
+        ParametricParticleSpec line = ParametricParticleSpec.compile("p * 2", "0", "0", 3.0D, false);
+        ParametricParticleSpec.Frame rotated = ParametricParticleSpec.Frame.oriented(
+                0.0D, 70.0D, 0.0D, Math.PI * 0.5D, 0.0D, 1.0D
+        );
+        List<double[]> openPoints = new ArrayList<>();
+        ParticleGeometry.emitParametricPoints(rotated, 3, line, (x, y, z) -> openPoints.add(new double[]{x, y, z}));
+        assertEquals(3, openPoints.size());
+        assertEquals(0.0D, openPoints.get(2)[0], 1e-3D);
+        assertEquals(2.0D, openPoints.get(2)[2], 1e-3D);
+
+        assertThrows(IllegalArgumentException.class, () -> ParametricParticleSpec.compile("bad_var + 1", "0", "0"));
+
+        ConfigDiagnostics okDiag = new ConfigDiagnostics();
+        ParametricParticleSpec decoded = ParametricParticleSpec.codec()
+                .decode(YamlLoader.parseString("x: \"fcos(p * tau) * r\"\nz: \"fsin(p * tau) * r\"\nmax-extent: 5.0\nclosed-loop: true"), okDiag);
+        assertFalse(okDiag.hasErrors(), okDiag::formatReport);
+        assertNotNull(decoded);
+        assertTrue(decoded.closedLoop());
+
+        ConfigDiagnostics badDiag = new ConfigDiagnostics();
+        assertNull(ParametricParticleSpec.codec().decode(YamlLoader.parseString("x: \"foo + 1\""), badDiag));
+        assertTrue(badDiag.hasErrors());
+
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-param", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+            loops.startAll();
+            ParticleFx fx = new ParticleFx(new PacketTransport(loops, ingress), spatial);
+            ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
+            UUID worldId = UUID.randomUUID();
+            UUID viewerId = UUID.randomUUID();
+            EngineInternals.spatialOf(spatial).packetObserver()
+                    .onPlayerPose(viewerId, stubPlayer(viewerId), null, worldId, 10.0, 64.0, -5.0, 0.0F, 0.0F, true);
+
+            CountDownLatch asyncLatch = new CountDownLatch(2);
+            fx.parametricAsync(worldId, frame, 12, orbit, flame, p -> {
+                asyncLatch.countDown();
+                return false;
+            });
+            fx.parametricLodAsync(worldId, frame, 12, orbit, flame, ParticleFx.LodPolicy.DEFAULT, p -> {
+                asyncLatch.countDown();
+                return false;
+            });
+            assertTrue(asyncLatch.await(3, TimeUnit.SECONDS));
+
+            try (BakedParticleShape baked = fx.bakeParametric(frame, 10, orbit, flame)) {
+                assertEquals(10, baked.pointCount());
+                assertEquals(36.0D, baked.viewRadius(), 0.0D);
             }
         }
     }

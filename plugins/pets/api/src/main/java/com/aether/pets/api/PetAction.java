@@ -1,0 +1,72 @@
+package com.aether.pets.api;
+
+import org.bukkit.entity.EntityType;
+
+/**
+ * Extension contract for scripted or native pet choreography actions.
+ */
+public interface PetAction {
+
+    /** Priority buckets controlling action preemption order. */
+    enum Category {
+        IDLE(10),
+        REACTION(15),
+        APPEARANCE(20),
+        EMOTE(30),
+        COMBAT(40);
+
+        private final int priority;
+
+        Category(int priority) {
+            this.priority = priority;
+        }
+
+        public int priority() {
+            return priority;
+        }
+    }
+
+    /** Result returned when attempting to play an action on an active pet. */
+    enum Result {
+        STARTED,
+        BLOCKED,
+        NOT_FOUND,
+        UNSUPPORTED
+    }
+
+    /** Termination reason supplied to {@link #onEnd(Context, StopReason)}. */
+    enum StopReason {
+        COMPLETED,
+        PREEMPTED,
+        OWNER_MOVED,
+        CANCELLED,
+        DESPAWNED
+    }
+
+    /** Per-tick execution view passed to action lifecycle hooks. */
+    interface Context {
+        ActivePet pet();
+
+        int tick();
+
+        int durationTicks();
+
+        double progress();
+    }
+
+    String id();
+
+    Category category();
+
+    int durationTicks();
+
+    default boolean supports(EntityType entityType) {
+        return true;
+    }
+
+    default void onStart(Context ctx) {}
+
+    void onTick(Context ctx);
+
+    default void onEnd(Context ctx, StopReason reason) {}
+}

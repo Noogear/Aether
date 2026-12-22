@@ -16,40 +16,54 @@ import static java.lang.constant.ConstantDescs.CD_double;
  */
 enum FormulaFn {
 
-    ABS(1, 1, 2, true, "abs", true),
-    ROUND(1, 1, 2, true, "roundHalfUp", false),
-    CEIL(1, 1, 2, true, "ceil", true),
-    FLOOR(1, 1, 2, true, "floor", true),
-    SQRT(1, 1, 6, true, "sqrt", true),
-    CBRT(1, 1, 8, true, "cbrt", true),
-    SIN(1, 1, 12, true, "sin", true),
-    COS(1, 1, 12, true, "cos", true),
-    TAN(1, 1, 12, true, "tan", true),
-    ASIN(1, 1, 12, true, "asin", true),
-    ACOS(1, 1, 12, true, "acos", true),
-    ATAN(1, 1, 12, true, "atan", true),
-    SINH(1, 1, 12, true, "sinh", true),
-    COSH(1, 1, 12, true, "cosh", true),
-    TANH(1, 1, 12, true, "tanh", true),
-    LN(1, 1, 12, true, "log", true),
-    LOG10(1, 1, 12, true, "log10", true),
-    LOG2(1, 1, 12, true, "log2", false),
-    LOG(1, 2, 12, true, "logBase", false),
-    EXP(1, 1, 12, true, "exp", true),
-    SIGN(1, 1, 2, true, "signum", true),
-    SATURATE(1, 1, 2, true, "saturate", false),
-    POW(2, 2, 12, true, "pow", true),
-    MIN(2, 2, 2, true, "min", true),
-    MAX(2, 2, 2, true, "max", true),
-    STEP(2, 2, 2, true, "step", false),
-    CLAMP(3, 3, 3, true, "clamp", false),
-    LERP(3, 3, 2, true, "lerp", false),
-    SMOOTHSTEP(1, 3, 6, true, "smoothstep", false),
-    MAP(5, 5, 5, true, "map", false),
-    RAND(0, 2, 8, false, "rand0", false);
+    ABS(1, 1, 2, true, "abs", Owner.MATH),
+    ROUND(1, 1, 2, true, "roundHalfUp", Owner.RUNTIME),
+    CEIL(1, 1, 2, true, "ceil", Owner.MATH),
+    FLOOR(1, 1, 2, true, "floor", Owner.MATH),
+    SQRT(1, 1, 6, true, "sqrt", Owner.MATH),
+    CBRT(1, 1, 8, true, "cbrt", Owner.MATH),
+    SIN(1, 1, 12, true, "sin", Owner.MATH),
+    COS(1, 1, 12, true, "cos", Owner.MATH),
+    FSIN(1, 1, 3, true, "sin", Owner.FAST_TRIG),
+    FCOS(1, 1, 3, true, "cos", Owner.FAST_TRIG),
+    TAN(1, 1, 12, true, "tan", Owner.MATH),
+    ASIN(1, 1, 12, true, "asin", Owner.MATH),
+    ACOS(1, 1, 12, true, "acos", Owner.MATH),
+    ATAN(1, 1, 12, true, "atan", Owner.MATH),
+    SINH(1, 1, 12, true, "sinh", Owner.MATH),
+    COSH(1, 1, 12, true, "cosh", Owner.MATH),
+    TANH(1, 1, 12, true, "tanh", Owner.MATH),
+    LN(1, 1, 12, true, "log", Owner.MATH),
+    LOG10(1, 1, 12, true, "log10", Owner.MATH),
+    LOG2(1, 1, 12, true, "log2", Owner.RUNTIME),
+    LOG(1, 2, 12, true, "logBase", Owner.RUNTIME),
+    EXP(1, 1, 12, true, "exp", Owner.MATH),
+    SIGN(1, 1, 2, true, "signum", Owner.MATH),
+    SATURATE(1, 1, 2, true, "saturate", Owner.RUNTIME),
+    POW(2, 2, 12, true, "pow", Owner.MATH),
+    MIN(2, 2, 2, true, "min", Owner.MATH),
+    MAX(2, 2, 2, true, "max", Owner.MATH),
+    STEP(2, 2, 2, true, "step", Owner.RUNTIME),
+    CLAMP(3, 3, 3, true, "clamp", Owner.RUNTIME),
+    LERP(3, 3, 2, true, "lerp", Owner.RUNTIME),
+    SMOOTHSTEP(1, 3, 6, true, "smoothstep", Owner.RUNTIME),
+    MAP(5, 5, 5, true, "map", Owner.RUNTIME),
+    RAND(0, 2, 8, false, "rand0", Owner.RUNTIME);
 
-    static final ClassDesc CD_MATH = ClassDesc.of(Math.class.getName());
-    static final ClassDesc CD_RUNTIME = ClassDesc.of(FormulaMath.class.getName());
+    private enum Owner {
+        MATH(ClassDesc.of(Math.class.getName())),
+        RUNTIME(ClassDesc.of(FormulaMath.class.getName())),
+        FAST_TRIG(ClassDesc.of(FastTrig.class.getName()));
+
+        final ClassDesc desc;
+
+        Owner(ClassDesc desc) {
+            this.desc = desc;
+        }
+    }
+
+    static final ClassDesc CD_MATH = Owner.MATH.desc;
+    static final ClassDesc CD_RUNTIME = Owner.RUNTIME.desc;
     private static final MethodTypeDesc MTD_D0 = MethodTypeDesc.of(CD_double);
     private static final MethodTypeDesc MTD_D1 = MethodTypeDesc.of(CD_double, CD_double);
     private static final MethodTypeDesc MTD_D2 = MethodTypeDesc.of(CD_double, CD_double, CD_double);
@@ -65,15 +79,15 @@ enum FormulaFn {
     private final int cost;
     private final boolean foldable;
     private final String targetMethod;
-    private final boolean javaMath;
+    private final Owner owner;
 
-    FormulaFn(int minArity, int maxArity, int cost, boolean foldable, String targetMethod, boolean javaMath) {
+    FormulaFn(int minArity, int maxArity, int cost, boolean foldable, String targetMethod, Owner owner) {
         this.minArity = minArity;
         this.maxArity = maxArity;
         this.cost = cost;
         this.foldable = foldable;
         this.targetMethod = targetMethod;
-        this.javaMath = javaMath;
+        this.owner = owner;
     }
 
     private static Map<String, FormulaFn> buildLookup() {
@@ -128,6 +142,8 @@ enum FormulaFn {
             case CBRT -> Math.cbrt(a);
             case SIN -> Math.sin(a);
             case COS -> Math.cos(a);
+            case FSIN -> FastTrig.sin(a);
+            case FCOS -> FastTrig.cos(a);
             case TAN -> Math.tan(a);
             case ASIN -> Math.asin(a);
             case ACOS -> Math.acos(a);
@@ -186,8 +202,7 @@ enum FormulaFn {
             emitRand(cb, argCount);
             return;
         }
-        ClassDesc owner = javaMath ? CD_MATH : CD_RUNTIME;
-        cb.invokestatic(owner, targetMethod, descriptorFor(argCount));
+        cb.invokestatic(owner.desc, targetMethod, descriptorFor(argCount));
     }
 
     private static void emitRand(CodeBuilder cb, int argCount) {

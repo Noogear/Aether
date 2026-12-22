@@ -1,0 +1,950 @@
+################################################################
+#                      各物种招牌专属动作集                      #
+#  包含各生物专属的特色演出，结合移动轨迹、原版音效与粒子效果    #
+#                                                              #
+#  说明：                                                       #
+#  - entities：限制该动作仅对指定生物类型生效，避免误用于其他生物 #
+#  - trait / status：触发对应生物的原版特色表现（如起舞/缩壳等）  #
+#  - 新增自定义物种动作后，可在 triggers.yml 的 species-routes   #
+#    中绑定到 special 或任意联动入口，执行 /apets reload 生效    #
+################################################################
+
+actions:
+  allay_dance:
+    category: EMOTE
+    description: '悦灵八字悬停音符起舞'
+    duration: 80
+    entities: [allay]
+    timeline:
+      0:
+        - 'trait allay_dancing'
+        - 'sound entity.allay.ambient_with_item 0.7 1.2'
+    repeat:
+      - every: 8
+        do: 'particle note 0,0.5,0 count=1 spread=0.3'
+    motion:
+      - type: figure_eight
+        width: 0.35
+        depth: 0.22
+        bob: 0.14
+        fade-in: 8
+        fade-out: 8
+
+  armadillo_roll:
+    category: EMOTE
+    description: '犰狳缩壳紧绷后滚翻回弹'
+    duration: 70
+    suppress-bobbing: true
+    entities: [armadillo]
+    timeline:
+      0:
+        - 'trait armadillo_state=ROLLING'
+        - 'sound entity.armadillo.roll 0.7 1.1'
+      15:
+        - 'trait armadillo_state=SCARED'
+      55:
+        - 'trait armadillo_state=UNROLLING'
+        - 'sound entity.armadillo.unroll_start 0.65 1.1'
+    motion:
+      - type: offset
+        from: 15
+        to: 55
+        up: -0.16
+        fade-in: 5
+        fade-out: 5
+      - type: spin
+        from: 20
+        to: 48
+        turns: 1.0
+        pitch: 32.0
+
+  wolf_shake:
+    category: EMOTE
+    description: '小狼甩干水花高频颤抖'
+    duration: 28
+    entities: [wolf]
+    timeline:
+      0:
+        - 'status WOLF_SHAKE'
+        - 'sound entity.wolf.shake 0.8 1.15'
+    repeat:
+      - every: 4
+        do: 'particle splash 0,0.25,0 count=3 spread=0.25'
+    motion:
+      - type: shiver
+        right: 0.04
+        yaw: 24.0
+        interval: 1
+        fade-in: 3
+        fade-out: 4
+
+  cat_stretch:
+    category: EMOTE
+    description: '猫咪伏地伸懒腰打呼噜'
+    duration: 60
+    suppress-bobbing: true
+    entities: [cat]
+    timeline:
+      0:
+        - 'trait cat_stretch'
+        - 'sound entity.cat.purr 0.85 1.1'
+        - 'particle heart 0,0.3,0 count=2 spread=0.2'
+    motion:
+      - type: offset
+        up: -0.18
+        forward: 0.12
+        pitch: -12.0
+        fade-in: 8
+        fade-out: 8
+
+  fox_pounce:
+    category: EMOTE
+    description: '狐狸歪头蓄力伏击高跃飞扑'
+    duration: 36
+    entities: [fox]
+    timeline:
+      0:
+        - 'trait fox_flags=INTERESTED'
+      15:
+        - 'trait fox_flags=POUNCING'
+        - 'sound entity.fox.ambient 0.7 1.2'
+        - 'particle cloud 0,0.05,-0.15 count=4 spread=0.15'
+    motion:
+      - type: offset
+        from: 0
+        to: 16
+        up: -0.10
+        forward: -0.12
+        pitch: 12.0
+        fade-in: 8
+        fade-out: 4
+      - type: lunge
+        from: 15
+        to: 36
+        height: 0.65
+        forward: 0.48
+        pitch: -14.0
+
+  warden_roar:
+    category: EMOTE
+    description: '监守者蓄力震颤后轰出音波咆哮'
+    duration: 45
+    entities: [warden]
+    timeline:
+      0:
+        - 'pose ROARING'
+        - 'status WARDEN_TENDRIL'
+        - 'sound entity.warden.sonic_charge 0.6 1.2'
+      14:
+        - 'status WARDEN_SONIC'
+        - 'sound entity.warden.sonic_boom 0.45 1.25'
+        - 'particle sonic_boom 0,0.45,0.85 count=1 spread=0'
+    motion:
+      - type: shiver
+        from: 0
+        to: 14
+        right: 0.04
+        interval: 1
+        fade-in: 3
+        fade-out: 2
+      - type: lunge
+        from: 14
+        to: 28
+        forward: -0.18
+        height: 0.08
+        pitch: -20.0
+
+  bee_pollinate:
+    category: EMOTE
+    description: '蜜蜂俯冲巡花采蜜滴落花蜜'
+    duration: 60
+    entities: [bee]
+    timeline:
+      0:
+        - 'trait bee_nectar'
+    repeat:
+      - every: 6
+        do: 'particle falling_nectar 0,0.05,0 count=1 spread=0.15'
+    motion:
+      - type: swoop_dive
+        depth: 0.24
+        forward: 0.28
+        right: 0.14
+        pitch: 22.0
+        fade-in: 6
+        fade-out: 6
+
+  creeper_charge:
+    category: EMOTE
+    description: '苦力怕高压电弧充能颤动'
+    duration: 60
+    entities: [creeper]
+    timeline:
+      0:
+        - 'trait creeper_charged'
+    repeat:
+      - every: 5
+        do: 'particle electric_spark 0,0.3,0 count=2 spread=0.2'
+    motion:
+      - type: shiver
+        right: 0.03
+        up: 0.06
+        interval: 2
+        fade-in: 6
+        fade-out: 6
+
+  sniffer_sniff:
+    category: EMOTE
+    description: '嗅探兽伏地左右循迹嗅探'
+    duration: 60
+    suppress-bobbing: true
+    entities: [sniffer]
+    timeline:
+      0:
+        - 'pose SNIFFING'
+        - 'trait sniffer_state=SNIFFING'
+        - 'sound entity.sniffer.sniffing 0.7 1.15'
+    motion:
+      - type: sway
+        right: 0.12
+        freq: 0.25
+        yaw: 18.0
+        pitch: 14.0
+        fade-in: 6
+        fade-out: 6
+
+  armor_stand_cheer:
+    category: EMOTE
+    description: '盔甲架关键帧双臂欢呼雀跃'
+    duration: 40
+    entities: [armor_stand]
+    timeline:
+      0:
+        - 'particle happy_villager 0,0.5,0 count=3 spread=0.25'
+    motion:
+      - type: limb_keyframes
+        limb: LEFT_ARM
+        frames:
+          - '0 -10 0 -10'
+          - '10 -145 0 -20'
+          - '20 -120 0 -35'
+          - '30 -145 0 -20'
+          - '40 -10 0 -10'
+      - type: limb_keyframes
+        limb: RIGHT_ARM
+        frames:
+          - '0 -15 0 10'
+          - '10 -145 0 20'
+          - '20 -120 0 35'
+          - '30 -145 0 20'
+          - '40 -15 0 10'
+      - type: hop
+        height: 0.22
+        bounces: 2.0
+
+  display_gyro:
+    category: EMOTE
+    description: '悬浮旋转脉动效果'
+    duration: 80
+    entities: [item_display, block_display, text_display]
+    motion:
+      - type: display_gyro
+        pulse-amp: 0.18
+        turns: 1.0
+        pulse-cycles: 2.0
+
+  panda_play:
+    category: EMOTE
+    description: '熊猫啃竹打喷嚏旋身仰躺'
+    duration: 50
+    suppress-bobbing: true
+    entities: [panda]
+    timeline:
+      0:
+        - 'trait panda_flags=SITTING'
+        - 'equip MAIN_HAND BAMBOO'
+        - 'sound entity.panda.eat 0.7 1.0'
+      18:
+        - 'trait panda_flags=SNEEZE'
+        - 'sound entity.panda.pre_sneeze 0.7 1.1'
+      26:
+        - 'sound entity.panda.sneeze 0.8 1.0'
+        - 'particle sneeze 0,0.45,0.45 count=6 spread=0.2'
+        - 'trait panda_flags=ROLLING'
+      38:
+        - 'trait panda_flags=ON_BACK'
+    motion:
+      - type: offset
+        from: 0
+        to: 18
+        up: -0.15
+        fade-in: 5
+      - type: nod
+        from: 0
+        to: 18
+        angle: 10.0
+        cycles: 3.0
+      - type: offset
+        from: 18
+        to: 26
+        up: -0.12
+        forward: -0.08
+        pitch: -18.0
+        fade-in: 4
+      - type: spin
+        from: 26
+        to: 38
+        turns: 1.0
+        lift: 0.22
+      - type: offset
+        from: 38
+        to: 50
+        up: -0.18
+        fade-out: 6
+
+  axolotl_play_dead:
+    category: EMOTE
+    description: '美西螈浮水装死吐泡泡'
+    duration: 45
+    suppress-bobbing: true
+    entities: [axolotl]
+    timeline:
+      0:
+        - 'trait axolotl_play_dead'
+        - 'sound entity.axolotl.idle_water 0.65 1.2'
+        - 'particle bubble 0,0.2,0 count=6 spread=0.25'
+      35:
+        - 'particle heart 0,0.4,0 count=2 spread=0.15'
+    motion:
+      - type: offset
+        up: -0.18
+        fade-in: 6
+        fade-out: 6
+
+  breeze_whirl:
+    category: EMOTE
+    description: '旋风人吸气旋风螺旋爆发'
+    duration: 40
+    entities: [breeze]
+    timeline:
+      0:
+        - 'pose INHALING'
+        - 'sound entity.breeze.inhale 0.7 1.1'
+      16:
+        - 'pose SHOOTING'
+        - 'sound entity.breeze.wind_burst 0.7 1.2'
+        - 'particle small_gust 0,0.35,0.45 count=5 spread=0.3'
+    motion:
+      - type: helix_ascent
+        radius: 0.28
+        height: 0.36
+        turns: 2.0
+        pitch: -12.0
+        fade-in: 6
+        fade-out: 6
+
+  frog_tongue:
+    category: EMOTE
+    description: '青蛙鼓噪伸舌迅捷捕食'
+    duration: 34
+    entities: [frog]
+    timeline:
+      0:
+        - 'pose CROAKING'
+        - 'sound entity.frog.ambient 0.7 1.1'
+      14:
+        - 'pose USING_TONGUE'
+        - 'sound entity.frog.tongue 0.75 1.0'
+      16:
+        - 'particle splash 0,0.22,0.45 count=2 spread=0.1'
+    motion:
+      - type: lunge
+        from: 14
+        to: 25
+        height: 0.12
+        forward: 0.34
+        pitch: -10.0
+
+  puffer_puff:
+    category: EMOTE
+    description: '河豚两段膨胀弹跳威慑'
+    duration: 55
+    entities: [pufferfish]
+    timeline:
+      0:
+        - 'trait pufferfish_state=1'
+        - 'sound entity.puffer_fish.blow_up 0.75 1.1'
+      12:
+        - 'trait pufferfish_state=2'
+      42:
+        - 'trait pufferfish_state=1'
+        - 'sound entity.puffer_fish.blow_out 0.65 1.0'
+    motion:
+      - type: lunge
+        height: 0.24
+        forward: 0.0
+
+  shulker_peek:
+    category: EMOTE
+    description: '潜影贝开壳左右警觉窥视'
+    duration: 44
+    entities: [shulker]
+    timeline:
+      0:
+        - 'trait shulker_peek=open'
+        - 'sound entity.shulker.open 0.7 1.2'
+      32:
+        - 'trait shulker_peek=closed'
+        - 'sound entity.shulker.close 0.7 1.2'
+    motion:
+      - type: shake
+        angle: 35.0
+        cycles: 1.5
+        fade-in: 5
+        fade-out: 6
+
+  enderman_stare:
+    category: EMOTE
+    description: '末影人注视高频瞬移震颤'
+    duration: 36
+    entities: [enderman]
+    timeline:
+      0:
+        - 'trait enderman_stare'
+        - 'sound entity.enderman.stare 0.55 1.35'
+        - 'particle portal 0,0.5,0 count=10 spread=0.35'
+    motion:
+      - type: shiver
+        right: 0.06
+        forward: -0.05
+        yaw: 14.0
+        interval: 1
+        fade-in: 4
+        fade-out: 4
+
+  iron_golem_flower:
+    category: EMOTE
+    description: '铁傀儡温柔低头献出虞美人'
+    duration: 48
+    entities: [iron_golem]
+    timeline:
+      0:
+        - 'status IRON_GOLEM_OFFER_FLOWER'
+        - 'sound block.note_block.chime 0.55 1.3'
+      10:
+        - 'particle heart 0,0.55,0.45 count=3 spread=0.2'
+    motion:
+      - type: offset
+        pitch: -10.0
+        forward: 0.10
+        fade-in: 6
+        fade-out: 8
+
+  evoker_cast:
+    category: EMOTE
+    description: '唤魔者浮空举臂吟唱施法'
+    duration: 44
+    entities: [evoker, illusioner]
+    timeline:
+      0:
+        - 'trait evoker_spell'
+        - 'sound entity.evoker.prepare_attack 0.65 1.2'
+    repeat:
+      - every: 4
+        do: 'particle witch 0,0.45,0 count=4 spread=0.3'
+    motion:
+      - type: lunge
+        height: 0.34
+        forward: 0.0
+        pitch: -15.0
+
+  blaze_flare:
+    category: EMOTE
+    description: '烈焰人螺旋升焰高速旋舞'
+    duration: 36
+    entities: [blaze]
+    timeline:
+      0:
+        - 'trait blaze_on_fire'
+        - 'sound entity.blaze.burn 0.65 1.15'
+    repeat:
+      - every: 3
+        do: 'particle small_flame 0,0.35,0 count=3 spread=0.28'
+    motion:
+      - type: helix_ascent
+        radius: 0.22
+        height: 0.38
+        turns: 2.0
+        fade-in: 5
+        fade-out: 5
+
+  ghast_charge:
+    category: EMOTE
+    description: '恶魂蓄力张口仰首警示'
+    duration: 36
+    entities: [ghast]
+    timeline:
+      0:
+        - 'trait ghast_charging'
+        - 'sound entity.ghast.warn 0.55 1.3'
+    motion:
+      - type: offset
+        up: 0.14
+        pitch: -18.0
+        fade-in: 6
+        fade-out: 6
+
+  vex_charge:
+    category: EMOTE
+    description: '恼鬼亮剑S形锐角俯冲'
+    duration: 32
+    entities: [vex]
+    timeline:
+      0:
+        - 'trait vex_charging'
+        - 'sound entity.vex.charge 0.7 1.15'
+        - 'anim SWING_MAIN_ARM'
+    motion:
+      - type: lunge
+        height: 0.14
+        forward: 0.50
+        pitch: 16.0
+
+  piglin_dance:
+    category: EMOTE
+    description: '猪灵狩猎胜利热舞'
+    duration: 50
+    entities: [piglin]
+    timeline:
+      0:
+        - 'trait piglin_dancing'
+        - 'sound entity.piglin.celebrate 0.7 1.2'
+    repeat:
+      - every: 8
+        do: 'particle note 0,0.7,0 count=1 spread=0.1'
+    motion:
+      - type: sway
+        right: 0.18
+        up: 0.18
+        freq: 0.45
+        yaw: 12.0
+        fade-in: 6
+        fade-out: 6
+
+  camel_rest:
+    category: EMOTE
+    description: '骆驼优雅跪地休憩'
+    duration: 48
+    suppress-bobbing: true
+    entities: [camel, camel_husk]
+    timeline:
+      0:
+        - 'pose SITTING'
+        - 'sound entity.camel.sit 0.7 1.1'
+      44:
+        - 'sound entity.camel.stand 0.65 1.1'
+    motion:
+      - type: offset
+        up: -0.22
+        fade-in: 6
+        fade-out: 6
+
+  goat_ram:
+    category: EMOTE
+    description: '山羊退步低角蓄力重击冲撞'
+    duration: 34
+    entities: [goat]
+    timeline:
+      0:
+        - 'sound entity.goat.prepare_ram 0.7 1.15'
+      16:
+        - 'pose LONG_JUMPING'
+        - 'sound entity.goat.long_jump 0.7 1.15'
+        - 'particle small_gust 0,0.1,-0.25 count=3 spread=0.15'
+    motion:
+      - type: offset
+        from: 0
+        to: 16
+        forward: -0.18
+        pitch: 14.0
+        fade-in: 10
+        fade-out: 4
+      - type: lunge
+        from: 16
+        to: 34
+        height: 0.16
+        forward: 0.75
+
+  creaking_twitch:
+    category: EMOTE
+    description: '嘎枝激活瞬切扭头落叶'
+    duration: 40
+    entities: [creaking]
+    timeline:
+      0:
+        - 'trait creaking_active'
+        - 'sound entity.creaking.activate 0.65 1.2'
+        - 'particle pale_oak_leaves 0,0.45,0 count=5 spread=0.3'
+    motion:
+      - type: shiver
+        yaw: 22.0
+        pitch: 8.0
+        interval: 5
+        fade-in: 4
+        fade-out: 4
+
+  happy_ghast_float:
+    category: EMOTE
+    description: '开心恶魂悠然飘舞洒心'
+    duration: 50
+    entities: [happy_ghast]
+    timeline:
+      0:
+        - 'sound entity.happy_ghast.ambient 0.65 1.1'
+        - 'particle heart 0,0.6,0 count=3 spread=0.25'
+    motion:
+      - type: figure_eight
+        width: 0.24
+        depth: 0.12
+        bob: 0.24
+        face-direction: false
+        fade-in: 6
+        fade-out: 6
+
+  copper_golem_spin:
+    category: EMOTE
+    description: '铜傀儡发条双圈齿轮旋舞'
+    duration: 36
+    entities: [copper_golem]
+    timeline:
+      0:
+        - 'sound entity.copper_golem.spin 0.7 1.15'
+        - 'anim SWING_MAIN_ARM'
+    repeat:
+      - every: 6
+        do: 'particle electric_spark 0,0.4,0 count=2 spread=0.2'
+    motion:
+      - type: spin
+        turns: 2.0
+
+  nautilus_glide:
+    category: EMOTE
+    description: '鹦鹉螺俯冲螺旋水翼滑翔'
+    duration: 44
+    entities: [nautilus, zombie_nautilus]
+    timeline:
+      0:
+        - 'sound entity.nautilus.ambient 0.65 1.15'
+        - 'particle bubble 0,0.25,0 count=5 spread=0.25'
+    motion:
+      - type: orbit
+        radius: 0.30
+        bob: 0.18
+        turns: 1.0
+        fade-in: 8
+        fade-out: 8
+
+  bat_hang:
+    category: EMOTE
+    description: '蝙蝠悬停倒挂静栖'
+    duration: 50
+    suppress-bobbing: true
+    entities: [bat]
+    timeline:
+      0:
+        - 'trait bat_resting'
+        - 'sound entity.bat.ambient 0.6 1.25'
+    motion:
+      - type: offset
+        up: 0.22
+        fade-in: 6
+        fade-out: 6
+
+  parrot_party:
+    category: EMOTE
+    description: '鹦鹉派对弹簧摇摆音符舞'
+    duration: 60
+    entities: [parrot]
+    timeline:
+      0:
+        - 'sound entity.parrot.ambient 0.7 1.3'
+    repeat:
+      - every: 8
+        do: 'particle note 0,0.5,0 count=1 spread=0.25'
+    motion:
+      - type: sway
+        right: 0.16
+        up: 0.22
+        freq: 0.5
+        yaw: 28.0
+        pitch: 14.0
+        fade-in: 6
+        fade-out: 6
+
+  phantom_swoop:
+    category: EMOTE
+    description: '幻翼高空弧形俯冲掠袭'
+    duration: 36
+    entities: [phantom]
+    timeline:
+      0:
+        - 'sound entity.phantom.swoop 0.65 1.2'
+    motion:
+      - type: swoop_dive
+        depth: 0.45
+        forward: 0.62
+        right: 0.12
+        pitch: 32.0
+        fade-in: 6
+        fade-out: 6
+
+  dolphin_flip:
+    category: EMOTE
+    description: '海豚破浪空翻360度跃水'
+    duration: 34
+    entities: [dolphin]
+    timeline:
+      2:
+        - 'sound entity.dolphin.play 0.7 1.2'
+        - 'particle splash 0,0.2,0 count=5 spread=0.25'
+      30:
+        - 'particle splash 0,0.15,0 count=5 spread=0.25'
+    motion:
+      - type: backflip_arc
+        height: 0.68
+        back-kick: 0.16
+        turns: 1.0
+        pitch: 45.0
+
+  slime_bounce:
+    category: EMOTE
+    description: '史莱姆渐衰多段Q弹连跳'
+    duration: 36
+    entities: [slime, magma_cube]
+    timeline:
+      0:
+        - 'sound entity.slime.jump 0.7 1.25'
+      12:
+        - 'sound entity.slime.squish 0.65 1.2'
+        - 'particle bubble 0,0.1,0 count=4 spread=0.2'
+      13:
+        - 'sound entity.slime.jump 0.7 1.3'
+      26:
+        - 'sound entity.slime.squish 0.65 1.2'
+        - 'particle bubble 0,0.1,0 count=4 spread=0.2'
+    motion:
+      - type: spring_bounce
+        height: 0.56
+        bounces: 3.0
+        decay: 1.4
+        pitch: 14.0
+
+  polar_bear_stand:
+    category: EMOTE
+    description: '北极熊高大立起咆哮威慑'
+    duration: 40
+    entities: [polar_bear]
+    timeline:
+      0:
+        - 'trait polar_bear_standing'
+        - 'sound entity.polar_bear.warning 0.6 1.2'
+    motion:
+      - type: offset
+        up: 0.16
+        pitch: -12.0
+        fade-in: 6
+        fade-out: 6
+
+  strider_shiver:
+    category: EMOTE
+    description: '炽足兽离熔岩受寒高频颤抖'
+    duration: 40
+    entities: [strider]
+    timeline:
+      0:
+        - 'trait strider_shaking'
+        - 'sound entity.strider.ambient 0.7 1.15'
+    motion:
+      - type: shiver
+        right: 0.06
+        interval: 1
+        fade-in: 4
+        fade-out: 4
+
+  llama_spit:
+    category: EMOTE
+    description: '羊驼仰颈蓄力向前吐口水'
+    duration: 26
+    entities: [llama, trader_llama]
+    timeline:
+      10:
+        - 'sound entity.llama.spit 0.7 1.15'
+        - 'particle spit 0,0.45,0.55 count=4 spread=0.12'
+    motion:
+      - type: offset
+        from: 0
+        to: 10
+        forward: -0.08
+        pitch: -18.0
+        fade-in: 6
+        fade-out: 2
+      - type: lunge
+        from: 10
+        to: 18
+        height: 0.0
+        forward: 0.08
+        pitch: 10.0
+
+  rabbit_binky:
+    category: EMOTE
+    description: '兔子开心Binky高跃空旋'
+    duration: 28
+    entities: [rabbit]
+    timeline:
+      0:
+        - 'sound entity.rabbit.jump 0.75 1.25'
+    motion:
+      - type: hop
+        height: 0.56
+        bounces: 2.0
+        spin: 360.0
+
+  squid_ink:
+    category: EMOTE
+    description: '鱿鱼喷墨敏捷反推后撤'
+    duration: 36
+    entities: [squid]
+    timeline:
+      0:
+        - 'status SQUID_INK'
+        - 'sound entity.squid.squirt 0.65 1.2'
+        - 'particle squid_ink 0,0.25,0 count=8 spread=0.25'
+    motion:
+      - type: lunge
+        height: 0.38
+        forward: -0.22
+        pitch: 14.0
+
+  glow_squid_ink:
+    extends: squid_ink
+    description: '发光鱿鱼喷射荧光墨囊反推后撤'
+    entities: [glow_squid]
+    timeline:
+      0:
+        - 'status SQUID_INK'
+        - 'sound entity.glow_squid.squirt 0.65 1.2'
+        - 'particle glow_squid_ink 0,0.25,0 count=8 spread=0.25'
+
+  guardian_beam:
+    category: EMOTE
+    description: '守卫者射线充能脉动激光'
+    duration: 40
+    entities: [guardian, elder_guardian]
+    timeline:
+      0:
+        - 'sound entity.guardian.attack 0.55 1.25'
+    repeat:
+      - every: 3
+        do: 'particle bubble 0,0.35,0.48 count=2 spread=0.1'
+    motion:
+      - type: nod
+        angle: 12.0
+        cycles: 2.0
+        fade-in: 6
+        fade-out: 6
+
+  ravager_roar:
+    category: EMOTE
+    description: '劫掠兽蓄力后重装震地冲吼'
+    duration: 36
+    entities: [ravager]
+    timeline:
+      10:
+        - 'status RAVAGER_ATTACK'
+        - 'sound entity.ravager.roar 0.55 1.3'
+        - 'particle small_gust 0,0.45,0.6 count=5 spread=0.25'
+    motion:
+      - type: offset
+        from: 0
+        to: 10
+        forward: -0.15
+        pitch: 12.0
+        fade-in: 6
+        fade-out: 3
+      - type: lunge
+        from: 10
+        to: 36
+        height: 0.14
+        forward: 0.50
+
+  horse_rear:
+    category: EMOTE
+    description: '骏马昂首高扬前蹄长嘶'
+    duration: 32
+    entities: [horse, donkey, mule, skeleton_horse, zombie_horse]
+    timeline:
+      0:
+        - 'sound entity.horse.angry 0.6 1.2'
+    motion:
+      - type: lunge
+        height: 0.36
+        forward: 0.0
+        pitch: -32.0
+
+  snow_golem_toss:
+    category: EMOTE
+    description: '雪傀儡旋身甩臂抛洒雪花'
+    duration: 26
+    entities: [snow_golem]
+    timeline:
+      8:
+        - 'anim SWING_MAIN_ARM'
+        - 'sound entity.snow_golem.shoot 0.7 1.15'
+        - 'particle snowflake 0,0.55,0.5 count=6 spread=0.2'
+    motion:
+      - type: offset
+        from: 0
+        to: 8
+        yaw: 20.0
+        fade-in: 6
+        fade-out: 2
+      - type: offset
+        from: 8
+        to: 16
+        yaw: -18.0
+        fade-in: 2
+        fade-out: 4
+
+  sheep_graze:
+    category: EMOTE
+    description: '绵羊低头安逸啃食草丛'
+    duration: 40
+    suppress-bobbing: true
+    entities: [sheep]
+    timeline:
+      0:
+        - 'status SHEEP_EAT'
+        - 'sound entity.sheep.ambient 0.65 1.15'
+    motion:
+      - type: offset
+        pitch: 22.0
+        fade-in: 6
+        fade-out: 6
+
+  dragon_flap:
+    category: EMOTE
+    description: '龙翼/凋灵强力振翅螺旋升腾'
+    duration: 48
+    entities: [ender_dragon, wither]
+    timeline:
+      0:
+        - 'sound entity.ender_dragon.flap 0.45 1.3'
+        - 'particle enchant 0,0.4,0 count=8 spread=0.35'
+    motion:
+      - type: helix_ascent
+        radius: 0.20
+        height: 0.48
+        turns: 1.0
+        pitch: -12.0
+        fade-in: 6
+        fade-out: 6

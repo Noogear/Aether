@@ -31,4 +31,6 @@ include(
 // =========================================================================
 include(
     ":plugins:economy:app",
+    ":plugins:pets:api",
+    ":plugins:pets:app",
 )

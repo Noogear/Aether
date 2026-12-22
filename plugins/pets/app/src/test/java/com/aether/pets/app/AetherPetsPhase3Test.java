@@ -1,0 +1,283 @@
+package com.aether.pets.app;
+
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.YamlLoader;
+import com.aether.core.config.YamlSection;
+import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.scene.EntityStatePatch;
+import com.aether.engine.scene.SceneHandle;
+import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.pets.api.ActivePet;
+import com.aether.pets.api.PetAction;
+import com.aether.pets.api.PetDefinition;
+import com.aether.pets.api.PetMode;
+import com.aether.pets.app.action.ActionDslCompiler;
+import com.aether.pets.app.action.ActionHost;
+import com.aether.pets.app.action.ActionMotion;
+import com.aether.pets.app.action.ActionStateMachine;
+import com.aether.pets.app.action.ActionTriggers;
+import com.aether.pets.app.action.OwnerGestureDetector;
+import com.aether.pets.app.appearance.PetTemplateLoader;
+import com.aether.pets.app.appearance.SpeciesTraitCatalog;
+import com.aether.pets.app.config.PetsRuntimeConfig;
+import com.aether.pets.app.config.PetsVisualConfig;
+import com.aether.pets.app.navigation.PetNavigator;
+import org.bukkit.entity.Display;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.ItemDisplay;
+import org.joml.Vector3f;
+import org.junit.jupiter.api.Test;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class AetherPetsPhase3Test {
+
+    private static ActionDslCompiler.ActionCatalog loadBundledActions() {
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        Map<String, YamlSection> pack = new LinkedHashMap<>();
+        for (String name : List.of("general.yml", "species.yml", "reactions.yml", "custom.yml", "triggers.yml")) {
+            pack.put(name, YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/actions/" + name)));
+        }
+        ActionDslCompiler.ActionCatalog catalog = ActionDslCompiler.compilePack(pack, 1L, diag);
+        assertEquals(0, diag.errorCount(), diag::formatReport);
+        assertEquals(0, diag.warningCount(), diag::formatReport);
+        return catalog;
+    }
+
+    @Test
+    void all75BundledActionsAndTriggersCompileWithZeroErrorsAndWarnings() {
+        ActionDslCompiler.ActionCatalog catalog = loadBundledActions();
+        assertEquals(75, catalog.byId().size(), () -> "Loaded actions: " + catalog.byId().keySet());
+        assertNotNull(catalog.find("custom_star_vortex"));
+        assertNotNull(catalog.find("special"));
+        assertNotNull(catalog.find("glow_squid_ink"));
+        assertNotNull(catalog.find("allay_dance"));
+        assertNotNull(catalog.find("armadillo_roll"));
+        assertNotNull(catalog.find("idle_curious_look"));
+        assertNotNull(catalog.find("dash_strike"));
+
+        // Verify FormulaEngine expression motion evaluates finite non-zero coordinates
+        var star = catalog.find("custom_star_vortex");
+        ActionMotion.MotionOutput out = new ActionMotion.MotionOutput();
+        Vector3f scratch = new Vector3f();
+        out.reset();
+        star.motions()[0].evaluate(12, 1.0F, false, scratch, out);
+        assertTrue(Double.isFinite(out.right) && Double.isFinite(out.up) && Double.isFinite(out.forward));
+        assertTrue(Math.abs(out.up) > 0.1D);
+        assertTrue(Math.abs(out.yaw) > 10.0F);
+
+        // Verify triggers.yml species routing
+        String armadilloSpecial = catalog.triggers().resolveRoute("special", EntityType.ARMADILLO, ThreadLocalRandom.current());
+        assertEquals("armadillo_roll", armadilloSpecial);
+        String wolfNod = catalog.triggers().resolveRoute("react_shake", EntityType.WOLF, ThreadLocalRandom.current());
+        assertEquals("wolf_shake", wolfNod);
+        assertTrue(catalog.triggers().idle().enabled());
+        assertNotNull(catalog.triggers().interaction().feed().matcher());
+    }
+
+    @Test
+    void all18MotionKindsEvaluateCleanly() {
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        String yaml = """
+                actions:
+                  all_motions:
+                    duration: 40
+                    motion:
+                      - { type: offset, right: 0.2, up: 0.1, forward: 0.3, yaw: 10, pitch: 5 }
+                      - { type: hop, height: 0.4, bounces: 2, spin: 90 }
+                      - { type: lunge, forward: 0.5, height: 0.2, pitch: -10 }
+                      - { type: orbit, radius: 0.5, turns: 1 }
+                      - { type: figure_eight, width: 0.5, depth: 0.3 }
+                      - { type: spin, turns: 1, lift: 0.1 }
+                      - { type: sway, right: 0.2, freq: 0.4 }
+                      - { type: shiver, right: 0.05, interval: 2 }
+                      - { type: nod, angle: 20, cycles: 2 }
+                      - { type: shake, angle: 25, cycles: 2 }
+                      - { type: helix_ascent, radius: 0.3, height: 0.5, turns: 1 }
+                      - { type: swoop_dive, depth: 0.3, forward: 0.4 }
+                      - { type: backflip_arc, height: 0.5, back-kick: 0.1 }
+                      - { type: zigzag_dart, right: 0.4, zigs: 2 }
+                      - { type: spring_bounce, height: 0.4, bounces: 2, decay: 1.5 }
+                      - { type: keyframes, frames: ["0 0 0 0", "20 0.5 0.2 0", "40 0 0 0"] }
+                      - { type: limb_keyframes, limb: RIGHT_ARM, frames: ["0 0 0 0", "20 -90 0 0"] }
+                      - { type: display_gyro, pulse-amp: 0.2, turns: 1 }
+                      - { type: expr, right: "sin(p * TAU) * 0.3", up: "smoothstep(p) * 0.2" }
+                """;
+        var catalog = ActionDslCompiler.compilePack(Map.of("m.yml", YamlLoader.parseString(yaml)), 1L, diag);
+        assertEquals(0, diag.errorCount(), diag::formatReport);
+        assertEquals(0, diag.warningCount(), diag::formatReport);
+        var act = catalog.find("all_motions");
+        assertEquals(19, act.motions().length);
+        ActionMotion.MotionOutput out = new ActionMotion.MotionOutput();
+        Vector3f scratch = new Vector3f();
+        for (int t = 0; t < 40; t++) {
+            out.reset();
+            for (ActionMotion m : act.motions()) {
+                m.evaluate(t, 1.0F, true, scratch, out);
+            }
+            assertTrue(Double.isFinite(out.right) && Double.isFinite(out.up) && Double.isFinite(out.forward));
+        }
+    }
+
+    @Test
+    void actionStateMachineHandlesPreemptionOwnerMovedAndSustainedRollback() {
+        StubActionHost host = new StubActionHost(EntityType.ALLAY);
+        ActionStateMachine sm = new ActionStateMachine(host);
+        ActionStateMachine.FrameOutput frame = new ActionStateMachine.FrameOutput();
+
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        var cat = ActionDslCompiler.compilePack(Map.of("t.yml", YamlLoader.parseString("""
+                actions:
+                  low_idle:
+                    category: IDLE
+                    duration: 0
+                    stop-when: [OWNER_MOVED]
+                    timeline:
+                      0: ['pose SITTING']
+                  high_emote:
+                    category: EMOTE
+                    duration: 4
+                    motion:
+                      - { type: hop, height: 0.5, bounces: 1 }
+                """)), 1L, diag);
+        var low = cat.find("low_idle");
+        var high = cat.find("high_emote");
+
+        // Start low idle sustained action
+        assertEquals(PetAction.Result.STARTED, sm.startCompiled(low));
+        sm.tick(frame);
+        assertTrue(frame.active);
+        assertEquals("low_idle", host.lastActionId);
+        assertTrue(host.visualUpdates > 0);
+
+        // Moving owner stops OWNER_MOVED action and clears visual override
+        host.ownerX = 5.0D;
+        sm.tick(frame);
+        assertFalse(sm.isRunning());
+        assertNull(host.lastActionId);
+
+        // High priority preempts low priority; low cannot preempt high
+        assertEquals(PetAction.Result.STARTED, sm.startCompiled(low));
+        assertEquals(PetAction.Result.STARTED, sm.startCompiled(high));
+        assertEquals(PetAction.Result.BLOCKED, sm.startCompiled(low));
+        for (int i = 0; i < 6; i++) {
+            sm.tick(frame);
+        }
+        assertFalse(sm.isRunning());
+    }
+
+    @Test
+    void ownerGestureDetectorRecognizesNodShakeJumpSustainedAndIdle() {
+        ActionDslCompiler.ActionCatalog catalog = loadBundledActions();
+        ActionTriggers triggers = catalog.triggers();
+        OwnerGestureDetector detector = new OwnerGestureDetector();
+        OwnerGestureDetector.TriggerSignal sig = new OwnerGestureDetector.TriggerSignal();
+
+        // Initialize baseline
+        detector.step(triggers, 0, 64, 0, 0.0F, 0.0F, 0L, false, false, false, false, false, false, false, sig);
+        // Nod oscillation: 0 -> +15 -> -15 -> +15
+        detector.step(triggers, 0, 64, 0, 0.0F, 15.0F, 0L, false, false, false, false, false, false, false, sig);
+        detector.step(triggers, 0, 64, 0, 0.0F, -15.0F, 0L, false, false, false, false, false, false, false, sig);
+        detector.step(triggers, 0, 64, 0, 0.0F, 15.0F, 0L, false, false, false, false, false, false, false, sig);
+        assertEquals("react_nod", sig.startActionId);
+
+        // Jump rising edge triggers jump reaction
+        detector.step(triggers, 0, 64, 0, 0.0F, 0.0F, 1L, false, false, false, false, false, false, false, sig);
+        assertEquals("react_hop", sig.startActionId);
+
+        // Sustained sleep starts after hold-ticks (4) and stops when waking
+        String started = null;
+        for (int i = 0; i < 6; i++) {
+            detector.step(triggers, 0, 64, 0, 0.0F, 0.0F, 1L, false, false, false, false, true, false, false, sig);
+            if (sig.startActionId != null) {
+                started = sig.startActionId;
+            }
+        }
+        assertEquals("react_sleep", started);
+        detector.step(triggers, 0, 64, 0, 0.0F, 0.0F, 1L, false, false, false, false, false, false, false, sig);
+        assertEquals("react_sleep", sig.stopActionId);
+
+        // Idle trigger fires after delay + attempt interval while stationary
+        boolean idleSeen = false;
+        for (int i = 0; i < 260; i++) {
+            detector.step(triggers, 0, 64, 0, 0.0F, 0.0F, 1L, false, false, false, false, false, false, false, sig);
+            if (sig.idleTriggered) {
+                idleSeen = true;
+                break;
+            }
+        }
+        assertTrue(idleSeen);
+    }
+
+    @Test
+    void navigatorStepFrozenHoldsPhysicsAnchorWhileApplyingOffset() {
+        PetNavigator nav = new PetNavigator(10.0D, 64.0D, -5.0D,
+                PetsRuntimeConfig.MovementConfig.DEFAULT, PetsRuntimeConfig.PerchConfig.DEFAULT,
+                PetMode.COMFORT_HOVER, false);
+        nav.snapTo(10.0D, 64.0D, -5.0D, 90.0F, 5.0F);
+        PetNavigator.NavStepResult out = new PetNavigator.NavStepResult();
+        nav.stepFrozen(0.25D, 0.5D, -0.75D, out);
+        assertEquals(10.0D, out.physicsX, 1.0e-6D);
+        assertEquals(64.0D, out.physicsY, 1.0e-6D);
+        assertEquals(-5.0D, out.physicsZ, 1.0e-6D);
+        assertEquals(10.25D, out.renderX, 1.0e-6D);
+        assertEquals(64.5D, out.renderY, 1.0e-6D);
+        assertEquals(-5.75D, out.renderZ, 1.0e-6D);
+        assertTrue(out.suppressBobbing);
+        assertFalse(out.teleported);
+        assertFalse(out.perchedActive);
+    }
+
+    private static final class StubActionHost implements ActionHost {
+        private final PetTemplateLoader.CompiledPetTemplate tpl;
+        double ownerX;
+        @org.jspecify.annotations.Nullable String lastActionId;
+        int lastPriority;
+        int visualUpdates;
+
+        StubActionHost(EntityType type) {
+            PetDefinition def = new PetDefinition("test", "Test", "",
+                    new PetDefinition.AppearanceSpec("mob", type, false, Map.of()),
+                    new PetDefinition.VisualSpec(1.0D, 0.0D, 0.0D, 0.0D, 0.0D, null),
+                    new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),
+                    PetDefinition.MovementOverride.NONE);
+            this.tpl = new PetTemplateLoader.CompiledPetTemplate(def, PetTemplateLoader.AppearanceKind.MOB,
+                    null, null, null, Map.of(),
+                    new PetTemplateLoader.DisplayOptions(Display.Billboard.FIXED, ItemDisplay.ItemDisplayTransform.FIXED, 2, null, true, false),
+                    new PetTemplateLoader.ArmorStandOptions(true, true, null));
+        }
+
+        @Override public ActivePet pet() { return null; }
+        @Override public PetTemplateLoader.CompiledPetTemplate template() { return tpl; }
+        @Override public SceneHandle scene() { return null; }
+        @Override public PlayerSpatialService spatial() { return null; }
+        @Override public ItemRegistry items() { return null; }
+        @Override public PetsVisualConfig visualConfig() { return new PetsVisualConfig(PetsVisualConfig.InteractionConfig.DEFAULT, PetsVisualConfig.NametagConfig.DEFAULT, PetsVisualConfig.VisualConfig.DEFAULT); }
+        @Override public @org.jspecify.annotations.Nullable EntityStatePatch traitPatch(EntityType t, SpeciesTraitCatalog.PetTrait tr) { return null; }
+        @Override public UUID worldId() { return UUID.randomUUID(); }
+        @Override public double renderX() { return 0.0D; }
+        @Override public double renderY() { return 64.0D; }
+        @Override public double renderZ() { return 0.0D; }
+        @Override public double ownerX() { return ownerX; }
+        @Override public double ownerZ() { return 0.0D; }
+        @Override public float baseBodyYaw() { return 0.0F; }
+        @Override public float basePitch() { return 0.0F; }
+        @Override public void applyVisualOverrides(ActionVisualState state) { visualUpdates++; }
+        @Override public void notifyActionState(@org.jspecify.annotations.Nullable String id, int priority) {
+            lastActionId = id;
+            lastPriority = priority;
+        }
+        @Override public boolean fireActionStart(String id, PetAction.Category cat) { return true; }
+        @Override public void fireActionEnd(String id, PetAction.StopReason reason) {}
+    }
+}

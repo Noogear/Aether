@@ -83,13 +83,7 @@ final class NativeItemComponents {
     static boolean hasFullServerRegistries() { return MinecraftServer.getServer() != null; }
 
     static @Nullable Key normalizeComponentKey(String rawKey) {
-        String trimmed = rawKey.strip().toLowerCase(Locale.ROOT);
-        if (trimmed.isEmpty()) return null;
-        int colon = trimmed.indexOf(':');
-        String ns = colon > 0 ? trimmed.substring(0, colon) : "minecraft";
-        String val = (colon > 0 ? trimmed.substring(colon + 1) : trimmed).replace('-', '_');
-        if (!Key.parseableNamespace(ns) || !Key.parseableValue(val)) return null;
-        return Key.key(ns, val);
+        return ItemShorthandLowerer.normalizeComponentKey(rawKey);
     }
 
     static @Nullable DataComponentType<?> resolveComponentType(String rawKey) {

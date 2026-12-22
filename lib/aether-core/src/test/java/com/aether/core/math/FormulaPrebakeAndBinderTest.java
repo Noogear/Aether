@@ -213,4 +213,24 @@ final class FormulaPrebakeAndBinderTest {
         assertNotNull(yamlFormula);
         assertEquals(150.0D, yamlFormula.evaluate(5.0D), 1e-9D);
     }
+
+    @Test
+    void fastTrigFunctionsFoldAtCompileTimeAndCompileToBytecode() {
+        CompiledFormula foldedSin = FormulaEngine.compile("fsin(tau / 4)");
+        assertEquals(CompiledFormula.Tier.CONSTANT, foldedSin.tier());
+        assertEquals(FastTrig.sin(Math.PI * 0.5D), foldedSin.evaluateConstant(), 1e-12D);
+
+        CompiledFormula foldedCos = FormulaEngine.compile("fcos(0)");
+        assertEquals(CompiledFormula.Tier.CONSTANT, foldedCos.tier());
+        assertEquals(FastTrig.cos(0.0D), foldedCos.evaluateConstant(), 1e-12D);
+
+        CompiledFormula orbit = FormulaEngine.compileSafe("fcos(p * tau + t) * r", "t", "p", "r");
+        assertEquals(CompiledFormula.Tier.COMPILED, orbit.tier());
+        for (int i = 0; i < 8; i++) {
+            double t = i * 0.35D;
+            double p = i / 8.0D;
+            double r = 1.5D + i * 0.2D;
+            assertEquals(FastTrig.cos(p * Math.PI * 2.0D + t) * r, orbit.evaluate(t, p, r), 1e-12D);
+        }
+    }
 }

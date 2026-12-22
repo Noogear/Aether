@@ -337,6 +337,68 @@ public final class ParticleFx {
                         lodPoints -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, lodPoints, seed, opts, r > 32.0D)));
     }
 
+    /** Emits a formula-driven parametric trajectory immediately on the caller thread. */
+    public int parametric(
+            UUID worldId, ParametricParticleSpec.Frame frame, int points,
+            ParametricParticleSpec trajectory, ParticleSpec spec, @Nullable Predicate<Player> viewerFilter
+    ) {
+        Objects.requireNonNull(worldId, "worldId");
+        Objects.requireNonNull(frame, "frame");
+        Objects.requireNonNull(trajectory, "trajectory");
+        Objects.requireNonNull(spec, "spec");
+        double r = trajectory.effectiveRadius(spec.viewRadius(), frame.scale());
+        ParticleOptions opts = spec.resolveOptions();
+        return ParticleDispatcher.emitBatch(packets, spatial, worldId, frame.cx(), frame.cy(), frame.cz(), r, viewerFilter,
+                () -> ParticleGeometry.buildParametricPackets(frame, points, trajectory, opts, r > 32.0D));
+    }
+
+    /** Offloads formula evaluation, viewer discovery, and encoding onto an engine shard (inline on shards). */
+    public void parametricAsync(
+            UUID worldId, ParametricParticleSpec.Frame frame, int points,
+            ParametricParticleSpec trajectory, ParticleSpec spec, @Nullable Predicate<Player> viewerFilter
+    ) {
+        Objects.requireNonNull(worldId, "worldId");
+        Objects.requireNonNull(frame, "frame");
+        Objects.requireNonNull(trajectory, "trajectory");
+        Objects.requireNonNull(spec, "spec");
+        double r = trajectory.effectiveRadius(spec.viewRadius(), frame.scale());
+        ParticleOptions opts = spec.resolveOptions();
+        ParticleDispatcher.dispatchOnShard(packets, frame.cx(), frame.cz(), () ->
+                ParticleDispatcher.emitBatch(packets, spatial, worldId, frame.cx(), frame.cy(), frame.cz(), r, viewerFilter,
+                        () -> ParticleGeometry.buildParametricPackets(frame, points, trajectory, opts, r > 32.0D)));
+    }
+
+    /** Offloads distance-LOD parametric evaluation and encoding onto an engine shard. */
+    public void parametricLodAsync(
+            UUID worldId, ParametricParticleSpec.Frame frame, int points,
+            ParametricParticleSpec trajectory, ParticleSpec spec, LodPolicy lod, @Nullable Predicate<Player> viewerFilter
+    ) {
+        Objects.requireNonNull(worldId, "worldId");
+        Objects.requireNonNull(frame, "frame");
+        Objects.requireNonNull(trajectory, "trajectory");
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(lod, "lod");
+        double r = trajectory.effectiveRadius(spec.viewRadius(), frame.scale());
+        ParticleOptions opts = spec.resolveOptions();
+        ParticleDispatcher.dispatchOnShard(packets, frame.cx(), frame.cz(), () ->
+                ParticleDispatcher.emitWithLod(packets, spatial, worldId, frame.cx(), frame.cy(), frame.cz(),
+                        r, points, lod, viewerFilter,
+                        lodPoints -> ParticleGeometry.buildParametricPackets(frame, lodPoints, trajectory, opts, r > 32.0D)));
+    }
+
+    /** Pre-bakes a static formula-driven trajectory into a reusable {@link BakedParticleShape}. */
+    public BakedParticleShape bakeParametric(
+            ParametricParticleSpec.Frame frame, int points, ParametricParticleSpec trajectory, ParticleSpec spec
+    ) {
+        Objects.requireNonNull(frame, "frame");
+        Objects.requireNonNull(trajectory, "trajectory");
+        Objects.requireNonNull(spec, "spec");
+        double r = trajectory.effectiveRadius(spec.viewRadius(), frame.scale());
+        List<Packet<? super ClientGamePacketListener>> batch = ParticleGeometry.buildParametricPackets(
+                frame, points, trajectory, spec.resolveOptions(), r > 32.0D);
+        return new BakedParticleShape(packets, spatial, frame.cx(), frame.cy(), frame.cz(), r, batch);
+    }
+
     /** Pre-bakes a static horizontal ring into a reusable {@link BakedParticleShape}. */
     public BakedParticleShape bakeRing(double cx, double cy, double cz, double ringRadius, int points, ParticleSpec spec) {
         Objects.requireNonNull(spec, "spec");

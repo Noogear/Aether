@@ -1,0 +1,244 @@
+################################################################
+#                       通用宠物动作脚本集                       #
+#  支持直接修改或在自定义 .yml 中同名覆盖，/apets reload 热重载  #
+#                                                              #
+#  常用字段说明：                                               #
+#  - category（分类与默认优先级，高优先级可打断低优先级）：       #
+#    IDLE=10（待机）、REACTION=15（主人联动）、                   #
+#    APPEARANCE=20（外观姿态）、EMOTE=30（互动表情）、            #
+#    COMBAT=40（战斗表现）；也可填 priority 手动覆写优先级        #
+#  - duration：持续时长（单位：tick，20 ticks = 1 秒；           #
+#    设为 0 表示持续播放直到被打断或手动停止）                   #
+#  - suppress-bobbing：true 时播放期间暂停默认上下漂浮           #
+#  - stop-when：自动停止条件（如 OWNER_MOVED 主人移动即停止）     #
+#  - blocking-movement：true 时由动作接管宠物移动轨迹            #
+#  - timeline / repeat 指令：sound / particle / pose / trait /   #
+#    status / anim / equip / limb / display                     #
+#    其中 display 的 rot=x,y,z,w 为四元数旋转参数，              #
+#    scale 为缩放倍率，interp 为平滑过渡时长（tick）             #
+#  - 末尾的 special 为通用兜底入口：优先按 triggers.yml 中的     #
+#    species-routes.special 播放对应生物专属动作，未配置则回退   #
+################################################################
+
+actions:
+  idle_look_around:
+    category: IDLE
+    description: '左右张望扫视'
+    duration: 60
+    motion:
+      - type: nod_shake
+        yaw: 35.0
+        pitch: 8.0
+        cycles: 1.0
+        fade-in: 6
+        fade-out: 6
+
+  idle_orbit:
+    category: IDLE
+    description: '圆周轨道盘旋'
+    duration: 80
+    motion:
+      - type: orbit
+        radius: 0.65
+        bob: 0.12
+        turns: 1.0
+        fade-in: 10
+        fade-out: 10
+
+  idle_figure_eight:
+    category: IDLE
+    description: '八字优雅巡游'
+    duration: 100
+    motion:
+      - type: figure_eight
+        width: 0.75
+        depth: 0.38
+        bob: 0.14
+        fade-in: 10
+        fade-out: 10
+
+  idle_nap:
+    category: IDLE
+    description: '原地打盹小憩（按物种自适应睡姿）'
+    duration: 120
+    suppress-bobbing: true
+    stop-when:
+      - OWNER_MOVED
+    timeline:
+      0:
+        - 'pose SLEEPING'
+    repeat:
+      - every: 15
+        do: 'particle cloud 0,0.2,0 count=1 spread=0.05'
+    motion:
+      - type: offset
+        up: -0.22
+        fade-in: 8
+        fade-out: 8
+
+  idle_curious_look:
+    category: IDLE
+    description: '好奇注视附近玩家'
+    duration: 60
+    native: curious_look
+    radius: 6.0
+
+  sit:
+    category: APPEARANCE
+    description: '原地坐下/静栖（按物种自适应坐姿）'
+    duration: 0
+    suppress-bobbing: true
+    timeline:
+      0:
+        - 'pose SITTING'
+    repeat:
+      - every: 12
+        do: 'particle cloud 0,-0.1,0 count=1 spread=0.05'
+    motion:
+      - type: offset
+        up: -0.25
+        fade-in: 6
+
+  spin:
+    category: APPEARANCE
+    description: '360度快速旋身闪耀'
+    duration: 60
+    motion:
+      - type: spin
+        turns: 3.0
+        lift: 0.12
+        fade-in: 5
+        fade-out: 5
+    repeat:
+      - every: 4
+        do: 'particle end_rod 0,0.1,0 count=1 spread=0.1'
+
+  aura_halo:
+    category: APPEARANCE
+    description: '持续头顶星芒光环'
+    duration: 0
+    repeat:
+      - every: 3
+        orbit-radius: 0.45
+        orbit-speed: 0.25
+        do: 'particle end_rod 0,0.55,0 count=1 spread=0'
+
+  petted:
+    category: EMOTE
+    description: '被抚摸时连续回弹欢跳'
+    duration: 24
+    timeline:
+      0:
+        - 'sound block.amethyst_block.chime 0.7 1.35'
+        - 'anim SWING_MAIN_ARM'
+        - 'particle heart 0,0.4,0 count=4 spread=0.25'
+        - 'limb RIGHT_ARM -110,0,18'
+      16:
+        - 'limb RIGHT_ARM -50,0,12'
+    motion:
+      - type: spring_bounce
+        height: 0.44
+        bounces: 2.5
+        decay: 1.2
+        pitch: 14.0
+
+  celebrate:
+    category: EMOTE
+    description: '螺旋升空烟花庆祝'
+    duration: 50
+    timeline:
+      0:
+        - 'sound block.amethyst_block.chime 0.85 1.2'
+        - 'anim SWING_MAIN_ARM'
+    repeat:
+      - every: 4
+        do: 'particle firework 0,0.25,0 count=2 spread=0.2'
+    motion:
+      - type: helix_ascent
+        radius: 0.34
+        height: 0.70
+        turns: 2.0
+        pitch: -18.0
+        fade-in: 6
+        fade-out: 6
+
+  shy_dodge:
+    category: EMOTE
+    description: '害羞Z字高速闪避'
+    duration: 24
+    timeline:
+      0:
+        - 'particle cloud 0,0.2,0 count=3 spread=0.15'
+    motion:
+      - type: zigzag_dart
+        right: 0.55
+        height: 0.28
+        back: -0.25
+        zigs: 3.0
+        yaw: 38.0
+        pitch: -10.0
+
+  wave_hello:
+    category: EMOTE
+    description: '友好挥手致意并歪头'
+    duration: 24
+    timeline:
+      0:
+        - 'sound block.note_block.chime 0.6 1.4'
+        - 'anim SWING_MAIN_ARM'
+        - 'limb RIGHT_ARM -140,0,25'
+        - 'display scale=1.12 rot=0,0.18,0,0.98 interp=4'
+      10:
+        - 'anim SWING_MAIN_ARM'
+        - 'limb RIGHT_ARM -110,0,40'
+      18:
+        - 'limb RIGHT_ARM -55,0,15'
+    motion:
+      - type: nod
+        angle: 18.0
+        cycles: 2.0
+        bob: 0.14
+        fade-in: 4
+        fade-out: 4
+
+  feed_happy:
+    category: EMOTE
+    description: '开心进食奖赏互动'
+    duration: 36
+    timeline:
+      0:
+        - 'equip MAIN_HAND SWEET_BERRIES'
+        - 'sound entity.generic.eat 0.8 1.25'
+      12:
+        - 'sound entity.generic.eat 0.7 1.3'
+        - 'anim SWING_MAIN_ARM'
+      24:
+        - 'sound entity.generic.eat 0.7 1.3'
+        - 'anim SWING_MAIN_ARM'
+      30:
+        - 'particle heart 0,0.45,0 count=4 spread=0.25'
+    motion:
+      - type: nod
+        angle: 14.0
+        cycles: 4.0
+        bob: 0.14
+        fade-in: 4
+        fade-out: 4
+
+  dash_strike:
+    category: COMBAT
+    description: '锁定前方冲刺斩击表演'
+    duration: 26
+    native: dash_strike
+    blocking-movement: true
+    windup: 6
+    strike: 10
+    recover: 10
+    lunge: 0.85
+    lunge-ahead: 3.0
+    sound: entity.player.attack.sweep
+    particle: sweep_attack
+
+  special:
+    extends: celebrate
+    description: '触发当前生物招牌专属动作'

@@ -1,6 +1,8 @@
 package com.aether.engine.particle;
 
 import ca.spottedleaf.moonrise.common.util.SimpleThreadUnsafeRandom;
+import com.aether.core.math.CompiledFormula;
+import com.aether.core.math.FastTrig;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -124,6 +126,51 @@ final class ParticleGeometry {
         int safePoints = Math.max(1, points);
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(safePoints);
         emitSphereCloudPoints(cx, cy, cz, radius, safePoints, seed, (x, y, z) ->
+                batch.add(singlePointPacket(options, longDist, x, y, z)));
+        return batch;
+    }
+
+    static void emitParametricPoints(
+            ParametricParticleSpec.Frame frame, int points, ParametricParticleSpec spec, PointConsumer out
+    ) {
+        int safePoints = Math.max(1, points);
+        double inv = spec.closedLoop()
+                ? 1.0D / safePoints
+                : (safePoints <= 1 ? 0.0D : 1.0D / (safePoints - 1));
+        double yaw = frame.yawRadians();
+        boolean rotate = yaw != 0.0D;
+        double cosY = rotate ? FastTrig.cos(yaw) : 1.0D;
+        double sinY = rotate ? FastTrig.sin(yaw) : 0.0D;
+        CompiledFormula fx = spec.x();
+        CompiledFormula fy = spec.y();
+        CompiledFormula fz = spec.z();
+        double t = frame.time();
+        double n = safePoints;
+        double r = frame.scale();
+        double cx = frame.cx();
+        double cy = frame.cy();
+        double cz = frame.cz();
+        for (int i = 0; i < safePoints; i++) {
+            double p = i * inv;
+            double lx = fx.evaluate(t, p, i, n, r);
+            double ly = fy.evaluate(t, p, i, n, r);
+            double lz = fz.evaluate(t, p, i, n, r);
+            if (!Double.isFinite(lx) || !Double.isFinite(ly) || !Double.isFinite(lz)) {
+                continue;
+            }
+            double rx = rotate ? lx * cosY - lz * sinY : lx;
+            double rz = rotate ? lx * sinY + lz * cosY : lz;
+            out.accept(cx + rx, cy + ly, cz + rz);
+        }
+    }
+
+    static List<Packet<? super ClientGamePacketListener>> buildParametricPackets(
+            ParametricParticleSpec.Frame frame, int points, ParametricParticleSpec spec,
+            ParticleOptions options, boolean longDist
+    ) {
+        int safePoints = Math.max(1, points);
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(safePoints);
+        emitParametricPoints(frame, safePoints, spec, (x, y, z) ->
                 batch.add(singlePointPacket(options, longDist, x, y, z)));
         return batch;
     }

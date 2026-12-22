@@ -230,8 +230,11 @@ final class SceneActorCodec {
 
     private static void putPatch(Int2ObjectLinkedOpenHashMap<DataValue<?>> map, @Nullable EntityStatePatch patch) {
         if (patch == null) return;
-        DataValue<?>[] raw = patch.rawValues();
-        for (int i = 0; i < raw.length; i++) map.put(raw[i].id(), raw[i]);
+        Object[] raw = patch.rawValues();
+        for (int i = 0; i < raw.length; i++) {
+            DataValue<?> entry = (DataValue<?>) raw[i];
+            map.put(entry.id(), entry);
+        }
     }
 
     private static void applyMobProfile(Int2ObjectLinkedOpenHashMap<DataValue<?>> map, MobProfile p) {
@@ -271,18 +274,32 @@ final class SceneActorCodec {
     }
 
     private static byte resolvePatchFlags(SceneSpec.MobNode mob) {
-        DataValue<?> overlayVal = mob.stateOverlay() != null ? mob.stateOverlay().findValue(ID_ENTITY_FLAGS) : null;
+        DataValue<?> overlayVal = mob.stateOverlay() != null ? findById(mob.stateOverlay().rawValues(), ID_ENTITY_FLAGS) : null;
         if (overlayVal != null) return readByteFlag(overlayVal);
-        DataValue<?> baseVal = mob.baseState() != null ? mob.baseState().findValue(ID_ENTITY_FLAGS) : null;
+        DataValue<?> baseVal = mob.baseState() != null ? findById(mob.baseState().rawValues(), ID_ENTITY_FLAGS) : null;
         return readByteFlag(baseVal);
     }
 
     private static @Nullable DataValue<?> resolveDefaultValue(int id, SceneSpec.MobNode next, SceneSpec.MobNode prev) {
-        DataValue<?> def = next.baseState() != null ? next.baseState().findDefault(id) : null;
+        DataValue<?> def = next.baseState() != null ? findById(next.baseState().rawDefaults(), id) : null;
         if (def != null) return def;
-        def = prev.stateOverlay() != null ? prev.stateOverlay().findDefault(id) : null;
+        def = prev.stateOverlay() != null ? findById(prev.stateOverlay().rawDefaults(), id) : null;
         if (def != null) return def;
-        return prev.baseState() != null ? prev.baseState().findDefault(id) : null;
+        return prev.baseState() != null ? findById(prev.baseState().rawDefaults(), id) : null;
+    }
+
+    private static @Nullable DataValue<?> findById(Object[] sorted, int targetId) {
+        int lo = 0;
+        int hi = sorted.length - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            DataValue<?> entry = (DataValue<?>) sorted[mid];
+            int id = entry.id();
+            if (id == targetId) return entry;
+            if (id < targetId) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        return null;
     }
 
     private static byte readByteFlag(@Nullable DataValue<?> existing) {

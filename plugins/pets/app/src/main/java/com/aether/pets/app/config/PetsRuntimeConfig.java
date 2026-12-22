@@ -1,0 +1,195 @@
+package com.aether.pets.app.config;
+
+import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlFieldReader;
+import com.aether.pets.api.PetDefinition;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Navigation, head/shoulder perch, and performance tuning sections for {@code AetherPets}.
+ */
+public record PetsRuntimeConfig(
+        MovementConfig movement,
+        PerchConfig perch,
+        PerformanceConfig performance
+) {
+    /** Double-precision 3D offset vector. */
+    public record Vec3d(double x, double y, double z) {
+        public static final Vec3d DEFAULT_SHOULDER = new Vec3d(0.9D, 0.35D, -0.75D);
+    }
+
+    /** Comfort-hover hysteresis radii enforcing {@code personalRadius <= stopRadius <= comfortRadius}. */
+    public record HoverRadii(double comfortRadius, double stopRadius, double personalRadius) {
+        public static final HoverRadii DEFAULT = new HoverRadii(2.2D, 1.5D, 0.85D);
+    }
+
+    /** Critically-damped spring locomotion parameters. */
+    public record SpringTuning(double maxSpeed, double stiffness, double damping) {
+        public static final SpringTuning DEFAULT = new SpringTuning(11.0D, 26.0D, 9.8D);
+    }
+
+    /** Vertical sinusoidal breathing drift parameters. */
+    public record BobbingTuning(double amplitude, double frequency) {
+        public static final BobbingTuning DEFAULT = new BobbingTuning(0.14D, 0.12D);
+    }
+
+    /** Floating follow locomotion and obstacle avoidance parameters. */
+    public record MovementConfig(
+            HoverRadii radii,
+            Vec3d shoulderOffset,
+            SpringTuning spring,
+            BobbingTuning bobbing,
+            double avoidanceStrength,
+            double teleportDistance,
+            int idleDelayTicks
+    ) {
+        public static final MovementConfig DEFAULT = new MovementConfig(
+                HoverRadii.DEFAULT, Vec3d.DEFAULT_SHOULDER, SpringTuning.DEFAULT, BobbingTuning.DEFAULT,
+                16.0D, 24.0D, 20
+        );
+
+        /** Merges per-pet visual shoulder offset and movement overrides onto this global config. */
+        public MovementConfig withOverrides(
+                PetDefinition.VisualSpec visual, PetDefinition.MovementOverride override
+        ) {
+            double comfort = override.comfortRadius() != null ? override.comfortRadius() : radii.comfortRadius();
+            double stop = override.stopRadius() != null ? override.stopRadius() : radii.stopRadius();
+            double personal = override.personalRadius() != null ? override.personalRadius() : radii.personalRadius();
+            stop = Math.min(stop, comfort);
+            personal = Math.min(personal, stop);
+            double amp = override.bobbingAmplitude() != null ? override.bobbingAmplitude() : bobbing.amplitude();
+            double freq = override.bobbingFrequency() != null ? override.bobbingFrequency() : bobbing.frequency();
+            Vec3d offset = new Vec3d(visual.shoulderX(), visual.shoulderY(), visual.shoulderZ());
+            return new MovementConfig(
+                    new HoverRadii(comfort, stop, personal),
+                    offset,
+                    spring,
+                    new BobbingTuning(amp, freq),
+                    avoidanceStrength,
+                    teleportDistance,
+                    idleDelayTicks
+            );
+        }
+    }
+
+    /** Local mount offsets for display and mob shoulder perches. */
+    public record ShoulderOffsets(double displayX, double displayY, double mobX, double mobY) {
+        public static final ShoulderOffsets DEFAULT = new ShoulderOffsets(0.42D, -0.32D, 0.46D, -0.22D);
+    }
+
+    /** Head-mount and shoulder-perch behavior tuning. */
+    public record PerchConfig(
+            double headScaleMultiplier,
+            boolean hideFromOwnerFirstPerson,
+            ShoulderOffsets offsets,
+            double mobBodyYawDeadzoneDeg,
+            boolean detachOnSprint,
+            boolean detachOnGlide,
+            boolean autoUnperchOnSwim
+    ) {
+        public static final PerchConfig DEFAULT = new PerchConfig(
+                0.85D, false, ShoulderOffsets.DEFAULT, 50.0D, true, true, true
+        );
+    }
+
+    /** Viewer radius, epsilon throttling, and periodic autosave interval. */
+    public record PerformanceConfig(
+            double viewDistance,
+            int lodIdleIntervalTicks,
+            double moveEpsilon,
+            double rotationEpsilon,
+            int forceTeleportIntervalTicks,
+            long autoSaveIntervalMs
+    ) {
+        public static final PerformanceConfig DEFAULT = new PerformanceConfig(
+                36.0D, 1, 0.002D, 1.0D, 40, 60_000L
+        );
+    }
+
+    private static final YamlCodec<Vec3d> VEC3D_CODEC = YamlCodec.record(
+            YamlCodec.doubleRange(-8.0D, 8.0D).optional("x", 0.9D),
+            YamlCodec.doubleRange(-8.0D, 8.0D).optional("y", 0.35D),
+            YamlCodec.doubleRange(-8.0D, 8.0D).optional("z", -0.75D),
+            Vec3d::new
+    );
+
+    private static final YamlCodec<MovementConfig> MOVEMENT_CODEC = YamlCodec.mapping(
+            "Expected YAML mapping for movement", r -> {
+                HoverRadii radii = new HoverRadii(
+                        r.opt("comfort-radius", YamlCodec.doubleRange(0.2D, 16.0D), 2.2D),
+                        r.opt("stop-radius", YamlCodec.doubleRange(0.1D, 16.0D), 1.5D),
+                        r.opt("personal-radius", YamlCodec.doubleRange(0.0D, 12.0D), 0.85D)
+                );
+                Vec3d shoulder = r.opt("shoulder-offset", VEC3D_CODEC, Vec3d.DEFAULT_SHOULDER);
+                SpringTuning spring = new SpringTuning(
+                        r.opt("max-speed", YamlCodec.doubleRange(0.5D, 64.0D), 11.0D),
+                        r.opt("spring-stiffness", YamlCodec.doubleRange(1.0D, 200.0D), 26.0D),
+                        r.opt("spring-damping", YamlCodec.doubleRange(0.1D, 100.0D), 9.8D)
+                );
+                BobbingTuning bobbing = new BobbingTuning(
+                        r.opt("bobbing-amplitude", YamlCodec.doubleRange(0.0D, 2.0D), 0.14D),
+                        r.opt("bobbing-frequency", YamlCodec.doubleRange(0.0D, 2.0D), 0.12D)
+                );
+                double avoid = r.opt("avoidance-strength", YamlCodec.doubleRange(0.0D, 100.0D), 16.0D);
+                double tpDist = r.opt("teleport-distance", YamlCodec.doubleRange(4.0D, 128.0D), 24.0D);
+                int idleTicks = r.opt("idle-delay-ticks", YamlCodec.intRange(0, 1_200), 20);
+                r.warnUnknownKeys();
+                return validateMovement(r, new MovementConfig(radii, shoulder, spring, bobbing, avoid, tpDist, idleTicks));
+            }
+    );
+
+    private static final YamlCodec<ShoulderOffsets> SHOULDER_OFFSETS_CODEC = YamlCodec.record(
+            YamlCodec.doubleRange(-2.0D, 2.0D).optional("display-x", 0.42D),
+            YamlCodec.doubleRange(-2.0D, 2.0D).optional("display-y", -0.32D),
+            YamlCodec.doubleRange(-2.0D, 2.0D).optional("mob-x", 0.46D),
+            YamlCodec.doubleRange(-2.0D, 2.0D).optional("mob-y", -0.22D),
+            ShoulderOffsets::new
+    );
+
+    private static final YamlCodec<PerchConfig> PERCH_CODEC = YamlCodec.record(
+            YamlCodec.doubleRange(0.1D, 4.0D).optional("head-scale-multiplier", 0.85D),
+            YamlCodec.BOOL.optional("hide-from-owner-first-person", false),
+            SHOULDER_OFFSETS_CODEC.optional("shoulder-offsets", ShoulderOffsets.DEFAULT),
+            YamlCodec.doubleRange(0.0D, 120.0D).optional("mob-body-yaw-deadzone-deg", 50.0D),
+            YamlCodec.BOOL.optional("detach-on-sprint", true),
+            YamlCodec.BOOL.optional("detach-on-glide", true),
+            YamlCodec.BOOL.optional("auto-unperch-on-swim", true),
+            PerchConfig::new
+    );
+
+    private static final YamlCodec<PerformanceConfig> PERFORMANCE_CODEC = YamlCodec.mapping(
+            "Expected YAML mapping for performance", r -> {
+                double viewDist = r.opt("view-distance", YamlCodec.doubleRange(8.0D, 128.0D), 36.0D);
+                int lodIdle = r.opt("lod-idle-interval-ticks", YamlCodec.intRange(1, 20), 1);
+                double moveEps = r.opt("move-epsilon", YamlCodec.doubleRange(0.0D, 1.0D), 0.002D);
+                double rotEps = r.opt("rotation-epsilon", YamlCodec.doubleRange(0.0D, 45.0D), 1.0D);
+                int forceTp = r.opt("force-teleport-interval-ticks", YamlCodec.intRange(0, 1_200), 40);
+                int autoSaveSec = r.opt("auto-save-interval-seconds", YamlCodec.intRange(0, 3_600), 60);
+                r.warnUnknownKeys();
+                return new PerformanceConfig(viewDist, lodIdle, moveEps, rotEps, forceTp, autoSaveSec * 1_000L);
+            }
+    );
+
+    static PetsRuntimeConfig decodeSections(YamlFieldReader root) {
+        return new PetsRuntimeConfig(
+                root.opt("movement", MOVEMENT_CODEC, MovementConfig.DEFAULT),
+                root.opt("perch", PERCH_CODEC, PerchConfig.DEFAULT),
+                root.opt("performance", PERFORMANCE_CODEC, PerformanceConfig.DEFAULT)
+        );
+    }
+
+    private static @Nullable MovementConfig validateMovement(YamlFieldReader r, MovementConfig cfg) {
+        HoverRadii radii = cfg.radii();
+        if (radii.stopRadius() > radii.comfortRadius()) {
+            r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("stop-radius"),
+                    "stop-radius (" + radii.stopRadius() + ") must be <= comfort-radius (" + radii.comfortRadius() + ")");
+            return null;
+        }
+        if (radii.personalRadius() > radii.stopRadius()) {
+            r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("personal-radius"),
+                    "personal-radius (" + radii.personalRadius() + ") must be <= stop-radius (" + radii.stopRadius() + ")");
+            return null;
+        }
+        return cfg;
+    }
+}
