@@ -583,6 +583,44 @@ final class ContainerViewParserTest {
         assertEquals(5, bad.errorCount(), bad::formatReport);
     }
 
+    @Test
+    void autoCollectedUnknownKeysAndDuplicateKeysAreReportedInSlotRulesAndBranches() {
+        ConfigDiagnostics typoDiag = new ConfigDiagnostics();
+        assertNull(ContainerTemplate.parse(YamlLoader.parseString("""
+                id: typo_menu
+                layout: ["A########"]
+                icons:
+                  "#": { display: { material: STONE } }
+                  A:
+                    scrol-step: 2
+                    icons:
+                      - condtion: "true"
+                        dispaly: { material: DIAMOND }
+                        actions: ["close"]
+                """), typoDiag));
+        assertTrue(typoDiag.hasErrors(), typoDiag::formatReport);
+        String report = typoDiag.formatReport();
+        assertTrue(report.contains("Unknown key 'scrol-step'. Did you mean 'scroll-step'?"), report);
+        assertTrue(report.contains("Unknown key 'condtion'. Did you mean 'condition'?"), report);
+        assertTrue(report.contains("Unknown key 'dispaly'. Did you mean 'display'?"), report);
+        assertFalse(report.contains("Unknown key 'actions'"), report);
+
+        ConfigDiagnostics dupDiag = new ConfigDiagnostics();
+        assertNull(ContainerTemplate.parse(YamlLoader.parseString("""
+                id: dup_menu
+                layout: ["A########"]
+                icons:
+                  "#": { display: { material: STONE } }
+                  A:
+                    source: pets
+                    scroll-step: 1
+                    scroll_step: 2
+                    display: { material: DIAMOND }
+                """), dupDiag));
+        assertTrue(dupDiag.hasErrors(), dupDiag::formatReport);
+        assertTrue(dupDiag.errors().stream().anyMatch(e -> e.message().contains("Duplicate key")));
+    }
+
     private static List<String> plainLines(List<Component> lines) {
         return lines.stream().map(c -> PlainTextComponentSerializer.plainText().serialize(c)).toList();
     }

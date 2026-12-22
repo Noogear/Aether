@@ -28,11 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-import static com.aether.engine.ui.view.internal.ViewParseSupport.asOptMap;
-import static com.aether.engine.ui.view.internal.ViewParseSupport.asOptSeq;
 import static com.aether.engine.ui.view.internal.ViewParseSupport.collectBranches;
-import static com.aether.engine.ui.view.internal.ViewParseSupport.decodeOpt;
-import static com.aether.engine.ui.view.internal.ViewParseSupport.decodeOptNullable;
 import static com.aether.engine.ui.view.internal.ViewParseSupport.overlayMaps;
 import static com.aether.engine.ui.view.internal.ViewParseSupport.requireBaseOrBranches;
 
@@ -41,13 +37,6 @@ import static com.aether.engine.ui.view.internal.ViewParseSupport.requireBaseOrB
  * Dialog {@code body}, {@code inputs}, and {@code buttons} rules.
  */
 final class DialogRuleParser {
-
-    private static final Set<String> BODY_RULE_KEYS = Set.of("type", "source", "per-page", "scroll-step", "display", "body");
-    private static final Set<String> BODY_BRANCH_KEYS = Set.of("condition", "type", "display");
-    private static final Set<String> INPUT_RULE_KEYS = Set.of("type", "source", "display", "inputs");
-    private static final Set<String> INPUT_BRANCH_KEYS = Set.of("condition", "type", "display");
-    private static final Set<String> BUTTON_RULE_KEYS = Set.of("source", "per-page", "scroll-step", "display", "actions", "buttons");
-    private static final Set<String> BUTTON_BRANCH_KEYS = Set.of("condition", "display", "actions");
 
     private DialogRuleParser() {}
 
@@ -86,26 +75,27 @@ final class DialogRuleParser {
             diag.error(node.span(), node.path(), "Dialog body entry must be a mapping or string");
             return null;
         }
-        diag.warnUnknownKeys(map.section(), BODY_RULE_KEYS);
-        String baseType = decodeOpt(map, "type", YamlCodec.NON_BLANK_STRING, "plain_message", diag);
-        String sourceId = decodeOptNullable(map, "source", YamlCodec.NON_BLANK_STRING, diag);
-        int perPage = decodeOpt(map, "per-page", YamlCodec.intRange(1, 256), DialogTemplate.DEFAULT_SOURCE_PER_PAGE, diag);
-        int scrollStep = decodeOpt(map, "scroll-step", YamlCodec.intRange(1, 256), 1, diag);
-        if (sourceId == null && map.childAdaptive("scroll-step") != null) {
-            diag.warn(map, "scroll-step", "'scroll-step' has no effect without 'source'");
-        }
-        YamlNode.Mapping baseDisplay = asOptMap(map.childAdaptive("display"), "display", diag);
-        YamlNode.Seq branchSeq = asOptSeq(map.childAdaptive("body"), "body", diag);
-        if (!requireBaseOrBranches(map, baseDisplay, branchSeq, "Body entry requires 'display' or non-empty 'body' override list", diag)) {
-            return null;
-        }
-        List<BodyBranch> branches = new ArrayList<>();
-        boolean closed = collectBranches(branchSeq, n -> decodeBodyBranch(n, baseType, baseDisplay, diag), BodyBranch::condition, branches);
-        if (baseDisplay != null && !closed) {
-            BodyDisplay disp = decodeBodyDisplay(baseType, baseDisplay, diag);
-            if (disp != null) branches.add(new BodyBranch(ViewCondition.ALWAYS_TRUE, disp));
-        }
-        return branches.isEmpty() ? null : new BodyRule(id, sourceId, perPage, scrollStep, branches);
+        return map.read(diag, r -> {
+            String baseType = r.opt("type", YamlCodec.NON_BLANK_STRING, "plain_message");
+            String sourceId = r.optNullable("source", YamlCodec.NON_BLANK_STRING);
+            int perPage = r.opt("per-page", YamlCodec.intRange(1, 256), DialogTemplate.DEFAULT_SOURCE_PER_PAGE);
+            int scrollStep = r.opt("scroll-step", YamlCodec.intRange(1, 256), 1);
+            if (sourceId == null && r.has("scroll-step")) {
+                diag.warn(map, "scroll-step", "'scroll-step' has no effect without 'source'");
+            }
+            YamlNode.Mapping baseDisplay = r.optMapping("display");
+            YamlNode.Seq branchSeq = r.optSeq("body");
+            if (!requireBaseOrBranches(map, baseDisplay, branchSeq, "Body entry requires 'display' or non-empty 'body' override list", diag)) {
+                return null;
+            }
+            List<BodyBranch> branches = new ArrayList<>();
+            boolean closed = collectBranches(branchSeq, n -> decodeBodyBranch(n, baseType, baseDisplay, diag), BodyBranch::condition, branches);
+            if (baseDisplay != null && !closed) {
+                BodyDisplay disp = decodeBodyDisplay(baseType, baseDisplay, diag);
+                if (disp != null) branches.add(new BodyBranch(ViewCondition.ALWAYS_TRUE, disp));
+            }
+            return branches.isEmpty() ? null : new BodyRule(id, sourceId, perPage, scrollStep, branches);
+        });
     }
 
     private static @Nullable BodyBranch decodeBodyBranch(
@@ -115,16 +105,17 @@ final class DialogRuleParser {
             diag.error(node.span(), node.path(), "Body override branch must be a YAML mapping");
             return null;
         }
-        diag.warnUnknownKeys(map.section(), BODY_BRANCH_KEYS);
-        ViewCondition cond = decodeOpt(map, "condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE, diag);
-        String type = decodeOpt(map, "type", YamlCodec.NON_BLANK_STRING, baseType, diag);
-        YamlNode.Mapping effective = overlayMaps(baseDisplay, asOptMap(map.childAdaptive("display"), "display", diag));
-        if (effective == null) {
-            diag.error(map.span(), map.path(), "Body branch requires 'display' when parent has no default 'display'");
-            return null;
-        }
-        BodyDisplay disp = decodeBodyDisplay(type, effective, diag);
-        return disp == null ? null : new BodyBranch(cond, disp);
+        return map.read(diag, r -> {
+            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            String type = r.opt("type", YamlCodec.NON_BLANK_STRING, baseType);
+            YamlNode.Mapping effective = overlayMaps(baseDisplay, r.optMapping("display"));
+            if (effective == null) {
+                diag.error(map.span(), map.path(), "Body branch requires 'display' when parent has no default 'display'");
+                return null;
+            }
+            BodyDisplay disp = decodeBodyDisplay(type, effective, diag);
+            return disp == null ? null : new BodyBranch(cond, disp);
+        });
     }
 
     private static @Nullable BodyDisplay decodeBodyDisplay(String type, YamlNode.Mapping display, ConfigDiagnostics diag) {
@@ -160,21 +151,22 @@ final class DialogRuleParser {
             diag.error(node.span(), node.path(), "Dialog input entry must be a YAML mapping");
             return null;
         }
-        diag.warnUnknownKeys(map.section(), INPUT_RULE_KEYS);
-        String baseType = decodeOpt(map, "type", YamlCodec.NON_BLANK_STRING, "text", diag);
-        String sourceId = decodeOptNullable(map, "source", YamlCodec.NON_BLANK_STRING, diag);
-        YamlNode.Mapping baseDisplay = asOptMap(map.childAdaptive("display"), "display", diag);
-        YamlNode.Seq branchSeq = asOptSeq(map.childAdaptive("inputs"), "inputs", diag);
-        if (!requireBaseOrBranches(map, baseDisplay, branchSeq, "Input entry requires 'display' or non-empty 'inputs' override list", diag)) {
-            return null;
-        }
-        List<InputBranch> branches = new ArrayList<>();
-        boolean closed = collectBranches(branchSeq, n -> decodeInputBranch(n, baseType, baseDisplay, sourceId, diag), InputBranch::condition, branches);
-        if (baseDisplay != null && !closed) {
-            InputDisplay disp = decodeInputDisplay(baseType, baseDisplay, sourceId, diag);
-            if (disp != null) branches.add(new InputBranch(ViewCondition.ALWAYS_TRUE, disp));
-        }
-        return branches.isEmpty() ? null : new InputRule(wireKey, sourceId, branches);
+        return map.read(diag, r -> {
+            String baseType = r.opt("type", YamlCodec.NON_BLANK_STRING, "text");
+            String sourceId = r.optNullable("source", YamlCodec.NON_BLANK_STRING);
+            YamlNode.Mapping baseDisplay = r.optMapping("display");
+            YamlNode.Seq branchSeq = r.optSeq("inputs");
+            if (!requireBaseOrBranches(map, baseDisplay, branchSeq, "Input entry requires 'display' or non-empty 'inputs' override list", diag)) {
+                return null;
+            }
+            List<InputBranch> branches = new ArrayList<>();
+            boolean closed = collectBranches(branchSeq, n -> decodeInputBranch(n, baseType, baseDisplay, sourceId, diag), InputBranch::condition, branches);
+            if (baseDisplay != null && !closed) {
+                InputDisplay disp = decodeInputDisplay(baseType, baseDisplay, sourceId, diag);
+                if (disp != null) branches.add(new InputBranch(ViewCondition.ALWAYS_TRUE, disp));
+            }
+            return branches.isEmpty() ? null : new InputRule(wireKey, sourceId, branches);
+        });
     }
 
     private static @Nullable InputBranch decodeInputBranch(
@@ -185,16 +177,17 @@ final class DialogRuleParser {
             diag.error(node.span(), node.path(), "Input override branch must be a YAML mapping");
             return null;
         }
-        diag.warnUnknownKeys(map.section(), INPUT_BRANCH_KEYS);
-        ViewCondition cond = decodeOpt(map, "condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE, diag);
-        String type = decodeOpt(map, "type", YamlCodec.NON_BLANK_STRING, baseType, diag);
-        YamlNode.Mapping effective = overlayMaps(baseDisplay, asOptMap(map.childAdaptive("display"), "display", diag));
-        if (effective == null) {
-            diag.error(map.span(), map.path(), "Input branch requires 'display' when parent has no default 'display'");
-            return null;
-        }
-        InputDisplay disp = decodeInputDisplay(type, effective, sourceId, diag);
-        return disp == null ? null : new InputBranch(cond, disp);
+        return map.read(diag, r -> {
+            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            String type = r.opt("type", YamlCodec.NON_BLANK_STRING, baseType);
+            YamlNode.Mapping effective = overlayMaps(baseDisplay, r.optMapping("display"));
+            if (effective == null) {
+                diag.error(map.span(), map.path(), "Input branch requires 'display' when parent has no default 'display'");
+                return null;
+            }
+            InputDisplay disp = decodeInputDisplay(type, effective, sourceId, diag);
+            return disp == null ? null : new InputBranch(cond, disp);
+        });
     }
 
     private static @Nullable InputDisplay decodeInputDisplay(
@@ -233,26 +226,27 @@ final class DialogRuleParser {
             diag.error(node.span(), node.path(), "Dialog button '" + id + "' must be a YAML mapping");
             return null;
         }
-        diag.warnUnknownKeys(map.section(), BUTTON_RULE_KEYS);
-        String sourceId = decodeOptNullable(map, "source", YamlCodec.NON_BLANK_STRING, diag);
-        int perPage = decodeOpt(map, "per-page", YamlCodec.intRange(1, 256), DialogTemplate.DEFAULT_SOURCE_PER_PAGE, diag);
-        int scrollStep = decodeOpt(map, "scroll-step", YamlCodec.intRange(1, 256), 1, diag);
-        if (sourceId == null && map.childAdaptive("scroll-step") != null) {
-            diag.warn(map, "scroll-step", "'scroll-step' has no effect without 'source'");
-        }
-        YamlNode.Mapping baseDisplay = asOptMap(map.childAdaptive("display"), "display", diag);
-        ButtonAction baseAction = decodeOpt(map, "actions", DialogActionCodec.BUTTON_ACTION_CODEC, ServerActions.EMPTY, diag);
-        YamlNode.Seq branchSeq = asOptSeq(map.childAdaptive("buttons"), "buttons", diag);
-        if (!requireBaseOrBranches(map, baseDisplay, branchSeq, "Button '" + id + "' requires 'display' or non-empty 'buttons' override list", diag)) {
-            return null;
-        }
-        List<ButtonBranch> branches = new ArrayList<>();
-        boolean closed = collectBranches(branchSeq, n -> decodeButtonBranch(n, baseDisplay, diag), ButtonBranch::condition, branches);
-        if (baseDisplay != null && !closed) {
-            ButtonDisplay disp = DialogElementsCodec.BUTTON_DISPLAY_CODEC.decode(baseDisplay, diag);
-            if (disp != null) branches.add(new ButtonBranch(ViewCondition.ALWAYS_TRUE, disp, baseAction, false));
-        }
-        return branches.isEmpty() ? null : new ButtonRule(id, sourceId, perPage, scrollStep, branches, baseAction);
+        return map.read(diag, r -> {
+            String sourceId = r.optNullable("source", YamlCodec.NON_BLANK_STRING);
+            int perPage = r.opt("per-page", YamlCodec.intRange(1, 256), DialogTemplate.DEFAULT_SOURCE_PER_PAGE);
+            int scrollStep = r.opt("scroll-step", YamlCodec.intRange(1, 256), 1);
+            if (sourceId == null && r.has("scroll-step")) {
+                diag.warn(map, "scroll-step", "'scroll-step' has no effect without 'source'");
+            }
+            YamlNode.Mapping baseDisplay = r.optMapping("display");
+            ButtonAction baseAction = r.opt("actions", DialogActionCodec.BUTTON_ACTION_CODEC, ServerActions.EMPTY);
+            YamlNode.Seq branchSeq = r.optSeq("buttons");
+            if (!requireBaseOrBranches(map, baseDisplay, branchSeq, "Button '" + id + "' requires 'display' or non-empty 'buttons' override list", diag)) {
+                return null;
+            }
+            List<ButtonBranch> branches = new ArrayList<>();
+            boolean closed = collectBranches(branchSeq, n -> decodeButtonBranch(n, baseDisplay, diag), ButtonBranch::condition, branches);
+            if (baseDisplay != null && !closed) {
+                ButtonDisplay disp = DialogElementsCodec.BUTTON_DISPLAY_CODEC.decode(baseDisplay, diag);
+                if (disp != null) branches.add(new ButtonBranch(ViewCondition.ALWAYS_TRUE, disp, baseAction, false));
+            }
+            return branches.isEmpty() ? null : new ButtonRule(id, sourceId, perPage, scrollStep, branches, baseAction);
+        });
     }
 
     private static @Nullable ButtonBranch decodeButtonBranch(
@@ -262,18 +256,19 @@ final class DialogRuleParser {
             diag.error(node.span(), node.path(), "Button override branch must be a YAML mapping");
             return null;
         }
-        diag.warnUnknownKeys(map.section(), BUTTON_BRANCH_KEYS);
-        ViewCondition cond = decodeOpt(map, "condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE, diag);
-        YamlNode.Mapping effective = overlayMaps(baseDisplay, asOptMap(map.childAdaptive("display"), "display", diag));
-        if (effective == null) {
-            diag.error(map.span(), map.path(), "Button branch requires 'display' when parent has no default 'display'");
-            return null;
-        }
-        ButtonDisplay disp = DialogElementsCodec.BUTTON_DISPLAY_CODEC.decode(effective, diag);
-        boolean explicit = map.childAdaptive("actions") != null;
-        ButtonAction act = explicit
-                ? decodeOpt(map, "actions", DialogActionCodec.BUTTON_ACTION_CODEC, ServerActions.EMPTY, diag)
-                : ServerActions.EMPTY;
-        return disp == null ? null : new ButtonBranch(cond, disp, act, explicit);
+        return map.read(diag, r -> {
+            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            YamlNode.Mapping effective = overlayMaps(baseDisplay, r.optMapping("display"));
+            boolean explicit = r.has("actions");
+            ButtonAction act = explicit
+                    ? r.opt("actions", DialogActionCodec.BUTTON_ACTION_CODEC, ServerActions.EMPTY)
+                    : ServerActions.EMPTY;
+            if (effective == null) {
+                diag.error(map.span(), map.path(), "Button branch requires 'display' when parent has no default 'display'");
+                return null;
+            }
+            ButtonDisplay disp = DialogElementsCodec.BUTTON_DISPLAY_CODEC.decode(effective, diag);
+            return disp == null ? null : new ButtonBranch(cond, disp, act, explicit);
+        });
     }
 }

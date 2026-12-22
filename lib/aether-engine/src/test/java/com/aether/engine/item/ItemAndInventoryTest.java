@@ -393,6 +393,40 @@ final class ItemAndInventoryTest {
     }
 
     @Test
+    void yamlItemParserAutoConsumesReservedKeysChecksCooldownUnknownKeysAndPreservesPrecedence() {
+        // 3-layer precedence: top-level component < shorthand < explicit components, plus ignoredKeys + cooldown typo warning
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        ItemSpec spec = YamlItemParser.parse(YamlLoader.parseString("""
+                material: LEATHER_CHESTPLATE
+                slot-id: 9
+                dyed-color: 1118481
+                color: "#223344"
+                components:
+                  dyed_color: 1122867
+                hide-tooltip: true
+                cooldown:
+                  seconds: 3.0
+                  secons: 1.0
+                """), diag, new YamlItemParser.ParseOptions(null, Set.of("slot_id"), false, false));
+        assertNotNull(spec, diag::formatReport);
+        assertFalse(diag.hasErrors(), diag::formatReport);
+        assertEquals(1122867, spec.rawComponents().get("minecraft:dyed_color"));
+        assertTrue(spec.rawComponents().containsKey("minecraft:tooltip_display"));
+        assertEquals(1, diag.warningCount(), diag::formatReport);
+        assertTrue(diag.warnings().getFirst().message().contains("Unknown key 'secons'. Did you mean 'seconds'?"),
+                diag.formatReport());
+
+        // Typo on a reserved shorthand property includes typo hint from auto-collected declaredKeys
+        ConfigDiagnostics typoDiag = new ConfigDiagnostics();
+        assertNull(YamlItemParser.parse(YamlLoader.parseString("""
+                material: STICK
+                glnt: true
+                """), typoDiag));
+        assertEquals(1, typoDiag.errorCount(), typoDiag::formatReport);
+        assertTrue(typoDiag.errors().getFirst().message().contains("Did you mean 'glint'?"), typoDiag.formatReport());
+    }
+
+    @Test
     void itemAndBlockRegistriesRouteProvidersShortCircuitPlainVanillaAndTrackEpochs() {
         AtomicInteger identifyCalls = new AtomicInteger();
         var plainNms = new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND), 1, DataComponentPatch.EMPTY);

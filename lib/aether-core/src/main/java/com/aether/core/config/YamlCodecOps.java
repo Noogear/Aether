@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -265,14 +266,20 @@ final class YamlCodecOps {
 
     static <R> YamlCodec<R> recordCodec(List<YamlCodec.Field<?>> fields, Function<@Nullable Object[], R> ctor) {
         Set<String> allowed = new LinkedHashSet<>(fields.size());
-        for (int i = 0, n = fields.size(); i < n; i++) allowed.add(fields.get(i).key());
+        Set<String> allowedNorm = new HashSet<>(fields.size());
+        for (int i = 0, n = fields.size(); i < n; i++) {
+            String key = fields.get(i).key();
+            allowed.add(key);
+            allowedNorm.add(YamlKeyOps.normalize(key));
+        }
         Set<String> declaredKeys = Set.copyOf(allowed);
-        return (node, diag) -> decodeRecord(node, diag, fields, declaredKeys, ctor);
+        Set<String> declaredNorm = Set.copyOf(allowedNorm);
+        return (node, diag) -> decodeRecord(node, diag, fields, declaredKeys, declaredNorm, ctor);
     }
 
     private static <R> @Nullable R decodeRecord(
             YamlNode node, ConfigDiagnostics diag, List<YamlCodec.Field<?>> fields,
-            Set<String> declaredKeys, Function<@Nullable Object[], R> ctor
+            Set<String> declaredKeys, Set<String> declaredNorm, Function<@Nullable Object[], R> ctor
     ) {
         if (!(node instanceof YamlNode.Mapping mapping)) {
             diag.error(node.span(), node.path(), "Expected YAML mapping");
@@ -280,7 +287,7 @@ final class YamlCodecOps {
         }
         int errorsBefore = diag.errorCount();
         Map<String, String> keyIndex = YamlKeyOps.indexKeys(mapping.section(), diag);
-        YamlKeyOps.warnUnknownKeys(mapping.section(), declaredKeys, diag);
+        YamlKeyOps.warnUnknownKeys(mapping.section(), keyIndex, declaredKeys, declaredNorm, diag);
         @Nullable Object[] values = new Object[fields.size()];
         boolean failed = diag.errorCount() > errorsBefore;
         for (int i = 0, n = fields.size(); i < n; i++) {

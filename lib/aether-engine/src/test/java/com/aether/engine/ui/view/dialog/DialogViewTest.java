@@ -614,6 +614,59 @@ final class DialogViewTest {
         assertTrue(badCat.validateOpenTargets().stream().anyMatch(w -> w.contains("fallback-menu")));
     }
 
+    @Test
+    void autoCollectedUnknownKeysAndDuplicateAdaptiveKeysAreReportedAcrossDialogLevels() {
+        // Single-page typo on root + button rule + branch missing display with typo (actions must NOT falsely warn)
+        ConfigDiagnostics singleDiag = new ConfigDiagnostics();
+        assertNull(DialogTemplate.parse(YamlLoader.parseString("""
+                id: typo_dlg
+                buton-width: 180
+                buttons:
+                  ok:
+                    scrol-step: 2
+                    buttons:
+                      - condition: "true"
+                        dispaly: { label: "OK" }
+                        actions: ["close"]
+                """), singleDiag));
+        assertTrue(singleDiag.hasErrors(), singleDiag::formatReport);
+        String singleReport = singleDiag.formatReport();
+        assertTrue(singleReport.contains("Unknown key 'buton-width'. Did you mean 'button-width'?"), singleReport);
+        assertTrue(singleReport.contains("Unknown key 'scrol-step'. Did you mean 'scroll-step'?"), singleReport);
+        assertTrue(singleReport.contains("Unknown key 'dispaly'. Did you mean 'display'?"), singleReport);
+        assertFalse(singleReport.contains("Unknown key 'actions'"), singleReport);
+
+        // Multi-layout dialog flags ignored top-level page keys and root-only keys inside a child layout
+        ConfigDiagnostics multiDiag = new ConfigDiagnostics();
+        assertNotNull(DialogTemplate.parse(YamlLoader.parseString("""
+                id: multi_warn
+                body: ["ignored top-level body"]
+                layouts:
+                  main:
+                    colums: 2
+                    options: {}
+                    buttons:
+                      go:
+                        display: { label: "Go" }
+                """), multiDiag));
+        assertFalse(multiDiag.hasErrors(), multiDiag::formatReport);
+        String multiReport = multiDiag.formatReport();
+        assertTrue(multiReport.contains("Unknown key 'body'"), multiReport);
+        assertTrue(multiReport.contains("Unknown key 'colums'. Did you mean 'columns'?"), multiReport);
+        assertTrue(multiReport.contains("Unknown key 'options'"), multiReport);
+
+        // Duplicate adaptive keys on root fail parsing
+        ConfigDiagnostics dupDiag = new ConfigDiagnostics();
+        assertNull(DialogTemplate.parse(YamlLoader.parseString("""
+                id: dup_dlg
+                button-width: 120
+                button_width: 160
+                body: ["hi"]
+                """), dupDiag));
+        assertTrue(dupDiag.hasErrors());
+        assertTrue(dupDiag.errors().stream().anyMatch(e -> e.message().contains("Duplicate key")));
+    }
+
     private static String plain(Component c) {
         return PlainTextComponentSerializer.plainText().serialize(c);
     }

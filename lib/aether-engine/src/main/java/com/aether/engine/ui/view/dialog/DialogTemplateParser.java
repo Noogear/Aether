@@ -8,6 +8,7 @@ import com.aether.engine.ui.view.core.ViewTemplate;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.text.CompiledRichText;
@@ -30,23 +31,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import static com.aether.engine.ui.view.internal.ViewParseSupport.decodeOpt;
-
 /**
  * Package-private declarative {@link YamlCodec} parser compiling Dialog root configuration,
  * multi-layout pages, native type inference, and cross-reference validation into {@link DialogTemplate}.
  */
 final class DialogTemplateParser {
-
-    private static final Set<String> ROOT_KEYS = Set.of(
-            "id", "mode", "type", "title", "external-title", "can-close-with-escape", "pause",
-            "after-action", "columns", "button-width", "options", "vars", "events", "layouts",
-            "body", "inputs", "buttons", "yes", "no", "action", "exit-action", "dialogs"
-    );
-    private static final Set<String> PAGE_KEYS = Set.of(
-            "type", "can-close-with-escape", "pause", "after-action", "columns", "button-width",
-            "body", "inputs", "buttons", "yes", "no", "action", "exit-action", "dialogs"
-    );
 
     private static final YamlCodec<Options> OPTIONS_CODEC = YamlCodec.record(
             YamlCodec.STRING.optional("permission", ""),
@@ -71,42 +60,43 @@ final class DialogTemplateParser {
             Kind kind, boolean canCloseWithEscape, boolean pause, AfterAction afterAction, int columns, int buttonWidth
     ) {}
 
-    static final YamlCodec<DialogTemplate> CODEC = (node, diag) -> {
-        if (node instanceof YamlNode.Mapping mapping) return parse(mapping.section(), diag);
-        diag.error(node.span(), node.path(), "Expected YAML mapping for DialogTemplate");
-        return null;
-    };
+    static final YamlCodec<DialogTemplate> CODEC = YamlCodec.mapping(
+            "Expected YAML mapping for DialogTemplate", DialogTemplateParser::parse
+    );
 
     private DialogTemplateParser() {}
 
     static @Nullable DialogTemplate parse(YamlSection root, ConfigDiagnostics diag) {
-        YamlNode.Mapping map = root.asNode();
-        int errorsBefore = diag.errorCount();
-        diag.warnUnknownKeys(root, ROOT_KEYS);
-        validateMode(map, diag);
-        String id = decodeOpt(map, "id", YamlCodec.STRING, "", diag).strip();
-        Map<String, CompiledRichText> titles = decodeOpt(map, "title", ViewParseSupport.TITLES_CODEC,
-                Map.of(DialogTemplate.WILDCARD_TITLE_KEY, CompiledRichText.compile(DialogTemplate.DEFAULT_TITLE)), diag);
-        Map<String, CompiledRichText> extTitles = decodeOpt(map, "external-title", ViewParseSupport.TITLES_CODEC, Map.of(), diag);
-        Options options = decodeOpt(map, "options", OPTIONS_CODEC, Options.DEFAULT, diag);
-        Map<String, CompiledRichText> vars = decodeOpt(map, "vars", YamlCodec.mapOf(ViewParseSupport.PARAM_TEXT), Map.of(), diag);
-        Events events = decodeOpt(map, "events", EVENTS_CODEC, Events.EMPTY, diag);
-        PageDefaults defaults = decodePageDefaults(map, new PageDefaults(
+        return root.asNode().read(diag, DialogTemplateParser::parse);
+    }
+
+    private static @Nullable DialogTemplate parse(YamlFieldReader r) {
+        ConfigDiagnostics diag = r.diagnostics();
+        YamlSection root = r.mapping().section();
+        validateMode(r, diag);
+        String id = r.opt("id", YamlCodec.STRING, "").strip();
+        Map<String, CompiledRichText> titles = r.opt("title", ViewParseSupport.TITLES_CODEC,
+                Map.of(DialogTemplate.WILDCARD_TITLE_KEY, CompiledRichText.compile(DialogTemplate.DEFAULT_TITLE)));
+        Map<String, CompiledRichText> extTitles = r.opt("external-title", ViewParseSupport.TITLES_CODEC, Map.of());
+        Options options = r.opt("options", OPTIONS_CODEC, Options.DEFAULT);
+        Map<String, CompiledRichText> vars = r.opt("vars", YamlCodec.mapOf(ViewParseSupport.PARAM_TEXT), Map.of());
+        Events events = r.opt("events", EVENTS_CODEC, Events.EMPTY);
+        PageDefaults defaults = decodePageDefaults(r, new PageDefaults(
                 Kind.AUTO, true, false, AfterAction.CLOSE, DialogTemplate.DEFAULT_COLUMNS, DialogTemplate.DEFAULT_BUTTON_WIDTH
         ), diag);
-        Map<String, Page> layouts = decodeLayouts(map, defaults, diag);
+        Map<String, Page> layouts = decodeLayouts(r, defaults, diag);
         if (layouts.isEmpty()) return null;
         String defaultId = options.defaultLayout().isEmpty() ? layouts.keySet().iterator().next() : options.defaultLayout();
         if (!layouts.containsKey(defaultId)) {
             diag.error(root, "options.default-layout", "Default layout '" + defaultId + "' not found in layouts");
         }
         validateCrossRefs(root, options, events, layouts, diag);
-        if (diag.errorCount() > errorsBefore) return null;
+        if (r.hasErrors()) return null;
         return new DialogTemplate(id, options, titles, extTitles, vars, events, defaultId, layouts);
     }
 
-    private static void validateMode(YamlNode.Mapping map, ConfigDiagnostics diag) {
-        YamlNode modeNode = map.childAdaptive("mode");
+    private static void validateMode(YamlFieldReader r, ConfigDiagnostics diag) {
+        YamlNode modeNode = r.node("mode");
         if (modeNode == null) return;
         String raw = YamlCodec.STRING.decode(modeNode, diag);
         if (raw != null && !"dialog".equals(YamlCodec.normalizeKey(raw))) {
@@ -114,21 +104,21 @@ final class DialogTemplateParser {
         }
     }
 
-    private static PageDefaults decodePageDefaults(YamlNode.Mapping map, PageDefaults fallback, ConfigDiagnostics diag) {
-        Kind kind = decodeOpt(map, "type", YamlCodec.enumOf(Kind.class), fallback.kind(), diag);
-        boolean esc = decodeOpt(map, "can-close-with-escape", YamlCodec.BOOL, fallback.canCloseWithEscape(), diag);
-        boolean pause = decodeOpt(map, "pause", YamlCodec.BOOL, fallback.pause(), diag);
-        AfterAction after = decodeOpt(map, "after-action", YamlCodec.enumOf(AfterAction.class), fallback.afterAction(), diag);
-        int cols = decodeOpt(map, "columns", YamlCodec.intRange(1, 16), fallback.columns(), diag);
-        int width = decodeOpt(map, "button-width", YamlCodec.intRange(1, 1024), fallback.buttonWidth(), diag);
+    private static PageDefaults decodePageDefaults(YamlFieldReader r, PageDefaults fallback, ConfigDiagnostics diag) {
+        Kind kind = r.opt("type", YamlCodec.enumOf(Kind.class), fallback.kind());
+        boolean esc = r.opt("can-close-with-escape", YamlCodec.BOOL, fallback.canCloseWithEscape());
+        boolean pause = r.opt("pause", YamlCodec.BOOL, fallback.pause());
+        AfterAction after = r.opt("after-action", YamlCodec.enumOf(AfterAction.class), fallback.afterAction());
+        int cols = r.opt("columns", YamlCodec.intRange(1, 16), fallback.columns());
+        int width = r.opt("button-width", YamlCodec.intRange(1, 1024), fallback.buttonWidth());
         if (pause && after == AfterAction.NONE) {
-            diag.error(map.span(), map.path(), "Dialogs with pause=true cannot use after_action=none");
+            diag.error(r.mapping().span(), r.mapping().path(), "Dialogs with pause=true cannot use after_action=none");
         }
         return new PageDefaults(kind, esc, pause, after, cols, width);
     }
 
-    private static Map<String, Page> decodeLayouts(YamlNode.Mapping root, PageDefaults defaults, ConfigDiagnostics diag) {
-        YamlNode layoutsNode = root.childAdaptive("layouts");
+    private static Map<String, Page> decodeLayouts(YamlFieldReader root, PageDefaults defaults, ConfigDiagnostics diag) {
+        YamlNode layoutsNode = root.node("layouts");
         Map<String, Page> out = new LinkedHashMap<>();
         if (layoutsNode == null) {
             Page page = decodePage(root, defaults, diag);
@@ -144,24 +134,25 @@ final class DialogTemplateParser {
                 diag.error(entry.getValue().span(), entry.getValue().path(), "Dialog layout must be a YAML mapping");
                 continue;
             }
-            diag.warnUnknownKeys(pageMap.section(), PAGE_KEYS);
-            Page page = decodePage(pageMap, decodePageDefaults(pageMap, defaults, diag), diag);
+            Page page = pageMap.read(diag, pageReader ->
+                    decodePage(pageReader, decodePageDefaults(pageReader, defaults, diag), diag)
+            );
             if (page != null) out.put(entry.getKey(), page);
         }
         return out;
     }
 
-    private static @Nullable Page decodePage(YamlNode.Mapping map, PageDefaults defs, ConfigDiagnostics diag) {
-        List<BodyRule> bodies = DialogRuleParser.decodeBodies(map.childAdaptive("body"), diag);
-        List<InputRule> inputs = DialogRuleParser.decodeInputs(map.childAdaptive("inputs"), diag);
-        List<ButtonRule> buttons = DialogRuleParser.decodeButtonsMap(map.childAdaptive("buttons"), diag);
-        ButtonRule yes = DialogRuleParser.decodeSingleButton("yes", map.childAdaptive("yes"), diag);
-        ButtonRule no = DialogRuleParser.decodeSingleButton("no", map.childAdaptive("no"), diag);
-        ButtonRule action = DialogRuleParser.decodeSingleButton("action", map.childAdaptive("action"), diag);
-        ButtonRule exit = DialogRuleParser.decodeSingleButton("exit-action", map.childAdaptive("exit-action"), diag);
-        List<DialogRef> dialogs = decodeOpt(map, "dialogs", YamlCodec.listOf(DialogActionCodec.DIALOG_REF_CODEC), List.of(), diag);
+    private static @Nullable Page decodePage(YamlFieldReader r, PageDefaults defs, ConfigDiagnostics diag) {
+        List<BodyRule> bodies = DialogRuleParser.decodeBodies(r.node("body"), diag);
+        List<InputRule> inputs = DialogRuleParser.decodeInputs(r.node("inputs"), diag);
+        List<ButtonRule> buttons = DialogRuleParser.decodeButtonsMap(r.node("buttons"), diag);
+        ButtonRule yes = DialogRuleParser.decodeSingleButton("yes", r.node("yes"), diag);
+        ButtonRule no = DialogRuleParser.decodeSingleButton("no", r.node("no"), diag);
+        ButtonRule action = DialogRuleParser.decodeSingleButton("action", r.node("action"), diag);
+        ButtonRule exit = DialogRuleParser.decodeSingleButton("exit-action", r.node("exit-action"), diag);
+        List<DialogRef> dialogs = r.opt("dialogs", YamlCodec.listOf(DialogActionCodec.DIALOG_REF_CODEC), List.of());
         Kind resolved = resolveKind(defs.kind(), buttons, yes, no, dialogs);
-        if (!validatePageKind(resolved, buttons, yes, no, dialogs, map.span(), map.path(), diag)) return null;
+        if (!validatePageKind(resolved, buttons, yes, no, dialogs, r.mapping().span(), r.mapping().path(), diag)) return null;
         return new Page(resolved, defs.canCloseWithEscape(), defs.pause(), defs.afterAction(),
                 defs.columns(), defs.buttonWidth(), bodies, inputs, buttons, yes, no, action, exit, dialogs);
     }

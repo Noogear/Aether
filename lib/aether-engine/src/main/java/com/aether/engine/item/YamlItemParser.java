@@ -2,6 +2,7 @@ package com.aether.engine.item;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import net.kyori.adventure.key.Key;
@@ -45,13 +46,6 @@ public final class YamlItemParser {
 
     private static final YamlCodec<Integer> AMOUNT_CODEC = YamlCodec.intRange(1, 99);
     private static final Map<String, Material> NORMALIZED_MATERIALS = buildNormalizedMaterials();
-    private static final Set<String> RESERVED_NORMALIZED = Set.of(
-            "material", "item", "amount",
-            "name", "itemname", "lore",
-            "skulltexture", "skullsignature", "color", "enchantments",
-            "hidetooltip", "glint", "custommodeldata", "cooldown",
-            "removecomponents", "components"
-    );
 
     private YamlItemParser() {}
 
@@ -93,42 +87,44 @@ public final class YamlItemParser {
     private static @Nullable ItemSpec parseMapping(
             YamlNode.Mapping m, ConfigDiagnostics diagnostics, ParseOptions options
     ) {
-        int errorsBefore = diagnostics.errorCount();
-        Map<String, String> keyMap = m.indexAdaptiveKeys(diagnostics);
-        String itemKey = keyMap.get("item");
-        String itemRaw = itemKey != null ? decodeTrimmedString(m, itemKey, diagnostics) : "";
+        YamlFieldReader r = m.reader(diagnostics);
+        r.allowAll(options.ignoredKeys());
+        String itemRaw = r.opt("item", YamlCodec.STRING, "").strip();
         String customItemId = itemRaw.isEmpty() ? null : itemRaw.toLowerCase(Locale.ROOT);
-        String matKey = keyMap.get("material");
-        String matRaw = matKey != null ? decodeTrimmedString(m, matKey, diagnostics) : "";
+        String matKey = r.rawKey("material");
+        String matRaw = r.opt("material", YamlCodec.STRING, "").strip();
         boolean explicitBase = customItemId != null || !matRaw.isEmpty();
-        String amountKey = keyMap.get("amount");
-        boolean explicitAmount = amountKey != null;
+        boolean explicitAmount = r.has("amount");
+        int amount = r.opt("amount", AMOUNT_CODEC, 1);
         Material mat = parseMaterial(m, matKey, matRaw, customItemId, options, diagnostics);
-        int amount = parseAmount(m, amountKey, diagnostics);
-        ItemSpec.TextPart text = parseText(m, keyMap, diagnostics);
+        ItemSpec.TextPart text = parseText(r);
         Map<String, Object> rawComponents = new LinkedHashMap<>();
         Map<String, String> diagPaths = new LinkedHashMap<>();
-        collectTopLevelComponents(m, options.ignoredKeys(), rawComponents, diagPaths, diagnostics);
-        ItemShorthandLowerer.lowerBasicShorthands(m, keyMap, rawComponents, diagPaths, diagnostics);
-        ItemShorthandLowerer.lowerVisualAndEnchantShorthands(m, keyMap, rawComponents, diagPaths, diagnostics);
-        String compsKey = keyMap.get("components");
-        if (compsKey != null && m.child(compsKey) instanceof YamlNode.Mapping compMap) {
-            collectExplicitComponents(compMap, rawComponents, diagPaths);
-        }
-        ItemShorthandLowerer.applyHideTooltipSugar(m, keyMap, rawComponents, diagPaths, diagnostics);
-        List<String> removeComponents = ItemShorthandLowerer.parseRemoveComponents(m, keyMap.get("removecomponents"), diagnostics);
+        List<String> removeComponents = collectAllComponents(r, rawComponents, diagPaths);
         NativeItemComponents.CompiledPatch patch = NativeItemComponents.compilePatch(
                 rawComponents, removeComponents, diagnostics, m, diagPaths
         );
-        if (mat == null || diagnostics.errorCount() > errorsBefore) return null;
+        if (mat == null || r.hasErrors()) return null;
         return ItemSpec.precompiled(mat, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents, patch);
     }
 
-    private static int parseAmount(YamlNode.Mapping m, @Nullable String amountKey, ConfigDiagnostics diagnostics) {
-        if (amountKey == null) return 1;
-        YamlNode node = m.child(amountKey);
-        Integer parsed = node != null ? AMOUNT_CODEC.decode(node, diagnostics) : null;
-        return parsed != null ? parsed : 1;
+    private static List<String> collectAllComponents(
+            YamlFieldReader r, Map<String, Object> rawComponents, Map<String, String> diagPaths
+    ) {
+        Map<String, Object> shorthandComponents = new LinkedHashMap<>();
+        Map<String, String> shorthandDiagPaths = new LinkedHashMap<>();
+        ItemShorthandLowerer.lowerBasicShorthands(r, shorthandComponents, shorthandDiagPaths);
+        ItemShorthandLowerer.lowerVisualAndEnchantShorthands(r, shorthandComponents, shorthandDiagPaths);
+        YamlNode.Mapping explicitCompMap = r.optMapping("components");
+        String hideTooltipKey = r.rawKey("hide-tooltip");
+        Boolean hideTooltip = r.optNullable("hide-tooltip", YamlCodec.BOOL);
+        List<String> removeComponents = ItemShorthandLowerer.parseRemoveComponents(r);
+        collectTopLevelComponents(r, rawComponents, diagPaths);
+        rawComponents.putAll(shorthandComponents);
+        diagPaths.putAll(shorthandDiagPaths);
+        if (explicitCompMap != null) collectExplicitComponents(explicitCompMap, rawComponents, diagPaths);
+        ItemShorthandLowerer.applyHideTooltipSugar(hideTooltipKey, hideTooltip, rawComponents, diagPaths);
+        return removeComponents;
     }
 
     private static @Nullable Material parseMaterial(
@@ -168,46 +164,32 @@ public final class YamlItemParser {
         return NORMALIZED_MATERIALS.get(YamlCodec.normalizeKey(raw));
     }
 
-    private static ItemSpec.TextPart parseText(
-            YamlNode.Mapping m, Map<String, String> keyMap, ConfigDiagnostics diagnostics
-    ) {
-        String nameKey = keyMap.get("name");
-        String itemNameKey = keyMap.get("itemname");
-        String loreKey = keyMap.get("lore");
-        String nameRaw = nameKey != null ? decodeOptionalString(m, nameKey, diagnostics) : null;
-        String itemNameRaw = itemNameKey != null ? decodeOptionalString(m, itemNameKey, diagnostics) : null;
-        List<String> lore = List.of();
-        if (loreKey != null) {
-            YamlNode loreNode = m.child(loreKey);
-            List<String> decoded = loreNode != null ? YamlCodec.STRING_LIST.decode(loreNode, diagnostics) : null;
-            if (decoded != null) lore = decoded;
-        }
+    private static ItemSpec.TextPart parseText(YamlFieldReader r) {
+        String nameRaw = r.optNullable("name", YamlCodec.STRING);
+        String itemNameRaw = r.optNullable("item-name", YamlCodec.STRING);
+        List<String> lore = r.opt("lore", YamlCodec.STRING_LIST, List.of());
         return ItemSpec.TextPart.compile(nameRaw, itemNameRaw, lore);
     }
 
     private static void collectTopLevelComponents(
-            YamlNode.Mapping m, Set<String> ignoredKeys, Map<String, Object> out,
-            Map<String, String> diagPaths, ConfigDiagnostics diagnostics
+            YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths
     ) {
+        YamlNode.Mapping m = r.mapping();
+        ConfigDiagnostics diagnostics = r.diagnostics();
         Boolean registryReady = null;
-        for (var entry : m.entries().entrySet()) {
+        for (var entry : r.unconsumedEntries().entrySet()) {
             String key = entry.getKey();
-            String norm = YamlCodec.normalizeKey(key);
-            if (RESERVED_NORMALIZED.contains(norm) || isIgnoredKey(norm, ignoredKeys)) continue;
             if (registryReady == null) registryReady = NativeItemComponents.isRegistryReady();
             if (registryReady && !NativeItemComponents.isKnownComponentKey(key)) {
-                diagnostics.error(m, key, "Unknown item property or data component '" + key + "'");
+                String hint = ConfigDiagnostics.closestMatch(key, r.declaredKeys());
+                String msg = hint != null
+                        ? "Unknown item property or data component '" + key + "'. Did you mean '" + hint + "'?"
+                        : "Unknown item property or data component '" + key + "'";
+                diagnostics.error(m, key, msg);
                 continue;
             }
             putCanonical(out, diagPaths, key, entry.getValue().rawValue(), key);
         }
-    }
-
-    private static boolean isIgnoredKey(String normKey, Set<String> ignoredKeys) {
-        for (String ignored : ignoredKeys) {
-            if (YamlCodec.normalizeKey(ignored).equals(normKey)) return true;
-        }
-        return false;
     }
 
     private static void collectExplicitComponents(
@@ -229,19 +211,5 @@ public final class YamlItemParser {
         String canonical = key != null ? (removal ? "!" + key.asString() : key.asString()) : trimmed;
         out.put(canonical, rawVal);
         diagPaths.put(canonical, diagPath);
-    }
-
-    private static @Nullable String decodeOptionalString(
-            YamlNode.Mapping m, String key, ConfigDiagnostics diagnostics
-    ) {
-        YamlNode node = m.child(key);
-        return node != null ? YamlCodec.STRING.decode(node, diagnostics) : null;
-    }
-
-    private static String decodeTrimmedString(
-            YamlNode.Mapping m, String key, ConfigDiagnostics diagnostics
-    ) {
-        String val = decodeOptionalString(m, key, diagnostics);
-        return val != null ? val.strip() : "";
     }
 }

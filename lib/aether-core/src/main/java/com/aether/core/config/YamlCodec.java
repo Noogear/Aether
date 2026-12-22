@@ -194,6 +194,17 @@ public interface YamlCodec<T> {
         return YamlCodecOps.findAdaptive(Objects.requireNonNull(registry, "registry"), Objects.requireNonNull(rawKey, "rawKey"));
     }
 
+    /** Decodes a YAML mapping via a tracked {@link YamlFieldReader} with automatic unknown-key checks. */
+    static <T> YamlCodec<T> mapping(String expectedMessage, Function<YamlFieldReader, @Nullable T> decoder) {
+        Objects.requireNonNull(expectedMessage, "expectedMessage");
+        Objects.requireNonNull(decoder, "decoder");
+        return (node, diag) -> {
+            if (node instanceof YamlNode.Mapping map) return map.read(diag, decoder);
+            diag.error(node.span(), node.path(), expectedMessage);
+            return null;
+        };
+    }
+
     @SuppressWarnings("unchecked")
     static <A, B, R> YamlCodec<R> record(Field<A> f1, Field<B> f2, BiFunction<A, B, R> ctor) {
         Objects.requireNonNull(ctor, "ctor");

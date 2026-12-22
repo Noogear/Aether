@@ -270,4 +270,64 @@ final class YamlCodecTest {
         assertEquals("off", yn.string("no", ""));
         assertEquals(Boolean.TRUE, YamlCodec.BOOL.decode(yn.node("flag"), new ConfigDiagnostics()));
     }
+
+    @Test
+    void fieldReaderTracksKeysDetectsDuplicatesSuggestsTyposAndExposesUnconsumedEntries() {
+        YamlCodec<String> customCodec = YamlCodec.mapping("Expected custom mapping", r -> {
+            String title = r.req("title", YamlCodec.NON_BLANK_STRING);
+            int width = r.opt("button-width", YamlCodec.intRange(1, 500), 150);
+            boolean hasExtras = r.has("extra-items");
+            r.warnUnknownKeys(); // idempotent: read() auto-check must not duplicate warnings
+            return title == null || r.hasErrors() ? null : title + ":" + width + ":" + hasExtras;
+        });
+
+        ConfigDiagnostics okDiag = new ConfigDiagnostics();
+        assertEquals("Shop:200:true", customCodec.decode(YamlLoader.parseString("""
+                title: Shop
+                button_width: 200
+                extraItems: yes
+                """), okDiag));
+        assertFalse(okDiag.hasErrors(), okDiag::formatReport);
+        assertEquals(0, okDiag.warningCount(), okDiag::formatReport);
+
+        // Typo on absent key still suggests canonical key name, and warning is emitted only once
+        ConfigDiagnostics typoDiag = new ConfigDiagnostics();
+        assertEquals("Shop:150:false", customCodec.decode(YamlLoader.parseString("""
+                title: Shop
+                buton-width: 180
+                """), typoDiag));
+        assertFalse(typoDiag.hasErrors(), typoDiag::formatReport);
+        assertEquals(1, typoDiag.warningCount(), typoDiag::formatReport);
+        assertTrue(typoDiag.warnings().getFirst().message().contains("button-width"));
+
+        // Duplicate adaptive keys fail via r.hasErrors()
+        ConfigDiagnostics dupDiag = new ConfigDiagnostics();
+        assertNull(customCodec.decode(YamlLoader.parseString("""
+                title: Shop
+                button-width: 100
+                button_width: 200
+                """), dupDiag));
+        assertTrue(dupDiag.hasErrors());
+        assertTrue(dupDiag.errors().stream().anyMatch(e -> e.message().contains("Duplicate key")));
+
+        // Non-mapping node emits custom expected message
+        ConfigDiagnostics badTypeDiag = new ConfigDiagnostics();
+        assertNull(customCodec.decode(YamlLoader.parseString("v: 42").node("v"), badTypeDiag));
+        assertTrue(badTypeDiag.errors().getFirst().message().contains("Expected custom mapping"));
+
+        // Open-schema unconsumedEntries() returns only keys not queried or allowed
+        YamlNode.Mapping openMap = YamlLoader.parseString("""
+                material: STONE
+                slot-id: 3
+                max-stack-size: 16
+                rarity: EPIC
+                """).asNode();
+        ConfigDiagnostics openDiag = new ConfigDiagnostics();
+        YamlFieldReader openReader = openMap.reader(openDiag);
+        openReader.allow("slot_id");
+        assertEquals("STONE", openReader.opt("material", YamlCodec.STRING, ""));
+        assertEquals(List.of("max-stack-size", "rarity"), List.copyOf(openReader.unconsumedEntries().keySet()));
+        assertFalse(openDiag.hasErrors());
+        assertFalse(openDiag.hasWarnings());
+    }
 }

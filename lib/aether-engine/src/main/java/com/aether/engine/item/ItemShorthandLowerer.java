@@ -2,6 +2,7 @@ package com.aether.engine.item;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
 import net.kyori.adventure.key.Key;
 import org.jspecify.annotations.Nullable;
@@ -25,44 +26,39 @@ final class ItemShorthandLowerer {
     private ItemShorthandLowerer() {}
 
     static void lowerBasicShorthands(
-            YamlNode.Mapping m, Map<String, String> keyMap, Map<String, Object> out,
-            Map<String, String> diagPaths, ConfigDiagnostics diagnostics
+            YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths
     ) {
-        String glintKey = keyMap.get("glint");
-        if (glintKey != null) {
-            Boolean glint = decodeChild(m, glintKey, YamlCodec.BOOL, diagnostics);
-            if (glint != null) {
-                out.put("minecraft:enchantment_glint_override", glint);
-                diagPaths.put("minecraft:enchantment_glint_override", glintKey);
-            }
+        String glintKey = r.rawKey("glint");
+        Boolean glint = r.optNullable("glint", YamlCodec.BOOL);
+        if (glint != null && glintKey != null) {
+            out.put("minecraft:enchantment_glint_override", glint);
+            diagPaths.put("minecraft:enchantment_glint_override", glintKey);
         }
-        String cmdKey = keyMap.get("custommodeldata");
-        if (cmdKey != null) {
-            YamlNode cmdNode = m.child(cmdKey);
-            if (cmdNode != null) {
-                Object raw = cmdNode.rawValue();
-                if (raw instanceof Number num) out.put("minecraft:custom_model_data", Map.of("floats", List.of(num)));
-                else out.put("minecraft:custom_model_data", raw);
-                diagPaths.put("minecraft:custom_model_data", cmdKey);
-            }
+        String cmdKey = r.rawKey("custom-model-data");
+        YamlNode cmdNode = r.node("custom-model-data");
+        if (cmdNode != null && cmdKey != null) {
+            Object raw = cmdNode.rawValue();
+            if (raw instanceof Number num) out.put("minecraft:custom_model_data", Map.of("floats", List.of(num)));
+            else out.put("minecraft:custom_model_data", raw);
+            diagPaths.put("minecraft:custom_model_data", cmdKey);
         }
-        lowerCooldown(m, keyMap.get("cooldown"), out, diagPaths, diagnostics);
+        lowerCooldown(r, out, diagPaths);
     }
 
     static void lowerVisualAndEnchantShorthands(
-            YamlNode.Mapping m, Map<String, String> keyMap, Map<String, Object> out,
-            Map<String, String> diagPaths, ConfigDiagnostics diagnostics
+            YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths
     ) {
-        String colorKey = keyMap.get("color");
-        Integer rgb = colorKey != null ? parseOptionalHexRgb(m, colorKey, diagnostics) : null;
-        if (rgb != null) {
+        String colorKey = r.rawKey("color");
+        Integer rgb = parseOptionalHexRgb(r, "color");
+        if (rgb != null && colorKey != null) {
             out.put("minecraft:dyed_color", rgb);
             diagPaths.put("minecraft:dyed_color", colorKey);
         }
-        lowerSkull(m, keyMap.get("skulltexture"), keyMap.get("skullsignature"), out, diagPaths, diagnostics);
-        String enchKey = keyMap.get("enchantments");
-        if (enchKey != null && m.child(enchKey) instanceof YamlNode.Mapping enchMap) {
-            Map<String, Object> enchants = parseEnchantments(enchMap, diagnostics);
+        lowerSkull(r, out, diagPaths);
+        String enchKey = r.rawKey("enchantments");
+        YamlNode.Mapping enchMap = r.optMapping("enchantments");
+        if (enchMap != null && enchKey != null) {
+            Map<String, Object> enchants = parseEnchantments(enchMap, r.diagnostics());
             if (!enchants.isEmpty()) {
                 out.put("minecraft:enchantments", enchants);
                 diagPaths.put("minecraft:enchantments", enchKey);
@@ -71,13 +67,10 @@ final class ItemShorthandLowerer {
     }
 
     static void applyHideTooltipSugar(
-            YamlNode.Mapping m, Map<String, String> keyMap, Map<String, Object> out,
-            Map<String, String> diagPaths, ConfigDiagnostics diagnostics
+            @Nullable String hideKey, @Nullable Boolean hide,
+            Map<String, Object> out, Map<String, String> diagPaths
     ) {
-        String hideKey = keyMap.get("hidetooltip");
-        if (hideKey == null) return;
-        Boolean hide = decodeChild(m, hideKey, YamlCodec.BOOL, diagnostics);
-        if (!Boolean.TRUE.equals(hide)) return;
+        if (hideKey == null || !Boolean.TRUE.equals(hide)) return;
         Object existing = out.get("minecraft:tooltip_display");
         if (existing instanceof Map<?, ?> map) {
             Map<String, Object> merged = new LinkedHashMap<>(map.size() + 1);
@@ -92,11 +85,8 @@ final class ItemShorthandLowerer {
         }
     }
 
-    static List<String> parseRemoveComponents(
-            YamlNode.Mapping m, @Nullable String removeKey, ConfigDiagnostics diagnostics
-    ) {
-        if (removeKey == null) return List.of();
-        List<String> raw = decodeChild(m, removeKey, YamlCodec.STRING_LIST, diagnostics);
+    static List<String> parseRemoveComponents(YamlFieldReader r) {
+        List<String> raw = r.optNullable("remove-components", YamlCodec.STRING_LIST);
         if (raw == null || raw.isEmpty()) return List.of();
         List<String> out = new ArrayList<>(raw.size());
         for (int i = 0, n = raw.size(); i < n; i++) {
@@ -108,41 +98,35 @@ final class ItemShorthandLowerer {
         return List.copyOf(out);
     }
 
-    private static void lowerCooldown(
-            YamlNode.Mapping m, @Nullable String cdKey, Map<String, Object> out,
-            Map<String, String> diagPaths, ConfigDiagnostics diagnostics
-    ) {
-        if (cdKey == null) return;
-        YamlNode cdNode = m.child(cdKey);
-        if (!(cdNode instanceof YamlNode.Mapping cd)) {
-            if (cdNode != null) diagnostics.error(cdNode.span(), cdNode.path(), "Expected YAML mapping for 'cooldown'");
-            return;
-        }
-        YamlNode secNode = cd.childAdaptive("seconds");
-        Double parsedSec = secNode != null ? COOLDOWN_SECONDS.decode(secNode, diagnostics) : 0.05D;
-        double sec = parsedSec != null ? parsedSec : 0.05D;
-        Key group = parseOptionalKey(cd, "group", diagnostics);
-        Map<String, Object> map = new LinkedHashMap<>(2);
-        map.put("seconds", sec);
-        if (group != null) map.put("cooldown_group", group.asString());
-        out.put("minecraft:use_cooldown", map);
-        diagPaths.put("minecraft:use_cooldown", cdKey);
+    private static void lowerCooldown(YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths) {
+        String cdKey = r.rawKey("cooldown");
+        YamlNode.Mapping cd = r.optMapping("cooldown");
+        if (cd == null || cdKey == null) return;
+        cd.read(r.diagnostics(), cr -> {
+            double sec = cr.opt("seconds", COOLDOWN_SECONDS, 0.05D);
+            Key group = parseOptionalKey(cr, "group");
+            Map<String, Object> map = new LinkedHashMap<>(2);
+            map.put("seconds", sec);
+            if (group != null) map.put("cooldown_group", group.asString());
+            out.put("minecraft:use_cooldown", map);
+            diagPaths.put("minecraft:use_cooldown", cdKey);
+            return null;
+        });
     }
 
-    private static void lowerSkull(
-            YamlNode.Mapping m, @Nullable String skullKey, @Nullable String sigKey,
-            Map<String, Object> out, Map<String, String> diagPaths, ConfigDiagnostics diagnostics
-    ) {
-        String skull = skullKey != null ? readTrimmedString(m, skullKey, diagnostics) : "";
-        String skullSig = sigKey != null ? readTrimmedString(m, sigKey, diagnostics) : "";
-        if (!skull.isEmpty()) {
+    private static void lowerSkull(YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths) {
+        String skullKey = r.rawKey("skull-texture");
+        String sigKey = r.rawKey("skull-signature");
+        String skull = r.opt("skull-texture", YamlCodec.STRING, "").strip();
+        String skullSig = r.opt("skull-signature", YamlCodec.STRING, "").strip();
+        if (!skull.isEmpty() && skullKey != null) {
             Map<String, Object> texProp = skullSig.isEmpty()
                     ? Map.of("name", "textures", "value", skull)
                     : Map.of("name", "textures", "value", skull, "signature", skullSig);
             out.put("minecraft:profile", Map.of("properties", List.of(texProp)));
             diagPaths.put("minecraft:profile", skullKey);
         } else if (!skullSig.isEmpty() && sigKey != null) {
-            diagnostics.error(m, sigKey, "'skull-signature' requires 'skull-texture'");
+            r.diagnostics().error(r.mapping(), sigKey, "'skull-signature' requires 'skull-texture'");
         }
     }
 
@@ -162,9 +146,10 @@ final class ItemShorthandLowerer {
         return out;
     }
 
-    private static @Nullable Key parseOptionalKey(YamlNode.Mapping m, String keyName, ConfigDiagnostics diagnostics) {
-        YamlNode node = m.childAdaptive(keyName);
+    private static @Nullable Key parseOptionalKey(YamlFieldReader r, String keyName) {
+        YamlNode node = r.node(keyName);
         if (node == null) return null;
+        ConfigDiagnostics diagnostics = r.diagnostics();
         String decoded = YamlCodec.STRING.decode(node, diagnostics);
         if (decoded == null) return null;
         String raw = decoded.strip();
@@ -173,9 +158,10 @@ final class ItemShorthandLowerer {
         return key;
     }
 
-    private static @Nullable Integer parseOptionalHexRgb(YamlNode.Mapping m, String key, ConfigDiagnostics diagnostics) {
-        YamlNode node = m.child(key);
+    private static @Nullable Integer parseOptionalHexRgb(YamlFieldReader r, String key) {
+        YamlNode node = r.node(key);
         if (node == null) return null;
+        ConfigDiagnostics diagnostics = r.diagnostics();
         String decoded = YamlCodec.STRING.decode(node, diagnostics);
         if (decoded == null) return null;
         String raw = decoded.strip();
@@ -190,17 +176,5 @@ final class ItemShorthandLowerer {
             diagnostics.error(node.span(), node.path(), "Invalid hex color '" + raw + "'");
             return null;
         }
-    }
-
-    private static String readTrimmedString(YamlNode.Mapping m, String key, ConfigDiagnostics diagnostics) {
-        String decoded = decodeChild(m, key, YamlCodec.STRING, diagnostics);
-        return decoded != null ? decoded.strip() : "";
-    }
-
-    private static <T> @Nullable T decodeChild(
-            YamlNode.Mapping m, String key, YamlCodec<T> codec, ConfigDiagnostics diagnostics
-    ) {
-        YamlNode node = m.child(key);
-        return node != null ? codec.decode(node, diagnostics) : null;
     }
 }

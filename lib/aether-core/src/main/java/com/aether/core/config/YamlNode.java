@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Typed immutable view over a {@link YamlSection} value preserving exact 1-based {@link SourceSpan}
@@ -89,6 +90,23 @@ public sealed interface YamlNode permits YamlNode.Scalar, YamlNode.Seq, YamlNode
         /** Indexes direct keys by normalized identifier, reporting duplicate conflicts into {@code diagnostics}. */
         public Map<String, String> indexAdaptiveKeys(@Nullable ConfigDiagnostics diagnostics) {
             return YamlKeyOps.indexKeys(section, diagnostics);
+        }
+
+        /** Creates an adaptive, key-tracking {@link YamlFieldReader} indexing direct keys once. */
+        public YamlFieldReader reader(ConfigDiagnostics diagnostics) {
+            return YamlFieldReader.of(this, diagnostics);
+        }
+
+        /**
+         * Reads this mapping via a tracked {@link YamlFieldReader} and automatically emits unknown-key
+         * warnings once {@code decoder} returns (unless already checked explicitly).
+         */
+        public <T> @Nullable T read(ConfigDiagnostics diagnostics, Function<YamlFieldReader, @Nullable T> decoder) {
+            Objects.requireNonNull(decoder, "decoder");
+            YamlFieldReader reader = reader(diagnostics);
+            T result = decoder.apply(reader);
+            reader.warnUnknownKeys();
+            return result;
         }
 
         /** Recursively overlays {@code override} onto this mapping while preserving source spans. */

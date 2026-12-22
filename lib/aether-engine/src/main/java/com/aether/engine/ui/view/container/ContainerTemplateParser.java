@@ -3,6 +3,7 @@ package com.aether.engine.ui.view.container;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.ui.view.internal.ViewActionParser;
@@ -37,8 +38,11 @@ final class ContainerTemplateParser {
             new YamlItemParser.ParseOptions(null, Set.of(), false, true);
     private static final YamlItemParser.ParseOptions SOURCE_ITEM_OPTS =
             new YamlItemParser.ParseOptions(null, Set.of(), true, true);
-    private static final Set<String> ICON_KEYS = Set.of("source", "scroll-step", "display", "actions", "icons");
-    private static final Set<String> BRANCH_KEYS = Set.of("condition", "display", "actions");
+
+    private static final YamlCodec<ContainerTemplate.SlotRule> SLOT_RULE_CODEC = YamlCodec.mapping(
+            "Icon definition must be a YAML mapping with 'display' and/or 'icons'",
+            ContainerTemplateParser::decodeSlotRule
+    );
 
     private static final YamlCodec<ContainerTemplate.Options> OPTIONS_CODEC = YamlCodec.record(
             YamlCodec.STRING.optional("permission", ""),
@@ -90,7 +94,7 @@ final class ContainerTemplateParser {
             YamlCodec.mapOf(ViewParseSupport.PARAM_TEXT).optional("vars", Map.of()),
             EVENTS_CODEC.optional("events", ContainerTemplate.Events.EMPTY),
             RAW_LAYOUTS_CODEC.required("layout"),
-            YamlCodec.charMapOf(ContainerTemplateParser::decodeSlotRule).optional("icons", Map.of()),
+            YamlCodec.charMapOf(SLOT_RULE_CODEC).optional("icons", Map.of()),
             RawTemplate::new
     );
 
@@ -122,21 +126,17 @@ final class ContainerTemplateParser {
         );
     }
 
-    private static ContainerTemplate.@Nullable SlotRule decodeSlotRule(YamlNode node, ConfigDiagnostics diag) {
-        if (!(node instanceof YamlNode.Mapping mapping)) {
-            diag.error(node.span(), node.path(), "Icon definition must be a YAML mapping with 'display' and/or 'icons'");
-            return null;
-        }
-        int errorsBefore = diag.errorCount();
-        diag.warnUnknownKeys(mapping.section(), ICON_KEYS);
-        String sourceId = ViewParseSupport.decodeOptNullable(mapping, "source", YamlCodec.NON_BLANK_STRING, diag);
-        int scrollStep = ViewParseSupport.decodeOpt(mapping, "scroll-step", YamlCodec.intRange(1, 54), 1, diag);
-        if (sourceId == null && mapping.childAdaptive("scroll-step") != null) {
+    private static ContainerTemplate.@Nullable SlotRule decodeSlotRule(YamlFieldReader r) {
+        ConfigDiagnostics diag = r.diagnostics();
+        YamlNode.Mapping mapping = r.mapping();
+        String sourceId = r.optNullable("source", YamlCodec.NON_BLANK_STRING);
+        int scrollStep = r.opt("scroll-step", YamlCodec.intRange(1, 54), 1);
+        if (sourceId == null && r.has("scroll-step")) {
             diag.warn(mapping, "scroll-step", "'scroll-step' has no effect without 'source'");
         }
-        YamlNode.Mapping baseDisplay = ViewParseSupport.asOptMap(mapping.childAdaptive("display"), "display", diag);
-        ViewAction.Script baseActions = ViewParseSupport.decodeOpt(mapping, "actions", ViewActionParser.SCRIPT_CODEC, ViewAction.Script.EMPTY, diag);
-        YamlNode.Seq branchSeq = ViewParseSupport.asOptSeq(mapping.childAdaptive("icons"), "icons", diag);
+        YamlNode.Mapping baseDisplay = r.optMapping("display");
+        ViewAction.Script baseActions = r.opt("actions", ViewActionParser.SCRIPT_CODEC, ViewAction.Script.EMPTY);
+        YamlNode.Seq branchSeq = r.optSeq("icons");
         if (!ViewParseSupport.requireBaseOrBranches(mapping, baseDisplay, branchSeq,
                 "Icon requires 'display' or non-empty 'icons' list", diag)) {
             return null;
@@ -152,7 +152,7 @@ final class ContainerTemplateParser {
                 branches.add(new ContainerTemplate.IconBranch(ViewCondition.ALWAYS_TRUE, baseSpec, baseActions, false));
             }
         }
-        if (diag.errorCount() > errorsBefore || branches.isEmpty()) return null;
+        if (r.hasErrors() || branches.isEmpty()) return null;
         return ContainerTemplate.SlotRule.ofBranches(sourceId, scrollStep, branches, baseActions);
     }
 
@@ -164,25 +164,24 @@ final class ContainerTemplateParser {
             diag.error(node.span(), node.path(), "Icon override branch must be a YAML mapping");
             return null;
         }
-        int errorsBefore = diag.errorCount();
-        diag.warnUnknownKeys(map.section(), BRANCH_KEYS);
-        ViewCondition cond = ViewParseSupport.decodeOpt(map, "condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE, diag);
-        YamlNode.Mapping effective = ViewParseSupport.overlayMaps(
-                baseDisplay, ViewParseSupport.asOptMap(map.childAdaptive("display"), "display", diag)
-        );
-        if (effective == null) {
-            if (diag.errorCount() == errorsBefore) {
-                diag.error(map.span(), map.path(), "Icon branch requires 'display' when parent has no default 'display'");
+        return map.read(diag, r -> {
+            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            int displayErrorsBefore = diag.errorCount();
+            YamlNode.Mapping effective = ViewParseSupport.overlayMaps(baseDisplay, r.optMapping("display"));
+            boolean explicitActions = r.has("actions");
+            ViewAction.Script script = explicitActions
+                    ? r.opt("actions", ViewActionParser.SCRIPT_CODEC, ViewAction.Script.EMPTY)
+                    : ViewAction.Script.EMPTY;
+            if (effective == null) {
+                if (diag.errorCount() == displayErrorsBefore) {
+                    diag.error(map.span(), map.path(), "Icon branch requires 'display' when parent has no default 'display'");
+                }
+                return null;
             }
-            return null;
-        }
-        ItemSpec spec = YamlItemParser.parse(effective.section(), diag, itemOpts);
-        boolean explicitActions = map.childAdaptive("actions") != null;
-        ViewAction.Script script = explicitActions
-                ? ViewParseSupport.decodeOpt(map, "actions", ViewActionParser.SCRIPT_CODEC, ViewAction.Script.EMPTY, diag)
-                : ViewAction.Script.EMPTY;
-        if (spec == null || diag.errorCount() > errorsBefore) return null;
-        return new ContainerTemplate.IconBranch(cond, spec, script, explicitActions);
+            ItemSpec spec = YamlItemParser.parse(effective.section(), diag, itemOpts);
+            if (spec == null || r.hasErrors()) return null;
+            return new ContainerTemplate.IconBranch(cond, spec, script, explicitActions);
+        });
     }
 
     private static Map<String, MenuLayout> compileLayouts(

@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,19 +74,39 @@ final class YamlKeyOps {
 
     /** Emits warnings for direct keys not matching any canonical key in {@code allowedKeys} adaptively. */
     static int warnUnknownKeys(YamlSection section, Set<String> allowedKeys, ConfigDiagnostics diag) {
-        Map<String, String> normToCanonical = new LinkedHashMap<>(allowedKeys.size());
-        for (String allowed : allowedKeys) normToCanonical.put(normalize(allowed), allowed);
+        Set<String> allowedNorm = new HashSet<>(allowedKeys.size());
+        for (String allowed : allowedKeys) allowedNorm.add(normalize(allowed));
         int unknown = 0;
         for (String key : section.keys()) {
-            if (normToCanonical.containsKey(normalize(key))) continue;
+            if (allowedNorm.contains(normalize(key))) continue;
             unknown++;
-            String hint = ConfigDiagnostics.closestMatch(key, allowedKeys);
-            String msg = hint != null
-                    ? "Unknown key '" + key + "'. Did you mean '" + hint + "'?"
-                    : "Unknown key '" + key + "'";
-            diag.warn(section, key, msg);
+            reportUnknownKey(section, key, allowedKeys, diag);
         }
         return unknown;
+    }
+
+    /** Emits warnings using pre-indexed adaptive keys and pre-normalized allowed keys. */
+    static int warnUnknownKeys(
+            YamlSection section, Map<String, String> keyIndex,
+            Set<String> allowedKeys, Set<String> allowedNormalized, ConfigDiagnostics diag
+    ) {
+        int unknown = 0;
+        for (var entry : keyIndex.entrySet()) {
+            if (allowedNormalized.contains(entry.getKey())) continue;
+            unknown++;
+            reportUnknownKey(section, entry.getValue(), allowedKeys, diag);
+        }
+        return unknown;
+    }
+
+    private static void reportUnknownKey(
+            YamlSection section, String rawKey, Set<String> allowedKeys, ConfigDiagnostics diag
+    ) {
+        String hint = ConfigDiagnostics.closestMatch(rawKey, allowedKeys);
+        String msg = hint != null
+                ? "Unknown key '" + rawKey + "'. Did you mean '" + hint + "'?"
+                : "Unknown key '" + rawKey + "'";
+        diag.warn(section, rawKey, msg);
     }
 
     private static final int MAX_MERGE_DEPTH = 64;

@@ -46,32 +46,6 @@ public final class ViewParseSupport {
         return def != null ? def : titles.values().iterator().next();
     }
 
-    public static <T> T decodeOpt(YamlNode.Mapping map, String key, YamlCodec<T> codec, T def, ConfigDiagnostics diag) {
-        YamlNode child = map.childAdaptive(key);
-        if (child == null) return def;
-        T decoded = codec.decode(child, diag);
-        return decoded != null ? decoded : def;
-    }
-
-    public static <T> @Nullable T decodeOptNullable(YamlNode.Mapping map, String key, YamlCodec<T> codec, ConfigDiagnostics diag) {
-        YamlNode child = map.childAdaptive(key);
-        return child == null ? null : codec.decode(child, diag);
-    }
-
-    public static YamlNode.@Nullable Mapping asOptMap(@Nullable YamlNode node, String field, ConfigDiagnostics diag) {
-        if (node == null) return null;
-        if (node instanceof YamlNode.Mapping m) return m;
-        diag.error(node.span(), node.path(), "Expected YAML mapping for '" + field + "'");
-        return null;
-    }
-
-    public static YamlNode.@Nullable Seq asOptSeq(@Nullable YamlNode node, String field, ConfigDiagnostics diag) {
-        if (node == null) return null;
-        if (node instanceof YamlNode.Seq s) return s;
-        diag.error(node.span(), node.path(), "Expected YAML list for '" + field + "'");
-        return null;
-    }
-
     public static YamlNode.@Nullable Mapping overlayMaps(
             YamlNode.@Nullable Mapping base, YamlNode.@Nullable Mapping override
     ) {
