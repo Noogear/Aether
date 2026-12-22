@@ -179,6 +179,31 @@ final class PlayerSpatialRecord {
         }
     }
 
+    double distanceSquared3D(double cx, double cy, double cz) {
+        if (disconnected) return Double.NaN;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long v1 = poseVersion.getAcquire();
+            if (v1 == 0L) return Double.NaN;
+            if ((v1 & 1L) != 0L) {
+                Thread.onSpinWait();
+                continue;
+            }
+            double rx = this.x;
+            double ry = this.y;
+            double rz = this.z;
+            VarHandle.loadLoadFence();
+            if (poseVersion.getAcquire() == v1) {
+                if (Double.isNaN(rx)) return Double.NaN;
+                double dx = rx - cx;
+                double dy = ry - cy;
+                double dz = rz - cz;
+                return dx * dx + dy * dy + dz * dz;
+            }
+        }
+        PlayerSpatialSnapshot snap = this.cachedSnapshot;
+        return snap != null ? snap.distanceSquared3D(cx, cy, cz) : Double.NaN;
+    }
+
     double resolveX(@Nullable Player fallback) {
         long v1 = poseVersion.getAcquire();
         if (v1 != 0L && (v1 & 1L) == 0L) {

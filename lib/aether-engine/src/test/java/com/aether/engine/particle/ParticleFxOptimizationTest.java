@@ -1,8 +1,11 @@
 package com.aether.engine.particle;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.EngineInternals;
+import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.spatial.PlayerSpatialService;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.network.protocol.Packet;
@@ -10,11 +13,17 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.server.Bootstrap;
 import org.bukkit.Particle;
+import org.bukkit.entity.Player;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -140,13 +149,47 @@ final class ParticleFxOptimizationTest {
     }
 
     @Test
-    void bakedParticleShapesPreserveGeometryMetadataAndCloseIdempotently() {
+    void bakedParticleShapesPreserveGeometryMetadataAndCloseIdempotently() throws Exception {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-bake", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
+        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+            loops.startAll();
             PacketTransport transport = new PacketTransport(loops, ingress);
-            ParticleFx fx = new ParticleFx(transport);
+            ParticleFx fx = new ParticleFx(transport, spatial);
             ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
+
+            // Count=0 directional velocity / note-hue BurstStyle is preserved
+            ParticleFx.BurstStyle directional = new ParticleFx.BurstStyle(0, 0.2F, 0.5F, -0.1F, 1.0F);
+            assertEquals(0, directional.count());
+            assertEquals(0, new ParticleFx.BurstStyle(-5, 0, 0, 0, 0).count());
+
+            // 3D spatial viewer discovery respects vertical distance and viewerFilter off-main
+            UUID worldId = UUID.randomUUID();
+            UUID nearId = UUID.randomUUID();
+            UUID highId = UUID.randomUUID();
+            Player nearPlayer = stubPlayer(nearId);
+            Player highPlayer = stubPlayer(highId);
+            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            obs.onPlayerPose(nearId, nearPlayer, null, worldId, 10.0, 70.0, -5.0, 0.0F, 0.0F, true);
+            obs.onPlayerPose(highId, highPlayer, null, worldId, 10.0, 120.0, -5.0, 0.0F, 0.0F, true);
+
+            List<UUID> discovered = new ArrayList<>();
+            EngineInternals.spatialOf(spatial).forEachTrackedIn3DRadius(
+                    worldId, 10.0, 70.0, -5.0, 20.0D, (pid, p, conn, distSq) -> discovered.add(pid)
+            );
+            assertEquals(List.of(nearId), discovered);
+
+            // Async shard-offloaded dispatch executes strictly on an engine shard with 0 main-thread work
+            AtomicInteger filterCalls = new AtomicInteger();
+            CountDownLatch asyncDone = new CountDownLatch(1);
+            fx.burstAsync(worldId, 10.0, 70.0, -5.0, flame, directional, p -> {
+                if (loops.isCurrentThreadOwned()) filterCalls.incrementAndGet();
+                asyncDone.countDown();
+                return false;
+            });
+            assertTrue(asyncDone.await(3, TimeUnit.SECONDS));
+            assertEquals(1, filterCalls.get());
 
             try (BakedParticleShape ring = fx.bakeRing(10.0D, 70.0D, -5.0D, 4.0D, 24, flame);
                  BakedParticleShape line = fx.bakeLine(0.0D, 64.0D, 0.0D, 10.0D, 64.0D, 0.0D, 11, flame);
@@ -155,6 +198,13 @@ final class ParticleFxOptimizationTest {
                 assertEquals(10.0D, ring.centerX(), 0.0D);
                 assertEquals(36.0D, ring.viewRadius(), 0.0D);
                 assertFalse(ring.isClosed());
+
+                CountDownLatch bakedAsync = new CountDownLatch(1);
+                ring.emitAsync(worldId, p -> {
+                    bakedAsync.countDown();
+                    return false;
+                });
+                assertTrue(bakedAsync.await(3, TimeUnit.SECONDS));
 
                 assertEquals(11, line.pointCount());
                 assertEquals(5.0D, line.centerX(), 0.0D);
@@ -166,5 +216,16 @@ final class ParticleFxOptimizationTest {
                 assertTrue(cloud.isClosed());
             }
         }
+    }
+
+    private static Player stubPlayer(UUID uid) {
+        return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> uid;
+                    case "isOnline" -> true;
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
     }
 }

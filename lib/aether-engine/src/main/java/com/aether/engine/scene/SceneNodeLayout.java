@@ -1,8 +1,10 @@
 package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.engine.internal.ExternalMountAccess;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.world.phys.Vec3;
@@ -12,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Predicate;
 
 /**
  * Package-private lazy layout state for {@link ManagedScene}: combines persistent mounts
@@ -23,6 +26,9 @@ final class SceneNodeLayout {
 
     private final int nodeCount;
     private final SceneMountState mounts;
+    private final SceneExternalMount externalMount;
+    private final boolean[] nodeLocalized;
+    private volatile boolean anyLocalized;
     private volatile long detachedMask;
     private volatile @Nullable boolean[] extraDetached;
     private volatile long hiddenMask;
@@ -30,13 +36,53 @@ final class SceneNodeLayout {
     private volatile @Nullable Vec3 @Nullable [] detachedPositions;
     private @Nullable VecDeltaCodec @Nullable [] nodeCodecs;
 
-    SceneNodeLayout(int nodeCount) {
-        this.nodeCount = nodeCount;
+    SceneNodeLayout(SceneSpec[] initialNodes) {
+        this.nodeCount = initialNodes.length;
         this.mounts = new SceneMountState(nodeCount);
+        this.externalMount = new SceneExternalMount(nodeCount);
+        this.nodeLocalized = new boolean[nodeCount];
+        boolean localized = false;
+        for (int i = 0; i < nodeCount; i++) {
+            localized |= (this.nodeLocalized[i] = SceneMetadataCodec.requiresPerViewerLocale(initialNodes[i]));
+        }
+        this.anyLocalized = localized;
+    }
+
+    boolean isAnyLocalized() { return anyLocalized; }
+    boolean isNodeLocalized(int index) { return nodeLocalized[index]; }
+
+    boolean refreshNodeLocale(int index, SceneSpec prev, SceneSpec nextSpec) {
+        boolean localized = nodeLocalized[index];
+        if (SceneMetadataDiff.textReferenceChanged(prev, nextSpec)) {
+            localized = SceneMetadataCodec.requiresPerViewerLocale(nextSpec);
+            if (localized != nodeLocalized[index]) {
+                nodeLocalized[index] = localized;
+                recomputeAnyLocalized();
+            }
+        }
+        return localized;
+    }
+
+    private void recomputeAnyLocalized() {
+        for (boolean flag : nodeLocalized) {
+            if (flag) {
+                this.anyLocalized = true;
+                return;
+            }
+        }
+        this.anyLocalized = false;
     }
 
     boolean isMounted(int index) {
-        return mounts.isMounted(index);
+        return mounts.isMounted(index) || externalMount.isMounted(index);
+    }
+
+    boolean isExternallyMounted(int index) {
+        return externalMount.isMounted(index);
+    }
+
+    int externalVehicleEntityId() {
+        return externalMount.vehicleEntityId();
     }
 
     boolean isDetached(int index) {
@@ -54,10 +100,10 @@ final class SceneNodeLayout {
     /** O(1) hot-path check skipping mounted, independently anchored, or hidden nodes during anchor moves. */
     boolean isSkippedByAnchorMove(int index) {
         if (index < 64) {
-            long skip = detachedMask | hiddenMask | mounts.mountedMask();
+            long skip = detachedMask | hiddenMask | mounts.mountedMask() | externalMount.mountedMask();
             return (skip & (1L << index)) != 0L;
         }
-        return isDetached(index) || isHidden(index) || mounts.isMounted(index);
+        return isDetached(index) || isHidden(index) || mounts.isMounted(index) || externalMount.isMounted(index);
     }
 
     @Nullable Vec3 detachedPositionOf(int index) {
@@ -68,19 +114,20 @@ final class SceneNodeLayout {
     void appendGroupSpawn(
             int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes,
             double sx, double sy, double sz, float syaw, float spitch, float shead,
-            List<Packet<? super ClientGamePacketListener>> out
+            ExternalMountAccess externalAccess, List<Packet<? super ClientGamePacketListener>> out
     ) {
         for (int i = 0, n = nodes.length(); i < n; i++) {
             if (!isHidden(i)) appendSingleNodeSpawn(i, entityIds, entityUuids, nodes, sx, sy, sz, syaw, spitch, shead, out);
         }
         mounts.appendSpawnMounts(out);
+        externalMount.appendSpawnMount(externalAccess, out);
     }
 
     /** Appends absolute position/metadata resync packets when an unpinned scene mutates mid-spawn. */
     void appendResync(
             int[] entityIds, AtomicReferenceArray<SceneSpec> nodes,
             double sx, double sy, double sz, float syaw, float spitch, float shead,
-            List<Packet<? super ClientGamePacketListener>> out
+            ExternalMountAccess externalAccess, List<Packet<? super ClientGamePacketListener>> out
     ) {
         for (int i = 0, n = nodes.length(); i < n; i++) {
             if (isHidden(i)) continue;
@@ -95,6 +142,7 @@ final class SceneNodeLayout {
             out.add(SceneMetadataCodec.buildMetadataPacket(entityIds[i], spec));
         }
         mounts.appendSpawnMounts(out);
+        externalMount.appendSpawnMount(externalAccess, out);
     }
 
     void appendSingleNodeSpawn(
@@ -111,11 +159,14 @@ final class SceneNodeLayout {
 
     List<Packet<? super ClientGamePacketListener>> buildShowNodeBatch(
             int index, int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes,
-            double sx, double sy, double sz, float syaw, float spitch, float shead
+            double sx, double sy, double sz, float syaw, float spitch, float shead,
+            ExternalMountAccess externalAccess
     ) {
-        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(5);
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(6);
         appendSingleNodeSpawn(index, entityIds, entityUuids, nodes, sx, sy, sz, syaw, spitch, shead, batch);
         mounts.appendMountPacketsForShownNode(index, entityIds, this::isHidden, batch);
+        ClientboundSetPassengersPacket extPkt = externalMount.updateVisibility(index, entityIds, this::isHidden, externalAccess);
+        if (extPkt != null) batch.add(extPkt);
         return batch;
     }
 
@@ -129,6 +180,8 @@ final class SceneNodeLayout {
         for (int i = 0; i < count; i++) {
             if (!isSkippedByAnchorMove(i)) {
                 SceneMetadataCodec.appendMovePackets(entityIds[i], x, y, z, yaw, pitch, headYaw, delta, bodyRotChanged, headRotChanged, nodes.get(i), batch);
+            } else if (externalMount.isMounted(i) && !isHidden(i) && (bodyRotChanged || headRotChanged)) {
+                SceneMetadataCodec.appendMovePackets(entityIds[i], x, y, z, yaw, pitch, headYaw, VecDelta.ZERO, bodyRotChanged, headRotChanged, nodes.get(i), batch);
             }
         }
         return batch;
@@ -170,6 +223,40 @@ final class SceneNodeLayout {
             int vehicleIndex, int[] passengerIndices, int[] entityIds
     ) {
         return mounts.setPassengers(vehicleIndex, passengerIndices, entityIds, this::isHidden, this::clearDetachedForMounted);
+    }
+
+    @Nullable List<Packet<? super ClientGamePacketListener>> setExternalMount(
+            int vehicleEntityId, int[] nodeIndices, int[] entityIds,
+            Predicate<UUID> viewerActive, ExternalMountAccess access
+    ) {
+        return externalMount.mount(vehicleEntityId, nodeIndices, entityIds, this::isHidden, viewerActive, access, this::clearDetachedForMounted);
+    }
+
+    @Nullable List<Packet<? super ClientGamePacketListener>> clearExternalMount(
+            int[] entityIds, AtomicReferenceArray<SceneSpec> nodes,
+            double anchorX, double anchorY, double anchorZ, float yaw, float pitch, float headYaw,
+            ExternalMountAccess access
+    ) {
+        int[] prevNodes = externalMount.currentNodeIndices();
+        int[] countHolder = new int[1];
+        List<Packet<? super ClientGamePacketListener>> restore = externalMount.unmount(access, countHolder);
+        if (restore == null) return null;
+        List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(1 + prevNodes.length * 2);
+        batch.addAll(restore);
+        for (int idx : prevNodes) {
+            if (!isHidden(idx)) {
+                SceneMetadataCodec.appendMovePackets(entityIds[idx], anchorX, anchorY, anchorZ, yaw, pitch, headYaw, null, true, true, nodes.get(idx), batch);
+            }
+        }
+        return batch;
+    }
+
+    void syncExternalHide(int index, int[] entityIds, ExternalMountAccess access) {
+        externalMount.updateVisibility(index, entityIds, this::isHidden, access);
+    }
+
+    void closeExternalMount() {
+        externalMount.close();
     }
 
     /** Independently moves a non-mounted node with quantized {@link VecDeltaCodec} zero-delta suppression. */

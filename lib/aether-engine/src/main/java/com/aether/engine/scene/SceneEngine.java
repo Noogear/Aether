@@ -3,6 +3,7 @@ package com.aether.engine.scene;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.internal.EngineInternals;
+import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
@@ -31,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 
 /**
@@ -49,6 +51,7 @@ public final class SceneEngine implements AutoCloseable {
 
     private final SceneDelivery delivery;
     private final ProtocolIngress ingress;
+    private final ExternalMountAccess externalMounts;
     private final SpatialTrackAccess spatial;
     private final SceneTracker tracker;
     private final AtomicInteger nextVirtualEntityId = new AtomicInteger(VIRTUAL_ID_MIN | VIRTUAL_ID_MASK);
@@ -76,6 +79,7 @@ public final class SceneEngine implements AutoCloseable {
     ) {
         this.delivery = Objects.requireNonNull(delivery, "delivery");
         this.ingress = Objects.requireNonNull(ingress, "ingress");
+        this.externalMounts = EngineInternals.externalMountsOf(ingress);
         this.spatial = EngineInternals.spatialOf(Objects.requireNonNull(spatialService, "spatialService"));
         this.tracker = new SceneTracker(this.delivery, this.spatial);
         this.entityIdAllocator = entityIdAllocator != null ? entityIdAllocator : this::allocateLockFreeEntityId;
@@ -92,6 +96,18 @@ public final class SceneEngine implements AutoCloseable {
             World world, double x, double y, double z, float yaw, float pitch,
             List<SceneSpec> nodeList, double viewRadiusBlocks
     ) {
+        return spawnGroup(world, x, y, z, yaw, pitch, nodeList, viewRadiusBlocks, null);
+    }
+
+    /**
+     * Spawns a composite multi-node virtual scene with an initial {@code visibilityFilter} applied
+     * before initial viewer discovery (eliminates first-frame spawn/remove flashes for filtered viewers).
+     */
+    public SceneHandle spawnGroup(
+            World world, double x, double y, double z, float yaw, float pitch,
+            List<SceneSpec> nodeList, double viewRadiusBlocks,
+            @Nullable Predicate<Player> visibilityFilter
+    ) {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(nodeList, "nodeList");
         if (nodeList.isEmpty()) {
@@ -104,6 +120,7 @@ public final class SceneEngine implements AutoCloseable {
                 this, spatial.eventLoops().currentShard(), world,
                 new SceneAnchorState(x, y, z, yaw, pitch), entityIds, nodes, clampedRadius
         );
+        if (visibilityFilter != null) scene.viewers().setFilter(visibilityFilter);
         activeScenes.add(scene);
         tracker.addScene(scene);
         long topo = spatial.topologyVersion();
@@ -154,6 +171,7 @@ public final class SceneEngine implements AutoCloseable {
 
     SceneDelivery delivery() { return delivery; }
     ProtocolIngress ingress() { return ingress; }
+    ExternalMountAccess externalMounts() { return externalMounts; }
 
     void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) {
         tracker.relocateScene(scene, prevChunk, nextChunk);

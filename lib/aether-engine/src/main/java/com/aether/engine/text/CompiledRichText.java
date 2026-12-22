@@ -82,6 +82,7 @@ public final class CompiledRichText {
     public String raw() { return raw; }
     public boolean isStatic() { return !hasPapi && !hasParams; }
     public boolean hasPlaceholders() { return hasPapi; }
+    public int placeholderCount() { return papiTokens.length; }
     public boolean hasParams() { return hasParams; }
     public boolean isDynamic() { return hasPapi || hasParams; }
     public boolean requiresViewer() { return requiresViewer; }

@@ -34,6 +34,8 @@ public final class EngineInternals {
             Caffeine.newBuilder().weakKeys().build();
     private static final Cache<Object, Consumer<@Nullable PlayerPacketObserver>> INGRESS_BINDERS =
             Caffeine.newBuilder().weakKeys().build();
+    private static final Cache<Object, ExternalMountAccess> EXTERNAL_MOUNTS =
+            Caffeine.newBuilder().weakKeys().build();
     private static final AtomicReferenceArray<@Nullable EntityType<?>> ENTITY_TYPE_CACHE =
             new AtomicReferenceArray<>(org.bukkit.entity.EntityType.values().length);
     private static final AtomicReferenceArray<@Nullable ParticleOptions> SIMPLE_PARTICLE_CACHE =
@@ -71,6 +73,16 @@ public final class EngineInternals {
         Consumer<@Nullable PlayerPacketObserver> binder = INGRESS_BINDERS.getIfPresent(Objects.requireNonNull(ingress, "ingress"));
         if (binder == null) throw new IllegalStateException("ProtocolIngress observer binder not registered");
         binder.accept(observer);
+    }
+
+    public static void registerExternalMounts(Object ingress, ExternalMountAccess access) {
+        EXTERNAL_MOUNTS.put(Objects.requireNonNull(ingress, "ingress"), Objects.requireNonNull(access, "access"));
+    }
+
+    public static ExternalMountAccess externalMountsOf(Object ingress) {
+        ExternalMountAccess access = EXTERNAL_MOUNTS.getIfPresent(Objects.requireNonNull(ingress, "ingress"));
+        if (access == null) throw new IllegalStateException("ProtocolIngress external mount bridge not registered");
+        return access;
     }
 
     /** Shared O(1) ordinal-indexed Bukkit-to-NMS {@link EntityType} resolver. */

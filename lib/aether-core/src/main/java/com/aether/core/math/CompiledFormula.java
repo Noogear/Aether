@@ -2,82 +2,123 @@ package com.aether.core.math;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.contract.ZeroAlloc;
-import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.IntToDoubleFunction;
 import java.util.function.ToDoubleFunction;
 
 /**
- * Immutable compiled math expression evaluated on flat RPN opcodes with compile-time constant folding
- * and a 6-deep register stack avoiding heap allocation on fixed-arity and pre-allocated array overloads.
+ * Immutable compiled mathematical and boolean formula backed by tiered specialization:
+ * compile-time constants, hardware {@link Math#fma} affine kernels, and cached JVM bytecode
+ * hidden classes with short-circuit lazy variable evaluation.
  */
 @ThreadSafe
 public final class CompiledFormula {
 
-    private static final int REGISTER_STACK_DEPTH = 6;
+    /** Execution tier selected during algebraic pre-baking and compilation. */
+    public enum Tier { CONSTANT, DIRECT_VAR, AFFINE, COMPILED }
 
     private final String expression;
+    private final boolean safeMath;
     private final List<String> variableNames;
+    private final List<String> referencedVariables;
     private final int variableCount;
-    private final byte[] opcodes;
-    private final int[] operands;
-    private final double[] constants;
-    private final int maxStackDepth;
+    private final boolean hasBranches;
+    private final FormulaKernel kernel;
     private final boolean constantOnly;
     private final double constantValue;
 
     CompiledFormula(
-            String expression, List<String> variableNames, byte[] opcodes,
-            int[] operands, double[] constants, int maxStackDepth
+            String expression,
+            boolean safeMath,
+            List<String> variableNames,
+            List<String> referencedVariables,
+            boolean hasBranches,
+            FormulaKernel kernel
     ) {
         this.expression = expression;
+        this.safeMath = safeMath;
         this.variableNames = List.copyOf(variableNames);
+        this.referencedVariables = List.copyOf(referencedVariables);
         this.variableCount = this.variableNames.size();
-        this.opcodes = opcodes;
-        this.operands = operands;
-        this.constants = constants;
-        this.maxStackDepth = Math.max(1, maxStackDepth);
-        this.constantOnly = opcodes.length == 1 && opcodes[0] == FormulaOps.OP_CONST;
-        this.constantValue = this.constantOnly ? constants[operands[0]] : 0.0D;
+        this.hasBranches = hasBranches;
+        this.kernel = kernel;
+        this.constantOnly = kernel instanceof FormulaKernel.ConstKernel;
+        this.constantValue = kernel instanceof FormulaKernel.ConstKernel(double v) ? v : 0.0D;
     }
 
     public String expression() { return expression; }
+    public boolean isSafeMath() { return safeMath; }
     public List<String> variableNames() { return variableNames; }
+    public List<String> referencedVariables() { return referencedVariables; }
     public int variableCount() { return variableCount; }
-    public int maxStackDepth() { return maxStackDepth; }
+    public boolean hasBranches() { return hasBranches; }
+    public Tier tier() { return kernel.tier(); }
+    public boolean isConstant() { return constantOnly; }
+    public double constantValue() { return constantValue; }
+    public int maxStackDepth() { return 1; }
     public int variableIndex(String name) { return variableNames.indexOf(Objects.requireNonNull(name, "name")); }
 
-    /** Evaluates a constant (0-variable) formula directly. */
-    @ZeroAlloc
-    public double evaluateConstant() {
-        requireAtMostVars(0);
-        return constantOnly ? constantValue : evalWithScalars(0.0D, 0.0D, 0.0D);
+    /** Pre-bakes known constant values into a newly simplified formula over {@code remainingDynamicVars}. */
+    public CompiledFormula bindConstants(Map<String, Double> constants, String... remainingDynamicVars) {
+        return FormulaEngine.bindConstants(expression, constants, safeMath, remainingDynamicVars);
     }
 
-    /** Evaluates a constant or 1-variable formula directly. */
+    /** Evaluates a 0-variable or constant-folded formula directly. */
+    @ZeroAlloc
+    public double evaluateConstant() {
+        if (constantOnly) {
+            return constantValue;
+        }
+        requireAtMostVars(0);
+        return kernel.eval0();
+    }
+
+    /** Evaluates a formula with at most 1 variable. */
     @ZeroAlloc
     public double evaluate(double v0) {
         requireAtMostVars(1);
-        return constantOnly ? constantValue : evalWithScalars(v0, 0.0D, 0.0D);
+        return kernel.eval1(v0);
     }
 
-    /** Evaluates a formula with {@code <= 2} variables without map lookup. */
+    /** Evaluates a formula with at most 2 variables. */
     @ZeroAlloc
     public double evaluate(double v0, double v1) {
         requireAtMostVars(2);
-        return constantOnly ? constantValue : evalWithScalars(v0, v1, 0.0D);
+        return kernel.eval2(v0, v1);
     }
 
-    /** Evaluates a formula with {@code <= 3} variables without map lookup. */
+    /** Evaluates a formula with at most 3 variables. */
     @ZeroAlloc
     public double evaluate(double v0, double v1, double v2) {
         requireAtMostVars(3);
-        return constantOnly ? constantValue : evalWithScalars(v0, v1, v2);
+        return kernel.eval3(v0, v1, v2);
     }
 
-    /** Evaluates using indexed values without map lookup (caller may reuse a {@code double[]}). */
+    /** Evaluates a formula with at most 4 variables. */
+    @ZeroAlloc
+    public double evaluate(double v0, double v1, double v2, double v3) {
+        requireAtMostVars(4);
+        return kernel.eval4(v0, v1, v2, v3);
+    }
+
+    /** Evaluates a formula with at most 5 variables. */
+    @ZeroAlloc
+    public double evaluate(double v0, double v1, double v2, double v3, double v4) {
+        requireAtMostVars(5);
+        return kernel.eval5(v0, v1, v2, v3, v4);
+    }
+
+    /** Evaluates a formula with at most 6 variables. */
+    @ZeroAlloc
+    public double evaluate(double v0, double v1, double v2, double v3, double v4, double v5) {
+        requireAtMostVars(6);
+        return kernel.eval6(v0, v1, v2, v3, v4, v5);
+    }
+
+    /** Evaluates using positional values in a caller-provided array. */
     @ZeroAlloc
     public double evaluate(double... indexedValues) {
         Objects.requireNonNull(indexedValues, "indexedValues");
@@ -86,126 +127,75 @@ public final class CompiledFormula {
                     "Expected at least " + variableCount + " variable(s) for '" + expression + "', got " + indexedValues.length
             );
         }
-        return constantOnly ? constantValue : evalWithArray(indexedValues);
+        return constantOnly ? constantValue : kernel.evalArray(indexedValues);
     }
 
-    /** Evaluates arbitrarily deep formulas ({@code maxStackDepth > 6}) using caller-supplied scratch storage. */
+    /** Evaluates using positional values and a caller-supplied scratch buffer. */
     @ZeroAlloc
     public double evaluateInto(double[] indexedValues, double[] scratchStack) {
-        Objects.requireNonNull(indexedValues, "indexedValues");
         Objects.requireNonNull(scratchStack, "scratchStack");
-        if (indexedValues.length < variableCount) {
-            throw new IllegalArgumentException("Expected at least " + variableCount + " variable(s)");
+        if (scratchStack.length < 1) {
+            throw new IllegalArgumentException("Scratch stack length must be >= 1");
         }
-        if (scratchStack.length < maxStackDepth) {
-            throw new IllegalArgumentException("Scratch stack length " + scratchStack.length + " < " + maxStackDepth);
-        }
-        return constantOnly ? constantValue : runArrayStack(indexedValues, 0.0D, 0.0D, 0.0D, scratchStack);
+        return evaluate(indexedValues);
     }
 
-    /** Evaluates using a functional variable resolver; each unique variable is resolved once. */
+    /**
+     * Evaluates lazily by variable index: variables in untaken short-circuit branches are never
+     * read, and variables referenced multiple times are cached locally for at-most-once resolution.
+     */
+    @ZeroAlloc
+    public double evaluateLazy(IntToDoubleFunction indexedReader) {
+        Objects.requireNonNull(indexedReader, "indexedReader");
+        return constantOnly ? constantValue : kernel.evalLazy(indexedReader);
+    }
+
+    /** Evaluates lazily using a name-based variable resolver. */
     public double evaluate(ToDoubleFunction<String> resolver) {
         Objects.requireNonNull(resolver, "resolver");
-        if (variableCount == 0) return evaluateConstant();
-        double[] values = new double[variableCount];
-        for (int i = 0; i < variableCount; i++) values[i] = resolver.applyAsDouble(variableNames.get(i));
-        return evalWithArray(values);
+        if (constantOnly) {
+            return constantValue;
+        }
+        return kernel.evalLazy(idx -> resolver.applyAsDouble(variableNames.get(idx)));
     }
 
-    /** Evaluates using a named variable map; missing variables default to {@code 0.0}. */
-    public double evaluate(Map<String, Double> values) { return evaluate(values, 0.0D); }
+    /** Evaluates lazily using a named variable map; missing variables default to {@code 0.0}. */
+    public double evaluate(Map<String, Double> values) {
+        return evaluate(values, 0.0D);
+    }
 
-    /** Evaluates using a named variable map with an explicit default for absent variables. */
+    /** Evaluates lazily using a named variable map with an explicit fallback for absent keys. */
     public double evaluate(Map<String, Double> values, double defaultValue) {
         Objects.requireNonNull(values, "values");
-        if (variableCount == 0) return evaluateConstant();
-        double[] indexed = new double[variableCount];
-        for (int i = 0; i < variableCount; i++) {
-            Double val = values.get(variableNames.get(i));
-            indexed[i] = val != null ? val : defaultValue;
+        if (constantOnly) {
+            return constantValue;
         }
-        return evalWithArray(indexed);
+        return kernel.evalLazy(idx -> {
+            Double val = values.get(variableNames.get(idx));
+            return val != null ? val : defaultValue;
+        });
+    }
+
+    /** Evaluates a boolean formula using {@link #evaluateLazy(IntToDoubleFunction)}. */
+    @ZeroAlloc
+    public boolean evaluateBoolean(IntToDoubleFunction indexedReader) {
+        return FormulaMath.isTruthy(evaluateLazy(indexedReader));
+    }
+
+    /** Evaluates a boolean formula using positional values. */
+    @ZeroAlloc
+    public boolean evaluateBoolean(double... indexedValues) {
+        return FormulaMath.isTruthy(evaluate(indexedValues));
     }
 
     private void requireAtMostVars(int maxAllowed) {
-        if (variableCount > maxAllowed) {
+        if (!constantOnly && variableCount > maxAllowed) {
             throw new IllegalArgumentException("Formula '" + expression + "' requires " + variableCount + " variables");
         }
     }
 
-    private double evalWithScalars(double v0, double v1, double v2) {
-        return maxStackDepth <= REGISTER_STACK_DEPTH
-                ? runReg6(null, v0, v1, v2)
-                : runArrayStack(null, v0, v1, v2, new double[maxStackDepth]);
-    }
-
-    private double evalWithArray(double[] vars) {
-        return maxStackDepth <= REGISTER_STACK_DEPTH
-                ? runReg6(vars, 0.0D, 0.0D, 0.0D)
-                : runArrayStack(vars, 0.0D, 0.0D, 0.0D, new double[maxStackDepth]);
-    }
-
-    /** 6-deep branchless shift-register stack: s0 is always top-of-stack (0 heap allocation). */
-    private double runReg6(double @Nullable [] vars, double v0, double v1, double v2) {
-        double s0 = 0.0D, s1 = 0.0D, s2 = 0.0D, s3 = 0.0D, s4 = 0.0D, s5 = 0.0D;
-        byte[] ops = this.opcodes;
-        int[] args = this.operands;
-        double[] consts = this.constants;
-        for (int pc = 0, len = ops.length; pc < len; pc++) {
-            byte op = ops[pc];
-            if (op <= FormulaOps.OP_VAR) {
-                double val = op == FormulaOps.OP_CONST ? consts[args[pc]] : loadVar(args[pc], vars, v0, v1, v2);
-                s5 = s4;
-                s4 = s3;
-                s3 = s2;
-                s2 = s1;
-                s1 = s0;
-                s0 = val;
-            } else if (op < FormulaOps.OP_BINARY_START) {
-                s0 = FormulaOps.applyUnary(op, s0);
-            } else if (op < FormulaOps.OP_CLAMP) {
-                s0 = FormulaOps.applyBinary(op, s1, s0);
-                s1 = s2;
-                s2 = s3;
-                s3 = s4;
-                s4 = s5;
-            } else {
-                s0 = FormulaOps.applyClamp(s2, s1, s0);
-                s1 = s3;
-                s2 = s4;
-                s3 = s5;
-            }
-        }
-        return s0;
-    }
-
-    private double runArrayStack(double @Nullable [] vars, double v0, double v1, double v2, double[] stack) {
-        byte[] ops = this.opcodes;
-        int[] args = this.operands;
-        double[] consts = this.constants;
-        int sp = 0;
-        for (int pc = 0, len = ops.length; pc < len; pc++) {
-            byte op = ops[pc];
-            if (op <= FormulaOps.OP_VAR) {
-                stack[sp++] = op == FormulaOps.OP_CONST ? consts[args[pc]] : loadVar(args[pc], vars, v0, v1, v2);
-            } else if (op < FormulaOps.OP_BINARY_START) {
-                stack[sp - 1] = FormulaOps.applyUnary(op, stack[sp - 1]);
-            } else if (op < FormulaOps.OP_CLAMP) {
-                stack[sp - 2] = FormulaOps.applyBinary(op, stack[sp - 2], stack[sp - 1]);
-                sp--;
-            } else {
-                stack[sp - 3] = FormulaOps.applyClamp(stack[sp - 3], stack[sp - 2], stack[sp - 1]);
-                sp -= 2;
-            }
-        }
-        return stack[0];
-    }
-
-    private static double loadVar(int index, double @Nullable [] vars, double v0, double v1, double v2) {
-        if (vars != null) return vars[index];
-        return index == 0 ? v0 : (index == 1 ? v1 : v2);
-    }
-
     @Override
-    public String toString() { return "CompiledFormula[" + expression + "]"; }
+    public String toString() {
+        return "CompiledFormula[" + expression + "]";
+    }
 }

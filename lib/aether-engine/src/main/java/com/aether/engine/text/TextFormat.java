@@ -1,5 +1,6 @@
 package com.aether.engine.text;
 
+import com.aether.core.math.UnitParser;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextColor;
 
@@ -126,27 +127,10 @@ public final class TextFormat {
 
     /**
      * Parses composite human duration expressions (e.g. {@code "1d2h3m4s500ms"}, {@code "20t"}, {@code "30s"})
-     * in a single character scan. Supported units: {@code d}, {@code h}, {@code m}, {@code s}, {@code ms}, {@code t} (50ms).
+     * in a single character scan via {@link UnitParser#parseDuration(String)}.
      */
     public static Duration parseDuration(String raw) {
-        Objects.requireNonNull(raw, "raw");
-        String trimmed = raw.strip();
-        if (trimmed.isEmpty()) throw new IllegalArgumentException("Duration string cannot be blank");
-        long totalMillis = 0L;
-        int i = 0, len = trimmed.length();
-        while (i < len) {
-            while (i < len && trimmed.charAt(i) == ' ') i++;
-            if (i >= len) break;
-            int numStart = i;
-            while (i < len && Character.isDigit(trimmed.charAt(i))) i++;
-            if (i == numStart) throw new IllegalArgumentException("Invalid duration token near index " + i + ": " + raw);
-            long amount = Long.parseLong(trimmed, numStart, i, 10);
-            int unitStart = i;
-            while (i < len && Character.isLetter(trimmed.charAt(i))) i++;
-            String unit = trimmed.substring(unitStart, i).toLowerCase(java.util.Locale.ROOT);
-            totalMillis = Math.addExact(totalMillis, Math.multiplyExact(amount, unitToMillis(unit, raw)));
-        }
-        return Duration.ofMillis(totalMillis);
+        return UnitParser.parseDuration(raw);
     }
 
     /**
@@ -226,18 +210,6 @@ public final class TextFormat {
     private static void appendTwoDigit(StringBuilder sb, long val) {
         if (val < 10L) sb.append('0');
         sb.append(val);
-    }
-
-    private static long unitToMillis(String unit, String raw) {
-        if (unit.isEmpty() || "s".equals(unit)) return 1_000L;
-        return switch (unit) {
-            case "d" -> 86_400_000L;
-            case "h" -> 3_600_000L;
-            case "m" -> 60_000L;
-            case "ms" -> 1L;
-            case "t" -> 50L;
-            default -> throw new IllegalArgumentException("Unknown duration unit '" + unit + "' in: " + raw);
-        };
     }
 
     private static String repeatChar(char c, int count) {

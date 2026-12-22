@@ -157,7 +157,7 @@ public final class PacketTransport {
         int count = targets.size();
         if (count == 0 || packets.isEmpty()) return;
         FrameFlushBuffer frame = activeFrame();
-        if (count == 1) {
+        if (count == 1 && packets.size() < 4) {
             preEncoder.writePacketBatch(targets.get(0), packets, frame);
             return;
         }

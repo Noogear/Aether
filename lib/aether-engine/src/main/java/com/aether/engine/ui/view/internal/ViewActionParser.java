@@ -8,6 +8,7 @@ import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.ui.menu.SlotConfirmTracker;
 import com.aether.engine.ui.view.core.ViewAction;
 import com.aether.engine.ui.view.core.ViewCondition;
+import com.aether.engine.ui.view.core.ViewMathExpr;
 import net.kyori.adventure.key.Key;
 import org.jspecify.annotations.Nullable;
 
@@ -173,6 +174,15 @@ public final class ViewActionParser {
         int sp = ViewActionArgParsers.indexOfWhitespace(arg, 0);
         String key = sp < 0 ? arg : arg.substring(0, sp);
         String val = sp < 0 ? "" : arg.substring(sp + 1).strip();
+        if (val.startsWith("math(") && val.endsWith(")")) {
+            String inner = val.substring(5, val.length() - 1).strip();
+            try {
+                return new ViewAction.SetVar(key, CompiledRichText.compile(val), ViewMathExpr.compileSafe(inner));
+            } catch (IllegalArgumentException ex) {
+                d.error(s, p, "Invalid math expression in set: " + ex.getMessage());
+                return null;
+            }
+        }
         return new ViewAction.SetVar(key, CompiledRichText.compile(val));
     }
 

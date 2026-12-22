@@ -11,12 +11,14 @@ import io.netty.channel.ChannelPromise;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
+import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.CommonPlayerSpawnInfo;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
@@ -33,6 +35,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -50,6 +54,7 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
 
     private final ShardedEventLoopGroup loops;
     private final ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes;
+    private final ExternalMountRegistry externalMounts;
     private final Supplier<@Nullable PlayerPacketObserver> observerSupplier;
     private final @Nullable Connection connection;
     private final @Nullable UUID fixedPlayerId;
@@ -63,12 +68,14 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     IngressDuplexHandler(
             ShardedEventLoopGroup loops,
             ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes,
+            ExternalMountRegistry externalMounts,
             Supplier<@Nullable PlayerPacketObserver> observerSupplier,
             @Nullable Connection connection, @Nullable UUID fixedPlayerId,
             @Nullable Player fixedPlayer, @Nullable UUID initialWorldId
     ) {
         this.loops = loops;
         this.routes = routes;
+        this.externalMounts = externalMounts;
         this.observerSupplier = observerSupplier;
         this.connection = connection;
         this.fixedPlayerId = fixedPlayerId;
@@ -107,9 +114,44 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-        super.write(ctx, msg, promise);
         int tag = PacketTags.OUTBOUND.get(msg.getClass());
-        if (tag == OUT_PASS) return;
+        if (tag == OUT_PASS) {
+            super.write(ctx, msg, promise);
+            return;
+        }
+        Object outgoing = msg;
+        List<ClientboundSetPassengersPacket> followUps = null;
+        if (externalMounts.hasBindings()) {
+            if (tag == OUT_SET_PASSENGERS) {
+                outgoing = externalMounts.rewriteOutboundSetPassengers(resolvePlayerId(), (ClientboundSetPassengersPacket) msg);
+            } else if (tag == OUT_BUNDLE) {
+                followUps = new ArrayList<>(2);
+                outgoing = externalMounts.rewriteOutboundBundle(resolvePlayerId(), (ClientboundBundlePacket) msg, followUps);
+            }
+        }
+        super.write(ctx, outgoing, promise);
+        if (externalMounts.hasBindings()) {
+            writeMountFollowUps(ctx, tag, msg, followUps);
+        }
+        observeOutbound(tag, msg);
+    }
+
+    private void writeMountFollowUps(
+            ChannelHandlerContext ctx, int tag, Object originalMsg,
+            @Nullable List<ClientboundSetPassengersPacket> bundleFollowUps
+    ) throws Exception {
+        if (tag == OUT_ADD_ENTITY) {
+            int entityId = ((ClientboundAddEntityPacket) originalMsg).getId();
+            ClientboundSetPassengersPacket replay = externalMounts.replayAfterAddEntity(resolvePlayerId(), entityId);
+            if (replay != null) super.write(ctx, replay, ctx.voidPromise());
+        } else if (bundleFollowUps != null && !bundleFollowUps.isEmpty()) {
+            for (int i = 0, n = bundleFollowUps.size(); i < n; i++) {
+                super.write(ctx, bundleFollowUps.get(i), ctx.voidPromise());
+            }
+        }
+    }
+
+    private void observeOutbound(int tag, Object msg) {
         PlayerPacketObserver observer = observerSupplier.get();
         if (observer == null) return;
         if (tag == OUT_BUNDLE) {

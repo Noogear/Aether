@@ -2,22 +2,24 @@ package com.aether.engine.particle;
 
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.NativePacketAccess;
-import com.aether.engine.spatial.NearbyPlayerQuery;
+import com.aether.engine.internal.SpatialTrackAccess;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
-import org.bukkit.World;
+import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * Package-private particle delivery coordinator implementing scratch-reused synchronous fan-out,
- * engine-shard offloaded emission, and 3-tier distance LOD bucketing.
+ * Package-private particle delivery coordinator backed by {@link SpatialTrackAccess} for lock-free
+ * off-main viewer discovery, optional per-viewer filtering, shard-offloaded execution, and 3-tier LOD.
  */
 final class ParticleDispatcher {
 
@@ -38,13 +40,24 @@ final class ParticleDispatcher {
 
     private ParticleDispatcher() {}
 
+    static void dispatchOnShard(NativePacketAccess packets, double cx, double cz, Runnable task) {
+        if (packets.isOnEngineShard()) {
+            task.run();
+            return;
+        }
+        long routeKey = PackedPos.packChunkFromBlock((int) Math.floor(cx), (int) Math.floor(cz));
+        packets.executeOnShard(routeKey, task);
+    }
+
     static int emitBurst(
-            NativePacketAccess packets, World world, double x, double y, double z,
-            ParticleOptions options, double viewRadius, ParticleFx.BurstStyle style
+            NativePacketAccess packets, SpatialTrackAccess spatial,
+            UUID worldId, double x, double y, double z,
+            ParticleOptions options, double viewRadius, ParticleFx.BurstStyle style,
+            @Nullable Predicate<Player> viewerFilter
     ) {
         List<Connection> targets = packets.borrowConnectionScratch();
         try {
-            fillNearby(packets, world, x, y, z, viewRadius, targets);
+            fillNearby(packets, spatial, worldId, x, y, z, viewRadius, viewerFilter, targets);
             if (targets.isEmpty()) return 0;
             packets.broadcastPacket(targets, ParticleFx.buildBurstPacket(x, y, z, options, viewRadius > 32.0D, style));
             return targets.size();
@@ -53,13 +66,15 @@ final class ParticleDispatcher {
         }
     }
 
-    static int emitBatchSync(
-            NativePacketAccess packets, World world, double cx, double cy, double cz, double radius,
+    static int emitBatch(
+            NativePacketAccess packets, SpatialTrackAccess spatial,
+            UUID worldId, double cx, double cy, double cz, double radius,
+            @Nullable Predicate<Player> viewerFilter,
             Supplier<List<Packet<? super ClientGamePacketListener>>> batchBuilder
     ) {
         List<Connection> targets = packets.borrowConnectionScratch();
         try {
-            fillNearby(packets, world, cx, cy, cz, radius, targets);
+            fillNearby(packets, spatial, worldId, cx, cy, cz, radius, viewerFilter, targets);
             if (targets.isEmpty()) return 0;
             packets.broadcastPacketBatch(targets, batchBuilder.get());
             return targets.size();
@@ -68,25 +83,18 @@ final class ParticleDispatcher {
         }
     }
 
-    static int emitBatchAsync(
-            NativePacketAccess packets, World world, double cx, double cy, double cz, double radius,
-            Supplier<List<Packet<? super ClientGamePacketListener>>> batchBuilder
-    ) {
-        List<Connection> targets = snapshotNearby(packets, world, cx, cy, cz, radius);
-        if (targets.isEmpty()) return 0;
-        long routeKey = PackedPos.packChunkFromBlock((int) Math.floor(cx), (int) Math.floor(cz));
-        packets.executeOnShard(routeKey, () -> packets.broadcastPacketBatch(targets, batchBuilder.get()));
-        return targets.size();
-    }
-
     static int emitWithLod(
-            NativePacketAccess packets, World world, double cx, double cy, double cz,
+            NativePacketAccess packets, SpatialTrackAccess spatial,
+            UUID worldId, double cx, double cy, double cz,
             double effectiveRadius, int fullPoints, ParticleFx.LodPolicy lod,
+            @Nullable Predicate<Player> viewerFilter,
             IntFunction<List<Packet<? super ClientGamePacketListener>>> batchForPoints
     ) {
         List<Connection> near = packets.borrowConnectionScratch();
         try {
-            LodBuckets extra = collectLodBuckets(packets, world, cx, cy, cz, effectiveRadius, lod, near);
+            LodBuckets extra = collectLodBuckets(
+                    packets, spatial, worldId, cx, cy, cz, effectiveRadius, lod, viewerFilter, near
+            );
             int total = near.size() + sizeOf(extra.mid) + sizeOf(extra.far);
             if (total == 0) return 0;
             dispatchLodTiers(packets, near, extra, fullPoints, lod, batchForPoints);
@@ -96,16 +104,31 @@ final class ParticleDispatcher {
         }
     }
 
+    static void fillNearby(
+            NativePacketAccess packets, SpatialTrackAccess spatial,
+            UUID worldId, double x, double y, double z, double radius,
+            @Nullable Predicate<Player> viewerFilter, List<Connection> out
+    ) {
+        spatial.forEachTrackedIn3DRadius(worldId, x, y, z, radius, (pid, player, hinted, distSq) -> {
+            if (!acceptsViewer(player, viewerFilter)) return;
+            Connection conn = resolveReady(packets, player, hinted);
+            if (conn != null) out.add(conn);
+        });
+    }
+
     private static LodBuckets collectLodBuckets(
-            NativePacketAccess packets, World world, double cx, double cy, double cz,
-            double effectiveRadius, ParticleFx.LodPolicy lod, List<Connection> near
+            NativePacketAccess packets, SpatialTrackAccess spatial,
+            UUID worldId, double cx, double cy, double cz,
+            double effectiveRadius, ParticleFx.LodPolicy lod,
+            @Nullable Predicate<Player> viewerFilter, List<Connection> near
     ) {
         double nearSq = lod.nearRadiusSq();
         double midSq = lod.midRadiusSq();
         LodBuckets extra = new LodBuckets();
-        NearbyPlayerQuery.forEachWithinRadiusWithDistanceSq(world, cx, cy, cz, effectiveRadius, (player, distSq) -> {
-            Connection conn = packets.resolveConnection(player);
-            if (conn == null || !packets.isPlayReady(conn)) return;
+        spatial.forEachTrackedIn3DRadius(worldId, cx, cy, cz, effectiveRadius, (pid, player, hinted, distSq) -> {
+            if (!acceptsViewer(player, viewerFilter)) return;
+            Connection conn = resolveReady(packets, player, hinted);
+            if (conn == null) return;
             if (distSq <= nearSq) near.add(conn);
             else if (distSq <= midSq) extra.addMid(conn);
             else extra.addFar(conn);
@@ -122,9 +145,13 @@ final class ParticleDispatcher {
         int midPoints = lod.midPoints(fullPoints);
         int farPoints = lod.farPoints(fullPoints);
 
-        List<Packet<? super ClientGamePacketListener>> nearBatch = sendTier(packets, near, nearPoints, null, -1, batchForPoints);
-        List<Packet<? super ClientGamePacketListener>> midBatch = sendTier(packets, extra.mid, midPoints, nearBatch, nearPoints, batchForPoints);
-        sendTier(packets, extra.far, farPoints, midBatch != null ? midBatch : nearBatch, midBatch != null ? midPoints : nearPoints, batchForPoints);
+        List<Packet<? super ClientGamePacketListener>> nearBatch =
+                sendTier(packets, near, nearPoints, null, -1, batchForPoints);
+        List<Packet<? super ClientGamePacketListener>> midBatch =
+                sendTier(packets, extra.mid, midPoints, nearBatch, nearPoints, batchForPoints);
+        List<Packet<? super ClientGamePacketListener>> prevBatch = midBatch != null ? midBatch : nearBatch;
+        int prevPoints = midBatch != null ? midPoints : nearPoints;
+        sendTier(packets, extra.far, farPoints, prevBatch, prevPoints, batchForPoints);
     }
 
     private static @Nullable List<Packet<? super ClientGamePacketListener>> sendTier(
@@ -142,24 +169,18 @@ final class ParticleDispatcher {
         return batch;
     }
 
+    private static boolean acceptsViewer(@Nullable Player player, @Nullable Predicate<Player> filter) {
+        return filter == null || (player != null && filter.test(player));
+    }
+
+    private static @Nullable Connection resolveReady(
+            NativePacketAccess packets, @Nullable Player player, @Nullable Connection hinted
+    ) {
+        Connection conn = hinted != null ? hinted : (player != null ? packets.resolveConnection(player) : null);
+        return packets.isPlayReady(conn) ? conn : null;
+    }
+
     private static int sizeOf(@Nullable List<Connection> list) {
         return list != null ? list.size() : 0;
-    }
-
-    private static void fillNearby(
-            NativePacketAccess packets, World world, double x, double y, double z, double radius, List<Connection> out
-    ) {
-        NearbyPlayerQuery.forEachWithinRadius(world, x, y, z, radius, player -> {
-            Connection conn = packets.resolveConnection(player);
-            if (conn != null && packets.isPlayReady(conn)) out.add(conn);
-        });
-    }
-
-    private static List<Connection> snapshotNearby(
-            NativePacketAccess packets, World world, double x, double y, double z, double radius
-    ) {
-        List<Connection> out = new ArrayList<>(8);
-        fillNearby(packets, world, x, y, z, radius, out);
-        return out;
     }
 }

@@ -16,10 +16,28 @@ import net.minecraft.util.Brightness;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.item.Items;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.entity.Allay;
 import org.bukkit.entity.Armadillo;
+import org.bukkit.entity.Axolotl;
+import org.bukkit.entity.Bat;
+import org.bukkit.entity.Bee;
 import org.bukkit.entity.Cat;
+import org.bukkit.entity.Creeper;
+import org.bukkit.entity.Enderman;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Fox;
+import org.bukkit.entity.Ghast;
+import org.bukkit.entity.Panda;
+import org.bukkit.entity.Piglin;
+import org.bukkit.entity.PolarBear;
 import org.bukkit.entity.Pose;
+import org.bukkit.entity.PufferFish;
+import org.bukkit.entity.Shulker;
+import org.bukkit.entity.Sniffer;
+import org.bukkit.entity.Spellcaster;
+import org.bukkit.entity.Strider;
+import org.bukkit.entity.Vex;
+import org.bukkit.entity.Wolf;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
@@ -169,6 +187,53 @@ final class SceneTraitsAndDisplayStyleTest {
         assertEquals(0.0F, findDataValue(resetDiff, SceneMetadataCodec.ID_DISPLAY_WIDTH));
         assertEquals(0.0F, findDataValue(resetDiff, SceneMetadataCodec.ID_DISPLAY_HEIGHT));
         assertNull(SceneMetadataDiff.buildMetadataDiffPacket(8501, styled, styled));
+    }
+
+    @Test
+    void allPetSpeciesTraitCustomizersComposeCleanlyViaPaperApiAndNativeModifiers() {
+        List<EntityStatePatch.CompileRequest> speciesRequests = List.of(
+                EntityStatePatch.builder(EntityType.ALLAY).configure(Allay.class, Allay::startDancing).toRequest(),
+                EntityStatePatch.builder(EntityType.ARMADILLO).armadilloState(Armadillo.State.ROLLING).toRequest(),
+                EntityStatePatch.builder(EntityType.CAT).configure(Cat.class, c -> { c.setLyingDown(true); c.setHeadUp(true); }).toRequest(),
+                EntityStatePatch.builder(EntityType.FOX).configure(Fox.class, f -> {
+                    f.setSitting(true);
+                    f.setCrouching(true);
+                    f.setInterested(true);
+                    f.setLeaping(true);
+                    f.setSleeping(true);
+                }).toRequest(),
+                EntityStatePatch.builder(EntityType.BEE).configure(Bee.class, b -> b.setHasNectar(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.CREEPER).configure(Creeper.class, c -> c.setPowered(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.SNIFFER).pose(Pose.SNIFFING)
+                        .configure(Sniffer.class, s -> s.setState(Sniffer.State.SNIFFING)).toRequest(),
+                EntityStatePatch.builder(EntityType.PANDA).configure(Panda.class, p -> {
+                    p.setSitting(true);
+                    p.setSneezing(true);
+                    p.setRolling(true);
+                    p.setOnBack(true);
+                }).toRequest(),
+                EntityStatePatch.builder(EntityType.AXOLOTL).configure(Axolotl.class, a -> a.setPlayingDead(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.PUFFERFISH).configure(PufferFish.class, p -> p.setPuffState(2)).toRequest(),
+                EntityStatePatch.builder(EntityType.SHULKER).configure(Shulker.class, s -> s.setPeek(0.55F)).toRequest(),
+                EntityStatePatch.builder(EntityType.ENDERMAN).configure(Enderman.class, e -> {
+                    e.setScreaming(true);
+                    e.setHasBeenStaredAt(true);
+                }).toRequest(),
+                EntityStatePatch.builder(EntityType.EVOKER).configure(Spellcaster.class, s -> s.setSpell(Spellcaster.Spell.FANGS)).toRequest(),
+                EntityStatePatch.builder(EntityType.BLAZE).blazeCharged(true).toRequest(),
+                EntityStatePatch.builder(EntityType.GHAST).configure(Ghast.class, g -> g.setCharging(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.VEX).configure(Vex.class, v -> v.setCharging(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.PIGLIN).configure(Piglin.class, p -> p.setDancing(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.CREAKING).creakingActive(true).toRequest(),
+                EntityStatePatch.builder(EntityType.BAT).configure(Bat.class, b -> b.setAwake(false)).toRequest(),
+                EntityStatePatch.builder(EntityType.POLAR_BEAR).configure(PolarBear.class, p -> p.setStanding(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.STRIDER).configure(Strider.class, s -> s.setShivering(true)).toRequest(),
+                EntityStatePatch.builder(EntityType.WOLF).configure(Wolf.class, w -> w.setInterested(true)).toRequest()
+        );
+        assertEquals(22, speciesRequests.size());
+        for (EntityStatePatch.CompileRequest req : speciesRequests) {
+            assertNotNull(req.customizer());
+        }
     }
 
     private static @Nullable Object findDataValue(ClientboundSetEntityDataPacket packet, int id) {

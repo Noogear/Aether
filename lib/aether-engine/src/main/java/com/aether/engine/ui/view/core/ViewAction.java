@@ -216,10 +216,14 @@ public sealed interface ViewAction permits
 
     record Arm(long windowMillis) implements ViewAction {}
 
-    record SetVar(String key, CompiledRichText value) implements ViewAction {
+    record SetVar(String key, CompiledRichText value, @Nullable ViewMathExpr mathExpr) implements ViewAction {
         public SetVar {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(value, "value");
+        }
+
+        public SetVar(String key, CompiledRichText value) {
+            this(key, value, null);
         }
     }
 

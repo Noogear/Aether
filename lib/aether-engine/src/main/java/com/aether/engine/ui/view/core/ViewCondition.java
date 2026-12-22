@@ -9,13 +9,15 @@ import com.aether.engine.text.TextParams;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Predicate;
 
 /**
  * Pre-compiled boolean condition AST for declarative menus and action reaction blocks.
- * Supports short-circuit logical operators, dynamic {@code perm(...)} checks, {@code is_int}/{@code is_num}
- * predicates, string operations, and strict numeric ordering comparisons.
+ * Supports compile-time constant folding, cost-ordered short-circuit chains, compiled
+ * mathematical comparisons and {@code math(...)} predicates, dynamic {@code perm(...)} checks,
+ * {@code is_int}/{@code is_num} predicates, and string operations.
  */
 @ThreadSafe
 public sealed interface ViewCondition permits
@@ -23,6 +25,9 @@ public sealed interface ViewCondition permits
         ViewCondition.Not,
         ViewCondition.And,
         ViewCondition.Or,
+        ViewCondition.All,
+        ViewCondition.Any,
+        ViewCondition.MathTest,
         ViewCondition.Perm,
         ViewCondition.NumCheck,
         ViewCondition.Truthy,
@@ -101,6 +106,49 @@ public sealed interface ViewCondition permits
         }
 
         @Override public boolean test(EvalContext ctx) { return left.test(ctx) || right.test(ctx); }
+    }
+
+    /** Flat short-circuit conjunction evaluated in cost-optimized order. */
+    record All(List<ViewCondition> clauses) implements ViewCondition {
+        public All {
+            clauses = List.copyOf(Objects.requireNonNull(clauses, "clauses"));
+        }
+
+        @Override
+        public boolean test(EvalContext ctx) {
+            for (int i = 0, n = clauses.size(); i < n; i++) {
+                if (!clauses.get(i).test(ctx)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /** Flat short-circuit disjunction evaluated in cost-optimized order. */
+    record Any(List<ViewCondition> clauses) implements ViewCondition {
+        public Any {
+            clauses = List.copyOf(Objects.requireNonNull(clauses, "clauses"));
+        }
+
+        @Override
+        public boolean test(EvalContext ctx) {
+            for (int i = 0, n = clauses.size(); i < n; i++) {
+                if (clauses.get(i).test(ctx)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** Compiled mathematical comparison or {@code math(...)} boolean predicate. */
+    record MathTest(ViewMathExpr expr) implements ViewCondition {
+        public MathTest {
+            Objects.requireNonNull(expr, "expr");
+        }
+
+        @Override public boolean test(EvalContext ctx) { return expr.evaluateBoolean(ctx); }
     }
 
     record Perm(CompiledRichText node) implements ViewCondition {

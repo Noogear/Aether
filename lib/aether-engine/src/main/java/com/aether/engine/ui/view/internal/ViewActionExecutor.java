@@ -143,13 +143,20 @@ public final class ViewActionExecutor {
             case ViewAction.Refresh ref -> viewState.markDirty(
                     ref.isFull() ? ViewState.DirtyLevel.FULL_RELOAD : ViewState.DirtyLevel.SYMBOLS, ref.symbols());
             case ViewAction.Arm arm -> { if (state.ctx.slot() != null) session.armSlot(state.ctx.slot().raw(), arm.windowMillis()); }
-            case ViewAction.SetVar set -> viewState.setVar(set.key(), evalPlain(set.value(), state), false);
+            case ViewAction.SetVar set -> execSetVar(set, state);
             case ViewAction.ToggleVar tog -> viewState.toggleVar(tog.key());
             case ViewAction.IncVar inc -> viewState.incVar(inc.key(), inc.delta(), inc.integerStep(), inc.min(), inc.max());
             case ViewAction.Return ignored -> state.returned = true;
             default -> { return false; }
         }
         return true;
+    }
+
+    private void execSetVar(ViewAction.SetVar set, RunState state) {
+        String value = set.mathExpr() != null
+                ? set.mathExpr().formatValue(viewState.conditionContext(currentParams(state)))
+                : evalPlain(set.value(), state);
+        viewState.setVar(set.key(), value, false);
     }
 
     private void execFeedback(ViewAction act, RunState state) {

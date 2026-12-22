@@ -74,6 +74,21 @@ public interface SceneHandle extends AutoCloseable {
     }
 
     /**
+     * Persistently mounts one or more scene nodes onto an external world entity (e.g. a real
+     * {@link Player} via {@code player.getEntityId()} for head-mounted or Display shoulder pets).
+     * Automatically merges with outbound vanilla {@code SetPassengers} packets, replays on viewer
+     * spawn and vehicle re-tracking, skips redundant anchor position packets for mounted nodes,
+     * and preserves head/body rotation updates.
+     */
+    void mountOnExternalEntity(int externalVehicleEntityId, int... nodeIndices);
+
+    /** Unmounts any scene nodes previously attached via {@link #mountOnExternalEntity}. */
+    void unmountFromExternalEntity();
+
+    /** Returns the external vehicle entity ID currently hosting scene nodes, or {@code -1} if none. */
+    int externalVehicleEntityId();
+
+    /**
      * Moves a single non-mounted node (e.g. a {@link SceneSpec.HitboxNode} anchored to physics
      * coordinates while the rendered model bobs) with quantized zero-delta suppression.
      * Subsequent anchor {@code move(...)} calls leave this node untouched until {@link #resetNodeToAnchor}.

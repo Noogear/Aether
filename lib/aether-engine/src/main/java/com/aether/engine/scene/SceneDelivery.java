@@ -35,6 +35,16 @@ abstract class SceneDelivery {
             boolean localized
     );
 
+    final void dispatchBatch(
+            Collection<ManagedScene.ViewerEntry> viewers,
+            List<Packet<? super ClientGamePacketListener>> batch,
+            boolean localized
+    ) {
+        if (batch.isEmpty() || viewers.isEmpty()) return;
+        if (batch.size() == 1) broadcastSingle(viewers, batch.get(0), localized);
+        else broadcastBundle(viewers, batch, localized);
+    }
+
     abstract void runInFrame(Runnable work);
 
     static final class Native extends SceneDelivery {

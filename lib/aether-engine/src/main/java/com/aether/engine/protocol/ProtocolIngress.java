@@ -55,6 +55,7 @@ public final class ProtocolIngress implements AutoCloseable {
     private final ShardedEventLoopGroup loops;
     private final ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes =
             new ConcurrentChainedInt2ObjectHashTable<>();
+    private final ExternalMountRegistry externalMounts = new ExternalMountRegistry();
     private final Map<UUID, Connection> connections = new ConcurrentHashMap<>();
     private final ChannelGroup installedChannels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     private final AtomicBoolean channelListenerInstalled = new AtomicBoolean(false);
@@ -64,6 +65,7 @@ public final class ProtocolIngress implements AutoCloseable {
     public ProtocolIngress(ShardedEventLoopGroup loops) {
         this.loops = Objects.requireNonNull(loops, "loops");
         EngineInternals.registerIngressBinder(this, observer -> this.packetObserver = observer);
+        EngineInternals.registerExternalMounts(this, this.externalMounts);
     }
 
     /** Returns the backing {@link ShardedEventLoopGroup} shared with engine subsystems. */
@@ -187,12 +189,13 @@ public final class ProtocolIngress implements AutoCloseable {
         }
         connections.clear();
         routes.clear();
+        externalMounts.clear();
     }
 
     /** Package-private factory enabling deterministic Netty EmbeddedChannel duplex spatial tests. */
     ChannelDuplexHandler createDuplexHandler(UUID playerId, @Nullable Player player, @Nullable UUID initialWorldId) {
         return new IngressDuplexHandler(
-                loops, routes, () -> packetObserver, null,
+                loops, routes, externalMounts, () -> packetObserver, null,
                 Objects.requireNonNull(playerId, "playerId"), player, initialWorldId
         );
     }
@@ -203,7 +206,7 @@ public final class ProtocolIngress implements AutoCloseable {
         if (packetHandler instanceof Connection connection) {
             if (pipeline.get(HANDLER_NAME) != null) pipeline.remove(HANDLER_NAME);
             pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME,
-                    new IngressDuplexHandler(loops, routes, () -> packetObserver, connection, null, null, null));
+                    new IngressDuplexHandler(loops, routes, externalMounts, () -> packetObserver, connection, null, null, null));
             installedChannels.add(channel);
         }
     }
@@ -228,7 +231,7 @@ public final class ProtocolIngress implements AutoCloseable {
             }
             if (cur == null && pipeline.get(HandlerNames.PACKET_HANDLER) != null) {
                 IngressDuplexHandler handler = new IngressDuplexHandler(
-                        loops, routes, () -> packetObserver, conn, playerId, player, worldId
+                        loops, routes, externalMounts, () -> packetObserver, conn, playerId, player, worldId
                 );
                 handler.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
                 pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME, handler);

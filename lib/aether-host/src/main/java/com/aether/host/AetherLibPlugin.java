@@ -128,7 +128,7 @@ public final class AetherLibPlugin extends AetherPlugin {
             SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, ingress, spatial));
             ctx.scope().own(scenes.registerEvents(AetherLibPlugin.this));
             ctx.register(SceneEngine.class, scenes);
-            ctx.register(ParticleFx.class, new ParticleFx(transport));
+            ctx.register(ParticleFx.class, new ParticleFx(transport, spatial));
 
             WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler(), transport));
             ctx.scope().own(worldEdit.registerEvents(AetherLibPlugin.this));

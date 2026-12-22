@@ -14,6 +14,11 @@ import java.util.function.Consumer;
  */
 public interface SpatialTrackAccess {
 
+    @FunctionalInterface
+    interface TrackedViewerVisitor {
+        void visit(UUID playerId, @Nullable Player player, @Nullable Connection connection, double distanceSq);
+    }
+
     PlayerPacketObserver packetObserver();
 
     void addInternalObserver(PlayerPacketObserver observer);
@@ -33,6 +38,10 @@ public interface SpatialTrackAccess {
     @Nullable Connection connectionOf(UUID playerId);
 
     void forEachTrackedInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<UUID> visitor);
+
+    void forEachTrackedIn3DRadius(
+            UUID worldId, double cx, double cy, double cz, double radiusBlocks, TrackedViewerVisitor visitor
+    );
 
     long topologyVersion();
 

@@ -79,17 +79,31 @@ public final class CompiledPlaceholderTemplate {
             return value != null ? value : fallback();
         }
 
-        /** Resolves this token to a finite double for {@link com.aether.core.math.FormulaEngine}. */
+        /** Resolves this token to a finite double for {@link com.aether.core.math.FormulaEngine}, defaulting non-numeric values to {@code 0.0}. */
         public double resolveNumber(
                 PlaceholderService service, @Nullable OfflinePlayer primary, @Nullable Player viewer
         ) {
+            double parsed = resolveNumberOrNaN(service, primary, viewer);
+            return Double.isNaN(parsed) ? 0.0D : parsed;
+        }
+
+        /** Resolves this token to a finite double, returning {@link Double#NaN} when absent or non-numeric. */
+        public double resolveNumberOrNaN(
+                PlaceholderService service, @Nullable OfflinePlayer primary, @Nullable Player viewer
+        ) {
             String value = evaluate(service, primary, viewer);
-            if (value == null) value = defaultValue;
-            if (value == null || value.isBlank()) return 0.0D;
+            if (value == null) {
+                value = defaultValue;
+            }
+            if (value == null || value.isBlank()) {
+                return Double.NaN;
+            }
             try {
                 double parsed = Double.parseDouble(value.trim());
-                return Double.isFinite(parsed) ? parsed : 0.0D;
-            } catch (NumberFormatException ignored) { return 0.0D; }
+                return Double.isFinite(parsed) ? parsed : Double.NaN;
+            } catch (NumberFormatException ignored) {
+                return Double.NaN;
+            }
         }
 
         @HotPath
@@ -123,6 +137,22 @@ public final class CompiledPlaceholderTemplate {
             double[] values = new double[tokens.size()];
             for (int i = 0; i < values.length; i++) values[i] = tokens.get(i).resolveNumber(service, primary, viewer);
             return values;
+        }
+
+        /** Resolves a single placeholder slot lazily by index, defaulting non-numeric values to {@code 0.0}. */
+        public double resolveSlot(int index, PlaceholderService service, @Nullable OfflinePlayer primary, @Nullable Player viewer) {
+            return tokens.get(index).resolveNumber(service, primary, viewer);
+        }
+
+        /** Evaluates {@code formula} lazily, resolving placeholder slots only when reached by control flow. */
+        public double evaluateFormula(
+                com.aether.core.math.CompiledFormula formula,
+                PlaceholderService service,
+                @Nullable OfflinePlayer primary,
+                @Nullable Player viewer
+        ) {
+            Objects.requireNonNull(formula, "formula");
+            return formula.evaluateLazy(idx -> tokens.get(idx).resolveNumber(service, primary, viewer));
         }
     }
 
