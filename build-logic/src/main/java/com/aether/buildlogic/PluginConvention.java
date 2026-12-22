@@ -136,6 +136,10 @@ public final class PluginConvention implements Plugin<Project> {
             throw new GradleException("Failed reading paper-plugin.yml in " + pluginName, ex);
         }
         String uncommented = stripAllComments(descriptor);
+        if (!Pattern.compile("(?m)^version:\\s*['\"]?[^'\"\\s]+['\"]?\\s*$").matcher(uncommented).find()
+                || uncommented.contains("${version}")) {
+            throw new GradleException("Missing or unexpanded 'version' in " + pluginName + "/paper-plugin.yml");
+        }
         if (!Pattern.compile("(?m)^api-version:\\s*['\"]?" + Pattern.quote(requiredApi) + "['\"]?\\s*$")
                 .matcher(uncommented).find()) {
             throw new GradleException("Invalid api-version (expected '" + requiredApi + "') in " + pluginName + "/paper-plugin.yml");

@@ -74,8 +74,10 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPendingAsync);
             registerCommands(config, ledger, messages);
 
-            getSLF4JLogger().info("AetherEconomy V3 enabled ({} currencies, primary={})",
-                    config.get().currencies().all().size(), config.get().currencies().primaryVault().id().code());
+            getSLF4JLogger().info("AetherEconomy {} enabled ({} currencies, primary={})",
+                    getPluginMeta().getVersion(),
+                    config.get().currencies().all().size(),
+                    config.get().currencies().primaryVault().id().code());
         }
 
         private void registerCommands(

@@ -3,7 +3,6 @@ plugins {
 }
 
 group = "com.aether.build"
-version = "3.0.0-SNAPSHOT"
 
 java {
     toolchain {
@@ -11,8 +10,21 @@ java {
     }
 }
 
+dependencies {
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+tasks.test {
+    useJUnitPlatform()
+}
+
 gradlePlugin {
     plugins {
+        create("versioning") {
+            id = "com.aether.versioning"
+            implementationClass = "com.aether.buildlogic.VersioningConvention"
+        }
         create("java25") {
             id = "com.aether.java25"
             implementationClass = "com.aether.buildlogic.Java25Convention"

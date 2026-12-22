@@ -103,7 +103,12 @@ public final class AetherLibPlugin extends AetherPlugin {
             registerGameplayServices(ctx, io);
             registerExternalHooks(ctx, io);
             registerAdminCommands(loops);
-            getSLF4JLogger().info("AetherLib V3 host online (engine shards={}, hooks={})", loops.workerCount(), formatHookSummary());
+            getSLF4JLogger().info(
+                    "AetherLib {} online (engine shards={}, hooks={})",
+                    getPluginMeta().getVersion(),
+                    loops.workerCount(),
+                    formatHookSummary()
+            );
         }
 
         private void registerProtocolAndSceneEngines(ComponentContext ctx, ShardedEventLoopGroup loops) {
@@ -194,8 +199,9 @@ public final class AetherLibPlugin extends AetherPlugin {
                 Commands.literal("aether")
                         .requires(AetherBrigadier.requirePermission("aether.admin"))
                         .then(Commands.literal("info").executes(ctx -> {
+                            String ver = MiniMessage.miniMessage().escapeTags(getPluginMeta().getVersion());
                             ctx.getSource().sendRichReply(
-                                    "<gold>[AetherLib V3]</gold> <gray>Shards:</gray> <white>" + loops.workerCount()
+                                    "<gold>[AetherLib " + ver + "]</gold> <gray>Shards:</gray> <white>" + loops.workerCount()
                                             + "</white> <gray>| Hooks:</gray> <white>" + formatHookSummary() + "</white>"
                             );
                             return 1;
