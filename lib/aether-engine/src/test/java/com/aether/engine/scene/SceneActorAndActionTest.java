@@ -92,10 +92,10 @@ final class SceneActorAndActionTest {
         assertEquals(0, NativeEntityAccessors.ID_ENTITY_FLAGS);
         assertEquals(6, NativeEntityAccessors.ID_POSE);
         assertEquals(8, NativeEntityAccessors.ID_LIVING_FLAGS);
-        assertEquals(ActorAppearance.ENTITY_FLAG_ON_FIRE, (byte) NativeEntityAccessors.BIT_ON_FIRE);
-        assertEquals(ActorAppearance.ENTITY_FLAG_INVISIBLE, (byte) NativeEntityAccessors.BIT_INVISIBLE);
-        assertEquals(ActorAppearance.ENTITY_FLAG_GLOWING, (byte) NativeEntityAccessors.BIT_GLOWING);
-        assertEquals(ActorAppearance.ENTITY_FLAG_FALL_FLYING, (byte) NativeEntityAccessors.BIT_FALL_FLYING);
+        assertEquals((byte) (1 << 0), ActorAppearance.ENTITY_FLAG_ON_FIRE);
+        assertEquals((byte) (1 << 5), ActorAppearance.ENTITY_FLAG_INVISIBLE);
+        assertEquals((byte) (1 << 6), ActorAppearance.ENTITY_FLAG_GLOWING);
+        assertEquals((byte) (1 << 7), ActorAppearance.ENTITY_FLAG_FALL_FLYING);
         assertEquals(ActorAppearance.LIVING_FLAG_USING_ITEM, (byte) NativeEntityAccessors.BIT_LIVING_USING);
         assertEquals(ActorAppearance.LIVING_FLAG_OFF_HAND, (byte) NativeEntityAccessors.BIT_LIVING_OFF_HAND);
         assertEquals(ActorAppearance.LIVING_FLAG_SPIN_ATTACK, (byte) NativeEntityAccessors.BIT_LIVING_SPIN_ATTACK);

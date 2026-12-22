@@ -8,6 +8,7 @@ aetherPlugin {
 
 dependencies {
     compileOnly(libs.paper.api)
+    compileOnly(libs.fastutil)
     compileOnly(libs.caffeine)
     compileOnly(project(":lib:aether-core"))
     compileOnly(project(":lib:aether-engine"))
@@ -15,6 +16,7 @@ dependencies {
 
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)
+    testImplementation(libs.fastutil)
     testImplementation(libs.caffeine)
     testImplementation(libs.snakeyaml)
     testImplementation(libs.hikaricp)

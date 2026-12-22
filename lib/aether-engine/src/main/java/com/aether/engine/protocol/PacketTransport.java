@@ -16,7 +16,6 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 
@@ -104,10 +103,6 @@ public final class PacketTransport {
         preEncoder.writePlayPacket(conn, packet, activeFrame());
     }
 
-    void writePacketBatch(Connection conn, List<Packet<? super ClientGamePacketListener>> packets) {
-        preEncoder.writePacketBatch(conn, packets, activeFrame());
-    }
-
     void writePacketToSink(TestSink sink, Packet<?> packet) {
         if (!sink.isConnected()) return;
         FrameFlushBuffer frame = activeFrame();
@@ -149,7 +144,10 @@ public final class PacketTransport {
     void broadcastPacketInternal(List<Connection> targets, Packet<? super ClientGamePacketListener> packet) {
         int count = targets.size();
         if (count == 0) return;
-        if (count == 1) { writePacket(targets.get(0), packet); return; }
+        if (count == 1) {
+            writePacket(targets.get(0), packet);
+            return;
+        }
         FrameFlushBuffer frame = activeFrame();
         if (preEncoder.fanOutSingle(targets, packet, frame)) return;
         for (int i = 0; i < count; i++) preEncoder.writePlayPacket(targets.get(i), packet, frame);
@@ -159,7 +157,10 @@ public final class PacketTransport {
         int count = targets.size();
         if (count == 0 || packets.isEmpty()) return;
         FrameFlushBuffer frame = activeFrame();
-        if (count == 1) { preEncoder.writePacketBatch(targets.get(0), packets, frame); return; }
+        if (count == 1) {
+            preEncoder.writePacketBatch(targets.get(0), packets, frame);
+            return;
+        }
         if (preEncoder.fanOutPacketBatch(targets, packets, frame)) return;
         for (int t = 0; t < count; t++) preEncoder.writePacketBatch(targets.get(t), packets, frame);
     }
@@ -168,7 +169,10 @@ public final class PacketTransport {
         int viewerCount = targets.size();
         int packetCount = packets.size();
         if (viewerCount == 0 || packetCount == 0) return;
-        if (viewerCount == 1) { sendAtomicBundle(targets.get(0), packets); return; }
+        if (viewerCount == 1) {
+            sendAtomicBundle(targets.get(0), packets);
+            return;
+        }
         FrameFlushBuffer frame = activeFrame();
         for (int start = 0; start < packetCount; start += MAX_BUNDLE_PACKETS) {
             int end = Math.min(start + MAX_BUNDLE_PACKETS, packetCount);
@@ -184,7 +188,10 @@ public final class PacketTransport {
     void broadcastLocalizedPacketInternal(List<Connection> targets, Packet<? super ClientGamePacketListener> packet) {
         int count = targets.size();
         if (count == 0) return;
-        if (count == 1) { writePacket(targets.get(0), packet); return; }
+        if (count == 1) {
+            writePacket(targets.get(0), packet);
+            return;
+        }
         FrameFlushBuffer frame = activeFrame();
         if (preEncoder.fanOutLocalizedSingle(targets, packet, frame, c -> preEncoder.writePlayPacket(c, packet, frame))) {
             return;
@@ -196,7 +203,10 @@ public final class PacketTransport {
         int viewerCount = targets.size();
         int packetCount = packets.size();
         if (viewerCount == 0 || packetCount == 0) return;
-        if (viewerCount == 1) { sendAtomicBundle(targets.get(0), packets); return; }
+        if (viewerCount == 1) {
+            sendAtomicBundle(targets.get(0), packets);
+            return;
+        }
         FrameFlushBuffer frame = activeFrame();
         for (int start = 0; start < packetCount; start += MAX_BUNDLE_PACKETS) {
             int end = Math.min(start + MAX_BUNDLE_PACKETS, packetCount);
@@ -235,15 +245,6 @@ public final class PacketTransport {
         return player instanceof CraftPlayer craft ? craft.getHandle().connection.connection : null;
     }
 
-    List<Connection> collectPlayConnections(Collection<? extends Player> players) {
-        List<Connection> out = new ArrayList<>(players.size());
-        for (Player player : players) {
-            Connection conn = resolveConnection(player);
-            if (PreEncodedPacket.isPlayReady(conn)) out.add(conn);
-        }
-        return out;
-    }
-
     private @Nullable FrameFlushBuffer activeFrame() {
         if (loops.isCurrentThreadOwned()) return shardFrame.get();
         ManualFrameState state = manualFrame.get();
@@ -256,14 +257,12 @@ public final class PacketTransport {
 
     private final class NativeAccessBridge implements NativePacketAccess {
         @Override public void writePacket(Connection c, Packet<?> p) { PacketTransport.this.writePacket(c, p); }
-        @Override public void writePacketBatch(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.writePacketBatch(c, p); }
         @Override public void sendAtomicBundle(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.sendAtomicBundle(c, p); }
         @Override public void broadcastPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastPacketInternal(t, p); }
         @Override public void broadcastPacketBatch(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastPacketBatchInternal(t, p); }
         @Override public void broadcastAtomicBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastAtomicBundleInternal(t, p); }
         @Override public void broadcastLocalizedPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastLocalizedPacketInternal(t, p); }
         @Override public void broadcastLocalizedBundle(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastLocalizedBundleInternal(t, p); }
-        @Override public @Nullable CompiledPacketFrame preEncodePacket(Packet<? super ClientGamePacketListener> p) { return preEncoder.preEncodePacket(p); }
         @Override public @Nullable CompiledPacketFrame preEncodeBatch(List<Packet<? super ClientGamePacketListener>> p, boolean b) { return preEncoder.preEncodeBatch(p, b); }
         @Override public boolean broadcastCompiled(List<Connection> t, CompiledPacketFrame f) { return preEncoder.broadcastCompiled(t, f, activeFrame()); }
         @Override public List<Connection> borrowConnectionScratch() { return PacketTransport.this.borrowConnectionScratch(); }
@@ -271,7 +270,6 @@ public final class PacketTransport {
         @Override public void executeOnShard(long key, Runnable task) { loops.executeFor(key, task); }
         @Override public boolean isOnEngineShard() { return loops.isCurrentThreadOwned(); }
         @Override public @Nullable Connection resolveConnection(Player p) { return PacketTransport.this.resolveConnection(p); }
-        @Override public List<Connection> collectPlayConnections(Collection<? extends Player> p) { return PacketTransport.this.collectPlayConnections(p); }
         @Override public boolean isPlayReady(@Nullable Connection c) { return PreEncodedPacket.isPlayReady(c); }
     }
 }

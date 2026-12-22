@@ -31,6 +31,7 @@ import java.util.function.Predicate;
 @ThreadSafe
 public final class CombatProtectionService implements AutoCloseable {
 
+    /** Diplomatic or team relationship between two entities for friendly-fire checks. */
     public enum TeamRelation {
         SAME_TEAM,
         ALLY,
@@ -38,12 +39,14 @@ public final class CombatProtectionService implements AutoCloseable {
         ENEMY
     }
 
+    /** Pluggable provider resolving team or party relationships between entities. */
     public interface TeamRelationProvider {
         String id();
         default int priority() { return 0; }
         TeamRelation relation(Entity first, Entity second);
     }
 
+    /** Pluggable provider deciding whether an attacker may damage a victim entity. */
     public interface CombatProvider {
         String id();
         default int priority() { return 0; }

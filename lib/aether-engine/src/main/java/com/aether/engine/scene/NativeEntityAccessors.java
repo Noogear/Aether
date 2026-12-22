@@ -12,6 +12,7 @@ import net.kyori.adventure.sound.Sound;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Rotations;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAnimatePacket;
@@ -43,6 +44,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 /**
  * Compile-time accessor bridge exposing {@code protected static final} Paper 26.3
@@ -63,10 +65,6 @@ abstract class NativeEntityAccessors extends Mannequin {
     static final int ID_MANNEQUIN_IMMOVABLE = DATA_PROFILE.id() + 1;
     static final int ID_MANNEQUIN_DESCRIPTION = DATA_PROFILE.id() + 2;
 
-    static final int BIT_ON_FIRE = 1 << FLAG_ONFIRE;
-    static final int BIT_INVISIBLE = 1 << FLAG_INVISIBLE;
-    static final int BIT_GLOWING = 1 << FLAG_GLOWING;
-    static final int BIT_FALL_FLYING = 1 << FLAG_FALL_FLYING;
     static final int BIT_LIVING_USING = LIVING_ENTITY_FLAG_IS_USING;
     static final int BIT_LIVING_OFF_HAND = LIVING_ENTITY_FLAG_OFF_HAND;
     static final int BIT_LIVING_SPIN_ATTACK = LIVING_ENTITY_FLAG_SPIN_ATTACK;
@@ -138,16 +136,26 @@ abstract class NativeEntityAccessors extends Mannequin {
         return new ClientboundSwingAnimationPacket(entityId, hand, anim);
     }
 
-    private static ClientboundEntityEventPacket buildEntityEventPacket(int entityId, byte eventId) {
-        ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(8, 16);
+    static <T> T decodeViaPooledBuf(
+            int initialCapacity,
+            Consumer<FriendlyByteBuf> writer,
+            StreamCodec<? super FriendlyByteBuf, T> codec
+    ) {
+        ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(initialCapacity);
         try {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);
-            buf.writeInt(entityId);
-            buf.writeByte(eventId);
-            return ClientboundEntityEventPacket.STREAM_CODEC.decode(buf);
+            writer.accept(buf);
+            return codec.decode(buf);
         } finally {
             raw.release();
         }
+    }
+
+    private static ClientboundEntityEventPacket buildEntityEventPacket(int entityId, byte eventId) {
+        return decodeViaPooledBuf(8, buf -> {
+            buf.writeInt(entityId);
+            buf.writeByte(eventId);
+        }, ClientboundEntityEventPacket.STREAM_CODEC);
     }
 
     private static ClientboundAnimatePacket buildAnimatePacket(int entityId, SceneAction.AnimationKind kind) {
@@ -156,15 +164,10 @@ abstract class NativeEntityAccessors extends Mannequin {
             case CRITICAL_HIT -> ClientboundAnimatePacket.CRITICAL_HIT;
             case MAGIC_CRITICAL_HIT -> ClientboundAnimatePacket.MAGIC_CRITICAL_HIT;
         };
-        ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(8, 16);
-        try {
-            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+        return decodeViaPooledBuf(8, buf -> {
             buf.writeVarInt(entityId);
             buf.writeByte(code);
-            return ClientboundAnimatePacket.STREAM_CODEC.decode(buf);
-        } finally {
-            raw.release();
-        }
+        }, ClientboundAnimatePacket.STREAM_CODEC);
     }
 
     static ClientboundSoundPacket buildSoundPacket(double x, double y, double z, Sound sound) {
@@ -176,14 +179,9 @@ abstract class NativeEntityAccessors extends Mannequin {
     }
 
     static ClientboundSetPassengersPacket buildPassengersPacket(int entityId, int[] passengers) {
-        ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(8 + passengers.length * 4);
-        try {
-            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+        return decodeViaPooledBuf(8 + passengers.length * 4, buf -> {
             buf.writeVarInt(entityId);
             buf.writeVarIntArray(passengers);
-            return ClientboundSetPassengersPacket.STREAM_CODEC.decode(buf);
-        } finally {
-            raw.release();
-        }
+        }, ClientboundSetPassengersPacket.STREAM_CODEC);
     }
 }

@@ -66,7 +66,7 @@ final class RichTextCompiler {
     private static int scanPapi(
             String raw, int open, int len, List<Part> out, List<CompiledToken> tokens, int cursor
     ) {
-        int close = findClosePapi(raw, open + 1, len);
+        int close = CompiledPlaceholderTemplate.findClosingPercent(raw, open + 1, len);
         if (close < 0) return -1;
         CompiledToken tok = CompiledPlaceholderTemplate.parseToken(
                 raw.substring(open + 1, close), raw.substring(open, close + 1)
@@ -89,15 +89,6 @@ final class RichTextCompiler {
         if (open > cursor) out.add(new LiteralPart(raw.substring(cursor, open)));
         out.add(new ParamPart(key, defVal));
         return close + 1;
-    }
-
-    private static int findClosePapi(String s, int from, int len) {
-        for (int j = from; j < len; j++) {
-            char c = s.charAt(j);
-            if (c == '%') return j;
-            if (c <= ' ' || c == '<' || c == '>') return -1;
-        }
-        return -1;
     }
 
     private static int findCloseParam(String s, int from, int len) {

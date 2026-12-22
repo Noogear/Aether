@@ -60,7 +60,10 @@ public final class SharedVirtualInventory {
     public long revision() { return revision.get(); }
     public int viewerCount() { return viewers.size(); }
     public boolean isFrozen() { return frozen; }
-    public SharedVirtualInventory onChange(@Nullable Consumer<SharedVirtualInventory> listener) { this.changeListener = listener; return this; }
+    public SharedVirtualInventory onChange(@Nullable Consumer<SharedVirtualInventory> listener) {
+        this.changeListener = listener;
+        return this;
+    }
 
     /** Registers a viewer observer; closing the returned registration detaches it cleanly. */
     public Registration addViewer(VirtualInventoryViewer viewer) {
@@ -91,7 +94,11 @@ public final class SharedVirtualInventory {
     public org.bukkit.inventory.@Nullable ItemStack getItem(int slot) {
         checkSlot(slot);
         lock.lock();
-        try { return EngineInternals.toBukkitCopyOrNull(slots[slot]); } finally { lock.unlock(); }
+        try {
+            return EngineInternals.toBukkitCopyOrNull(slots[slot]);
+        } finally {
+            lock.unlock();
+        }
     }
 
     public void setItem(int slot, org.bukkit.inventory.@Nullable ItemStack item) {
@@ -137,7 +144,10 @@ public final class SharedVirtualInventory {
             broadcastCopy = delta.changed() ? delta.newSlotItem().copy() : ItemStack.EMPTY;
             if (delta.changed()) rev = revision.incrementAndGet();
         } finally { lock.unlock(); }
-        if (delta.changed()) { notifySlotChanged(slot, broadcastCopy, rev, excludeViewer); fireChangeListener(); }
+        if (delta.changed()) {
+            notifySlotChanged(slot, broadcastCopy, rev, excludeViewer);
+            fireChangeListener();
+        }
         return new SlotClickResult(delta.changed(), EngineInternals.toBukkitCopyOrNull(delta.newSlotItem()),
                 EngineInternals.toBukkitCopyOrNull(delta.newCarried()),
                 delta.droppedItem() != null ? EngineInternals.toBukkitCopyOrNull(delta.droppedItem()) : null);
@@ -166,8 +176,10 @@ public final class SharedVirtualInventory {
         lock.lock();
         try {
             if (frozen) return;
-            frozen = true; revision.incrementAndGet();
-            toNotify = new ArrayList<>(viewers); viewers.clear();
+            frozen = true;
+            revision.incrementAndGet();
+            toNotify = new ArrayList<>(viewers);
+            viewers.clear();
         } finally { lock.unlock(); }
         for (int i = 0, n = toNotify.size(); i < n; i++) toNotify.get(i).onInventoryFrozen();
     }
@@ -202,7 +214,11 @@ public final class SharedVirtualInventory {
             taken = SharedInventoryClickOps.extractMatching(slots, matcher, maxAmount, extracted, dirtyIdx, dirtyVal);
             if (taken > 0) rev = revision.incrementAndGet();
         } finally { lock.unlock(); }
-        if (extracted != null && sink != null) { for (int i = 0, n = extracted.size(); i < n; i++) sink.accept(extracted.get(i)); }
+        if (extracted != null && sink != null) {
+            for (int i = 0, n = extracted.size(); i < n; i++) {
+                sink.accept(extracted.get(i));
+            }
+        }
         broadcastDirtyList(dirtyIdx, dirtyVal, rev, null);
         if (taken > 0) fireChangeListener();
         return taken;
@@ -293,7 +309,10 @@ public final class SharedVirtualInventory {
         if (viewers.isEmpty()) return;
         for (VirtualInventoryViewer viewer : viewers) {
             if (viewer == exclude) continue;
-            if (!viewer.isActive()) { viewers.remove(viewer); continue; }
+            if (!viewer.isActive()) {
+                viewers.remove(viewer);
+                continue;
+            }
             viewer.onSlotChanged(virtualSlot, EngineInternals.toBukkitCopyOrNull(nmsCopy), rev);
         }
     }
@@ -301,12 +320,18 @@ public final class SharedVirtualInventory {
     private void notifyReloaded(org.bukkit.inventory.@Nullable ItemStack[] fullSnapshot, long rev) {
         if (viewers.isEmpty()) return;
         for (VirtualInventoryViewer viewer : viewers) {
-            if (!viewer.isActive()) { viewers.remove(viewer); continue; }
+            if (!viewer.isActive()) {
+                viewers.remove(viewer);
+                continue;
+            }
             viewer.onSlotsReloaded(fullSnapshot, rev);
         }
     }
 
-    private void fireChangeListener() { Consumer<SharedVirtualInventory> l = this.changeListener; if (l != null) l.accept(this); }
+    private void fireChangeListener() {
+        Consumer<SharedVirtualInventory> l = this.changeListener;
+        if (l != null) l.accept(this);
+    }
     private void checkSlot(int slot) { if (slot < 0 || slot >= slots.length) throw new IndexOutOfBoundsException("Slot " + slot + " out of bounds for size " + slots.length); }
     private void checkSlice(int offset, int length) {
         if (offset < 0 || length < 0 || offset + length > slots.length) throw new IndexOutOfBoundsException("Slice [" + offset + ", +" + length + ") out of bounds for " + slots.length);

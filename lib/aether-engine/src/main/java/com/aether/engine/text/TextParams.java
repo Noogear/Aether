@@ -53,35 +53,6 @@ public interface TextParams {
     static TextParams layered(@Nullable TextParams primary, @Nullable TextParams fallback) {
         if (primary == null || primary == EMPTY) return fallback != null ? fallback : EMPTY;
         if (fallback == null || fallback == EMPTY) return primary;
-        return new LayeredParams(primary, fallback);
-    }
-
-    /** Package-private layered combinator avoiding anonymous class bloat. */
-    record LayeredParams(TextParams primary, TextParams fallback) implements TextParams {
-        @Override
-        public @Nullable String string(String key) {
-            String val = primary.string(key);
-            return val != null ? val : fallback.string(key);
-        }
-
-        @Override
-        public @Nullable Component component(String key) {
-            Component val = primary.component(key);
-            if (val != null) return val;
-            if (primary.string(key) != null) return null;
-            return fallback.component(key);
-        }
-
-        @Override
-        public @Nullable List<Component> lines(String key) {
-            List<Component> val = primary.lines(key);
-            return val != null ? val : fallback.lines(key);
-        }
-
-        @Override
-        public boolean isUntrusted(String key) {
-            if (primary.string(key) != null || primary.component(key) != null) return primary.isUntrusted(key);
-            return fallback.isUntrusted(key);
-        }
+        return new LayeredTextParams(primary, fallback);
     }
 }

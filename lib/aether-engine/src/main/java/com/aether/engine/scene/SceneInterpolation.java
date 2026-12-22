@@ -74,12 +74,21 @@ public final class SceneInterpolation {
     public static void sampleVec3(@Nullable Keyframe3f[] frames, int tick, Easing easing, Vector3f out) {
         Objects.requireNonNull(easing, "easing");
         Objects.requireNonNull(out, "out");
-        if (frames == null || frames.length == 0) { out.set(0.0F, 0.0F, 0.0F); return; }
+        if (frames == null || frames.length == 0) {
+            out.set(0.0F, 0.0F, 0.0F);
+            return;
+        }
         Keyframe3f first = frames[0];
-        if (tick <= first.tick()) { out.set(first.x(), first.y(), first.z()); return; }
+        if (tick <= first.tick()) {
+            out.set(first.x(), first.y(), first.z());
+            return;
+        }
         int lastIdx = frames.length - 1;
         Keyframe3f last = frames[lastIdx];
-        if (tick >= last.tick()) { out.set(last.x(), last.y(), last.z()); return; }
+        if (tick >= last.tick()) {
+            out.set(last.x(), last.y(), last.z());
+            return;
+        }
         for (int i = 0; i < lastIdx; i++) {
             Keyframe3f a = frames[i], b = frames[i + 1];
             if (tick >= a.tick() && tick <= b.tick()) {

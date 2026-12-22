@@ -63,14 +63,26 @@ final class WorldEngineTest {
         BlockData chest = stubBlockData("minecraft:chest[facing=north]", new ArrayList<>());
         byte[] chestNbt = "mock-nbt".getBytes(StandardCharsets.UTF_8);
 
-        BlockEditBatch batch = BlockEditBatch.builder()
+        BlockEditBatch.Builder builder = BlockEditBatch.builder()
                 .fillBox(14, 63, 14, 17, 65, 17, stone)
-                .set(15, 64, 15, chest, chestNbt)
-                .build();
+                .set(15, 64, 15, chest, chestNbt);
+        BlockEditBatch batch = builder.build();
 
+        // Subsequent builder and byte[] mutations must not corrupt the immutable batch snapshot
+        builder.set(32, 64, 32, stone);
+        builder.set(15, 64, 15, stone);
+        chestNbt[0] = 'X';
         assertEquals(4 * 3 * 4, batch.blockCount());
         assertEquals(1, batch.blockEntityCount());
         assertEquals(4, batch.chunkCount());
+        assertFalse(batch.rawChunks().containsKey(PackedPos.packChunk(2, 2)));
+        BlockEditBatch.ChunkEdits c00 = batch.rawChunks().get(PackedPos.packChunk(0, 0));
+        assertNotNull(c00);
+        short local = BlockEditBatch.packSectionLocal(15, 64, 15);
+        assertEquals("minecraft:chest[facing=north]", c00.sections.get(64 >> 4).get(local).getAsString());
+        var beSection = c00.blockEntitiesForSection(64 >> 4);
+        assertNotNull(beSection);
+        assertArrayEquals("mock-nbt".getBytes(StandardCharsets.UTF_8), beSection.get(local));
         assertFalse(batch.isEmpty());
     }
 

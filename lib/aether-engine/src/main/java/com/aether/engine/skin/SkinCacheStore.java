@@ -94,12 +94,8 @@ final class SkinCacheStore {
 
     /** In-memory lookup into Paper 26.3's server-wide {@link PaperFilledProfileCache}. */
     static Optional<ResolvedSkin> lookupPaperFilledCache(@Nullable UUID uuid, @Nullable String name) {
-        MinecraftServer server = MinecraftServer.getServer();
-        if (server == null) return Optional.empty();
-        PaperFilledProfileCache filled = server.services().paper().filledProfileCache();
-        GameProfile gp = uuid != null ? filled.getIfCached(uuid) : null;
-        if (gp == null && name != null && !name.isBlank()) gp = filled.getIfCached(name);
-        return fromGameProfile(gp);
+        if (Bukkit.getServer() == null) return Optional.empty();
+        return NativeProfileCache.lookup(uuid, name);
     }
 
     /** Completes via Paper's Mojang profile fetcher, skipping offline v3 UUIDs to avoid guaranteed 404s. */
@@ -122,14 +118,31 @@ final class SkinCacheStore {
     }
 
     static Optional<ResolvedSkin> fromGameProfile(@Nullable GameProfile profile) {
-        if (profile == null) return Optional.empty();
-        for (Property prop : profile.properties().get(ResolvedSkin.TEXTURES_PROPERTY)) {
-            if (!prop.value().isBlank()) return Optional.of(new ResolvedSkin(prop.value(), prop.signature()));
-        }
-        return Optional.empty();
+        return NativeProfileCache.fromGameProfile(profile);
     }
 
     static String playerKey(UUID id) { return "u:" + id; }
     static String namedKey(String name, boolean explicitSr) { return (explicitSr ? "sr:" : "n:") + name.strip().toLowerCase(Locale.ROOT); }
     static String urlKey(String url, boolean slim) { return (slim ? "us:" : "uc:") + url.strip(); }
+
+    private static final class NativeProfileCache {
+        private NativeProfileCache() {}
+
+        static Optional<ResolvedSkin> lookup(@Nullable UUID uuid, @Nullable String name) {
+            MinecraftServer server = MinecraftServer.getServer();
+            if (server == null) return Optional.empty();
+            PaperFilledProfileCache filled = server.services().paper().filledProfileCache();
+            GameProfile gp = uuid != null ? filled.getIfCached(uuid) : null;
+            if (gp == null && name != null && !name.isBlank()) gp = filled.getIfCached(name);
+            return fromGameProfile(gp);
+        }
+
+        static Optional<ResolvedSkin> fromGameProfile(@Nullable GameProfile profile) {
+            if (profile == null) return Optional.empty();
+            for (Property prop : profile.properties().get(ResolvedSkin.TEXTURES_PROPERTY)) {
+                if (!prop.value().isBlank()) return Optional.of(new ResolvedSkin(prop.value(), prop.signature()));
+            }
+            return Optional.empty();
+        }
+    }
 }

@@ -83,12 +83,12 @@ final class ConfigFrameworkTest {
         assertEquals(7, err.span().line());
         assertTrue(err.message().contains("REQUIRED_SECRET"));
 
-        // Verify ConfigDiagnostics catches malformed numeric strings & floats for int/long/double
+        // Verify YamlCodec catches malformed numeric strings & floats for int/long/double
         YamlSection badNums = YamlLoader.parseString("bad.yml", "port: abc\nfrac: 1.5\nrate: nope\n", YamlLoadOptions.DEFAULT, null);
         ConfigDiagnostics numDiag = new ConfigDiagnostics();
-        assertEquals(80, numDiag.requireIntInRange(badNums, "port", 1, 65535, 80));
-        assertEquals(10L, numDiag.requireLongInRange(badNums, "frac", 1L, 100L, 10L));
-        assertEquals(1.0D, numDiag.requireDoubleInRange(badNums, "rate", 0.0D, 10.0D, 1.0D));
+        assertNull(YamlCodec.intRange(1, 65535).decode(badNums.asNode().child("port"), numDiag));
+        assertNull(YamlCodec.longRange(1L, 100L).decode(badNums.asNode().child("frac"), numDiag));
+        assertNull(YamlCodec.doubleRange(0.0D, 10.0D).decode(badNums.asNode().child("rate"), numDiag));
         assertEquals(3, numDiag.errorCount());
     }
 
@@ -157,6 +157,19 @@ final class ConfigFrameworkTest {
 
     @Test
     void diagnosticsCollectsMultipleErrorsSpansListIndicesAndSpellingSuggestions() {
+        record ObjectiveDef(QuestType type, int amount) {}
+        record QuestFile(String title, int rewardCoins, List<ObjectiveDef> objectives) {}
+        YamlCodec<ObjectiveDef> objCodec = YamlCodec.record(
+                YamlCodec.enumOf(QuestType.class).required("type"),
+                YamlCodec.intRange(1, 1000).required("amount"),
+                ObjectiveDef::new
+        );
+        YamlCodec<QuestFile> questCodec = YamlCodec.record(
+                YamlCodec.NON_BLANK_STRING.required("title"),
+                YamlCodec.INT.optional("reward-coins", 0),
+                YamlCodec.listOf(objCodec).required("objectives"),
+                QuestFile::new
+        );
         String yaml = """
                 title: "   "
                 reward-coims: 500
@@ -168,15 +181,7 @@ final class ConfigFrameworkTest {
                 """;
         YamlSection root = YamlLoader.parseString("quests/daily.yml", yaml, YamlLoadOptions.DEFAULT, null);
         ConfigDiagnostics diag = new ConfigDiagnostics();
-
-        diag.requireString(root, "title");
-        diag.warnUnknownKeys(root, Set.of("title", "reward-coins", "objectives"));
-        List<YamlSection> objs = root.sectionList("objectives");
-        assertEquals(2, objs.size());
-        assertEquals(QuestType.MINE, diag.requireEnum(objs.get(0), "type", QuestType.class, QuestType.MINE));
-        assertEquals(64, diag.requireIntInRange(objs.get(0), "amount", 1, 1000, 1));
-        diag.requireEnum(objs.get(1), "type", QuestType.class, QuestType.MINE);
-        diag.requireIntInRange(objs.get(1), "amount", 1, 1000, 1);
+        assertNull(questCodec.decode(root, diag));
 
         assertEquals(3, diag.errorCount());
         assertEquals(1, diag.warningCount());
@@ -186,7 +191,7 @@ final class ConfigFrameworkTest {
         assertTrue(report.contains("quests/daily.yml:2:1 (reward-coims): Unknown key 'reward-coims'. Did you mean 'reward-coins'?"));
         assertTrue(report.contains("quests/daily.yml:6:5 (objectives[1].type): Unknown value 'KIL'"));
         assertTrue(report.contains("Did you mean 'KILL'?"));
-        assertTrue(report.contains("quests/daily.yml:7:5 (objectives[1].amount): Expected integer in [1, 1000], got -5"));
+        assertTrue(report.contains("quests/daily.yml:7:5 (objectives[1].amount): Expected integer in [1, 1000]"));
 
         ConfigDiagnostics.ValidationException ex =
                 assertThrows(ConfigDiagnostics.ValidationException.class, () -> diag.throwIfErrors("daily-quest"));
@@ -203,12 +208,13 @@ final class ConfigFrameworkTest {
 
         List<ConfigDiagnostics> reportedDiags = new ArrayList<>();
         List<YamlSync.SyncResult> syncEvents = new ArrayList<>();
+        YamlCodec<String> svcCodec = YamlCodec.record(
+                YamlCodec.NON_BLANK_STRING.required("host"),
+                YamlCodec.intRange(1, 65535).optional("port", 8080),
+                (host, port) -> host + ":" + port
+        );
 
-        ConfigHandle<String> handle = ConfigHandle.<String>builder("svc-cfg", cfg, (sec, diag) -> {
-                    diag.warnUnknownKeys(sec, Set.of("host", "port"));
-                    int port = diag.requireIntInRange(sec, "port", 1, 65535, 8080);
-                    return sec.string("host", "") + ":" + port;
-                })
+        ConfigHandle<String> handle = ConfigHandle.ofCodec("svc-cfg", cfg, svcCodec)
                 .defaultResource(utf8("host: 127.0.0.1\nport: 9090\n"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
                 .interpolator(ConfigInterpolator.of(Map.of("SVC_HOST", "api.aether.gg")::get))
@@ -232,12 +238,17 @@ final class ConfigFrameworkTest {
     void configDirectoryHandleSeedsSyncsReloadsAtomicallyAndSupportsSkipInvalid(@TempDir Path dir) throws Exception {
         Path packDir = dir.resolve("quests");
         record QuestDef(String id, QuestType type, int amount) {}
+        YamlCodec<QuestType> typeCodec = YamlCodec.enumOf(QuestType.class);
+        YamlCodec<Integer> amountCodec = YamlCodec.intRange(1, 10_000);
 
-        ConfigEntryParser<QuestDef> parser = (id, root, diag) -> {
+        ConfigDirectoryHandle.EntryParser<QuestDef> parser = (id, root, diag) -> {
             if (!root.boolValue("enabled", true)) return null;
-            QuestType type = diag.requireEnum(root, "type", QuestType.class, QuestType.MINE);
-            int amount = diag.requireIntInRange(root, "amount", 1, 10_000, 1);
-            return new QuestDef(id, type, amount);
+            YamlNode.Mapping m = root.asNode();
+            YamlNode typeNode = m.child("type");
+            YamlNode amtNode = m.child("amount");
+            QuestType type = typeNode != null ? typeCodec.decode(typeNode, diag) : QuestType.MINE;
+            Integer amount = amtNode != null ? amountCodec.decode(amtNode, diag) : Integer.valueOf(1);
+            return (type != null && amount != null) ? new QuestDef(id, type, amount) : null;
         };
 
         ConfigDirectoryHandle<QuestDef> pack = ConfigDirectoryHandle.builder("quest-pack", packDir, parser)
@@ -262,8 +273,8 @@ final class ConfigFrameworkTest {
             ReloadReport.Failure fail = assertInstanceOf(ReloadReport.Failure.class, container.reloadAll());
             assertEquals("prepare", fail.phase());
             String joined = String.join("\n", fail.errors());
-            assertTrue(joined.contains("daily/mining.yml"));
-            assertTrue(joined.contains("weekly/boss.yaml"));
+            assertTrue(joined.contains("daily/mining.yml"), () -> "Unexpected errors: " + joined);
+            assertTrue(joined.contains("weekly/boss.yaml"), () -> "Unexpected errors: " + joined);
             assertEquals(32, pack.find("daily/mining").amount());
 
             // SKIP_INVALID policy loads valid files while skipping broken ones and capturing diagnostics
@@ -280,7 +291,7 @@ final class ConfigFrameworkTest {
     }
 
     @Test
-    void highVolumeParallelLoadIncrementalCacheSameSecondGuardStreamingAndDiagCap(@TempDir Path dir) throws Exception {
+    void highVolumeParallelLoadIncrementalCacheSameSecondGuardAndDiagCap(@TempDir Path dir) throws Exception {
         // 1. Diagnostic overflow cap prevents memory/log storms on mass failures
         ConfigDiagnostics capped = new ConfigDiagnostics(10);
         for (int i = 0; i < 1_000; i++) {
@@ -331,90 +342,6 @@ final class ConfigFrameworkTest {
             Files.writeString(target, "type: MINE\namount: 88\n", StandardCharsets.UTF_8);
             assertInstanceOf(ReloadReport.Success.class, container.reloadAllAsync(io).get(10, TimeUnit.SECONDS));
             assertEquals(88, pack.find("sub-00/item-0005"));
-
-            // 3. Bounded-memory streaming parallel scanner processes all 1,500 files without buffering all paths
-            AtomicInteger streamed = new AtomicInteger();
-            long count = ConfigDirectoryScanner.streamProcess(packDir, true, io, 4, 32, file -> {
-                YamlSection sec = YamlLoader.loadFile(file.relativePath(), file.path(), YamlLoadOptions.FAST_NO_SPANS, null);
-                if (sec.intValue("amount", 0) > 0) streamed.incrementAndGet();
-            });
-            assertEquals(1_500L, count);
-            assertEquals(1_500, streamed.get());
-        }
-    }
-
-    @Test
-    void lazyConfigDirectoryProvidesO1ColdStartShardingRevalidationNegativeCacheAndTraversalGuard(@TempDir Path dir) throws Exception {
-        Path root = dir.resolve("sharded-10m");
-        Path shardAb = root.resolve("ab");
-        Files.createDirectories(shardAb);
-        Path fileAb = shardAb.resolve("ab1234.yml");
-        Files.writeString(fileAb, "name: \"Emerald Blade\"\nlevel: 12\n", StandardCharsets.UTF_8);
-        Files.setLastModifiedTime(fileAb, FileTime.from(Instant.now().minusSeconds(10)));
-
-        AtomicInteger parses = new AtomicInteger();
-        LazyConfigDirectory<String> lazy = LazyConfigDirectory.<String>builder("items-lazy", root, (id, sec, diag) -> {
-                    parses.incrementAndGet();
-                    return sec.string("name", "") + ":" + sec.intValue("level", 0);
-                })
-                .pathResolver(id -> root.resolve(id.substring(0, Math.min(2, id.length()))).resolve(id + ".yml"))
-                .maxCachedEntries(64)
-                .revalidateOnRead(true)
-                .build();
-
-        // Zero disk scans & zero parses on cold start!
-        assertEquals(0, parses.get());
-        assertEquals(0L, lazy.estimatedCachedCount());
-
-        // First read parses once; second read hits Caffeine + mtime unchanged
-        assertEquals("Emerald Blade:12", lazy.get("ab1234"));
-        assertEquals("Emerald Blade:12", lazy.get("ab1234"));
-        assertEquals(1, parses.get());
-
-        // Async read returns warm value without extra parse
-        try (BackgroundIoExecutor io = new BackgroundIoExecutor("lazy-io", 4);
-             ComponentContainer container = ComponentContainer.root("LazyTest", ex -> { throw new AssertionError(ex); })) {
-            container.registerReloadable(lazy);
-            assertEquals("Emerald Blade:12", lazy.getAsync("ab1234", io).get(5, TimeUnit.SECONDS));
-            assertEquals(1, parses.get());
-
-            // Missing ID is negatively cached and returns null cleanly
-            assertNull(lazy.get("zz9999"));
-            assertEquals(1, parses.get());
-
-            // Editing file on disk is picked up automatically by revalidateOnRead
-            Files.writeString(fileAb, "name: \"Ruby Blade\"\nlevel: 25\n", StandardCharsets.UTF_8);
-            assertEquals("Ruby Blade:25", lazy.get("ab1234"));
-            assertEquals(2, parses.get());
-
-            // Reloadable invalidates entire cache in O(1)
-            assertInstanceOf(ReloadReport.Success.class, container.reloadAllAsync(io).get(5, TimeUnit.SECONDS));
-            assertEquals("Ruby Blade:25", lazy.get("ab1234"));
-            assertEquals(3, parses.get());
-        }
-
-        // Strict path traversal protection
-        assertThrows(IllegalArgumentException.class, () -> lazy.get("../escape"));
-        assertThrows(IllegalArgumentException.class, () -> lazy.get("/abs/path"));
-        assertThrows(IllegalArgumentException.class, () -> lazy.get(".hidden"));
-        assertThrows(IllegalArgumentException.class, () -> lazy.get("bad\\slash"));
-
-        // 16-virtual-thread concurrent cold stampede must coalesce into exactly ONE disk parse!
-        Path fileCd = root.resolve("cd/cd7777.yml");
-        Files.createDirectories(fileCd.getParent());
-        Files.writeString(fileCd, "name: \"Mythril\"\nlevel: 99\n", StandardCharsets.UTF_8);
-        AtomicInteger stampedeParses = new AtomicInteger();
-        LazyConfigDirectory<String> singleFlight = LazyConfigDirectory.<String>builder("stampede", root, (id, sec, diag) -> {
-                    stampedeParses.incrementAndGet();
-                    return sec.string("name", "") + ":" + sec.intValue("level", 0);
-                })
-                .pathResolver(id -> root.resolve(id.substring(0, 2)).resolve(id + ".yml"))
-                .build();
-        try (BackgroundIoExecutor io = new BackgroundIoExecutor("stampede-io", 16)) {
-            List<java.util.concurrent.CompletableFuture<String>> futures = new ArrayList<>(16);
-            for (int i = 0; i < 16; i++) futures.add(singleFlight.getAsync("cd7777", io));
-            for (var f : futures) assertEquals("Mythril:99", f.get(5, TimeUnit.SECONDS));
-            assertEquals(1, stampedeParses.get());
         }
     }
 
@@ -436,7 +363,7 @@ final class ConfigFrameworkTest {
         }
 
         record PackItem(String label, int val) {}
-        PackCodec<PackItem> codecV1 = new PackCodec<>() {
+        ConfigDirectoryHandle.BinaryCodec<PackItem> codecV1 = new ConfigDirectoryHandle.BinaryCodec<>() {
             @Override public int schemaVersion() { return 1; }
             @Override public void write(DataOutput out, PackItem v) throws IOException {
                 out.writeUTF(v.label());
@@ -446,7 +373,7 @@ final class ConfigFrameworkTest {
                 return new PackItem(in.readUTF(), in.readInt());
             }
         };
-        ConfigEntryParser<PackItem> parser = (id, sec, diag) ->
+        ConfigDirectoryHandle.EntryParser<PackItem> parser = (id, sec, diag) ->
                 new PackItem(sec.string("label", ""), sec.intValue("val", 0));
 
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("cold-io", 8)) {
@@ -479,7 +406,7 @@ final class ConfigFrameworkTest {
             assertEquals(1_000, boot3.lastParsedFiles());
 
             // 4. Schema version bump automatically invalidates v1 cache
-            PackCodec<PackItem> codecV2 = new PackCodec<>() {
+            ConfigDirectoryHandle.BinaryCodec<PackItem> codecV2 = new ConfigDirectoryHandle.BinaryCodec<>() {
                 @Override public int schemaVersion() { return 2; }
                 @Override public void write(DataOutput out, PackItem v) throws IOException { codecV1.write(out, v); }
                 @Override public PackItem read(DataInput in) throws IOException { return codecV1.read(in); }

@@ -17,7 +17,6 @@ import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -151,11 +150,10 @@ public final class ItemFactory {
     public ItemFactory enchantments(Map<Enchantment, Integer> enchants) {
         Objects.requireNonNull(enchants, "enchants");
         ItemEnchantments existing = stack.getData(DataComponentTypes.ENCHANTMENTS);
-        Map<Enchantment, Integer> merged = existing != null
-                ? new LinkedHashMap<>(existing.enchantments())
-                : new LinkedHashMap<>(enchants.size());
-        merged.putAll(enchants);
-        stack.setData(DataComponentTypes.ENCHANTMENTS, ItemEnchantments.itemEnchantments(merged));
+        ItemEnchantments.Builder builder = ItemEnchantments.itemEnchantments();
+        if (existing != null) builder.addAll(existing.enchantments());
+        builder.addAll(enchants);
+        stack.setData(DataComponentTypes.ENCHANTMENTS, builder.build());
         return this;
     }
 
@@ -181,7 +179,7 @@ public final class ItemFactory {
 
     /** Writes a string tag directly to NMS {@code DataComponents.CUSTOM_DATA} avoiding PDC container copies. */
     public ItemFactory customTag(String key, String value) {
-        this.stack = ItemFastOps.updateCustomData(this.stack, w -> w.putString(key, value));
+        this.stack = ItemCustomData.update(this.stack, w -> w.putString(key, value));
         return this;
     }
 

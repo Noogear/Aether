@@ -6,6 +6,8 @@ import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.TxChannel;
+import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -52,16 +54,16 @@ final class LedgerPersistence {
         ));
     }
 
-    Map<CurrencyId, Long> loadPlayerBalances(UUID playerId) {
+    Object2LongMap<CurrencyId> loadPlayerBalances(UUID playerId) {
         String sql = "SELECT currency_key, balance_minor FROM aethereco_accounts WHERE account_type = ? AND owner_key = ?";
         List<Map.Entry<CurrencyId, Long>> rows = pool.read(session -> session.queryList(
                 sql,
                 p -> p.setInt(1, AccountId.Type.PLAYER.code()).setString(2, playerId.toString()),
                 row -> Map.entry(CurrencyId.of(row.getString(1)), row.getLong(2))
         ));
-        Map<CurrencyId, Long> map = new LinkedHashMap<>(rows.size());
+        Object2LongLinkedOpenHashMap<CurrencyId> map = new Object2LongLinkedOpenHashMap<>(rows.size());
         for (var entry : rows) {
-            map.put(entry.getKey(), entry.getValue());
+            map.put(entry.getKey(), entry.getValue().longValue());
         }
         return map;
     }
@@ -222,7 +224,7 @@ final class LedgerPersistence {
 
     private static Map<AccountId, Long> decodePostBalances(String encoded) {
         if (encoded.isEmpty()) return Map.of();
-        Map<AccountId, Long> out = new LinkedHashMap<>();
+        Object2LongLinkedOpenHashMap<AccountId> out = new Object2LongLinkedOpenHashMap<>();
         int start = 0;
         while (start < encoded.length()) {
             int sep = encoded.indexOf(';', start);

@@ -1,12 +1,10 @@
 package com.aether.economy.app;
 
 import com.aether.core.kernel.ReloadReport;
-import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencySpec;
-import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.TransferResult;
@@ -27,24 +25,10 @@ import java.util.UUID;
  */
 final class EconomyAdminCommands {
 
-    private final AetherEconomyPlugin plugin;
-    private final EconomyLedgerService ledger;
-    private final EconomyReportService reports;
-    private final MessageCatalog messages;
-    private final EconomyCommandHandler shared;
+    private final EconomyCommandSupport support;
 
-    EconomyAdminCommands(
-            AetherEconomyPlugin plugin,
-            EconomyLedgerService ledger,
-            EconomyReportService reports,
-            MessageCatalog messages,
-            EconomyCommandHandler shared
-    ) {
-        this.plugin = plugin;
-        this.ledger = ledger;
-        this.reports = reports;
-        this.messages = messages;
-        this.shared = shared;
+    EconomyAdminCommands(EconomyCommandSupport support) {
+        this.support = support;
     }
 
     void register(Commands commands) {
@@ -80,7 +64,7 @@ final class EconomyAdminCommands {
                                         StringArgumentType.getString(ctx, "target"),
                                         StringArgumentType.getString(ctx, "amount"), null
                                 ))
-                                .then(Commands.argument("currency", shared.currencyArgument())
+                                .then(Commands.argument("currency", support.currencyArgument())
                                         .executes(ctx -> executeAdjust(
                                                 ctx.getSource().getSender(), action,
                                                 StringArgumentType.getString(ctx, "target"),
@@ -90,72 +74,72 @@ final class EconomyAdminCommands {
     }
 
     private int executeAdjust(CommandSender sender, String action, String targetName, String rawAmount, @Nullable CurrencySpec explicit) {
-        UUID targetId = shared.resolvePlayerUuid(targetName);
+        UUID targetId = support.resolvePlayerUuid(targetName);
         if (targetId == null) {
-            messages.send(sender, "common.unknown-player", TextTags.of("player", targetName));
+            support.messages().send(sender, "common.unknown-player", TextTags.of("player", targetName));
             return 0;
         }
-        CurrencySpec spec = explicit != null ? explicit : ledger.currencies().primaryVault();
-        Long minor = shared.parseNonNegativeMinor(sender, rawAmount, spec, "set".equals(action));
+        CurrencySpec spec = explicit != null ? explicit : support.ledger().currencies().primaryVault();
+        Long minor = support.parseNonNegativeMinor(sender, rawAmount, spec, "set".equals(action));
         if (minor == null) return 0;
         UUID actorId = sender instanceof Player p ? p.getUniqueId() : null;
         AccountId account = AccountId.player(targetId);
         TransferResult res = switch (action) {
-            case "give" -> ledger.executeAtomic(LedgerTransfer.mint(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-give"));
-            case "take" -> ledger.executeAtomic(LedgerTransfer.burn(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-take"));
-            default -> ledger.setBalance(UUID.randomUUID(), "AetherEconomy", actorId, account, spec.id(), minor, "eco-set");
+            case "give" -> support.ledger().executeAtomic(LedgerTransfer.mint(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-give"));
+            case "take" -> support.ledger().executeAtomic(LedgerTransfer.burn(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-take"));
+            default -> support.ledger().setBalance(UUID.randomUUID(), "AetherEconomy", actorId, account, spec.id(), minor, "eco-set");
         };
         return switch (res) {
             case TransferResult.Committed ignored -> {
-                long bal = ledger.balanceMinor(account, spec.id());
-                messages.send(sender, "eco.updated", TextTags.of("target", targetName, "currency", spec.displayName(), "balance", spec.format(bal)));
+                long bal = support.ledger().balanceMinor(account, spec.id());
+                support.messages().send(sender, "eco.updated", TextTags.of("target", targetName, "currency", spec.displayName(), "balance", spec.format(bal)));
                 yield 1;
             }
             case TransferResult.Rejected rej -> {
-                messages.send(sender, "eco.rejected", TextTags.of("reason", rej.error().name()));
+                support.messages().send(sender, "eco.rejected", TextTags.of("reason", rej.error().name()));
                 yield 0;
             }
         };
     }
 
     private int showLog(CommandSender sender, String targetName, int page) {
-        UUID targetId = shared.resolvePlayerUuid(targetName);
+        UUID targetId = support.resolvePlayerUuid(targetName);
         if (targetId == null) {
-            messages.send(sender, "common.unknown-player", TextTags.of("player", targetName));
+            support.messages().send(sender, "common.unknown-player", TextTags.of("player", targetName));
             return 0;
         }
-        reports.playerHistory(targetId, page, 10).thenAccept(rows -> {
+        support.reports().playerHistory(targetId, page, 10).thenAccept(rows -> {
             if (rows.isEmpty()) {
-                messages.send(sender, "eco.log-empty");
+                support.messages().send(sender, "eco.log-empty");
                 return;
             }
-            messages.send(sender, "eco.log-header", TextTags.of("target", targetName, "page", page));
+            support.messages().send(sender, "eco.log-header", TextTags.of("target", targetName, "page", page));
             for (EconomyReportService.LedgerRecord rec : rows) {
                 String deltaStr = rec.deltaMinor() >= 0 ? "+" + rec.deltaMinor() : Long.toString(rec.deltaMinor());
-                messages.send(sender, "eco.log-entry",
+                support.messages().send(sender, "eco.log-entry",
                         TextTags.of("channel", rec.meta().channel().name(), "currency", rec.currency().code(), "delta", deltaStr),
                         TextTags.of("after", rec.balanceAfterMinor(), "note", rec.meta().note()));
             }
         }).exceptionally(ex -> {
-            plugin.getSLF4JLogger().error("Failed querying economy audit history for {}", targetName, ex);
+            support.plugin().getSLF4JLogger().error("Failed querying economy audit history for {}", targetName, ex);
             return null;
         });
         return 1;
     }
 
     private int executeReload(CommandSender sender) {
-        plugin.reloadComponentsAsync().whenComplete((report, error) -> {
+        support.plugin().reloadComponentsAsync().whenComplete((report, error) -> {
             if (error != null) {
-                plugin.getSLF4JLogger().error("Async economy reload failed", error);
-                messages.send(sender, "common.reload-failed",
+                support.plugin().getSLF4JLogger().error("Async economy reload failed", error);
+                support.messages().send(sender, "common.reload-failed",
                         TextTags.of("phase", "async", "errors", String.valueOf(error.getMessage())));
                 return;
             }
             switch (report) {
                 case ReloadReport.Success ok ->
-                        messages.send(sender, "common.reloaded", TextTags.of("count", ok.reloadedCount()));
+                        support.messages().send(sender, "common.reloaded", TextTags.of("count", ok.reloadedCount()));
                 case ReloadReport.Failure fail ->
-                        messages.send(sender, "common.reload-failed",
+                        support.messages().send(sender, "common.reload-failed",
                                 TextTags.of("phase", fail.phase(), "errors", String.join("; ", fail.errors())));
             }
         });

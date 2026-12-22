@@ -34,6 +34,9 @@ final class AetherCoreArchTest {
         GUARD.assertNoDependencyOn(List.of(
                 "org.bukkit.",
                 "io.papermc.",
+                "net.kyori.",
+                "org.joml.",
+                "org.slf4j.",
                 "net.minecraft.",
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",

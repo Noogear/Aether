@@ -8,7 +8,7 @@ import java.util.UUID;
 
 /**
  * Declarative skin reference resolved by {@link SkinService} across static textures, live online
- * players, Paper's {@code PaperFilledProfileCache}, offline snapshots, and SkinsRestorer v15.
+ * players, Paper's {@code PaperFilledProfileCache}, offline snapshots, and registered {@link SkinProvider}s.
  */
 public sealed interface SkinSource permits
         SkinSource.Texture,
@@ -32,7 +32,7 @@ public sealed interface SkinSource permits
         }
     }
 
-    /** Target player UUID (with optional last known username for SkinsRestorer / fallback resolution). */
+    /** Target player UUID (with optional last known username for external provider / fallback resolution). */
     record PlayerId(UUID uuid, @Nullable String lastKnownName) implements SkinSource {
         public PlayerId {
             Objects.requireNonNull(uuid, "uuid");
@@ -40,8 +40,8 @@ public sealed interface SkinSource permits
         }
     }
 
-    /** Player name or SkinsRestorer custom skin identifier. */
-    record Named(String name, boolean explicitSkinsRestorer) implements SkinSource {
+    /** Player name or external custom skin identifier. */
+    record Named(String name, boolean externalOnly) implements SkinSource {
         public Named {
             Objects.requireNonNull(name, "name");
             String trimmed = name.strip();
@@ -50,7 +50,7 @@ public sealed interface SkinSource permits
         }
     }
 
-    /** Remote skin image URL (resolved via SkinsRestorer/MineSkin when available). */
+    /** Remote skin image URL (resolved via an installed external {@link SkinProvider} when available). */
     record Url(String url, boolean slim) implements SkinSource {
         public Url {
             Objects.requireNonNull(url, "url");
@@ -69,13 +69,13 @@ public sealed interface SkinSource permits
     static SkinSource texture(String value, @Nullable String signature) { return new Texture(value, signature); }
     static SkinSource player(UUID uuid, @Nullable String name) { return new PlayerId(uuid, name); }
     static SkinSource named(String name) { return new Named(name, false); }
-    static SkinSource skinsRestorer(String name) { return new Named(name, true); }
+    static SkinSource external(String name) { return new Named(name, true); }
     static SkinSource url(String url, boolean slim) { return new Url(url, slim); }
 
     /**
-     * Parses a declarative YAML skin string: {@code mirror}, {@code sr:<name>}, {@code url:<http...>},
-     * {@code slim-url:<http...>}, {@code uuid:<uuid>}, {@code texture:<base64>}, bare HTTP(S) URLs,
-     * bare UUIDs, bare base64 payloads, or bare player names.
+     * Parses a declarative YAML skin string: {@code mirror}, {@code external:<name>} (or alias {@code sr:<name>}),
+     * {@code url:<http...>}, {@code slim-url:<http...>}, {@code uuid:<uuid>}, {@code texture:<base64>},
+     * bare HTTP(S) URLs, bare UUIDs, bare base64 payloads, or bare player names.
      */
     static @Nullable SkinSource parse(@Nullable String raw) {
         if (raw == null) return null;
@@ -98,7 +98,7 @@ public sealed interface SkinSource permits
     private static @Nullable SkinSource parsePrefixed(String prefix, String payload) {
         if (payload.isEmpty()) return null;
         return switch (prefix) {
-            case "sr" -> new Named(payload, true);
+            case "external", "sr" -> new Named(payload, true);
             case "url" -> new Url(payload, false);
             case "slim-url" -> new Url(payload, true);
             case "texture" -> new Texture(payload, null);

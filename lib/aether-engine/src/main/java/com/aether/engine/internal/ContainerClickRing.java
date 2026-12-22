@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Lock-free 64-entry SPSC ring buffer attached per player Netty {@code Channel} carrying exact
  * {@code ServerboundContainerClickPacket#stateId()} values from Netty to {@code NativeContainerMenu}
- * for SparrowUI-grade 15-bit wrap-safe stale-click barriers with zero per-click allocation.
+ * for 15-bit wrap-safe stale-click barriers with zero per-click allocation.
  */
 @NettyThreadSafe
 public final class ContainerClickRing {

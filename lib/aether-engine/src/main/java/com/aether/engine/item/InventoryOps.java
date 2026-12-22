@@ -224,8 +224,12 @@ public final class InventoryOps {
             int uninserted = insertAmount(target, slot, move);
             int moved = move - uninserted;
             if (moved <= 0) continue;
-            if (moved == slot.getAmount()) source.setItem(i, null);
-            else { slot.setAmount(slot.getAmount() - moved); source.setItem(i, slot); }
+            if (moved == slot.getAmount()) {
+                source.setItem(i, null);
+            } else {
+                slot.setAmount(slot.getAmount() - moved);
+                source.setItem(i, slot);
+            }
             remaining -= moved;
         }
         return maxAmount - remaining;

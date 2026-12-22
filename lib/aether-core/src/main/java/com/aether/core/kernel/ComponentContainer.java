@@ -206,9 +206,15 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
 
     @Override
     public void close() {
-        synchronized (commitCloseGate) { if (closed) return; closed = true; }
+        synchronized (commitCloseGate) {
+            if (closed) return;
+            closed = true;
+        }
         List<ComponentLifecycle> toStop;
-        synchronized (started) { toStop = List.copyOf(started); started.clear(); }
+        synchronized (started) {
+            toStop = List.copyOf(started);
+            started.clear();
+        }
         for (int i = toStop.size() - 1; i >= 0; i--) stopQuietly(toStop.get(i));
         scope.close();
         services.clear();

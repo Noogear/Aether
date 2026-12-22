@@ -1,5 +1,6 @@
 package com.aether.core.config;
 
+import com.aether.core.config.ConfigDirectoryHandle.BinaryCodec;
 import com.aether.core.io.AtomicFiles;
 import org.jspecify.annotations.Nullable;
 
@@ -18,12 +19,11 @@ import java.util.Objects;
 import java.util.zip.CRC32;
 
 /**
- * Corruption-proof persistent binary snapshot cache for {@link ConfigDirectoryHandle} packs.
- * Protected by magic header, format version, codec {@link PackCodec#schemaVersion()}, hardware-accelerated
- * {@link CRC32} checksum, and atomic temp-file replacement. Any corruption or schema mismatch
- * transparently falls back to a clean cold YAML parse without ever crashing startup.
+ * Package-private persistent binary snapshot cache for {@link ConfigDirectoryHandle} packs.
+ * Protected by magic header, format version, codec {@link BinaryCodec#schemaVersion()},
+ * {@link CRC32} checksum, and atomic temp-file replacement.
  */
-public final class CompiledPackCache {
+final class CompiledPackCache {
 
     private static final int MAGIC = 0x41455448; // "AETH"
     private static final int FORMAT_VERSION = 2;
@@ -31,7 +31,7 @@ public final class CompiledPackCache {
     private static final long MTIME_GUARD_MILLIS = 2_000L;
 
     /** Single persisted entry record keyed by normalized relative path. */
-    public record SnapshotEntry<T>(
+    record SnapshotEntry<T>(
             String relativePath,
             String entryId,
             long lastModifiedMillis,
@@ -41,11 +41,7 @@ public final class CompiledPackCache {
 
     private CompiledPackCache() {}
 
-    /**
-     * Loads a verified binary snapshot into a map keyed by {@code relativePath}.
-     * Returns an empty map if the file is absent, corrupted, truncated, or has a mismatched schema version.
-     */
-    public static <T> Map<String, SnapshotEntry<T>> load(Path cacheFile, PackCodec<T> codec) {
+    static <T> Map<String, SnapshotEntry<T>> load(Path cacheFile, BinaryCodec<T> codec) {
         Objects.requireNonNull(cacheFile, "cacheFile");
         Objects.requireNonNull(codec, "codec");
         if (!Files.isRegularFile(cacheFile)) return Map.of();
@@ -70,8 +66,7 @@ public final class CompiledPackCache {
         }
     }
 
-    /** Stages an encoded CRC32-protected snapshot into a temp file ready for O(1) commit via {@link AtomicFiles#commitStaged}. */
-    public static <T> @Nullable Path stageAtomic(Path cacheFile, PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) {
+    static <T> @Nullable Path stageAtomic(Path cacheFile, BinaryCodec<T> codec, Collection<SnapshotEntry<T>> entries) {
         Objects.requireNonNull(cacheFile, "cacheFile");
         Objects.requireNonNull(codec, "codec");
         Objects.requireNonNull(entries, "entries");
@@ -92,15 +87,15 @@ public final class CompiledPackCache {
     }
 
     private static <T> Map<String, SnapshotEntry<T>> readPayload(
-            byte[] raw, int offset, int length, PackCodec<T> codec
+            byte[] raw, int offset, int length, BinaryCodec<T> codec
     ) throws IOException {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw, offset, length))) {
             int count = in.readInt();
             if (count < 0) return Map.of();
             Map<String, SnapshotEntry<T>> result = new LinkedHashMap<>(Math.min(count, 16_384));
             for (int i = 0; i < count; i++) {
-                String rel = PackCodec.readString(in);
-                String id = PackCodec.readString(in);
+                String rel = BinaryCodec.readString(in);
+                String id = BinaryCodec.readString(in);
                 long mtime = in.readLong();
                 long size = in.readLong();
                 T val = in.readBoolean() ? codec.read(in) : null;
@@ -110,14 +105,14 @@ public final class CompiledPackCache {
         }
     }
 
-    private static <T> byte[] encodeSingleBuffer(PackCodec<T> codec, Collection<SnapshotEntry<T>> entries) throws IOException {
+    private static <T> byte[] encodeSingleBuffer(BinaryCodec<T> codec, Collection<SnapshotEntry<T>> entries) throws IOException {
         PatchableByteArrayOutputStream baos = new PatchableByteArrayOutputStream(HEADER_BYTES + Math.max(256, entries.size() * 64));
         baos.reserveHeader(HEADER_BYTES);
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeInt(entries.size());
             for (SnapshotEntry<T> entry : entries) {
-                PackCodec.writeString(out, entry.relativePath());
-                PackCodec.writeString(out, entry.entryId());
+                BinaryCodec.writeString(out, entry.relativePath());
+                BinaryCodec.writeString(out, entry.entryId());
                 out.writeLong(entry.lastModifiedMillis());
                 out.writeLong(entry.size());
                 if (entry.value() != null) {
@@ -141,8 +136,10 @@ public final class CompiledPackCache {
     }
 
     private static void putIntBE(byte[] b, int off, int v) {
-        b[off] = (byte) (v >>> 24); b[off + 1] = (byte) (v >>> 16);
-        b[off + 2] = (byte) (v >>> 8); b[off + 3] = (byte) v;
+        b[off] = (byte) (v >>> 24);
+        b[off + 1] = (byte) (v >>> 16);
+        b[off + 2] = (byte) (v >>> 8);
+        b[off + 3] = (byte) v;
     }
 
     private static void putLongBE(byte[] b, int off, long v) {

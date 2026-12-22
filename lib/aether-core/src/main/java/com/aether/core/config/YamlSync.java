@@ -47,6 +47,7 @@ public final class YamlSync {
     private static final DateTimeFormatter BACKUP_TS =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS").withZone(ZoneOffset.UTC);
 
+    /** Synchronization mode governing default file creation and missing-key merging. */
     public enum SyncMode {
         /** Copy default template only when the target file does not yet exist. */
         CREATE_ONLY,
@@ -56,6 +57,7 @@ public final class YamlSync {
         NONE
     }
 
+    /** Immutable outcome of synchronizing a YAML file against its bundled default template. */
     public record SyncResult(boolean created, List<String> addedPaths, @Nullable Path backupFile) {
         public static final SyncResult UNCHANGED = new SyncResult(false, List.of(), null);
 
@@ -68,8 +70,8 @@ public final class YamlSync {
         }
     }
 
-    public record MergeOutput(String mergedYaml, List<String> addedPaths) {
-        public MergeOutput {
+    record MergeOutput(String mergedYaml, List<String> addedPaths) {
+        MergeOutput {
             Objects.requireNonNull(mergedYaml, "mergedYaml");
             addedPaths = List.copyOf(Objects.requireNonNull(addedPaths, "addedPaths"));
         }
@@ -99,7 +101,7 @@ public final class YamlSync {
     }
 
     /** Pure in-memory comment-preserving missing-key merge (never touches disk). */
-    public static MergeOutput mergeText(String userYaml, String defaultYaml) {
+    static MergeOutput mergeText(String userYaml, String defaultYaml) {
         Objects.requireNonNull(userYaml, "userYaml");
         Objects.requireNonNull(defaultYaml, "defaultYaml");
         if (defaultYaml.isBlank()) {
@@ -238,7 +240,10 @@ public final class YamlSync {
         List<Path> matches;
         try (Stream<Path> files = Files.list(backupDir)) {
             matches = files.filter(Files::isRegularFile)
-                    .filter(p -> { String n = p.getFileName().toString(); return n.startsWith(prefix) && n.endsWith(".bak"); })
+                    .filter(p -> {
+                        String n = p.getFileName().toString();
+                        return n.startsWith(prefix) && n.endsWith(".bak");
+                    })
                     .sorted(Comparator.comparing(p -> p.getFileName().toString())).toList();
         }
         for (int i = 0, excess = matches.size() - keep; i < excess; i++) Files.deleteIfExists(matches.get(i));

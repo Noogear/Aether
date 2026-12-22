@@ -4,40 +4,43 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
+import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.item.BlockRegistry;
-import com.aether.engine.item.CraftEngineHook;
 import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.runtime.AetherServiceHub;
-import com.aether.engine.runtime.ExternalHooks;
-import com.aether.engine.scene.ParticleFx;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
-import com.aether.engine.ui.view.MenuExtensionRegistry;
-import com.aether.engine.ui.view.MenuNavHub;
-import com.aether.engine.ui.view.MenuRefreshBus;
+import com.aether.engine.ui.menu.MenuExtensionRegistry;
+import com.aether.engine.ui.menu.MenuRefreshBus;
+import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
-import com.aether.gameplay.hook.BlueMapHook;
-import com.aether.gameplay.hook.PermissionService;
-import com.aether.gameplay.hook.PlaceholderApiHook;
+import com.aether.gameplay.integration.CraftEngineHook;
+import com.aether.gameplay.integration.PlaceholderApiHook;
+import com.aether.gameplay.integration.SkinsRestorerHook;
+import com.aether.gameplay.integration.SoftPluginBinder;
+import com.aether.gameplay.managedblock.ManagedBlockService;
+import com.aether.gameplay.map.BlueMapHook;
+import com.aether.gameplay.permission.PermissionService;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.gameplay.protection.CombatProtectionService;
-import com.aether.gameplay.protection.ManagedBlockService;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 
@@ -57,7 +60,25 @@ public final class AetherLibPlugin extends AetherPlugin {
         return List.of(new CoreEnginesComponent());
     }
 
-    private final class CoreEnginesComponent implements ComponentLifecycle {
+    private final class CoreEnginesComponent implements ComponentLifecycle, Reloadable {
+
+        private @Nullable ProtectionService protectionService;
+        private @Nullable PermissionService permissionService;
+
+        @Override
+        public String reloadName() {
+            return "aether-host";
+        }
+
+        @Override
+        public Prepared prepareReload() {
+            String hookSummary = formatHookSummary();
+            return () -> {
+                if (protectionService != null) protectionService.invalidateAll();
+                if (permissionService != null) permissionService.invalidateAll();
+                getSLF4JLogger().info("AetherLib V3 host caches refreshed (hooks={})", hookSummary);
+            };
+        }
 
         @Override
         public int priority() {
@@ -78,7 +99,8 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.register(ShardedEventLoopGroup.class, loops);
 
             registerProtocolAndSceneEngines(ctx, loops);
-            registerHudAndGameplayServices(ctx, io);
+            registerUiAndItemServices(ctx);
+            registerGameplayServices(ctx, io);
             registerExternalHooks(ctx, io);
             registerAdminCommands(loops);
             getSLF4JLogger().info("AetherLib V3 host online (engine shards={}, hooks={})", loops.workerCount(), formatHookSummary());
@@ -87,7 +109,7 @@ public final class AetherLibPlugin extends AetherPlugin {
         private void registerProtocolAndSceneEngines(ComponentContext ctx, ShardedEventLoopGroup loops) {
             ProtocolIngress ingress = ctx.scope().own(new ProtocolIngress(loops));
             ingress.installChannelListener();
-            registerListener(ingress);
+            ctx.scope().own(ingress.registerEvents(AetherLibPlugin.this));
             ingress.attachPlayers(Bukkit.getOnlinePlayers());
             ctx.register(ProtocolIngress.class, ingress);
 
@@ -99,40 +121,47 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.register(PlayerSpatialService.class, spatial);
 
             SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, ingress, spatial));
-            registerListener(scenes);
+            ctx.scope().own(scenes.registerEvents(AetherLibPlugin.this));
             ctx.register(SceneEngine.class, scenes);
             ctx.register(ParticleFx.class, new ParticleFx(transport));
 
             WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler(), transport));
-            registerListener(worldEdit);
+            ctx.scope().own(worldEdit.registerEvents(AetherLibPlugin.this));
             ctx.register(WorldEditEngine.class, worldEdit);
         }
 
-        private void registerHudAndGameplayServices(ComponentContext ctx, BackgroundIoExecutor io) {
+        private void registerUiAndItemServices(ComponentContext ctx) {
             HudArbitrator hud = ctx.scope().own(new HudArbitrator());
-            registerListener(hud);
+            ctx.scope().own(hud.registerEvents(AetherLibPlugin.this));
             hud.start(scheduler());
             ctx.register(HudArbitrator.class, hud);
 
             ItemRegistry items = ctx.scope().own(new ItemRegistry());
             BlockRegistry blocks = ctx.scope().own(new BlockRegistry());
-            ctx.scope().own(items.attachOwnerCleanup(AetherLibPlugin.this, blocks));
+            ctx.scope().own(items.attachOwnerCleanup(AetherLibPlugin.this));
+            ctx.scope().own(blocks.attachOwnerCleanup(AetherLibPlugin.this));
             ctx.register(ItemRegistry.class, items);
             ctx.register(BlockRegistry.class, blocks);
 
             ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
             ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
-            MenuNavHub navHub = ctx.scope().own(new MenuNavHub());
-            registerListener(navHub);
-            ctx.register(MenuNavHub.class, navHub);
-            ctx.register(CooldownStore.class, new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS));
+            ViewNavHub navHub = ctx.scope().own(new ViewNavHub());
+            ctx.scope().own(navHub.registerEvents(AetherLibPlugin.this));
+            ctx.register(ViewNavHub.class, navHub);
+        }
 
-            PlayerVisibilityService visibility = ctx.scope().own(new PlayerVisibilityService());
-            registerListener(visibility);
+        private void registerGameplayServices(ComponentContext ctx, BackgroundIoExecutor io) {
+            CooldownStore cooldowns = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
+            ctx.scope().onClose(cooldowns::clearAll);
+            ctx.register(CooldownStore.class, cooldowns);
+
+            PlayerVisibilityService visibility = ctx.scope().own(new PlayerVisibilityService(scheduler()));
+            ctx.scope().own(visibility.registerEvents(AetherLibPlugin.this));
             visibility.attachOnlinePlayers(Bukkit.getOnlinePlayers());
             ctx.register(PlayerVisibilityService.class, visibility);
 
             ProtectionService protection = ctx.scope().own(ProtectionService.createDefault());
+            this.protectionService = protection;
             ctx.register(ProtectionService.class, protection);
             ctx.register(CombatProtectionService.class, ctx.scope().own(new CombatProtectionService(protection)));
             ctx.register(RegionQuotaService.class, ctx.scope().own(new RegionQuotaService()));
@@ -147,11 +176,15 @@ public final class AetherLibPlugin extends AetherPlugin {
             CraftEngineHook.install(
                     AetherLibPlugin.this, ctx.get(ItemRegistry.class), ctx.get(BlockRegistry.class), ctx.scope()
             );
-            ctx.register(SkinService.class, ctx.scope().own(new SkinService(AetherLibPlugin.this, io)));
+            SkinService skins = ctx.scope().own(new SkinService(AetherLibPlugin.this, io));
+            ctx.register(SkinService.class, skins);
+            SkinsRestorerHook.install(AetherLibPlugin.this, skins, ctx.scope());
             PlaceholderService placeholders = ctx.scope().own(new PlaceholderService());
             ctx.register(PlaceholderService.class, placeholders);
             PlaceholderApiHook.install(AetherLibPlugin.this, placeholders, ctx.scope());
-            ctx.register(PermissionService.class, ctx.scope().own(new PermissionService(AetherLibPlugin.this, scheduler())));
+            PermissionService permissions = ctx.scope().own(new PermissionService(AetherLibPlugin.this, scheduler()));
+            this.permissionService = permissions;
+            ctx.register(PermissionService.class, permissions);
             ctx.register(BlueMapHook.class, ctx.scope().own(new BlueMapHook(AetherLibPlugin.this)));
         }
     }
@@ -194,11 +227,6 @@ public final class AetherLibPlugin extends AetherPlugin {
     }
 
     private static String formatHookSummary() {
-        StringBuilder sb = new StringBuilder();
-        for (ExternalHooks hook : ExternalHooks.values()) {
-            if (!sb.isEmpty()) sb.append(", ");
-            sb.append(hook.pluginName()).append('=').append(hook.isEnabled() ? "ON" : "off");
-        }
-        return sb.toString();
+        return SoftPluginBinder.formatStatusSummary();
     }
 }

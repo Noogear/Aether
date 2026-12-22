@@ -1,6 +1,5 @@
 package com.aether.core.db;
 
-import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
 import com.aether.core.registry.TypeRegistry;
@@ -36,11 +35,11 @@ public record DatabaseConfig(
         if (jdbcUrl.isBlank()) {
             throw new IllegalArgumentException("jdbcUrl must not be blank");
         }
-        if (readPoolSize < 1) {
-            throw new IllegalArgumentException("readPoolSize must be >= 1");
+        if (readPoolSize < 1 || readPoolSize > MAX_READ_POOL_SIZE) {
+            throw new IllegalArgumentException("readPoolSize must be in [1, " + MAX_READ_POOL_SIZE + "]");
         }
-        if (busyTimeoutMs < MIN_BUSY_TIMEOUT_MS) {
-            throw new IllegalArgumentException("busyTimeoutMs must be >= " + MIN_BUSY_TIMEOUT_MS);
+        if (busyTimeoutMs < MIN_BUSY_TIMEOUT_MS || busyTimeoutMs > MAX_BUSY_TIMEOUT_MS) {
+            throw new IllegalArgumentException("busyTimeoutMs must be in [" + MIN_BUSY_TIMEOUT_MS + ", " + MAX_BUSY_TIMEOUT_MS + "]");
         }
     }
 
@@ -86,11 +85,7 @@ public record DatabaseConfig(
 
     /** Convenience parser decoding {@code section} via {@link #codec}, throwing on validation errors. */
     public static DatabaseConfig fromYaml(YamlSection section, Path dataDir, String defaultFileName, String poolName) {
-        Objects.requireNonNull(section, "section");
-        ConfigDiagnostics diagnostics = new ConfigDiagnostics();
-        DatabaseConfig parsed = codec(dataDir, defaultFileName, poolName).decode(section, diagnostics);
-        diagnostics.throwIfErrors(section.sourceName());
-        return Objects.requireNonNull(parsed);
+        return codec(dataDir, defaultFileName, poolName).decodeOrThrow(section);
     }
 
     private static YamlCodec<DatabaseConfig> networkCodec(

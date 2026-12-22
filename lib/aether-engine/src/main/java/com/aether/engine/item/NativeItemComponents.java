@@ -3,7 +3,7 @@ package com.aether.engine.item;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.ConfigDiagnostics.Severity;
 import com.aether.core.config.YamlCodec;
-import com.aether.core.config.YamlSection;
+import com.aether.core.config.YamlNode;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.engine.internal.EngineInternals;
 import com.mojang.serialization.Codec;
@@ -56,16 +56,16 @@ final class NativeItemComponents {
         final DataComponentPatch.Builder builder = DataComponentPatch.builder();
         final boolean fullRegistries;
         final @Nullable ConfigDiagnostics diagnostics;
-        final @Nullable YamlSection section;
+        final YamlNode.@Nullable Mapping sourceMapping;
         @Nullable CompoundTag mergedCustom;
         boolean deferredDynamic;
 
         CompileCtx(RegistryOps<Object> ops, boolean fullRegistries,
-                @Nullable ConfigDiagnostics diagnostics, @Nullable YamlSection section) {
+                @Nullable ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping) {
             this.ops = ops;
             this.fullRegistries = fullRegistries;
             this.diagnostics = diagnostics;
-            this.section = section;
+            this.sourceMapping = sourceMapping;
         }
 
         void mergeCustomTag(CompoundTag source) {
@@ -77,7 +77,9 @@ final class NativeItemComponents {
 
     private NativeItemComponents() {}
 
-    static boolean isRegistryReady() { return BuiltInRegistries.DATA_COMPONENT_TYPE.size() > 0; }
+    static boolean isRegistryReady() {
+        return net.minecraft.SharedConstants.getCurrentVersion() != null && BuiltInRegistries.DATA_COMPONENT_TYPE.size() > 0;
+    }
     static boolean hasFullServerRegistries() { return MinecraftServer.getServer() != null; }
 
     static @Nullable Key normalizeComponentKey(String rawKey) {
@@ -123,13 +125,13 @@ final class NativeItemComponents {
 
     static CompiledPatch compilePatch(
             Map<String, Object> rawComponents, List<String> removeKeys,
-            @Nullable ConfigDiagnostics diagnostics, @Nullable YamlSection sourceSection,
+            @Nullable ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping,
             @Nullable Map<String, String> diagnosticPaths
     ) {
         if (rawComponents.isEmpty() && removeKeys.isEmpty()) return CompiledPatch.EMPTY;
         if (!isRegistryReady()) return new CompiledPatch(DataComponentPatch.EMPTY, null, false, true);
         boolean fullRegistries = hasFullServerRegistries();
-        CompileCtx ctx = new CompileCtx(activeOps(), fullRegistries, diagnostics, sourceSection);
+        CompileCtx ctx = new CompileCtx(activeOps(), fullRegistries, diagnostics, sourceMapping);
         applyRemovals(ctx, removeKeys);
         for (var entry : rawComponents.entrySet()) {
             String key = entry.getKey();
@@ -150,7 +152,7 @@ final class NativeItemComponents {
 
     static ItemStack applyCompiledPatch(ItemStack bukkitStack, CompiledPatch compiled) {
         if (compiled.isEmpty()) return bukkitStack;
-        ItemStack craft = ensureCraftStack(bukkitStack);
+        ItemStack craft = EngineInternals.ensureCraftStack(bukkitStack);
         applyCompiledPatchNms(CraftItemStack.unwrap(craft), compiled);
         return craft;
     }
@@ -216,7 +218,10 @@ final class NativeItemComponents {
     @SuppressWarnings("deprecation") // getUnsafe() is read-only before merging into our private CompoundTag
     private static void decodeCustomData(CompileCtx ctx, String rawKey, Object rawVal, String diagPath) {
         DataResult<CustomData> result = DataComponents.CUSTOM_DATA.codecOrThrow().parse(ctx.ops, rawVal);
-        if (result.isSuccess()) { ctx.mergeCustomTag(result.getOrThrow().getUnsafe()); return; }
+        if (result.isSuccess()) {
+            ctx.mergeCustomTag(result.getOrThrow().getUnsafe());
+            return;
+        }
         handleDecodeError(ctx, rawKey, diagPath, result.error().map(DataResult.Error::message).orElse("invalid custom_data"));
     }
 
@@ -224,9 +229,15 @@ final class NativeItemComponents {
             CompileCtx ctx, DataComponentType<T> type, String rawKey, Object rawVal, String diagPath
     ) {
         Codec<T> codec = type.codecOrThrow();
-        if (rawVal instanceof Boolean bool) { decodeBooleanOrUnit(ctx, type, codec, rawKey, bool, diagPath); return; }
+        if (rawVal instanceof Boolean bool) {
+            decodeBooleanOrUnit(ctx, type, codec, rawKey, bool, diagPath);
+            return;
+        }
         DataResult<T> result = parseWithCaseFallback(codec, ctx.ops, rawVal);
-        if (result.isSuccess()) { ctx.builder.set(type, result.getOrThrow()); return; }
+        if (result.isSuccess()) {
+            ctx.builder.set(type, result.getOrThrow());
+            return;
+        }
         handleDecodeError(ctx, rawKey, diagPath, result.error().map(DataResult.Error::message).orElse("invalid component"));
     }
 
@@ -235,9 +246,15 @@ final class NativeItemComponents {
             String rawKey, boolean value, String diagPath
     ) {
         DataResult<T> direct = codec.parse(ctx.ops, value);
-        if (direct.isSuccess()) { ctx.builder.set(type, direct.getOrThrow()); return; }
+        if (direct.isSuccess()) {
+            ctx.builder.set(type, direct.getOrThrow());
+            return;
+        }
         DataResult<T> unit = codec.parse(ctx.ops, Map.of());
-        if (unit.isSuccess()) { if (value) ctx.builder.set(type, unit.getOrThrow()); return; }
+        if (unit.isSuccess()) {
+            if (value) ctx.builder.set(type, unit.getOrThrow());
+            return;
+        }
         handleDecodeError(ctx, rawKey, diagPath, direct.error().map(DataResult.Error::message).orElse("invalid boolean"));
     }
 
@@ -260,8 +277,11 @@ final class NativeItemComponents {
 
     private static void report(CompileCtx ctx, Severity severity, String diagPath, String msg) {
         if (ctx.diagnostics == null) return;
-        if (ctx.section != null) ctx.diagnostics.add(severity, ctx.section.spanOf(diagPath), ctx.section.fullPath(diagPath), msg);
-        else ctx.diagnostics.add(severity, null, diagPath, msg);
+        if (ctx.sourceMapping != null) {
+            ctx.diagnostics.add(severity, ctx.sourceMapping.spanOf(diagPath), ctx.sourceMapping.fullPath(diagPath), msg);
+        } else {
+            ctx.diagnostics.add(severity, null, diagPath, msg);
+        }
     }
 
     private static RegistryOps<Object> activeOps() {
@@ -270,10 +290,6 @@ final class NativeItemComponents {
                 ? server.registryAccess()
                 : RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
         return RegistryOps.create(JavaOps.INSTANCE, registries);
-    }
-
-    private static ItemStack ensureCraftStack(ItemStack stack) {
-        return stack instanceof CraftItemStack ? stack : CraftItemStack.asBukkitMirror(CraftItemStack.asNMSCopy(stack));
     }
 
     private static Map<String, Object> freezeMap(Map<?, ?> source) {

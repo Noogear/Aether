@@ -33,12 +33,16 @@ final class AetherGameplayTest {
         guard.assertNoPackageCycles("com.aether.gameplay");
         guard.assertAllPackagesNullMarked();
         guard.assertNoMutableStaticFields();
+        guard.assertNoPublicListener();
         guard.assertPublicApiNeverExposes(List.of(
                 "net.milkbowl.vault.",
                 "me.clip.placeholderapi.",
                 "net.luckperms.api.",
                 "de.bluecolored.bluemap.",
                 "com.flowpowered.",
+                "net.momirealms.craftengine.",
+                "net.skinsrestorer.",
+                "it.unimi.dsi.fastutil.",
                 "com.github.benmanes.caffeine."
         ));
         guard.assertNoDependencyOn(List.of(
@@ -47,14 +51,102 @@ final class AetherGameplayTest {
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",
                 "com.aether.engine.internal.",
+                "com.aether.engine.ui.view.internal.",
                 "io.netty.",
                 "java.sql.",
                 "com.zaxxer.hikari.",
                 "org.snakeyaml.",
-                "net.momirealms.craftengine.",
                 "com.github.retrooper.packetevents.",
+                "io.github.retrooper.packetevents.",
                 "net.momirealms.sparrow."
         ));
+        guard.assertNoDependencyOn("com.aether.gameplay.command", List.of(
+                "com.aether.gameplay.common.",
+                "com.aether.gameplay.integration.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.map.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.common", List.of(
+                "com.aether.gameplay.command.",
+                "com.aether.gameplay.integration.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.map.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.integration", List.of(
+                "com.aether.gameplay.command.",
+                "com.aether.gameplay.common.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.map.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.economy", List.of(
+                "com.aether.gameplay.command.",
+                "com.aether.gameplay.common.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.map.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.permission", List.of(
+                "com.aether.gameplay.command.",
+                "com.aether.gameplay.common.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.map.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.map", List.of(
+                "com.aether.gameplay.command.",
+                "com.aether.gameplay.common.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.protection", List.of(
+                "com.aether.gameplay.integration.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.map.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.managedblock", List.of(
+                "com.aether.gameplay.integration.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.map.",
+                "com.aether.gameplay.player."
+        ));
+        guard.assertNoDependencyOn("com.aether.gameplay.player", List.of(
+                "com.aether.gameplay.integration.",
+                "com.aether.gameplay.protection.",
+                "com.aether.gameplay.managedblock.",
+                "com.aether.gameplay.economy.",
+                "com.aether.gameplay.permission.",
+                "com.aether.gameplay.map."
+        ));
+        guard.assertNoMethodCall("org.bukkit.inventory.ItemStack", "getItemMeta");
+        guard.assertNoMethodCall("org.bukkit.Bukkit", "getScheduler");
+        guard.assertNoMethodCall("org.bukkit.Server", "getScheduler");
+        guard.assertNoMethodCall("org.bukkit.Bukkit", "getOfflinePlayer");
+        guard.assertNoMethodCall("org.bukkit.Server", "getOfflinePlayer");
+        guard.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
     }
 
     @Test

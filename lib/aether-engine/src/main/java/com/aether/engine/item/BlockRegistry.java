@@ -7,6 +7,7 @@ import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
@@ -18,12 +19,19 @@ import java.util.Set;
 
 /**
  * Pure, plugin-agnostic central registry for {@link CustomBlockProvider}s hosted in
- * {@code AetherServiceHub}. External hooks (e.g. {@link CraftEngineHook}) register providers cleanly.
+ * {@code AetherServiceHub}. External integration bridges register providers cleanly.
  */
 @ThreadSafe
 public final class BlockRegistry implements AutoCloseable {
 
     private final NamespacedRouter<CustomBlockProvider> router = new NamespacedRouter<>(CustomBlockProvider[]::new);
+
+    /** Attaches plugin-disable owner cleanup for this block registry. */
+    public Registration attachOwnerCleanup(Plugin hostPlugin) {
+        ContentOwnerWatcher watcher = new ContentOwnerWatcher(hostPlugin, this::unregisterOwner);
+        watcher.install();
+        return watcher::close;
+    }
 
     public Registration registerProvider(CustomBlockProvider provider, String owner, int priority) {
         Objects.requireNonNull(provider, "provider");

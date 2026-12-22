@@ -18,13 +18,6 @@ public record PlayerSpatialSnapshot(
         float pitch,
         boolean onGround
 ) {
-    /** Backwards-compatible constructor omitting high-frequency rotation and ground state. */
-    public PlayerSpatialSnapshot(
-            UUID playerId, UUID worldId, double x, double y, double z, int chunkX, int chunkZ
-    ) {
-        this(playerId, worldId, x, y, z, 0.0F, 0.0F, true);
-    }
-
     public int chunkX() {
         return ((int) Math.floor(x)) >> 4;
     }

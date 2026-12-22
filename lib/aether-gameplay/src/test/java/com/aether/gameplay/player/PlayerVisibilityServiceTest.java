@@ -45,6 +45,7 @@ final class PlayerVisibilityServiceTest {
         List<UUID> notifications = new ArrayList<>();
 
         try (PlayerVisibilityService service = new PlayerVisibilityService()) {
+            PlayerVisibilityListener listener = new PlayerVisibilityListener(service);
             var reg = service.onVisibilityChanged(notifications::add);
 
             // Default state: publicly visible and everyone sees everyone
@@ -54,7 +55,7 @@ final class PlayerVisibilityServiceTest {
 
             // 1. Owner enters vanish and Bukkit fires PlayerHideEntityEvent for normalViewer (but NOT staffViewer)
             ownerVanishedMeta.set(true);
-            service.onHideEntity(new PlayerHideEntityEvent(normalViewer, owner));
+            listener.onHideEntity(new PlayerHideEntityEvent(normalViewer, owner));
             assertTrue(service.isVanishedAsync(ownerId));
             assertFalse(service.isPubliclyVisibleAsync(ownerId));
             assertFalse(service.canSeeAsync(normalViewerId, ownerId));
@@ -77,19 +78,19 @@ final class PlayerVisibilityServiceTest {
             // 3. New player joining while owner is already vanished gets auto-reconciled against vanishedPlayers
             UUID lateJoinerId = UUID.randomUUID();
             Player lateJoiner = stubPlayer(lateJoinerId, new AtomicBoolean(false), new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of(ownerId));
-            service.onPlayerJoin(new PlayerJoinEvent(lateJoiner, net.kyori.adventure.text.Component.empty()));
+            listener.onPlayerJoin(new PlayerJoinEvent(lateJoiner, net.kyori.adventure.text.Component.empty()));
             assertFalse(service.canSeeAsync(lateJoinerId, ownerId));
 
             // 4. Owner leaves vanish -> PlayerShowEntityEvent restores visibility and clears vanished flag
             ownerVanishedMeta.set(false);
-            service.onShowEntity(new PlayerShowEntityEvent(normalViewer, owner));
+            listener.onShowEntity(new PlayerShowEntityEvent(normalViewer, owner));
             assertFalse(service.isVanishedAsync(ownerId));
             assertTrue(service.canSeeAsync(normalViewerId, ownerId));
             assertTrue(globalVanishFilter.test(normalViewer));
 
             // 5. Spectator transition hides from everyone regardless of vanish
             ownerMode.set(GameMode.SPECTATOR);
-            service.onGameModeChange(new PlayerGameModeChangeEvent(
+            listener.onGameModeChange(new PlayerGameModeChangeEvent(
                     owner, GameMode.SPECTATOR, PlayerGameModeChangeEvent.Cause.COMMAND, null
             ));
             assertTrue(service.isSpectatorAsync(ownerId));
@@ -110,7 +111,7 @@ final class PlayerVisibilityServiceTest {
             assertTrue(invisAwareFilter.test(owner));
 
             // 6. Reverse-indexed quit cleanup removes owner from lateJoiner's hiddenTargets in O(k)
-            service.onPlayerQuit(new PlayerQuitEvent(owner, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
+            listener.onPlayerQuit(new PlayerQuitEvent(owner, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
             assertFalse(service.isVanishedAsync(ownerId));
             assertFalse(service.isSpectatorAsync(ownerId));
             assertTrue(service.canSeeAsync(lateJoinerId, ownerId));

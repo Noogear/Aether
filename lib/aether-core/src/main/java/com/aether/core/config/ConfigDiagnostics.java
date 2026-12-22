@@ -4,7 +4,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -16,11 +15,13 @@ import java.util.Set;
  */
 public final class ConfigDiagnostics {
 
+    /** Severity level of a configuration diagnostic entry. */
     public enum Severity {
         ERROR,
         WARNING
     }
 
+    /** Immutable structured diagnostic entry with optional source span and path. */
     public record Entry(
             Severity severity,
             @Nullable SourceSpan span,
@@ -75,7 +76,11 @@ public final class ConfigDiagnostics {
     public ConfigDiagnostics(int maxEntries) { this.maxEntries = Math.max(1, maxEntries); }
 
     public void add(Severity severity, @Nullable SourceSpan span, String path, String message) {
-        if (severity == Severity.ERROR) errorCount++; else warningCount++;
+        if (severity == Severity.ERROR) {
+            errorCount++;
+        } else {
+            warningCount++;
+        }
         if (entries.size() < maxEntries) entries.add(new Entry(severity, span, path, message));
         else suppressedCount++;
     }
@@ -93,80 +98,12 @@ public final class ConfigDiagnostics {
         add(Severity.WARNING, section.spanOf(relativePath), section.fullPath(relativePath), message);
     }
 
-    /** Validates a required non-blank string, recording an error and returning {@code ""} if absent. */
-    public String requireString(YamlSection section, String path) {
-        String val = section.string(path, "");
-        if (val.isBlank()) {
-            error(section, path, "Missing required non-blank string");
-            return "";
-        }
-        return val;
+    public void error(YamlNode.Mapping mapping, String relativePath, String message) {
+        error(Objects.requireNonNull(mapping, "mapping").section(), relativePath, message);
     }
 
-    /** Validates an integer within {@code [min, max]}, recording an error and returning {@code defaultValue} on failure. */
-    public int requireIntInRange(YamlSection section, String path, int min, int max, int defaultValue) {
-        if (!section.contains(path)) return defaultValue;
-        try {
-            int val = section.strictInt(path);
-            if (val < min || val > max) {
-                error(section, path, "Expected integer in [" + min + ", " + max + "], got " + val);
-                return defaultValue;
-            }
-            return val;
-        } catch (NumberFormatException ex) {
-            error(section, path, "Invalid integer value: '" + section.string(path, "") + "'");
-            return defaultValue;
-        }
-    }
-
-    /** Validates a long within {@code [min, max]}, recording an error and returning {@code defaultValue} on failure. */
-    public long requireLongInRange(YamlSection section, String path, long min, long max, long defaultValue) {
-        if (!section.contains(path)) return defaultValue;
-        try {
-            long val = section.strictLong(path);
-            if (val < min || val > max) {
-                error(section, path, "Expected long in [" + min + ", " + max + "], got " + val);
-                return defaultValue;
-            }
-            return val;
-        } catch (NumberFormatException ex) {
-            error(section, path, "Invalid long value: '" + section.string(path, "") + "'");
-            return defaultValue;
-        }
-    }
-
-    /** Validates a finite double within {@code [min, max]}, recording an error on failure. */
-    public double requireDoubleInRange(YamlSection section, String path, double min, double max, double defaultValue) {
-        if (!section.contains(path)) return defaultValue;
-        try {
-            double val = section.strictDouble(path);
-            if (!Double.isFinite(val) || val < min || val > max) {
-                error(section, path, "Expected finite number in [" + min + ", " + max + "], got " + val);
-                return defaultValue;
-            }
-            return val;
-        } catch (NumberFormatException ex) {
-            error(section, path, "Invalid decimal value: '" + section.string(path, "") + "'");
-            return defaultValue;
-        }
-    }
-
-    /** Parses an enum constant adaptively (ignoring {@code '-'}, {@code '_'}, spaces, and case), suggesting close matches on typo. */
-    public <E extends Enum<E>> E requireEnum(YamlSection section, String path, Class<E> enumType, E defaultValue) {
-        Objects.requireNonNull(enumType, "enumType");
-        if (!section.contains(path)) return defaultValue;
-        String raw = section.string(path, "").strip();
-        String normalized = YamlKeyOps.normalize(raw);
-        List<String> names = new ArrayList<>();
-        for (E constant : EnumSet.allOf(enumType)) {
-            if (YamlKeyOps.normalize(constant.name()).equals(normalized)) return constant;
-            names.add(constant.name());
-        }
-        String hint = closestMatch(raw, names);
-        String msg = "Unknown value '" + raw + "' (allowed: " + String.join(", ", names) + ")"
-                + (hint != null ? ". Did you mean '" + hint + "'?" : "");
-        error(section, path, msg);
-        return defaultValue;
+    public void warn(YamlNode.Mapping mapping, String relativePath, String message) {
+        warn(Objects.requireNonNull(mapping, "mapping").section(), relativePath, message);
     }
 
     /** Emits warnings (with typo suggestions) for any direct key in {@code section} not matching {@code allowedKeys} adaptively. */
@@ -174,6 +111,11 @@ public final class ConfigDiagnostics {
         Objects.requireNonNull(section, "section");
         Objects.requireNonNull(allowedKeys, "allowedKeys");
         return YamlKeyOps.warnUnknownKeys(section, allowedKeys, this);
+    }
+
+    /** Emits warnings (with typo suggestions) for any direct key in {@code mapping} not matching {@code allowedKeys} adaptively. */
+    public int warnUnknownKeys(YamlNode.Mapping mapping, Set<String> allowedKeys) {
+        return warnUnknownKeys(Objects.requireNonNull(mapping, "mapping").section(), allowedKeys);
     }
 
     public void merge(ConfigDiagnostics other) {

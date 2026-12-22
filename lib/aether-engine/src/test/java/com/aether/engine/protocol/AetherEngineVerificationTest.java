@@ -17,6 +17,7 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.PositionAndRotation;
+import net.minecraft.core.SectionPos;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.HashedStack;
@@ -76,49 +77,74 @@ final class AetherEngineVerificationTest {
         assertTrue(GUARD.classCount() >= 22);
         GUARD.assertNoPackageCycles("com.aether.engine");
         GUARD.assertNoPackageCycles("com.aether.engine.ui");
+        GUARD.assertNoPackageCycles("com.aether.engine.ui.view");
+        GUARD.assertNoDependencyOn("com.aether.engine.particle", List.of(
+                "com.aether.engine.scene."
+        ));
         GUARD.assertNoDependencyOn("com.aether.engine.ui.hud", List.of(
                 "net.minecraft.", "org.bukkit.craftbukkit.", "ca.spottedleaf.moonrise.",
                 "com.aether.engine.ui.menu.", "com.aether.engine.ui.view.", "com.aether.engine.ui.inventory."
         ));
-        GUARD.assertNoDependencyOn("com.aether.engine.ui.dialog", List.of(
-                "net.minecraft.", "org.bukkit.craftbukkit.", "ca.spottedleaf.moonrise.",
-                "com.aether.engine.ui.menu.", "com.aether.engine.ui.view.", "com.aether.engine.ui.inventory."
-        ));
         GUARD.assertNoDependencyOn("com.aether.engine.ui.inventory", List.of(
-                "com.aether.engine.ui.menu.", "com.aether.engine.ui.view.",
-                "com.aether.engine.ui.hud.", "com.aether.engine.ui.dialog."
+                "com.aether.engine.ui.menu.", "com.aether.engine.ui.view.", "com.aether.engine.ui.hud."
         ));
         GUARD.assertNoDependencyOn("com.aether.engine.ui.menu", List.of(
-                "com.aether.engine.ui.view.", "com.aether.engine.ui.hud.", "com.aether.engine.ui.dialog."
+                "com.aether.engine.ui.view.", "com.aether.engine.ui.hud."
         ));
         GUARD.assertNoDependencyOn("com.aether.engine.ui.view", List.of(
                 "net.minecraft.", "org.bukkit.craftbukkit.", "ca.spottedleaf.moonrise.",
                 "com.aether.engine.ui.inventory."
         ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.view.core", List.of(
+                "com.aether.engine.ui.view.internal.",
+                "com.aether.engine.ui.view.container.", "com.aether.engine.ui.view.dialog.",
+                "com.aether.engine.ui.hud.", "com.aether.engine.internal."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.view.internal", List.of(
+                "com.aether.engine.ui.view.container.", "com.aether.engine.ui.view.dialog.",
+                "com.aether.engine.ui.hud."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.view.container", List.of(
+                "com.aether.engine.ui.view.dialog.", "com.aether.engine.ui.hud."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.view.dialog", List.of(
+                "com.aether.engine.ui.view.container.", "com.aether.engine.ui.hud."
+        ));
         GUARD.assertAllPackagesNullMarked();
         GUARD.assertNoMutableStaticFields();
-        GUARD.assertPublicApiNeverExposesExcept("com.aether.engine.internal", List.of(
-                "com.aether.engine.internal.",
-                "net.minecraft.",
-                "org.bukkit.craftbukkit.",
-                "ca.spottedleaf.moonrise.",
-                "ca.spottedleaf.concurrentutil.",
-                "ca.spottedleaf.common.",
-                "com.mojang.serialization.",
-                "io.netty.",
-                "it.unimi.dsi.fastutil.",
-                "com.github.benmanes.caffeine.",
-                "net.momirealms.craftengine.",
-                "net.skinsrestorer."
-        ));
+        GUARD.assertNoPublicListener();
+        GUARD.assertPublicApiNeverExposesExcept(
+                List.of("com.aether.engine.internal", "com.aether.engine.ui.view.internal"),
+                List.of(
+                        "com.aether.engine.internal.",
+                        "com.aether.engine.ui.view.internal.",
+                        "net.minecraft.",
+                        "org.bukkit.craftbukkit.",
+                        "ca.spottedleaf.moonrise.",
+                        "ca.spottedleaf.concurrentutil.",
+                        "ca.spottedleaf.common.",
+                        "com.mojang.serialization.",
+                        "io.netty.",
+                        "it.unimi.dsi.fastutil.",
+                        "com.github.benmanes.caffeine."
+                ));
         GUARD.assertNoDependencyOn(List.of(
                 "com.github.retrooper.packetevents.",
                 "io.github.retrooper.packetevents.",
                 "net.momirealms.sparrow.",
-                "org.snakeyaml."
+                "org.snakeyaml.",
+                "net.momirealms.craftengine.",
+                "net.skinsrestorer.",
+                "net.milkbowl.vault.",
+                "me.clip.placeholderapi.",
+                "net.luckperms.api.",
+                "de.bluecolored.bluemap."
         ));
         GUARD.assertNoMethodCall("org.bukkit.inventory.ItemStack", "getItemMeta");
         GUARD.assertNoMethodCall("org.bukkit.Bukkit", "getScheduler");
+        GUARD.assertNoMethodCall("org.bukkit.Server", "getScheduler");
+        GUARD.assertNoMethodCall("org.bukkit.Bukkit", "getOfflinePlayer");
+        GUARD.assertNoMethodCall("org.bukkit.Server", "getOfflinePlayer");
         GUARD.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
         GUARD.assertNoMethodCall("net.minecraft.world.item.component.CustomData", "copyTag");
     }
@@ -145,6 +171,8 @@ final class AetherEngineVerificationTest {
         for (int[] s : samples) {
             assertEquals(BlockPos.asLong(s[0], s[1], s[2]), PackedPos.packBlock(s[0], s[1], s[2]));
             assertEquals(CoordinateUtils.getChunkKey(s[0] >> 4, s[2] >> 4), PackedPos.packChunk(s[0] >> 4, s[2] >> 4));
+            assertEquals(SectionPos.asLong(s[0] >> 4, s[1] >> 4, s[2] >> 4),
+                    PackedPos.packSection(s[0] >> 4, s[1] >> 4, s[2] >> 4));
         }
     }
 

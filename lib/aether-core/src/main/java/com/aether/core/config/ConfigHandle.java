@@ -108,6 +108,7 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         }
     }
 
+    /** Fluent builder for configuring and loading a {@link ConfigHandle}. */
     public static final class Builder<T> {
         private final String name;
         private final Path file;

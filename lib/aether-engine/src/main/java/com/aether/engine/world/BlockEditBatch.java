@@ -62,6 +62,22 @@ public final class BlockEditBatch {
         @Nullable Short2ObjectOpenHashMap<byte[]> blockEntitiesForSection(int sectionY) {
             return blockEntities != null ? blockEntities.get(sectionY) : null;
         }
+
+        ChunkEdits copy() {
+            ChunkEdits clone = new ChunkEdits(chunkX, chunkZ);
+            clone.blockCount = blockCount;
+            clone.blockEntityCount = blockEntityCount;
+            sections.int2ObjectEntrySet().fastForEach(e -> clone.sections.put(e.getIntKey(), e.getValue().clone()));
+            if (blockEntities != null) {
+                clone.blockEntities = new Int2ObjectOpenHashMap<>(blockEntities.size());
+                blockEntities.int2ObjectEntrySet().fastForEach(e -> {
+                    Short2ObjectOpenHashMap<byte[]> secCopy = new Short2ObjectOpenHashMap<>(e.getValue().size());
+                    e.getValue().short2ObjectEntrySet().fastForEach(be -> secCopy.put(be.getShortKey(), be.getValue().clone()));
+                    clone.blockEntities.put(e.getIntKey(), secCopy);
+                });
+            }
+            return clone;
+        }
     }
 
     private final Long2ObjectOpenHashMap<ChunkEdits> chunks;
@@ -91,6 +107,7 @@ public final class BlockEditBatch {
 
     Long2ObjectOpenHashMap<ChunkEdits> rawChunks() { return chunks; }
 
+    /** Mutable builder accumulating chunk-grouped block edits into an immutable {@link BlockEditBatch}. */
     public static final class Builder {
         private final Long2ObjectOpenHashMap<ChunkEdits> chunks = new Long2ObjectOpenHashMap<>(8);
         private @Nullable BlockData cachedAir;
@@ -145,7 +162,9 @@ public final class BlockEditBatch {
         }
 
         public BlockEditBatch build() {
-            return new BlockEditBatch(chunks, totalBlocks, totalBlockEntities);
+            Long2ObjectOpenHashMap<ChunkEdits> snapshot = new Long2ObjectOpenHashMap<>(chunks.size());
+            chunks.long2ObjectEntrySet().fastForEach(e -> snapshot.put(e.getLongKey(), e.getValue().copy()));
+            return new BlockEditBatch(snapshot, totalBlocks, totalBlockEntities);
         }
     }
 }

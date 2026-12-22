@@ -7,17 +7,10 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.gameplay.player.PlayerDataCodec.DirtyEntry;
-import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import org.bukkit.Bukkit;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
-import org.bukkit.event.Listener;
-import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
@@ -37,7 +30,7 @@ import java.util.function.UnaryOperator;
 /**
  * Generic Folia-safe player persistence store combining:
  * <ul>
- *   <li>{@link AsyncPlayerPreLoginEvent} async pre-loading with per-player session generations (zero
+ *   <li>Async pre-login pre-loading with per-player session generations (zero
  *       mid-login disconnect leak and zero quick-reconnect eviction race).</li>
  *   <li>64-stripe {@link ReentrantLock} atomic join/quit/mutation handoff.</li>
  *   <li>Two-tier hot online {@link ConcurrentHashMap} + bounded {@link Caffeine} cold LRU cache.</li>
@@ -45,10 +38,11 @@ import java.util.function.UnaryOperator;
  * </ul>
  */
 @ThreadSafe
-public final class PlayerDataStore<T> implements Listener, AutoCloseable {
+public final class PlayerDataStore<T> implements AutoCloseable {
 
     private static final int STRIPE_MASK = 63;
 
+    /** Tuning parameters governing cold cache capacity, expiration, and write-behind batching. */
     public record Options(int coldMaxEntries, Duration coldExpireAfterAccess, int batchSize, int flushBatchLimit) {
         public static final Options DEFAULT = new Options(20_000, Duration.ofMinutes(30), 256, 32);
     }
@@ -70,6 +64,7 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
     private final ConcurrentHashMap<UUID, SessionSlot> sessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, T> online = new ConcurrentHashMap<>();
     private final Cache<UUID, T> cold;
+    private final PlayerDataStoreListener<T> listener = new PlayerDataStoreListener<>(this);
 
     public PlayerDataStore(
             PlayerDataCodec<T> codec, BackgroundIoExecutor io, Options options, Consumer<Throwable> errorHandler
@@ -219,41 +214,25 @@ public final class PlayerDataStore<T> implements Listener, AutoCloseable {
         if (shouldFlush) batcher.flushAsync();
     }
 
+    /** Registers Bukkit login/quit persistence hooks for this store; close handle to unregister. */
+    public ResourceScope.Registration registerEvents(Plugin owner) {
+        Objects.requireNonNull(owner, "owner");
+        owner.getServer().getPluginManager().registerEvents(listener, owner);
+        return () -> HandlerList.unregisterAll(listener);
+    }
+
     public CompletableFuture<Integer> flushAsync() { return batcher.flushAsync(); }
     public void flushNow() { batcher.flushNow(); }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onAsyncPreLogin(AsyncPlayerPreLoginEvent event) {
-        if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
-            preloadPlayer(event.getUniqueId(), event.getName());
+    void ensureOnlineLoadedAsync(UUID playerId, String playerName) {
+        if (!online.containsKey(playerId)) {
+            io.execute(() -> preloadPlayer(playerId, playerName));
         }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onConnectionClose(PlayerConnectionCloseEvent event) {
-        UUID id = event.getPlayerUniqueId();
-        if (Bukkit.getServer() == null || Bukkit.getPlayer(id) == null) {
-            releasePlayer(id);
-        }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerJoin(PlayerJoinEvent event) {
-        UUID id = event.getPlayer().getUniqueId();
-        if (!online.containsKey(id)) {
-            String name = event.getPlayer().getName();
-            io.execute(() -> preloadPlayer(id, name));
-        }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerQuit(PlayerQuitEvent event) {
-        releasePlayer(event.getPlayer().getUniqueId());
     }
 
     @Override
     public void close() {
-        HandlerList.unregisterAll(this);
+        HandlerList.unregisterAll(listener);
         batcher.close();
         sessions.clear();
         online.clear();

@@ -2,6 +2,7 @@ package com.aether.benchmarks;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
+import io.netty.buffer.Unpooled;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -26,12 +27,12 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 @Warmup(iterations = 2, time = 400, timeUnit = TimeUnit.MILLISECONDS)
 @Measurement(iterations = 3, time = 500, timeUnit = TimeUnit.MILLISECONDS)
-@Fork(value = 1, jvmArgsAppend = {"-Xms256m", "-Xmx256m"})
+@Fork(value = 1, jvmArgsAppend = {"-Xms256m", "-Xmx256m", "-Dio.netty.leakDetection.level=disabled"})
 @State(Scope.Thread)
 public class ProtocolFanOutBenchmark {
 
     private static final int VIEWERS = 16;
-    private ByteBuf templateBuf = PooledByteBufAllocator.DEFAULT.buffer(0);
+    private ByteBuf templateBuf = Unpooled.EMPTY_BUFFER;
 
     @Setup(Level.Trial)
     public void setUp() {

@@ -14,7 +14,7 @@ import java.util.Set;
 /**
  * Composable item matching rules built over Paper 26.3 native
  * {@link DataComponentType}, {@link ItemStack#matchesWithoutData}, {@link ItemSignature},
- * {@link ItemFastOps}, and pluggable {@link ItemRegistry} custom item namespaces.
+ * {@link ItemCustomData}, and pluggable {@link ItemRegistry} custom item namespaces.
  */
 public sealed interface ItemMatcher
         permits ItemMatcher.Any,
@@ -118,7 +118,7 @@ public sealed interface ItemMatcher
 
         @Override
         public boolean matches(@Nullable ItemStack stack) {
-            String actual = ItemFastOps.readCustomString(stack, tagKey);
+            String actual = ItemCustomData.readString(stack, tagKey);
             return actual != null && (expectedValue == null || expectedValue.equals(actual));
         }
     }

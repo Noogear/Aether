@@ -97,7 +97,10 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         int tag = PacketTags.INBOUND.get(msg.getClass());
-        if (tag == IN_PASS) { super.channelRead(ctx, msg); return; }
+        if (tag == IN_PASS) {
+            super.channelRead(ctx, msg);
+            return;
+        }
         if (handleTaggedInbound(tag, msg)) return;
         super.channelRead(ctx, msg);
     }

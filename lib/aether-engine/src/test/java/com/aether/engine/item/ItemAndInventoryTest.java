@@ -4,7 +4,9 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.text.TextParams;
 import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponentPatch;
@@ -443,6 +445,34 @@ final class ItemAndInventoryTest {
             assertEquals("pets:fire_dragon", items.normalizeId(petSpec.customItemId()));
             scope.own(items.registerSpec("starter_blade", petSpec, "AetherPets"));
             assertSame(petSpec, items.findSpec("starter_blade"));
+            assertTrue(items.isViewerIndependent("spec:starter_blade"));
+
+            // SpecProvider checks nested customItemId viewer-independence and guards against cyclic specs
+            scope.own(items.registerProvider(new CustomItemProvider() {
+                @Override public String namespace() { return "dyn"; }
+                @Override public boolean isViewerIndependent() { return false; }
+                @Override public @Nullable ItemStack buildItem(String id, @Nullable Player v) { return customMirror; }
+                @Override public @Nullable String identifyItem(ItemStack stack) { return null; }
+            }, "DynPlugin"));
+            scope.own(items.registerSpec("dyn_wrap", YamlItemParser.parse(YamlLoader.parseString("item: \"dyn:head\"\n")), "DynPlugin"));
+            assertFalse(items.isViewerIndependent("spec:dyn_wrap"));
+            scope.own(items.registerSpec("cycle_a", YamlItemParser.parse(YamlLoader.parseString("item: \"spec:cycle_a\"\n")), "DynPlugin"));
+            assertFalse(items.isViewerIndependent("spec:cycle_a"));
+
+            // ItemSpec.itemParams exposes {item.custom_id} from ItemRegistry and non-scalar name triggers diagnostics
+            ItemSpec overlaySpec = YamlItemParser.parse(YamlLoader.parseString("name: \"ID:{item.custom_id}\"\n"),
+                    new ConfigDiagnostics(), new YamlItemParser.ParseOptions(null, Set.of(), true, false));
+            assertNotNull(overlaySpec);
+            TextParams extracted = ItemSpec.itemParams(customMirror, items.identify(customMirror));
+            assertEquals("pets:fire_dragon", extracted.string("item.custom_id"));
+            assertEquals("DIAMOND", extracted.string("item.material"));
+            var resolvedName = overlaySpec.text().resolveName(null, null, extracted);
+            assertNotNull(resolvedName);
+            assertEquals("ID:pets:fire_dragon", PlainTextComponentSerializer.plainText().serialize(resolvedName));
+
+            ConfigDiagnostics nonScalarDiag = new ConfigDiagnostics();
+            assertNull(YamlItemParser.parse(YamlLoader.parseString("material: STICK\nname: [a, b]\n"), nonScalarDiag));
+            assertTrue(nonScalarDiag.hasErrors());
 
             // BlockRegistry custom provider + alias + epoch + ResourceScope cleanup
             Block fakeBlock = (Block) Proxy.newProxyInstance(Block.class.getClassLoader(), new Class<?>[]{Block.class},

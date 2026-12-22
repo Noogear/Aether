@@ -1,6 +1,7 @@
 package com.aether.core;
 
 import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.io.AtomicFiles;
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
@@ -10,7 +11,12 @@ import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -19,9 +25,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherCoreKernelTest {
@@ -178,6 +186,57 @@ final class AetherCoreKernelTest {
         long chunk = PackedPos.packChunk(-12345, 67890);
         assertEquals(-12345, PackedPos.chunkX(chunk));
         assertEquals(67890, PackedPos.chunkZ(chunk));
+
+        long fromBlock = PackedPos.packChunkFromBlock(-17, 32);
+        assertEquals(-2, PackedPos.chunkX(fromBlock));
+        assertEquals(2, PackedPos.chunkZ(fromBlock));
+
+        int[][] sectionCases = {
+                {0, 0, 0},
+                {-1, -4, -1},
+                {1_875_000, 19, -1_875_000},
+                {2_097_151, 524_287, -2_097_152},
+                {-2_097_152, -524_288, 2_097_151}
+        };
+        for (int[] s : sectionCases) {
+            long sec = PackedPos.packSection(s[0], s[1], s[2]);
+            assertEquals(s[0], PackedPos.sectionX(sec));
+            assertEquals(s[1], PackedPos.sectionY(sec));
+            assertEquals(s[2], PackedPos.sectionZ(sec));
+        }
+    }
+
+    @Test
+    void atomicFilesWritesStagesCommitsAndCleansUpOnFailure(@TempDir Path tempDir) throws Exception {
+        Path nested = tempDir.resolve("nested/sub/state.dat");
+        byte[] initial = "v1-payload".getBytes(StandardCharsets.UTF_8);
+        AtomicFiles.writeAtomic(nested, initial);
+        assertArrayEquals(initial, Files.readAllBytes(nested));
+        try (var list = Files.list(nested.getParent())) {
+            assertEquals(1, list.count());
+        }
+
+        byte[] updated = "v2-updated-payload".getBytes(StandardCharsets.UTF_8);
+        AtomicFiles.writeAtomicUnchecked(nested, updated);
+        assertArrayEquals(updated, Files.readAllBytes(nested));
+
+        byte[] stagedPayload = "v3-staged".getBytes(StandardCharsets.UTF_8);
+        Path staged = AtomicFiles.stageTemp(nested, stagedPayload);
+        assertTrue(Files.isRegularFile(staged));
+        AtomicFiles.commitStaged(staged, nested);
+        assertFalse(Files.exists(staged));
+        assertArrayEquals(stagedPayload, Files.readAllBytes(nested));
+
+        // Failing commit onto a non-empty directory must throw IOException and clean up staged temp file
+        Path blockingDir = tempDir.resolve("non-empty-dir");
+        Files.createDirectories(blockingDir);
+        Files.writeString(blockingDir.resolve("keep.txt"), "keep", StandardCharsets.UTF_8);
+        Path failingStage = AtomicFiles.stageTemp(blockingDir, initial);
+        assertThrows(IOException.class, () -> AtomicFiles.commitStaged(failingStage, blockingDir));
+        assertFalse(Files.exists(failingStage));
+
+        assertTrue(AtomicFiles.deleteQuietly(nested));
+        assertFalse(AtomicFiles.deleteQuietly(nested));
     }
 
     @Test

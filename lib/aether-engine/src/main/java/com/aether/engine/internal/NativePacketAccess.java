@@ -6,7 +6,6 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Collection;
 import java.util.List;
 
 /**
@@ -19,9 +18,6 @@ import java.util.List;
 public interface NativePacketAccess {
 
     void writePacket(Connection connection, Packet<?> packet);
-
-    /** Writes a non-bundled multi-packet batch to one viewer in a single Netty EventLoop task. */
-    void writePacketBatch(Connection connection, List<Packet<? super ClientGamePacketListener>> packets);
 
     void sendAtomicBundle(Connection connection, List<Packet<? super ClientGamePacketListener>> packets);
 
@@ -37,9 +33,6 @@ public interface NativePacketAccess {
 
     /** Locale-bucketed pre-encoded atomic bundle broadcast preserving {@code PacketEncoder.ADVENTURE_LOCALE}. */
     void broadcastLocalizedBundle(List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets);
-
-    /** Pre-encodes a single locale-independent packet into a reusable pooled frame (null if server not booted). */
-    @Nullable CompiledPacketFrame preEncodePacket(Packet<? super ClientGamePacketListener> packet);
 
     /** Pre-encodes a locale-independent packet batch ({@code <= 4,096} when bundled) into a reusable pooled frame. */
     @Nullable CompiledPacketFrame preEncodeBatch(List<Packet<? super ClientGamePacketListener>> packets, boolean bundled);
@@ -60,8 +53,6 @@ public interface NativePacketAccess {
     boolean isOnEngineShard();
 
     @Nullable Connection resolveConnection(Player player);
-
-    List<Connection> collectPlayConnections(Collection<? extends Player> players);
 
     boolean isPlayReady(@Nullable Connection connection);
 }

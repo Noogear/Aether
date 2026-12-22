@@ -3,10 +3,7 @@ package com.aether.engine.text;
 import com.aether.core.config.YamlLoader;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.YamlItemParser;
-import com.aether.engine.ui.menu.MenuLayout;
-import com.aether.engine.ui.menu.MenuScreen;
-import com.aether.engine.ui.view.MenuTemplate;
-import com.aether.engine.ui.view.PaginatedMenu;
+import com.aether.engine.ui.view.container.ContainerTemplate;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -107,7 +104,7 @@ final class CompiledRichTextTest {
     }
 
     @Test
-    void messageCatalogMenuTemplateItemSpecAndPaginatedMenuDeduplicatePerFrame(@TempDir Path tempDir) {
+    void messageCatalogContainerTemplateAndItemSpecDeduplicatePerFrame(@TempDir Path tempDir) {
         Player alice = stubPlayer("Alice");
         AtomicInteger extCalls = new AtomicInteger();
 
@@ -138,9 +135,9 @@ final class CompiledRichTextTest {
             assertEquals("[Aether] Line 1: EmeraldRank", PlainTextComponentSerializer.plainText().serialize(lines.get(0)));
             assertEquals(1, extCalls.get());
 
-            // 2. MenuTemplate title + slot rules evaluate inside a single PlaceholderEvalScope
+            // 2. ContainerTemplate title + slot rules evaluate inside a single PlaceholderEvalScope
             extCalls.set(0);
-            MenuTemplate tpl = MenuTemplate.parse(YamlLoader.parseString("""
+            ContainerTemplate tpl = ContainerTemplate.parse(YamlLoader.parseString("""
                     title: "<gold>Hub - %ext_rank%"
                     layout:
                       - "#########"
@@ -186,20 +183,6 @@ final class CompiledRichTextTest {
             assertNotNull(spec.text().name());
             assertEquals("Blade of EmeraldRank",
                     PlainTextComponentSerializer.plainText().serialize(spec.text().name().render(service, alice, alice)));
-
-            // 4. PaginatedMenu initial screen build runs inside PlaceholderEvalScope across all items + title
-            extCalls.set(0);
-            MenuLayout layout = MenuLayout.of("BBBBBBBBB", "BIIIIIIIB", "BPBBBBBNB");
-            PaginatedMenu<String> paged = PaginatedMenu.<String>builder(layout, new PaginatedMenu.PagedSymbols('I', 'P', 'N', 'B'))
-                    .title((p, t) -> service.renderRich("<gold>%ext_rank% " + p + "/" + t, alice, alice))
-                    .items(List.of("1", "2", "3", "4", "5", "6"))
-                    .renderer((item, idx) -> {
-                        assertTrue(PlaceholderEvalScope.isActive());
-                        service.format("%ext_rank%", alice, alice);
-                        return new StubItem(Material.PAPER);
-                    });
-            paged.asScreen();
-            assertEquals(1, extCalls.get());
         }
     }
 
@@ -246,13 +229,5 @@ final class CompiledRichTextTest {
                     case "hashCode" -> uid.hashCode();
                     default -> throw new UnsupportedOperationException(m.getName());
                 });
-    }
-
-    private static final class StubItem extends ItemStack {
-        private final Material material;
-        StubItem(Material material) { super(); this.material = material; }
-        @Override public Material getType() { return material; }
-        @Override public boolean isEmpty() { return false; }
-        @Override public int getAmount() { return 1; }
     }
 }

@@ -118,7 +118,11 @@ final class NativeSharedBridge {
         }
         if (remaining == orig) return ItemStack.EMPTY;
         src.setCount(remaining);
-        if (src.isEmpty()) slot.setByPlayer(ItemStack.EMPTY); else slot.setChanged();
+        if (src.isEmpty()) {
+            slot.setByPlayer(ItemStack.EMPTY);
+        } else {
+            slot.setChanged();
+        }
         menu.broadcastChanges();
         return ItemStack.EMPTY;
     }

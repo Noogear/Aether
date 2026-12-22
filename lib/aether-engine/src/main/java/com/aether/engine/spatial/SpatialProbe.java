@@ -31,6 +31,7 @@ public final class SpatialProbe {
     /** 27-bit mask with every cell in a 3x3x3 neighborhood marked passable. */
     public static final int ALL_PASSABLE_MASK_27 = 0x07FFFFFF;
 
+    /** Classification of a probed world block for collision and passability checks. */
     public enum BlockPassability {
         PASSABLE,
         SOLID,

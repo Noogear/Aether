@@ -3,6 +3,7 @@ package com.aether.engine.world;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.starlight.light.StarLightLightingProvider;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
@@ -21,6 +22,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.world.WorldUnloadEvent;
+import org.bukkit.plugin.Plugin;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 import java.util.ArrayList;
@@ -38,8 +40,9 @@ import java.util.function.Consumer;
  * {@link StarLightLightingProvider#starlight$serverRelightChunks}, and {@link PacketTransport} pooled fan-out.
  */
 @ThreadSafe
-public final class WorldEditEngine implements Listener, AutoCloseable {
+public final class WorldEditEngine implements AutoCloseable {
 
+    /** Options controlling air skipping, StarLight relighting, viewer updates, and wave throttling. */
     public record PasteOptions(boolean skipAir, boolean relight, boolean notifyViewers, int chunksPerWave) {
         public static final PasteOptions FAST = new PasteOptions(true, false, true, 16);
         public static final PasteOptions ISLAND_PASTE = new PasteOptions(true, true, true, 8);
@@ -50,6 +53,7 @@ public final class WorldEditEngine implements Listener, AutoCloseable {
         }
     }
 
+    /** Summary statistics returned upon completing a batch or template world edit. */
     public record EditResult(int chunksTouched, int blocksWritten, int relitChunks, long elapsedNanos) {}
 
     private record ChunkWork(int chunkX, int chunkZ, Consumer<LevelChunk> mutation) {}
@@ -57,6 +61,7 @@ public final class WorldEditEngine implements Listener, AutoCloseable {
     private final AetherScheduler scheduler;
     private final NativePacketAccess packets;
     private final AsyncChunkLease leases = new AsyncChunkLease();
+    private final LifecycleListener lifecycleListener = new LifecycleListener();
 
     public WorldEditEngine(AetherScheduler scheduler, PacketTransport transport) {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
@@ -119,14 +124,21 @@ public final class WorldEditEngine implements Listener, AutoCloseable {
         return runLeasedPipeline(world, level, jobs, clearedTotal, options, false, startNanos);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onWorldUnload(WorldUnloadEvent event) {
-        leases.removeWorld(event.getWorld().getUID());
+    /** Registers Bukkit world-unload cleanup hooks for chunk leases; close handle to unregister. */
+    public Registration registerEvents(Plugin owner) {
+        Objects.requireNonNull(owner, "owner");
+        owner.getServer().getPluginManager().registerEvents(lifecycleListener, owner);
+        return () -> HandlerList.unregisterAll(lifecycleListener);
     }
 
     @Override
     public void close() {
-        HandlerList.unregisterAll(this);
+        HandlerList.unregisterAll(lifecycleListener);
+    }
+
+    private final class LifecycleListener implements Listener {
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+        public void onWorldUnload(WorldUnloadEvent event) { leases.removeWorld(event.getWorld().getUID()); }
     }
 
     AsyncChunkLease leases() { return leases; }
@@ -167,8 +179,14 @@ public final class WorldEditEngine implements Listener, AutoCloseable {
     ) {
         CompletableFuture<Void> done = new CompletableFuture<>();
         world.getChunkAtAsync(job.chunkX(), job.chunkZ(), generateMissing).whenComplete((chunk, loadErr) -> {
-            if (loadErr != null) { done.completeExceptionally(loadErr); return; }
-            if (chunk == null) { done.complete(null); return; }
+            if (loadErr != null) {
+                done.completeExceptionally(loadErr);
+                return;
+            }
+            if (chunk == null) {
+                done.complete(null);
+                return;
+            }
             applyLoadedChunk(world, chunk, job, touched, done);
         });
         return done;

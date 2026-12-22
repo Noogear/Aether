@@ -29,6 +29,7 @@ public final class TypeRegistry<T> {
 
     public static final int DEFAULT_PRIORITY = 0;
 
+    /** Immutable registered entry record exposing normalized key, aliases, owner, and priority. */
     public record Entry<T>(
             String primaryKey,
             List<String> aliases,
@@ -109,6 +110,16 @@ public final class TypeRegistry<T> {
     public @Nullable String primaryKeyOf(@Nullable String keyOrAlias) {
         Entry<T> entry = findEntry(keyOrAlias);
         return entry != null ? entry.primaryKey() : null;
+    }
+
+    /** Returns active winning entries sorted by lookup precedence (priority desc, newest registration first). */
+    public List<Entry<T>> entries() {
+        List<Entry<T>> active = new ArrayList<>(byPrimary.size());
+        for (List<Entry<T>> bucket : byPrimary.values()) {
+            if (!bucket.isEmpty()) active.add(bucket.getFirst());
+        }
+        active.sort(LOOKUP_ORDER);
+        return Collections.unmodifiableList(active);
     }
 
     /** Returns an immutable snapshot of active values sorted by priority desc then registration order. */

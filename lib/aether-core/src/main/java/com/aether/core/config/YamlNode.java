@@ -67,6 +67,8 @@ public sealed interface YamlNode permits YamlNode.Scalar, YamlNode.Seq, YamlNode
         public boolean isEmpty() { return section.isEmpty(); }
         public Set<String> keys() { return section.keys(); }
         public boolean contains(String key) { return section.rawMap().containsKey(Objects.requireNonNull(key, "key")); }
+        public SourceSpan spanOf(String relativePath) { return section.spanOf(relativePath); }
+        public String fullPath(String relativePath) { return section.fullPath(relativePath); }
 
         public @Nullable YamlNode child(String key) {
             Object raw = section.rawMap().get(Objects.requireNonNull(key, "key"));
@@ -82,6 +84,11 @@ public sealed interface YamlNode permits YamlNode.Scalar, YamlNode.Seq, YamlNode
         /** Returns {@code true} if any direct key matches {@code key} adaptively. */
         public boolean containsAdaptive(String key) {
             return YamlKeyOps.findRawKey(section, Objects.requireNonNull(key, "key")) != null;
+        }
+
+        /** Indexes direct keys by normalized identifier, reporting duplicate conflicts into {@code diagnostics}. */
+        public Map<String, String> indexAdaptiveKeys(@Nullable ConfigDiagnostics diagnostics) {
+            return YamlKeyOps.indexKeys(section, diagnostics);
         }
 
         /** Recursively overlays {@code override} onto this mapping while preserving source spans. */

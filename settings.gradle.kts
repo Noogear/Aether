@@ -8,17 +8,8 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    // 仓库统一在此托管；由 aether-guard BUILD-05 静态禁止业务子模块私写 repositories {}（兼容 paperweight 内部注册）
+    // 仓库统一由 build-logic/AetherRepositories.java 单点注册（兼容 paperweight 内部注册），并由 aether-guard BUILD-05 禁止业务子模块私写 repositories {}
     repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
-    repositories {
-        mavenCentral()
-        maven("https://repo.papermc.io/repository/maven-public/")
-        maven("https://repo.momirealms.net/releases/")
-        maven("https://repo.extendedclip.com/releases/")
-        maven("https://repo.bluecolored.de/releases/")
-        maven("https://repo.codemc.org/repository/maven-public/")
-        maven("https://jitpack.io")
-    }
 }
 
 rootProject.name = "Aether"

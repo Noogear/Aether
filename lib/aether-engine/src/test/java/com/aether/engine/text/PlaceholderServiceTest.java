@@ -158,6 +158,15 @@ final class PlaceholderServiceTest {
             assertEquals("V2:MVP", known.render(service, alice, alice));
             assertEquals("V2:MVP", unknown.render(service, alice, alice));
             assertEquals(4, lookupCalls.get());
+
+            // Detaching a high-generation backend must stay strictly monotonic and never collide with stale pins
+            backendGen.set(500L);
+            long beforeDetach = service.generation();
+            long beforeDetachEpoch = service.mutationEpoch();
+            service.setBackend(null);
+            assertTrue(service.generation() > beforeDetach);
+            assertTrue(service.mutationEpoch() > beforeDetachEpoch);
+            assertEquals("%ext_rank%", known.render(service, alice, alice));
         }
     }
 
@@ -219,11 +228,22 @@ final class PlaceholderServiceTest {
             PlaceholderEvalScope.run(() -> assertEquals("Diamond", extTpl.render(service, alice, alice)));
             assertEquals(2, extCalls.get());
 
+            // First-slot null followed by Map upgrade + multi-viewer isolation within one frame
+            Player bob = stubPlayer("Bob");
+            PlaceholderEvalScope.run(() -> {
+                assertEquals("none", nullTpl.render(service, alice, alice));
+                assertEquals("none", nullTpl.render(service, alice, alice));
+                assertEquals("Diamond", extTpl.render(service, alice, alice));
+                assertEquals("Diamond", extTpl.render(service, bob, bob));
+            });
+            assertEquals(2, nullCalls.get());
+            assertEquals(4, extCalls.get());
+
             // Single template with duplicate tokens auto-deduplicates even without outer scope
             extRank.set("Master");
             CompiledPlaceholderTemplate dupTpl = service.compile("%ext_rank% / %ext_rank% / %ext_rank%");
             assertEquals("Master / Master / Master", dupTpl.render(service, alice, alice));
-            assertEquals(3, extCalls.get());
+            assertEquals(5, extCalls.get());
         }
     }
 

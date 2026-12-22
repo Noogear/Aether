@@ -5,7 +5,6 @@ import net.minecraft.network.Connection;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -32,8 +31,6 @@ public interface SpatialTrackAccess {
     @Nullable Player playerOf(UUID playerId);
 
     @Nullable Connection connectionOf(UUID playerId);
-
-    List<UUID> trackedPlayersInWorld(UUID worldId);
 
     void forEachTrackedInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<UUID> visitor);
 

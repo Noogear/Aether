@@ -3,17 +3,12 @@ package com.aether.engine.scene;
 import com.aether.engine.internal.EngineInternals;
 import com.mojang.datafixers.util.Pair;
 import io.papermc.paper.adventure.PaperAdventure;
-import net.minecraft.core.component.DataComponentPatch;
-import net.minecraft.core.component.DataComponentType;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData.DataValue;
-import net.minecraft.util.LightCoordsUtil;
-import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.craftbukkit.CraftEquipmentSlot;
@@ -25,7 +20,6 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 
 import static com.aether.engine.scene.SceneMetadataCodec.*;
 
@@ -35,32 +29,7 @@ import static com.aether.engine.scene.SceneMetadataCodec.*;
  */
 final class SceneMetadataDiff {
 
-    private static final DataComponentType<?>[] VISUAL_ITEM_COMPONENTS = {
-            DataComponents.DYED_COLOR, DataComponents.TRIM, DataComponents.CUSTOM_MODEL_DATA,
-            DataComponents.ITEM_MODEL, DataComponents.EQUIPPABLE, DataComponents.PROFILE,
-            DataComponents.BANNER_PATTERNS, DataComponents.BASE_COLOR, DataComponents.POTION_CONTENTS,
-            DataComponents.CHARGED_PROJECTILES
-    };
-
     private SceneMetadataDiff() {}
-
-    /** Strips non-visual NBT/components (lore, custom_data, enchants) before streaming virtual items/equipment. */
-    static ItemStack stripVisualItem(ItemStack source) {
-        if (source.isEmpty()) return ItemStack.EMPTY;
-        ItemStack copy = new ItemStack(source.typeHolder(), 1, DataComponentPatch.EMPTY);
-        for (DataComponentType<?> type : VISUAL_ITEM_COMPONENTS) {
-            copyComponent(source, copy, type);
-        }
-        if (source.hasFoil()) {
-            copy.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, Boolean.TRUE);
-        }
-        return copy;
-    }
-
-    private static <T> void copyComponent(ItemStack from, ItemStack to, DataComponentType<T> type) {
-        T value = from.get(type);
-        if (value != null) to.set(type, value);
-    }
 
     static @Nullable List<Packet<? super ClientGamePacketListener>> buildNodeDiffBatch(
             int entityId, double x, double y, double z, float yaw, float pitch, float headYaw, SceneSpec prev, SceneSpec next
@@ -172,19 +141,6 @@ final class SceneMetadataDiff {
             pairs.add(Pair.of(CraftEquipmentSlot.getNMS(slot), nms));
         }
         return pairs.isEmpty() ? null : new ClientboundSetEquipmentPacket(entityId, pairs);
-    }
-
-    static void appendDisplayStyleExtras(DisplayStyle ds, List<DataValue<?>> out) {
-        if (ds.brightness() != null) out.add(new DataValue<>(ID_DISPLAY_BRIGHTNESS, EntityDataSerializers.INT, packBrightness(ds.brightness())));
-        if (Float.compare(ds.shadowRadius(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_RADIUS, EntityDataSerializers.FLOAT, ds.shadowRadius()));
-        if (Float.compare(ds.shadowStrength(), 1.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_STRENGTH, EntityDataSerializers.FLOAT, ds.shadowStrength()));
-        if (Float.compare(ds.width(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_WIDTH, EntityDataSerializers.FLOAT, ds.width()));
-        if (Float.compare(ds.height(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_HEIGHT, EntityDataSerializers.FLOAT, ds.height()));
-        if (ds.glowColorOverride() != DisplayStyle.NO_GLOW_COLOR) out.add(new DataValue<>(ID_DISPLAY_GLOW_COLOR, EntityDataSerializers.INT, ds.glowColorOverride()));
-    }
-
-    private static int packBrightness(org.bukkit.entity.Display.@Nullable Brightness b) {
-        return b == null ? Display.NO_BRIGHTNESS_OVERRIDE : LightCoordsUtil.pack(b.getBlockLight(), b.getSkyLight());
     }
 
     private static void diffDisplayCommon(

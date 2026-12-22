@@ -5,11 +5,10 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
 /**
- * Thin, injection-safe bridge delegating legacy {@code §}/{@code &}/{@code &#RRGGBB}
- * strings returned by third-party placeholders directly to Adventure's native
- * {@link LegacyComponentSerializer}, returning plain values directly without serializer overhead.
+ * Package-private bridge delegating legacy {@code §}/{@code &}/{@code &#RRGGBB} strings returned
+ * by third-party placeholders directly to Adventure's native {@link LegacyComponentSerializer}.
  */
-public final class LegacyTextConverter {
+final class LegacyTextConverter {
 
     private static final LegacyComponentSerializer SECTION = LegacyComponentSerializer.builder()
             .character('§')
@@ -25,9 +24,8 @@ public final class LegacyTextConverter {
 
     private LegacyTextConverter() {}
 
-    /** Converts {@code value} into an injection-safe Adventure {@link Component}. */
     @HotPath
-    public static Component toSafeComponent(String value) {
+    static Component toSafeComponent(String value) {
         if (value.isEmpty()) return Component.empty();
         boolean hasSection = value.indexOf('§') >= 0;
         boolean hasAmpersand = value.indexOf('&') >= 0;

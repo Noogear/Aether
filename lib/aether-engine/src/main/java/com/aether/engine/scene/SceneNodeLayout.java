@@ -65,10 +65,6 @@ final class SceneNodeLayout {
         return arr != null ? arr[index] : null;
     }
 
-    void appendSpawnMounts(List<Packet<? super ClientGamePacketListener>> out) {
-        mounts.appendSpawnMounts(out);
-    }
-
     void appendGroupSpawn(
             int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes,
             double sx, double sy, double sz, float syaw, float spitch, float shead,
@@ -168,10 +164,6 @@ final class SceneNodeLayout {
         }
         mounts.rebuildSpawnPackets(entityIds, this::isHidden);
         return true;
-    }
-
-    void appendShownNodeMounts(int index, int[] entityIds, List<Packet<? super ClientGamePacketListener>> out) {
-        mounts.appendMountPacketsForShownNode(index, entityIds, this::isHidden, out);
     }
 
     @Nullable List<Packet<? super ClientGamePacketListener>> setPassengers(

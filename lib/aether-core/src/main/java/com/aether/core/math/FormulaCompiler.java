@@ -67,9 +67,15 @@ final class FormulaCompiler {
         parseMultiplicative();
         while (true) {
             skipSpaces();
-            if (match('+')) { parseMultiplicative(); emitBinary(FormulaOps.OP_ADD); }
-            else if (match('-')) { parseMultiplicative(); emitBinary(FormulaOps.OP_SUB); }
-            else return;
+            if (match('+')) {
+                parseMultiplicative();
+                emitBinary(FormulaOps.OP_ADD);
+            } else if (match('-')) {
+                parseMultiplicative();
+                emitBinary(FormulaOps.OP_SUB);
+            } else {
+                return;
+            }
         }
     }
 
@@ -77,10 +83,18 @@ final class FormulaCompiler {
         parseUnary();
         while (true) {
             skipSpaces();
-            if (match('*')) { parseUnary(); emitBinary(FormulaOps.OP_MUL); }
-            else if (match('/')) { parseUnary(); emitBinary(FormulaOps.OP_DIV); }
-            else if (match('%')) { parseUnary(); emitBinary(FormulaOps.OP_MOD); }
-            else return;
+            if (match('*')) {
+                parseUnary();
+                emitBinary(FormulaOps.OP_MUL);
+            } else if (match('/')) {
+                parseUnary();
+                emitBinary(FormulaOps.OP_DIV);
+            } else if (match('%')) {
+                parseUnary();
+                emitBinary(FormulaOps.OP_MOD);
+            } else {
+                return;
+            }
         }
     }
 
@@ -123,13 +137,23 @@ final class FormulaCompiler {
         if (ch == '(') {
             pos++;
             enterDepth();
-            try { parseAdditive(); } finally { parseDepth--; }
+            try {
+                parseAdditive();
+            } finally {
+                parseDepth--;
+            }
             skipSpaces();
             if (!match(')')) throw error("Missing closing ')'");
             return;
         }
-        if (isDigitOrDot(ch)) { parseNumber(); return; }
-        if (isIdentStart(ch)) { parseIdentifierOrCall(); return; }
+        if (isDigitOrDot(ch)) {
+            parseNumber();
+            return;
+        }
+        if (isIdentStart(ch)) {
+            parseIdentifierOrCall();
+            return;
+        }
         throw error("Unexpected character '" + ch + "'");
     }
 
@@ -151,11 +175,20 @@ final class FormulaCompiler {
         while (pos < length && isIdentPart(src.charAt(pos))) pos++;
         String ident = src.substring(start, pos);
         skipSpaces();
-        if (match('(')) { parseFunctionCall(ident, start); return; }
+        if (match('(')) {
+            parseFunctionCall(ident, start);
+            return;
+        }
         Double constant = FormulaOps.lookupConstant(ident.toLowerCase(Locale.ROOT));
-        if (constant != null && !varTable.containsKey(ident)) { emitConst(constant); return; }
+        if (constant != null && !varTable.containsKey(ident)) {
+            emitConst(constant);
+            return;
+        }
         int varIndex = varTable.getInt(ident);
-        if (varIndex < 0) { varIndex = varTable.size(); varTable.put(ident, varIndex); }
+        if (varIndex < 0) {
+            varIndex = varTable.size();
+            varTable.put(ident, varIndex);
+        }
         emitRaw(FormulaOps.OP_VAR, varIndex);
     }
 

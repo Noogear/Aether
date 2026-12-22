@@ -2,12 +2,12 @@ package com.aether.engine.scene;
 
 import com.aether.engine.internal.EngineInternals;
 import com.mojang.datafixers.util.Pair;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.PooledByteBufAllocator;
 import io.papermc.paper.adventure.PaperAdventure;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TranslatableComponent;
-import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
@@ -19,6 +19,7 @@ import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.VecDelta;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData.DataValue;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityType;
@@ -40,11 +41,17 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Paper 26.3 NMS packet and {@code SynchedEntityData} encoder for {@link SceneSpec}.
- * Delegates differential updates to {@link SceneMetadataDiff} and builds {@link ClientboundRotateHeadPacket}
- * natively via Mojang's public {@code STREAM_CODEC}.
+ * Paper 26.3 NMS spawn/metadata/move packet encoder for {@link SceneSpec}.
+ * Builds {@link ClientboundRotateHeadPacket} natively via Mojang's public {@code STREAM_CODEC}.
  */
 final class SceneMetadataCodec {
+
+    private static final DataComponentType<?>[] VISUAL_ITEM_COMPONENTS = {
+            DataComponents.DYED_COLOR, DataComponents.TRIM, DataComponents.CUSTOM_MODEL_DATA,
+            DataComponents.ITEM_MODEL, DataComponents.EQUIPPABLE, DataComponents.PROFILE,
+            DataComponents.BANNER_PATTERNS, DataComponents.BASE_COLOR, DataComponents.POTION_CONTENTS,
+            DataComponents.CHARGED_PROJECTILES
+    };
 
     // Entity (0..7)
     static final int ID_ENTITY_FLAGS = 0;
@@ -190,15 +197,41 @@ final class SceneMetadataCodec {
 
     /** Builds a head rotation packet via Mojang's native {@code STREAM_CODEC}. */
     static ClientboundRotateHeadPacket buildRotateHeadPacket(int entityId, float yaw) {
-        ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(8, 16);
-        try {
-            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+        return NativeEntityAccessors.decodeViaPooledBuf(8, buf -> {
             buf.writeVarInt(entityId);
             buf.writeByte(Mth.packDegrees(yaw));
-            return ClientboundRotateHeadPacket.STREAM_CODEC.decode(buf);
-        } finally {
-            raw.release();
+        }, ClientboundRotateHeadPacket.STREAM_CODEC);
+    }
+
+    /** Strips non-visual NBT/components (lore, custom_data, enchants) before streaming virtual items/equipment. */
+    static ItemStack stripVisualItem(ItemStack source) {
+        if (source.isEmpty()) return ItemStack.EMPTY;
+        ItemStack copy = new ItemStack(source.typeHolder(), 1, DataComponentPatch.EMPTY);
+        for (DataComponentType<?> type : VISUAL_ITEM_COMPONENTS) {
+            copyComponent(source, copy, type);
         }
+        if (source.hasFoil()) {
+            copy.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, Boolean.TRUE);
+        }
+        return copy;
+    }
+
+    private static <T> void copyComponent(ItemStack from, ItemStack to, DataComponentType<T> type) {
+        T value = from.get(type);
+        if (value != null) to.set(type, value);
+    }
+
+    static void appendDisplayStyleExtras(DisplayStyle ds, List<DataValue<?>> out) {
+        if (ds.brightness() != null) out.add(new DataValue<>(ID_DISPLAY_BRIGHTNESS, EntityDataSerializers.INT, packBrightness(ds.brightness())));
+        if (Float.compare(ds.shadowRadius(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_RADIUS, EntityDataSerializers.FLOAT, ds.shadowRadius()));
+        if (Float.compare(ds.shadowStrength(), 1.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_SHADOW_STRENGTH, EntityDataSerializers.FLOAT, ds.shadowStrength()));
+        if (Float.compare(ds.width(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_WIDTH, EntityDataSerializers.FLOAT, ds.width()));
+        if (Float.compare(ds.height(), 0.0F) != 0) out.add(new DataValue<>(ID_DISPLAY_HEIGHT, EntityDataSerializers.FLOAT, ds.height()));
+        if (ds.glowColorOverride() != DisplayStyle.NO_GLOW_COLOR) out.add(new DataValue<>(ID_DISPLAY_GLOW_COLOR, EntityDataSerializers.INT, ds.glowColorOverride()));
+    }
+
+    static int packBrightness(org.bukkit.entity.Display.@Nullable Brightness b) {
+        return b == null ? Display.NO_BRIGHTNESS_OVERRIDE : LightCoordsUtil.pack(b.getBlockLight(), b.getSkyLight());
     }
 
     static byte textStyleFlags(SceneSpec.TextNode text) {
@@ -262,7 +295,7 @@ final class SceneMetadataCodec {
         out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, t.rotation()));
         out.add(new DataValue<>(ID_DISPLAY_BILLBOARD, EntityDataSerializers.BYTE, billboardId(t.billboard())));
         out.add(new DataValue<>(ID_DISPLAY_VIEW_RANGE, EntityDataSerializers.FLOAT, t.viewRange()));
-        if (ds.hasCustomVisuals()) SceneMetadataDiff.appendDisplayStyleExtras(ds, out);
+        if (ds.hasCustomVisuals()) appendDisplayStyleExtras(ds, out);
     }
 
     private static void encodeTextDisplay(SceneSpec.TextNode text, List<DataValue<?>> out) {
@@ -277,7 +310,7 @@ final class SceneMetadataCodec {
     private static void encodeItemDisplay(SceneSpec.ItemNode item, List<DataValue<?>> out) {
         encodeDisplayCommon(item.transform(), item.displayStyle(), out);
         out.add(new DataValue<>(ID_ITEM_STACK, EntityDataSerializers.ITEM_STACK,
-                SceneMetadataDiff.stripVisualItem(EngineInternals.unwrapNmsItem(item.item()))));
+                stripVisualItem(EngineInternals.unwrapNmsItem(item.item()))));
         out.add(new DataValue<>(ID_ITEM_TRANSFORM, EntityDataSerializers.BYTE, itemTransformId(item.displayTransform())));
     }
 
@@ -299,7 +332,7 @@ final class SceneMetadataCodec {
         for (var entry : equipment.entrySet()) {
             pairs.add(Pair.of(
                     CraftEquipmentSlot.getNMS(entry.getKey()),
-                    SceneMetadataDiff.stripVisualItem(EngineInternals.unwrapNmsItem(entry.getValue()))
+                    stripVisualItem(EngineInternals.unwrapNmsItem(entry.getValue()))
             ));
         }
         return new ClientboundSetEquipmentPacket(entityId, pairs);

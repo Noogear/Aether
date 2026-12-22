@@ -1,39 +1,25 @@
 package com.aether.gameplay.protection;
 
-import com.aether.core.kernel.ResourceScope;
 import net.kyori.adventure.text.Component;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.World;
-import org.bukkit.block.Block;
-import org.bukkit.block.BlockState;
-import org.bukkit.block.TileState;
-import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Tameable;
-import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.block.BlockExplodeEvent;
-import org.bukkit.plugin.Plugin;
 import org.bukkit.scoreboard.Scoreboard;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
 import java.lang.reflect.Proxy;
-import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ProtectionAndQuotaTest {
@@ -192,105 +178,11 @@ final class ProtectionAndQuotaTest {
         }
     }
 
-    @Test
-    void managedBlockServiceProtectsBlocksHandlesTempOverlapAndWritesRecoveryJournal(@TempDir Path tempDir) {
-        UUID worldId = UUID.randomUUID();
-        World world = stubWorld(worldId, "world", true);
-        Player player = stubPlayer(UUID.randomUUID(), world, GameMode.SURVIVAL, false);
-        Path journal = tempDir.resolve("temp-blocks.bin");
-        Plugin plugin = stubPlugin();
-
-        AtomicReference<BlockData> stateHolder = new AtomicReference<>(stubBlockData("minecraft:stone"));
-        AtomicReference<Block> stoneRef = new AtomicReference<>();
-        World worldWithBlock = (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "getUID" -> worldId;
-                    case "getName" -> "world";
-                    case "getBlockAt" -> stoneRef.get();
-                    case "equals" -> proxy == args[0];
-                    case "hashCode" -> worldId.hashCode();
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
-        Block stoneBlock = stubBlock(worldWithBlock, 10, 64, 20, Material.STONE, stateHolder, false);
-        stoneRef.set(stoneBlock);
-        Block bedrockBlock = stubBlock(worldWithBlock, 11, 64, 20, Material.BEDROCK, new AtomicReference<>(stubBlockData("minecraft:bedrock")), false);
-        Block chestBlock = stubBlock(worldWithBlock, 12, 64, 20, Material.CHEST, new AtomicReference<>(stubBlockData("minecraft:chest")), true);
-
-        List<Runnable> scheduledExpiries = new ArrayList<>();
-        ManagedBlockService.ChunkDispatch stubDispatch = new ManagedBlockService.ChunkDispatch() {
-            @Override public void runAtBlock(World w, int bx, int bz, Runnable task) { task.run(); }
-            @Override public ResourceScope.Registration runAtChunkDelayed(World w, int cx, int cz, long d, Runnable task) {
-                scheduledExpiries.add(task);
-                return () -> scheduledExpiries.remove(task);
-            }
-        };
-
-        try (ManagedBlockService service = new ManagedBlockService(
-                     plugin, stubDispatch, null, journal, ProtectionAndQuotaTest::stubBlockData
-             )) {
-            // Managed block protection & break guard + listener filtering
-            var reg = service.protect("chests", worldWithBlock, 10, 64, 20, (p, b) -> false);
-            assertTrue(service.isProtected(worldId, 10, 64, 20));
-            ManagedBlockListener listener = new ManagedBlockListener(service);
-            BlockBreakEvent breakEv = new BlockBreakEvent(stoneBlock, player);
-            listener.onBlockBreak(breakEv);
-            assertTrue(breakEv.isCancelled());
-
-            List<Block> exploded = new ArrayList<>(List.of(stoneBlock, bedrockBlock));
-            listener.onBlockExplode(new BlockExplodeEvent(stoneBlock, stoneBlock.getState(), exploded, 0.0F, org.bukkit.ExplosionResult.DESTROY));
-            assertEquals(1, exploded.size());
-            assertEquals(bedrockBlock, exploded.getFirst());
-
-            reg.close();
-            assertEquals(0, service.managedCount());
-
-            // Temporary block rejects bedrock & TileState
-            assertEquals(0L, service.placeTemporary(bedrockBlock, stubBlockData("minecraft:ice"), 0L));
-            assertEquals(0L, service.placeTemporary(chestBlock, stubBlockData("minecraft:ice"), 0L));
-
-            // Overlapping temporary placements preserve the original "minecraft:stone" and monotonic tokens
-            long tok1 = service.placeTemporary(stoneBlock, stubBlockData("minecraft:ice"), 20L);
-            assertNotEquals(0L, tok1);
-            assertEquals("minecraft:ice", stateHolder.get().getAsString());
-            assertEquals(1, scheduledExpiries.size());
-
-            long tok2 = service.placeTemporary(stoneBlock, stubBlockData("minecraft:packed_ice"), 40L);
-            assertTrue(tok2 > tok1);
-            assertEquals("minecraft:packed_ice", stateHolder.get().getAsString());
-            // Old expiry task cancelled, only new expiry task remains
-            assertEquals(1, scheduledExpiries.size());
-
-            // Journal contains single original stone entry
-            List<TempBlockJournal.SavedBlock> saved = TempBlockJournal.read(journal);
-            assertEquals(1, saved.size());
-            assertEquals("minecraft:stone", saved.getFirst().blockData());
-
-            // Stale token 1 cannot prematurely restore; expiry callback for token 2 restores original stone
-            assertFalse(service.restoreByTokenForTest(worldWithBlock, 10, 64, 20, tok1));
-            assertEquals("minecraft:packed_ice", stateHolder.get().getAsString());
-            scheduledExpiries.removeFirst().run();
-            assertEquals("minecraft:stone", stateHolder.get().getAsString());
-            assertEquals(0, service.temporaryCount());
-        }
-    }
-
     private static World stubWorld(UUID uid, String name, boolean pvp) {
         return (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getUID" -> uid;
                     case "getName" -> name;
-                    case "equals" -> proxy == args[0];
-                    case "hashCode" -> uid.hashCode();
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
-    }
-
-    private static World stubWorldWithBlock(UUID uid, String name, Block block) {
-        return (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "getUID" -> uid;
-                    case "getName" -> name;
-                    case "getBlockAt" -> block;
                     case "equals" -> proxy == args[0];
                     case "hashCode" -> uid.hashCode();
                     default -> throw new UnsupportedOperationException(method.getName());
@@ -345,43 +237,5 @@ final class ProtectionAndQuotaTest {
                     case "hashCode" -> uid.hashCode();
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
-    }
-
-    private static Block stubBlock(
-            World world, int x, int y, int z, Material type, AtomicReference<BlockData> data, boolean tileState
-    ) {
-        Class<?>[] stateIfaces = tileState ? new Class<?>[]{TileState.class} : new Class<?>[]{BlockState.class};
-        BlockState state = (BlockState) Proxy.newProxyInstance(BlockState.class.getClassLoader(), stateIfaces,
-                (p, m, a) -> "equals".equals(m.getName()) ? p == a[0] : null);
-        return (Block) Proxy.newProxyInstance(Block.class.getClassLoader(), new Class<?>[]{Block.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "getWorld" -> world;
-                    case "getX" -> x;
-                    case "getY" -> y;
-                    case "getZ" -> z;
-                    case "getType" -> type;
-                    case "getState" -> state;
-                    case "getBlockData" -> data.get();
-                    case "setBlockData" -> { data.set((BlockData) args[0]); yield null; }
-                    case "equals" -> proxy == args[0];
-                    case "hashCode" -> System.identityHashCode(proxy);
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
-    }
-
-    private static BlockData stubBlockData(String asString) {
-        return (BlockData) Proxy.newProxyInstance(BlockData.class.getClassLoader(), new Class<?>[]{BlockData.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "getAsString" -> asString;
-                    case "equals" -> proxy == args[0];
-                    case "hashCode" -> asString.hashCode();
-                    case "toString" -> asString;
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
-    }
-
-    private static Plugin stubPlugin() {
-        return (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(), new Class<?>[]{Plugin.class},
-                (p, m, a) -> "getName".equals(m.getName()) ? "AetherTest" : null);
     }
 }

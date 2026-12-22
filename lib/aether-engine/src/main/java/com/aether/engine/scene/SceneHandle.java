@@ -1,5 +1,6 @@
 package com.aether.engine.scene;
 
+import com.aether.engine.particle.ParticleFx;
 import net.kyori.adventure.sound.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Player;

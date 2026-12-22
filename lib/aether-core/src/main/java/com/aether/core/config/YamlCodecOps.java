@@ -87,7 +87,11 @@ final class YamlCodecOps {
     }
 
     private static @Nullable Long parseLongOrNull(String value) {
-        try { return Long.parseLong(value); } catch (NumberFormatException ex) { return null; }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 
     private static @Nullable Double parseFiniteDoubleOrNull(String value) {
@@ -250,9 +254,7 @@ final class YamlCodecOps {
         T direct = registry.find(rawKey);
         if (direct != null) return direct;
         String norm = YamlKeyOps.normalize(rawKey);
-        for (String primary : registry.primaryKeys()) {
-            var entry = registry.findEntry(primary);
-            if (entry == null) continue;
+        for (TypeRegistry.Entry<T> entry : registry.entries()) {
             if (YamlKeyOps.normalize(entry.primaryKey()).equals(norm)) return entry.value();
             for (String alias : entry.aliases()) {
                 if (YamlKeyOps.normalize(alias).equals(norm)) return entry.value();

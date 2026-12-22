@@ -7,8 +7,6 @@ import net.minecraft.network.Connection;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -112,14 +110,5 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
     public @Nullable Connection connectionOf(UUID playerId) {
         PlayerSpatialRecord rec = records.get(playerId);
         return rec != null && !rec.disconnected ? rec.connection : null;
-    }
-
-    @Override
-    public List<UUID> trackedPlayersInWorld(UUID worldId) {
-        List<UUID> out = new ArrayList<>();
-        for (PlayerSpatialRecord rec : records.values()) {
-            if (!rec.disconnected && worldId.equals(rec.worldId)) out.add(rec.playerId);
-        }
-        return out;
     }
 }

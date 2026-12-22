@@ -2,7 +2,6 @@ package com.aether.core.config;
 
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
-import net.kyori.adventure.key.Key;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -106,20 +105,6 @@ public final class YamlSection {
         return new YamlSection(Map.of(), sourceName, fullPath(path), packedSpans, interpolated);
     }
 
-    public Map<String, YamlSection> sections(String path) {
-        YamlSection parent = path.isEmpty() ? this : section(path);
-        if (parent.isEmpty()) return Map.of();
-        Map<String, YamlSection> out = new LinkedHashMap<>();
-        for (var entry : parent.raw.entrySet()) {
-            if (entry.getValue() instanceof Map<?, ?> child) {
-                out.put(entry.getKey(), new YamlSection(
-                        normalizeMap(child), sourceName, parent.fullPath(entry.getKey()), packedSpans, interpolated
-                ));
-            }
-        }
-        return Collections.unmodifiableMap(out);
-    }
-
     /** Returns every mapping element inside a YAML sequence at {@code path} with indexed diagnostic paths. */
     public List<YamlSection> sectionList(String path) {
         Object value = resolve(path);
@@ -139,26 +124,20 @@ public final class YamlSection {
         return value != null ? value.toString() : defaultValue;
     }
 
-    public String requireString(String path) {
-        Object value = resolve(path);
-        if (value == null || value.toString().isBlank()) {
-            throw new IllegalArgumentException(spanOf(path).format()
-                    + " (" + fullPath(path) + "): Missing required config string");
-        }
-        return value.toString();
+    public int intValue(String path, int def) {
+        Number n = numberOrNull(resolve(path));
+        return n != null ? n.intValue() : def;
     }
 
-    /** Parses an Adventure {@link Key} (defaults to {@code minecraft:} if no namespace is present). */
-    public @Nullable Key keyValue(String path, @Nullable Key defaultValue) {
-        Object value = resolve(path);
-        if (value == null) return defaultValue;
-        String rawText = value.toString().strip();
-        return rawText.isEmpty() ? defaultValue : Key.key(rawText);
+    public long longValue(String path, long def) {
+        Number n = numberOrNull(resolve(path));
+        return n != null ? n.longValue() : def;
     }
 
-    public int intValue(String path, int def) { Number n = numberOrNull(resolve(path)); return n != null ? n.intValue() : def; }
-    public long longValue(String path, long def) { Number n = numberOrNull(resolve(path)); return n != null ? n.longValue() : def; }
-    public double doubleValue(String path, double def) { Number n = numberOrNull(resolve(path)); return n != null ? n.doubleValue() : def; }
+    public double doubleValue(String path, double def) {
+        Number n = numberOrNull(resolve(path));
+        return n != null ? n.doubleValue() : def;
+    }
 
     public boolean boolValue(String path, boolean defaultValue) {
         Object value = resolve(path);
@@ -188,28 +167,6 @@ public final class YamlSection {
         Map<String, List<String>> out = new LinkedHashMap<>();
         flattenListsInto("", raw, out);
         return Collections.unmodifiableMap(out);
-    }
-
-    int strictInt(String path) {
-        long val = strictLong(path);
-        if (val < Integer.MIN_VALUE || val > Integer.MAX_VALUE) throw new NumberFormatException("Out of int range: " + val);
-        return (int) val;
-    }
-
-    long strictLong(String path) {
-        Object value = resolve(path);
-        if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
-            return ((Number) value).longValue();
-        }
-        if (value instanceof String str && !str.isBlank()) return Long.parseLong(str.strip());
-        throw new NumberFormatException(String.valueOf(value));
-    }
-
-    double strictDouble(String path) {
-        Object value = resolve(path);
-        if (value instanceof Number num) return num.doubleValue();
-        if (value instanceof String str && !str.isBlank()) return Double.parseDouble(str.strip());
-        throw new NumberFormatException(String.valueOf(value));
     }
 
     static Map<String, Object> normalizeMap(Map<?, ?> source) {

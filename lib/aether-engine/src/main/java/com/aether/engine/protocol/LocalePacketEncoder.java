@@ -149,13 +149,23 @@ final class LocalePacketEncoder {
             Connection conn = targets.get(i);
             if (!PreEncodedPacket.isPlayReady(conn)) continue;
             Locale loc = localeOf(conn);
-            if (readyCount == 0) { sole = conn; firstLocale = loc; }
-            else if (uniform && !Objects.equals(firstLocale, loc)) uniform = false;
+            if (readyCount == 0) {
+                sole = conn;
+                firstLocale = loc;
+            } else if (uniform && !Objects.equals(firstLocale, loc)) {
+                uniform = false;
+            }
             readyCount++;
         }
         if (readyCount == 0) return true;
-        if (readyCount == 1) { soleFallback.accept(Objects.requireNonNull(sole)); return true; }
-        if (uniform) { emitter.emit(firstLocale, targets); return true; }
+        if (readyCount == 1) {
+            soleFallback.accept(Objects.requireNonNull(sole));
+            return true;
+        }
+        if (uniform) {
+            emitter.emit(firstLocale, targets);
+            return true;
+        }
         dispatchGrouped(targets, soleFallback, emitter);
         return true;
     }

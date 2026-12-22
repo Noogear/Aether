@@ -25,8 +25,13 @@ import java.util.function.BiFunction;
 @ThreadSafe
 public final class CompiledNamespace {
 
+    /** Resolver for an exact placeholder route taking an optional player subject. */
     @FunctionalInterface public interface ValueResolver { @Nullable String resolve(@Nullable OfflinePlayer player); }
+
+    /** Resolver for a prefix-matched placeholder route receiving the unmatched suffix parameter. */
     @FunctionalInterface public interface ParamValueResolver { @Nullable String resolve(@Nullable OfflinePlayer player, String suffix); }
+
+    /** Resolver for a relational placeholder route comparing two online players. */
     @FunctionalInterface public interface RelationalValueResolver { @Nullable String resolve(Player first, Player second); }
 
     /** Direct-invoke compiled route handle pinned inside {@link CompiledPlaceholderTemplate.CompiledToken}. */
@@ -127,6 +132,7 @@ public final class CompiledNamespace {
         return input;
     }
 
+    /** Fluent builder for registering exact, prefix, relational, and fallback placeholder routes. */
     public static final class Builder {
         private final String namespace;
         private String author = "Aether";

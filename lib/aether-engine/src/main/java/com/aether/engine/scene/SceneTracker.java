@@ -32,14 +32,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @ThreadSafe
 final class SceneTracker implements PlayerPacketObserver {
 
-    private static final int DEFAULT_SCAN_CHUNK_RADIUS = 3;
-    private static final int MAX_SCAN_CHUNK_RADIUS = 10;
-
     private final SceneDelivery delivery;
     private final SpatialTrackAccess spatial;
     private final ShardedEventLoopGroup loops;
     private final ChunkBucketGrid<ManagedScene> grid = new ChunkBucketGrid<>();
-    private final Map<UUID, RadiusHistogram> worldRadii = new ConcurrentHashMap<>();
+    private final Map<UUID, SceneRadiusHistogram> worldRadii = new ConcurrentHashMap<>();
     private final Map<UUID, ViewerVisibility> viewerStates = new ConcurrentHashMap<>();
 
     SceneTracker(SceneDelivery delivery, SpatialTrackAccess spatial) {
@@ -49,14 +46,15 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     void addScene(ManagedScene scene) {
-        worldRadii.computeIfAbsent(scene.worldId(), ignored -> new RadiusHistogram()).increment(chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
+        worldRadii.computeIfAbsent(scene.worldId(), ignored -> new SceneRadiusHistogram())
+                .increment(SceneRadiusHistogram.chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
         grid.add(scene.worldId(), scene.chunkKey(), scene);
     }
 
     void removeScene(ManagedScene scene) {
         grid.remove(scene.worldId(), scene.chunkKey(), scene);
-        RadiusHistogram hist = worldRadii.get(scene.worldId());
-        if (hist != null) hist.decrement(chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
+        SceneRadiusHistogram hist = worldRadii.get(scene.worldId());
+        if (hist != null) hist.decrement(SceneRadiusHistogram.chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
     }
 
     void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) {
@@ -72,7 +70,10 @@ final class SceneTracker implements PlayerPacketObserver {
         if (!spatial.isTracked(playerId)) return;
         ViewerVisibility state = viewerState(playerId);
         state.visibleScenes.add(scene);
-        if (!spatial.isTracked(playerId)) { state.visibleScenes.remove(scene); viewerStates.remove(playerId, state); }
+        if (!spatial.isTracked(playerId)) {
+            state.visibleScenes.remove(scene);
+            viewerStates.remove(playerId, state);
+        }
     }
 
     void unrecordVisibleScene(UUID playerId, ManagedScene scene) {
@@ -114,7 +115,10 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     private void detachAllVisible(UUID playerId, ViewerVisibility state) {
-        for (ManagedScene scene : state.visibleScenes) { state.visibleScenes.remove(scene); scene.viewers().remove(playerId); }
+        for (ManagedScene scene : state.visibleScenes) {
+            state.visibleScenes.remove(scene);
+            scene.viewers().remove(playerId);
+        }
     }
 
     private void handleChunkSent(UUID playerId, UUID worldId, long chunkKey) {
@@ -276,24 +280,10 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     private ViewerVisibility viewerState(UUID playerId) { return viewerStates.computeIfAbsent(playerId, ignored -> new ViewerVisibility()); }
-    private static int chunkRadiusOf(double r) { return Math.min(MAX_SCAN_CHUNK_RADIUS, Math.max(DEFAULT_SCAN_CHUNK_RADIUS, ((int) Math.ceil(r / 16.0D)) + 1)); }
-    private int scanChunkRadiusFor(UUID worldId) {
-        RadiusHistogram h = worldRadii.get(worldId);
-        return h != null ? h.maxRadius : DEFAULT_SCAN_CHUNK_RADIUS;
-    }
 
-    private static final class RadiusHistogram {
-        private final int[] counts = new int[MAX_SCAN_CHUNK_RADIUS + 1];
-        volatile int maxRadius = DEFAULT_SCAN_CHUNK_RADIUS;
-        synchronized void increment(int r) { counts[r]++; if (r > maxRadius) maxRadius = r; }
-        synchronized void decrement(int r) {
-            if (counts[r] > 0) counts[r]--;
-            if (r == maxRadius && counts[r] == 0) {
-                int next = DEFAULT_SCAN_CHUNK_RADIUS;
-                for (int i = MAX_SCAN_CHUNK_RADIUS; i > DEFAULT_SCAN_CHUNK_RADIUS; i--) { if (counts[i] > 0) { next = i; break; } }
-                maxRadius = next;
-            }
-        }
+    private int scanChunkRadiusFor(UUID worldId) {
+        SceneRadiusHistogram h = worldRadii.get(worldId);
+        return h != null ? h.maxRadius() : SceneRadiusHistogram.DEFAULT_SCAN_CHUNK_RADIUS;
     }
 
     private static final class ViewerVisibility {

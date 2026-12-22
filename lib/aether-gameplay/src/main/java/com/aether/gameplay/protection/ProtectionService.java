@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Multi-provider spatial protection coordinator with deterministic priority ordering:
@@ -36,26 +37,47 @@ public final class ProtectionService implements AutoCloseable {
     }
 
     private record ProviderEntry(ProtectionProvider provider, ProtectionVerdict allowVerdict) {}
-    private record VerdictKey(UUID playerId, UUID worldId, long packedBlock, ProtectionAction action) {}
+    private record VerdictKey(UUID playerId, long epoch, UUID worldId, long packedBlock, ProtectionAction action) {}
 
     private final TypeRegistry<ProviderEntry> providers = new TypeRegistry<>();
     private final Cache<VerdictKey, ProtectionVerdict> probeCache;
+    private final Cache<UUID, Long> playerInvalidations;
+    private final AtomicLong invalidationSeq = new AtomicLong();
     private final boolean eventProbeEnabled;
+    private final @Nullable ProtectionProbe ownedProbe;
     private final ProbeRunner probeRunner;
 
     public ProtectionService(boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries) {
-        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, ProtectionProbe::probe);
+        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, new ProtectionProbe());
+    }
+
+    private ProtectionService(
+            boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries, ProtectionProbe probe
+    ) {
+        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, probe, probe::probe);
     }
 
     ProtectionService(
             boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries, ProbeRunner probeRunner
     ) {
+        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, null, probeRunner);
+    }
+
+    private ProtectionService(
+            boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries,
+            @Nullable ProtectionProbe ownedProbe, ProbeRunner probeRunner
+    ) {
         Objects.requireNonNull(probeCacheTtl, "probeCacheTtl");
         this.eventProbeEnabled = eventProbeEnabled;
+        this.ownedProbe = ownedProbe;
         this.probeRunner = Objects.requireNonNull(probeRunner, "probeRunner");
         this.probeCache = Caffeine.newBuilder()
                 .maximumSize(Math.max(256, probeCacheMaxEntries))
                 .expireAfterWrite(probeCacheTtl)
+                .build();
+        this.playerInvalidations = Caffeine.newBuilder()
+                .maximumSize(Math.max(256, probeCacheMaxEntries))
+                .expireAfterWrite(probeCacheTtl.multipliedBy(2))
                 .build();
     }
 
@@ -107,18 +129,24 @@ public final class ProtectionService implements AutoCloseable {
         return evaluate(playerId, null, world, blockX, blockY, blockZ, action);
     }
 
-    /** Immediately clears cached synthetic event probe verdicts for {@code playerId}. */
+    /** Immediately invalidates cached synthetic event probe verdicts for {@code playerId} in O(1). */
     public void invalidatePlayer(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
-        probeCache.asMap().keySet().removeIf(k -> k.playerId().equals(playerId));
+        playerInvalidations.put(playerId, invalidationSeq.incrementAndGet());
     }
 
-    public void invalidateAll() { probeCache.invalidateAll(); }
+    public void invalidateAll() {
+        probeCache.invalidateAll();
+        playerInvalidations.invalidateAll();
+        if (ownedProbe != null) ownedProbe.clearCache();
+    }
 
     @Override
     public void close() {
         providers.clear();
         probeCache.invalidateAll();
+        playerInvalidations.invalidateAll();
+        if (ownedProbe != null) ownedProbe.clearCache();
     }
 
     private ProtectionVerdict evaluate(
@@ -146,7 +174,9 @@ public final class ProtectionService implements AutoCloseable {
     private ProtectionVerdict evaluateProbeCached(
             UUID playerId, Player onlinePlayer, World world, int x, int y, int z, ProtectionAction action
     ) {
-        VerdictKey key = new VerdictKey(playerId, world.getUID(), PackedPos.packBlock(x, y, z), action);
+        Long epochObj = playerInvalidations.getIfPresent(playerId);
+        long epoch = epochObj != null ? epochObj : 0L;
+        VerdictKey key = new VerdictKey(playerId, epoch, world.getUID(), PackedPos.packBlock(x, y, z), action);
         ProtectionVerdict cached = probeCache.getIfPresent(key);
         if (cached != null) return cached;
         ProtectionVerdict probed = probeRunner.probe(onlinePlayer, world, x, y, z, action);

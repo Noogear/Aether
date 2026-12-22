@@ -11,9 +11,6 @@ public record YamlLoadOptions(ConfigInterpolator interpolator, boolean trackSpan
     /** Raw parse with 1-based line/column tracking enabled and interpolation disabled. */
     public static final YamlLoadOptions DEFAULT = new YamlLoadOptions(ConfigInterpolator.DISABLED, true);
 
-    /** Standard config parse with environment interpolation and 1-based line/column tracking enabled. */
-    public static final YamlLoadOptions WITH_ENV = new YamlLoadOptions(ConfigInterpolator.ENV, true);
-
     /** Maximum-throughput raw parse skipping AST span table construction. */
     public static final YamlLoadOptions FAST_NO_SPANS = new YamlLoadOptions(ConfigInterpolator.DISABLED, false);
 

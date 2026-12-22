@@ -3,6 +3,7 @@ package com.aether.engine.protocol;
 import ca.spottedleaf.concurrentutil.map.concurrent.ints.ConcurrentChainedInt2ObjectHashTable;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
@@ -26,6 +27,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -45,7 +47,7 @@ import java.util.function.Consumer;
  * {@link IngressDuplexHandler}.
  */
 @ThreadSafe
-public final class ProtocolIngress implements Listener, AutoCloseable {
+public final class ProtocolIngress implements AutoCloseable {
 
     private static final String HANDLER_NAME = "aether_protocol_ingress";
     private static final Key LISTENER_KEY = Key.key("aether", "protocol_ingress");
@@ -56,6 +58,7 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
     private final Map<UUID, Connection> connections = new ConcurrentHashMap<>();
     private final ChannelGroup installedChannels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     private final AtomicBoolean channelListenerInstalled = new AtomicBoolean(false);
+    private final LifecycleListener lifecycleListener = new LifecycleListener();
     private volatile @Nullable PlayerPacketObserver packetObserver;
 
     public ProtocolIngress(ShardedEventLoopGroup loops) {
@@ -161,19 +164,11 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
         return connections.get(playerId);
     }
 
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onPlayerJoin(PlayerJoinEvent event) {
-        attachPlayer(event.getPlayer());
-    }
-
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
-        attachPlayer(event.getPlayer());
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerQuit(PlayerQuitEvent event) {
-        detachPlayer(event.getPlayer().getUniqueId());
+    /** Registers Bukkit join/world-change/quit lifecycle hooks for this ingress; close handle to unregister. */
+    public Registration registerEvents(Plugin owner) {
+        Objects.requireNonNull(owner, "owner");
+        owner.getServer().getPluginManager().registerEvents(lifecycleListener, owner);
+        return () -> HandlerList.unregisterAll(lifecycleListener);
     }
 
     @Override
@@ -182,7 +177,7 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
             ChannelInitializeListenerHolder.removeListener(LISTENER_KEY);
         }
         packetObserver = null;
-        HandlerList.unregisterAll(this);
+        HandlerList.unregisterAll(lifecycleListener);
         for (Channel channel : installedChannels) {
             removeHandlerFromChannel(channel);
         }
@@ -253,5 +248,16 @@ public final class ProtocolIngress implements Listener, AutoCloseable {
             var pipeline = channel.pipeline();
             if (pipeline.get(HANDLER_NAME) != null) pipeline.remove(HANDLER_NAME);
         });
+    }
+
+    private final class LifecycleListener implements Listener {
+        @EventHandler(priority = EventPriority.LOWEST)
+        public void onPlayerJoin(PlayerJoinEvent event) { attachPlayer(event.getPlayer()); }
+
+        @EventHandler(priority = EventPriority.LOWEST)
+        public void onPlayerChangedWorld(PlayerChangedWorldEvent event) { attachPlayer(event.getPlayer()); }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onPlayerQuit(PlayerQuitEvent event) { detachPlayer(event.getPlayer().getUniqueId()); }
     }
 }

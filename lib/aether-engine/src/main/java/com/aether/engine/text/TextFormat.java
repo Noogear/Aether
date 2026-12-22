@@ -2,7 +2,6 @@ package com.aether.engine.text;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextColor;
-import net.kyori.adventure.text.minimessage.MiniMessage;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -13,7 +12,10 @@ import java.util.Objects;
  */
 public final class TextFormat {
 
+    /** Suffix scheme used by {@link #formatCompact(double, CompactStyle, int)}. */
     public enum CompactStyle { WESTERN, CJK }
+
+    /** Output format used by {@link #formatDuration(Duration, DurationStyle)}. */
     public enum DurationStyle { SHORT, COLON }
 
     private static final String[] WESTERN_SUFFIXES = {"", "K", "M", "B", "T", "Qa", "Qi"};
@@ -171,11 +173,6 @@ public final class TextFormat {
                 .append(Component.text(repeatChar(filledChar, filled), filledColor))
                 .append(Component.text(repeatChar(emptyChar, empty), emptyColor))
                 .build();
-    }
-
-    /** Returns the shared safe-user {@link MiniMessage} whitelist (colors, gradients, basic styles only). */
-    public static MiniMessage safeUserMiniMessage() {
-        return SafeMiniMessage.forProfile(SafeMiniMessage.SafeProfile.SAFE_USER);
     }
 
     private static String formatFixedTrimmed(double abs, int decimals) {

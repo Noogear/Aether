@@ -1,5 +1,6 @@
 package com.aether.core.config;
 
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
@@ -44,9 +45,23 @@ final class YamlInheritanceTest {
         assertEquals("smoothstep", merged.string("motion.easing", ""));
         assertEquals(List.of("c"), merged.stringList("tags"));
         assertTrue(merged.boolValue("extra", false));
-        // Unmodified nested map is structurally shared rather than copied
+        // Unmodified nested map is structurally shared rather than copied; parent spans are preserved!
         assertSame(base.rawValue("unchanged"), merged.rawValue("unchanged"));
         assertEquals("child.yml", merged.sourceName());
+        assertEquals(1, merged.spanOf("duration").line());
+        assertEquals(4, merged.spanOf("motion.easing").line());
+
+        // Adaptive key rename preserves nested base spans; depth > 64 throws IllegalArgumentException
+        YamlSection renamedBase = YamlLoader.parseString("b.yml", "attack_stats:\n  min_dmg: 5\n", YamlLoadOptions.DEFAULT, null);
+        YamlSection renamedOver = YamlLoader.parseString("o.yml", "attack-stats:\n  max_dmg: 9\n", YamlLoadOptions.DEFAULT, null);
+        YamlSection renamedMerged = YamlInheritance.deepMerge(renamedBase, renamedOver);
+        assertEquals(5, renamedMerged.intValue("attack-stats.min_dmg", 0));
+        assertEquals(2, renamedMerged.spanOf("attack-stats.min_dmg").line());
+
+        Map<String, Object> deepMap = Map.of("leaf", 1);
+        for (int i = 0; i < 66; i++) deepMap = Map.of("n" + i, deepMap);
+        YamlSection deepSec = new YamlSection(deepMap, "deep.yml", "", Object2LongMaps.emptyMap(), false);
+        assertThrows(IllegalArgumentException.class, () -> YamlInheritance.deepMerge(deepSec, deepSec));
     }
 
     @Test

@@ -238,11 +238,19 @@ public final class AetherScheduler {
     }
 
     private static void runOneShotBody(Runnable task, AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
-        try { task.run(); } finally { detachOneShot(ref, finished); }
+        try {
+            task.run();
+        } finally {
+            detachOneShot(ref, finished);
+        }
     }
 
     private static void runOneShotRetired(@Nullable Runnable retired, AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
-        try { if (retired != null) retired.run(); } finally { detachOneShot(ref, finished); }
+        try {
+            if (retired != null) retired.run();
+        } finally {
+            detachOneShot(ref, finished);
+        }
     }
 
     private static void detachOneShot(AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {

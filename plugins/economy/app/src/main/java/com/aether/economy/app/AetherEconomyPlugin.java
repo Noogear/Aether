@@ -9,11 +9,13 @@ import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.text.MessageCatalog;
+import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
-import com.aether.gameplay.hook.VaultHook;
+import com.aether.gameplay.economy.VaultHook;
 import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
 import net.kyori.adventure.key.Key;
+import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -67,13 +69,29 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             this.ledger = startLedger(ctx, config);
             publishService(EconomyLedgerService.class, ledger);
             publishService(EconomyReportService.class, ledger);
-            VaultHook.installIfPresent(AetherEconomyPlugin.this, ledger, ctx.scope());
+            VaultHook.install(AetherEconomyPlugin.this, ledger, ctx.scope());
 
-            scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPending);
-            new EconomyCommandHandler(AetherEconomyPlugin.this, config, ledger, ledger, messages).registerAll();
+            scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPendingAsync);
+            registerCommands(config, ledger, messages);
 
             getSLF4JLogger().info("AetherEconomy V3 enabled ({} currencies, primary={})",
                     config.get().currencies().all().size(), config.get().currencies().primaryVault().id().code());
+        }
+
+        private void registerCommands(
+                ConfigHandle<EconomyConfig> config,
+                MemoryBackedLedger activeLedger,
+                MessageCatalog messages
+        ) {
+            EconomyCommandSupport cmdSupport = new EconomyCommandSupport(
+                    AetherEconomyPlugin.this, activeLedger, activeLedger, messages
+            );
+            EconomyPlayerCommands playerCommands = new EconomyPlayerCommands(config, cmdSupport);
+            EconomyAdminCommands adminCommands = new EconomyAdminCommands(cmdSupport);
+            AetherBrigadier.register(AetherEconomyPlugin.this, commands -> {
+                playerCommands.register(commands);
+                adminCommands.register(commands);
+            });
         }
 
         private MemoryBackedLedger startLedger(ComponentContext ctx, ConfigHandle<EconomyConfig> config) {
@@ -119,7 +137,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         public void onConnectionClose(PlayerConnectionCloseEvent event) {
             MemoryBackedLedger active = this.ledger;
             UUID id = event.getPlayerUniqueId();
-            if (active != null && (org.bukkit.Bukkit.getServer() == null || org.bukkit.Bukkit.getPlayer(id) == null)) {
+            if (active != null && (Bukkit.getServer() == null || Bukkit.getPlayer(id) == null)) {
                 active.onPlayerQuit(id);
             }
         }

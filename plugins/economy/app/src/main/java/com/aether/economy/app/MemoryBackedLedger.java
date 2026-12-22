@@ -21,17 +21,18 @@ import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -51,7 +52,8 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     private final AccountStripes stripes = new AccountStripes();
     private final AtomicReference<@Nullable LedgerRoutingPolicy> routingPolicy = new AtomicReference<>();
 
-    private final Set<UUID> onlinePlayers = ConcurrentHashMap.newKeySet();
+    private final AtomicLong sessionSeq = new AtomicLong();
+    private final ConcurrentHashMap<AccountId, Long> onlineGenerations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<BalanceKey, Long> onlineBalances = new ConcurrentHashMap<>();
     private final Cache<BalanceKey, Long> coldBalances = Caffeine.newBuilder()
             .maximumSize(50_000)
@@ -82,18 +84,27 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) { return caches.totalSupply(currency); }
     @Override public void close() { batcher.close(); }
     void flushPending() { batcher.flushNow(); }
-    boolean isOnlineLoaded(UUID playerId) { return onlinePlayers.contains(playerId); }
+    void flushPendingAsync() { batcher.flushAsync(); }
+    boolean isOnlineLoaded(UUID playerId) { return onlineGenerations.containsKey(AccountId.player(playerId)); }
 
-    /** Preloads an online player's balances into the hot map under the account's stripe lock to prevent join/quit races. */
+    /** Preloads an online player's balances into the hot map under the account's stripe lock with generation fencing. */
     void onPlayerJoin(UUID playerId, String playerName) {
-        onlinePlayers.add(playerId);
         AccountId account = AccountId.player(playerId);
-        Map<CurrencyId, Long> loaded = persistence.loadPlayerBalances(playerId);
-        LoadedPref pref = persistence.loadPlayerPref(playerId);
         int stripe = stripes.stripeOf(account);
+        long generation;
         stripes.lockSingle(stripe);
         try {
-            if (!onlinePlayers.contains(playerId)) return;
+            generation = sessionSeq.incrementAndGet();
+            onlineGenerations.put(account, generation);
+        } finally {
+            stripes.unlockSingle(stripe);
+        }
+        Object2LongMap<CurrencyId> loaded = persistence.loadPlayerBalances(playerId);
+        LoadedPref pref = persistence.loadPlayerPref(playerId);
+        stripes.lockSingle(stripe);
+        try {
+            Long active = onlineGenerations.get(account);
+            if (active == null || active.longValue() != generation) return;
             for (CurrencySpec spec : currencies().all()) {
                 BalanceKey key = new BalanceKey(account, spec.id());
                 Long cold = coldBalances.getIfPresent(key);
@@ -113,7 +124,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         int stripe = stripes.stripeOf(account);
         stripes.lockSingle(stripe);
         try {
-            onlinePlayers.remove(playerId);
+            onlineGenerations.remove(account);
             for (CurrencySpec spec : currencies().all()) {
                 BalanceKey key = new BalanceKey(account, spec.id());
                 Long value = onlineBalances.remove(key);
@@ -185,7 +196,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     }
 
     private TransferResult applyLockedTransfer(LedgerTransfer transfer) {
-        Map<BalanceKey, Long> staged = new LinkedHashMap<>(transfer.legs().size());
+        Object2LongLinkedOpenHashMap<BalanceKey> staged = new Object2LongLinkedOpenHashMap<>(transfer.legs().size());
         for (LedgerTransfer.Leg leg : transfer.legs()) {
             TransferResult.Rejected err = stageLeg(transfer.txId(), leg, staged);
             if (err != null) return err;
@@ -193,12 +204,14 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         return commitStagedTransfer(transfer, staged);
     }
 
-    private TransferResult.@Nullable Rejected stageLeg(UUID txId, LedgerTransfer.Leg leg, Map<BalanceKey, Long> staged) {
+    private TransferResult.@Nullable Rejected stageLeg(
+            UUID txId, LedgerTransfer.Leg leg, Object2LongLinkedOpenHashMap<BalanceKey> staged
+    ) {
         if (currencies().find(leg.currency()) == null) {
             return new TransferResult.Rejected(txId, EconomyError.UNKNOWN_CURRENCY, leg.currency().code());
         }
         BalanceKey key = new BalanceKey(leg.account(), leg.currency());
-        long base = staged.containsKey(key) ? staged.get(key) : balanceMinor(leg.account(), leg.currency());
+        long base = staged.containsKey(key) ? staged.getLong(key) : balanceMinor(leg.account(), leg.currency());
         long next;
         try {
             next = Math.addExact(base, leg.deltaMinor());
@@ -215,19 +228,23 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         return null;
     }
 
-    private TransferResult commitStagedTransfer(LedgerTransfer transfer, Map<BalanceKey, Long> staged) {
+    private TransferResult commitStagedTransfer(
+            LedgerTransfer transfer, Object2LongLinkedOpenHashMap<BalanceKey> staged
+    ) {
         long now = System.currentTimeMillis();
-        Map<AccountId, Long> postBalances = new LinkedHashMap<>(staged.size());
-        for (var entry : staged.entrySet()) {
-            storeBalance(entry.getKey(), entry.getValue());
-            postBalances.put(entry.getKey().account(), entry.getValue());
-            batcher.enqueue(new BalanceWrite(entry.getKey().account(), entry.getKey().currency(), entry.getValue(), now));
+        Object2LongLinkedOpenHashMap<AccountId> postBalances = new Object2LongLinkedOpenHashMap<>(staged.size());
+        for (var entry : staged.object2LongEntrySet()) {
+            BalanceKey key = entry.getKey();
+            long value = entry.getLongValue();
+            storeBalance(key, value);
+            postBalances.put(key.account(), value);
+            batcher.enqueue(new BalanceWrite(key.account(), key.currency(), value, now));
         }
         EconomyReportService.TxMeta meta = new EconomyReportService.TxMeta(
                 transfer.txId(), now, transfer.channel(), transfer.actorId(), transfer.note()
         );
         for (LedgerTransfer.Leg leg : transfer.legs()) {
-            long after = staged.get(new BalanceKey(leg.account(), leg.currency()));
+            long after = staged.getLong(new BalanceKey(leg.account(), leg.currency()));
             batcher.enqueue(new AuditWrite(meta, leg.account(), leg.currency(), leg.deltaMinor(), after));
         }
         batcher.enqueue(new IdempotencyWrite(transfer.txId(), postBalances, now));
@@ -237,7 +254,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     }
 
     private void storeBalance(BalanceKey key, long value) {
-        if (key.account().type() == AccountId.Type.PLAYER && onlinePlayers.contains(UUID.fromString(key.account().ownerKey()))) {
+        if (key.account().type() == AccountId.Type.PLAYER && onlineGenerations.containsKey(key.account())) {
             onlineBalances.put(key, value);
         } else {
             coldBalances.put(key, value);

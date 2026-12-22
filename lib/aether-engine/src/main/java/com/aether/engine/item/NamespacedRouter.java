@@ -58,11 +58,6 @@ final class NamespacedRouter<P> {
         return providers.find(namespacedId.substring(0, sep));
     }
 
-    @Nullable P findProvider(String namespacedId) {
-        int sep = separator(namespacedId);
-        return sep < 0 ? null : providers.find(namespacedId.substring(0, sep));
-    }
-
     boolean hasPrefix(@Nullable String namespacedId) {
         if (namespacedId == null) return false;
         int sep = separator(namespacedId);

@@ -3,6 +3,7 @@ package com.aether.engine.scene;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
+import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.spatial.PlayerSpatialService;
 import net.kyori.adventure.key.Key;

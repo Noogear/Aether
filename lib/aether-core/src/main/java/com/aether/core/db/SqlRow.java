@@ -55,6 +55,50 @@ public final class SqlRow {
         }
     }
 
+    public boolean getBoolean(int index) {
+        try {
+            return rs.getBoolean(index);
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException(ex);
+        }
+    }
+
+    public @Nullable Integer nullableInt(int index) {
+        try {
+            int val = rs.getInt(index);
+            return rs.wasNull() ? null : val;
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException(ex);
+        }
+    }
+
+    public @Nullable Long nullableLong(int index) {
+        try {
+            long val = rs.getLong(index);
+            return rs.wasNull() ? null : val;
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException(ex);
+        }
+    }
+
+    public @Nullable Double nullableDouble(int index) {
+        try {
+            double val = rs.getDouble(index);
+            return rs.wasNull() ? null : val;
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException(ex);
+        }
+    }
+
+    public @Nullable Boolean nullableBoolean(int index) {
+        try {
+            boolean val = rs.getBoolean(index);
+            return rs.wasNull() ? null : val;
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException(ex);
+        }
+    }
+
     public byte @Nullable [] getBytes(int index) {
         try {
             return rs.getBytes(index);

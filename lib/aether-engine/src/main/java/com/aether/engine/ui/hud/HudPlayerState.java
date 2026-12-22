@@ -115,7 +115,10 @@ final class HudPlayerState {
     synchronized void tick(long now, int maxVisible) {
         Component action = computeActionBar(now);
         List<BossBar> expiredHides = evictExpiredBossBars(now);
-        if (expiredHides.isEmpty()) { enqueueAction(action); return; }
+        if (expiredHides.isEmpty()) {
+            enqueueAction(action);
+            return;
+        }
         HudDiff bossDiff = reconcileBossBars(now, maxVisible, expiredHides);
         enqueueDiff(new HudDiff(action, bossDiff.barsToHide(), bossDiff.barsToApply()));
     }
@@ -144,7 +147,10 @@ final class HudPlayerState {
         try {
             for (;;) {
                 HudDiff next = pollPending();
-                if (next != null) { applyDiff(sink, playerId, next); continue; }
+                if (next != null) {
+                    applyDiff(sink, playerId, next);
+                    continue;
+                }
                 draining.set(false);
                 if (!hasPending() || !draining.compareAndSet(false, true)) return;
             }
@@ -183,7 +189,8 @@ final class HudPlayerState {
         ActionLayer winner = pickActionWinner();
         if (winner == null) {
             if (activeActionKey == null) return null;
-            activeActionKey = null; activeActionMessage = null;
+            activeActionKey = null;
+            activeActionMessage = null;
             return Component.empty();
         }
         boolean changed = !winner.key.equals(activeActionKey) || !winner.message.equals(activeActionMessage);

@@ -152,7 +152,7 @@ final class SceneEngineTest {
         rawLeather.set(DataComponents.CUSTOM_DATA, CustomData.of(secretTag));
         rawLeather.set(DataComponents.DYED_COLOR, new DyedItemColor(0xFF3366));
         rawLeather.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, Boolean.TRUE);
-        net.minecraft.world.item.ItemStack stripped = SceneMetadataDiff.stripVisualItem(rawLeather);
+        net.minecraft.world.item.ItemStack stripped = SceneMetadataCodec.stripVisualItem(rawLeather);
         assertNull(stripped.get(DataComponents.CUSTOM_DATA));
         assertEquals(new DyedItemColor(0xFF3366), stripped.get(DataComponents.DYED_COLOR));
         assertEquals(Boolean.TRUE, stripped.get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE));

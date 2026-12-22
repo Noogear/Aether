@@ -25,12 +25,6 @@ public final class ConfigInterpolator {
     /** Standard environment variable interpolator ({@link System#getenv(String)}), failing on missing vars without defaults. */
     public static final ConfigInterpolator ENV = new ConfigInterpolator(System::getenv, true);
 
-    /** Checks {@link System#getenv(String)} first, then {@link System#getProperty(String)}. */
-    public static final ConfigInterpolator ENV_AND_SYSTEM = new ConfigInterpolator(key -> {
-        String env = System.getenv(key);
-        return env != null ? env : System.getProperty(key);
-    }, true);
-
     @FunctionalInterface
     private interface SpanLookup {
         @Nullable SourceSpan at(String path);
@@ -163,7 +157,10 @@ public final class ConfigInterpolator {
             }
             if (input.charAt(i) == '$' && i + 1 < len && input.charAt(i + 1) == '{') {
                 int close = findMatchingBrace(input, i + 2);
-                if (close < 0) { out.append(input.substring(i)); break; }
+                if (close < 0) {
+                    out.append(input.substring(i));
+                    break;
+                }
                 if (touched != null) touched[0] = true;
                 out.append(evaluatePlaceholder(input.substring(i + 2, close), span, path, diagnostics, touched, depth));
                 i = close + 1;
@@ -199,8 +196,12 @@ public final class ConfigInterpolator {
         int depth = 1;
         for (int i = from, n = text.length(); i < n; i++) {
             char c = text.charAt(i);
-            if (c == '$' && i + 1 < n && text.charAt(i + 1) == '{') { depth++; i++; }
-            else if (c == '}' && --depth == 0) return i;
+            if (c == '$' && i + 1 < n && text.charAt(i + 1) == '{') {
+                depth++;
+                i++;
+            } else if (c == '}' && --depth == 0) {
+                return i;
+            }
         }
         return -1;
     }
@@ -209,9 +210,14 @@ public final class ConfigInterpolator {
         int depth = 0;
         for (int i = 0, n = expr.length(); i < n; i++) {
             char c = expr.charAt(i);
-            if (c == '$' && i + 1 < n && expr.charAt(i + 1) == '{') { depth++; i++; }
-            else if (c == '}' && depth > 0) depth--;
-            else if (c == ':' && depth == 0) return i;
+            if (c == '$' && i + 1 < n && expr.charAt(i + 1) == '{') {
+                depth++;
+                i++;
+            } else if (c == '}' && depth > 0) {
+                depth--;
+            } else if (c == ':' && depth == 0) {
+                return i;
+            }
         }
         return -1;
     }

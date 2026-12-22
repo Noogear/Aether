@@ -32,6 +32,7 @@ public final class PlaceholderService implements AutoCloseable {
 
     private final ConcurrentHashMap<String, CompiledNamespace> localNamespaces = new ConcurrentHashMap<>();
     private final AtomicReference<@Nullable PlaceholderBackend> backendRef = new AtomicReference<>();
+    private final Object backendSwitchLock = new Object();
     private final AtomicLong structureGeneration = new AtomicLong(1L);
     private final AtomicLong mutationEpoch = new AtomicLong(1L);
     private final Cache<String, CompiledPlaceholderTemplate> templateCache = Caffeine.newBuilder()
@@ -70,12 +71,19 @@ public final class PlaceholderService implements AutoCloseable {
 
     /** Installs or clears the external {@link PlaceholderBackend}, syncing all registered local namespaces. */
     public void setBackend(@Nullable PlaceholderBackend backend) {
-        PlaceholderBackend previous = backendRef.getAndSet(backend);
-        if (previous == backend) return;
+        PlaceholderBackend previous;
+        synchronized (backendSwitchLock) {
+            previous = backendRef.get();
+            if (previous == backend) return;
+            long prevGen = previous != null ? Math.max(0L, previous.generation()) : 0L;
+            long delta = prevGen + 1L;
+            structureGeneration.addAndGet(delta);
+            mutationEpoch.addAndGet(delta);
+            backendRef.set(backend);
+        }
         if (previous != null) {
             for (String ns : localNamespaces.keySet()) previous.onNamespaceUnregistered(ns);
         }
-        bumpStructure();
         if (backend != null) {
             for (CompiledNamespace ns : localNamespaces.values()) backend.onNamespaceRegistered(ns);
         }
@@ -89,14 +97,14 @@ public final class PlaceholderService implements AutoCloseable {
     @HotPath
     public long generation() {
         PlaceholderBackend backend = backendRef.get();
-        return structureGeneration.get() + (backend != null ? backend.generation() : 0L);
+        return structureGeneration.get() + (backend != null ? Math.max(0L, backend.generation()) : 0L);
     }
 
     /** Monotonic epoch ensuring active {@link PlaceholderEvalScope} frames bypass entries after mid-frame mutations. */
     @HotPath
     public long mutationEpoch() {
         PlaceholderBackend backend = backendRef.get();
-        return mutationEpoch.get() + (backend != null ? backend.generation() : 0L);
+        return mutationEpoch.get() + (backend != null ? Math.max(0L, backend.generation()) : 0L);
     }
 
     /** Advances {@link #mutationEpoch()} so any currently active {@link PlaceholderEvalScope} re-reads live state. */

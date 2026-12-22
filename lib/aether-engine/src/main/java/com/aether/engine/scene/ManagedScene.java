@@ -2,6 +2,8 @@ package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoop;
+import com.aether.engine.internal.EngineInternals;
+import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.VirtualInteraction;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.kyori.adventure.sound.Sound;
@@ -79,8 +81,10 @@ final class ManagedScene implements SceneHandle {
         this.entityIds = entityIds;
         this.nodes = new AtomicReferenceArray<>(initialNodes);
         this.anchor = anchor;
-        this.layout = new SceneNodeLayout(initialNodes.length); this.viewerState = new SceneViewerState(viewRadiusBlocks);
-        this.entityUuids = new UUID[entityIds.length]; this.nodeLocalized = new boolean[initialNodes.length];
+        this.layout = new SceneNodeLayout(initialNodes.length);
+        this.viewerState = new SceneViewerState(viewRadiusBlocks);
+        this.entityUuids = new UUID[entityIds.length];
+        this.nodeLocalized = new boolean[initialNodes.length];
         boolean localized = false;
         for (int i = 0; i < entityIds.length; i++) {
             this.entityUuids[i] = UUID.randomUUID();
@@ -122,11 +126,25 @@ final class ManagedScene implements SceneHandle {
     @Override public int[] entityIds() { return entityIds.clone(); }
     @Override public int viewerCount() { return viewerState.count(); }
     @Override public boolean isAlive() { return alive.get(); }
-    @Override public void close() { if (alive.compareAndSet(true, false)) { bumpMutation(); engine.destroyScene(this); } }
+    @Override
+    public void close() {
+        if (alive.compareAndSet(true, false)) {
+            bumpMutation();
+            engine.destroyScene(this);
+        }
+    }
     @Override public void move(double nx, double ny, double nz, float nyaw, float npitch) { move(nx, ny, nz, nyaw, npitch, nyaw); }
     @Override public void updateNode(int index, SceneSpec nextSpec) { updateAndAct(index, nextSpec, NO_ACTIONS); }
-    @Override public boolean isNodeVisible(int index) { checkNodeIndex(index); return !layout.isHidden(index); }
-    @Override public void setVisibilityFilter(@Nullable Predicate<Player> filter) { viewerState.setFilter(filter); refreshVisibility(); }
+    @Override
+    public boolean isNodeVisible(int index) {
+        checkNodeIndex(index);
+        return !layout.isHidden(index);
+    }
+    @Override
+    public void setVisibilityFilter(@Nullable Predicate<Player> filter) {
+        viewerState.setFilter(filter);
+        refreshVisibility();
+    }
 
     @Override
     public void refreshVisibility() {
@@ -214,13 +232,19 @@ final class ManagedScene implements SceneHandle {
     @Override public void moveNode(int index, double nextX, double nextY, double nextZ) {
         if (!ensureLiveNode(index)) return;
         var pkt = layout.moveNode(index, entityIds[index], nextX, nextY, nextZ, nodes.get(index), anchor.x(), anchor.y(), anchor.z());
-        if (pkt != null) { bumpMutation(); if (!viewerState.isEmpty()) engine.delivery().broadcastSingle(viewerState.entries(), pkt, false); }
+        if (pkt != null) {
+            bumpMutation();
+            if (!viewerState.isEmpty()) engine.delivery().broadcastSingle(viewerState.entries(), pkt, false);
+        }
     }
 
     @Override public void resetNodeToAnchor(int index) {
         if (!ensureLiveNode(index)) return;
         var pkt = layout.resetNodeToAnchor(index, entityIds[index], anchor.x(), anchor.y(), anchor.z(), anchor.yaw(), anchor.pitch(), nodes.get(index));
-        if (pkt != null) { bumpMutation(); if (!viewerState.isEmpty()) engine.delivery().broadcastSingle(viewerState.entries(), pkt, false); }
+        if (pkt != null) {
+            bumpMutation();
+            if (!viewerState.isEmpty()) engine.delivery().broadcastSingle(viewerState.entries(), pkt, false);
+        }
     }
 
     @Override public void setNodeVisible(int index, boolean visible) {
@@ -239,8 +263,15 @@ final class ManagedScene implements SceneHandle {
     }
 
     @Override public void emitParticle(double px, double py, double pz, ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style) {
-        Objects.requireNonNull(spec, "spec"); Objects.requireNonNull(style, "style");
-        if (alive.get() && !viewerState.isEmpty()) engine.delivery().broadcastSingle(viewerState.entries(), ParticleFx.buildBurstPacket(px, py, pz, spec, style), false);
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(style, "style");
+        if (!alive.get() || viewerState.isEmpty()) return;
+        var options = EngineInternals.cachedParticleOptions(spec, spec.particle(), spec.data());
+        var packet = EngineInternals.buildParticlePacket(
+                px, py, pz, options, spec.isLongDistance(),
+                style.spreadX(), style.spreadY(), style.spreadZ(), style.speed(), style.count()
+        );
+        engine.delivery().broadcastSingle(viewerState.entries(), packet, false);
     }
 
     @Override public void emitSound(double sx, double sy, double sz, Sound sound) {
@@ -250,7 +281,10 @@ final class ManagedScene implements SceneHandle {
 
     void broadcastMoveTo(Collection<ViewerEntry> targets, @Nullable VecDelta delta, boolean bodyRotChanged, boolean headRotChanged) {
         if (targets.isEmpty()) return;
-        if (delta == VecDelta.ZERO && !bodyRotChanged) { broadcastHeadOnly(targets, anchor.headYaw()); return; }
+        if (delta == VecDelta.ZERO && !bodyRotChanged) {
+            broadcastHeadOnly(targets, anchor.headYaw());
+            return;
+        }
         double sx = anchor.x(), sy = anchor.y(), sz = anchor.z();
         float syaw = anchor.yaw(), spitch = anchor.pitch(), shead = anchor.headYaw();
         if (nodes.length() == 1 && !layout.isSkippedByAnchorMove(0)) {
@@ -286,7 +320,10 @@ final class ManagedScene implements SceneHandle {
         boolean localized = nodeLocalized[index];
         if (SceneMetadataDiff.textReferenceChanged(prev, nextSpec)) {
             localized = SceneMetadataCodec.requiresPerViewerLocale(nextSpec);
-            if (localized != nodeLocalized[index]) { nodeLocalized[index] = localized; recomputeAnyLocalized(); }
+            if (localized != nodeLocalized[index]) {
+                nodeLocalized[index] = localized;
+                recomputeAnyLocalized();
+            }
         }
         return localized;
     }
@@ -297,7 +334,15 @@ final class ManagedScene implements SceneHandle {
         return true;
     }
     private void checkNodeIndex(int index) { if (index < 0 || index >= nodes.length()) throw new IndexOutOfBoundsException("Node index " + index + " out of bounds for " + nodes.length()); }
-    private void recomputeAnyLocalized() { for (boolean flag : nodeLocalized) { if (flag) { this.anyLocalized = true; return; } } this.anyLocalized = false; }
+    private void recomputeAnyLocalized() {
+        for (boolean flag : nodeLocalized) {
+            if (flag) {
+                this.anyLocalized = true;
+                return;
+            }
+        }
+        this.anyLocalized = false;
+    }
 
     private void updateInteractionRoute(int entityId, @Nullable Consumer<VirtualInteraction> prev, @Nullable Consumer<VirtualInteraction> next) {
         if (prev == next) return;

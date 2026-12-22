@@ -28,6 +28,9 @@ public interface CustomItemProvider {
      */
     default boolean isViewerIndependent() { return false; }
 
+    /** Item-granular override of {@link #isViewerIndependent()} for providers mixing static and dynamic specs. */
+    default boolean isViewerIndependent(String localId) { return isViewerIndependent(); }
+
     /**
      * Whether this provider may match plain vanilla items carrying no component overrides.
      * Returning {@code false} allows skipping NMS empty-patch items in constant time.

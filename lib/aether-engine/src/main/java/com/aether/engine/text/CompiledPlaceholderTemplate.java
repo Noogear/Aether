@@ -23,6 +23,7 @@ public final class CompiledPlaceholderTemplate {
 
     private static final String[] EMPTY_VALUES = new String[0];
 
+    /** Evaluation target scope determining whether a token reads primary, owner, viewer, or relational context. */
     public enum Scope { PRIMARY, OWNER, VIEWER, RELATIONAL }
 
     /** Compiled single placeholder token with lock-free generation-stamped Handle Pinning. */
@@ -66,8 +67,7 @@ public final class CompiledPlaceholderTemplate {
             OfflinePlayer subject = scope == Scope.VIEWER ? (viewer != null ? viewer : primary) : primary;
             PlaceholderEvalScope evalScope = PlaceholderEvalScope.current();
             if (evalScope != null) {
-                return evalScope.resolve(service, relational, subject, relational ? viewer : null, namespace, params,
-                        () -> evaluatePinned(service, relational, subject, viewer));
+                return evalScope.resolveToken(this, service, relational, subject, viewer);
             }
             return evaluatePinned(service, relational, subject, viewer);
         }
@@ -93,7 +93,7 @@ public final class CompiledPlaceholderTemplate {
         }
 
         @HotPath
-        private @Nullable String evaluatePinned(
+        @Nullable String evaluatePinned(
                 PlaceholderService service, boolean relational, @Nullable OfflinePlayer subject, @Nullable Player viewer
         ) {
             long gen = service.generation();
@@ -198,19 +198,10 @@ public final class CompiledPlaceholderTemplate {
         if (raw.indexOf('%') < 0) return new CompiledPlaceholderTemplate(raw, new String[]{raw}, new CompiledToken[0]);
         List<String> lits = new ArrayList<>(4);
         List<CompiledToken> toks = new ArrayList<>(4);
-        int len = raw.length(), cursor = 0, i = 0;
-        while (i < len) {
-            int open = raw.indexOf('%', i);
-            if (open < 0 || open + 2 >= len) break;
-            int close = findClosingPercent(raw, open + 1, len);
-            if (close < 0) { i = open + 1; continue; }
-            CompiledToken parsed = parseToken(raw.substring(open + 1, close), raw.substring(open, close + 1));
-            if (parsed == null) { i = open + 1; continue; }
-            lits.add(raw.substring(cursor, open));
-            toks.add(parsed);
-            cursor = close + 1;
-            i = cursor;
-        }
+        int cursor = scanPlaceholders(raw, (lit, token) -> {
+            lits.add(lit);
+            toks.add(token);
+        });
         if (toks.isEmpty()) return new CompiledPlaceholderTemplate(raw, new String[]{raw}, new CompiledToken[0]);
         lits.add(raw.substring(cursor));
         return new CompiledPlaceholderTemplate(raw, lits.toArray(String[]::new), toks.toArray(CompiledToken[]::new));
@@ -223,23 +214,36 @@ public final class CompiledPlaceholderTemplate {
         StringBuilder rewritten = new StringBuilder(expression.length());
         List<String> names = new ArrayList<>(4);
         List<CompiledToken> toks = new ArrayList<>(4);
-        int len = expression.length(), cursor = 0, i = 0;
-        while (i < len) {
-            int open = expression.indexOf('%', i);
-            if (open < 0 || open + 2 >= len) break;
-            int close = findClosingPercent(expression, open + 1, len);
-            if (close < 0) { i = open + 1; continue; }
-            CompiledToken parsed = parseToken(expression.substring(open + 1, close), expression.substring(open, close + 1));
-            if (parsed == null) { i = open + 1; continue; }
-            rewritten.append(expression, cursor, open);
+        int cursor = scanPlaceholders(expression, (lit, token) -> {
+            rewritten.append(lit);
             String varName = "__p" + toks.size();
             rewritten.append(varName);
             names.add(varName);
-            toks.add(parsed);
+            toks.add(token);
+        });
+        return new FormulaBinding(rewritten.append(expression, cursor, expression.length()).toString(), names, toks);
+    }
+
+    private static int scanPlaceholders(String text, java.util.function.BiConsumer<String, CompiledToken> sink) {
+        int len = text.length(), cursor = 0, i = 0;
+        while (i < len) {
+            int open = text.indexOf('%', i);
+            if (open < 0 || open + 2 >= len) break;
+            int close = findClosingPercent(text, open + 1, len);
+            if (close < 0) {
+                i = open + 1;
+                continue;
+            }
+            CompiledToken parsed = parseToken(text.substring(open + 1, close), text.substring(open, close + 1));
+            if (parsed == null) {
+                i = open + 1;
+                continue;
+            }
+            sink.accept(text.substring(cursor, open), parsed);
             cursor = close + 1;
             i = cursor;
         }
-        return new FormulaBinding(rewritten.append(expression, cursor, len).toString(), names, toks);
+        return cursor;
     }
 
     static @Nullable CompiledToken parseToken(String body, String rawToken) {
@@ -249,9 +253,16 @@ public final class CompiledPlaceholderTemplate {
         String core = defIdx > 0 ? body.substring(0, defIdx) : body;
         if (defIdx > 0) defaultValue = body.substring(defIdx + 2);
         Scope scope = Scope.PRIMARY;
-        if (core.startsWith("owner:")) { scope = Scope.OWNER; core = core.substring(6); }
-        else if (core.startsWith("viewer:")) { scope = Scope.VIEWER; core = core.substring(7); }
-        else if (core.startsWith("rel_")) { scope = Scope.RELATIONAL; core = core.substring(4); }
+        if (core.startsWith("owner:")) {
+            scope = Scope.OWNER;
+            core = core.substring(6);
+        } else if (core.startsWith("viewer:")) {
+            scope = Scope.VIEWER;
+            core = core.substring(7);
+        } else if (core.startsWith("rel_")) {
+            scope = Scope.RELATIONAL;
+            core = core.substring(4);
+        }
         int sep = core.indexOf('_');
         if (sep <= 0 || sep >= core.length() - 1) return null;
         String namespace = core.substring(0, sep).toLowerCase(Locale.ROOT);
@@ -271,7 +282,7 @@ public final class CompiledPlaceholderTemplate {
         return sb.append(literals[tokens.length]).toString();
     }
 
-    private static int findClosingPercent(String s, int from, int len) {
+    static int findClosingPercent(String s, int from, int len) {
         for (int j = from; j < len; j++) {
             char c = s.charAt(j);
             if (c == '%') return j;

@@ -37,9 +37,9 @@ public final class ItemRegistry implements AutoCloseable {
         registerProvider(new SpecProvider(), "aether", -100);
     }
 
-    /** Attaches plugin-disable owner cleanup for this registry and optional {@code blockRegistry}. */
-    public Registration attachOwnerCleanup(Plugin hostPlugin, @Nullable BlockRegistry blockRegistry) {
-        ContentOwnerWatcher watcher = new ContentOwnerWatcher(hostPlugin, this, blockRegistry);
+    /** Attaches plugin-disable owner cleanup for this item registry. */
+    public Registration attachOwnerCleanup(Plugin hostPlugin) {
+        ContentOwnerWatcher watcher = new ContentOwnerWatcher(hostPlugin, this::unregisterOwner);
         watcher.install();
         return watcher::close;
     }
@@ -82,9 +82,23 @@ public final class ItemRegistry implements AutoCloseable {
     public String normalizeId(String rawId) { return router.normalizeId(rawId); }
     public boolean hasProviderPrefix(@Nullable String customId) { return router.hasPrefix(customId); }
 
+    private static final int MAX_SPEC_CHAIN_DEPTH = 8;
+
     public boolean isViewerIndependent(String customId) {
-        CustomItemProvider provider = router.findProvider(customId);
-        return provider != null && provider.isAvailable() && provider.isViewerIndependent();
+        return isViewerIndependent(customId, 0);
+    }
+
+    private boolean isViewerIndependent(String customId, int depth) {
+        if (depth >= MAX_SPEC_CHAIN_DEPTH) return false;
+        int sep = NamespacedRouter.separator(customId);
+        if (sep < 0) return false;
+        CustomItemProvider provider = router.findProvider(customId, sep);
+        if (provider == null || !provider.isAvailable()) return false;
+        String localId = customId.substring(sep + 1).strip();
+        if (provider instanceof SpecProvider specProvider) {
+            return specProvider.isViewerIndependent(localId, depth);
+        }
+        return provider.isViewerIndependent(localId);
     }
 
     /** Builds a custom item stack from {@code "<namespace>:<localId>"}, returning {@code null} if unknown. */
@@ -151,7 +165,10 @@ public final class ItemRegistry implements AutoCloseable {
         if (cached != null && cached.epoch() == rev) return cached.anyPlainMatcher();
         boolean plain = false;
         for (int i = 0, n = arr.length; i < n; i++) {
-            if (arr[i].matchesPlainItems()) { plain = true; break; }
+            if (arr[i].matchesPlainItems()) {
+                plain = true;
+                break;
+            }
         }
         plainFlag = new PlainScanFlag(rev, plain);
         return plain;
@@ -159,6 +176,18 @@ public final class ItemRegistry implements AutoCloseable {
 
     private final class SpecProvider implements CustomItemProvider {
         @Override public String namespace() { return SPEC_NAMESPACE; }
+
+        @Override
+        public boolean isViewerIndependent(String localId) {
+            return isViewerIndependent(localId, 0);
+        }
+
+        private boolean isViewerIndependent(String localId, int depth) {
+            ItemSpec spec = specs.find(localId);
+            if (spec == null || spec.text().isDynamic()) return false;
+            String nestedCustomId = spec.customItemId();
+            return nestedCustomId == null || ItemRegistry.this.isViewerIndependent(nestedCustomId, depth + 1);
+        }
 
         @Override
         public @Nullable ItemStack buildItem(String localId, @Nullable Player viewer) {

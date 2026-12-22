@@ -4,9 +4,15 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.papermc.paper.adventure.PaperAdventure;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleType;
+import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
+import org.bukkit.Particle;
+import org.bukkit.craftbukkit.CraftParticle;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.jspecify.annotations.Nullable;
 
@@ -30,6 +36,10 @@ public final class EngineInternals {
             Caffeine.newBuilder().weakKeys().build();
     private static final AtomicReferenceArray<@Nullable EntityType<?>> ENTITY_TYPE_CACHE =
             new AtomicReferenceArray<>(org.bukkit.entity.EntityType.values().length);
+    private static final AtomicReferenceArray<@Nullable ParticleOptions> SIMPLE_PARTICLE_CACHE =
+            new AtomicReferenceArray<>(Particle.values().length);
+    private static final Cache<Object, ParticleOptions> DATA_PARTICLE_CACHE =
+            Caffeine.newBuilder().weakKeys().maximumSize(2_048).build();
 
     private EngineInternals() {}
 
@@ -87,5 +97,47 @@ public final class EngineInternals {
     /** Detached Bukkit copy (or {@code null} when empty). */
     public static org.bukkit.inventory.@Nullable ItemStack toBukkitCopyOrNull(ItemStack nms) {
         return nms.isEmpty() ? null : CraftItemStack.asBukkitCopy(nms);
+    }
+
+    /** Resolves Bukkit {@link Particle} and optional data to NMS {@link ParticleOptions} using an ordinal cache for data-less types. */
+    public static ParticleOptions nmsParticleOptions(Particle particle, @Nullable Object data) {
+        if (data == null && particle.getDataType() == Void.class) {
+            int ord = particle.ordinal();
+            ParticleOptions hit = SIMPLE_PARTICLE_CACHE.get(ord);
+            if (hit != null) return hit;
+            ParticleType<?> nmsType = BuiltInRegistries.PARTICLE_TYPE.getValue(PaperAdventure.asVanilla(particle.key()));
+            if (nmsType instanceof SimpleParticleType simple) {
+                SIMPLE_PARTICLE_CACHE.set(ord, simple);
+                return simple;
+            }
+        }
+        return CraftParticle.createParticleParam(particle, data);
+    }
+
+    /** Resolves Bukkit {@link Particle} and optional data to NMS {@link ParticleOptions}, sharing a weak-key cache for data-bearing specs. */
+    public static ParticleOptions cachedParticleOptions(Object cacheKey, Particle particle, @Nullable Object data) {
+        if (data == null && particle.getDataType() == Void.class) {
+            return nmsParticleOptions(particle, null);
+        }
+        ParticleOptions hit = DATA_PARTICLE_CACHE.getIfPresent(cacheKey);
+        if (hit != null) return hit;
+        ParticleOptions resolved = CraftParticle.createParticleParam(particle, data);
+        DATA_PARTICLE_CACHE.put(cacheKey, resolved);
+        return resolved;
+    }
+
+    /** Builds a single {@link ClientboundLevelParticlesPacket} from pre-resolved NMS options. */
+    public static ClientboundLevelParticlesPacket buildParticlePacket(
+            double x, double y, double z, ParticleOptions options, boolean longDist,
+            float spreadX, float spreadY, float spreadZ, float speed, int count
+    ) {
+        return new ClientboundLevelParticlesPacket(
+                options, longDist, false, x, y, z, spreadX, spreadY, spreadZ, speed, count
+        );
+    }
+
+    /** Ensures {@code stack} is backed by a {@link CraftItemStack} mirror so native component mutations apply in-place. */
+    public static org.bukkit.inventory.ItemStack ensureCraftStack(org.bukkit.inventory.ItemStack stack) {
+        return stack instanceof CraftItemStack ? stack : CraftItemStack.asBukkitMirror(CraftItemStack.asNMSCopy(stack));
     }
 }

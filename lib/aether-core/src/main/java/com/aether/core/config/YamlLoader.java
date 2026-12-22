@@ -127,7 +127,10 @@ public final class YamlLoader {
         SourceSpan docSpan = spanFromMark(sourceName, root.getStartMark());
         if (!(root instanceof MappingNode mappingNode)) {
             String msg = "Expected YAML mapping at document root, got: " + root.getNodeId();
-            if (diagnostics != null) { diagnostics.error(docSpan, "", msg); return YamlSection.empty(sourceName); }
+            if (diagnostics != null) {
+                diagnostics.error(docSpan, "", msg);
+                return YamlSection.empty(sourceName);
+            }
             throw new IllegalArgumentException(docSpan.format() + ": " + msg);
         }
         Object2LongMap<String> packedSpans = collectPackedSpansIfEnabled(mappingNode, options.trackSpans());
@@ -158,7 +161,10 @@ public final class YamlLoader {
             span = spanFromMark(sourceName, mark);
             if (marked.getProblem() != null) msg = marked.getProblem();
         }
-        if (diagnostics != null) { diagnostics.error(span, "", msg); return YamlSection.empty(sourceName); }
+        if (diagnostics != null) {
+            diagnostics.error(span, "", msg);
+            return YamlSection.empty(sourceName);
+        }
         throw new IllegalArgumentException(span.format() + ": " + msg, ex);
     }
 

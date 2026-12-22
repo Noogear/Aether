@@ -16,6 +16,7 @@ import java.util.Objects;
 @ThreadSafe
 public final class RegionQuotaService implements AutoCloseable {
 
+    /** Strategy for combining non-negative quota caps returned by multiple providers. */
     public enum CapMergeMode {
         /** Highest non-negative cap across providers wins (most permissive). */
         MAX,

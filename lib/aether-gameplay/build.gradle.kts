@@ -15,6 +15,9 @@ dependencies {
     }
     compileOnly(libs.luckperms.api)
     compileOnly(libs.bluemap.api)
+    compileOnly(libs.craftengine.core)
+    compileOnly(libs.craftengine.bukkit)
+    compileOnly(libs.skinsrestorer.api)
 
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)
@@ -27,4 +30,5 @@ dependencies {
     }
     testImplementation(libs.luckperms.api)
     testImplementation(libs.bluemap.api)
+    testImplementation(libs.skinsrestorer.api)
 }

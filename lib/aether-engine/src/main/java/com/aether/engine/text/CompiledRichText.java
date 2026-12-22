@@ -210,7 +210,12 @@ public final class CompiledRichText {
             @Nullable TextParams params,
             TagResolver... extraResolvers
     ) {
-        return RichTextLines.renderLines(templates, placeholders, primary, viewer, params, extraResolvers);
+        if (placeholders != null) {
+            return PlaceholderEvalScope.call(() -> RichTextLines.renderLines(
+                    templates, placeholders, primary, viewer, params, extraResolvers
+            ));
+        }
+        return RichTextLines.renderLines(templates, null, primary, viewer, params, extraResolvers);
     }
 
     private TagResolver.Builder startResolverBuilder(TagResolver[] extraResolvers) {

@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.PacketTransport;
@@ -19,6 +20,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.world.WorldUnloadEvent;
+import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -38,7 +40,7 @@ import java.util.function.ToIntFunction;
  * without main-thread {@code PlayerMoveEvent} hooks or Folia region-boundary lock-in.
  */
 @ThreadSafe
-public final class SceneEngine implements Listener, AutoCloseable {
+public final class SceneEngine implements AutoCloseable {
 
     public static final double DEFAULT_VIEW_RADIUS = 48.0D;
     /** Lock-free positive ID band [536,870,912 .. 1,073,741,823] isolated from vanilla 1+ and plugin MAX_VALUE-. */
@@ -52,6 +54,7 @@ public final class SceneEngine implements Listener, AutoCloseable {
     private final AtomicInteger nextVirtualEntityId = new AtomicInteger(VIRTUAL_ID_MIN | VIRTUAL_ID_MASK);
     private final ToIntFunction<World> entityIdAllocator;
     private final Set<ManagedScene> activeScenes = ConcurrentHashMap.newKeySet();
+    private final LifecycleListener lifecycleListener = new LifecycleListener();
 
     public SceneEngine(PacketTransport transport, ProtocolIngress ingress, PlayerSpatialService spatialService) {
         this(
@@ -119,9 +122,16 @@ public final class SceneEngine implements Listener, AutoCloseable {
         delivery.runInFrame(Objects.requireNonNull(work, "work"));
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onWorldUnload(WorldUnloadEvent event) {
-        UUID worldId = event.getWorld().getUID();
+    /** Registers Bukkit world-unload cleanup hooks for this engine; close handle to unregister. */
+    public Registration registerEvents(Plugin owner) {
+        Objects.requireNonNull(owner, "owner");
+        owner.getServer().getPluginManager().registerEvents(lifecycleListener, owner);
+        return () -> HandlerList.unregisterAll(lifecycleListener);
+    }
+
+    /** Closes all scenes belonging to {@code worldId} and purges its chunk buckets. */
+    public void purgeWorld(UUID worldId) {
+        Objects.requireNonNull(worldId, "worldId");
         for (ManagedScene scene : activeScenes) {
             if (worldId.equals(scene.worldId())) scene.close();
         }
@@ -130,11 +140,16 @@ public final class SceneEngine implements Listener, AutoCloseable {
 
     @Override
     public void close() {
-        HandlerList.unregisterAll(this);
+        HandlerList.unregisterAll(lifecycleListener);
         spatial.removeInternalObserver(tracker);
         for (ManagedScene scene : List.copyOf(activeScenes)) scene.close();
         tracker.clear();
         activeScenes.clear();
+    }
+
+    private final class LifecycleListener implements Listener {
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+        public void onWorldUnload(WorldUnloadEvent event) { purgeWorld(event.getWorld().getUID()); }
     }
 
     SceneDelivery delivery() { return delivery; }

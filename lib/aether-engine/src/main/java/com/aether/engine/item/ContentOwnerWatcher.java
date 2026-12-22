@@ -7,27 +7,25 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.Plugin;
-import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
- * Pure plugin-lifecycle safety net automatically unregistering disabled plugins' custom item/block
- * providers and shared item specs from {@link ItemRegistry} and {@link BlockRegistry}.
+ * Pure plugin-lifecycle safety net invoking a registry's owner-cleanup callback automatically
+ * whenever a registered child plugin is disabled.
  */
 @ThreadSafe
 final class ContentOwnerWatcher implements Listener, AutoCloseable {
 
     private final Plugin hostPlugin;
-    private final ItemRegistry items;
-    private final @Nullable BlockRegistry blocks;
+    private final Consumer<String> onOwnerDisabled;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    ContentOwnerWatcher(Plugin hostPlugin, ItemRegistry items, @Nullable BlockRegistry blocks) {
+    ContentOwnerWatcher(Plugin hostPlugin, Consumer<String> onOwnerDisabled) {
         this.hostPlugin = Objects.requireNonNull(hostPlugin, "hostPlugin");
-        this.items = Objects.requireNonNull(items, "items");
-        this.blocks = blocks;
+        this.onOwnerDisabled = Objects.requireNonNull(onOwnerDisabled, "onOwnerDisabled");
     }
 
     void install() {
@@ -42,9 +40,7 @@ final class ContentOwnerWatcher implements Listener, AutoCloseable {
             close();
             return;
         }
-        String owner = disabled.getName();
-        items.unregisterOwner(owner);
-        if (blocks != null) blocks.unregisterOwner(owner);
+        onOwnerDisabled.accept(disabled.getName());
     }
 
     @Override

@@ -17,6 +17,7 @@ public record LedgerTransfer(
         List<Leg> legs,
         String note
 ) {
+    /** Single balance delta leg within an atomic multi-leg {@link LedgerTransfer}. */
     public record Leg(
             AccountId account,
             CurrencyId currency,

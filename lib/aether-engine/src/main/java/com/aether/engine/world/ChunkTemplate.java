@@ -150,7 +150,11 @@ public final class ChunkTemplate {
     public CompletableFuture<Void> saveToFileAsync(Path path, BackgroundIoExecutor diskIo) {
         Objects.requireNonNull(diskIo, "diskIo");
         return diskIo.run(() -> {
-            try { saveToFile(path); } catch (IOException ex) { throw new UncheckedIOException(ex); }
+            try {
+                saveToFile(path);
+            } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+            }
         });
     }
 
@@ -158,7 +162,11 @@ public final class ChunkTemplate {
     public static CompletableFuture<ChunkTemplate> loadFromFileAsync(Path path, BackgroundIoExecutor diskIo) {
         Objects.requireNonNull(diskIo, "diskIo");
         return diskIo.supply(() -> {
-            try { return loadFromFile(path); } catch (IOException ex) { throw new UncheckedIOException(ex); }
+            try {
+                return loadFromFile(path);
+            } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+            }
         });
     }
 
@@ -240,6 +248,7 @@ public final class ChunkTemplate {
         return AIR_STATE.equals(state) || "minecraft:cave_air".equals(state) || "minecraft:void_air".equals(state);
     }
 
+    /** Mutable builder constructing a palette-compressed {@link ChunkTemplate}. */
     public static final class Builder {
         private final Bounds bounds;
         private final List<String> palette = new ArrayList<>(16);

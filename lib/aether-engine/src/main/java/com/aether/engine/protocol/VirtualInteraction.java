@@ -16,6 +16,7 @@ public record VirtualInteraction(
         EquipmentSlot hand,
         boolean sneaking
 ) {
+    /** Kind of client interaction performed against a virtual entity. */
     public enum Kind {
         ATTACK,
         INTERACT

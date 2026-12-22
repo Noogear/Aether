@@ -59,8 +59,12 @@ final class PreEncodedPacket {
         EventLoop loop = channel.eventLoop();
         if (loop.inEventLoop()) writeObjectInline(conn, channel, packet, flushNow);
         else {
-            try { loop.execute(() -> writeObjectInline(conn, channel, packet, flushNow)); }
-            catch (Throwable rejected) { if (rejected instanceof Error err) throw err; return; }
+            try {
+                loop.execute(() -> writeObjectInline(conn, channel, packet, flushNow));
+            } catch (Throwable rejected) {
+                if (rejected instanceof Error err) throw err;
+                return;
+            }
         }
         if (frame != null) frame.markDirty(conn);
     }
@@ -69,7 +73,10 @@ final class PreEncodedPacket {
     void writePacketBatch(Connection conn, List<Packet<? super ClientGamePacketListener>> packets, @Nullable FrameBatch frame) {
         int size = packets.size();
         if (size == 0 || !isPlayReady(conn)) return;
-        if (size == 1) { writePlayPacket(conn, packets.get(0), frame); return; }
+        if (size == 1) {
+            writePlayPacket(conn, packets.get(0), frame);
+            return;
+        }
         Channel channel = conn.channel;
         boolean flushNow = (frame == null);
         EventLoop loop = channel.eventLoop();
@@ -77,8 +84,12 @@ final class PreEncodedPacket {
             writeObjectBatchInline(conn, channel, packets, flushNow);
         } else {
             List<Packet<? super ClientGamePacketListener>> snapshot = List.copyOf(packets);
-            try { loop.execute(() -> writeObjectBatchInline(conn, channel, snapshot, flushNow)); }
-            catch (Throwable rejected) { if (rejected instanceof Error err) throw err; return; }
+            try {
+                loop.execute(() -> writeObjectBatchInline(conn, channel, snapshot, flushNow));
+            } catch (Throwable rejected) {
+                if (rejected instanceof Error err) throw err;
+                return;
+            }
         }
         if (frame != null) frame.markDirty(conn);
     }
@@ -107,12 +118,6 @@ final class PreEncodedPacket {
         encoder = new LocalePacketEncoder(proto);
         this.cachedLocaleEncoder = encoder;
         return encoder;
-    }
-
-    /** Pre-encodes a locale-independent packet once into a reusable frame handle. */
-    @Nullable CompiledPacketFrame preEncodePacket(Packet<? super ClientGamePacketListener> packet) {
-        StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> codec = playOutboundCodec();
-        return codec != null ? EncodedPacketFrame.encodeSingle(codec::encode, packet) : null;
     }
 
     /** Pre-encodes a locale-independent packet batch once into a single pooled aggregated frame handle. */
@@ -224,7 +229,8 @@ final class PreEncodedPacket {
 
     private static void writeObjectInline(Connection conn, Channel channel, Packet<?> packet, boolean flush) {
         if (!isPlayReady(conn)) return;
-        if (flush) channel.writeAndFlush(packet, channel.voidPromise()); else channel.write(packet, channel.voidPromise());
+        if (flush) channel.writeAndFlush(packet, channel.voidPromise());
+        else channel.write(packet, channel.voidPromise());
     }
 
     private static void writeObjectBatchInline(

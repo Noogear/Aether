@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @ThreadSafe
 public final class KeyedCoalescer<K> implements AutoCloseable {
 
+    /** Scheduling strategy determining whether bursts coalesce on leading or trailing edges. */
     public enum Mode {
         /** Fires once after {@code delayMs} from the first submission in a burst (keeps latest action). */
         COALESCE_LEADING,
@@ -27,6 +28,7 @@ public final class KeyedCoalescer<K> implements AutoCloseable {
         DEBOUNCE_TRAILING
     }
 
+    /** Delayed execution backend returning a cancellable registration handle. */
     @FunctionalInterface
     public interface DelayScheduler {
         ResourceScope.Registration scheduleDelayed(long delayMs, Runnable task);

@@ -5,10 +5,13 @@ import org.gradle.api.Plugin;
 import org.gradle.api.Project;
 import org.gradle.api.artifacts.ExternalModuleDependency;
 import org.gradle.api.artifacts.ProjectDependency;
+import org.gradle.api.file.ArchiveOperations;
 import org.gradle.api.file.DuplicatesStrategy;
+import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.bundling.Jar;
 import org.gradle.language.jvm.tasks.ProcessResources;
 
+import javax.inject.Inject;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +25,19 @@ import java.util.regex.Pattern;
  * Aether V3 thin business-plugin packaging and Paper 26.3 / Folia / AetherLib contract guard (BUILD-02, BUILD-04).
  */
 public final class PluginConvention implements Plugin<Project> {
+
+    private static final Pattern DEPENDENCIES_HEADER = Pattern.compile("^(\\s*)dependencies\\s*:\\s*$");
+    private static final Pattern SERVER_HEADER = Pattern.compile("^(\\s*)server\\s*:\\s*$");
+    private static final Pattern AETHER_LIB_HEADER = Pattern.compile("^(\\s*)AetherLib\\s*:(.*)$");
+    private static final Pattern INLINE_JOIN_TRUE = Pattern.compile("\\bjoin-classpath\\s*:\\s*true\\b");
+    private static final Pattern FORBIDDEN_LEGACY_DEP = Pattern.compile("(?im)^\\s*(?:packetevents|sparrow)\\s*:");
+
+    private final ArchiveOperations archives;
+
+    @Inject
+    public PluginConvention(ArchiveOperations archives) {
+        this.archives = archives;
+    }
 
     @Override
     public void apply(Project project) {
@@ -37,46 +53,69 @@ public final class PluginConvention implements Plugin<Project> {
         var bundled = project.getConfigurations().create("aetherPluginContents", cfg -> {
             cfg.setCanBeConsumed(false);
             cfg.setTransitive(false);
+            cfg.defaultDependencies(deps -> {
+                for (String path : ext.getBundleProjects().get()) {
+                    deps.add(project.getDependencies().project(Map.of("path", path)));
+                }
+            });
         });
 
-        project.afterEvaluate(p -> {
-            for (String path : ext.getBundleProjects().get()) {
-                p.getDependencies().add(bundled.getName(), p.getDependencies().project(Map.of("path", path)));
-            }
+        Provider<String> pluginVersion = project.provider(() -> project.getVersion().toString());
+        configureProcessResources(project, ext, pluginVersion);
+        configureJar(project, ext, bundled);
+        configureRuntimeDependencyGuard(project, ext);
+    }
 
-            String pluginName = ext.getPluginName().get();
-            String pluginVersion = p.getVersion().toString();
-            String requiredApi = ext.getPaperApiVersion().get();
-            boolean requireFolia = ext.getRequireFoliaSupported().get();
-            boolean requireLib = ext.getRequireAetherLib().get();
-
-            p.getTasks().named("processResources", ProcessResources.class, task -> {
-                task.setFilteringCharset("UTF-8");
-                task.getInputs().property("version", pluginVersion);
-                task.getInputs().property("paperApiVersion", requiredApi);
-                task.filesMatching("paper-plugin.yml", details -> details.expand(Map.of("version", pluginVersion)));
-                task.doLast(ignored -> verifyDescriptor(task.getDestinationDir(), pluginName, requiredApi, requireFolia, requireLib));
-            });
-
-            p.getTasks().named("jar", Jar.class, jar -> {
-                jar.getArchiveBaseName().set(pluginName);
-                jar.setDuplicatesStrategy(DuplicatesStrategy.FAIL);
-                jar.setPreserveFileTimestamps(false);
-                jar.setReproducibleFileOrder(true);
-                jar.from(bundled.getElements().map(files -> files.stream()
-                        .map(f -> p.zipTree(f.getAsFile())).toList()));
-                jar.exclude("META-INF/MANIFEST.MF");
-            });
-
-            if (requireLib) {
-                var verifyDeps = p.getTasks().register("verifyRuntimeDependencies", task -> {
-                    task.setGroup("verification");
-                    task.setDescription("BUILD-02: Ensures AetherLib modules are declared compileOnly.");
-                    task.doLast(ignored -> verifyCompileOnlyAetherLib(p, pluginName));
-                });
-                p.getTasks().named("check", check -> check.dependsOn(verifyDeps));
-            }
+    private void configureProcessResources(Project project, AetherPluginExtension ext, Provider<String> pluginVersion) {
+        var pluginName = ext.getPluginName();
+        var requiredApi = ext.getPaperApiVersion();
+        var requireFolia = ext.getRequireFoliaSupported();
+        var requireLib = ext.getRequireAetherLib();
+        project.getTasks().named("processResources", ProcessResources.class, task -> {
+            task.setFilteringCharset("UTF-8");
+            task.getInputs().property("version", pluginVersion);
+            task.getInputs().property("pluginName", pluginName);
+            task.getInputs().property("paperApiVersion", requiredApi);
+            task.getInputs().property("requireFoliaSupported", requireFolia);
+            task.getInputs().property("requireAetherLib", requireLib);
+            task.filesMatching("paper-plugin.yml", details -> details.expand(Map.of("version", pluginVersion.get())));
+            task.doLast(ignored -> verifyDescriptor(
+                    task.getDestinationDir(), pluginName.get(), requiredApi.get(), requireFolia.get(), requireLib.get()
+            ));
         });
+    }
+
+    private void configureJar(Project project, AetherPluginExtension ext, org.gradle.api.artifacts.Configuration bundled) {
+        ArchiveOperations ops = this.archives;
+        project.getTasks().named("jar", Jar.class, jar -> {
+            jar.getArchiveBaseName().set(ext.getPluginName());
+            jar.setDuplicatesStrategy(DuplicatesStrategy.FAIL);
+            jar.setPreserveFileTimestamps(false);
+            jar.setReproducibleFileOrder(true);
+            jar.from(bundled.getElements().map(files -> files.stream()
+                    .map(f -> ops.zipTree(f.getAsFile())).toList()));
+            jar.exclude("META-INF/MANIFEST.MF");
+        });
+    }
+
+    private static void configureRuntimeDependencyGuard(Project project, AetherPluginExtension ext) {
+        Provider<List<String>> violations = project.provider(() -> collectCompileOnlyViolations(project));
+        var pluginName = ext.getPluginName();
+        var requireLib = ext.getRequireAetherLib();
+        var verifyDeps = project.getTasks().register("verifyRuntimeDependencies", task -> {
+            task.setGroup("verification");
+            task.setDescription("BUILD-02: Ensures AetherLib modules are declared compileOnly.");
+            task.onlyIf(ignored -> requireLib.get());
+            task.getInputs().property("violations", violations);
+            task.doLast(ignored -> {
+                List<String> found = violations.get();
+                if (!found.isEmpty()) {
+                    throw new GradleException(pluginName.get() + " must declare AetherLib modules as compileOnly:\n  "
+                            + String.join("\n  ", found));
+                }
+            });
+        });
+        project.getTasks().named("check", check -> check.dependsOn(verifyDeps));
     }
 
     private static void verifyDescriptor(
@@ -96,26 +135,115 @@ public final class PluginConvention implements Plugin<Project> {
         } catch (IOException ex) {
             throw new GradleException("Failed reading paper-plugin.yml in " + pluginName, ex);
         }
+        String uncommented = stripAllComments(descriptor);
         if (!Pattern.compile("(?m)^api-version:\\s*['\"]?" + Pattern.quote(requiredApi) + "['\"]?\\s*$")
-                .matcher(descriptor).find()) {
+                .matcher(uncommented).find()) {
             throw new GradleException("Invalid api-version (expected '" + requiredApi + "') in " + pluginName + "/paper-plugin.yml");
         }
-        if (requireFolia && !Pattern.compile("(?m)^folia-supported:\\s*true\\s*$").matcher(descriptor).find()) {
+        if (requireFolia && !Pattern.compile("(?m)^folia-supported:\\s*true\\s*$").matcher(uncommented).find()) {
             throw new GradleException("Missing 'folia-supported: true' in " + pluginName + "/paper-plugin.yml");
         }
-        if (Pattern.compile("(?im)^\\s*(?:packetevents|sparrow)\\s*:").matcher(descriptor).find()) {
+        if (FORBIDDEN_LEGACY_DEP.matcher(uncommented).find()) {
             throw new GradleException("BUILD-04: Forbidden legacy 'packetevents'/'sparrow' dependency in " + pluginName + "/paper-plugin.yml");
         }
-        if (requireLib) {
-            boolean hasLib = Pattern.compile("(?m)^\\s*AetherLib\\s*:").matcher(descriptor).find();
-            boolean hasJoin = Pattern.compile("(?s)AetherLib\\s*:.*?join-classpath\\s*:\\s*true").matcher(descriptor).find();
-            if (!hasLib || !hasJoin) {
-                throw new GradleException("Missing AetherLib join-classpath: true in " + pluginName + "/paper-plugin.yml");
-            }
+        if (requireLib && !hasAetherLibJoinClasspath(descriptor)) {
+            throw new GradleException("Missing AetherLib join-classpath: true in " + pluginName + "/paper-plugin.yml");
         }
     }
 
-    private static void verifyCompileOnlyAetherLib(Project project, String pluginName) {
+    static boolean hasAetherLibJoinClasspath(String descriptor) {
+        String[] lines = descriptor.split("\\R");
+        int depsIndent = -1;
+        int serverIndent = -1;
+        for (int i = 0; i < lines.length; i++) {
+            String clean = stripComment(lines[i]);
+            if (clean.isBlank()) continue;
+            int indent = leadingSpaces(clean);
+            if (depsIndent >= 0 && indent <= depsIndent) {
+                depsIndent = -1;
+                serverIndent = -1;
+            }
+            if (serverIndent >= 0 && indent <= serverIndent) {
+                serverIndent = -1;
+            }
+            if (depsIndent < 0) {
+                var depsMatch = DEPENDENCIES_HEADER.matcher(clean);
+                if (depsMatch.matches()) depsIndent = depsMatch.group(1).length();
+                continue;
+            }
+            if (serverIndent < 0) {
+                var serverMatch = SERVER_HEADER.matcher(clean);
+                if (serverMatch.matches() && serverMatch.group(1).length() > depsIndent) {
+                    serverIndent = serverMatch.group(1).length();
+                }
+                continue;
+            }
+            var match = AETHER_LIB_HEADER.matcher(clean);
+            if (!match.matches() || match.group(1).length() <= serverIndent) continue;
+            String rest = match.group(2).trim();
+            if (rest.startsWith("{")) {
+                if (matchesFlowJoinTrue(lines, i, rest)) return true;
+                continue;
+            }
+            if (!rest.isEmpty()) {
+                if (INLINE_JOIN_TRUE.matcher(rest).find()) return true;
+                continue;
+            }
+            int baseIndent = match.group(1).length();
+            for (int j = i + 1; j < lines.length; j++) {
+                String child = stripComment(lines[j]);
+                if (child.isBlank()) continue;
+                if (leadingSpaces(child) <= baseIndent) break;
+                if (child.trim().matches("join-classpath\\s*:\\s*true")) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesFlowJoinTrue(String[] lines, int startLine, String firstRest) {
+        StringBuilder flow = new StringBuilder(firstRest);
+        int depth = braceDelta(firstRest);
+        for (int j = startLine + 1; j < lines.length && depth > 0; j++) {
+            String next = stripComment(lines[j]).trim();
+            if (next.isEmpty()) continue;
+            flow.append(' ').append(next);
+            depth += braceDelta(next);
+        }
+        return INLINE_JOIN_TRUE.matcher(flow.toString()).find();
+    }
+
+    private static int braceDelta(String s) {
+        int delta = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '{') delta++;
+            else if (c == '}') delta--;
+        }
+        return delta;
+    }
+
+    private static String stripAllComments(String text) {
+        String[] lines = text.split("\\R");
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) out.append('\n');
+            out.append(stripComment(lines[i]));
+        }
+        return out.toString();
+    }
+
+    private static String stripComment(String line) {
+        int hash = line.indexOf('#');
+        return hash >= 0 ? line.substring(0, hash) : line;
+    }
+
+    private static int leadingSpaces(String line) {
+        int count = 0;
+        while (count < line.length() && line.charAt(count) == ' ') count++;
+        return count;
+    }
+
+    private static List<String> collectCompileOnlyViolations(Project project) {
         List<String> violations = new ArrayList<>();
         for (String cfgName : List.of("implementation", "api", "runtimeOnly")) {
             var cfg = project.getConfigurations().findByName(cfgName);
@@ -131,9 +259,6 @@ public final class PluginConvention implements Plugin<Project> {
                 }
             }
         }
-        if (!violations.isEmpty()) {
-            throw new GradleException(pluginName + " must declare AetherLib modules as compileOnly:\n  "
-                    + String.join("\n  ", violations));
-        }
+        return violations;
     }
 }

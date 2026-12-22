@@ -171,7 +171,8 @@ public final class ItemSpec {
     ) {
         Objects.requireNonNull(base, "base");
         if (isAir()) return ItemStack.empty();
-        TextParams merged = TextParams.layered(params, itemParams(base, null));
+        @Nullable String customId = items != null ? items.identify(base) : null;
+        TextParams merged = TextParams.layered(params, itemParams(base, customId));
         if (placeholders != null && text.hasPlaceholders() && !PlaceholderEvalScope.isActive()) {
             return PlaceholderEvalScope.call(() -> applyOverlayDirect(base, items, placeholders, viewer, merged, resolvers));
         }

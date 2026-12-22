@@ -227,10 +227,13 @@ final class YamlCodecTest {
                 YamlCodec.DOUBLE.required("height"),
                 Box::new
         ), "core", TypeRegistry.DEFAULT_PRIORITY, List.of());
+        reg.register("fast-box", YamlCodec.record(
+                YamlCodec.DOUBLE.required("width"),
+                YamlCodec.DOUBLE.required("height"),
+                (w, h) -> new Box(w * 10.0, h * 10.0)
+        ), "addon", TypeRegistry.DEFAULT_PRIORITY + 10, List.of());
         YamlCodec<Shape> dispatch = YamlCodec.dispatch("type", reg, null);
-        ConfigDiagnostics dispDiag = new ConfigDiagnostics();
-        assertEquals(new Box(3.0, 4.0), dispatch.decode(YamlLoader.parseString("TYPE: Fast-Box\nwidth: 3\nheight: 4\n"), dispDiag));
-        assertFalse(dispDiag.hasErrors(), dispDiag::formatReport);
+        assertEquals(new Box(30.0, 40.0), dispatch.decodeOrThrow(YamlLoader.parseString("TYPE: Fast Box\nwidth: 3\nheight: 4\n").asNode()));
 
         YamlNode.Mapping base = YamlLoader.parseString("base.yml", """
                 material: grass_block

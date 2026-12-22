@@ -1,9 +1,11 @@
 package com.aether.economy.app;
 
 import com.aether.core.arch.BytecodeArchGuard;
+import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
+import com.aether.core.db.SqlDialect;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
@@ -20,11 +22,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherEconomyTest {
@@ -36,13 +40,28 @@ final class AetherEconomyTest {
         guard.assertNoPackageCycles("com.aether.economy.app");
         guard.assertAllPackagesNullMarked();
         guard.assertNoMutableStaticFields();
+        guard.assertNoPublicListener();
         guard.assertNoDirectSubclassOf("org.bukkit.plugin.java.JavaPlugin");
+        guard.assertPublicApiNeverExposes(List.of(
+                "net.minecraft.",
+                "org.bukkit.craftbukkit.",
+                "ca.spottedleaf.moonrise.",
+                "it.unimi.dsi.fastutil.",
+                "com.github.benmanes.caffeine.",
+                "net.milkbowl.vault.",
+                "me.clip.placeholderapi.",
+                "net.luckperms.api.",
+                "de.bluecolored.bluemap.",
+                "net.momirealms.craftengine.",
+                "net.skinsrestorer."
+        ));
         guard.assertNoDependencyOn(List.of(
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",
                 "com.aether.engine.internal.",
+                "com.aether.engine.ui.view.internal.",
                 "io.netty.",
                 "java.sql.",
                 "javax.sql.",
@@ -50,22 +69,32 @@ final class AetherEconomyTest {
                 "org.yaml.snakeyaml.",
                 "org.snakeyaml.",
                 "com.github.retrooper.packetevents.",
-                "net.momirealms.sparrow."
+                "io.github.retrooper.packetevents.",
+                "net.momirealms.sparrow.",
+                "net.milkbowl.vault.",
+                "me.clip.placeholderapi.",
+                "net.luckperms.api.",
+                "de.bluecolored.bluemap.",
+                "net.momirealms.craftengine.",
+                "net.skinsrestorer."
         ));
         guard.assertNoMethodCall("org.bukkit.Bukkit", "getOfflinePlayer");
+        guard.assertNoMethodCall("org.bukkit.Server", "getOfflinePlayer");
         guard.assertNoMethodCall("org.bukkit.Bukkit", "getScheduler");
+        guard.assertNoMethodCall("org.bukkit.Server", "getScheduler");
+        guard.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
         guard.assertNoMethodCall("org.bukkit.inventory.ItemStack", "getItemMeta");
     }
 
     @Test
     void sqliteWalLedgerSupportsTaxedTransfersIdempotencyReloadRecoveryAndReports(@TempDir Path tempDir) throws Exception {
-        com.aether.core.config.ConfigDiagnostics cfgDiag = new com.aether.core.config.ConfigDiagnostics();
+        ConfigDiagnostics cfgDiag = new ConfigDiagnostics();
         EconomyConfig config = EconomyConfig.codec(tempDir).decode(YamlLoader.loadStream(
                 AetherEconomyPlugin.class.getResourceAsStream("/config.yml")
         ), cfgDiag);
         assertEquals(0, cfgDiag.errorCount(), cfgDiag::formatReport);
         assertEquals(0, cfgDiag.warningCount(), cfgDiag::formatReport);
-        assertEquals(com.aether.core.db.SqlDialect.SQLITE, config.database().dialect());
+        assertEquals(SqlDialect.SQLITE, config.database().dialect());
         CurrencySpec coins = config.currencies().require(CurrencyId.COINS);
         Path dbFile = tempDir.resolve("economy.db");
 
@@ -149,6 +178,63 @@ final class AetherEconomyTest {
             assertTrue(durableReplay.idempotentReplay());
             assertEquals(5_000L, reloaded.balanceMinor(aliceAcc, CurrencyId.COINS));
             assertEquals(14_950L, reloaded.balanceMinor(bobAcc, CurrencyId.COINS));
+        }
+    }
+
+    @Test
+    void invalidEconomyConfigReportsDiagnosticsAndRapidReconnectPreservesOnlineSession(@TempDir Path tempDir) throws Exception {
+        ConfigDiagnostics badDiag = new ConfigDiagnostics();
+        EconomyConfig bad = EconomyConfig.codec(tempDir).decode(YamlLoader.parseString("""
+                currencies:
+                  a: { display-name: A, symbol: "$", scale: 2, default-balance-minor: 500, max-balance-minor: 100 }
+                  b: { display-name: B, symbol: "B", scale: 2, default-balance-minor: 10, max-balance-minor: 100, vault-primary: true }
+                  c: { display-name: C, symbol: "C", scale: 2, default-balance-minor: 10, max-balance-minor: 100, vault-primary: true }
+                """), badDiag);
+        assertNull(bad);
+        assertTrue(badDiag.errorCount() >= 2, badDiag::formatReport);
+
+        EconomyConfig config = EconomyConfig.codec(tempDir).decodeOrThrow(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")
+        ));
+        Path dbFile = tempDir.resolve("reconnect.db");
+        UUID player = UUID.randomUUID();
+        AccountId account = AccountId.player(player);
+        try (BackgroundIoExecutor io = new BackgroundIoExecutor("eco-reconn-io", 4);
+             DatabasePool pool = new DatabasePool(DatabaseConfig.sqlite(dbFile, "eco-reconn"), io)) {
+            pool.migrate(EconomyMigrations.ALL);
+            try (MemoryBackedLedger ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> {
+                throw new AssertionError(ex);
+            })) {
+                ledger.onPlayerJoin(player, "Charlie");
+                assertTrue(ledger.isOnlineLoaded(player));
+                CountDownLatch start = new CountDownLatch(1);
+                var t1 = io.run(() -> {
+                    awaitLatch(start);
+                    for (int i = 0; i < 25; i++) ledger.onPlayerQuit(player);
+                });
+                var t2 = io.run(() -> {
+                    awaitLatch(start);
+                    for (int i = 0; i < 25; i++) ledger.onPlayerJoin(player, "Charlie");
+                });
+                start.countDown();
+                t1.get(5, TimeUnit.SECONDS);
+                t2.get(5, TimeUnit.SECONDS);
+                // Final deterministic join after rapid reconnect storm restores clean online balance
+                ledger.onPlayerJoin(player, "Charlie");
+                assertTrue(ledger.isOnlineLoaded(player));
+                assertEquals(10_000L, ledger.balanceMinor(account, CurrencyId.COINS));
+                ledger.onPlayerQuit(player);
+                assertFalse(ledger.isOnlineLoaded(player));
+            }
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
         }
     }
 }

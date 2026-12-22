@@ -13,18 +13,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies {@link SafeMiniMessage} tiered tag whitelists, pure-plain fast path, injection defense,
- * control-character/legacy-code blocking, and {@link TextFormat#safeUserMiniMessage()}.
+ * and control-character/legacy-code blocking.
  */
 final class SafeMiniMessageTest {
 
     @Test
     void safeUserProfileAllowsStylingAndBlocksDangerousTags() {
-        assertSame(SafeMiniMessage.forProfile(SafeProfile.SAFE_USER), TextFormat.safeUserMiniMessage());
+        assertNotNull(SafeMiniMessage.forProfile(SafeProfile.SAFE_USER));
 
         // Allowed: gradient, bold, italic, color
         ParseResult ok = SafeMiniMessage.parseAndValidate(

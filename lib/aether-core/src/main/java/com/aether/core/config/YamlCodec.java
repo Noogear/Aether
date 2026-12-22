@@ -67,6 +67,21 @@ public interface YamlCodec<T> {
         return decode(Objects.requireNonNull(section, "section").asNode(), Objects.requireNonNull(diagnostics, "diagnostics"));
     }
 
+    /** Decodes {@code node} and throws {@link ConfigDiagnostics.ValidationException} on any error. */
+    default T decodeOrThrow(YamlNode node) {
+        Objects.requireNonNull(node, "node");
+        ConfigDiagnostics diagnostics = new ConfigDiagnostics();
+        T decoded = decode(node, diagnostics);
+        String source = node instanceof YamlNode.Mapping m ? m.section().sourceName() : node.span().source();
+        diagnostics.throwIfErrors(source);
+        return Objects.requireNonNull(decoded, "Codec returned null without recording a diagnostic error");
+    }
+
+    /** Decodes {@code section} and throws {@link ConfigDiagnostics.ValidationException} on any error. */
+    default T decodeOrThrow(YamlSection section) {
+        return decodeOrThrow(Objects.requireNonNull(section, "section").asNode());
+    }
+
     default <R> YamlCodec<R> map(Function<T, R> mapper) {
         Objects.requireNonNull(mapper, "mapper");
         return (node, diag) -> {

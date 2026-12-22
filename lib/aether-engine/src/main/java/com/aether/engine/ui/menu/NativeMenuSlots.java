@@ -97,7 +97,10 @@ final class NativeMenuSlots {
             org.bukkit.inventory.ItemStack bukkit = CraftItemStack.asBukkitCopy(taken);
             if (overflow != null) {
                 int rem = InventoryOps.insertAmount(viewer.getInventory(), bukkit, bukkit.getAmount());
-                if (rem > 0) { bukkit.setAmount(rem); overflow.add(bukkit); }
+                if (rem > 0) {
+                    bukkit.setAmount(rem);
+                    overflow.add(bukkit);
+                }
             } else {
                 InventoryOps.insertOrDrop(viewer, bukkit, bukkit.getAmount());
             }
@@ -105,6 +108,43 @@ final class NativeMenuSlots {
         if (overflow != null && !overflow.isEmpty() && overflowHandler != null) {
             overflowHandler.accept(viewer, overflow);
         }
+    }
+
+    static ItemStack quickMoveStaging(
+            NativeContainerMenu menu,
+            List<Slot> slots,
+            MenuScreen.@Nullable StagingSpec[] stagingSpecs,
+            int topSize,
+            int index
+    ) {
+        Slot slot = slots.get(index);
+        if (!slot.hasItem()) return ItemStack.EMPTY;
+        ItemStack source = slot.getItem();
+        ItemStack snapshot = source.copy();
+        boolean moved = index < topSize
+                ? (stagingSpecs[index] != null && menu.moveIntoRange(source, topSize, slots.size(), true))
+                : moveIntoStagingSlots(menu, stagingSpecs, topSize, source);
+        if (!moved) return ItemStack.EMPTY;
+        if (source.isEmpty()) slot.setByPlayer(ItemStack.EMPTY);
+        else slot.setChanged();
+        return snapshot;
+    }
+
+    private static boolean moveIntoStagingSlots(
+            NativeContainerMenu menu,
+            MenuScreen.@Nullable StagingSpec[] stagingSpecs,
+            int topSize,
+            ItemStack source
+    ) {
+        boolean moved = false;
+        org.bukkit.inventory.ItemStack mirror = CraftItemStack.asBukkitMirror(source);
+        for (int i = 0; i < topSize && !source.isEmpty(); i++) {
+            MenuScreen.StagingSpec spec = stagingSpecs[i];
+            if (spec != null && spec.filter().test(mirror) && menu.moveIntoRange(source, i, i + 1, false)) {
+                moved = true;
+            }
+        }
+        return moved;
     }
 
     private static void addMergedLower(

@@ -9,8 +9,12 @@ import java.lang.classfile.ClassModel;
 import java.lang.classfile.FieldModel;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.attribute.ExceptionsAttribute;
+import java.lang.classfile.attribute.RecordAttribute;
+import java.lang.classfile.attribute.RecordComponentInfo;
 import java.lang.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
+import java.lang.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute;
 import java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute;
+import java.lang.classfile.attribute.RuntimeVisibleParameterAnnotationsAttribute;
 import java.lang.classfile.attribute.SignatureAttribute;
 import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.classfile.constantpool.MemberRefEntry;
@@ -22,6 +26,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,6 +56,7 @@ public final class BytecodeArchGuard {
             String packageName,
             boolean isPublic,
             String superClassName,
+            Set<String> interfaces,
             Set<String> referencedClasses,
             Set<String> publicApiTypes,
             Set<String> invokedMethods,
@@ -148,7 +154,7 @@ public final class BytecodeArchGuard {
      * (e.g., {@code net.minecraft.}, {@code org.bukkit.craftbukkit.}, {@code ca.spottedleaf.moonrise.}).
      */
     public void assertPublicApiNeverExposes(List<String> forbiddenPrefixes) {
-        assertPublicApiNeverExposesExcept(null, forbiddenPrefixes);
+        assertPublicApiNeverExposesExcept(List.of(), forbiddenPrefixes);
     }
 
     /**
@@ -156,13 +162,17 @@ public final class BytecodeArchGuard {
      * (e.g. {@code com.aether.engine.internal}) that is separately forbidden from all external modules.
      */
     public void assertPublicApiNeverExposesExcept(@org.jspecify.annotations.Nullable String allowedInternalPkg, List<String> forbiddenPrefixes) {
+        assertPublicApiNeverExposesExcept(allowedInternalPkg == null ? List.of() : List.of(allowedInternalPkg), forbiddenPrefixes);
+    }
+
+    /**
+     * Same as {@link #assertPublicApiNeverExposes}, while allowing designated module-internal packages
+     * that are separately forbidden from all external modules.
+     */
+    public void assertPublicApiNeverExposesExcept(Collection<String> allowedInternalPkgs, List<String> forbiddenPrefixes) {
         List<String> violations = new ArrayList<>();
         for (AnalyzedClass cls : classes) {
-            if (!cls.isPublic()) continue;
-            if (allowedInternalPkg != null && (cls.packageName().equals(allowedInternalPkg)
-                    || cls.packageName().startsWith(allowedInternalPkg + "."))) {
-                continue;
-            }
+            if (!cls.isPublic() || isAllowedInternal(cls.packageName(), allowedInternalPkgs)) continue;
             for (String exposed : cls.publicApiTypes()) {
                 for (String forbidden : forbiddenPrefixes) {
                     if (exposed.startsWith(forbidden)) {
@@ -174,6 +184,13 @@ public final class BytecodeArchGuard {
         if (!violations.isEmpty()) {
             fail("Public API signature leaks forbidden internal type(s):\n  " + String.join("\n  ", violations));
         }
+    }
+
+    private static boolean isAllowedInternal(String packageName, Collection<String> allowedPkgs) {
+        for (String allowed : allowedPkgs) {
+            if (packageName.equals(allowed) || packageName.startsWith(allowed + ".")) return true;
+        }
+        return false;
     }
 
     public void assertNoDependencyOn(List<String> forbiddenPrefixes) {
@@ -236,6 +253,38 @@ public final class BytecodeArchGuard {
         }
     }
 
+    public void assertNoPublicListener() {
+        Map<String, AnalyzedClass> byName = new HashMap<>(classes.size() * 2);
+        for (AnalyzedClass cls : classes) byName.put(cls.className(), cls);
+        List<String> violations = new ArrayList<>();
+        for (AnalyzedClass cls : classes) {
+            if (!cls.isPublic()) continue;
+            if ("com.aether.engine.runtime.AetherPlugin".equals(cls.superClassName())
+                    || "org.bukkit.plugin.java.JavaPlugin".equals(cls.superClassName())) {
+                continue;
+            }
+            if (implementsListenerTransitively(cls, byName, new HashSet<>())) {
+                violations.add(cls.className() + " publicly implements org.bukkit.event.Listener");
+            }
+        }
+        if (!violations.isEmpty()) {
+            fail("Public service class(es) leak Bukkit Listener API (ARCH-07):\n  " + String.join("\n  ", violations));
+        }
+    }
+
+    private static boolean implementsListenerTransitively(
+            AnalyzedClass cls, Map<String, AnalyzedClass> byName, Set<String> visited
+    ) {
+        if (!visited.add(cls.className())) return false;
+        if (cls.interfaces().contains("org.bukkit.event.Listener")) return true;
+        for (String iface : cls.interfaces()) {
+            AnalyzedClass ifaceModel = byName.get(iface);
+            if (ifaceModel != null && implementsListenerTransitively(ifaceModel, byName, visited)) return true;
+        }
+        AnalyzedClass superModel = byName.get(cls.superClassName());
+        return superModel != null && implementsListenerTransitively(superModel, byName, visited);
+    }
+
     public void assertNoMutableStaticFields() {
         List<String> violations = new ArrayList<>();
         for (AnalyzedClass cls : classes) {
@@ -277,6 +326,10 @@ public final class BytecodeArchGuard {
         String pkg = packageOf(className);
         boolean isPublic = model.flags().has(AccessFlag.PUBLIC) && !model.flags().has(AccessFlag.SYNTHETIC);
         String superName = model.superclass().map(c -> internalToDot(c.asInternalName())).orElse("");
+        Set<String> ifaces = new HashSet<>();
+        for (ClassEntry iface : model.interfaces()) {
+            ifaces.add(internalToDot(iface.asInternalName()));
+        }
 
         Set<String> refs = new HashSet<>();
         Set<String> calls = new HashSet<>();
@@ -311,7 +364,7 @@ public final class BytecodeArchGuard {
             }
         }
         return new AnalyzedClass(
-                className, pkg, isPublic, superName,
+                className, pkg, isPublic, superName, Set.copyOf(ifaces),
                 Set.copyOf(refs), Set.copyOf(publicApiTypes), Set.copyOf(calls), Set.copyOf(anns),
                 Set.copyOf(mutableStatics)
         );
@@ -350,6 +403,14 @@ public final class BytecodeArchGuard {
             collectAnnotationNames(vis.annotations(), exposed);
         } else if (attr instanceof RuntimeInvisibleAnnotationsAttribute invis) {
             collectAnnotationNames(invis.annotations(), exposed);
+        } else if (attr instanceof RuntimeVisibleParameterAnnotationsAttribute visParam) {
+            for (List<Annotation> paramAnns : visParam.parameterAnnotations()) collectAnnotationNames(paramAnns, exposed);
+        } else if (attr instanceof RuntimeInvisibleParameterAnnotationsAttribute invisParam) {
+            for (List<Annotation> paramAnns : invisParam.parameterAnnotations()) collectAnnotationNames(paramAnns, exposed);
+        } else if (attr instanceof RecordAttribute rec) {
+            for (RecordComponentInfo comp : rec.components()) {
+                for (var compAttr : comp.attributes()) collectPublicAttrTypes(compAttr, exposed);
+            }
         }
     }
 

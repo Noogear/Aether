@@ -13,7 +13,6 @@ import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ReloadReport;
-import net.kyori.adventure.key.Key;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -27,8 +26,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherCoreConfigDbTest {
@@ -74,11 +75,11 @@ final class AetherCoreConfigDbTest {
             ReloadReport.Failure failure = assertInstanceOf(ReloadReport.Failure.class, container.reloadAll());
             assertEquals("prepare", failure.phase());
             assertEquals(250000L, handle.get().longValue("pay-threshold", 0L));
+            assertThrows(IllegalArgumentException.class, () -> new ReloadReport.Failure("  ", List.of("err"), 1L));
         }
         assertEquals(YamlSection.EMPTY, YamlLoader.parseString("   "));
 
         YamlSection dbYaml = YamlLoader.parseString("""
-                model: "aether:ruby_sword"
                 db:
                   type: postgresql
                   host: db.internal
@@ -88,7 +89,6 @@ final class AetherCoreConfigDbTest {
                   password: secret
                   pool-size: 8
                 """);
-        assertEquals(Key.key("aether", "ruby_sword"), dbYaml.keyValue("model", null));
         DatabaseConfig pg = DatabaseConfig.fromYaml(dbYaml.section("db"), tempDir, "fallback.db", "prod-pool");
         assertEquals(SqlDialect.POSTGRESQL, pg.dialect());
         assertEquals("jdbc:postgresql://db.internal:5433/aether_prod", pg.jdbcUrl());
@@ -125,12 +125,41 @@ final class AetherCoreConfigDbTest {
             assertEquals(Integer.valueOf(1), pool.read(s -> s.queryOne("PRAGMA query_only", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
             assertEquals(Integer.valueOf(1), pool.read(s -> s.queryOne("PRAGMA foreign_keys", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
 
-            // Multi-namespace migrations on a shared DB must not collide
+            // Multi-namespace migrations on a shared DB must not collide; duplicate versions fail fast
             assertEquals(1, pool.migrate("plugin-a", migrations));
             assertEquals(0, pool.migrate("plugin-a", migrations));
+            assertThrows(IllegalArgumentException.class, () -> pool.migrate("plugin-dup", List.of(
+                    new SchemaMigration(1, "a", List.of("CREATE TABLE t1 (id INTEGER)")),
+                    new SchemaMigration(1, "b", List.of("CREATE TABLE t2 (id INTEGER)"))
+            )));
             assertEquals(1, pool.migrate("plugin-b", List.of(new SchemaMigration(1, "other_table", List.of(
-                    "CREATE TABLE IF NOT EXISTS other_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)"
+                    "CREATE TABLE IF NOT EXISTS other_kv (k TEXT PRIMARY KEY, flag INTEGER NOT NULL, opt_num INTEGER, opt_long BIGINT, opt_dbl REAL, opt_bool INTEGER)"
             )))));
+            pool.writeTransactionVoid(s -> s.update(
+                    "INSERT INTO other_kv (k, flag, opt_num, opt_long, opt_dbl, opt_bool) VALUES (?, ?, ?, ?, ?, ?)",
+                    p -> p.setString(1, "row1").setBoolean(2, true).setNullableInt(3, null).setNullableLong(4, 42L).setNullableDouble(5, null).setNullableBoolean(6, null)
+            ));
+            pool.writeTransactionVoid(s -> s.update(
+                    "INSERT INTO other_kv (k, flag, opt_num, opt_long, opt_dbl, opt_bool) VALUES (?, ?, ?, ?, ?, ?)",
+                    p -> p.setString(1, "row2").setBoolean(2, false).setNullableInt(3, 7).setNullableLong(4, null).setNullableDouble(5, 1.5D).setNullableBoolean(6, Boolean.TRUE)
+            ));
+            pool.read(s -> s.queryOne("SELECT flag, opt_num, opt_long, opt_dbl, opt_bool FROM other_kv WHERE k = ?",
+                    p -> p.setString(1, "row1"),
+                    r -> {
+                        assertTrue(r.getBoolean(1));
+                        assertNull(r.nullableInt(2));
+                        assertEquals(Long.valueOf(42L), r.nullableLong(3));
+                        assertNull(r.nullableDouble(4));
+                        assertNull(r.nullableBoolean(5));
+                        return Boolean.TRUE;
+                    }));
+            pool.read(s -> s.queryOne("SELECT flag, opt_bool FROM other_kv WHERE k = ?",
+                    p -> p.setString(1, "row2"),
+                    r -> {
+                        assertFalse(r.getBoolean(1));
+                        assertEquals(Boolean.TRUE, r.nullableBoolean(2));
+                        return Boolean.TRUE;
+                    }));
 
             AtomicInteger batchesWritten = new AtomicInteger();
             try (WriteBehindBatcher<Map.Entry<String, Long>> batcher = new WriteBehindBatcher<>(

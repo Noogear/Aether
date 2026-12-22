@@ -1,10 +1,14 @@
 package com.aether.core.config;
 
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -84,60 +88,100 @@ final class YamlKeyOps {
         return unknown;
     }
 
+    private static final int MAX_MERGE_DEPTH = 64;
+
     /**
      * Recursively overlays {@code override} on top of {@code base}, matching nested mapping keys
-     * adaptively while preserving 1-based {@link SourceSpan} coordinates from both sources.
+     * adaptively with structural sharing for unmodified subtrees, bounded depth protection, and
+     * 1-based {@link SourceSpan} preservation from both sources.
      */
     static YamlSection overlay(YamlSection base, YamlSection override) {
         Objects.requireNonNull(base, "base");
         Objects.requireNonNull(override, "override");
         if (base.isEmpty()) return override;
         if (override.isEmpty()) return base;
-        Map<String, Object> merged = mergeMaps(base.rawMap(), override.rawMap());
+        List<String[]> renamedPrefixes = new ArrayList<>(0);
+        Map<String, Object> merged = mergeMaps(base.rawMap(), override.rawMap(), 0, "", renamedPrefixes);
         String targetPrefix = override.pathPrefix();
-        Object2LongMap<String> mergedSpans = mergeSpans(base, override, targetPrefix);
+        Object2LongMap<String> mergedSpans = mergeSpans(base, override, targetPrefix, renamedPrefixes);
         return new YamlSection(merged, override.sourceName(), targetPrefix, mergedSpans,
                 base.wasInterpolated() || override.wasInterpolated());
     }
 
-    private static Map<String, Object> mergeMaps(Map<String, Object> base, Map<String, Object> override) {
-        Map<String, Object> out = new LinkedHashMap<>(base);
+    private static Map<String, Object> mergeMaps(
+            Map<String, Object> base, Map<String, Object> override, int depth,
+            String relPrefix, List<String[]> renamedPrefixes
+    ) {
+        if (base.isEmpty()) return override;
+        if (override.isEmpty()) return base;
+        if (depth >= MAX_MERGE_DEPTH) {
+            throw new IllegalArgumentException("YAML deepMerge exceeded max nesting depth " + MAX_MERGE_DEPTH);
+        }
+        Map<String, Object> out = new LinkedHashMap<>(base.size() + override.size());
+        out.putAll(base);
         Map<String, String> normToBaseKey = new LinkedHashMap<>(base.size());
         for (String k : base.keySet()) normToBaseKey.put(normalize(k), k);
         for (var entry : override.entrySet()) {
             String overKey = entry.getKey();
             Object overVal = entry.getValue();
+            String childPrefix = relPrefix.isEmpty() ? overKey : relPrefix + "." + overKey;
             String existingKey = normToBaseKey.get(normalize(overKey));
             if (existingKey != null && !existingKey.equals(overKey)) {
+                String oldPrefix = relPrefix.isEmpty() ? existingKey : relPrefix + "." + existingKey;
+                renamedPrefixes.add(new String[]{oldPrefix, childPrefix});
                 Object baseVal = out.remove(existingKey);
-                out.put(overKey, mergeValue(baseVal, overVal));
+                out.put(overKey, mergeValue(baseVal, overVal, depth, childPrefix, renamedPrefixes));
                 normToBaseKey.put(normalize(overKey), overKey);
             } else {
-                out.put(overKey, mergeValue(out.get(overKey), overVal));
+                out.put(overKey, mergeValue(out.get(overKey), overVal, depth, childPrefix, renamedPrefixes));
             }
         }
-        return out;
+        return Collections.unmodifiableMap(out);
     }
 
-    private static Object mergeValue(@Nullable Object baseVal, Object overVal) {
+    private static Object mergeValue(
+            @Nullable Object baseVal, Object overVal, int depth,
+            String childPrefix, List<String[]> renamedPrefixes
+    ) {
         if (baseVal instanceof Map<?, ?> baseMap && overVal instanceof Map<?, ?> overMap) {
-            return mergeMaps(YamlSection.normalizeMap(baseMap), YamlSection.normalizeMap(overMap));
+            return mergeMaps(
+                    YamlSection.normalizeMap(baseMap), YamlSection.normalizeMap(overMap),
+                    depth + 1, childPrefix, renamedPrefixes
+            );
         }
         return overVal;
     }
 
-    private static Object2LongMap<String> mergeSpans(YamlSection base, YamlSection override, String targetPrefix) {
+    private static Object2LongMap<String> mergeSpans(
+            YamlSection base, YamlSection override, String targetPrefix, List<String[]> renamedPrefixes
+    ) {
         Object2LongOpenHashMap<String> out = new Object2LongOpenHashMap<>();
         String basePrefix = base.pathPrefix();
         for (var entry : base.packedSpans().object2LongEntrySet()) {
             String rel = relativeTo(entry.getKey(), basePrefix);
             if (rel != null) {
+                rel = applyRenamedPrefixes(rel, renamedPrefixes);
                 String remapped = targetPrefix.isEmpty() ? rel : (rel.isEmpty() ? targetPrefix : targetPrefix + "." + rel);
                 out.put(remapped, entry.getLongValue());
             }
         }
         out.putAll(override.packedSpans());
-        return out;
+        return Object2LongMaps.unmodifiable(out);
+    }
+
+    private static String applyRenamedPrefixes(String rel, List<String[]> renamedPrefixes) {
+        if (renamedPrefixes.isEmpty() || rel.isEmpty()) return rel;
+        String current = rel;
+        for (int i = 0, n = renamedPrefixes.size(); i < n; i++) {
+            String[] pair = renamedPrefixes.get(i);
+            String oldPrefix = pair[0];
+            if (current.equals(oldPrefix)) {
+                current = pair[1];
+            } else if (current.startsWith(oldPrefix + ".")) {
+                current = pair[1] + current.substring(oldPrefix.length());
+            }
+        }
+        return current;
     }
 
     private static @Nullable String relativeTo(String fullPath, String prefix) {

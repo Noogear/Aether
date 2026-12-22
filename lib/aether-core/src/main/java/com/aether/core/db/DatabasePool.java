@@ -113,6 +113,12 @@ public final class DatabasePool implements AutoCloseable {
         List<SchemaMigration> ordered = migrations.stream()
                 .sorted(Comparator.comparingInt(SchemaMigration::version))
                 .toList();
+        for (int i = 1, n = ordered.size(); i < n; i++) {
+            int ver = ordered.get(i).version();
+            if (ver == ordered.get(i - 1).version()) {
+                throw new IllegalArgumentException("Duplicate migration version " + ver + " in namespace '" + trimmed + "'");
+            }
+        }
         return writeTransaction(session -> applyMigrations(session, trimmed, ordered));
     }
 

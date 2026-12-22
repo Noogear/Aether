@@ -6,7 +6,11 @@ import com.aether.core.io.AtomicFiles;
 import com.aether.core.kernel.Reloadable;
 import org.jspecify.annotations.Nullable;
 
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -24,9 +28,9 @@ import java.util.function.Supplier;
 
 /**
  * Two-phase atomic {@link Reloadable} directory configuration pack loader.
- * Combines parallel single-stat {@link ConfigDirectoryScanner} discovery, {@code (mtime, size)}
- * incremental reload caching, fixed-worker multi-core YAML parsing, and optional persistent
- * {@link CompiledPackCache} binary snapshots for near-instant cold server restarts.
+ * Combines parallel single-stat directory discovery, {@code (mtime, size)} incremental reload
+ * caching, fixed-worker multi-core YAML parsing, and optional persistent binary snapshots for
+ * cold server restarts.
  *
  * @param <T> immutable domain entry parsed from each YAML file
  */
@@ -34,6 +38,40 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
 
     private static final int DEFAULT_PARALLELISM = Math.min(8, Math.max(2, Runtime.getRuntime().availableProcessors()));
 
+    /** Parser mapping one YAML file in a directory pack into {@code T}; returning {@code null} skips disabled entries. */
+    @FunctionalInterface
+    public interface EntryParser<T> {
+        @Nullable T parse(String entryId, YamlSection root, ConfigDiagnostics diagnostics);
+
+        static <T> EntryParser<T> ofCodec(YamlCodec<T> codec) {
+            Objects.requireNonNull(codec, "codec");
+            return (entryId, root, diagnostics) -> codec.decode(root, diagnostics);
+        }
+    }
+
+    /** Optional binary codec persisting compiled pack entries across restarts without re-parsing YAML. */
+    public interface BinaryCodec<T> {
+        int schemaVersion();
+        void write(DataOutput out, T value) throws IOException;
+        T read(DataInput in) throws IOException;
+
+        static void writeString(DataOutput out, String value) throws IOException {
+            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+            out.writeInt(bytes.length);
+            out.write(bytes);
+        }
+
+        static String readString(DataInput in) throws IOException {
+            int len = in.readInt();
+            if (len < 0) throw new IOException("Negative UTF-8 string length: " + len);
+            if (len == 0) return "";
+            byte[] bytes = new byte[len];
+            in.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Failure-handling policy applied when one or more files in a directory pack fail validation. */
     public enum ErrorPolicy {
         /** Abort the entire reload if any file fails syntax, interpolation, or validation (atomic). */
         FAIL_FAST_ALL,
@@ -57,7 +95,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
 
     private final String name;
     private final Path directory;
-    private final ConfigEntryParser<T> parser;
+    private final EntryParser<T> parser;
     private final boolean recursive, incrementalReload, trackSpans;
     private final YamlSync.SyncMode syncMode;
     private final int maxBackups, parallelism;
@@ -65,7 +103,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     private final ErrorPolicy errorPolicy;
     private final @Nullable Executor ioExecutor;
     private final @Nullable Path compiledCacheFile;
-    private final @Nullable PackCodec<T> packCodec;
+    private final @Nullable BinaryCodec<T> packCodec;
     private final Map<String, Supplier<@Nullable InputStream>> defaultFiles;
     private final @Nullable Consumer<Map<String, T>> onCommit;
     private final @Nullable BiConsumer<String, YamlSync.SyncResult> onSync;
@@ -105,13 +143,13 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         notifyAuxiliary(initial);
     }
 
-    public static <T> Builder<T> builder(String name, Path directory, ConfigEntryParser<T> parser) {
+    public static <T> Builder<T> builder(String name, Path directory, EntryParser<T> parser) {
         return new Builder<>(name, directory, parser);
     }
 
     /** Creates a reloadable directory pack handle decoded by a declarative {@link YamlCodec}. */
     public static <T> Builder<T> ofCodec(String name, Path directory, YamlCodec<T> codec) {
-        return new Builder<>(name, directory, ConfigEntryParser.ofCodec(codec));
+        return new Builder<>(name, directory, EntryParser.ofCodec(codec));
     }
 
     @Override public Map<String, T> get() { return current.get(); }
@@ -192,7 +230,11 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         Map<String, CachedEntry<T>> nextCache = incrementalReload ? new LinkedHashMap<>(results.length) : Map.of();
         int hits = 0, parsed = 0;
         for (FileResult<T> r : results) {
-            if (r.fromCache()) hits++; else parsed++;
+            if (r.fromCache()) {
+                hits++;
+            } else {
+                parsed++;
+            }
             String id = r.file().entryId();
             if (loaded.containsKey(id)) {
                 packDiag.error(SourceSpan.ofSource(r.file().relativePath()), "", "Duplicate config pack entry ID '" + id + "'");
@@ -255,10 +297,11 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         return results;
     }
 
+    /** Fluent builder for configuring and loading a {@link ConfigDirectoryHandle}. */
     public static final class Builder<T> {
         private final String name;
         private final Path directory;
-        private final ConfigEntryParser<T> parser;
+        private final EntryParser<T> parser;
         private boolean recursive = true, incrementalReload = true, trackSpans = true;
         private YamlSync.SyncMode syncMode = YamlSync.SyncMode.CREATE_ONLY;
         private int maxBackups = YamlSync.DEFAULT_MAX_BACKUPS, parallelism = DEFAULT_PARALLELISM;
@@ -266,13 +309,13 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         private ErrorPolicy errorPolicy = ErrorPolicy.FAIL_FAST_ALL;
         private @Nullable Executor ioExecutor;
         private @Nullable Path compiledCacheFile;
-        private @Nullable PackCodec<T> packCodec;
+        private @Nullable BinaryCodec<T> packCodec;
         private final Map<String, Supplier<@Nullable InputStream>> defaultFiles = new LinkedHashMap<>();
         private @Nullable Consumer<Map<String, T>> onCommit;
         private @Nullable BiConsumer<String, YamlSync.SyncResult> onSync;
         private @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
 
-        private Builder(String name, Path directory, ConfigEntryParser<T> parser) {
+        private Builder(String name, Path directory, EntryParser<T> parser) {
             this.name = Objects.requireNonNull(name, "name");
             this.directory = Objects.requireNonNull(directory, "directory");
             this.parser = Objects.requireNonNull(parser, "parser");
@@ -287,8 +330,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         public Builder<T> trackSpans(boolean enabled) { this.trackSpans = enabled; return this; }
         public Builder<T> parallelism(int workers) { this.parallelism = Math.max(1, workers); return this; }
         public Builder<T> ioExecutor(@Nullable Executor executor) { this.ioExecutor = executor; return this; }
-        public Builder<T> compiledCache(PackCodec<T> codec) { return compiledCache(directory.resolve(".cache/pack.bin"), codec); }
-        public Builder<T> compiledCache(Path cacheFile, PackCodec<T> codec) {
+        public Builder<T> compiledCache(BinaryCodec<T> codec) { return compiledCache(directory.resolve(".cache/pack.bin"), codec); }
+        public Builder<T> compiledCache(Path cacheFile, BinaryCodec<T> codec) {
             this.compiledCacheFile = Objects.requireNonNull(cacheFile, "cacheFile");
             this.packCodec = Objects.requireNonNull(codec, "codec");
             return this;

@@ -6,6 +6,7 @@ import java.util.UUID;
 /** Immutable account identifier supporting player wallets, island treasuries, and system sinks/faucets. */
 public record AccountId(Type type, String ownerKey) {
 
+    /** Account category encoded in ledger storage. */
     public enum Type {
         PLAYER(0),
         ISLAND(1),

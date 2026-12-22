@@ -12,6 +12,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -27,7 +28,7 @@ import java.util.function.LongSupplier;
  * slots capped per player to prevent cross-plugin HUD collisions.
  */
 @ThreadSafe
-public final class HudArbitrator implements Listener, AutoCloseable {
+public final class HudArbitrator implements AutoCloseable {
 
     public static final int DEFAULT_MAX_VISIBLE_BOSSBARS = 3;
     private static final long HEARTBEAT_TICKS = 10L;
@@ -54,6 +55,7 @@ public final class HudArbitrator implements Listener, AutoCloseable {
     private final HudPlayerState.HudSink sink;
     private final ConcurrentHashMap<UUID, HudPlayerState> players = new ConcurrentHashMap<>();
     private final AtomicReference<@Nullable Registration> ticker = new AtomicReference<>();
+    private final LifecycleListener lifecycleListener = new LifecycleListener();
 
     public HudArbitrator() { this(DEFAULT_MAX_VISIBLE_BOSSBARS); }
     public HudArbitrator(int maxVisibleBossBars) { this(maxVisibleBossBars, System::nanoTime, LiveHudSink.INSTANCE); }
@@ -125,9 +127,11 @@ public final class HudArbitrator implements Listener, AutoCloseable {
         }
     }
 
-    @EventHandler
-    public void onPlayerQuitEvent(PlayerQuitEvent event) {
-        onPlayerQuit(event.getPlayer().getUniqueId());
+    /** Registers Bukkit quit cleanup hooks for tracked players; close handle to unregister. */
+    public Registration registerEvents(Plugin owner) {
+        Objects.requireNonNull(owner, "owner");
+        owner.getServer().getPluginManager().registerEvents(lifecycleListener, owner);
+        return () -> HandlerList.unregisterAll(lifecycleListener);
     }
 
     public void onPlayerQuit(UUID playerId) {
@@ -144,8 +148,13 @@ public final class HudArbitrator implements Listener, AutoCloseable {
     public void close() {
         Registration reg = ticker.getAndSet(null);
         if (reg != null) reg.close();
-        HandlerList.unregisterAll(this);
+        HandlerList.unregisterAll(lifecycleListener);
         for (UUID playerId : List.copyOf(players.keySet())) onPlayerQuit(playerId);
+    }
+
+    private final class LifecycleListener implements Listener {
+        @EventHandler
+        public void onPlayerQuitEvent(PlayerQuitEvent event) { onPlayerQuit(event.getPlayer().getUniqueId()); }
     }
 
     private void pruneIfEmpty(UUID playerId, HudPlayerState state) {

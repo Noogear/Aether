@@ -16,6 +16,7 @@ public record MenuClick(
         int hotbarButton,
         boolean topInventory
 ) {
+    /** Normalized click action reported by the native menu click handler. */
     public enum Action {
         LEFT, RIGHT, SHIFT_LEFT, SHIFT_RIGHT, MIDDLE, HOTBAR_SWAP, DROP, DOUBLE_CLICK, OTHER
     }

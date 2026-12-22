@@ -34,15 +34,20 @@ final class ProtectionProbe {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ProtectionProbe.class);
     private static final ScopedValue<Boolean> PROBING = ScopedValue.newInstance();
-    private static final ConcurrentHashMap<HandlerList, FilteredListeners> LISTENER_CACHE = new ConcurrentHashMap<>(8);
 
-    private ProtectionProbe() {}
+    private final ConcurrentHashMap<HandlerList, FilteredListeners> listenerCache = new ConcurrentHashMap<>(8);
+
+    ProtectionProbe() {}
 
     static boolean isProbing() {
         return PROBING.isBound() && Boolean.TRUE.equals(PROBING.get());
     }
 
-    static ProtectionVerdict probe(
+    void clearCache() {
+        listenerCache.clear();
+    }
+
+    ProtectionVerdict probe(
             Player player, World world, int blockX, int blockY, int blockZ, ProtectionAction action
     ) {
         if (isProbing() || Bukkit.getServer() == null) return ProtectionVerdict.DEFAULT_ALLOW;
@@ -62,12 +67,12 @@ final class ProtectionProbe {
         });
     }
 
-    static RegisteredListener[] preMonitorListeners(HandlerList handlers) {
+    RegisteredListener[] preMonitorListeners(HandlerList handlers) {
         RegisteredListener[] raw = handlers.getRegisteredListeners();
-        FilteredListeners cached = LISTENER_CACHE.get(handlers);
+        FilteredListeners cached = listenerCache.get(handlers);
         if (cached != null && cached.rawRef() == raw) return cached.preMonitor();
         RegisteredListener[] filtered = filterPreMonitor(raw);
-        LISTENER_CACHE.put(handlers, new FilteredListeners(raw, filtered));
+        listenerCache.put(handlers, new FilteredListeners(raw, filtered));
         return filtered;
     }
 
@@ -84,7 +89,7 @@ final class ProtectionProbe {
         return out;
     }
 
-    private static ProtectionVerdict probeBreak(Player player, Block block) {
+    private ProtectionVerdict probeBreak(Player player, Block block) {
         BlockBreakEvent event = new BlockBreakEvent(block, player);
         event.setDropItems(false);
         event.setExpToDrop(0);
@@ -92,7 +97,7 @@ final class ProtectionProbe {
         return event.isCancelled() ? ProtectionVerdict.EVENT_PROBE_DENY : ProtectionVerdict.EVENT_PROBE_ALLOW;
     }
 
-    private static ProtectionVerdict probePlace(
+    private ProtectionVerdict probePlace(
             Player player, World world, Block block, int x, int y, int z
     ) {
         Block against = (y > world.getMinHeight() && Bukkit.isOwnedByCurrentRegion(world, x, y - 1, z))
@@ -106,7 +111,7 @@ final class ProtectionProbe {
                 ? ProtectionVerdict.EVENT_PROBE_DENY : ProtectionVerdict.EVENT_PROBE_ALLOW;
     }
 
-    private static ProtectionVerdict probeInteract(Player player, Block block) {
+    private ProtectionVerdict probeInteract(Player player, Block block) {
         PlayerInteractEvent event = new PlayerInteractEvent(
                 player, Action.RIGHT_CLICK_BLOCK, null, block, BlockFace.UP, EquipmentSlot.HAND
         );
@@ -115,7 +120,7 @@ final class ProtectionProbe {
                 ? ProtectionVerdict.EVENT_PROBE_DENY : ProtectionVerdict.EVENT_PROBE_ALLOW;
     }
 
-    private static void dispatchPreMonitor(Event event) {
+    private void dispatchPreMonitor(Event event) {
         RegisteredListener[] listeners = preMonitorListeners(event.getHandlers());
         for (int i = 0; i < listeners.length; i++) {
             RegisteredListener rl = listeners[i];

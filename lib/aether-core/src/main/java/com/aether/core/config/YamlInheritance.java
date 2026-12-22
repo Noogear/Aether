@@ -1,7 +1,6 @@
 package com.aether.core.config;
 
-import it.unimi.dsi.fastutil.objects.Object2LongMap;
-import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -24,22 +23,15 @@ public final class YamlInheritance {
 
     public static final String DEFAULT_EXTENDS_KEY = "extends";
     public static final String DEFAULT_ABSTRACT_KEY = "abstract";
-    private static final int MAX_MERGE_DEPTH = 64;
 
     private YamlInheritance() {}
 
     /**
-     * Deep-merges {@code overlay} onto {@code base} using structural sharing for unmodified subtrees.
-     * Nested maps merge recursively; lists and scalars in {@code overlay} replace those in {@code base}.
+     * Deep-merges {@code overlay} onto {@code base} using structural sharing for unmodified subtrees,
+     * adaptive key matching, and {@link SourceSpan} preservation across both sources.
      */
     public static YamlSection deepMerge(YamlSection base, YamlSection overlay) {
-        Objects.requireNonNull(base, "base");
-        Objects.requireNonNull(overlay, "overlay");
-        if (base.isEmpty()) return overlay;
-        if (overlay.isEmpty()) return base;
-        Map<String, Object> merged = deepMergeMaps(base.rawMap(), overlay.rawMap(), 0);
-        return new YamlSection(merged, overlay.sourceName(), overlay.pathPrefix(),
-                overlay.packedSpans(), base.wasInterpolated() || overlay.wasInterpolated());
+        return YamlKeyOps.overlay(base, overlay);
     }
 
     /**
@@ -108,28 +100,6 @@ public final class YamlInheritance {
         return out;
     }
 
-    @SuppressWarnings("unchecked")
-    static Map<String, Object> deepMergeMaps(Map<String, Object> base, Map<String, Object> overlay, int depth) {
-        if (base.isEmpty()) return overlay;
-        if (overlay.isEmpty()) return base;
-        if (depth >= MAX_MERGE_DEPTH) {
-            throw new IllegalArgumentException("YAML deepMerge exceeded max nesting depth " + MAX_MERGE_DEPTH);
-        }
-        Map<String, Object> merged = new LinkedHashMap<>(base.size() + overlay.size());
-        merged.putAll(base);
-        for (var entry : overlay.entrySet()) {
-            String key = entry.getKey();
-            Object next = entry.getValue();
-            Object prev = merged.get(key);
-            if (prev instanceof Map<?, ?> prevMap && next instanceof Map<?, ?> nextMap) {
-                merged.put(key, deepMergeMaps((Map<String, Object>) prevMap, (Map<String, Object>) nextMap, depth + 1));
-            } else {
-                merged.put(key, next);
-            }
-        }
-        return Collections.unmodifiableMap(merged);
-    }
-
     private static final class Resolver {
         private final Map<String, YamlSection> rawEntries;
         private final String extendsKey;
@@ -139,7 +109,7 @@ public final class YamlInheritance {
         private final Map<String, YamlSection> resolved;
         private final Set<String> failed = new HashSet<>();
         private final List<Frame> stack = new ArrayList<>();
-        private final Map<String, Integer> activeIndex = new HashMap<>();
+        private final Object2IntOpenHashMap<String> activeIndex = new Object2IntOpenHashMap<>();
 
         Resolver(
                 Map<String, YamlSection> rawEntries, String extendsKey,
@@ -151,6 +121,7 @@ public final class YamlInheritance {
             this.caseInsensitiveIds = caseInsensitiveIds;
             this.diagnostics = diagnostics;
             this.resolved = new HashMap<>(rawEntries.size());
+            this.activeIndex.defaultReturnValue(-1);
         }
 
         Map<String, YamlSection> resolveAll() {
@@ -183,8 +154,9 @@ public final class YamlInheritance {
         private void stepParent(Frame frame, String parentId) {
             YamlSection inherited = resolved.get(parentId);
             if (inherited != null) {
-                frame.mergedMap = deepMergeMaps(frame.mergedMap, inherited.rawMap(), 0);
-                frame.interpolated |= inherited.wasInterpolated();
+                frame.mergedParents = frame.mergedParents == null
+                        ? inherited
+                        : YamlKeyOps.overlay(frame.mergedParents, inherited);
                 frame.nextParent++;
                 return;
             }
@@ -192,8 +164,8 @@ public final class YamlInheritance {
                 frame.invalid = true;
                 return;
             }
-            Integer cycleStart = activeIndex.get(parentId);
-            if (cycleStart != null) {
+            int cycleStart = activeIndex.getInt(parentId);
+            if (cycleStart >= 0) {
                 reportCycle(frame, parentId, cycleStart);
                 frame.invalid = true;
                 return;
@@ -209,21 +181,16 @@ public final class YamlInheritance {
 
         private void finishFrame(Frame frame) {
             stack.removeLast();
-            activeIndex.remove(frame.id);
+            activeIndex.removeInt(frame.id);
             if (frame.invalid) {
                 failed.add(frame.id);
                 return;
             }
-            Map<String, Object> ownPayload = stripDirectives(frame.section.rawMap());
-            Map<String, Object> finalMap = frame.mergedMap.isEmpty()
-                    ? ownPayload
-                    : deepMergeMaps(frame.mergedMap, ownPayload, 0);
-            Object2LongMap<String> spans = frame.section.packedSpans();
-            resolved.put(frame.id, new YamlSection(
-                    finalMap, frame.section.sourceName(), frame.section.pathPrefix(),
-                    spans != null ? spans : Object2LongMaps.emptyMap(),
-                    frame.interpolated || frame.section.wasInterpolated()
-            ));
+            YamlSection ownSection = stripDirectives(frame.section);
+            YamlSection finalSection = frame.mergedParents == null
+                    ? ownSection
+                    : YamlKeyOps.overlay(frame.mergedParents, ownSection);
+            resolved.put(frame.id, finalSection);
         }
 
         private void pushFrame(String id, YamlSection section) {
@@ -271,16 +238,9 @@ public final class YamlInheritance {
                     + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
         }
 
-        private Map<String, Object> stripDirectives(Map<String, Object> source) {
-            boolean hasExt = source.containsKey(extendsKey);
-            boolean hasAbs = abstractKey != null && source.containsKey(abstractKey);
-            if (!hasExt && !hasAbs) return source;
-            Map<String, Object> copy = new LinkedHashMap<>(source.size());
-            for (var entry : source.entrySet()) {
-                String k = entry.getKey();
-                if (!k.equals(extendsKey) && (abstractKey == null || !k.equals(abstractKey))) copy.put(k, entry.getValue());
-            }
-            return Collections.unmodifiableMap(copy);
+        private YamlSection stripDirectives(YamlSection section) {
+            YamlSection out = section.withoutKey(extendsKey);
+            return abstractKey != null ? out.withoutKey(abstractKey) : out;
         }
 
         private boolean isAbstract(YamlSection section) { return abstractKey != null && section.boolValue(abstractKey, false); }
@@ -290,9 +250,12 @@ public final class YamlInheritance {
         final String id;
         final YamlSection section;
         final List<String> parents = new ArrayList<>(2);
-        Map<String, Object> mergedMap = Map.of();
-        boolean interpolated, invalid;
+        @Nullable YamlSection mergedParents;
+        boolean invalid;
         int nextParent;
-        Frame(String id, YamlSection section) { this.id = id; this.section = section; }
+        Frame(String id, YamlSection section) {
+            this.id = id;
+            this.section = section;
+        }
     }
 }

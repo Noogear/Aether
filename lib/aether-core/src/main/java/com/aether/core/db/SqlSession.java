@@ -17,6 +17,7 @@ import java.util.Objects;
  */
 public final class SqlSession {
 
+    /** Functional callback binding positional parameters onto a prepared SQL statement. */
     @FunctionalInterface
     public interface ParamBinder {
         ParamBinder NONE = ignored -> {};
@@ -24,21 +25,25 @@ public final class SqlSession {
         void bind(SqlParams params);
     }
 
+    /** Functional callback binding each batch item onto a prepared SQL statement. */
     @FunctionalInterface
     public interface BatchBinder<T> {
         void bind(SqlParams params, T item);
     }
 
+    /** Functional callback mapping a current {@link SqlRow} into a typed value. */
     @FunctionalInterface
     public interface RowMapper<T> {
         T map(SqlRow row);
     }
 
+    /** Functional unit of SQL work returning a typed result within a session or transaction. */
     @FunctionalInterface
     public interface SqlWork<T> {
         T execute(SqlSession session);
     }
 
+    /** Functional unit of SQL work returning no value within a session or transaction. */
     @FunctionalInterface
     public interface SqlVoidWork {
         void execute(SqlSession session);

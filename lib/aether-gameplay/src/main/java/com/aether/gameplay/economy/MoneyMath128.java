@@ -18,6 +18,7 @@ public final class MoneyMath128 {
             1_000_000L, 10_000_000L, 100_000_000L, 1_000_000_000L
     };
 
+    /** Rounding mode applied during 128-bit fixed-point division and conversion. */
     public enum Rounding { FLOOR, CEIL, HALF_UP }
 
     private MoneyMath128() {}
