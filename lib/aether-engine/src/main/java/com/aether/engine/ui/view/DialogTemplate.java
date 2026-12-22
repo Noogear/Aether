@@ -1,0 +1,233 @@
+package com.aether.engine.ui.view;
+
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlSection;
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.registry.TypeRegistry;
+import com.aether.engine.text.CompiledRichText;
+import com.aether.engine.ui.view.DialogElements.BodyDisplay;
+import com.aether.engine.ui.view.DialogElements.BodyRule;
+import com.aether.engine.ui.view.DialogElements.ButtonBranch;
+import com.aether.engine.ui.view.DialogElements.ButtonRule;
+import com.aether.engine.ui.view.DialogElements.DialogRef;
+import com.aether.engine.ui.view.DialogElements.InputDisplay;
+import com.aether.engine.ui.view.DialogElements.InputRule;
+import com.aether.engine.ui.view.DialogElements.ServerActions;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Immutable declarative Paper 26.3 Dialog YAML template compiling native {@code DialogBase} /
+ * {@code DialogType} properties, unified base-plus-conditional-override {@code body}/{@code inputs}/
+ * {@code buttons} rules, multi-layout views, variables, and lifecycle events.
+ */
+@ThreadSafe
+public final class DialogTemplate implements ViewTemplate {
+
+    public static final String DEFAULT_LAYOUT_ID = MenuTemplate.DEFAULT_LAYOUT_ID;
+    public static final String WILDCARD_TITLE_KEY = MenuTemplate.WILDCARD_TITLE_KEY;
+    public static final String DEFAULT_TITLE = "Dialog";
+    public static final long DEFAULT_CLICK_DELAY_MS = 150L;
+    public static final long DEFAULT_LIFETIME_SECONDS = 300L;
+    public static final int DEFAULT_COLUMNS = 2;
+    public static final int DEFAULT_BUTTON_WIDTH = 150;
+    public static final int DEFAULT_TEXT_WIDTH = 200;
+    public static final int DEFAULT_ITEM_SIZE = 16;
+    public static final int DEFAULT_TEXT_MAX_LENGTH = 32;
+    public static final int DEFAULT_SOURCE_PER_PAGE = 10;
+
+    public enum Kind { AUTO, NOTICE, CONFIRMATION, MULTI_ACTION, DIALOG_LIST, SERVER_LINKS }
+
+    public enum AfterAction { CLOSE, NONE, WAIT_FOR_RESPONSE }
+
+    /** Non-native Aether framework options for dialog sessions. */
+    public record Options(
+            String permission,
+            long minClickDelayMs,
+            String defaultLayout,
+            boolean backOnEsc,
+            String primarySource,
+            String fallbackMenu,
+            long lifetimeSeconds,
+            boolean seamless
+    ) {
+        public static final Options DEFAULT = new Options(
+                "", DEFAULT_CLICK_DELAY_MS, "", false, "", "", DEFAULT_LIFETIME_SECONDS, true
+        );
+
+        public Options {
+            permission = permission == null ? "" : permission.strip();
+            minClickDelayMs = Math.max(0L, minClickDelayMs);
+            defaultLayout = defaultLayout == null ? "" : defaultLayout.strip();
+            primarySource = primarySource == null ? "" : primarySource.strip();
+            fallbackMenu = fallbackMenu == null ? "" : fallbackMenu.strip();
+            lifetimeSeconds = Math.max(1L, lifetimeSeconds);
+        }
+    }
+
+    /** Lifecycle open/close/cancel action lists. */
+    public record Events(List<MenuAction> open, List<MenuAction> close, List<MenuAction> cancel) {
+        public static final Events EMPTY = new Events(List.of(), List.of(), List.of());
+
+        public Events {
+            open = List.copyOf(Objects.requireNonNull(open, "open"));
+            close = List.copyOf(Objects.requireNonNull(close, "close"));
+            cancel = List.copyOf(Objects.requireNonNull(cancel, "cancel"));
+        }
+    }
+
+    /** Compiled single-layout dialog page. */
+    public record Page(
+            Kind resolvedKind,
+            boolean canCloseWithEscape,
+            boolean pause,
+            AfterAction afterAction,
+            int columns,
+            int buttonWidth,
+            List<BodyRule> bodies,
+            List<InputRule> inputs,
+            List<ButtonRule> buttons,
+            @Nullable ButtonRule yes,
+            @Nullable ButtonRule no,
+            @Nullable ButtonRule action,
+            @Nullable ButtonRule exitAction,
+            List<DialogRef> dialogs
+    ) {
+        public Page {
+            Objects.requireNonNull(resolvedKind, "resolvedKind");
+            Objects.requireNonNull(afterAction, "afterAction");
+            bodies = List.copyOf(Objects.requireNonNull(bodies, "bodies"));
+            inputs = List.copyOf(Objects.requireNonNull(inputs, "inputs"));
+            buttons = List.copyOf(Objects.requireNonNull(buttons, "buttons"));
+            dialogs = List.copyOf(Objects.requireNonNull(dialogs, "dialogs"));
+        }
+
+        Map<String, Integer> activeSourcePageSizes() {
+            Map<String, Integer> out = new LinkedHashMap<>();
+            for (BodyRule b : bodies) if (b.sourceId() != null) out.put(b.sourceId(), b.perPage());
+            for (InputRule in : inputs) if (in.sourceId() != null) out.putIfAbsent(in.sourceId(), Integer.MAX_VALUE);
+            for (ButtonRule btn : buttons) if (btn.sourceId() != null) out.put(btn.sourceId(), btn.perPage());
+            return out;
+        }
+    }
+
+    private final String id;
+    private final Options options;
+    private final Map<String, CompiledRichText> titles;
+    private final Map<String, CompiledRichText> externalTitles;
+    private final Map<String, CompiledRichText> vars;
+    private final Events events;
+    private final String defaultLayoutId;
+    private final Map<String, Page> layouts;
+    private final Map<String, String> primarySourcesByLayout;
+    private final Set<String> sourceIds;
+
+    DialogTemplate(
+            String id, Options options, Map<String, CompiledRichText> titles,
+            Map<String, CompiledRichText> externalTitles, Map<String, CompiledRichText> vars,
+            Events events, String defaultLayoutId, Map<String, Page> layouts
+    ) {
+        this.id = id;
+        this.options = options;
+        this.titles = Collections.unmodifiableMap(new LinkedHashMap<>(titles));
+        this.externalTitles = Collections.unmodifiableMap(new LinkedHashMap<>(externalTitles));
+        this.vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars));
+        this.events = events;
+        this.defaultLayoutId = defaultLayoutId;
+        this.layouts = Collections.unmodifiableMap(new LinkedHashMap<>(layouts));
+        this.sourceIds = collectSourceIds(this.layouts);
+        this.primarySourcesByLayout = resolvePrimarySources(this.layouts, options.primarySource());
+    }
+
+    public static YamlCodec<DialogTemplate> codec() { return DialogTemplateParser.CODEC; }
+    public static TypeRegistry<YamlCodec<? extends BodyDisplay>> bodyCodecs() { return DialogElementsCodec.BODY_CODECS; }
+    public static TypeRegistry<YamlCodec<? extends InputDisplay>> inputCodecs() { return DialogElementsCodec.INPUT_CODECS; }
+
+    public static DialogTemplate parse(YamlSection root) {
+        ConfigDiagnostics diagnostics = new ConfigDiagnostics();
+        DialogTemplate parsed = parse(root, diagnostics);
+        diagnostics.throwIfErrors(root.sourceName());
+        return Objects.requireNonNull(parsed);
+    }
+
+    public static @Nullable DialogTemplate parse(YamlSection root, ConfigDiagnostics diagnostics) {
+        return DialogTemplateParser.parse(Objects.requireNonNull(root, "root"), Objects.requireNonNull(diagnostics, "diagnostics"));
+    }
+
+    @Override public String id() { return id; }
+    @Override public ViewMode mode() { return ViewMode.DIALOG; }
+    @Override public String permission() { return options.permission(); }
+    @Override public int layoutCount() { return layouts.size(); }
+    @Override public boolean hasLayout(String layoutId) { return layouts.containsKey(layoutId); }
+    @Override public String fallbackMenuId() { return options.fallbackMenu(); }
+    public Options options() { return options; }
+    @Override public Map<String, CompiledRichText> vars() { return vars; }
+    public Events events() { return events; }
+    @Override public String defaultLayoutId() { return defaultLayoutId; }
+    public Page defaultPage() { return Objects.requireNonNull(layouts.get(defaultLayoutId)); }
+    public @Nullable Page page(String layoutId) { return layouts.get(layoutId); }
+    public Map<String, Page> layouts() { return layouts; }
+    @Override public Set<String> sourceIds() { return sourceIds; }
+    @Override public @Nullable String primarySourceFor(String layoutId) { return primarySourcesByLayout.get(layoutId); }
+
+    public CompiledRichText titleFor(String layoutId) {
+        return ViewParseSupport.resolveTitle(titles, layoutId, defaultLayoutId);
+    }
+
+    public @Nullable CompiledRichText externalTitleFor(String layoutId) {
+        if (externalTitles.isEmpty()) return null;
+        CompiledRichText exact = externalTitles.get(layoutId);
+        return exact != null ? exact : externalTitles.get(WILDCARD_TITLE_KEY);
+    }
+
+    @Override
+    public void collectOpenActions(List<MenuAction.OpenMenu> out) {
+        ViewTemplate.collectOpenActions(events.open(), out);
+        ViewTemplate.collectOpenActions(events.close(), out);
+        ViewTemplate.collectOpenActions(events.cancel(), out);
+        for (Page page : layouts.values()) {
+            for (ButtonRule btn : page.buttons()) collectFromButton(btn, out);
+            if (page.yes() != null) collectFromButton(page.yes(), out);
+            if (page.no() != null) collectFromButton(page.no(), out);
+            if (page.action() != null) collectFromButton(page.action(), out);
+            if (page.exitAction() != null) collectFromButton(page.exitAction(), out);
+        }
+    }
+
+    @Override
+    public void collectDialogRefs(List<DialogRef> out) {
+        for (Page page : layouts.values()) out.addAll(page.dialogs());
+    }
+
+    private static void collectFromButton(ButtonRule rule, List<MenuAction.OpenMenu> out) {
+        if (rule.fallbackAction() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.actions(), out);
+        for (ButtonBranch b : rule.branches()) {
+            if (b.action() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.actions(), out);
+        }
+    }
+
+    private static Set<String> collectSourceIds(Map<String, Page> layouts) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (Page page : layouts.values()) ids.addAll(page.activeSourcePageSizes().keySet());
+        return Set.copyOf(ids);
+    }
+
+    private static Map<String, String> resolvePrimarySources(Map<String, Page> layouts, String explicit) {
+        Map<String, String> out = new LinkedHashMap<>(layouts.size());
+        for (var entry : layouts.entrySet()) {
+            Set<String> keys = entry.getValue().activeSourcePageSizes().keySet();
+            if (keys.isEmpty()) continue;
+            String chosen = (!explicit.isEmpty() && keys.contains(explicit)) ? explicit : keys.iterator().next();
+            out.put(entry.getKey(), chosen);
+        }
+        return Map.copyOf(out);
+    }
+}

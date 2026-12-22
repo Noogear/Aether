@@ -12,9 +12,11 @@ import org.yaml.snakeyaml.error.MarkedYAMLException;
 import org.yaml.snakeyaml.error.YAMLException;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeId;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
 import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.nodes.Tag;
 import org.yaml.snakeyaml.parser.ParserImpl;
 import org.yaml.snakeyaml.reader.StreamReader;
 import org.yaml.snakeyaml.resolver.Resolver;
@@ -37,7 +39,16 @@ import java.util.Objects;
 public final class YamlLoader {
 
     private static final LoaderOptions SHARED_OPTIONS = newHardenedLoaderOptions();
-    private static final Resolver SHARED_RESOLVER = new Resolver();
+    private static final Resolver SHARED_RESOLVER = new Resolver() {
+        @Override
+        public Tag resolve(NodeId kind, String value, boolean implicit) {
+            Tag tag = super.resolve(kind, value, implicit);
+            if (implicit && Tag.BOOL.equals(tag) && !"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+                return Tag.STR;
+            }
+            return tag;
+        }
+    };
 
     private YamlLoader() {}
 

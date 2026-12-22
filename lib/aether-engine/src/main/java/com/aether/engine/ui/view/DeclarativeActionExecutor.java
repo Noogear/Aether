@@ -40,20 +40,21 @@ final class DeclarativeActionExecutor {
         }
     }
 
-    private final DeclarativeSession session;
+    private final DeclarativeViewHost session;
     private final DeclarativeBridge bridge;
 
-    DeclarativeActionExecutor(DeclarativeSession session, DeclarativeBridge bridge) {
+    DeclarativeActionExecutor(DeclarativeViewHost session, DeclarativeBridge bridge) {
         this.session = session;
         this.bridge = bridge;
     }
 
-    void executeClick(
-            List<MenuAction> actions, MenuClick click, @Nullable String sourceId,
-            SlotSnapshot slot, @Nullable MenuItemEntry entry
+    boolean executeClick(
+            List<MenuAction> actions, @Nullable MenuClick click, @Nullable String sourceId,
+            @Nullable SlotSnapshot slot, @Nullable MenuItemEntry entry
     ) {
         RunState state = new RunState(click, sourceId, slot, entry, false);
         runSegment(actions, 0, state, null);
+        return state.viewChanged;
     }
 
     void executeLifecycle(List<MenuAction> actions, boolean inCloseEvent) {
@@ -154,13 +155,12 @@ final class DeclarativeActionExecutor {
         if (resolved.isEmpty()) return;
         Player viewer = session.viewer();
         Runnable run = () -> {
-            MenuNavHub hub = session.config().services().navHub();
+            MenuNavHub hub = session.services().navHub();
             long beforeNavEpoch = hub != null ? hub.epoch(viewer.getUniqueId()) : 0L;
-            var ownLive = session.menuSession();
             if (hub != null) hub.runInTransition(viewer.getUniqueId(), () -> bridge.runPlayerCommand(viewer, resolved));
             else bridge.runPlayerCommand(viewer, resolved);
             boolean openedNew = (hub != null && hub.epoch(viewer.getUniqueId()) != beforeNavEpoch)
-                    || (ownLive != null && ownLive.isClosed() && !session.isSuspended());
+                    || session.isLiveContainerReplaced();
             if (openedNew) {
                 state.viewChanged = true;
                 state.openedReplacementUi = true;
@@ -172,7 +172,7 @@ final class DeclarativeActionExecutor {
     }
 
     private void execOpen(MenuAction.OpenMenu open, RunState state) {
-        MenuCatalog catalog = session.config().services().catalog();
+        MenuCatalog catalog = session.services().catalog();
         if (catalog == null) return;
         String target = evalPlain(open.targetId(), state).strip();
         String layout = open.layoutId() != null ? evalPlain(open.layoutId(), state).strip() : null;
@@ -180,9 +180,9 @@ final class DeclarativeActionExecutor {
         for (var e : open.args().entrySet()) resolvedArgs.put(e.getKey(), evalPlain(e.getValue(), state));
         session.syncNavSnapshot();
         Player viewer = session.viewer();
-        var prevLive = session.menuSession();
-        MenuNavHub hub = session.config().services().navHub();
-        var perm = session.config().services().permissionChecker();
+        Runnable prevCloser = session.captureContainerCloser();
+        MenuNavHub hub = session.services().navHub();
+        var perm = session.services().permissionChecker();
         boolean[] opened = new boolean[1];
         Runnable openCall = () -> opened[0] = catalog.open(viewer, target, layout, resolvedArgs, perm);
         if (hub != null) hub.runInTransition(viewer.getUniqueId(), openCall);
@@ -191,8 +191,12 @@ final class DeclarativeActionExecutor {
             state.viewChanged = true;
             state.openedReplacementUi = true;
             session.detachForTransition(open.silent());
-            if (prevLive != null && !prevLive.isClosed()) {
-                prevLive.close();
+            if (prevCloser != null) prevCloser.run();
+            if (session.isDialogView()) {
+                ViewTemplate targetTpl = catalog.viewTemplate(target);
+                if (targetTpl != null && targetTpl.mode() == ViewTemplate.ViewMode.CHEST) {
+                    bridge.closeDialog(viewer);
+                }
             }
         }
     }
@@ -309,11 +313,11 @@ final class DeclarativeActionExecutor {
     }
 
     private String evalPlain(CompiledRichText text, RunState state) {
-        return text.renderPlain(session.config().services().placeholders(), session.viewer(), session.viewer(), currentParams(state));
+        return text.renderPlain(session.services().placeholders(), session.viewer(), session.viewer(), currentParams(state));
     }
 
     private Component evalComp(CompiledRichText text, RunState state) {
-        return text.render(session.config().services().placeholders(), session.viewer(), session.viewer(), currentParams(state));
+        return text.render(session.services().placeholders(), session.viewer(), session.viewer(), currentParams(state));
     }
 
     private static String sanitizeCmd(String raw) {

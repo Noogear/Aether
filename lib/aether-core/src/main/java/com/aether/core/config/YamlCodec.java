@@ -52,8 +52,12 @@ public interface YamlCodec<T> {
     YamlCodec<Boolean> BOOL = YamlCodecOps::decodeBool;
     YamlCodec<Integer> INT = YamlCodecOps::decodeInt;
     YamlCodec<Long> LONG = YamlCodecOps::decodeLong;
+    YamlCodec<Float> FLOAT = YamlCodecOps::decodeFloat;
     YamlCodec<Double> DOUBLE = YamlCodecOps::decodeDouble;
     YamlCodec<List<String>> STRING_LIST = listOf(STRING);
+
+    /** Canonicalizes a schema key, enum token, or type ID by stripping {@code '-'}, {@code '_'}, and whitespace and lowercasing ASCII. */
+    static String normalizeKey(String raw) { return YamlKeyOps.normalize(raw); }
 
     /** Decodes {@code node}, recording any schema errors into {@code diagnostics}. */
     @Nullable T decode(YamlNode node, ConfigDiagnostics diagnostics);
@@ -111,6 +115,10 @@ public interface YamlCodec<T> {
         return DOUBLE.validate(v -> Double.isFinite(v) && v >= min && v <= max, "Expected number in [" + min + ", " + max + "]");
     }
 
+    static YamlCodec<Float> floatRange(float min, float max) {
+        return FLOAT.validate(v -> Float.isFinite(v) && v >= min && v <= max, "Expected number in [" + min + ", " + max + "]");
+    }
+
     static <E extends Enum<E>> YamlCodec<E> enumOf(Class<E> enumType) {
         Objects.requireNonNull(enumType, "enumType");
         return (node, diag) -> YamlCodecOps.decodeEnum(enumType, node, diag);
@@ -164,6 +172,11 @@ public interface YamlCodec<T> {
         Objects.requireNonNull(typeField, "typeField");
         Objects.requireNonNull(registry, "registry");
         return (node, diag) -> YamlCodecOps.decodeDispatch(typeField, registry, defaultType, node, diag);
+    }
+
+    /** Looks up a {@link TypeRegistry} entry adaptively ignoring {@code -}, {@code _}, spaces, and ASCII case. */
+    static <T> @Nullable T findAdaptive(TypeRegistry<T> registry, String rawKey) {
+        return YamlCodecOps.findAdaptive(Objects.requireNonNull(registry, "registry"), Objects.requireNonNull(rawKey, "rawKey"));
     }
 
     @SuppressWarnings("unchecked")

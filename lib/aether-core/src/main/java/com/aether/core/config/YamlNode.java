@@ -73,6 +73,23 @@ public sealed interface YamlNode permits YamlNode.Scalar, YamlNode.Seq, YamlNode
             return raw != null ? fromValue(section, key, raw) : null;
         }
 
+        /** Resolves a direct child adaptively (ignoring {@code '-'}, {@code '_'}, whitespace, and ASCII case). */
+        public @Nullable YamlNode childAdaptive(String key) {
+            String rawKey = YamlKeyOps.findRawKey(section, Objects.requireNonNull(key, "key"));
+            return rawKey != null ? child(rawKey) : null;
+        }
+
+        /** Returns {@code true} if any direct key matches {@code key} adaptively. */
+        public boolean containsAdaptive(String key) {
+            return YamlKeyOps.findRawKey(section, Objects.requireNonNull(key, "key")) != null;
+        }
+
+        /** Recursively overlays {@code override} onto this mapping while preserving source spans. */
+        public Mapping overlay(Mapping override) {
+            Objects.requireNonNull(override, "override");
+            return ofSection(YamlKeyOps.overlay(section, override.section()));
+        }
+
         public Map<String, YamlNode> entries() {
             Map<String, Object> raw = section.rawMap();
             if (raw.isEmpty()) return Map.of();

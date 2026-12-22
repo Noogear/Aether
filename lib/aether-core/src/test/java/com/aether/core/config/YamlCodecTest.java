@@ -185,4 +185,86 @@ final class YamlCodecTest {
         assertEquals(1, dTypo.errorCount());
         assertTrue(dTypo.entries().getFirst().message().contains("circle"));
     }
+
+    private record AdaptiveCfg(int maxLength, boolean hideTooltip, Mode mode) {}
+
+    @Test
+    void adaptiveKeysEnumsDispatchConflictsAndSpanPreservingOverlayWork() {
+        YamlCodec<AdaptiveCfg> cfgCodec = YamlCodec.record(
+                YamlCodec.intRange(1, 200).optional("max-length", 32),
+                YamlCodec.BOOL.optional("hide-tooltip", false),
+                YamlCodec.enumOf(Mode.class).optional("mode", Mode.BALANCED),
+                AdaptiveCfg::new
+        );
+
+        ConfigDiagnostics okDiag = new ConfigDiagnostics();
+        AdaptiveCfg decoded = cfgCodec.decode(YamlLoader.parseString("""
+                max_length: 64
+                hidetooltip: true
+                mode: fasttrack
+                """), okDiag);
+        assertFalse(okDiag.hasErrors(), okDiag::formatReport);
+        assertEquals(0, okDiag.warningCount());
+        assertEquals(new AdaptiveCfg(64, true, Mode.FAST_TRACK), decoded);
+
+        ConfigDiagnostics conflictDiag = new ConfigDiagnostics();
+        assertNull(cfgCodec.decode(YamlLoader.parseString("""
+                max-length: 32
+                max_length: 64
+                """), conflictDiag));
+        assertTrue(conflictDiag.hasErrors());
+        assertTrue(conflictDiag.entries().stream().anyMatch(e -> e.message().contains("Duplicate")));
+
+        YamlCodec<Map<Mode, String>> enumMapCodec = YamlCodec.enumKeyMapOf(Mode.class, YamlCodec.STRING);
+        ConfigDiagnostics emDiag = new ConfigDiagnostics();
+        Map<Mode, String> em = enumMapCodec.decode(YamlLoader.parseString("FastTrack: a\nSAFE: b\n"), emDiag);
+        assertFalse(emDiag.hasErrors(), emDiag::formatReport);
+        assertEquals(Map.of(Mode.FAST_TRACK, "a", Mode.SAFE, "b"), em);
+
+        TypeRegistry<YamlCodec<? extends Shape>> reg = new TypeRegistry<>();
+        reg.register("fast_box", YamlCodec.record(
+                YamlCodec.DOUBLE.required("width"),
+                YamlCodec.DOUBLE.required("height"),
+                Box::new
+        ), "core", TypeRegistry.DEFAULT_PRIORITY, List.of());
+        YamlCodec<Shape> dispatch = YamlCodec.dispatch("type", reg, null);
+        ConfigDiagnostics dispDiag = new ConfigDiagnostics();
+        assertEquals(new Box(3.0, 4.0), dispatch.decode(YamlLoader.parseString("TYPE: Fast-Box\nwidth: 3\nheight: 4\n"), dispDiag));
+        assertFalse(dispDiag.hasErrors(), dispDiag::formatReport);
+
+        YamlNode.Mapping base = YamlLoader.parseString("base.yml", """
+                material: grass_block
+                name: "<gray>Default"
+                nested:
+                  keep-me: 10
+                  override-me: 20
+                """, YamlLoadOptions.DEFAULT, null).asNode();
+        YamlNode.Mapping override = YamlLoader.parseString("override.yml", """
+                material: beacon
+                nested:
+                  override_me: 99
+                  added: true
+                """, YamlLoadOptions.DEFAULT, null).asNode();
+        YamlNode.Mapping merged = base.overlay(override);
+        assertEquals("beacon", assertInstanceOf(YamlNode.Scalar.class, merged.childAdaptive("material")).asString());
+        assertEquals(1, merged.childAdaptive("material").span().line());
+        assertEquals("<gray>Default", assertInstanceOf(YamlNode.Scalar.class, merged.childAdaptive("name")).asString());
+        assertEquals(2, merged.childAdaptive("name").span().line());
+        YamlNode.Mapping nested = assertInstanceOf(YamlNode.Mapping.class, merged.childAdaptive("nested"));
+        assertEquals(10, assertInstanceOf(YamlNode.Scalar.class, nested.childAdaptive("keep-me")).value());
+        assertEquals(4, nested.childAdaptive("keep-me").span().line());
+        assertEquals(99, assertInstanceOf(YamlNode.Scalar.class, nested.childAdaptive("override-me")).value());
+        assertEquals(3, nested.childAdaptive("override-me").span().line());
+        assertEquals(true, assertInstanceOf(YamlNode.Scalar.class, nested.childAdaptive("added")).value());
+
+        // YAML 1.2 boolean safety: unquoted yes/no/on/off remain literal strings in keys and values
+        YamlSection yn = YamlLoader.parseString("""
+                yes: on
+                no: off
+                flag: true
+                """);
+        assertEquals("on", yn.string("yes", ""));
+        assertEquals("off", yn.string("no", ""));
+        assertEquals(Boolean.TRUE, YamlCodec.BOOL.decode(yn.node("flag"), new ConfigDiagnostics()));
+    }
 }

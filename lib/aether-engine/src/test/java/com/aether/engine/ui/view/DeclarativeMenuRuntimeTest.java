@@ -74,48 +74,49 @@ final class DeclarativeMenuRuntimeTest {
                     - "L########"
                     - "########X"
                 icons:
-                  "#": { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                  "#": { display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true } }
                   P:
                     source: items
+                    display:
+                      name: "{item.name} #{slot.global_number}"
+                      lore: ["{item.lore}", "", "{pet.tag} {source@sec.count} {page@sec.current} {filter@sec.query}"]
                     icons:
                       - condition: "!{slot.has_item}"
                         display: { material: AIR }
-                      - display:
-                          name: "{item.name} #{slot.global_number}"
-                          lore: ["{item.lore}", "", "{pet.tag} {source@sec.count} {page@sec.current} {filter@sec.query}"]
                     actions:
                       left: ["player: pick {pet.id} {click.type} {click.hotbar}"]
                       right: ["console: audit {player.name} {item.name}"]
-                  "<": { material: ARROW, actions: ["page: prev"] }
-                  ">": { material: ARROW, actions: ["page: next"] }
-                  L: { material: COMPASS, actions: { left: ["layout: alt"], right: ["layout: main"] } }
+                  "<": { display: { material: ARROW }, actions: ["page: prev"] }
+                  ">": { display: { material: ARROW }, actions: ["page: next"] }
+                  L: { display: { material: COMPASS }, actions: { left: ["layout: alt"], right: ["layout: main"] } }
                   F:
-                    material: HOPPER
+                    display: { material: HOPPER }
                     actions:
                       left: ["filter: query fox", "filter: category fire", "filter: sort power", "filter: tag rarity epic"]
                       right: ["filter: sort toggle", "filter: tag rarity clear", "filter: category clear"]
                       middle: ["filter: clear"]
                       shift_left: ["filter@sec: query sec_q", "page@sec: 2"]
-                  V: { material: GOLD_NUGGET, actions: { left: ["inc: qty 5;1;10", "toggle: flag"], right: ["set: qty 3"] } }
+                  V: { display: { material: GOLD_NUGGET }, actions: { left: ["inc: qty 5;1;10", "toggle: flag"], right: ["set: qty 3"] } }
                   A:
-                    - condition: "{slot.armed}"
-                      display: { material: RED_CONCRETE, name: "CONFIRMED" }
-                      actions: ["message: <green>Armed OK"]
-                    - display: { material: LEAD, name: "ARM ME" }
-                      actions: ["arm: 2000"]
-                  D: { material: CLOCK, actions: ["delay: 10", "actionbar: <yellow>Delayed {var.qty}"] }
-                  T: { material: BELL, actions: ["title: <gold>Hi;<gray>Sub;2;10;3", "sound: {var.snd} 0.7 1.3"] }
-                  R: { material: SUNFLOWER, actions: { left: ["refresh: A"], right: ["refresh"] } }
-                  M: { material: PAPER, actions: ["page: last"] }
+                    display: { material: LEAD, name: "ARM ME" }
+                    actions: ["arm: 2000"]
+                    icons:
+                      - condition: "{slot.armed}"
+                        display: { material: RED_CONCRETE, name: "CONFIRMED" }
+                        actions: ["message: <green>Armed OK"]
+                  D: { display: { material: CLOCK }, actions: ["delay: 10", "actionbar: <yellow>Delayed {var.qty}"] }
+                  T: { display: { material: BELL }, actions: ["title: <gold>Hi;<gray>Sub;2;10;3", "sound: {var.snd} 0.7 1.3"] }
+                  R: { display: { material: SUNFLOWER }, actions: { left: ["refresh: A"], right: ["refresh"] } }
+                  M: { display: { material: PAPER }, actions: ["page: last"] }
                   "@":
                     source: sec
+                    display: { material: EMERALD, name: "{sec.name}" }
                     icons:
                       - condition: "!{slot.has_item}"
                         display: { material: AIR }
-                      - display: { material: EMERALD, name: "{sec.name}" }
-                  C: { material: BARRIER, actions: ["close: silent"] }
-                  S: { material: BARRIER, actions: ["page: first"] }
-                  X: { material: BARRIER, actions: ["close"] }
+                  C: { display: { material: BARRIER }, actions: ["close: silent"] }
+                  S: { display: { material: BARRIER }, actions: ["page: first"] }
+                  X: { display: { material: BARRIER }, actions: ["close"] }
                 """));
 
         List<MenuItemEntry> entries = new ArrayList<>();
@@ -221,9 +222,9 @@ final class DeclarativeMenuRuntimeTest {
                 layout:
                   - "P#C#Q####"
                 icons:
-                  "#": { material: GRAY_STAINED_GLASS_PANE }
+                  "#": { display: { material: GRAY_STAINED_GLASS_PANE } }
                   P:
-                    material: ANVIL
+                    display: { material: ANVIL }
                     actions:
                       - "prompt: _qty;<gold>Qty;<gray>1-64;{var.qty:-1};3"
                       - condition: "is_int({var._qty}) && {var._qty} >= 1 && {var._qty} <= 64"
@@ -233,13 +234,13 @@ final class DeclarativeMenuRuntimeTest {
                       - "set: qty {var._qty}"
                       - "message: <green>Set {var.qty}"
                   C:
-                    material: TNT
+                    display: { material: TNT }
                     actions:
                       - "confirm: <red>Del;<gray>Sure?;<red>Yes;<gray>No"
                       - "player: del now"
                       - "close: silent"
                   Q:
-                    material: BELL
+                    display: { material: BELL }
                     actions:
                       - "confirm: <gold>Keep;<gray>Stay?;<green>OK;<gray>Cancel"
                       - "message: <green>Kept"
@@ -299,9 +300,9 @@ final class DeclarativeMenuRuntimeTest {
                   close: ["message: bag-closed"]
                 layout: ["O#G######"]
                 icons:
-                  "#": { material: GRAY_STAINED_GLASS_PANE }
-                  O: { material: CHEST, actions: ["open: silent detail@info pet=fox"] }
-                  G: { material: COMPASS, actions: ["player: open_child_via_cmd"] }
+                  "#": { display: { material: GRAY_STAINED_GLASS_PANE } }
+                  O: { display: { material: CHEST }, actions: ["open: silent detail@info pet=fox"] }
+                  G: { display: { material: COMPASS }, actions: ["player: open_child_via_cmd"] }
                 """));
         MenuTemplate childTpl = MenuTemplate.parse(YamlLoader.parseString("""
                 id: detail
@@ -313,9 +314,9 @@ final class DeclarativeMenuRuntimeTest {
                   main: ["B########"]
                   info: ["B#X######"]
                 icons:
-                  "#": { material: GRAY_STAINED_GLASS_PANE }
-                  B: { material: ARROW, actions: ["back: silent"] }
-                  X: { material: BARRIER, actions: ["close"] }
+                  "#": { display: { material: GRAY_STAINED_GLASS_PANE } }
+                  B: { display: { material: ARROW }, actions: ["back: silent"] }
+                  X: { display: { material: BARRIER }, actions: ["close"] }
                 """));
 
         Player alice = stubPlayer("Alice", Set.of());
@@ -375,21 +376,21 @@ final class DeclarativeMenuRuntimeTest {
                 title: "Async"
                 layout: ["PPP#E####"]
                 icons:
-                  "#": { material: GRAY_STAINED_GLASS_PANE }
+                  "#": { display: { material: GRAY_STAINED_GLASS_PANE } }
                   P:
                     source: async_src
+                    display: { material: PAPER, name: "{row.label}" }
                     icons:
                       - condition: "{source.loading} && {slot.is_center}"
                         display: { material: CLOCK, name: "LOADING" }
                       - condition: "!{slot.has_item}"
                         display: { material: AIR }
-                      - display: { material: PAPER, name: "{row.label}" }
                   E:
                     source: "@extensions"
+                    display: { name: "EXT" }
                     icons:
                       - condition: "!{slot.has_item}"
                         display: { material: AIR }
-                      - display: { name: "EXT" }
                 """));
 
         List<CompletableFuture<PageResult>> futures = new ArrayList<>();
@@ -500,6 +501,7 @@ final class DeclarativeMenuRuntimeTest {
         @Override public void showConfirm(Player v, Component t, Component b, Component okL, Component cL, Runnable ok, Runnable cancel) {
             pendingConfirmOk = ok; pendingConfirmCancel = cancel;
         }
+        @Override public void showDialogFrame(Player viewer, DialogFrame frame) {}
         @Override public void closeDialog(Player viewer) { closeDialogCalls++; }
         @Override public void sendMessage(Player viewer, Component msg) { messages.add(plain(msg)); }
         @Override public void sendActionBar(Player viewer, Component msg) { actionBars.add(plain(msg)); }

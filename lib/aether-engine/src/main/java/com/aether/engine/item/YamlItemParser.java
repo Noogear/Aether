@@ -9,6 +9,8 @@ import org.bukkit.Material;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -42,12 +44,12 @@ public final class YamlItemParser {
         }
     }
 
-    private static final Set<String> RESERVED_KEYS = Set.of(
+    private static final Set<String> RESERVED_NORMALIZED = Set.of(
             "material", "item", "amount",
-            "name", "item-name", "lore",
-            "skull-texture", "skull-signature", "color", "enchantments",
-            "hide-tooltip", "glint", "custom-model-data", "cooldown",
-            "remove-components", "components"
+            "name", "itemname", "lore",
+            "skulltexture", "skullsignature", "color", "enchantments",
+            "hidetooltip", "glint", "custommodeldata", "cooldown",
+            "removecomponents", "components"
     );
 
     private YamlItemParser() {}
@@ -88,21 +90,26 @@ public final class YamlItemParser {
         Objects.requireNonNull(diagnostics, "diagnostics");
         Objects.requireNonNull(options, "options");
         int errorsBefore = diagnostics.errorCount();
-        String itemRaw = section.string("item", "").strip();
+        Map<String, String> keyMap = indexAdaptiveKeys(section, diagnostics);
+        String itemKey = keyMap.get("item");
+        String itemRaw = itemKey != null ? section.string(itemKey, "").strip() : "";
         String customItemId = itemRaw.isEmpty() ? null : itemRaw.toLowerCase(Locale.ROOT);
-        boolean explicitBase = customItemId != null || !section.string("material", "").strip().isEmpty();
-        boolean explicitAmount = section.contains("amount");
-        Material mat = parseMaterial(section, customItemId, options, diagnostics);
-        int amount = diagnostics.requireIntInRange(section, "amount", 1, 99, 1);
-        ItemSpec.TextPart text = parseText(section);
+        String matKey = keyMap.get("material");
+        boolean explicitBase = customItemId != null || (matKey != null && !section.string(matKey, "").strip().isEmpty());
+        String amountKey = keyMap.get("amount");
+        boolean explicitAmount = amountKey != null;
+        Material mat = parseMaterial(section, matKey, customItemId, options, diagnostics);
+        int amount = amountKey != null ? diagnostics.requireIntInRange(section, amountKey, 1, 99, 1) : 1;
+        ItemSpec.TextPart text = parseText(section, keyMap);
         Map<String, Object> rawComponents = new LinkedHashMap<>();
         Map<String, String> diagPaths = new LinkedHashMap<>();
         collectTopLevelComponents(section, options.ignoredKeys(), rawComponents, diagPaths, diagnostics);
-        lowerShorthandComponents(section, rawComponents, diagPaths, diagnostics);
-        lowerVisualAndEnchantShorthands(section, rawComponents, diagPaths, diagnostics);
-        collectExplicitComponents(section.section("components"), rawComponents, diagPaths);
-        applyHideTooltipSugar(section, rawComponents, diagPaths);
-        List<String> removeComponents = parseRemoveComponents(section);
+        lowerShorthandComponents(section, keyMap, rawComponents, diagPaths, diagnostics);
+        lowerVisualAndEnchantShorthands(section, keyMap, rawComponents, diagPaths, diagnostics);
+        String compsKey = keyMap.get("components");
+        if (compsKey != null) collectExplicitComponents(section.section(compsKey), rawComponents, diagPaths);
+        applyHideTooltipSugar(section, keyMap, rawComponents, diagPaths);
+        List<String> removeComponents = parseRemoveComponents(section, keyMap.get("removecomponents"));
         NativeItemComponents.CompiledPatch patch = NativeItemComponents.compilePatch(
                 rawComponents, removeComponents, diagnostics, section, diagPaths
         );
@@ -110,28 +117,60 @@ public final class YamlItemParser {
         return ItemSpec.precompiled(mat, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents, patch);
     }
 
+    private static Map<String, String> indexAdaptiveKeys(YamlSection section, ConfigDiagnostics diagnostics) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String key : section.keys()) {
+            String norm = YamlCodec.normalizeKey(key);
+            String prev = out.putIfAbsent(norm, key);
+            if (prev != null && !prev.equals(key)) {
+                diagnostics.error(section, key, "Duplicate item key '" + key + "' conflicts with '" + prev + "'");
+            }
+        }
+        return out;
+    }
+
     private static @Nullable Material parseMaterial(
-            YamlSection s, @Nullable String customItemId, ParseOptions options, ConfigDiagnostics diagnostics
+            YamlSection s, @Nullable String matKey, @Nullable String customItemId,
+            ParseOptions options, ConfigDiagnostics diagnostics
     ) {
-        String raw = s.string("material", "").strip();
+        String raw = matKey != null ? s.string(matKey, "").strip() : "";
         if (raw.isEmpty()) {
             if (customItemId != null || options.allowImplicitBase()) return Material.PAPER;
             if (options.defaultMaterial() != null) return options.defaultMaterial();
-            diagnostics.error(s, "material", "Item requires 'material' or 'item'");
+            diagnostics.error(s, matKey != null ? matKey : "material", "Item requires 'material' or 'item'");
             return null;
         }
-        Material mat = Material.matchMaterial(raw.toUpperCase(Locale.ROOT));
+        Material mat = matchMaterialAdaptive(raw);
         if (mat == null || (mat == Material.AIR && !options.allowAir())) {
-            diagnostics.error(s, "material", "Unknown or non-item material '" + raw + "'");
+            diagnostics.error(s, matKey, "Unknown or non-item material '" + raw + "'");
             return null;
         }
         return mat;
     }
 
-    private static ItemSpec.TextPart parseText(YamlSection s) {
-        String nameRaw = s.contains("name") ? s.string("name", "") : null;
-        String itemNameRaw = s.contains("item-name") ? s.string("item-name", "") : null;
-        return ItemSpec.TextPart.compile(nameRaw, itemNameRaw, s.stringList("lore"));
+    private static final Map<String, Material> NORMALIZED_MATERIALS = buildNormalizedMaterials();
+
+    private static Map<String, Material> buildNormalizedMaterials() {
+        EnumSet<Material> all = EnumSet.allOf(Material.class);
+        Map<String, Material> map = new HashMap<>(all.size() * 2);
+        for (Material mat : all) {
+            if (!mat.isLegacy()) map.putIfAbsent(YamlCodec.normalizeKey(mat.name()), mat);
+        }
+        return Map.copyOf(map);
+    }
+
+    private static @Nullable Material matchMaterialAdaptive(String raw) {
+        String upper = raw.toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
+        Material direct = Material.matchMaterial(upper);
+        if (direct != null) return direct;
+        return NORMALIZED_MATERIALS.get(YamlCodec.normalizeKey(raw));
+    }
+
+    private static ItemSpec.TextPart parseText(YamlSection s, Map<String, String> keyMap) {
+        String nameKey = keyMap.get("name"), itemNameKey = keyMap.get("itemname"), loreKey = keyMap.get("lore");
+        String nameRaw = nameKey != null ? s.string(nameKey, "") : null;
+        String itemNameRaw = itemNameKey != null ? s.string(itemNameKey, "") : null;
+        return ItemSpec.TextPart.compile(nameRaw, itemNameRaw, loreKey != null ? s.stringList(loreKey) : List.of());
     }
 
     private static void collectTopLevelComponents(
@@ -140,7 +179,8 @@ public final class YamlItemParser {
     ) {
         boolean registryReady = NativeItemComponents.isRegistryReady();
         for (String key : section.keys()) {
-            if (RESERVED_KEYS.contains(key) || ignoredKeys.contains(key)) continue;
+            String norm = YamlCodec.normalizeKey(key);
+            if (RESERVED_NORMALIZED.contains(norm) || isIgnoredKey(norm, ignoredKeys)) continue;
             Object rawVal = section.rawValue(key);
             if (rawVal == null) continue;
             if (registryReady && !NativeItemComponents.isKnownComponentKey(key)) {
@@ -151,56 +191,69 @@ public final class YamlItemParser {
         }
     }
 
-    private static void lowerShorthandComponents(
-            YamlSection s, Map<String, Object> out, Map<String, String> diagPaths,
-            ConfigDiagnostics diagnostics
-    ) {
-        if (s.contains("glint")) {
-            out.put("minecraft:enchantment_glint_override", s.boolValue("glint", false));
-            diagPaths.put("minecraft:enchantment_glint_override", "glint");
+    private static boolean isIgnoredKey(String normKey, Set<String> ignoredKeys) {
+        for (String ignored : ignoredKeys) {
+            if (YamlCodec.normalizeKey(ignored).equals(normKey)) return true;
         }
-        if (s.contains("custom-model-data")) {
-            Object raw = s.rawValue("custom-model-data");
+        return false;
+    }
+
+    private static void lowerShorthandComponents(
+            YamlSection s, Map<String, String> keyMap, Map<String, Object> out,
+            Map<String, String> diagPaths, ConfigDiagnostics diagnostics
+    ) {
+        String glintKey = keyMap.get("glint");
+        if (glintKey != null) {
+            out.put("minecraft:enchantment_glint_override", s.boolValue(glintKey, false));
+            diagPaths.put("minecraft:enchantment_glint_override", glintKey);
+        }
+        String cmdKey = keyMap.get("custommodeldata");
+        if (cmdKey != null) {
+            Object raw = s.rawValue(cmdKey);
             if (raw instanceof Number num) out.put("minecraft:custom_model_data", Map.of("floats", List.of(num)));
             else if (raw != null) out.put("minecraft:custom_model_data", raw);
-            diagPaths.put("minecraft:custom_model_data", "custom-model-data");
+            diagPaths.put("minecraft:custom_model_data", cmdKey);
         }
-        if (s.contains("cooldown")) {
-            YamlSection cd = s.section("cooldown");
+        String cdKey = keyMap.get("cooldown");
+        if (cdKey != null) {
+            YamlSection cd = s.section(cdKey);
             double sec = diagnostics.requireDoubleInRange(cd, "seconds", 0.05D, 86_400.0D, 0.05D);
             Key group = parseOptionalKey(cd, "group", diagnostics);
             Map<String, Object> map = new LinkedHashMap<>(2);
             map.put("seconds", sec);
             if (group != null) map.put("cooldown_group", group.asString());
             out.put("minecraft:use_cooldown", map);
-            diagPaths.put("minecraft:use_cooldown", "cooldown");
+            diagPaths.put("minecraft:use_cooldown", cdKey);
         }
     }
 
     private static void lowerVisualAndEnchantShorthands(
-            YamlSection s, Map<String, Object> out, Map<String, String> diagPaths,
-            ConfigDiagnostics diagnostics
+            YamlSection s, Map<String, String> keyMap, Map<String, Object> out,
+            Map<String, String> diagPaths, ConfigDiagnostics diagnostics
     ) {
-        Integer rgb = parseOptionalHexRgb(s, "color", diagnostics);
+        String colorKey = keyMap.get("color");
+        Integer rgb = colorKey != null ? parseOptionalHexRgb(s, colorKey, diagnostics) : null;
         if (rgb != null) {
             out.put("minecraft:dyed_color", rgb);
-            diagPaths.put("minecraft:dyed_color", "color");
+            diagPaths.put("minecraft:dyed_color", colorKey);
         }
-        String skull = s.string("skull-texture", "").strip();
-        String skullSig = s.string("skull-signature", "").strip();
+        String skullKey = keyMap.get("skulltexture"), sigKey = keyMap.get("skullsignature");
+        String skull = skullKey != null ? s.string(skullKey, "").strip() : "";
+        String skullSig = sigKey != null ? s.string(sigKey, "").strip() : "";
         if (!skull.isEmpty()) {
             Map<String, Object> texProp = skullSig.isEmpty()
                     ? Map.of("name", "textures", "value", skull)
                     : Map.of("name", "textures", "value", skull, "signature", skullSig);
             out.put("minecraft:profile", Map.of("properties", List.of(texProp)));
-            diagPaths.put("minecraft:profile", "skull-texture");
+            diagPaths.put("minecraft:profile", skullKey);
         } else if (!skullSig.isEmpty()) {
-            diagnostics.error(s, "skull-signature", "'skull-signature' requires 'skull-texture'");
+            diagnostics.error(s, sigKey, "'skull-signature' requires 'skull-texture'");
         }
-        Map<String, Object> enchants = parseEnchantments(s.section("enchantments"), diagnostics);
+        String enchKey = keyMap.get("enchantments");
+        Map<String, Object> enchants = enchKey != null ? parseEnchantments(s.section(enchKey), diagnostics) : Map.of();
         if (!enchants.isEmpty()) {
             out.put("minecraft:enchantments", enchants);
-            diagPaths.put("minecraft:enchantments", "enchantments");
+            diagPaths.put("minecraft:enchantments", enchKey);
         }
     }
 
@@ -215,9 +268,10 @@ public final class YamlItemParser {
     }
 
     private static void applyHideTooltipSugar(
-            YamlSection s, Map<String, Object> out, Map<String, String> diagPaths
+            YamlSection s, Map<String, String> keyMap, Map<String, Object> out, Map<String, String> diagPaths
     ) {
-        if (!s.boolValue("hide-tooltip", false)) return;
+        String hideKey = keyMap.get("hidetooltip");
+        if (hideKey == null || !s.boolValue(hideKey, false)) return;
         Object existing = out.get("minecraft:tooltip_display");
         if (existing instanceof Map<?, ?> map) {
             Map<String, Object> merged = new LinkedHashMap<>(map.size() + 1);
@@ -228,12 +282,12 @@ public final class YamlItemParser {
             out.put("minecraft:tooltip_display", merged);
         } else if (existing == null) {
             out.put("minecraft:tooltip_display", Map.of("hide_tooltip", Boolean.TRUE));
-            diagPaths.put("minecraft:tooltip_display", "hide-tooltip");
+            diagPaths.put("minecraft:tooltip_display", hideKey);
         }
     }
 
-    private static List<String> parseRemoveComponents(YamlSection s) {
-        List<String> raw = s.stringList("remove-components");
+    private static List<String> parseRemoveComponents(YamlSection s, @Nullable String removeKey) {
+        List<String> raw = removeKey != null ? s.stringList(removeKey) : List.of();
         if (raw.isEmpty()) return List.of();
         List<String> out = new ArrayList<>(raw.size());
         for (int i = 0, n = raw.size(); i < n; i++) {

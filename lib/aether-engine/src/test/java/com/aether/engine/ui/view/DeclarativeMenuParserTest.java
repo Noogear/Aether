@@ -73,57 +73,61 @@ final class DeclarativeMenuParserTest {
                 - "K<#R###>X"
             icons:
               "#":
-                material: GRAY_STAINED_GLASS_PANE
-                hide-tooltip: true
+                display:
+                  material: GRAY_STAINED_GLASS_PANE
+                  hide-tooltip: true
               T:
-                - condition: "{menu.layout} == owned"
-                  display:
-                    material: LIME_DYE
-                    name: "<green><bold>当前：我的宠物"
-                    lore: ["<gray>点击切换到宠物商店"]
-                    glint: true
-                  actions: ["layout: shop", "sound: {var.click_sound} 0.8 1.2"]
-                - display:
-                    material: LIGHT_BLUE_DYE
-                    name: "<aqua><bold>当前：宠物商店"
-                    lore: ["<gray>点击切回我的宠物"]
-                  actions: ["layout: owned", "sound: {var.click_sound} 0.8 1.2"]
+                display:
+                  material: LIGHT_BLUE_DYE
+                  name: "<aqua><bold>当前：宠物商店"
+                  lore: ["<gray>点击切回我的宠物"]
+                actions: ["layout: owned", "sound: {var.click_sound} 0.8 1.2"]
+                icons:
+                  - condition: "{menu.layout} == owned"
+                    display:
+                      material: LIME_DYE
+                      name: "<green><bold>当前：我的宠物"
+                      lore: ["<gray>点击切换到宠物商店"]
+                      glint: true
+                    actions: ["layout: shop", "sound: {var.click_sound} 0.8 1.2"]
               S:
-                - condition: "{filter.has_query}"
-                  display:
-                    material: SPYGLASS
-                    name: "<yellow>搜索中：<white>{filter.query}"
-                    lore:
-                      - "<gray>左键修改搜索词"
-                      - "<red>右键清除全部筛选"
-                    glint: true
-                  actions:
-                    left:
-                      - "prompt: _q;<gold>搜索宠物;<gray>输入宠物名称或 ID;{filter.query};48"
-                      - "filter: query {var._q}"
-                    right:
-                      - "filter: clear"
-                      - "sound: {var.click_sound} 0.8 1.2"
-                - display:
-                    material: COMPASS
-                    name: "<aqua>搜索"
-                    lore: ["<gray>点击打开输入框筛选当前列表"]
-                  actions:
-                    - "prompt: _q;<gold>搜索宠物;<gray>输入宠物名称或 ID;;48"
-                    - "filter: query {var._q}"
+                display:
+                  material: COMPASS
+                  name: "<aqua>搜索"
+                  lore: ["<gray>点击打开输入框筛选当前列表"]
+                actions:
+                  - "prompt: _q;<gold>搜索宠物;<gray>输入宠物名称或 ID;;48"
+                  - "filter: query {var._q}"
+                icons:
+                  - condition: "{filter.has_query}"
+                    display:
+                      material: SPYGLASS
+                      name: "<yellow>搜索中：<white>{filter.query}"
+                      lore:
+                        - "<gray>左键修改搜索词"
+                        - "<red>右键清除全部筛选"
+                      glint: true
+                    actions:
+                      left:
+                        - "prompt: _q;<gold>搜索宠物;<gray>输入宠物名称或 ID;{filter.query};48"
+                        - "filter: query {var._q}"
+                      right:
+                        - "filter: clear"
+                        - "sound: {var.click_sound} 0.8 1.2"
               V:
-                - condition: "{var.show_locked} == true"
-                  display:
-                    material: ENDER_EYE
-                    name: "<green>显示未解锁：开启"
-                  actions: ["toggle: show_locked", "sound: {var.click_sound} 0.8 1.2"]
-                - display:
-                    material: ENDER_PEARL
-                    name: "<gray>显示未解锁：关闭"
-                  actions: ["toggle: show_locked", "sound: {var.click_sound} 0.8 1.2"]
+                display:
+                  material: ENDER_PEARL
+                  name: "<gray>显示未解锁：关闭"
+                actions: ["toggle: show_locked", "sound: {var.click_sound} 0.8 1.2"]
+                icons:
+                  - condition: "{var.show_locked} == true"
+                    display:
+                      material: ENDER_EYE
+                      name: "<green>显示未解锁：开启"
               A:
-                material: GOLD_NUGGET
-                name: "<gold>购买数量：<white>x{var.buy_amount}"
+                display:
+                  material: GOLD_NUGGET
+                  name: "<gold>购买数量：<white>x{var.buy_amount}"
                 actions:
                   left: ["inc: buy_amount 1;1;64", "sound: {var.click_sound} 0.8 1.2"]
                   right: ["inc: buy_amount -1;1;64", "sound: {var.click_sound} 0.8 1.2"]
@@ -140,6 +144,9 @@ final class DeclarativeMenuParserTest {
                     - "sound: {var.click_sound} 0.8 1.2"
               P:
                 source: pets
+                display:
+                  name: "<gold>{item.name} <dark_gray>#{slot.global_number}"
+                  lore: ["{item.lore}", "", "<yellow>左键召唤 · Shift+右键进入详情"]
                 icons:
                   - condition: "{source.loading} && {slot.is_center}"
                     display: { material: CLOCK, name: "<yellow>正在加载宠物..." }
@@ -172,9 +179,6 @@ final class DeclarativeMenuParserTest {
                         - "sound: minecraft:entity.enderman.teleport 0.7 1.2"
                       shift_right:
                         - "open: silent detail pet_id={pet.id} tier={pet.tier}"
-                  - display:
-                      name: "<gold>{item.name} <dark_gray>#{slot.global_number}"
-                      lore: ["{item.lore}", "", "<yellow>左键召唤 · Shift+右键进入详情"]
                 actions:
                   left:
                     - "player: pet spawn {pet.id}"
@@ -183,49 +187,55 @@ final class DeclarativeMenuParserTest {
                     - "open: silent detail pet_id={pet.id} tier={pet.tier}"
               B:
                 source: shop_pets
+                display:
+                  name: "<aqua>{item.name}"
+                  lore: ["{item.lore}", "", "<gray>单价：<gold>{shop.price}"]
                 icons:
                   - condition: "{source.empty} && {slot.is_center}"
                     display: { material: BARRIER, name: "<gray>暂无在售商品" }
                   - condition: "!{slot.has_item}"
                     display: { material: AIR }
-                  - display:
-                      name: "<aqua>{item.name}"
-                      lore: ["{item.lore}", "", "<gray>单价：<gold>{shop.price}"]
                 actions:
                   left:
                     - "confirm: <gold>确认购买;<gray>确认购买 <white>x{var.buy_amount} {item.name} <gray>吗？;<green>确认购买;<gray>取消"
                     - "player: pet buy {shop.id} {var.buy_amount}"
                     - "sound: minecraft:entity.experience_orb.pickup 0.8 1.2"
               D:
-                - condition: "{slot.armed} && %aetherpets_has_active% == true"
-                  display: { material: RED_CONCRETE, name: "<red><bold>再次点击确认收回宠物" }
-                  actions: ["player: pet dismiss", "sound: minecraft:entity.enderman.teleport 0.7 1.0"]
-                - condition: "%aetherpets_has_active% == true"
-                  display: { material: LEAD, name: "<red>收回当前宠物" }
-                  actions: ["arm: 4000", "sound: minecraft:block.note_block.pling 0.8 0.6"]
-                - display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                icons:
+                  - condition: "{slot.armed} && %aetherpets_has_active% == true"
+                    display: { material: RED_CONCRETE, name: "<red><bold>再次点击确认收回宠物", hide-tooltip: false }
+                    actions: ["player: pet dismiss", "sound: minecraft:entity.enderman.teleport 0.7 1.0"]
+                  - condition: "%aetherpets_has_active% == true"
+                    display: { material: LEAD, name: "<red>收回当前宠物", hide-tooltip: false }
+                    actions: ["arm: 4000", "sound: minecraft:block.note_block.pling 0.8 0.6"]
               "<":
-                - condition: "{page.has_prev}"
-                  display: { material: ARROW, name: "<yellow>上一页" }
-                  actions: ["page: prev", "sound: {var.click_sound} 0.8 1.2"]
-                - display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                icons:
+                  - condition: "{page.has_prev}"
+                    display: { material: ARROW, name: "<yellow>上一页", hide-tooltip: false }
+                    actions: ["page: prev", "sound: {var.click_sound} 0.8 1.2"]
               ">":
-                - condition: "{page.has_next}"
-                  display: { material: ARROW, name: "<yellow>下一页" }
-                  actions: ["page: next", "sound: {var.click_sound} 0.8 1.2"]
-                - display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                icons:
+                  - condition: "{page.has_next}"
+                    display: { material: ARROW, name: "<yellow>下一页", hide-tooltip: false }
+                    actions: ["page: next", "sound: {var.click_sound} 0.8 1.2"]
               K:
-                - condition: "{menu.can_back}"
-                  display: { material: SPECTRAL_ARROW, name: "<yellow>返回上一级" }
-                  actions: ["back: silent", "sound: {var.click_sound} 0.8 1.2"]
-                - display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                icons:
+                  - condition: "{menu.can_back}"
+                    display: { material: SPECTRAL_ARROW, name: "<yellow>返回上一级", hide-tooltip: false }
+                    actions: ["back: silent", "sound: {var.click_sound} 0.8 1.2"]
               R:
-                material: CLOCK
-                name: "<aqua>刷新界面"
+                display:
+                  material: CLOCK
+                  name: "<aqua>刷新界面"
                 actions: ["refresh", "sound: {var.click_sound} 0.8 1.2"]
               X:
-                material: BARRIER
-                name: "<red>关闭"
+                display:
+                  material: BARRIER
+                  name: "<red>关闭"
                 actions: ["close"]
             """;
 
@@ -241,16 +251,19 @@ final class DeclarativeMenuParserTest {
               - "#I#N#S#R#"
               - "K#######X"
             icons:
-              "#": { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+              "#":
+                display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
               I:
-                material: NAME_TAG
-                name: "<gold>当前宠物：{arg.pet_id}"
-                lore:
-                  - "<gray>品质：<yellow>{arg.tier:-未知}"
-                  - "<gray>来源菜单：{prev.menu:-直接命令}"
+                display:
+                  material: NAME_TAG
+                  name: "<gold>当前宠物：{arg.pet_id}"
+                  lore:
+                    - "<gray>品质：<yellow>{arg.tier:-未知}"
+                    - "<gray>来源菜单：{prev.menu:-直接命令}"
               N:
-                material: ANVIL
-                name: "<aqua>快速重命名"
+                display:
+                  material: ANVIL
+                  name: "<aqua>快速重命名"
                 actions:
                   left:
                     - "prompt: _name;<gold>重命名宠物;<gray>输入新名称（1~24 字符）;;24"
@@ -262,25 +275,29 @@ final class DeclarativeMenuParserTest {
                   right:
                     - "player: pet config {arg.pet_id}"
               S:
-                material: SADDLE
-                name: "<green>召唤 / 收回"
+                display:
+                  material: SADDLE
+                  name: "<green>召唤 / 收回"
                 actions: ["player: pet toggle {arg.pet_id}"]
               R:
-                material: TNT
-                name: "<red>放生宠物"
+                display:
+                  material: TNT
+                  name: "<red>放生宠物"
                 actions:
                   - "confirm: <red>确认放生;<gray>放生 <white>{arg.pet_id} <gray>后无法找回？;<red>确认放生;<gray>取消"
                   - "player: pet release {arg.pet_id}"
                   - "title: <red>已放生;<gray>{arg.pet_id} 回归了自然;5;30;10"
                   - "back: silent"
               K:
-                - condition: "{menu.can_back}"
-                  display: { material: ARROW, name: "<yellow>返回" }
-                  actions: ["back: silent"]
-                - display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                display: { material: GRAY_STAINED_GLASS_PANE, hide-tooltip: true }
+                icons:
+                  - condition: "{menu.can_back}"
+                    display: { material: ARROW, name: "<yellow>返回", hide-tooltip: false }
+                    actions: ["back: silent"]
               X:
-                material: BARRIER
-                name: "<red>关闭"
+                display:
+                  material: BARRIER
+                  name: "<red>关闭"
                 actions: ["close"]
             """;
 
@@ -402,7 +419,7 @@ final class DeclarativeMenuParserTest {
                   main: ["#########"]
                 icons:
                   A:
-                    material: STONE
+                    display: { material: STONE }
                     actions:
                       - "layout: missing_tab"
                       - "refresh: Z"
@@ -435,8 +452,8 @@ final class DeclarativeMenuParserTest {
         MenuTemplate orphanTpl = MenuTemplate.parse(YamlLoader.parseString("""
                 layout: ["#########"]
                 icons:
-                  "#": { material: STONE }
-                  Z: { material: BARRIER }
+                  "#": { display: { material: STONE } }
+                  Z: { display: { material: BARRIER } }
                 """), orphanDiag);
         assertNotNull(orphanTpl);
         assertFalse(orphanDiag.hasErrors());
@@ -450,6 +467,66 @@ final class DeclarativeMenuParserTest {
         assertTrue(synced.contains("detail"));
         assertFalse(synced.syncStaticDirectory("pack", Map.of("bag", bag), null, null, null, null).isEmpty());
         assertFalse(synced.contains("detail"));
+    }
+
+    @Test
+    void unifiedIconInheritanceOverridesExplicitEmptyActionsAndAdaptiveKeysWork() {
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        MenuTemplate tpl = MenuTemplate.parse(YamlLoader.parseString("""
+                id: ranks
+                mode: chest
+                options:
+                  min_click_delay: 50
+                  backonesc: true
+                layout: ["A#H######"]
+                icons:
+                  "#":
+                    display:
+                      material: gray stained glass pane
+                      hidetooltip: true
+                  A:
+                    display:
+                      material: grass_block
+                      name: "<gold>Rank Badge"
+                      lore: ["<gray>Inherited lore"]
+                    actions: ["message: <green>Default click"]
+                    icons:
+                      - condition: "perm(op)"
+                        display:
+                          material: beacon
+                        actions: []
+                      - condition: "perm(mvp.user)"
+                        display:
+                          material: diamond block
+                      - condition: "perm(vip.user)"
+                        display:
+                          material: goldblock
+                  H:
+                    icons:
+                      - condition: "perm(op)"
+                        display: { material: NETHER_STAR, name: "<aqua>Admin Only" }
+                """), diag);
+        assertFalse(diag.hasErrors(), diag::formatReport);
+        assertEquals(0, diag.warningCount(), diag::formatReport);
+        assertNotNull(tpl);
+        assertEquals(50L, tpl.minClickDelayMs());
+        assertTrue(tpl.options().backOnEsc());
+
+        MenuTemplate.SlotRule rankRule = tpl.slotRule('A');
+        assertNotNull(rankRule);
+        assertEquals(4, rankRule.branches().size());
+        assertEquals(org.bukkit.Material.BEACON, rankRule.branches().get(0).display().material());
+        assertNotNull(rankRule.branches().get(0).display().text().name());
+        assertTrue(rankRule.branches().get(0).explicitActions());
+        assertTrue(rankRule.branches().get(0).actions().isEmpty());
+        assertEquals(org.bukkit.Material.DIAMOND_BLOCK, rankRule.branches().get(1).display().material());
+        assertFalse(rankRule.branches().get(1).explicitActions());
+        assertEquals(org.bukkit.Material.GOLD_BLOCK, rankRule.branches().get(2).display().material());
+        assertEquals(org.bukkit.Material.GRASS_BLOCK, rankRule.branches().get(3).display().material());
+
+        MenuTemplate.SlotRule hiddenRule = tpl.slotRule('H');
+        assertNotNull(hiddenRule);
+        assertEquals(1, hiddenRule.branches().size());
     }
 
     private static List<String> plainLines(List<Component> lines) {

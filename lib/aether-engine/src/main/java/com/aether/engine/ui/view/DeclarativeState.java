@@ -1,7 +1,9 @@
 package com.aether.engine.ui.view;
 
 import com.aether.engine.ui.menu.MenuClick;
+import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
+import com.aether.engine.ui.view.DeclarativeMenu.Services;
 import com.aether.engine.ui.view.DeclarativeParams.MenuMeta;
 import com.aether.engine.ui.view.DeclarativeParams.SlotSnapshot;
 import com.aether.engine.ui.view.DeclarativeParams.ViewState;
@@ -19,8 +21,9 @@ import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
- * Package-private pure in-memory session state store owning layout selection, table variables,
- * dirty-redraw coalescing, {@link SlotConfirmTracker} arming, and immutable parameter snapshots.
+ * Package-private unified in-memory view state store shared by both Chest ({@link DeclarativeSession})
+ * and Paper Dialog ({@link DeclarativeDialogSession}) sessions: owns layout selection, variables,
+ * form draft inputs, dirty-redraw coalescing, {@link SlotConfirmTracker} arming, and parameter snapshots.
  */
 final class DeclarativeState {
 
@@ -28,51 +31,83 @@ final class DeclarativeState {
 
     record DirtyDrain(DirtyLevel level, char @Nullable [] symbols) {}
 
+    private record ViewSpec(
+            ViewTemplate template, String menuId, String initialLayout,
+            Map<String, String> args, Map<String, String> initialVars, Services services
+    ) {}
+
     private final Player viewer;
-    private final DeclarativeMenu.Config config;
+    private final ViewSpec spec;
     private final DeclarativeSourceStore sources;
     private final PrevMenuSnapshot prevSnapshot;
     private final SlotConfirmTracker armTracker;
     private final Map<String, String> vars = new LinkedHashMap<>();
     private final Set<String> untrustedVars = new LinkedHashSet<>();
+    private final Map<String, String> inputs = new LinkedHashMap<>();
     private final CharOpenHashSet dirtySymbols = new CharOpenHashSet();
     private String activeLayoutId;
     private int refreshCount;
     private DirtyLevel dirtyLevel = DirtyLevel.NONE;
 
-    DeclarativeState(
-            Player viewer,
-            DeclarativeMenu.Config config,
-            DeclarativeSourceStore sources,
-            PrevMenuSnapshot prevSnapshot,
-            LongSupplier nanoClock
+    private DeclarativeState(
+            Player viewer, ViewSpec spec, DeclarativeSourceStore sources,
+            PrevMenuSnapshot prevSnapshot, LongSupplier nanoClock
     ) {
         this.viewer = viewer;
-        this.config = config;
+        this.spec = spec;
         this.sources = sources;
         this.prevSnapshot = prevSnapshot;
-        this.activeLayoutId = config.initialLayout();
+        this.activeLayoutId = spec.initialLayout();
         this.armTracker = new SlotConfirmTracker(SlotConfirmTracker.DEFAULT_WINDOW_MS, nanoClock);
-        initVars();
+        initVars(spec.initialVars());
+    }
+
+    static DeclarativeState forChest(
+            Player viewer, DeclarativeMenu.Config config, DeclarativeSourceStore sources,
+            PrevMenuSnapshot prevSnapshot, LongSupplier nanoClock
+    ) {
+        ViewSpec view = new ViewSpec(config.template(), config.menuId(), config.initialLayout(),
+                config.args(), config.initialVars(), config.services());
+        return new DeclarativeState(viewer, view, sources, prevSnapshot, nanoClock);
+    }
+
+    static DeclarativeState forDialog(
+            Player viewer, DeclarativeDialog.Config config, DeclarativeSourceStore sources,
+            PrevMenuSnapshot prevSnapshot, LongSupplier nanoClock
+    ) {
+        ViewSpec view = new ViewSpec(config.template(), config.menuId(), config.initialLayout(),
+                config.args(), config.initialVars(), config.services());
+        return new DeclarativeState(viewer, view, sources, prevSnapshot, nanoClock);
     }
 
     String activeLayoutId() { return activeLayoutId; }
     int refreshCount() { return refreshCount; }
     void incrementRefreshCount() { refreshCount++; }
     Map<String, String> varsSnapshot() { return Map.copyOf(vars); }
+    Map<String, String> inputsSnapshot() { return Map.copyOf(inputs); }
     @Nullable String var(String key) { return vars.get(key); }
     boolean isArmed(int slot) { return armTracker.isArmed(slot); }
-    int armedSlot() { return armTracker.armedSlot(); }
     int disarmQuietly() { return armTracker.disarmQuietly(); }
     boolean isDirty() { return dirtyLevel != DirtyLevel.NONE; }
 
-    MenuLayout activeLayout() {
-        MenuLayout layout = config.template().layout(activeLayoutId);
-        return layout != null ? layout : config.template().defaultLayout();
+    MenuLayout activeChestLayout() {
+        MenuTemplate menu = (MenuTemplate) spec.template();
+        MenuLayout layout = menu.layout(activeLayoutId);
+        return layout != null ? layout : menu.defaultLayout();
+    }
+
+    DialogTemplate.Page activeDialogPage() {
+        DialogTemplate dlg = (DialogTemplate) spec.template();
+        DialogTemplate.Page page = dlg.page(activeLayoutId);
+        return page != null ? page : dlg.defaultPage();
     }
 
     @Nullable String resolveSourceId(@Nullable String explicit) {
-        return explicit != null ? explicit : config.template().primarySourceFor(activeLayoutId);
+        return explicit != null ? explicit : spec.template().primarySourceFor(activeLayoutId);
+    }
+
+    void putInputs(Map<String, String> submitted) {
+        if (!submitted.isEmpty()) inputs.putAll(submitted);
     }
 
     void markDirty(DirtyLevel level, char @Nullable [] symbols) {
@@ -110,7 +145,7 @@ final class DeclarativeState {
     }
 
     boolean switchLayout(String tabId) {
-        if (config.template().layout(tabId) == null || tabId.equals(activeLayoutId)) return false;
+        if (!spec.template().hasLayout(tabId) || tabId.equals(activeLayoutId)) return false;
         activeLayoutId = tabId;
         armTracker.disarmQuietly();
         markDirty(DirtyLevel.FULL_RELOAD, null);
@@ -119,60 +154,57 @@ final class DeclarativeState {
 
     void armSlot(int slot, long windowMillis) {
         int prev = armTracker.arm(slot, windowMillis);
-        MenuLayout layout = activeLayout();
-        if (prev >= 0) {
-            markDirty(DirtyLevel.SYMBOLS, new char[]{layout.symbolAt(prev)});
-        }
+        MenuLayout layout = activeChestLayout();
+        if (prev >= 0) markDirty(DirtyLevel.SYMBOLS, new char[]{layout.symbolAt(prev)});
         markDirty(DirtyLevel.SYMBOLS, new char[]{layout.symbolAt(slot)});
     }
 
     void clearForeignArm(int clickedSlot) {
         int prevArmed = armTracker.armedSlot();
         if (prevArmed >= 0 && prevArmed != clickedSlot) {
-            char prevSym = activeLayout().symbolAt(prevArmed);
+            char prevSym = activeChestLayout().symbolAt(prevArmed);
             armTracker.disarmQuietly();
             markDirty(DirtyLevel.SYMBOLS, new char[]{prevSym});
         }
     }
 
     MenuViewContext viewContextFor(QueryFilterState filter) {
-        return new MenuViewContext(viewer, config.menuId(), activeLayoutId, filter, config.args(), vars, prevSnapshot);
+        return new MenuViewContext(viewer, spec.menuId(), activeLayoutId, filter, spec.args(), vars, prevSnapshot);
     }
 
     PrevMenuSnapshot captureSnapshot() {
-        String primary = config.template().primarySourceFor(activeLayoutId);
-        return new PrevMenuSnapshot(
-                config.menuId(), activeLayoutId, primary != null ? sources.pageOf(primary) : 1, config.args(), vars
-        );
+        String primary = spec.template().primarySourceFor(activeLayoutId);
+        return new PrevMenuSnapshot(spec.menuId(), activeLayoutId, primary != null ? sources.pageOf(primary) : 1, spec.args(), vars);
     }
 
     DeclarativeParams paramsFor(
             @Nullable String sourceId, @Nullable SlotSnapshot slot,
             @Nullable MenuItemEntry entry, @Nullable MenuClick click
     ) {
-        String effectiveSrc = sourceId != null ? sourceId : config.template().primarySourceFor(activeLayoutId);
-        return new DeclarativeParams(buildViewState(), effectiveSrc, slot, entry, click);
+        return new DeclarativeParams(buildViewState(), resolveSourceId(sourceId), slot, entry, click);
     }
 
     boolean canGoBack() {
-        MenuNavHub hub = config.services().navHub();
-        return (hub != null && hub.canGoBack(viewer.getUniqueId())) || config.services().onBack() != null;
+        MenuNavHub hub = spec.services().navHub();
+        return (hub != null && hub.canGoBack(viewer.getUniqueId())) || spec.services().onBack() != null;
     }
 
     private ViewState buildViewState() {
-        MenuNavHub hub = config.services().navHub();
+        MenuNavHub hub = spec.services().navHub();
         int depth = hub != null ? Math.max(1, hub.depth(viewer.getUniqueId())) : 1;
+        ViewTemplate tpl = spec.template();
+        MenuKind kind = tpl instanceof MenuTemplate ? activeChestLayout().kind() : null;
         MenuMeta meta = new MenuMeta(
-                config.menuId(), activeLayout().kind(), activeLayoutId, config.template().layouts().size(),
+                spec.menuId(), kind, tpl.mode().name(), activeLayoutId, tpl.layoutCount(),
                 refreshCount, canGoBack(), depth
         );
-        return new ViewState(meta, viewer, config.args(), vars, untrustedVars, prevSnapshot, sources::snapshot);
+        return new ViewState(meta, viewer, spec.args(), vars, untrustedVars, inputs, prevSnapshot, sources::snapshot);
     }
 
-    private void initVars() {
-        vars.putAll(config.initialVars());
-        var ph = config.services().placeholders();
-        for (var entry : config.template().vars().entrySet()) {
+    private void initVars(Map<String, String> initialVars) {
+        vars.putAll(initialVars);
+        var ph = spec.services().placeholders();
+        for (var entry : spec.template().vars().entrySet()) {
             if (vars.containsKey(entry.getKey())) continue;
             vars.put(entry.getKey(), entry.getValue().renderPlain(ph, viewer, viewer, paramsFor(null, null, null, null)));
         }

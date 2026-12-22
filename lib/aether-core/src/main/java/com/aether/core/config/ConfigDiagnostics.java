@@ -151,39 +151,29 @@ public final class ConfigDiagnostics {
         }
     }
 
-    /** Parses an enum constant case-insensitively (accepting '-' for '_'), suggesting close matches on typo. */
+    /** Parses an enum constant adaptively (ignoring {@code '-'}, {@code '_'}, spaces, and case), suggesting close matches on typo. */
     public <E extends Enum<E>> E requireEnum(YamlSection section, String path, Class<E> enumType, E defaultValue) {
         Objects.requireNonNull(enumType, "enumType");
         if (!section.contains(path)) return defaultValue;
         String raw = section.string(path, "").strip();
-        String normalized = raw.toUpperCase(Locale.ROOT).replace('-', '_');
+        String normalized = YamlKeyOps.normalize(raw);
         List<String> names = new ArrayList<>();
         for (E constant : EnumSet.allOf(enumType)) {
-            if (constant.name().equals(normalized)) return constant;
+            if (YamlKeyOps.normalize(constant.name()).equals(normalized)) return constant;
             names.add(constant.name());
         }
-        String hint = closestMatch(normalized, names);
+        String hint = closestMatch(raw, names);
         String msg = "Unknown value '" + raw + "' (allowed: " + String.join(", ", names) + ")"
                 + (hint != null ? ". Did you mean '" + hint + "'?" : "");
         error(section, path, msg);
         return defaultValue;
     }
 
-    /** Emits warnings (with typo suggestions) for any direct key in {@code section} not in {@code allowedKeys}. */
+    /** Emits warnings (with typo suggestions) for any direct key in {@code section} not matching {@code allowedKeys} adaptively. */
     public int warnUnknownKeys(YamlSection section, Set<String> allowedKeys) {
         Objects.requireNonNull(section, "section");
         Objects.requireNonNull(allowedKeys, "allowedKeys");
-        int unknown = 0;
-        for (String key : section.keys()) {
-            if (allowedKeys.contains(key)) continue;
-            unknown++;
-            String hint = closestMatch(key, allowedKeys);
-            String msg = hint != null
-                    ? "Unknown key '" + key + "'. Did you mean '" + hint + "'?"
-                    : "Unknown key '" + key + "'";
-            warn(section, key, msg);
-        }
-        return unknown;
+        return YamlKeyOps.warnUnknownKeys(section, allowedKeys, this);
     }
 
     public void merge(ConfigDiagnostics other) {

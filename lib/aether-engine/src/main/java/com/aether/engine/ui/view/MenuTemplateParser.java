@@ -15,25 +15,25 @@ import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.chars.CharOpenHashSet;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * Package-private declarative {@link YamlCodec} parser compiling menu YAML into canonical
- * {@link MenuTemplate} instances with cross-field validation.
+ * Package-private declarative {@link YamlCodec} parser compiling unified Chest menu YAML
+ * (base {@code display}/{@code actions} with incremental {@code icons} conditional overrides)
+ * into canonical {@link MenuTemplate} instances with cross-field validation.
  */
 final class MenuTemplateParser {
 
     private static final YamlItemParser.ParseOptions STATIC_ITEM_OPTS =
-            new YamlItemParser.ParseOptions(null, Set.of("actions"), false, true);
-    private static final YamlItemParser.ParseOptions BRANCH_ITEM_OPTS =
             new YamlItemParser.ParseOptions(null, Set.of(), false, true);
     private static final YamlItemParser.ParseOptions SOURCE_ITEM_OPTS =
             new YamlItemParser.ParseOptions(null, Set.of(), true, true);
-
-    private static final YamlCodec<CompiledRichText> PARAM_TEXT = YamlCodec.STRING.map(CompiledRichText::compile);
+    private static final Set<String> ICON_KEYS = Set.of("source", "display", "actions", "icons");
+    private static final Set<String> BRANCH_KEYS = Set.of("condition", "display", "actions");
 
     private static final YamlCodec<MenuTemplate.Options> OPTIONS_CODEC = YamlCodec.record(
             YamlCodec.STRING.optional("permission", ""),
@@ -42,12 +42,6 @@ final class MenuTemplateParser {
             YamlCodec.BOOL.optional("back-on-esc", false),
             YamlCodec.STRING.optional("primary-source", ""),
             MenuTemplate.Options::new
-    );
-
-    private static final YamlCodec<Map<String, CompiledRichText>> TITLES_CODEC = YamlCodec.either(
-            node -> node instanceof YamlNode.Scalar,
-            PARAM_TEXT.map(single -> Map.of(MenuTemplate.WILDCARD_TITLE_KEY, single)),
-            YamlCodec.mapOf(PARAM_TEXT)
     );
 
     private static final YamlCodec<Map<String, List<String>>> RAW_LAYOUTS_CODEC = YamlCodec.either(
@@ -62,31 +56,14 @@ final class MenuTemplateParser {
             MenuTemplate.Events::new
     );
 
-    private static final YamlCodec<MenuTemplate.IconBranch> STATIC_BRANCH_CODEC = branchCodec(BRANCH_ITEM_OPTS);
-    private static final YamlCodec<MenuTemplate.IconBranch> SOURCE_BRANCH_CODEC = branchCodec(SOURCE_ITEM_OPTS);
-
-    private static final YamlCodec<MenuTemplate.SlotRule> SOURCE_SLOT_CODEC = YamlCodec.record(
-            YamlCodec.NON_BLANK_STRING.required("source"),
-            YamlCodec.listOf(SOURCE_BRANCH_CODEC).required("icons"),
-            MenuActionParser.SCRIPT_CODEC.optional("actions", MenuAction.Script.EMPTY),
-            MenuTemplate.SlotRule::ofBranches
+    private static final YamlCodec<String> CHEST_MODE_CODEC = YamlCodec.STRING.validate(
+            s -> "chest".equals(YamlCodec.normalizeKey(s)),
+            "MenuTemplate mode must be 'chest'"
     );
-
-    private static final YamlCodec<MenuTemplate.SlotRule> SLOT_RULE_CODEC = (node, diag) -> switch (node) {
-        case YamlNode.Seq seq -> {
-            List<MenuTemplate.IconBranch> branches = YamlCodec.listOf(STATIC_BRANCH_CODEC).decode(seq, diag);
-            yield branches == null ? null : MenuTemplate.SlotRule.ofBranches(null, branches, MenuAction.Script.EMPTY);
-        }
-        case YamlNode.Mapping m when m.contains("source") -> SOURCE_SLOT_CODEC.decode(m, diag);
-        case YamlNode.Mapping m -> decodeStaticIcon(m, diag);
-        case YamlNode.Scalar s -> {
-            diag.error(s.span(), s.path(), "Icon definition must be a mapping or branch list");
-            yield null;
-        }
-    };
 
     private record RawTemplate(
             String id,
+            String mode,
             Map<String, CompiledRichText> titles,
             @Nullable MenuKind kind,
             MenuTemplate.Options options,
@@ -98,13 +75,14 @@ final class MenuTemplateParser {
 
     private static final YamlCodec<RawTemplate> ROOT_CODEC = YamlCodec.record(
             YamlCodec.STRING.optional("id", ""),
-            TITLES_CODEC.optional("title", Map.of(MenuTemplate.WILDCARD_TITLE_KEY, CompiledRichText.compile(MenuTemplate.DEFAULT_TITLE))),
+            CHEST_MODE_CODEC.optional("mode", "chest"),
+            ViewParseSupport.TITLES_CODEC.optional("title", Map.of(MenuTemplate.WILDCARD_TITLE_KEY, CompiledRichText.compile(MenuTemplate.DEFAULT_TITLE))),
             YamlCodec.enumOf(MenuKind.class).optionalNullable("kind"),
             OPTIONS_CODEC.optional("options", MenuTemplate.Options.DEFAULT),
-            YamlCodec.mapOf(PARAM_TEXT).optional("vars", Map.of()),
+            YamlCodec.mapOf(ViewParseSupport.PARAM_TEXT).optional("vars", Map.of()),
             EVENTS_CODEC.optional("events", MenuTemplate.Events.EMPTY),
             RAW_LAYOUTS_CODEC.required("layout"),
-            YamlCodec.charMapOf(SLOT_RULE_CODEC).optional("icons", Map.of()),
+            YamlCodec.charMapOf(MenuTemplateParser::decodeSlotRule).optional("icons", Map.of()),
             RawTemplate::new
     );
 
@@ -136,22 +114,63 @@ final class MenuTemplateParser {
         );
     }
 
-    private static MenuTemplate.@Nullable SlotRule decodeStaticIcon(YamlNode.Mapping m, ConfigDiagnostics diag) {
-        ItemSpec spec = YamlItemParser.parse(m.section(), diag, STATIC_ITEM_OPTS);
-        YamlNode actionsNode = m.child("actions");
-        MenuAction.Script script = actionsNode != null
-                ? MenuActionParser.SCRIPT_CODEC.decode(actionsNode, diag) : MenuAction.Script.EMPTY;
-        if (spec == null || script == null) return null;
-        return MenuTemplate.SlotRule.ofStatic(spec, script);
+    private static MenuTemplate.@Nullable SlotRule decodeSlotRule(YamlNode node, ConfigDiagnostics diag) {
+        if (!(node instanceof YamlNode.Mapping mapping)) {
+            diag.error(node.span(), node.path(), "Icon definition must be a YAML mapping with 'display' and/or 'icons'");
+            return null;
+        }
+        int errorsBefore = diag.errorCount();
+        diag.warnUnknownKeys(mapping.section(), ICON_KEYS);
+        String sourceId = ViewParseSupport.decodeOptNullable(mapping, "source", YamlCodec.NON_BLANK_STRING, diag);
+        YamlNode.Mapping baseDisplay = ViewParseSupport.asOptMap(mapping.childAdaptive("display"), "display", diag);
+        MenuAction.Script baseActions = ViewParseSupport.decodeOpt(mapping, "actions", MenuActionParser.SCRIPT_CODEC, MenuAction.Script.EMPTY, diag);
+        YamlNode.Seq branchSeq = ViewParseSupport.asOptSeq(mapping.childAdaptive("icons"), "icons", diag);
+        if (!ViewParseSupport.requireBaseOrBranches(mapping, baseDisplay, branchSeq,
+                "Icon requires 'display' or non-empty 'icons' list", diag)) {
+            return null;
+        }
+        YamlItemParser.ParseOptions itemOpts = sourceId != null ? SOURCE_ITEM_OPTS : STATIC_ITEM_OPTS;
+        List<MenuTemplate.IconBranch> branches = new ArrayList<>();
+        boolean closed = ViewParseSupport.collectBranches(
+                branchSeq, n -> decodeBranch(n, baseDisplay, itemOpts, diag), MenuTemplate.IconBranch::condition, branches
+        );
+        if (baseDisplay != null && !closed) {
+            ItemSpec baseSpec = YamlItemParser.parse(baseDisplay.section(), diag, itemOpts);
+            if (baseSpec != null) {
+                branches.add(new MenuTemplate.IconBranch(MenuCondition.ALWAYS_TRUE, baseSpec, baseActions, false));
+            }
+        }
+        if (diag.errorCount() > errorsBefore || branches.isEmpty()) return null;
+        return MenuTemplate.SlotRule.ofBranches(sourceId, branches, baseActions);
     }
 
-    private static YamlCodec<MenuTemplate.IconBranch> branchCodec(YamlItemParser.ParseOptions opts) {
-        return YamlCodec.record(
-                MenuActionParser.CONDITION_CODEC.optional("condition", MenuCondition.ALWAYS_TRUE),
-                YamlItemParser.codec(opts).required("display"),
-                MenuActionParser.SCRIPT_CODEC.optional("actions", MenuAction.Script.EMPTY),
-                MenuTemplate.IconBranch::new
+    private static MenuTemplate.@Nullable IconBranch decodeBranch(
+            YamlNode node, YamlNode.@Nullable Mapping baseDisplay,
+            YamlItemParser.ParseOptions itemOpts, ConfigDiagnostics diag
+    ) {
+        if (!(node instanceof YamlNode.Mapping map)) {
+            diag.error(node.span(), node.path(), "Icon override branch must be a YAML mapping");
+            return null;
+        }
+        int errorsBefore = diag.errorCount();
+        diag.warnUnknownKeys(map.section(), BRANCH_KEYS);
+        MenuCondition cond = ViewParseSupport.decodeOpt(map, "condition", MenuActionParser.CONDITION_CODEC, MenuCondition.ALWAYS_TRUE, diag);
+        YamlNode.Mapping effective = ViewParseSupport.overlayMaps(
+                baseDisplay, ViewParseSupport.asOptMap(map.childAdaptive("display"), "display", diag)
         );
+        if (effective == null) {
+            if (diag.errorCount() == errorsBefore) {
+                diag.error(map.span(), map.path(), "Icon branch requires 'display' when parent has no default 'display'");
+            }
+            return null;
+        }
+        ItemSpec spec = YamlItemParser.parse(effective.section(), diag, itemOpts);
+        boolean explicitActions = map.childAdaptive("actions") != null;
+        MenuAction.Script script = explicitActions
+                ? ViewParseSupport.decodeOpt(map, "actions", MenuActionParser.SCRIPT_CODEC, MenuAction.Script.EMPTY, diag)
+                : MenuAction.Script.EMPTY;
+        if (spec == null || diag.errorCount() > errorsBefore) return null;
+        return new MenuTemplate.IconBranch(cond, spec, script, explicitActions);
     }
 
     private static Map<String, MenuLayout> compileLayouts(
@@ -205,9 +224,7 @@ final class MenuTemplateParser {
         for (var entry : raw.slotRules().entrySet()) {
             char sym = entry.getKey();
             String base = "icons." + sym;
-            if (!allSymbols.contains(sym)) {
-                diag.warn(root, base, "Icon symbol '" + sym + "' is not referenced by any layout");
-            }
+            if (!allSymbols.contains(sym)) diag.warn(root, base, "Icon symbol '" + sym + "' is not referenced by any layout");
             MenuTemplate.SlotRule rule = entry.getValue();
             validateActions(rule.fallbackActions().flattenAllActions(), layouts, allSymbols, true, rootSpan, base, diag);
             for (MenuTemplate.IconBranch b : rule.branches()) {

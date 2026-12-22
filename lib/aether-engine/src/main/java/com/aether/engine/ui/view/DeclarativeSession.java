@@ -25,7 +25,7 @@ import java.util.Map;
  * Paper Dialog prompts.
  */
 @TickThreadOnly
-public final class DeclarativeSession implements DeclarativeRenderer.RenderHost {
+public final class DeclarativeSession implements DeclarativeRenderer.RenderHost, DeclarativeViewHost {
 
     private final Player viewer;
     private final DeclarativeMenu.Config config;
@@ -47,27 +47,33 @@ public final class DeclarativeSession implements DeclarativeRenderer.RenderHost 
         MenuNavHub hub = config.services().navHub();
         PrevMenuSnapshot prev = hub != null ? hub.topSnapshot(viewer.getUniqueId()) : PrevMenuSnapshot.EMPTY;
         this.sources = new DeclarativeSourceStore(
-                config.template(), config.sources(), viewer, bridge, () -> closed, this::onAsyncSourceReady
+                config.template().sourceIds(), config.sources(), viewer, bridge, () -> closed, this::onAsyncSourceReady
         );
-        this.state = new DeclarativeState(viewer, config, sources, prev, bridge::nanoTime);
+        this.state = DeclarativeState.forChest(viewer, config, sources, prev, bridge::nanoTime);
         this.renderer = new DeclarativeRenderer(config, viewer, bridge, sources);
         this.executor = new DeclarativeActionExecutor(this, bridge);
     }
 
-    public Player viewer() { return viewer; }
+    @Override public Player viewer() { return viewer; }
     public String menuId() { return config.menuId(); }
     @Override public String activeLayoutId() { return state.activeLayoutId(); }
     public int refreshCount() { return state.refreshCount(); }
-    public boolean isClosed() { return closed; }
-    public boolean isSuspended() { return suspended; }
+    @Override public boolean isClosed() { return closed; }
+    @Override public boolean isSuspended() { return suspended; }
+    @Override public boolean isDialogView() { return false; }
+    @Override public boolean isLiveContainerReplaced() { return liveSession != null && liveSession.isClosed() && !suspended; }
+    @Override public @Nullable Runnable captureContainerCloser() {
+        MenuSession prev = liveSession;
+        return prev == null ? null : () -> { if (!prev.isClosed()) prev.close(); };
+    }
     public @Nullable MenuSession menuSession() { return liveSession; }
     public Map<String, String> varsSnapshot() { return state.varsSnapshot(); }
     public @Nullable String var(String key) { return state.var(key); }
     public @Nullable QueryFilterState filterOf(String sourceId) { return sources.filterOf(sourceId); }
     public int pageOf(String sourceId) { return sources.pageOf(sourceId); }
     @Override public boolean isArmed(int slot) { return state.isArmed(slot); }
-    DeclarativeMenu.Config config() { return config; }
-    long sessionEpoch() { return sessionEpoch; }
+    @Override public DeclarativeMenu.Services services() { return config.services(); }
+    @Override public long sessionEpoch() { return sessionEpoch; }
 
     boolean start() {
         MenuNavHub hub = config.services().navHub();
@@ -88,43 +94,48 @@ public final class DeclarativeSession implements DeclarativeRenderer.RenderHost 
         flushDirty();
     }
 
-    void markDirty(DirtyLevel level, char @Nullable [] symbols) { state.markDirty(level, symbols); }
-    void setVar(String key, String value, boolean untrusted) { state.setVar(key, value, untrusted); }
-    void toggleVar(String key) { state.toggleVar(key); }
-    void incVar(String key, double d, boolean intStep, double min, double max) { state.incVar(key, d, intStep, min, max); }
-    void armSlot(int slot, long windowMillis) { state.armSlot(slot, windowMillis); }
+    @Override public void markDirty(DirtyLevel level, char @Nullable [] symbols) { state.markDirty(level, symbols); }
+    @Override public void setVar(String key, String value, boolean untrusted) { state.setVar(key, value, untrusted); }
+    @Override public void toggleVar(String key) { state.toggleVar(key); }
+    @Override public void incVar(String key, double d, boolean intStep, double min, double max) { state.incVar(key, d, intStep, min, max); }
+    @Override public void armSlot(int slot, long windowMillis) { state.armSlot(slot, windowMillis); }
 
-    void switchLayout(String tabId) {
+    @Override
+    public void switchLayout(String tabId) {
         if (state.switchLayout(tabId)) {
-            renderer.invalidateStatic(state.activeLayout().size());
+            renderer.invalidateStatic(state.activeChestLayout().size());
         }
     }
 
-    void navigatePage(@Nullable String explicitSrc, MenuAction.PageOp op, int exactPage) {
+    @Override
+    public void navigatePage(@Nullable String explicitSrc, MenuAction.PageOp op, int exactPage) {
         if (sources.navigatePage(state.resolveSourceId(explicitSrc), op, exactPage)) {
             state.disarmQuietly();
             state.markDirty(DirtyLevel.FULL_RELOAD, null);
         }
     }
 
-    void applyFilter(@Nullable String explicitSrc, MenuAction.FilterOp op, @Nullable String key, @Nullable String val) {
+    @Override
+    public void applyFilter(@Nullable String explicitSrc, MenuAction.FilterOp op, @Nullable String key, @Nullable String val) {
         if (sources.applyFilter(state.resolveSourceId(explicitSrc), op, key, val)) {
             state.disarmQuietly();
             state.markDirty(DirtyLevel.FULL_RELOAD, null);
         }
     }
 
-    void flushDirty() {
+    @Override
+    public void flushDirty() {
         if (closed || suspended || liveSession == null || liveSession.isClosed() || !state.isDirty()) return;
         DeclarativeState.DirtyDrain drained = state.drainDirty();
         if (drained.level() == DirtyLevel.FULL_RELOAD) {
-            sources.reloadActive(state.activeLayout(), state::viewContextFor);
+            sources.reloadActiveLayout(config.template(), state.activeChestLayout(), state::viewContextFor);
         }
         renderLive(drained.level() == DirtyLevel.SYMBOLS ? drained.symbols() : null, drained.level() != DirtyLevel.SYMBOLS);
         syncNavSnapshot();
     }
 
-    void suspendForDialog() {
+    @Override
+    public void suspendForDialog() {
         if (closed || suspended) return;
         suspended = true;
         sessionEpoch++;
@@ -133,17 +144,19 @@ public final class DeclarativeSession implements DeclarativeRenderer.RenderHost 
         closeLiveSessionOnly();
     }
 
-    void resumeFromDialog() {
+    @Override
+    public void resumeFromDialog() {
         if (closed || !suspended || !bridge.isOnline(viewer)) return;
         suspended = false;
         sessionEpoch++;
         openContainer(false);
     }
 
-    void closeTerminal(boolean silent, boolean clearNav) { finishClose(silent, clearNav, true); }
-    void detachForTransition(boolean silent) { finishClose(silent, false, false); }
+    @Override public void closeTerminal(boolean silent, boolean clearNav) { finishClose(silent, clearNav, true); }
+    @Override public void detachForTransition(boolean silent) { finishClose(silent, false, false); }
 
-    boolean goBack(boolean silent) {
+    @Override
+    public boolean goBack(boolean silent) {
         MenuNavHub hub = config.services().navHub();
         if (hub != null && hub.canGoBack(viewer.getUniqueId())) {
             MenuSession prevLive = liveSession;
@@ -188,20 +201,23 @@ public final class DeclarativeSession implements DeclarativeRenderer.RenderHost 
         return state.paramsFor(sourceId, slot, entry, null);
     }
 
-    DeclarativeParams paramsFor(
+    @Override
+    public DeclarativeParams paramsFor(
             @Nullable String sourceId, @Nullable SlotSnapshot slot,
             @Nullable MenuItemEntry entry, @Nullable MenuClick click
     ) {
         return state.paramsFor(sourceId, slot, entry, click);
     }
 
-    MenuCondition.EvalContext conditionContext(DeclarativeParams params) {
+    @Override
+    public MenuCondition.EvalContext conditionContext(DeclarativeParams params) {
         return new MenuCondition.EvalContext(
                 config.services().placeholders(), viewer, params, config.services().permissionChecker()
         );
     }
 
-    void syncNavSnapshot() {
+    @Override
+    public void syncNavSnapshot() {
         MenuNavHub hub = config.services().navHub();
         if (hub != null && !closed) {
             hub.updateTop(viewer.getUniqueId(), new MenuNavHub.NavFrame(state.captureSnapshot(), this::reopenFromNav));
@@ -223,8 +239,8 @@ public final class DeclarativeSession implements DeclarativeRenderer.RenderHost 
     }
 
     private boolean openContainer(boolean fireOpenEvent) {
-        MenuLayout layout = state.activeLayout();
-        sources.reloadActive(layout, state::viewContextFor);
+        MenuLayout layout = state.activeChestLayout();
+        sources.reloadActiveLayout(config.template(), layout, state::viewContextFor);
         Component initialTitle = renderer.resetFrameAndRenderTitle(layout.size(), this);
         MenuScreen screen = MenuScreen.create(layout.kind(), initialTitle)
                 .clickThrottleMillis(config.template().minClickDelayMs());
@@ -287,7 +303,7 @@ public final class DeclarativeSession implements DeclarativeRenderer.RenderHost 
         MenuSession live = liveSession;
         if (live == null || live.isClosed()) return;
         state.incrementRefreshCount();
-        renderer.renderFrame(live, state.activeLayout(), onlySymbols, allowTitleUpdate, this);
+        renderer.renderFrame(live, state.activeChestLayout(), onlySymbols, allowTitleUpdate, this);
     }
 
     private void closeLiveSessionOnly() {

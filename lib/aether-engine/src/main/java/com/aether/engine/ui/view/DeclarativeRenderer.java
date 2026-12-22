@@ -136,6 +136,7 @@ final class DeclarativeRenderer {
     private static MenuAction.Script resolveSlotScript(
             MenuTemplate.SlotRule rule, MenuTemplate.IconBranch matched, boolean hasItem
     ) {
+        if (matched.explicitActions()) return matched.actions();
         if (!matched.actions().isEmpty()) return matched.actions();
         return (rule.isDataSource() && !hasItem) ? MenuAction.Script.EMPTY : rule.fallbackActions();
     }

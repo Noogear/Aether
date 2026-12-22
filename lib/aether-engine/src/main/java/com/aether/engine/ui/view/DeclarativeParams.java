@@ -27,7 +27,7 @@ final class DeclarativeParams implements TextParams {
     }
 
     record MenuMeta(
-            String menuId, MenuKind kind, String layoutId, int layoutCount,
+            String menuId, @Nullable MenuKind kind, String viewMode, String layoutId, int layoutCount,
             int refreshCount, boolean canBack, int depth
     ) {}
 
@@ -45,16 +45,17 @@ final class DeclarativeParams implements TextParams {
 
     record ViewState(
             MenuMeta meta, @Nullable Player viewer, Map<String, String> args, Map<String, String> vars,
-            Set<String> untrustedVars, PrevMenuSnapshot prev,
+            Set<String> untrustedVars, Map<String, String> inputs, PrevMenuSnapshot prev,
             Function<@Nullable String, @Nullable SourceSnapshot> sourceLookup
     ) {}
 
     private static final Map<String, Function<MenuMeta, String>> MENU_FIELDS = Map.ofEntries(
             Map.entry("id", MenuMeta::menuId),
-            Map.entry("kind", m -> m.kind().name()),
-            Map.entry("rows", m -> String.valueOf(m.kind().rows())),
-            Map.entry("cols", m -> String.valueOf(m.kind().columns())),
-            Map.entry("size", m -> String.valueOf(m.kind().size())),
+            Map.entry("mode", MenuMeta::viewMode),
+            Map.entry("kind", m -> m.kind() != null ? m.kind().name() : m.viewMode()),
+            Map.entry("rows", m -> m.kind() != null ? String.valueOf(m.kind().rows()) : "0"),
+            Map.entry("cols", m -> m.kind() != null ? String.valueOf(m.kind().columns()) : "0"),
+            Map.entry("size", m -> m.kind() != null ? String.valueOf(m.kind().size()) : "0"),
             Map.entry("layout", MenuMeta::layoutId),
             Map.entry("layouts", m -> String.valueOf(m.layoutCount())),
             Map.entry("refresh_count", m -> String.valueOf(m.refreshCount())),
@@ -120,7 +121,8 @@ final class DeclarativeParams implements TextParams {
             Map.entry("click", (s, k, q) -> s.resolveClick(k)),
             Map.entry("arg", (s, k, q) -> s.view.args().get(k)),
             Map.entry("prev", (s, k, q) -> s.resolvePrev(k)),
-            Map.entry("var", (s, k, q) -> s.view.vars().get(k))
+            Map.entry("var", (s, k, q) -> s.view.vars().get(k)),
+            Map.entry("input", (s, k, q) -> s.view.inputs().get(k))
     );
 
     private final ViewState view;
@@ -170,6 +172,7 @@ final class DeclarativeParams implements TextParams {
 
     @Override
     public boolean isUntrusted(String key) {
+        if (key.startsWith("input.")) return true;
         if ("filter.query".equals(key) || (key.startsWith("filter@") && key.endsWith(".query"))) return true;
         if (key.startsWith("var.")) return view.untrustedVars().contains(key.substring(4));
         return entryParams != null && !isBuiltinKey(key) && entryParams.isUntrusted(key);

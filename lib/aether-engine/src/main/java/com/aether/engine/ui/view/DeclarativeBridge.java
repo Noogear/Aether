@@ -53,6 +53,8 @@ interface DeclarativeBridge {
             Runnable onConfirm, Runnable onCancel
     );
 
+    void showDialogFrame(Player viewer, DialogFrame frame);
+
     void closeDialog(Player viewer);
 
     void sendMessage(Player viewer, Component message);
@@ -145,6 +147,11 @@ interface DeclarativeBridge {
                     .cancelButton(cancelLabel, aud -> runOnEntity(viewer, onCancel))
                     .build();
             viewer.showDialog(dialog);
+        }
+
+        @Override
+        public void showDialogFrame(Player viewer, DialogFrame frame) {
+            viewer.showDialog(DialogPaperAssembler.toPaperDialog(frame));
         }
 
         @Override public void closeDialog(Player viewer) { viewer.closeDialog(); }

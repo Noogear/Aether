@@ -50,8 +50,8 @@ public final class MenuCatalog {
         boolean open(OpenRequest request);
     }
 
-    /** Catalog entry binding an optional {@link MenuTemplate} to its {@link MenuOpener}. */
-    public record Entry(@Nullable MenuTemplate template, MenuOpener opener) {
+    /** Catalog entry binding an optional {@link ViewTemplate} (Chest or Dialog) to its {@link MenuOpener}. */
+    public record Entry(@Nullable ViewTemplate template, MenuOpener opener) {
         public Entry { Objects.requireNonNull(opener, "opener"); }
     }
 
@@ -72,35 +72,45 @@ public final class MenuCatalog {
     public int unregisterOwner(@Nullable String owner) { return registry.unregisterOwner(owner); }
     public void clear() { registry.clear(); }
 
-    public @Nullable MenuTemplate template(@Nullable String shortId) {
+    public @Nullable ViewTemplate viewTemplate(@Nullable String shortId) {
         Entry entry = registry.find(shortId);
         return entry != null ? entry.template() : null;
     }
 
-    public Registration register(String shortId, @Nullable MenuTemplate template, MenuOpener opener) {
+    public @Nullable MenuTemplate template(@Nullable String shortId) {
+        ViewTemplate tpl = viewTemplate(shortId);
+        return tpl instanceof MenuTemplate menu ? menu : null;
+    }
+
+    public @Nullable DialogTemplate dialogTemplate(@Nullable String shortId) {
+        ViewTemplate tpl = viewTemplate(shortId);
+        return tpl instanceof DialogTemplate dialog ? dialog : null;
+    }
+
+    public Registration register(String shortId, @Nullable ViewTemplate template, MenuOpener opener) {
         return register(shortId, template, opener, namespace, TypeRegistry.DEFAULT_PRIORITY, List.of());
     }
 
     public Registration register(
-            String shortId, @Nullable MenuTemplate template, MenuOpener opener,
+            String shortId, @Nullable ViewTemplate template, MenuOpener opener,
             String owner, int priority, Collection<String> aliases
     ) {
         Objects.requireNonNull(opener, "opener");
         return registry.register(shortId, new Entry(template, opener), owner, priority, aliases);
     }
 
-    /** Registers a standalone static YAML template directly openable via {@code open: <shortId>}. */
+    /** Registers a standalone static YAML Chest or Dialog template directly openable via {@code open: <shortId>}. */
     public Registration registerStatic(
-            String shortId, MenuTemplate template, @Nullable AetherScheduler scheduler,
+            String shortId, ViewTemplate template, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable MenuNavHub navHub
     ) {
         return registerStatic(shortId, template, namespace, scheduler, placeholders, items, navHub);
     }
 
-    /** Atomically replaces all static YAML templates belonging to {@code owner} and validates {@code open:} targets. */
+    /** Atomically replaces all static YAML views belonging to {@code owner} and validates {@code open:} targets. */
     public List<String> syncStaticDirectory(
             String owner,
-            Map<String, MenuTemplate> templates,
+            Map<String, ? extends ViewTemplate> templates,
             @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders,
             @Nullable ItemRegistry items,
@@ -110,7 +120,7 @@ public final class MenuCatalog {
         Objects.requireNonNull(templates, "templates");
         unregisterOwner(owner);
         for (var entry : templates.entrySet()) {
-            MenuTemplate tpl = entry.getValue();
+            ViewTemplate tpl = entry.getValue();
             String id = tpl.id().isEmpty() ? entry.getKey() : tpl.id();
             registerStatic(id, tpl, owner, scheduler, placeholders, items, navHub);
         }
@@ -118,30 +128,50 @@ public final class MenuCatalog {
     }
 
     private Registration registerStatic(
-            String shortId, MenuTemplate template, String owner, @Nullable AetherScheduler scheduler,
+            String shortId, ViewTemplate template, String owner, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable MenuNavHub navHub
     ) {
         Objects.requireNonNull(template, "template");
-        return register(shortId, template, req -> {
-            DeclarativeMenu builder = DeclarativeMenu.of(template)
-                    .catalog(this)
-                    .menuId(req.qualifiedId())
-                    .args(req.args());
-            if (req.layoutId() != null && !req.layoutId().isEmpty()) builder.initialLayout(req.layoutId());
-            if (scheduler != null) builder.scheduler(scheduler);
-            if (placeholders != null) builder.placeholders(placeholders);
-            if (items != null) builder.items(items);
-            if (navHub != null) builder.navHub(navHub);
-            return builder.open(req.viewer()) != null;
-        }, owner, TypeRegistry.DEFAULT_PRIORITY, List.of());
+        return register(shortId, template, req -> openStaticTemplate(template, req, scheduler, placeholders, items, navHub),
+                owner, TypeRegistry.DEFAULT_PRIORITY, List.of());
     }
 
-    /** Opens a menu registered inside this plugin's catalog, checking template permission first. */
+    private boolean openStaticTemplate(
+            ViewTemplate template, OpenRequest req, @Nullable AetherScheduler scheduler,
+            @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable MenuNavHub navHub
+    ) {
+        if (template instanceof MenuTemplate menu) {
+            return openStaticMenu(menu, req, scheduler, placeholders, items, navHub);
+        }
+        return openStaticDialog((DialogTemplate) template, req, scheduler, placeholders, items, navHub);
+    }
+
+    private boolean openStaticMenu(
+            MenuTemplate menu, OpenRequest req, @Nullable AetherScheduler scheduler,
+            @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable MenuNavHub navHub
+    ) {
+        DeclarativeMenu b = DeclarativeMenu.of(menu).catalog(this).menuId(req.qualifiedId()).args(req.args())
+                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
+        if (req.layoutId() != null && !req.layoutId().isEmpty()) b.initialLayout(req.layoutId());
+        return b.open(req.viewer()) != null;
+    }
+
+    private boolean openStaticDialog(
+            DialogTemplate dialog, OpenRequest req, @Nullable AetherScheduler scheduler,
+            @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable MenuNavHub navHub
+    ) {
+        DeclarativeDialog b = DeclarativeDialog.of(dialog).catalog(this).menuId(req.qualifiedId()).args(req.args())
+                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
+        if (req.layoutId() != null && !req.layoutId().isEmpty()) b.initialLayout(req.layoutId());
+        return b.open(req.viewer()) != null;
+    }
+
+    /** Opens a view registered inside this plugin's catalog, checking template permission first. */
     public boolean open(Player viewer, String shortId, @Nullable String layoutId, Map<String, String> args) {
         return open(viewer, shortId, layoutId, args, null);
     }
 
-    /** Opens a menu registered inside this plugin's catalog with an optional custom permission checker. */
+    /** Opens a view registered inside this plugin's catalog with an optional custom permission checker. */
     public boolean open(
             Player viewer, String shortId, @Nullable String layoutId,
             Map<String, String> args, @Nullable Predicate<String> permissionChecker
@@ -150,9 +180,9 @@ public final class MenuCatalog {
         String normId = TypeRegistry.normalizeKey(shortId);
         Entry entry = registry.find(normId);
         if (entry == null) return false;
-        MenuTemplate tpl = entry.template();
+        ViewTemplate tpl = entry.template();
         if (tpl != null) {
-            String perm = tpl.options().permission();
+            String perm = tpl.permission();
             if (!perm.isEmpty()) {
                 boolean allowed = permissionChecker != null ? permissionChecker.test(perm) : viewer.hasPermission(perm);
                 if (!allowed) return false;
@@ -163,55 +193,50 @@ public final class MenuCatalog {
         return entry.opener().open(new OpenRequest(viewer, resolvedId, qualify(resolvedId), layoutId, args, this));
     }
 
-    /** Cross-validates all static {@code open:} actions inside registered templates against this catalog. */
+    /** Cross-validates all static {@code open:} actions and {@code fallback-menu} targets inside registered templates. */
     public List<String> validateOpenTargets() {
         List<String> warnings = new ArrayList<>();
+        List<MenuAction.OpenMenu> opens = new ArrayList<>();
         for (String id : registry.primaryKeys()) {
             Entry entry = registry.find(id);
-            if (entry == null || entry.template() == null) continue;
-            validateTemplateOpens(id, entry.template(), warnings);
+            if (entry != null && entry.template() != null) {
+                validateTemplateTargets(id, entry.template(), opens, warnings);
+            }
         }
         return List.copyOf(warnings);
     }
 
-    private void validateTemplateOpens(String sourceMenuId, MenuTemplate template, List<String> warnings) {
-        checkActionList(sourceMenuId, template.events().open(), warnings);
-        checkActionList(sourceMenuId, template.events().close(), warnings);
-        for (MenuTemplate.SlotRule rule : collectRules(template)) {
-            checkActionList(sourceMenuId, rule.fallbackActions().flattenAllActions(), warnings);
-            for (MenuTemplate.IconBranch b : rule.branches()) {
-                checkActionList(sourceMenuId, b.actions().flattenAllActions(), warnings);
+    private void validateTemplateTargets(
+            String id, ViewTemplate tpl, List<MenuAction.OpenMenu> opens, List<String> warnings
+    ) {
+        if (!tpl.fallbackMenuId().isEmpty() && registry.find(tpl.fallbackMenuId()) == null) {
+            warnings.add("View '" + id + "' references unknown fallback-menu '" + tpl.fallbackMenuId() + "' in catalog '" + namespace + "'");
+        }
+        opens.clear();
+        tpl.collectOpenActions(opens);
+        for (MenuAction.OpenMenu open : opens) validateOpenAction(id, open, warnings);
+        validateDialogRefs(id, tpl, warnings);
+    }
+
+    private void validateDialogRefs(String id, ViewTemplate tpl, List<String> warnings) {
+        List<DialogElements.DialogRef> refs = new ArrayList<>();
+        tpl.collectDialogRefs(refs);
+        for (DialogElements.DialogRef ref : refs) {
+            if (ref.kind() == DialogElements.RefKind.DIALOG && dialogTemplate(ref.id()) == null) {
+                warnings.add("Dialog '" + id + "' references unknown dialog '" + ref.id() + "' in catalog '" + namespace + "'");
             }
         }
     }
 
-    private static List<MenuTemplate.SlotRule> collectRules(MenuTemplate template) {
-        List<MenuTemplate.SlotRule> out = new ArrayList<>();
-        for (var layout : template.layouts().values()) {
-            for (char sym : layout.symbols()) {
-                MenuTemplate.SlotRule rule = template.slotRule(sym);
-                if (rule != null && !out.contains(rule)) out.add(rule);
-            }
-        }
-        return out;
-    }
-
-    private void checkActionList(String sourceMenuId, List<MenuAction> actions, List<String> warnings) {
-        for (int i = 0, n = actions.size(); i < n; i++) {
-            MenuAction act = actions.get(i);
-            if (act instanceof MenuAction.OpenMenu open && open.targetId().isStatic()) {
-                String target = open.targetId().raw();
-                Entry found = registry.find(target);
-                if (found == null) {
-                    warnings.add("Menu '" + sourceMenuId + "' opens unknown target '" + target + "' in catalog '" + namespace + "'");
-                } else if (open.layoutId() != null && open.layoutId().isStatic() && found.template() != null
-                        && found.template().layout(open.layoutId().raw()) == null) {
-                    warnings.add("Menu '" + sourceMenuId + "' opens unknown layout '" + open.layoutId().raw() + "' on '" + target + "'");
-                }
-            } else if (act instanceof MenuAction.Branch b) {
-                checkActionList(sourceMenuId, b.actions(), warnings);
-                checkActionList(sourceMenuId, b.deny(), warnings);
-            }
+    private void validateOpenAction(String id, MenuAction.OpenMenu open, List<String> warnings) {
+        if (!open.targetId().isStatic()) return;
+        String target = open.targetId().raw();
+        Entry found = registry.find(target);
+        if (found == null) {
+            warnings.add("Menu '" + id + "' opens unknown target '" + target + "' in catalog '" + namespace + "'");
+        } else if (open.layoutId() != null && open.layoutId().isStatic()
+                && found.template() != null && !found.template().hasLayout(open.layoutId().raw())) {
+            warnings.add("Menu '" + id + "' opens unknown layout '" + open.layoutId().raw() + "' on '" + target + "'");
         }
     }
 }

@@ -24,7 +24,7 @@ import java.util.Set;
  * variables, lifecycle events, and canonical {@link SlotRule} definitions.
  */
 @ThreadSafe
-public final class MenuTemplate {
+public final class MenuTemplate implements ViewTemplate {
 
     public static final String EXTENSION_SOURCE_ID = "@extensions";
     public static final String DEFAULT_LAYOUT_ID = "default";
@@ -61,7 +61,12 @@ public final class MenuTemplate {
     }
 
     /** Conditional icon variant pairing a pre-compiled {@link MenuCondition}, {@link ItemSpec}, and action script. */
-    public record IconBranch(MenuCondition condition, ItemSpec display, MenuAction.Script actions) {
+    public record IconBranch(
+            MenuCondition condition,
+            ItemSpec display,
+            MenuAction.Script actions,
+            boolean explicitActions
+    ) {
         public IconBranch {
             Objects.requireNonNull(condition, "condition");
             Objects.requireNonNull(display, "display");
@@ -82,8 +87,8 @@ public final class MenuTemplate {
         }
 
         public static SlotRule ofStatic(ItemSpec spec, MenuAction.Script actions) {
-            IconBranch branch = new IconBranch(MenuCondition.ALWAYS_TRUE, spec, actions);
-            return new SlotRule(null, List.of(branch), MenuAction.Script.EMPTY, spec.isStaticFastPath());
+            IconBranch branch = new IconBranch(MenuCondition.ALWAYS_TRUE, spec, actions, !actions.isEmpty());
+            return new SlotRule(null, List.of(branch), actions, spec.isStaticFastPath());
         }
 
         public static SlotRule ofBranches(
@@ -145,27 +150,36 @@ public final class MenuTemplate {
         return MenuTemplateParser.parse(Objects.requireNonNull(root, "root"), Objects.requireNonNull(diagnostics, "diagnostics"));
     }
 
-    public String id() { return id; }
+    @Override public String id() { return id; }
+    @Override public ViewMode mode() { return ViewMode.CHEST; }
+    @Override public String permission() { return options.permission(); }
+    @Override public int layoutCount() { return layouts.size(); }
+    @Override public boolean hasLayout(String layoutId) { return layouts.containsKey(layoutId); }
     public Options options() { return options; }
     public Map<String, CompiledRichText> titles() { return titles; }
-    public Map<String, CompiledRichText> vars() { return vars; }
+    @Override public Map<String, CompiledRichText> vars() { return vars; }
     public Events events() { return events; }
-    public String defaultLayoutId() { return defaultLayoutId; }
+    @Override public String defaultLayoutId() { return defaultLayoutId; }
     public MenuLayout defaultLayout() { return Objects.requireNonNull(layouts.get(defaultLayoutId)); }
     public @Nullable MenuLayout layout(String tabId) { return layouts.get(tabId); }
     public Map<String, MenuLayout> layouts() { return layouts; }
     public @Nullable SlotRule slotRule(char symbol) { return slotRules.get(symbol); }
-    public Set<String> sourceIds() { return sourceIds; }
+    @Override public Set<String> sourceIds() { return sourceIds; }
     public long minClickDelayMs() { return options.minClickDelayMs(); }
-    public @Nullable String primarySourceFor(String layoutId) { return primarySourcesByLayout.get(layoutId); }
+    @Override public @Nullable String primarySourceFor(String layoutId) { return primarySourcesByLayout.get(layoutId); }
 
     public CompiledRichText titleFor(String layoutId) {
-        CompiledRichText exact = titles.get(layoutId);
-        if (exact != null) return exact;
-        CompiledRichText wildcard = titles.get(WILDCARD_TITLE_KEY);
-        if (wildcard != null) return wildcard;
-        CompiledRichText def = titles.get(defaultLayoutId);
-        return def != null ? def : titles.values().iterator().next();
+        return ViewParseSupport.resolveTitle(titles, layoutId, defaultLayoutId);
+    }
+
+    @Override
+    public void collectOpenActions(List<MenuAction.OpenMenu> out) {
+        ViewTemplate.collectOpenActions(events.open(), out);
+        ViewTemplate.collectOpenActions(events.close(), out);
+        for (SlotRule rule : slotRules.values()) {
+            ViewTemplate.collectOpenActions(rule.fallbackActions().flattenAllActions(), out);
+            for (IconBranch b : rule.branches()) ViewTemplate.collectOpenActions(b.actions().flattenAllActions(), out);
+        }
     }
 
     private static Set<String> collectSourceIds(Char2ObjectOpenHashMap<SlotRule> rules) {

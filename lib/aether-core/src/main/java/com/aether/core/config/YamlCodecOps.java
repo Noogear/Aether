@@ -10,7 +10,6 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -63,6 +62,17 @@ final class YamlCodecOps {
         return null;
     }
 
+    static @Nullable Float decodeFloat(YamlNode node, ConfigDiagnostics diag) {
+        Double parsed = decodeDouble(node, diag);
+        if (parsed == null) return null;
+        float val = parsed.floatValue();
+        if (!Float.isFinite(val)) {
+            diag.error(node.span(), node.path(), "Float value out of finite range: " + parsed);
+            return null;
+        }
+        return val;
+    }
+
     static @Nullable Double decodeDouble(YamlNode node, ConfigDiagnostics diag) {
         if (node instanceof YamlNode.Scalar scalar) {
             Object raw = scalar.value();
@@ -98,13 +108,13 @@ final class YamlCodecOps {
     static <E extends Enum<E>> @Nullable E parseEnumToken(
             Class<E> enumType, String raw, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        String normalized = raw.strip().toUpperCase(Locale.ROOT).replace('-', '_');
+        String normalized = YamlKeyOps.normalize(raw);
         List<String> names = new ArrayList<>();
         for (E constant : EnumSet.allOf(enumType)) {
-            if (constant.name().equals(normalized)) return constant;
+            if (YamlKeyOps.normalize(constant.name()).equals(normalized)) return constant;
             names.add(constant.name());
         }
-        String hint = ConfigDiagnostics.closestMatch(normalized, names);
+        String hint = ConfigDiagnostics.closestMatch(raw.strip(), names);
         diag.error(span, path, "Unknown value '" + raw + "' (allowed: " + String.join(", ", names) + ")"
                 + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
         return null;
@@ -217,21 +227,37 @@ final class YamlCodecOps {
             diag.error(node.span(), node.path(), "Expected YAML mapping");
             return null;
         }
-        YamlNode typeNode = mapping.child(typeField);
+        String rawTypeKey = YamlKeyOps.findRawKey(mapping.section(), typeField);
+        YamlNode typeNode = rawTypeKey != null ? mapping.child(rawTypeKey) : null;
         String rawType = typeNode != null ? decodeString(typeNode, diag) : defaultType;
         if (rawType == null || rawType.isBlank()) {
             diag.error(node.span(), mapping.section().fullPath(typeField), "Missing required type key '" + typeField + "'");
             return null;
         }
-        YamlCodec<? extends T> codec = registry.find(rawType);
+        YamlCodec<? extends T> codec = findAdaptive(registry, rawType);
         if (codec != null) {
-            YamlNode.Mapping payload = new YamlNode.Mapping(mapping.section().withoutKey(typeField), mapping.span(), mapping.path());
-            return codec.decode(payload, diag);
+            YamlSection stripped = rawTypeKey != null ? mapping.section().withoutKey(rawTypeKey) : mapping.section();
+            return codec.decode(new YamlNode.Mapping(stripped, mapping.span(), mapping.path()), diag);
         }
         String hint = ConfigDiagnostics.closestMatch(rawType, registry.primaryKeys());
         SourceSpan span = typeNode != null ? typeNode.span() : node.span();
         String path = typeNode != null ? typeNode.path() : mapping.section().fullPath(typeField);
         diag.error(span, path, "Unknown type '" + rawType + "'" + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
+        return null;
+    }
+
+    static <T> @Nullable T findAdaptive(TypeRegistry<T> registry, String rawKey) {
+        T direct = registry.find(rawKey);
+        if (direct != null) return direct;
+        String norm = YamlKeyOps.normalize(rawKey);
+        for (String primary : registry.primaryKeys()) {
+            var entry = registry.findEntry(primary);
+            if (entry == null) continue;
+            if (YamlKeyOps.normalize(entry.primaryKey()).equals(norm)) return entry.value();
+            for (String alias : entry.aliases()) {
+                if (YamlKeyOps.normalize(alias).equals(norm)) return entry.value();
+            }
+        }
         return null;
     }
 
@@ -250,12 +276,15 @@ final class YamlCodecOps {
             diag.error(node.span(), node.path(), "Expected YAML mapping");
             return null;
         }
-        diag.warnUnknownKeys(mapping.section(), declaredKeys);
+        int errorsBefore = diag.errorCount();
+        Map<String, String> keyIndex = YamlKeyOps.indexKeys(mapping.section(), diag);
+        YamlKeyOps.warnUnknownKeys(mapping.section(), declaredKeys, diag);
         @Nullable Object[] values = new Object[fields.size()];
-        boolean failed = false;
+        boolean failed = diag.errorCount() > errorsBefore;
         for (int i = 0, n = fields.size(); i < n; i++) {
             YamlCodec.Field<?> field = fields.get(i);
-            YamlNode child = mapping.child(field.key());
+            String actualKey = keyIndex.get(YamlKeyOps.normalize(field.key()));
+            YamlNode child = actualKey != null ? mapping.child(actualKey) : null;
             if (child == null) {
                 if (field.required()) {
                     diag.error(mapping.span(), mapping.section().fullPath(field.key()), "Missing required field '" + field.key() + "'");

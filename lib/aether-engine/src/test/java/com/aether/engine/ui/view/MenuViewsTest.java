@@ -260,18 +260,21 @@ final class MenuViewsTest {
                     - "#<#B#X#>#"
                 icons:
                   "#":
-                    material: GRAY_STAINED_GLASS_PANE
-                    hide-tooltip: true
+                    display:
+                      material: GRAY_STAINED_GLASS_PANE
+                      hidetooltip: true
                   B:
-                    material: EMERALD
-                    name: "<green>Bank"
-                    lore: ["<gray>Click to open"]
-                    glint: true
-                    rarity: EPIC
-                    item-model: "aether:bank_icon"
+                    display:
+                      material: EMERALD
+                      name: "<green>Bank"
+                      lore: ["<gray>Click to open"]
+                      glint: true
+                      rarity: EPIC
+                      item_model: "aether:bank_icon"
                   C:
-                    item: "ce:aether:coin"
-                    name: "<gold>Coin"
+                    display:
+                      item: "ce:aether:coin"
+                      name: "<gold>Coin"
                 """);
         MenuTemplate tpl = MenuTemplate.parse(yaml);
         assertEquals(75L, tpl.minClickDelayMs());
@@ -302,7 +305,8 @@ final class MenuViewsTest {
                   - "#########"
                 icons:
                   AB:
-                    material: NOT_A_MATERIAL
+                    display:
+                      material: NOT_A_MATERIAL
                 """), menuDiag));
         assertTrue(menuDiag.errorCount() >= 2);
     }

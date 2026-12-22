@@ -148,15 +148,18 @@ final class CompiledRichTextTest {
                       - "#########"
                     icons:
                       A:
-                        material: EMERALD
-                        name: "<green>%ext_rank%"
-                        lore: ["<gray>Rank: %ext_rank%", "<gray>Again: %ext_rank%"]
+                        display:
+                          material: EMERALD
+                          name: "<green>%ext_rank%"
+                          lore: ["<gray>Rank: %ext_rank%", "<gray>Again: %ext_rank%"]
                       B:
-                        material: DIAMOND
-                        name: "<aqua>%ext_rank%"
+                        display:
+                          material: DIAMOND
+                          name: "<aqua>%ext_rank%"
                       C:
-                        material: GOLD_INGOT
-                        name: "<yellow>%ext_rank%"
+                        display:
+                          material: GOLD_INGOT
+                          name: "<yellow>%ext_rank%"
                     """));
             List<String> renderedNames = new ArrayList<>();
             Component title = PlaceholderEvalScope.call(() -> {

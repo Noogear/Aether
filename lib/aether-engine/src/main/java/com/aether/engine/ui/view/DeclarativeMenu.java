@@ -36,7 +36,39 @@ public final class DeclarativeMenu {
             @Nullable MenuRefreshBus refreshBus,
             @Nullable Predicate<String> permissionChecker,
             @Nullable Runnable onBack
-    ) {}
+    ) {
+        static Services resolve(
+                @Nullable MenuCatalog catalog, @Nullable PlaceholderService placeholders,
+                @Nullable ItemRegistry items, @Nullable AetherScheduler scheduler,
+                @Nullable MenuNavHub navHub, @Nullable MenuRefreshBus refreshBus,
+                @Nullable Predicate<String> permissionChecker, @Nullable Runnable onBack,
+                boolean hubDefaults
+        ) {
+            return new Services(
+                    catalog,
+                    placeholders != null ? placeholders : (hubDefaults ? AetherServiceHub.find(PlaceholderService.class) : null),
+                    items != null ? items : (hubDefaults ? AetherServiceHub.find(ItemRegistry.class) : null),
+                    scheduler,
+                    navHub != null ? navHub : (hubDefaults ? AetherServiceHub.find(MenuNavHub.class) : null),
+                    refreshBus != null ? refreshBus : (hubDefaults ? AetherServiceHub.find(MenuRefreshBus.class) : null),
+                    permissionChecker, onBack
+            );
+        }
+
+        boolean isPermitted(Player viewer, ViewTemplate template) {
+            String perm = template.permission();
+            if (perm.isEmpty()) return true;
+            return permissionChecker != null ? permissionChecker.test(perm) : viewer.hasPermission(perm);
+        }
+
+        static String resolveViewId(
+                ViewTemplate template, @Nullable String explicitId, @Nullable MenuCatalog catalog, String fallback
+        ) {
+            if (explicitId != null && !explicitId.isBlank()) return explicitId;
+            String base = template.id().isEmpty() ? fallback : template.id();
+            return catalog != null ? catalog.qualify(base) : base;
+        }
+    }
 
     record Config(
             MenuTemplate template,
@@ -155,32 +187,19 @@ public final class DeclarativeMenu {
     }
 
     private @Nullable DeclarativeSession openInternal(Player viewer, Config config, DeclarativeBridge bridge) {
-        String perm = config.template().options().permission();
-        if (!perm.isEmpty()) {
-            Predicate<String> checker = config.services().permissionChecker();
-            boolean allowed = checker != null ? checker.test(perm) : viewer.hasPermission(perm);
-            if (!allowed) return null;
-        }
+        if (!config.services().isPermitted(viewer, config.template())) return null;
         DeclarativeSession session = new DeclarativeSession(viewer, config, bridge);
         return session.start() ? session : null;
     }
 
     private Config buildConfig(boolean resolveHubDefaults) {
-        String resolvedId = resolveMenuId();
-        String layout = (initialLayout != null && template.layout(initialLayout) != null)
+        String resolvedId = Services.resolveViewId(template, menuId, catalog, "menu");
+        String layout = (initialLayout != null && template.hasLayout(initialLayout))
                 ? initialLayout : template.defaultLayoutId();
-        PlaceholderService resolvedPh = placeholders != null ? placeholders : (resolveHubDefaults ? AetherServiceHub.find(PlaceholderService.class) : null);
-        ItemRegistry resolvedItems = items != null ? items : (resolveHubDefaults ? AetherServiceHub.find(ItemRegistry.class) : null);
-        MenuNavHub resolvedNav = navHub != null ? navHub : (resolveHubDefaults ? AetherServiceHub.find(MenuNavHub.class) : null);
-        MenuRefreshBus resolvedBus = refreshBus != null ? refreshBus : (resolveHubDefaults ? AetherServiceHub.find(MenuRefreshBus.class) : null);
-        Services svc = new Services(catalog, resolvedPh, resolvedItems, scheduler, resolvedNav, resolvedBus, permissionChecker, onBack);
+        Services svc = Services.resolve(
+                catalog, placeholders, items, scheduler, navHub, refreshBus, permissionChecker, onBack, resolveHubDefaults
+        );
         return new Config(template, resolvedId, layout, Map.copyOf(args), Map.copyOf(initialVars),
                 Collections.unmodifiableMap(new LinkedHashMap<>(sources)), Set.copyOf(refreshTopics), svc);
-    }
-
-    private String resolveMenuId() {
-        if (menuId != null && !menuId.isBlank()) return menuId;
-        String base = template.id().isEmpty() ? "menu" : template.id();
-        return catalog != null ? catalog.qualify(base) : base;
     }
 }

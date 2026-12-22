@@ -2,6 +2,7 @@ package com.aether.engine.item;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.ConfigDiagnostics.Severity;
+import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.engine.internal.EngineInternals;
@@ -92,9 +93,26 @@ final class NativeItemComponents {
     static @Nullable DataComponentType<?> resolveComponentType(String rawKey) {
         if (!isRegistryReady()) return null;
         Key key = normalizeComponentKey(rawKey);
-        if (key == null) return null;
-        DataComponentType<?> type = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(PaperAdventure.asVanilla(key));
-        return (type != null && type.codec() != null) ? type : null;
+        if (key != null) {
+            DataComponentType<?> direct = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(PaperAdventure.asVanilla(key));
+            if (direct != null && direct.codec() != null) return direct;
+        }
+        return resolveComponentAdaptive(rawKey);
+    }
+
+    private static @Nullable DataComponentType<?> resolveComponentAdaptive(String rawKey) {
+        String trimmed = rawKey.strip().toLowerCase(Locale.ROOT);
+        if (trimmed.isEmpty()) return null;
+        int colon = trimmed.indexOf(':');
+        String ns = colon > 0 ? trimmed.substring(0, colon) : "minecraft";
+        String normPath = YamlCodec.normalizeKey(colon > 0 ? trimmed.substring(colon + 1) : trimmed);
+        for (var id : BuiltInRegistries.DATA_COMPONENT_TYPE.keySet()) {
+            if (id.getNamespace().equals(ns) && YamlCodec.normalizeKey(id.getPath()).equals(normPath)) {
+                DataComponentType<?> type = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(id);
+                if (type != null && type.codec() != null) return type;
+            }
+        }
+        return null;
     }
 
     static boolean isKnownComponentKey(String rawKey) {

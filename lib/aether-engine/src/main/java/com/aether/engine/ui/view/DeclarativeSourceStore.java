@@ -32,7 +32,6 @@ final class DeclarativeSourceStore {
         PageResult result = PageResult.EMPTY;
     }
 
-    private final MenuTemplate template;
     private final Map<String, MenuDataSource> sources;
     private final Player viewer;
     private final DeclarativeBridge bridge;
@@ -41,25 +40,20 @@ final class DeclarativeSourceStore {
     private final Map<String, SourceState> states = new LinkedHashMap<>();
 
     DeclarativeSourceStore(
-            MenuTemplate template,
+            Set<String> declaredSourceIds,
             Map<String, MenuDataSource> sources,
             Player viewer,
             DeclarativeBridge bridge,
             BooleanSupplier isClosed,
             Runnable onAsyncReady
     ) {
-        this.template = template;
         this.sources = sources;
         this.viewer = viewer;
         this.bridge = bridge;
         this.isClosed = isClosed;
         this.onAsyncReady = onAsyncReady;
-        for (String id : template.sourceIds()) {
-            states.put(id, new SourceState());
-        }
-        for (String id : sources.keySet()) {
-            states.computeIfAbsent(id, ignored -> new SourceState());
-        }
+        for (String id : declaredSourceIds) states.put(id, new SourceState());
+        for (String id : sources.keySet()) states.computeIfAbsent(id, ignored -> new SourceState());
     }
 
     @Nullable QueryFilterState filterOf(String sourceId) {
@@ -82,6 +76,11 @@ final class DeclarativeSourceStore {
         if (st == null || st.loading) return null;
         List<MenuItemEntry> list = st.result.entries();
         return index < list.size() ? list.get(index) : null;
+    }
+
+    List<MenuItemEntry> entriesOf(@Nullable String sourceId) {
+        SourceState st = sourceId != null ? states.get(sourceId) : null;
+        return (st == null || st.loading) ? List.of() : st.result.entries();
     }
 
     @Nullable SourceSnapshot snapshot(@Nullable String sourceId) {
@@ -117,17 +116,22 @@ final class DeclarativeSourceStore {
         return true;
     }
 
-    void reloadActive(MenuLayout layout, Function<QueryFilterState, MenuViewContext> contextFactory) {
-        Set<String> activeIds = new LinkedHashSet<>();
+    void reloadActiveLayout(MenuTemplate template, MenuLayout layout, Function<QueryFilterState, MenuViewContext> contextFactory) {
+        Map<String, Integer> activeSizes = new LinkedHashMap<>();
         for (char sym : layout.symbols()) {
             MenuTemplate.SlotRule rule = template.slotRule(sym);
             if (rule == null || rule.sourceId() == null) continue;
-            activeIds.add(rule.sourceId());
-            SourceState st = states.computeIfAbsent(rule.sourceId(), ignored -> new SourceState());
-            st.lastPageSize = Math.max(1, layout.countOf(sym));
+            activeSizes.put(rule.sourceId(), Math.max(1, layout.countOf(sym)));
         }
-        for (String id : activeIds) {
-            loadSource(id, states.get(id), contextFactory);
+        reloadActive(activeSizes, contextFactory);
+    }
+
+    void reloadActive(Map<String, Integer> activePageSizes, Function<QueryFilterState, MenuViewContext> contextFactory) {
+        for (var entry : activePageSizes.entrySet()) {
+            String id = entry.getKey();
+            SourceState st = states.computeIfAbsent(id, ignored -> new SourceState());
+            st.lastPageSize = Math.max(1, entry.getValue());
+            loadSource(id, st, contextFactory);
         }
     }
 
