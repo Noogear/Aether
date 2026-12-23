@@ -52,7 +52,7 @@ public final class AetherScheduler {
 
     @HotPath
     public boolean isOnEntityThread(Entity entity) {
-        return TickThread.isTickThreadFor(((CraftEntity) entity).getHandle());
+        return Bukkit.isOwnedByCurrentRegion(entity);
     }
 
     /** Runs inline if already on the owning chunk's region thread; otherwise dispatches to RegionScheduler. */

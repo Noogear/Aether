@@ -48,4 +48,6 @@ public interface PlayerPacketObserver {
     default void onPlayerInput(UUID playerId, byte inputFlags, boolean jumpEdge) {}
 
     void onPlayerDisconnected(UUID playerId);
+
+    default void onScaleChanged(Player player) {}
 }

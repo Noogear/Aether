@@ -1,5 +1,6 @@
 package com.aether.pets.app.action;
 
+import com.aether.engine.scene.SceneSpec;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlNode;
 import com.aether.core.contract.HotPath;
@@ -312,5 +313,21 @@ public final class ActionMotion {
         if (extra.pitch != null) {
             out.pitch += (float) extra.pitch.evaluate(local, prog, env);
         }
+    }
+
+    SceneSpec[] displayFrames(SceneSpec base, float scale) {
+        var out = new MotionOutput();
+        var frames = new SceneSpec[(window.toTick() - window.fromTick() + 3) / 4];
+        for (int i = 0; i < frames.length; i++) {
+            int local = i * 4;
+            applyDisplayGyro(local, local * invSpan, scale, true, out);
+            frames[i] = base.animatedDisplay(out.dispScale, out.dispRotY, out.dispRotW, out.dispInterp);
+        }
+        return frames;
+    }
+
+    int frameIndex(int tick) {
+        int local = tick - window.fromTick();
+        return local >= 0 && tick < window.toTick() && (local & 3) == 0 ? local / 4 : -1;
     }
 }

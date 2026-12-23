@@ -50,6 +50,16 @@ public final class YamlSection {
         return new SourceSpan(sourceName, (int) (packed >>> 32), (int) packed);
     }
 
+    /** Replaces a known scalar in an immutable section while preserving source spans. */
+    public YamlSection withValue(String key, Object value) {
+        int dot = key.indexOf('.');
+        String field = dot < 0 ? key : key.substring(0, dot);
+        if (!raw.containsKey(field)) throw new IllegalArgumentException("Missing configuration key " + fullPath(key));
+        var next = new LinkedHashMap<>(raw);
+        next.put(field, dot < 0 ? value : section(field).withValue(key.substring(dot + 1), value).rawMap());
+        return new YamlSection(next, sourceName, pathPrefix, packedSpans, interpolated);
+    }
+
     public boolean isEmpty() { return raw.isEmpty(); }
     public Set<String> keys() { return raw.keySet(); }
     public String sourceName() { return sourceName; }

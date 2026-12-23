@@ -1,5 +1,8 @@
 package com.aether.pets.app.action;
 
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.sound.Sound;
+import org.bukkit.Particle;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
@@ -16,10 +19,10 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Package-private YAML compiler table building immutable {@link ActionMotion} segments
+ * YAML compiler table building immutable {@link ActionMotion} segments
  * across all 18 kinematic primitives, keyframe tracks, Display gyro, and math expressions.
  */
-final class ActionMotionParser {
+public final class ActionMotionParser {
 
     @FunctionalInterface
     private interface SegmentCompiler {
@@ -206,4 +209,57 @@ final class ActionMotionParser {
         String raw = r.optNullable(key, YamlCodec.STRING);
         return (raw == null || raw.isBlank()) ? null : FormulaEngine.compileSafe(raw, "t", "p", "env");
     }
+
+    /** Shared parser helper converting Adventure sound keys without throwing. */
+    static @Nullable Key parseSoundKey(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String norm = raw.strip().toLowerCase(Locale.ROOT);
+        int colon = norm.indexOf(':');
+        String ns = colon > 0 ? norm.substring(0, colon) : "minecraft";
+        String val = colon > 0 ? norm.substring(colon + 1) : norm;
+        return (Key.parseableNamespace(ns) && Key.parseableValue(val)) ? Key.key(ns, val) : null;
+    }
+
+    /** Parses {@code "key;volume;pitch"} feedback specs into an Adventure {@link Sound}. */
+    public static @Nullable Sound parseCompactSound(@Nullable String spec) {
+        if (spec == null || spec.isBlank()) {
+            return null;
+        }
+        String[] parts = spec.split(";");
+        Key key = parseSoundKey(parts[0]);
+        if (key == null) {
+            return null;
+        }
+        float vol = parts.length >= 2 ? parseFloat(parts[1], 0.75F) : 0.75F;
+        float pitch = parts.length >= 3 ? parseFloat(parts[2], 1.0F) : 1.0F;
+        return vol <= 0.0F ? null : Sound.sound(key, Sound.Source.NEUTRAL, vol, Math.max(0.1F, Math.min(2.0F, pitch)));
+    }
+
+    /** Resolves a Bukkit {@link Particle} by enum or vanilla key name across offline unit tests and Paper. */
+    static float parseFloat(String raw, float fallback) {
+        try {
+            return Float.parseFloat(raw.trim());
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    static int parseInt(String raw, int fallback) {
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    static double parseDouble(String raw, double fallback) {
+        try {
+            return Double.parseDouble(raw.trim());
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
 }

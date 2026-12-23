@@ -3,7 +3,6 @@ package com.aether.pets.app.action;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.math.FastTrig;
-import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
@@ -19,10 +18,8 @@ import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetAppearanceCompiler;
-import com.aether.pets.app.appearance.PetTemplateLoader;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
-import com.aether.pets.app.appearance.SpeciesTraitCatalog;
 import com.aether.pets.app.config.PetsConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
 import net.kyori.adventure.key.Key;
@@ -39,7 +36,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -48,17 +48,17 @@ import java.util.function.Supplier;
  */
 public final class PetPreviewController implements AutoCloseable {
 
-    private static final Key PREVIEW_HUD_KEY = Key.key("aetherpets", "preview");
 
     /** Grouped runtime dependencies shared by {@link PetPreviewController} and its sessions. */
     public record Deps(
-            SceneEngine scenes, PlayerSpatialService spatial, ItemRegistry items,
+            SceneEngine scenes, PlayerSpatialService spatial,
             ShardedEventLoopGroup loops, ActionCoordinator actions,
             HudArbitrator hud, Supplier<PetsConfig> configSupplier
     ) {}
 
     private final Deps deps;
     private final MessageCatalog messages;
+    private volatile boolean retired;
     private final ConcurrentHashMap<UUID, PreviewSession> sessions = new ConcurrentHashMap<>();
 
     public PetPreviewController(Deps deps, MessageCatalog messages) {
@@ -69,18 +69,13 @@ public final class PetPreviewController implements AutoCloseable {
     /** Spawns or replaces a private preview for {@code viewer} and plays {@code actionOrAll}. */
     public int startPreview(Player viewer, EntityType entityType, boolean baby, String actionOrAll) {
         UUID uid = viewer.getUniqueId();
-        clearPreview(uid);
-        CompiledPetTemplate tpl = syntheticTemplate(entityType, baby);
-        Location eye = viewer.getEyeLocation();
-        var dir = eye.getDirection().setY(0.0D);
-        if (dir.lengthSquared() < 1.0e-4D) {
-            dir.setZ(1.0D);
-        }
-        dir.normalize();
-        double px = eye.getX() + dir.getX() * 2.2D;
-        double py = eye.getY() - 0.35D;
-        double pz = eye.getZ() + dir.getZ() * 2.2D;
-        float facingYaw = eye.getYaw() + 180.0F;
+        List<String> queue = resolveQueue(entityType, actionOrAll);
+        if (retired || queue.isEmpty()) return 0;
+        return createPreview(viewer, entityType, baby, uid, queue);
+    }
+
+    private int createPreview(Player viewer, EntityType entityType, boolean baby, UUID uid, List<String> queue) {
+        CompiledPetTemplate tpl = PetAppearanceCompiler.previewTemplate(entityType, baby);
         PetsVisualConfig vis = deps.configSupplier().get().visual();
         EntityStatePatch basePatch = (baby && tpl.kind() == AppearanceKind.MOB && EntityCapabilityTable.supportsBaby(entityType))
                 ? PetAppearanceCompiler.buildBaseBuilder(tpl).compile(viewer.getWorld())
@@ -97,16 +92,34 @@ public final class PetPreviewController implements AutoCloseable {
                 new SceneSpec.DisplayTransform(new Vector3f(0.0F, 0.9F, 0.0F), SceneSpec.ZERO_VEC,
                         new Vector3f(0.8F, 0.8F, 0.8F), SceneSpec.IDENTITY_QUAT, Display.Billboard.VERTICAL, 1.0F, 2, 2),
                 SceneSpec.TextStyle.DEFAULT.withBackgroundArgb(0));
-        SceneHandle handle = deps.scenes().spawnGroup(viewer.getWorld(), px, py, pz, facingYaw, 0.0F,
-                List.of(primary, tag), 24.0D, p -> p.getUniqueId().equals(uid));
-        handle.mountNodes(0, 1);
-
-        List<String> queue = resolveQueue(entityType, actionOrAll);
-        PreviewSession session = new PreviewSession(new Anchor(uid, px, py, pz, facingYaw), tpl, basePatch, handle, queue, vis);
-        sessions.put(uid, session);
-        session.bind();
-        return queue.size();
+        var anchor = anchor(viewer, uid);
+        SceneHandle handle = deps.scenes().spawnOwned(uid, viewer.getWorld(), anchor.x(), anchor.y(), anchor.z(), anchor.yaw(), 0.0F,
+                List.of(primary, tag), 24.0D, SceneEngine.INITIALLY_HIDDEN);
+        var session = new PreviewSession(anchor, tpl, basePatch, handle, queue, vis);
+        return activate(uid, session, handle, primary, queue.size());
     }
+
+    private int activate(UUID uid, PreviewSession session, SceneHandle handle, SceneSpec primary, int count) {
+        boolean published = false;
+        try {
+            if (retired) return 0;
+            handle.mountNodes(0, 1);
+            session.machine.prepareDisplay(primary);
+            var displaced = sessions.put(uid, session);
+            if (displaced != null) displaced.close();
+            if (retired || sessions.get(uid) != session) return 0;
+            if (!session.bind()) return 0;
+            published = true;
+            return count;
+        } finally {
+            if (!published) {
+                sessions.remove(uid, session);
+                session.close();
+            }
+        }
+    }
+
+    public @Nullable ActivePet target(UUID viewer) { return sessions.get(viewer); }
 
     public boolean hasPreview(UUID playerId) { return sessions.containsKey(playerId); }
 
@@ -124,14 +137,16 @@ public final class PetPreviewController implements AutoCloseable {
 
     @Override
     public void close() {
+        retired = true;
         for (UUID uid : List.copyOf(sessions.keySet())) {
             clearPreview(uid);
         }
     }
 
     private List<String> resolveQueue(EntityType type, String actionOrAll) {
+        if ("special".equalsIgnoreCase(actionOrAll)) return deps.actions().actionsForEntity(type).speciesActions();
         if (!"all".equalsIgnoreCase(actionOrAll)) {
-            return List.of(actionOrAll);
+            return deps.actions().canExecute(actionOrAll, type) ? List.of(actionOrAll) : List.of();
         }
         var lists = deps.actions().actionsForEntity(type);
         List<String> all = new ArrayList<>(lists.speciesActions().size() + lists.generalActions().size());
@@ -140,30 +155,11 @@ public final class PetPreviewController implements AutoCloseable {
         return all;
     }
 
-    private static CompiledPetTemplate syntheticTemplate(EntityType type, boolean baby) {
-        AppearanceKind kind = switch (type) {
-            case PLAYER, MANNEQUIN -> AppearanceKind.PLAYER;
-            case ARMOR_STAND -> AppearanceKind.ARMOR_STAND;
-            case ITEM_DISPLAY -> AppearanceKind.ITEM_DISPLAY;
-            case BLOCK_DISPLAY -> AppearanceKind.BLOCK_DISPLAY;
-            default -> AppearanceKind.MOB;
-        };
-        PetDefinition def = new PetDefinition(
-                "preview:" + type.name().toLowerCase(), type.name(), "",
-                new PetDefinition.AppearanceSpec(kind.name().toLowerCase(), type, baby, Map.of()),
-                new PetDefinition.VisualSpec(0.9D, 0.0D, 0.0D, 0.0D, 0.0D, null),
-                new PetDefinition.BehaviorSpec(false, 0.8F, 0.9F, List.of(), null),
-                PetDefinition.MovementOverride.NONE
-        );
-        return new CompiledPetTemplate(
-                def, kind, null, null, null, Map.of(),
-                new PetTemplateLoader.DisplayOptions(Display.Billboard.FIXED,
-                        org.bukkit.entity.ItemDisplay.ItemDisplayTransform.FIXED, 2, null, true, false),
-                new PetTemplateLoader.ArmorStandOptions(true, true, null)
-        );
+    private record Anchor(UUID ownerId, double x, double y, double z, float yaw, double sin, double cos) {
+        Anchor(UUID id, double x, double y, double z, float yaw) {
+            this(id, x, y, z, yaw, FastTrig.sin(Math.toRadians(yaw)), FastTrig.cos(Math.toRadians(yaw)));
+        }
     }
-
-    private record Anchor(UUID ownerId, double x, double y, double z, float yaw) {}
 
     private final class PreviewSession implements ActionHost, ActivePet, AutoCloseable {
         private final Anchor anchor;
@@ -177,9 +173,12 @@ public final class PetPreviewController implements AutoCloseable {
         private final SceneInterpolation.PoseSmoother smoother = new SceneInterpolation.PoseSmoother();
         private volatile ResourceScope.@Nullable Registration tickReg;
         private volatile @Nullable String currentActionId;
-        private int queueIdx;
+        private int queueIdx = -1;
+        private int ticks;
+        private boolean manual;
         private int gapTicks;
-        private boolean closed;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private final Key hudKey = Key.key("aetherpets", "preview/" + UUID.randomUUID());
 
         PreviewSession(
                 Anchor anchor, CompiledPetTemplate tpl, @Nullable EntityStatePatch basePatch,
@@ -194,37 +193,42 @@ public final class PetPreviewController implements AutoCloseable {
             this.machine = new ActionStateMachine(this);
         }
 
-        void bind() {
-            this.tickReg = deps.loops().registerTick(anchor.ownerId(), this::onTick);
-            if (!queue.isEmpty()) {
-                startAt(0);
-            }
+        boolean bind() {
+            var loop = deps.loops().shardFor(ownerUuid());
+            return loop.tryExecute(() -> {
+                if (closed.get()) return;
+                tickReg = loop.registerTick(this::onTick);
+                handle.setVisibilityFilter(player -> player.getUniqueId().equals(ownerUuid()));
+            });
         }
 
         private void onTick() {
-            if (closed || !handle.isAlive()) {
+            if (closed.get() || !handle.isAlive()) {
                 return;
             }
-            if (!machine.isRunning() && !queue.isEmpty()) {
+            if (machine.isRunning() && limitReached(++ticks)) machine.stop(PetAction.StopReason.COMPLETED);
+            if (manual && !machine.isRunning()) {
+                finishOnShard(PetAction.StopReason.COMPLETED);
+                return;
+            }
+            if (!machine.isRunning()) {
                 if (gapTicks > 0) {
                     gapTicks--;
                 } else {
-                    queueIdx = (queueIdx + 1) % queue.size();
+                    if (++queueIdx == queue.size()) {
+                        finishOnShard(PetAction.StopReason.COMPLETED);
+                        return;
+                    }
                     startAt(queueIdx);
                 }
             }
+            advanceFrame();
+        }
+
+        private void advanceFrame() {
             machine.tick(frame);
-            if (frame.shouldBlend) {
-                smoother.beginBlend(4);
-            }
-            if (frame.active) {
-                smoother.stepActive(frame.right, frame.up, frame.forward, frame.yaw, frame.pitch, frame.yaw);
-            } else {
-                smoother.stepRecover();
-            }
-            double rad = Math.toRadians(anchor.yaw());
-            double sin = FastTrig.sin(rad);
-            double cos = FastTrig.cos(rad);
+            frame.interpolate(smoother);
+            double sin = anchor.sin(), cos = anchor.cos();
             double wx = anchor.x() - cos * smoother.x() - sin * smoother.z();
             double wy = anchor.y() + smoother.y();
             double wz = anchor.z() - sin * smoother.x() + cos * smoother.z();
@@ -233,10 +237,11 @@ public final class PetPreviewController implements AutoCloseable {
 
         private void startAt(int idx) {
             String actionId = queue.get(idx);
-            playAction(actionId);
+            ticks = 0;
+            start(actionId);
             gapTicks = 12;
             if (queue.size() > 1) {
-                deps.hud().setActionBar(anchor.ownerId(), PREVIEW_HUD_KEY, 80,
+                deps.hud().setActionBar(anchor.ownerId(), hudKey, 80,
                         messages.render("preview.showcase-actionbar",
                                 TextTags.of("current", String.valueOf(idx + 1),
                                         "total", String.valueOf(queue.size()), "action", actionId)),
@@ -245,27 +250,35 @@ public final class PetPreviewController implements AutoCloseable {
         }
 
         @Override public void close() {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            ResourceScope.Registration reg = tickReg;
+            if (!closed.compareAndSet(false, true)) return;
+            var loop = deps.loops().shardFor(ownerUuid());
+            loop.dispose(() -> dispose(PetAction.StopReason.DESPAWNED));
+        }
+
+        private boolean finishOnShard(PetAction.StopReason reason) {
+            if (!sessions.remove(ownerUuid(), this) || !closed.compareAndSet(false, true)) return false;
+            dispose(reason);
+            return true;
+        }
+
+        private void dispose(PetAction.StopReason reason) {
+            var registration = tickReg;
             tickReg = null;
-            if (reg != null) {
-                reg.close();
+            if (registration != null) registration.close();
+            try {
+                machine.stop(reason);
+            } finally {
+                handle.close();
+                deps.hud().clearActionBar(ownerUuid(), hudKey);
             }
-            deps.hud().clearActionBar(anchor.ownerId(), PREVIEW_HUD_KEY);
-            machine.stop(PetAction.StopReason.DESPAWNED);
-            handle.close();
         }
 
         @Override public ActivePet pet() { return this; }
         @Override public CompiledPetTemplate template() { return tpl; }
         @Override public SceneHandle scene() { return handle; }
         @Override public PlayerSpatialService spatial() { return deps.spatial(); }
-        @Override public ItemRegistry items() { return deps.items(); }
         @Override public PetsVisualConfig visualConfig() { return visualConfig; }
-        @Override public @Nullable EntityStatePatch traitPatch(EntityType t, SpeciesTraitCatalog.PetTrait tr) { return deps.actions().traitPatch(t, tr); }
+        @Override public ActionCoordinator actions() { return deps.actions(); }
         @Override public UUID worldId() { return handle.world().getUID(); }
         @Override public double renderX() { return handle.x(); }
         @Override public double renderY() { return handle.y(); }
@@ -281,7 +294,7 @@ public final class PetPreviewController implements AutoCloseable {
         @Override
         public void applyVisualOverrides(ActionVisualState state) {
             EntityType type = tpl.definition().appearance().entityType();
-            EntityStatePatch overlay = state.trait != null ? deps.actions().traitPatch(type, state.trait) : null;
+            EntityStatePatch overlay = deps.actions().overlay(type, state);
             byte extra = state.elytraFlying ? com.aether.engine.scene.ActorAppearance.ENTITY_FLAG_FALL_FLYING : (byte) 0;
             var po = new PetAppearanceCompiler.PoseOverride(state.pose, extra, state.rigOverride);
             var dOv = state.hasDisplayOverride
@@ -295,7 +308,7 @@ public final class PetPreviewController implements AutoCloseable {
         @Override public UUID ownerUuid() { return anchor.ownerId(); }
         @Override public PetDefinition definition() { return tpl.definition(); }
         @Override public PetMode mode() { return PetMode.COMFORT_HOVER; }
-        @Override public boolean isActive() { return !closed && handle.isAlive(); }
+        @Override public boolean isActive() { return !closed.get() && handle.isAlive(); }
         @Override public double x() { return handle.x(); }
         @Override public double y() { return handle.y(); }
         @Override public double z() { return handle.z(); }
@@ -304,17 +317,55 @@ public final class PetPreviewController implements AutoCloseable {
         @Override public @Nullable String currentActionId() { return currentActionId; }
 
         @Override
-        public PetAction.Result playAction(String actionId) {
-            ActionDslCompiler.CompiledAction compiled = deps.actions().findCompiled(actionId, tpl.definition().appearance().entityType());
-            if (compiled != null) {
-                return machine.startCompiled(compiled);
-            }
-            PetAction spi = deps.actions().findSpi(actionId);
-            return spi != null ? machine.startSpi(spi) : PetAction.Result.NOT_FOUND;
+        public CompletableFuture<State> snapshot() {
+            var loop = deps.loops().shardFor(ownerUuid());
+            if (loop.inEventLoop()) return CompletableFuture.completedFuture(readState());
+            return loop.submit(this::readState, 5, TimeUnit.SECONDS);
         }
 
-        @Override public void stopAction(PetAction.StopReason reason) { machine.stop(reason); }
+        private State readState() {
+            var pos = new Position(worldId(), x(), y(), z());
+            return new State(pos, pos, handle.viewerIds(), mode(), Navigation.PREVIEW,
+                    currentActionId, machine.pose(), java.util.Set.of());
+        }
+
+        @Override
+        public CompletableFuture<PetAction.Result> playAction(String id) {
+            return deps.loops().shardFor(ownerUuid()).submit(() -> {
+                if (!isActive() || sessions.get(ownerUuid()) != this) return PetAction.Result.EXPIRED;
+                var status = start(id);
+                if (status == PetAction.Result.STARTED) {
+                    manual = true;
+                    ticks = 0;
+                }
+                return status;
+            }, 5, TimeUnit.SECONDS);
+        }
+
+        private PetAction.Result start(String actionId) {
+            return deps.actions().start(machine, actionId, definition().appearance().entityType(), -1);
+        }
+
+        @Override public CompletableFuture<Boolean> stopAction(PetAction.StopReason reason) {
+            return deps.loops().shardFor(ownerUuid()).submit(() -> finishOnShard(reason), 5, TimeUnit.SECONDS);
+        }
         @Override public void refreshNametag() {}
         @Override public void refreshEquipment() {}
     }
+
+    private static Anchor anchor(Player viewer, UUID uid) {
+        Location eye = viewer.getEyeLocation();
+        var dir = eye.getDirection().setY(0.0D);
+        if (dir.lengthSquared() < 1.0e-4D) {
+            dir.setZ(1.0D);
+        }
+        dir.normalize();
+        double px = eye.getX() + dir.getX() * 2.2D;
+        double py = eye.getY() - 0.35D;
+        double pz = eye.getZ() + dir.getZ() * 2.2D;
+        float facingYaw = eye.getYaw() + 180.0F;
+        return new Anchor(uid, px, py, pz, facingYaw);
+    }
+
+    static boolean limitReached(int ticks) { return ticks >= 45; }
 }

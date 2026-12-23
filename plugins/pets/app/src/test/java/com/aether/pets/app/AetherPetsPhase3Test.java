@@ -1,10 +1,16 @@
 package com.aether.pets.app;
 
+import com.aether.pets.app.action.ActionCoordinator;
+import com.aether.engine.spatial.BoundedAStar3D;
+import com.aether.engine.spatial.FlightSpace;
+import com.aether.pets.app.appearance.PetAppearanceCompiler;
+import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
+import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
+import org.jspecify.annotations.Nullable;
+import com.aether.pets.app.config.WeightedPool;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
-import com.aether.engine.item.ItemRegistry;
-import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.pets.api.ActivePet;
@@ -18,7 +24,6 @@ import com.aether.pets.app.action.ActionStateMachine;
 import com.aether.pets.app.action.ActionTriggers;
 import com.aether.pets.app.action.OwnerGestureDetector;
 import com.aether.pets.app.appearance.PetTemplateLoader;
-import com.aether.pets.app.appearance.SpeciesTraitCatalog;
 import com.aether.pets.app.config.PetsRuntimeConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
 import com.aether.pets.app.navigation.PetNavigator;
@@ -71,7 +76,7 @@ final class AetherPetsPhase3Test {
         ActionMotion.MotionOutput out = new ActionMotion.MotionOutput();
         Vector3f scratch = new Vector3f();
         out.reset();
-        star.motions()[0].evaluate(12, 1.0F, false, scratch, out);
+        star.timeline().motions()[0].evaluate(12, 1.0F, false, scratch, out);
         assertTrue(Double.isFinite(out.right) && Double.isFinite(out.up) && Double.isFinite(out.forward));
         assertTrue(Math.abs(out.up) > 0.1D);
         assertTrue(Math.abs(out.yaw) > 10.0F);
@@ -81,7 +86,16 @@ final class AetherPetsPhase3Test {
         assertEquals("armadillo_roll", armadilloSpecial);
         String wolfNod = catalog.triggers().resolveRoute("react_shake", EntityType.WOLF, ThreadLocalRandom.current());
         assertEquals("wolf_shake", wolfNod);
+        catalog.triggers().validate(id -> catalog.find(id) != null);
+        assertEquals(106, catalog.triggers().speciesRoutes().values().stream().mapToInt(Map::size).sum());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> catalog.triggers().validate(id -> false));
         assertTrue(catalog.triggers().idle().enabled());
+        var impulses = catalog.triggers().reactions().activeImpulses();
+        assertFalse(impulses.attack().acceptsAttack(true));
+        assertTrue(impulses.attack().acceptsAttack(false));
+        assertFalse(impulses.hurt().acceptsDamage(0.49));
+        assertTrue(impulses.hurt().acceptsDamage(0.5));
         assertNotNull(catalog.triggers().interaction().feed().matcher());
     }
 
@@ -117,12 +131,12 @@ final class AetherPetsPhase3Test {
         assertEquals(0, diag.errorCount(), diag::formatReport);
         assertEquals(0, diag.warningCount(), diag::formatReport);
         var act = catalog.find("all_motions");
-        assertEquals(19, act.motions().length);
+        assertEquals(19, act.timeline().motions().length);
         ActionMotion.MotionOutput out = new ActionMotion.MotionOutput();
         Vector3f scratch = new Vector3f();
         for (int t = 0; t < 40; t++) {
             out.reset();
-            for (ActionMotion m : act.motions()) {
+            for (ActionMotion m : act.timeline().motions()) {
                 m.evaluate(t, 1.0F, true, scratch, out);
             }
             assertTrue(Double.isFinite(out.right) && Double.isFinite(out.up) && Double.isFinite(out.forward));
@@ -142,6 +156,8 @@ final class AetherPetsPhase3Test {
                     category: IDLE
                     duration: 0
                     stop-when: [OWNER_MOVED]
+                    motion:
+                      - { type: offset, up: 0.75 }
                     timeline:
                       0: ['pose SITTING']
                   high_emote:
@@ -161,6 +177,13 @@ final class AetherPetsPhase3Test {
         assertTrue(host.visualUpdates > 0);
 
         // Moving owner stops OWNER_MOVED action and clears visual override
+        long original = sm.sequence();
+        for (int tick = 2; tick <= 200; tick++) {
+            sm.tick(frame);
+            assertTrue(frame.active, "infinite action tick " + tick);
+            assertEquals(original, sm.sequence());
+            assertEquals(0.75, frame.up, 0.00001, "motion tick " + tick);
+        }
         host.ownerX = 5.0D;
         sm.tick(frame);
         assertFalse(sm.isRunning());
@@ -168,6 +191,7 @@ final class AetherPetsPhase3Test {
 
         // High priority preempts low priority; low cannot preempt high
         assertEquals(PetAction.Result.STARTED, sm.startCompiled(low));
+        assertTrue(sm.sequence() > original);
         assertEquals(PetAction.Result.STARTED, sm.startCompiled(high));
         assertEquals(PetAction.Result.BLOCKED, sm.startCompiled(low));
         for (int i = 0; i < 6; i++) {
@@ -201,11 +225,13 @@ final class AetherPetsPhase3Test {
             detector.step(triggers, 0, 64, 0, 0.0F, 0.0F, 1L, false, false, false, false, true, false, false, sig);
             if (sig.startActionId != null) {
                 started = sig.startActionId;
+                detector.started(sig, "mapped_sleep", 5, triggers);
             }
         }
         assertEquals("react_sleep", started);
         detector.step(triggers, 0, 64, 0, 0.0F, 0.0F, 1L, false, false, false, false, false, false, false, sig);
-        assertEquals("react_sleep", sig.stopActionId);
+        assertEquals("mapped_sleep", sig.stopActionId);
+        assertEquals(5, sig.stopInstance);
 
         // Idle trigger fires after delay + attempt interval while stationary
         boolean idleSeen = false;
@@ -223,7 +249,7 @@ final class AetherPetsPhase3Test {
     void navigatorStepFrozenHoldsPhysicsAnchorWhileApplyingOffset() {
         PetNavigator nav = new PetNavigator(10.0D, 64.0D, -5.0D,
                 PetsRuntimeConfig.MovementConfig.DEFAULT, PetsRuntimeConfig.PerchConfig.DEFAULT,
-                PetMode.COMFORT_HOVER, false);
+                PetMode.COMFORT_HOVER, false, new BoundedAStar3D());
         nav.snapTo(10.0D, 64.0D, -5.0D, 90.0F, 5.0F);
         PetNavigator.NavStepResult out = new PetNavigator.NavStepResult();
         nav.stepFrozen(0.25D, 0.5D, -0.75D, out);
@@ -238,7 +264,7 @@ final class AetherPetsPhase3Test {
         assertFalse(out.perchedActive);
     }
 
-    private static final class StubActionHost implements ActionHost {
+    static final class StubActionHost implements ActionHost {
         private final PetTemplateLoader.CompiledPetTemplate tpl;
         double ownerX;
         @org.jspecify.annotations.Nullable String lastActionId;
@@ -246,24 +272,23 @@ final class AetherPetsPhase3Test {
         int visualUpdates;
 
         StubActionHost(EntityType type) {
-            PetDefinition def = new PetDefinition("test", "Test", "",
+            PetDefinition def = new PetDefinition("test", "Test", "Test", "",
                     new PetDefinition.AppearanceSpec("mob", type, false, Map.of()),
                     new PetDefinition.VisualSpec(1.0D, 0.0D, 0.0D, 0.0D, 0.0D, null),
                     new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),
                     PetDefinition.MovementOverride.NONE);
             this.tpl = new PetTemplateLoader.CompiledPetTemplate(def, PetTemplateLoader.AppearanceKind.MOB,
-                    null, null, null, Map.of(),
-                    new PetTemplateLoader.DisplayOptions(Display.Billboard.FIXED, ItemDisplay.ItemDisplayTransform.FIXED, 2, null, true, false),
-                    new PetTemplateLoader.ArmorStandOptions(true, true, null));
+                    null, null, null, Map.of(), new PetTemplateLoader.RenderOptions(
+                    new PetTemplateLoader.DisplayOptions(Display.Billboard.FIXED, ItemDisplay.ItemDisplayTransform.FIXED, 2, null, true, false, null),
+                    new PetTemplateLoader.ArmorStandOptions(true, true, null), PetAppearanceCompiler.DisplayAssets.NONE), WeightedPool.EMPTY);
         }
 
         @Override public ActivePet pet() { return null; }
         @Override public PetTemplateLoader.CompiledPetTemplate template() { return tpl; }
         @Override public SceneHandle scene() { return null; }
         @Override public PlayerSpatialService spatial() { return null; }
-        @Override public ItemRegistry items() { return null; }
         @Override public PetsVisualConfig visualConfig() { return new PetsVisualConfig(PetsVisualConfig.InteractionConfig.DEFAULT, PetsVisualConfig.NametagConfig.DEFAULT, PetsVisualConfig.VisualConfig.DEFAULT); }
-        @Override public @org.jspecify.annotations.Nullable EntityStatePatch traitPatch(EntityType t, SpeciesTraitCatalog.PetTrait tr) { return null; }
+        @Override public ActionCoordinator actions() { throw new UnsupportedOperationException(); }
         @Override public UUID worldId() { return UUID.randomUUID(); }
         @Override public double renderX() { return 0.0D; }
         @Override public double renderY() { return 64.0D; }
@@ -279,5 +304,50 @@ final class AetherPetsPhase3Test {
         }
         @Override public boolean fireActionStart(String id, PetAction.Category cat) { return true; }
         @Override public void fireActionEnd(String id, PetAction.StopReason reason) {}
+    }
+
+    @Test
+    void spiFailureEndsExactlyOneInstanceAndReleasesState() {
+        var host = new StubActionHost(EntityType.ALLAY);
+        var machine = new ActionStateMachine(host);
+        var stops = new java.util.concurrent.atomic.AtomicInteger();
+        var action = new PetAction() {
+            public String id() { return "external"; }
+            public Category category() { return Category.EMOTE; }
+            public int durationTicks() { return 10; }
+            public void onTick(Context ctx) { throw new IllegalArgumentException("test"); }
+            public void onEnd(Context ctx, StopReason reason) {
+                stops.incrementAndGet();
+                throw new IllegalStateException("broken extension");
+            }
+        };
+        assertEquals(PetAction.Result.STARTED, machine.startSpi(action));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> machine.tick(new ActionStateMachine.FrameOutput()));
+        machine.stop(PetAction.StopReason.DESPAWNED);
+        assertFalse(machine.isRunning());
+        assertEquals(1, stops.get());
+    }
+
+    @Test
+    void recoveryWaitsForRemoteSnapshotAndRejectsLateOrUnrelatedMasks() {
+        var nav = new PetNavigator(0, 64, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
+                PetsRuntimeConfig.PerchConfig.DEFAULT, PetMode.COMFORT_HOVER, false, new BoundedAStar3D());
+        nav.snapTo(0, 64, 0, 0, 0);
+        var out = new PetNavigator.NavStepResult();
+        var world = UUID.randomUUID();
+        nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 0, 64, 0, 3, 0.5, 1, 1)), 2);
+        nav.step(2, 1, 512, 64, 0, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        assertFalse(out.teleported);
+        var target = nav.sample(2, world, 0.5, 1);
+        assertEquals(512, target.x());
+        assertEquals(3, target.radius());
+        nav.publish(FlightSpace.empty(target), 22);
+        assertNotNull(nav.sample(3, world, 0.5, 1));
+        nav.publish(FlightSpace.empty(target), 3);
+        nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 0, 64, 0, 3, 0.5, 1, 1)), 2);
+        nav.step(3, 1, 512, 64, 0, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        assertTrue(out.teleported);
+        assertTrue(out.physicsX > 508);
     }
 }

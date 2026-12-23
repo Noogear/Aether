@@ -1,6 +1,8 @@
 prefix: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>»</dark_gray> '
 
 common:
+  help: '<gray>set · show · hide · rename · nametag · random · mode · equip · action'
+  operation-failed: '<red>操作失败，未确认的实物请联系管理员核查。'
   no-permission: '<red>你没有权限执行此操作。'
   player-only: '<red>该命令仅限玩家在游戏内执行。'
   invalid-player: '<red>找不到在线玩家 <white><player></white>。'
@@ -10,6 +12,9 @@ common:
   save-finished: '<green>保存完成，本次共提交 <yellow><count></yellow> 条变更数据。'
 
 pet:
+  empty: "<gray>你还没有解锁宠物。"
+  transfer-busy: '<yellow>上一笔物品操作尚未结束。'
+  claimed: '<green>已领取 <count> 件，背包空间不足时可再次领取。'
   not-found: '<red>未找到名为 <white><pet></white> 的宠物模板。'
   no-permission: '<red>你尚未解锁宠物 <white><pet></white>。'
   switched: '<green>已召唤宠物 <aqua><pet_name></aqua> <dark_gray>(<gray><pet></gray>)</dark_gray>。'
@@ -67,6 +72,14 @@ preview:
   showcase-actionbar: '<aqua>[预览动作 <current>/<total>] <action></aqua>'
 
 action:
+  species: "<aqua>物种专属"
+  general: "<gold>通用动作"
+  categories:
+    idle: "待机"
+    reaction: "反应"
+    appearance: "外观"
+    emote: "表情"
+    combat: "战斗"
   started: '<green>已触发宠物动作 <aqua><action></aqua>。'
   blocked: '<yellow>动作 <aqua><action></aqua> 被更高优先级的动作阻止。'
   stopped: '<yellow>已停止当前正在执行的宠物动作。'

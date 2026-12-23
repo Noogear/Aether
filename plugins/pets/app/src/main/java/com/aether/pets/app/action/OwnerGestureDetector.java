@@ -21,11 +21,17 @@ public final class OwnerGestureDetector {
         public @org.jspecify.annotations.Nullable String startActionId;
         public @org.jspecify.annotations.Nullable String stopActionId;
         public boolean idleTriggered;
+        public int priority;
+        public long stopInstance;
+        private @org.jspecify.annotations.Nullable SustainedKind requested;
 
         void reset() {
             startActionId = null;
             stopActionId = null;
             idleTriggered = false;
+            priority = -1;
+            requested = null;
+            stopInstance = 0;
         }
     }
 
@@ -49,6 +55,8 @@ public final class OwnerGestureDetector {
 
     private static final int SUSTAINED_COUNT = SustainedKind.values().length;
 
+    private long instance;
+    private final int[] cooldown = new int[SUSTAINED_COUNT];
     private final int[] dwellTicks = new int[SUSTAINED_COUNT];
     private final String[] activeSustained = new String[SUSTAINED_COUNT];
     private @org.jspecify.annotations.Nullable SustainedKind activeSustainedKind;
@@ -85,33 +93,10 @@ public final class OwnerGestureDetector {
         stepIdle(triggers.idle(), moved, actionBusy || out.startActionId != null, out);
     }
 
-    /** Evaluates an owner hurt impulse against {@code min-damage} and cooldown. */
-    public @org.jspecify.annotations.Nullable String onHurt(ActionTriggers triggers, double damage) {
-        ImpulseRule rule = triggers.reactions().impulses().hurt();
-        if (!triggers.reactions().enabled() || !rule.enabled() || damage < rule.threshold() || impulseCooldowns[0] > 0) {
-            return null;
-        }
-        impulseCooldowns[0] = rule.cooldownTicks();
-        return rule.actions().pick(ThreadLocalRandom.current());
-    }
-
-    /** Evaluates an owner attack or arm-swing impulse against {@code include-swing} and cooldown. */
-    public @org.jspecify.annotations.Nullable String onAttack(ActionTriggers triggers, boolean isSwing) {
-        ImpulseRule rule = triggers.reactions().impulses().attack();
-        if (!triggers.reactions().enabled() || !rule.enabled() || (isSwing && !rule.flag()) || impulseCooldowns[1] > 0) {
-            return null;
-        }
-        impulseCooldowns[1] = rule.cooldownTicks();
-        return rule.actions().pick(ThreadLocalRandom.current());
-    }
-
-    /** Evaluates an owner item-consume impulse against cooldown. */
-    public @org.jspecify.annotations.Nullable String onConsume(ActionTriggers triggers) {
-        ImpulseRule rule = triggers.reactions().impulses().consume();
-        if (!triggers.reactions().enabled() || !rule.enabled() || impulseCooldowns[2] > 0) {
-            return null;
-        }
-        impulseCooldowns[2] = rule.cooldownTicks();
+    /** Advances the selected impulse's cooldown only on the owning shard. */
+    public @org.jspecify.annotations.Nullable String trigger(int index, ImpulseRule rule) {
+        if (impulseCooldowns[index] > 0) return null;
+        impulseCooldowns[index] = rule.cooldownTicks();
         return rule.actions().pick(ThreadLocalRandom.current());
     }
 
@@ -146,6 +131,22 @@ public final class OwnerGestureDetector {
         return dx * dx + dy * dy + dz * dz > 0.0009D;
     }
 
+    public void started(TriggerSignal signal, String routedId, long sequence, ActionTriggers triggers) {
+        if (signal.requested == null) return;
+        activeSustainedKind = signal.requested;
+        int i = activeSustainedKind.ordinal();
+        activeSustained[i] = routedId;
+        instance = sequence;
+        cooldown[i] = triggers.reactions().sustained(activeSustainedKind).cooldownTicks();
+    }
+
+    public void ended(long sequence) {
+        if (instance == sequence && activeSustainedKind != null) {
+            activeSustained[activeSustainedKind.ordinal()] = null;
+            activeSustainedKind = null;
+        }
+    }
+
     private void stepSustained(
             ActionTriggers.ReactionsConfig reactions,
             boolean sleeping, boolean gliding, boolean swimming,
@@ -153,26 +154,26 @@ public final class OwnerGestureDetector {
             TriggerSignal out
     ) {
         SustainedKind desired = pickPriorityState(reactions, sleeping, gliding, swimming, sprinting, sneaking, riding);
+        for (int i = 0; i < SUSTAINED_COUNT; i++) {
+            if (desired == null || desired.ordinal() != i) dwellTicks[i] = 0;
+            if (cooldown[i] > 0) cooldown[i]--;
+        }
         if (activeSustainedKind != null && activeSustainedKind != desired) {
             int idx = activeSustainedKind.ordinal();
+            out.stopInstance = instance;
             out.stopActionId = activeSustained[idx];
             activeSustained[idx] = null;
             activeSustainedKind = null;
         }
-        if (desired == null) {
-            for (int i = 0; i < dwellTicks.length; i++) {
-                dwellTicks[i] = 0;
-            }
-            return;
-        }
+        if (desired == null) return;
         int idx = desired.ordinal();
         SustainedRule rule = reactions.sustained(desired);
         dwellTicks[idx]++;
-        if (activeSustainedKind == null && dwellTicks[idx] >= rule.holdTicks()) {
+        if (activeSustainedKind == null && cooldown[idx] == 0 && dwellTicks[idx] >= rule.holdTicks()) {
             String picked = rule.actions().pick(ThreadLocalRandom.current());
             if (picked != null) {
-                activeSustained[idx] = picked;
-                activeSustainedKind = desired;
+                out.requested = desired;
+                out.priority = rule.priority();
                 out.startActionId = picked;
             }
         }
@@ -200,6 +201,7 @@ public final class OwnerGestureDetector {
         }
         String picked = rule.actions().pick(ThreadLocalRandom.current());
         if (picked != null) {
+            out.priority = rule.priority();
             jumpCooldown = rule.cooldownTicks();
             out.startActionId = picked;
         }
@@ -241,6 +243,7 @@ public final class OwnerGestureDetector {
         int dir = delta > 0.0F ? 1 : -1;
         if (pitchDir != 0 && dir != pitchDir && ++pitchReversals >= 2) {
             resetGestures(yaw, pitch, rule.cooldownTicks());
+            out.priority = rule.priority();
             out.startActionId = rule.actions().pick(ThreadLocalRandom.current());
             return true;
         }
@@ -263,6 +266,7 @@ public final class OwnerGestureDetector {
         int dir = delta > 0.0F ? 1 : -1;
         if (yawDir != 0 && dir != yawDir && ++yawReversals >= 2) {
             resetGestures(yaw, pitch, rule.cooldownTicks());
+            out.priority = rule.priority();
             out.startActionId = rule.actions().pick(ThreadLocalRandom.current());
             return true;
         }

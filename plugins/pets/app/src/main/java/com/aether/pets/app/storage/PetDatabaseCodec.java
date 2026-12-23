@@ -10,7 +10,8 @@ import com.aether.pets.api.PetUserData;
 import com.aether.pets.app.config.PetsCoreConfig;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
+import com.aether.pets.api.PetUserData.Slot;
+import com.aether.pets.api.PetUserData.Equipment;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,22 +30,22 @@ public final class PetDatabaseCodec implements PlayerDataCodec<PetUserData> {
             PetUserData.Preferences preferences
     ) {}
 
-    private record EquipRow(String playerUuid, String slotKey, String base64Bytes) {}
+    private record EquipRow(Slot slot, Equipment equipment) {}
 
     private final DatabasePool pool;
     private final Supplier<PetsCoreConfig.SettingsConfig> settingsSupplier;
-    private final String upsertUserSql;
+    private final PetMigrations sql;
 
     public PetDatabaseCodec(DatabasePool pool, Supplier<PetsCoreConfig.SettingsConfig> settingsSupplier) {
         this.pool = Objects.requireNonNull(pool, "pool");
         this.settingsSupplier = Objects.requireNonNull(settingsSupplier, "settingsSupplier");
-        this.upsertUserSql = PetMigrations.upsertUserSql(pool.dialect());
+        this.sql = new PetMigrations(pool);
     }
 
     /** Runs pending schema migrations for {@code AetherPets} on {@code pool}. */
-    public static void migrate(DatabasePool pool) {
-        Objects.requireNonNull(pool, "pool").migrate(PetMigrations.ALL);
-    }
+    public void migrate() { sql.migrate(pool); }
+
+    public PetTransfers transfers() { return new PetTransfers(pool, sql, this); }
 
     @Override
     public @Nullable PetUserData load(UUID playerId) {
@@ -76,45 +77,33 @@ public final class PetDatabaseCodec implements PlayerDataCodec<PetUserData> {
             return;
         }
         long now = System.currentTimeMillis();
-        List<EquipRow> equipRows = collectEquipmentRows(batch);
-        pool.writeTransactionVoid(session -> {
-            session.batch(upsertUserSql, batch, (params, entry) -> bindUserRow(params, entry, now));
-            session.batch(PetMigrations.DELETE_EQUIPMENT_SQL, batch,
-                    (params, entry) -> params.setString(1, entry.playerId().toString()));
-            if (!equipRows.isEmpty()) {
-                session.batch(PetMigrations.INSERT_EQUIPMENT_SQL, equipRows, (params, row) -> params
-                        .setString(1, row.playerUuid())
-                        .setString(2, row.slotKey())
-                        .setString(3, row.base64Bytes()));
-            }
-        });
+        pool.writeTransactionVoid(session ->
+                session.batch(sql.upsertUser, batch, (params, entry) -> bindUserRow(params, entry, now)));
     }
 
-    private static @Nullable PetUserData loadInternal(
+    private @Nullable PetUserData loadInternal(
             SqlSession session, UUID playerId, String uuidText, PetMode fallbackMode
     ) {
         UserRow user = session.queryOne(
-                PetMigrations.SELECT_USER_SQL,
+                sql.selectUser,
                 params -> params.setString(1, uuidText),
                 row -> readUserRow(row, fallbackMode)
         );
-        if (user == null) {
-            return null;
-        }
-        List<EquipRow> equipList = session.queryList(
-                PetMigrations.SELECT_EQUIPMENT_SQL,
-                params -> params.setString(1, uuidText),
-                row -> new EquipRow(uuidText, row.getString(1), row.getString(2))
-        );
-        Map<String, String> equipMap = Map.of();
-        if (!equipList.isEmpty()) {
-            Map<String, String> mutable = new LinkedHashMap<>(equipList.size());
-            for (EquipRow row : equipList) {
-                mutable.put(row.slotKey(), row.base64Bytes());
-            }
-            equipMap = mutable;
-        }
+        var equipMap = equipment(session, uuidText);
+        if (user == null && equipMap.isEmpty()) return null;
+        var defaults = user == null ? createDefault(playerId, "") : null;
+        if (user == null) user = new UserRow("", defaults.selectedPetId(), defaults.preferences());
         return new PetUserData(playerId, user.username(), user.selectedPetId(), user.preferences(), equipMap);
+    }
+
+    Map<Slot, Equipment> equipment(SqlSession session, String uuid) {
+        List<EquipRow> rows = session.queryList(sql.selectEquipment,
+                p -> p.setString(1, uuid),
+                row -> new EquipRow(new Slot(row.getString(1), row.getString(2)),
+                        new Equipment(row.getString(3), row.getBoolean(4), row.getString(5))));
+        Map<Slot, Equipment> equipment = new LinkedHashMap<>();
+        for (EquipRow row : rows) equipment.put(row.slot(), row.equipment());
+        return equipment;
     }
 
     private static UserRow readUserRow(SqlRow row, PetMode fallbackMode) {
@@ -125,7 +114,7 @@ public final class PetDatabaseCodec implements PlayerDataCodec<PetUserData> {
                 row.getBoolean(5),
                 row.getBoolean(6),
                 mode != null ? mode : fallbackMode,
-                row.getBoolean(8)
+                row.getBoolean(8), mode != null
         );
         return new UserRow(row.getString(1), row.getString(2), prefs);
     }
@@ -140,23 +129,9 @@ public final class PetDatabaseCodec implements PlayerDataCodec<PetUserData> {
                 .setString(5, prefs.nickname())
                 .setBoolean(6, prefs.nicknameVisible())
                 .setBoolean(7, prefs.randomOnRespawn())
-                .setString(8, prefs.mode().id())
+                .setString(8, prefs.explicitMode() ? prefs.mode().id() : "")
                 .setBoolean(9, prefs.hideOthers())
                 .setLong(10, nowMs);
     }
 
-    private static List<EquipRow> collectEquipmentRows(List<DirtyEntry<PetUserData>> batch) {
-        List<EquipRow> rows = new ArrayList<>();
-        for (DirtyEntry<PetUserData> entry : batch) {
-            Map<String, String> equip = entry.data().customEquipment();
-            if (equip.isEmpty()) {
-                continue;
-            }
-            String uuidText = entry.playerId().toString();
-            for (var slot : equip.entrySet()) {
-                rows.add(new EquipRow(uuidText, slot.getKey(), slot.getValue()));
-            }
-        }
-        return rows;
-    }
 }

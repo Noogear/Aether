@@ -36,6 +36,7 @@ public final class PlayerSpatialService implements AutoCloseable {
     private final ShardedEventLoopGroup loops;
     private final Map<UUID, PlayerSpatialRecord> records = new ConcurrentHashMap<>();
     private final PlayerChunkIndex chunkIndex = new PlayerChunkIndex();
+    private final Set<java.util.function.Consumer<Player>> scaleObservers = ConcurrentHashMap.newKeySet();
     private final Set<PlayerSpatialListener> publicListeners = ConcurrentHashMap.newKeySet();
     private final Set<PlayerPacketObserver> internalObservers = ConcurrentHashMap.newKeySet();
     private final PlayerPacketObserver nettyObserver = new NettyObserverBridge();
@@ -133,6 +134,7 @@ public final class PlayerSpatialService implements AutoCloseable {
     public void close() {
         EngineInternals.attachPacketObserver(ingress, null);
         publicListeners.clear();
+        scaleObservers.clear();
         internalObservers.clear();
         for (PlayerSpatialRecord rec : records.values()) {
             rec.disconnected = true;
@@ -182,7 +184,18 @@ public final class PlayerSpatialService implements AutoCloseable {
         }
     }
 
+    /** Notifies on the owner's attribute packet. Read the new dimensions on the entity thread. */
+    public ResourceScope.Registration onScaleChanged(java.util.function.Consumer<Player> observer) {
+        scaleObservers.add(observer);
+        return () -> scaleObservers.remove(observer);
+    }
+
     private final class NettyObserverBridge implements PlayerPacketObserver {
+        @Override
+        public void onScaleChanged(Player player) {
+            for (var observer : scaleObservers) observer.accept(player);
+        }
+
         @Override
         public void onPlayerWorldReset(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);

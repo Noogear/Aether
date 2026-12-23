@@ -45,6 +45,11 @@ final class GameplayCommonTest {
         clock.addAndGet(Duration.ofHours(2).toNanos());
         assertTrue(store.remainingNanos(player, "daily_kit") > 0L);
         assertEquals(Duration.ofHours(4).toMillis(), store.remainingMillis(player, "daily_kit"));
+        clock.addAndGet(Duration.ofHours(4).toNanos() - 1);
+        assertEquals(1L, store.remainingNanos(player, "daily_kit"));
+        clock.incrementAndGet();
+        assertEquals(0L, store.remainingNanos(player, "daily_kit"));
+        assertTrue(store.tryAcquire(player, "daily_kit", Duration.ofHours(1)));
     }
 
     @Test

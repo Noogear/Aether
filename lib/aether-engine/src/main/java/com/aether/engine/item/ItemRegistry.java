@@ -33,6 +33,25 @@ public final class ItemRegistry implements AutoCloseable {
     private final TypeRegistry<ItemSpec> specs = new TypeRegistry<>();
     private volatile @Nullable PlainScanFlag plainFlag;
 
+    private final java.util.Set<Runnable> watchers = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Called after an item provider or its content changes. */
+    public Registration onContentChange(Runnable listener) {
+        watchers.add(Objects.requireNonNull(listener));
+        return () -> watchers.remove(listener);
+    }
+
+    private void changed() {
+        plainFlag = null;
+        for (Runnable watcher : watchers) {
+            try {
+                watcher.run();
+            } catch (RuntimeException ex) {
+                System.getLogger(ItemRegistry.class.getName()).log(System.Logger.Level.WARNING, "Item refresh failed", ex);
+            }
+        }
+    }
+
     public ItemRegistry() {
         registerProvider(new SpecProvider(), "aether", -100);
     }
@@ -47,10 +66,14 @@ public final class ItemRegistry implements AutoCloseable {
     public Registration registerProvider(CustomItemProvider provider, String owner, int priority) {
         Objects.requireNonNull(provider, "provider");
         Registration reg = router.register(provider.namespace(), provider.aliases(), provider, owner, priority);
-        plainFlag = null;
+        return watch(reg);
+    }
+
+    private Registration watch(Registration reg) {
+        changed();
         return () -> {
             reg.close();
-            plainFlag = null;
+            changed();
         };
     }
 
@@ -60,14 +83,14 @@ public final class ItemRegistry implements AutoCloseable {
 
     /** Registers a reusable named {@link ItemSpec} (resolvable via {@link #findSpec} or {@code "spec:<id>"}). */
     public Registration registerSpec(String id, ItemSpec spec, String owner) {
-        return specs.register(id, Objects.requireNonNull(spec, "spec"), owner, TypeRegistry.DEFAULT_PRIORITY, List.of());
+        return watch(specs.register(id, Objects.requireNonNull(spec, "spec"), owner, TypeRegistry.DEFAULT_PRIORITY, List.of()));
     }
 
     public @Nullable ItemSpec findSpec(@Nullable String id) { return specs.find(id); }
 
     public int unregisterOwner(String owner) {
         int removed = router.unregisterOwner(owner) + specs.unregisterOwner(owner);
-        if (removed > 0) plainFlag = null;
+        if (removed > 0) changed();
         return removed;
     }
 
@@ -75,8 +98,9 @@ public final class ItemRegistry implements AutoCloseable {
     public long epoch() { return router.epoch() + specs.epoch(); }
 
     public long bumpEpoch() {
-        plainFlag = null;
-        return router.bumpEpoch() + specs.epoch();
+        long revision = router.bumpEpoch() + specs.epoch();
+        changed();
+        return revision;
     }
 
     public String normalizeId(String rawId) { return router.normalizeId(rawId); }
@@ -154,6 +178,7 @@ public final class ItemRegistry implements AutoCloseable {
 
     @Override
     public void close() {
+        watchers.clear();
         router.clear();
         specs.clear();
         plainFlag = null;

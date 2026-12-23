@@ -3,11 +3,10 @@ package com.aether.economy.app;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.economy.app.LedgerPersistence.AuditWrite;
-import com.aether.economy.app.LedgerPersistence.BalanceWrite;
-import com.aether.economy.app.LedgerPersistence.IdempotencyWrite;
+import com.aether.economy.app.LedgerPersistence.BalanceKey;
 import com.aether.economy.app.LedgerPersistence.LoadedPref;
 import com.aether.economy.app.LedgerPersistence.PersistOp;
+import com.aether.economy.app.LedgerPersistence.TransactionWrite;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencyRegistry;
@@ -43,7 +42,6 @@ import java.util.function.Supplier;
  */
 final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportService, AutoCloseable {
 
-    private record BalanceKey(AccountId account, CurrencyId currency) {}
 
     private final Supplier<CurrencyRegistry> currencySupplier;
     private final LedgerPersistence persistence;
@@ -55,6 +53,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     private final AtomicLong sessionSeq = new AtomicLong();
     private final ConcurrentHashMap<AccountId, Long> onlineGenerations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<BalanceKey, Long> onlineBalances = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<BalanceKey, TransactionWrite> outstanding = new ConcurrentHashMap<>();
     private final Cache<BalanceKey, Long> coldBalances = Caffeine.newBuilder()
             .maximumSize(50_000)
             .expireAfterAccess(Duration.ofMinutes(30))
@@ -68,7 +67,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     ) {
         this.currencySupplier = Objects.requireNonNull(currencySupplier, "currencySupplier");
         this.persistence = new LedgerPersistence(Objects.requireNonNull(pool, "pool"));
-        this.batcher = new WriteBehindBatcher<>(io, 256, 32, persistence::flushBatch, errorHandler);
+        this.batcher = new WriteBehindBatcher<>(io, 256, 32, this::persist, errorHandler);
         this.caches = new LedgerCaches(persistence, batcher);
     }
 
@@ -84,21 +83,54 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) { return caches.totalSupply(currency); }
     @Override public void close() { batcher.close(); }
     void flushPending() { batcher.flushNow(); }
-    void flushPendingAsync() { batcher.flushAsync(); }
+    void flushPendingAsync() { batcher.flushIfPending(); }
     boolean isOnlineLoaded(UUID playerId) { return onlineGenerations.containsKey(AccountId.player(playerId)); }
 
-    /** Preloads an online player's balances into the hot map under the account's stripe lock with generation fencing. */
     void onPlayerJoin(UUID playerId, String playerName) {
         AccountId account = AccountId.player(playerId);
+        long generation = sessionSeq.incrementAndGet();
+        reserve(account, generation, false);
+        loadSession(playerId, playerName, account, generation);
+    }
+
+    /** Reserve before submission so a quit can invalidate even a queued fallback. */
+    void attachIfAbsent(UUID id, String name, java.util.concurrent.Executor lane) {
+        AccountId account = AccountId.player(id);
+        long generation = sessionSeq.incrementAndGet();
+        if (!reserve(account, generation, true)) return;
+        try {
+            lane.execute(() -> {
+                if (Objects.equals(onlineGenerations.get(account), generation)) loadSession(id, name, account, generation);
+            });
+        } catch (RuntimeException rejected) {
+            release(account, generation);
+            throw rejected;
+        }
+    }
+
+    private boolean reserve(AccountId account, long generation, boolean onlyIfAbsent) {
         int stripe = stripes.stripeOf(account);
-        long generation;
         stripes.lockSingle(stripe);
         try {
-            generation = sessionSeq.incrementAndGet();
+            if (onlyIfAbsent && onlineGenerations.containsKey(account)) return false;
             onlineGenerations.put(account, generation);
+            return true;
         } finally {
             stripes.unlockSingle(stripe);
         }
+    }
+
+    private void loadSession(UUID playerId, String playerName, AccountId account, long generation) {
+        try {
+            loadBalances(playerId, playerName, account, generation);
+        } catch (RuntimeException error) {
+            release(account, generation);
+            throw error;
+        }
+    }
+
+    private void loadBalances(UUID playerId, String playerName, AccountId account, long generation) {
+        int stripe = stripes.stripeOf(account);
         Object2LongMap<CurrencyId> loaded = persistence.loadPlayerBalances(playerId);
         LoadedPref pref = persistence.loadPlayerPref(playerId);
         stripes.lockSingle(stripe);
@@ -107,7 +139,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             if (active == null || active.longValue() != generation) return;
             for (CurrencySpec spec : currencies().all()) {
                 BalanceKey key = new BalanceKey(account, spec.id());
-                Long cold = coldBalances.getIfPresent(key);
+                Long cold = cachedBalance(key);
                 long value = cold != null ? cold : loaded.getOrDefault(spec.id(), spec.rules().defaultBalanceMinor());
                 onlineBalances.putIfAbsent(key, value);
             }
@@ -120,10 +152,14 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
 
     /** Atomically demotes a quitting player from the hot map back to bounded cold LRU under the account stripe lock. */
     void onPlayerQuit(UUID playerId) {
-        AccountId account = AccountId.player(playerId);
+        release(AccountId.player(playerId), null);
+    }
+
+    private void release(AccountId account, @Nullable Long generation) {
         int stripe = stripes.stripeOf(account);
         stripes.lockSingle(stripe);
         try {
+            if (generation != null && !generation.equals(onlineGenerations.get(account))) return;
             onlineGenerations.remove(account);
             for (CurrencySpec spec : currencies().all()) {
                 BalanceKey key = new BalanceKey(account, spec.id());
@@ -140,20 +176,27 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         BalanceKey key = new BalanceKey(account, currency);
         Long hot = onlineBalances.get(key);
         if (hot != null) return hot;
+        Long cold = cachedBalance(key);
+        return cold == null ? coldBalances.get(key, this::loadBalance) : cold;
+    }
+
+    private @Nullable Long cachedBalance(BalanceKey key) {
         Long cold = coldBalances.getIfPresent(key);
         if (cold != null) return cold;
-        Long dbVal = persistence.loadAccountBalance(account, currency);
-        CurrencySpec spec = dbVal == null && !account.isSystem() ? currencies().find(currency) : null;
-        long resolved = dbVal != null ? dbVal : (spec != null ? spec.rules().defaultBalanceMinor() : 0L);
-        coldBalances.put(key, resolved);
-        return resolved;
+        var write = outstanding.get(key);
+        return write == null ? null : write.staged().getLong(key);
+    }
+
+    private long loadBalance(BalanceKey key) {
+        Long value = persistence.loadAccountBalance(key.account(), key.currency());
+        if (value != null) return value;
+        CurrencySpec spec = key.account().isSystem() ? null : currencies().find(key.currency());
+        return spec == null ? 0L : spec.rules().defaultBalanceMinor();
     }
 
     @Override
     public TransferResult executeAtomic(LedgerTransfer transfer) {
-        TransferResult replay = caches.lookupIdempotency(transfer.txId());
-        if (replay != null) return replay;
-        int[] lockOrder = stripes.orderFor(transfer.legs());
+        int[] lockOrder = stripes.orderFor(transfer.txId(), transfer.legs());
         stripes.lockAll(lockOrder);
         try {
             TransferResult inside = caches.lookupIdempotency(transfer.txId());
@@ -181,9 +224,11 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         if (spec == null) return new TransferResult.Rejected(txId, EconomyError.UNKNOWN_CURRENCY, currency.code());
         long maxBalance = spec.rules().maxBalanceMinor();
         if (targetMinor > maxBalance) return new TransferResult.Rejected(txId, EconomyError.BALANCE_CAP_EXCEEDED, "Cap exceeded");
-        int stripe = stripes.stripeOf(account);
-        stripes.lockSingle(stripe);
+        int[] order = stripes.orderFor(txId, account);
+        stripes.lockAll(order);
         try {
+            var replay = caches.lookupIdempotency(txId);
+            if (replay != null) return replay;
             long delta = targetMinor - balanceMinor(account, currency);
             if (delta == 0L) return new TransferResult.Committed(txId, Map.of(account, targetMinor), false);
             return applyLockedTransfer(new LedgerTransfer(
@@ -191,7 +236,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
                     List.of(new LedgerTransfer.Leg(account, currency, delta, true, maxBalance)), note
             ));
         } finally {
-            stripes.unlockSingle(stripe);
+            stripes.unlockAll(order);
         }
     }
 
@@ -231,24 +276,21 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     private TransferResult commitStagedTransfer(
             LedgerTransfer transfer, Object2LongLinkedOpenHashMap<BalanceKey> staged
     ) {
-        long now = System.currentTimeMillis();
-        Object2LongLinkedOpenHashMap<AccountId> postBalances = new Object2LongLinkedOpenHashMap<>(staged.size());
+        var postBalances = new Object2LongLinkedOpenHashMap<AccountId>(staged.size());
         for (var entry : staged.object2LongEntrySet()) {
-            BalanceKey key = entry.getKey();
-            long value = entry.getLongValue();
-            storeBalance(key, value);
-            postBalances.put(key.account(), value);
-            batcher.enqueue(new BalanceWrite(key.account(), key.currency(), value, now));
+            postBalances.put(entry.getKey().account(), entry.getLongValue());
         }
-        EconomyReportService.TxMeta meta = new EconomyReportService.TxMeta(
-                transfer.txId(), now, transfer.channel(), transfer.actorId(), transfer.note()
-        );
-        for (LedgerTransfer.Leg leg : transfer.legs()) {
-            long after = staged.getLong(new BalanceKey(leg.account(), leg.currency()));
-            batcher.enqueue(new AuditWrite(meta, leg.account(), leg.currency(), leg.deltaMinor(), after));
+        var committed = new TransferResult.Committed(transfer.txId(), postBalances, false);
+        var write = new TransactionWrite(transfer, staged, committed, System.currentTimeMillis());
+        try {
+            batcher.enqueue(write);
+        } catch (java.util.concurrent.RejectedExecutionException unavailable) {
+            return new TransferResult.Rejected(transfer.txId(), EconomyError.STORAGE_BUSY, "Write backlog at capacity");
         }
-        batcher.enqueue(new IdempotencyWrite(transfer.txId(), postBalances, now));
-        TransferResult.Committed committed = new TransferResult.Committed(transfer.txId(), postBalances, false);
+        for (var entry : staged.object2LongEntrySet()) {
+            outstanding.put(entry.getKey(), write);
+            storeBalance(entry.getKey(), entry.getLongValue());
+        }
         caches.rememberCommitted(transfer.txId(), committed);
         return committed;
     }
@@ -258,6 +300,24 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             onlineBalances.put(key, value);
         } else {
             coldBalances.put(key, value);
+        }
+    }
+
+    private void persist(List<PersistOp> batch) {
+        persistence.flushBatch(batch);
+        for (var op : batch) {
+            if (!(op instanceof TransactionWrite write)) continue;
+            for (var key : write.staged().keySet()) {
+                // The drain can finish before the producer has published its in-memory balances.
+                int stripe = stripes.stripeOf(key.account());
+                stripes.lockSingle(stripe);
+                try {
+                    outstanding.remove(key, write);
+                } finally {
+                    stripes.unlockSingle(stripe);
+                }
+            }
+            caches.persisted(write.transfer().txId());
         }
     }
 }

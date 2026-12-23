@@ -31,7 +31,7 @@ public interface PetAction {
         STARTED,
         BLOCKED,
         NOT_FOUND,
-        UNSUPPORTED
+        CANCELLED, EXPIRED, FAILED, UNSUPPORTED
     }
 
     /** Termination reason supplied to {@link #onEnd(Context, StopReason)}. */
@@ -52,6 +52,21 @@ public interface PetAction {
         int durationTicks();
 
         double progress();
+
+        double ownerX();
+        double ownerZ();
+        void offset(double right, double up, double forward);
+        void pose(org.bukkit.entity.Pose pose);
+        void equip(org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.ItemStack stack);
+        void sound(net.kyori.adventure.sound.Sound sound);
+        void particle(org.bukkit.Particle type);
+    }
+
+    /** Stable registration descriptor. Each successful playback obtains its own state. */
+    interface Factory {
+        String id();
+        boolean supports(EntityType type);
+        PetAction create(EntityType type);
     }
 
     String id();

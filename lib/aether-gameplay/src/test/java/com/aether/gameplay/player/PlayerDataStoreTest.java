@@ -183,7 +183,7 @@ final class PlayerDataStoreTest {
              })) {
 
             // 1. Mid-login disconnect while codec.load is in flight must NEVER leak into online map
-            var preloadFuture = io.supply(() -> store.preloadPlayer(dropper, "Dropper"));
+            var preloadFuture = store.attachAsync(dropper, "Dropper");
             assertTrue(loadStarted.await(3, TimeUnit.SECONDS));
             store.releasePlayer(dropper);
             allowLoadFinish.countDown();
@@ -198,6 +198,42 @@ final class PlayerDataStoreTest {
             store.releasePlayer(quitter);
             assertTrue(autoFlushed.await(3, TimeUnit.SECONDS));
             assertEquals(100, db.get(quitter).xp());
+        }
+    }
+
+    @Test
+    void committedFieldsDoNotNeedAnotherQueueSlot() throws Exception {
+        var id = UUID.randomUUID();
+        var codec = new PlayerDataCodec<Profile>() {
+            @Override public @Nullable Profile load(UUID uuid) { return null; }
+            @Override public Profile createDefault(UUID uuid, String name) { return new Profile(name, 0); }
+            @Override public void saveBatch(List<DirtyEntry<Profile>> batch) {}
+        };
+        try (var io = new BackgroundIoExecutor("full", 1);
+             var store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, e -> { throw new AssertionError(e); })) {
+            store.attachAsync(id, "Alice").get(3, TimeUnit.SECONDS);
+            var occupied = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            io.execute(() -> {
+                occupied.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            try {
+                assertTrue(occupied.await(3, TimeUnit.SECONDS));
+                for (int i = 0; i < 65_536; i++) store.mutateLoaded(id, p -> p.addXp(1));
+                assertThrows(java.util.concurrent.RejectedExecutionException.class, () -> store.mutateLoaded(id, p -> p.addXp(5)));
+                store.publishCommitted(id, p -> new Profile("equipped", p.xp()));
+                assertEquals(new Profile("equipped", 65_536), store.getOnline(id));
+                store.releasePlayer(id);
+                assertEquals(new Profile("equipped", 65_536), store.getCached(id));
+            } finally {
+                release.countDown();
+            }
+            assertEquals(new Profile("equipped", 65_536), store.attachAsync(id, "Alice").get(5, TimeUnit.SECONDS));
         }
     }
 }

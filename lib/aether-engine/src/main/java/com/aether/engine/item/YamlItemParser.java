@@ -163,7 +163,9 @@ public final class YamlItemParser {
         return Map.copyOf(map);
     }
 
-    private static @Nullable Material matchMaterialAdaptive(String raw) {
+    static @Nullable Material matchMaterialAdaptive(String raw) {
+        if (raw.regionMatches(true, 0, "minecraft:", 0, 10)) raw = raw.substring(10);
+        if (raw.indexOf(':') >= 0) return null;
         String upper = raw.toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
         Material direct = Material.matchMaterial(upper);
         if (direct != null) return direct;

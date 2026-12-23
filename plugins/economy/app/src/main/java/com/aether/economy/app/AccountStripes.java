@@ -29,8 +29,15 @@ final class AccountStripes {
         return (h ^ (h >>> 16)) & MASK;
     }
 
-    int[] orderFor(List<LedgerTransfer.Leg> legs) {
-        int[] raw = new int[legs.size()];
+    int[] orderFor(java.util.UUID transaction, AccountId account) {
+        int a = transaction.hashCode() & MASK;
+        int b = stripeOf(account);
+        return a == b ? new int[]{a} : new int[]{Math.min(a, b), Math.max(a, b)};
+    }
+
+    int[] orderFor(java.util.UUID transaction, List<LedgerTransfer.Leg> legs) {
+        int[] raw = new int[legs.size() + 1];
+        raw[legs.size()] = transaction.hashCode() & MASK;
         for (int i = 0; i < legs.size(); i++) {
             raw[i] = stripeOf(legs.get(i).account());
         }

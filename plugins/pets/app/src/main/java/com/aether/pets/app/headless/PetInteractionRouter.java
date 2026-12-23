@@ -5,9 +5,9 @@ import com.aether.pets.api.PetEvents;
 import com.aether.pets.api.PetInteractionHandler;
 import com.aether.pets.app.action.ActionTriggers;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
+import com.aether.pets.app.config.PetsVisualConfig;
 import com.aether.pets.app.pet.ActivePetImpl;
 import com.aether.pets.app.pet.PetManagerImpl;
-import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -36,24 +36,33 @@ public final class PetInteractionRouter {
         this.manager = manager;
         this.equipActions = equipActions;
         this.menus = menus;
+        manager.registerInteraction(new Builtin("pets:click", 500, this::routeClick));
+        manager.registerInteraction(new Builtin("pets:equip", 400, c -> c.isOwner() && right(c)
+                && tryHandleEquip(c.actor(), c.type() == PetInteractionHandler.Type.SNEAK_RIGHT_CLICK)));
+        manager.registerInteraction(new Builtin("pets:menu", 300, c -> c.isOwner()
+                && c.type() == PetInteractionHandler.Type.SNEAK_RIGHT_CLICK
+                && manager.configHandle().get().visual().interaction().sneakRightClickMenu()
+                && menus.isEnabled() && menus.openDefault(c.actor())));
+        manager.registerInteraction(new Builtin("pets:feed", 200, c -> c.isOwner() && right(c)
+                && tryHandleFeed(c.actor(), (ActivePetImpl) c.pet(), triggers().feed())));
+        manager.registerInteraction(new Builtin("pets:petting", 0, c -> c.isOwner() && right(c)
+                && triggerClickRule(c.actor(), (ActivePetImpl) c.pet(), "petting", triggers().petting())));
     }
 
-    /** Entry point registered on {@link PetManagerImpl#setInteractionSink}. */
-    public void onVirtualClick(UUID ownerId, VirtualInteraction event) {
-        Player actor = Bukkit.getPlayer(event.playerId());
-        if (actor == null || !actor.isOnline()) {
-            return;
-        }
-        manager.plugin().scheduler().runOnEntity(actor, () -> handleOnActorThread(ownerId, actor, event), null);
+    /** Builds a direct, main-hand-only actor route once per interactable pet. */
+    public VirtualInteraction.EntityRoute route(UUID ownerId) {
+        return new VirtualInteraction.EntityRoute(manager.plugin().scheduler(), org.bukkit.inventory.EquipmentSlot.HAND,
+                ownerId, (actor, event) -> handleOnActorThread(ownerId, actor, event));
     }
 
     /** Evaluates the interaction chain directly on {@code actor}'s owning entity thread. */
-    public boolean handleOnActorThread(UUID ownerId, Player actor, VirtualInteraction event) {
+    private boolean handleOnActorThread(UUID ownerId, Player actor, VirtualInteraction event) {
         ActivePetImpl pet = manager.livePet(ownerId);
         if (pet == null || !pet.isActive()) {
             return false;
         }
         var interCfg = manager.configHandle().get().visual().interaction();
+        if (!accepts(actor, pet, event, interCfg.hitbox().mode())) return false;
         if (interCfg.debounceMs() > 0L
                 && !manager.cooldowns().tryAcquire(actor.getUniqueId(), DEBOUNCE_KEY, Duration.ofMillis(interCfg.debounceMs()))) {
             return false;
@@ -64,44 +73,44 @@ public final class PetInteractionRouter {
         if (!new PetEvents.Interact(ctx).callEvent()) {
             return false;
         }
-        List<PetInteractionHandler> custom = manager.interactionHandlers();
-        for (int i = 0, n = custom.size(); i < n; i++) {
-            if (custom.get(i).handle(ctx)) {
-                return true;
-            }
-        }
-        return runBuiltinChain(actor, pet, type, isOwner);
+        return dispatch(ctx);
     }
 
-    private boolean runBuiltinChain(
-            Player actor, ActivePetImpl pet, PetInteractionHandler.Type type, boolean isOwner
-    ) {
-        ActionTriggers.InteractionTriggers triggers = manager.actionCoordinator().triggers().interaction();
-        if (!isOwner) {
-            return triggerClickRule(actor, pet, "non_owner", triggers.nonOwner());
+    private boolean dispatch(PetInteractionHandler.Context ctx) {
+        List<PetInteractionHandler> custom = manager.interactionHandlers();
+        for (int i = 0, n = custom.size(); i < n; i++) {
+            var handler = custom.get(i);
+            try {
+                if (handler.handle(ctx)) return true;
+            } catch (RuntimeException failure) {
+                manager.plugin().getSLF4JLogger().error("Interaction {} failed", handler.id(), failure);
+                return false;
+            }
         }
-        if (type == PetInteractionHandler.Type.LEFT_CLICK) {
-            return triggerClickRule(actor, pet, "left_click", triggers.leftClick());
-        }
-        if (type == PetInteractionHandler.Type.SNEAK_LEFT_CLICK) {
-            return triggerClickRule(actor, pet, "shift_left_click", triggers.shiftLeftClick());
-        }
-        // Tier 1: Equip / Unequip (right-click or sneak-right-click depending on equip-require-sneak)
-        if (tryHandleEquip(actor, type == PetInteractionHandler.Type.SNEAK_RIGHT_CLICK)) {
-            return true;
-        }
-        // Tier 2: Sneak-right-click optional menu
-        if (type == PetInteractionHandler.Type.SNEAK_RIGHT_CLICK
-                && manager.configHandle().get().visual().interaction().sneakRightClickMenu()
-                && menus.isEnabled()) {
-            return menus.openDefault(actor);
-        }
-        // Tier 3: Feed with configured food items
-        if (tryHandleFeed(actor, pet, triggers.feed())) {
-            return true;
-        }
-        // Tier 5: Default owner petting reaction
-        return triggerClickRule(actor, pet, "petting", triggers.petting());
+        return false;
+    }
+
+    private record Builtin(String id, int priority, java.util.function.Predicate<Context> operation)
+            implements PetInteractionHandler {
+        public boolean handle(Context context) { return operation.test(context); }
+    }
+
+    private static boolean right(PetInteractionHandler.Context c) {
+        return c.type() == PetInteractionHandler.Type.RIGHT_CLICK || c.type() == PetInteractionHandler.Type.SNEAK_RIGHT_CLICK;
+    }
+
+    private ActionTriggers.InteractionTriggers triggers() {
+        return manager.actionCoordinator().triggers().interaction();
+    }
+
+    private boolean routeClick(PetInteractionHandler.Context c) {
+        var pet = (ActivePetImpl) c.pet();
+        if (!c.isOwner()) return triggerClickRule(c.actor(), pet, "non_owner", triggers().nonOwner());
+        return switch (c.type()) {
+            case LEFT_CLICK -> triggerClickRule(c.actor(), pet, "left_click", triggers().leftClick());
+            case SNEAK_LEFT_CLICK -> triggerClickRule(c.actor(), pet, "shift_left_click", triggers().shiftLeftClick());
+            default -> false;
+        };
     }
 
     private boolean tryHandleEquip(Player actor, boolean sneaking) {
@@ -136,12 +145,8 @@ public final class PetInteractionRouter {
             return false;
         }
         if (feed.consumeItem() && actor.getGameMode() != GameMode.CREATIVE) {
-            if (hand.getAmount() <= 1) {
-                actor.getInventory().setItemInMainHand(null);
-            } else {
-                hand.setAmount(hand.getAmount() - 1);
-                actor.getInventory().setItemInMainHand(hand);
-            }
+            equipActions.feed(actor, pet, picked, hand);
+            return true;
         }
         pet.playAction(picked);
         return true;
@@ -172,5 +177,11 @@ public final class PetInteractionRouter {
             return attack ? PetInteractionHandler.Type.SNEAK_LEFT_CLICK : PetInteractionHandler.Type.SNEAK_RIGHT_CLICK;
         }
         return attack ? PetInteractionHandler.Type.LEFT_CLICK : PetInteractionHandler.Type.RIGHT_CLICK;
+    }
+
+    private static boolean accepts(Player actor, ActivePetImpl pet, VirtualInteraction event, PetsVisualConfig.HitboxMode mode) {
+        return mode != PetsVisualConfig.HitboxMode.NONE && pet.definition().behavior().interactable()
+                && actor.hasPermission("aetherpets.use")
+                && pet.scene().acceptsInteraction(actor.getUniqueId(), event.entityId());
     }
 }

@@ -32,12 +32,17 @@ final class LedgerCaches {
 
     private final LedgerPersistence persistence;
     private final WriteBehindBatcher<PersistOp> batcher;
-    private final boolean idempotencyWindowComplete;
+    private volatile boolean idempotencyWindowComplete;
+    private final Map<UUID, TransferResult.Committed> pending = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final Cache<UUID, String> namesByUuid = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
     private final Cache<String, UUID> uuidsByLowerName = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
     private final Cache<UUID, Boolean> payBlocked = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
-    private final Cache<UUID, TransferResult> idempotency = Caffeine.newBuilder().maximumSize(IDEMPOTENCY_PRELOAD_LIMIT).expireAfterWrite(Duration.ofHours(6)).build();
+    private final Cache<UUID, TransferResult> idempotency = Caffeine.newBuilder()
+            .maximumSize(IDEMPOTENCY_PRELOAD_LIMIT).expireAfterWrite(Duration.ofHours(6))
+            .evictionListener((key, value, cause) -> {
+                if (cause == com.github.benmanes.caffeine.cache.RemovalCause.SIZE) idempotencyWindowComplete = false;
+            }).build();
     private final Cache<BoardKey, List<EconomyReportService.BalanceRow>> leaderboards = Caffeine.newBuilder().maximumSize(256).expireAfterWrite(Duration.ofSeconds(3)).build();
     private final Cache<CurrencyId, Long> supplies = Caffeine.newBuilder().maximumSize(64).expireAfterWrite(Duration.ofSeconds(3)).build();
 
@@ -48,30 +53,34 @@ final class LedgerCaches {
     }
 
     void cachePref(UUID playerId, boolean blocked) {
-        payBlocked.put(playerId, blocked);
+        payBlocked.asMap().putIfAbsent(playerId, blocked);
     }
 
     boolean isPayBlocked(UUID playerId) {
-        Boolean cached = payBlocked.getIfPresent(playerId);
-        if (cached != null) return cached;
-        LoadedPref pref = persistence.loadPlayerPref(playerId);
-        boolean blocked = pref != null && pref.payBlocked();
-        payBlocked.put(playerId, blocked);
-        return blocked;
+        return payBlocked.get(playerId, this::loadBlocked);
+    }
+
+    private boolean loadBlocked(UUID id) {
+        LoadedPref pref = persistence.loadPlayerPref(id);
+        return pref != null && pref.payBlocked();
     }
 
     boolean togglePayBlocked(UUID playerId, String playerName) {
-        boolean next = !isPayBlocked(playerId);
-        payBlocked.put(playerId, next);
-        cachePlayerName(playerId, playerName);
-        batcher.enqueue(new PrefWrite(playerId, playerName, next, System.currentTimeMillis()));
-        return next;
+        return writePref(playerId, playerName, true);
     }
 
     void recordPlayerName(UUID playerId, String playerName) {
-        if (playerName.equals(namesByUuid.getIfPresent(playerId))) return;
-        cachePlayerName(playerId, playerName);
-        batcher.enqueue(new PrefWrite(playerId, playerName, isPayBlocked(playerId), System.currentTimeMillis()));
+        if (!playerName.equals(namesByUuid.getIfPresent(playerId))) writePref(playerId, playerName, false);
+    }
+
+    private boolean writePref(UUID playerId, String playerName, boolean toggle) {
+        return payBlocked.asMap().compute(playerId, (id, cached) -> {
+            boolean previous = cached == null ? loadBlocked(id) : cached;
+            boolean next = previous != toggle;
+            batcher.enqueue(new PrefWrite(id, playerName, next, System.currentTimeMillis()));
+            cachePlayerName(id, playerName);
+            return next;
+        });
     }
 
     @Nullable UUID findPlayerByName(String playerName) {
@@ -84,7 +93,8 @@ final class LedgerCaches {
     }
 
     @Nullable TransferResult lookupIdempotency(UUID txId) {
-        TransferResult mem = idempotency.getIfPresent(txId);
+        TransferResult mem = pending.get(txId);
+        if (mem == null) mem = idempotency.getIfPresent(txId);
         if (mem instanceof TransferResult.Committed ok) {
             return new TransferResult.Committed(ok.txId(), ok.postBalances(), true);
         }
@@ -97,7 +107,15 @@ final class LedgerCaches {
     }
 
     void rememberCommitted(UUID txId, TransferResult.Committed committed) {
-        idempotency.put(txId, committed);
+        pending.put(txId, committed);
+    }
+
+    void persisted(UUID txId) {
+        var value = pending.get(txId);
+        if (value != null) {
+            idempotency.put(txId, value);
+            pending.remove(txId, value);
+        }
     }
 
     CompletableFuture<List<EconomyReportService.BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) {

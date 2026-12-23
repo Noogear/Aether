@@ -30,7 +30,7 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Thin V3 declarative entry point for {@code AetherEconomy}.
+ * Declarative entry point for {@code AetherEconomy}.
  * Assembles config, Adventure messages, SQLite WAL ledger, Vault bridge, and Brigadier commands
  * exclusively on top of {@code AetherLib} with zero NMS, zero Netty, and zero raw {@code java.sql.*}.
  */
@@ -123,7 +123,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             if (active != null && lane != null && !active.isOnlineLoaded(event.getPlayer().getUniqueId())) {
                 UUID id = event.getPlayer().getUniqueId();
                 String name = event.getPlayer().getName();
-                lane.execute(() -> active.onPlayerJoin(id, name));
+                active.attachIfAbsent(id, name, lane);
             }
         }
 

@@ -5,7 +5,6 @@ import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
-import com.aether.pets.app.pet.ActivePetImpl;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
@@ -13,13 +12,10 @@ import io.papermc.paper.command.brigadier.Commands;
 import io.papermc.paper.command.brigadier.argument.ArgumentTypes;
 import org.bukkit.NamespacedKey;
 import org.bukkit.command.CommandSender;
-import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
-
-import java.util.List;
 
 /**
  * Registers the primary {@code /aetherpets} Brigadier command tree (plus configured aliases and
@@ -39,6 +35,7 @@ public final class PetPlayerCommands {
     public void register(Commands commands) {
         var cmdCfg = support.manager().configHandle().get().core().commands();
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal(cmdCfg.primary())
+                .requires(AetherBrigadier.requirePermission("aetherpets.use"))
                 .executes(ctx -> openDefaultOrHelp(ctx.getSource().getSender()));
         attachSubcommands(root, false);
         LiteralArgumentBuilder<CommandSourceStack> silent = Commands.literal("-s");
@@ -89,11 +86,11 @@ public final class PetPlayerCommands {
                         .suggests(support.suggestToggles())
                         .executes(ctx -> execRandom(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "state"), silent))));
         node.then(Commands.literal("hideothers")
+                .requires(AetherBrigadier.requirePermission("aetherpets.hideothers"))
                 .then(Commands.argument("state", StringArgumentType.word())
                         .suggests(support.suggestToggles())
                         .executes(ctx -> execHideOthers(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "state"), silent))));
         node.then(Commands.literal("mode")
-                .requires(AetherBrigadier.requirePermission(PetCommandSupport.PERM_MODE))
                 .then(Commands.argument("mode", StringArgumentType.word())
                         .suggests(support.suggestModes())
                         .executes(ctx -> execMode(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "mode"), silent))));
@@ -101,7 +98,12 @@ public final class PetPlayerCommands {
 
     private void attachEquipCommands(LiteralArgumentBuilder<CommandSourceStack> node, boolean silent) {
         node.then(Commands.literal("equip")
-                .then(Commands.literal("hand")
+                .then(Commands.literal("claim").executes(ctx -> ctx.getSource().getSender() instanceof Player p
+                        ? support.equipActions().claim(p, silent) : 0))
+                .then(Commands.literal("recover").then(Commands.argument("pet", StringArgumentType.greedyString())
+                        .executes(ctx -> ctx.getSource().getSender() instanceof Player p
+                                && support.equipActions().remove(p, p, StringArgumentType.getString(ctx, "pet"), null, silent) ? 1 : 0)))
+                .then(Commands.literal("hand").requires(AetherBrigadier.requirePermission("aetherpets.equip"))
                         .executes(ctx -> execEquipHand(ctx.getSource().getSender(), null, silent))
                         .then(Commands.argument("slot", StringArgumentType.word())
                                 .suggests(support.suggestSlots())
@@ -115,23 +117,24 @@ public final class PetPlayerCommands {
 
     private void attachActionCommands(LiteralArgumentBuilder<CommandSourceStack> node, boolean silent) {
         node.then(Commands.literal("action")
+                .requires(AetherBrigadier.requirePermission("aetherpets.action"))
                 .then(Commands.literal("stop").executes(ctx -> execActionStop(ctx.getSource().getSender(), silent)))
                 .then(Commands.literal("restore").executes(ctx -> execActionRestore(ctx.getSource().getSender(), silent)))
                 .then(Commands.literal("list")
-                        .executes(ctx -> execActionList(ctx.getSource().getSender(), null, silent))
+                        .executes(ctx -> adminCommands.execActionList(ctx.getSource().getSender(), null, silent))
                         .then(Commands.argument("target", ArgumentTypes.namespacedKey())
                                 .suggests(support.suggestEntities())
-                                .executes(ctx -> execActionList(ctx.getSource().getSender(),
+                                .executes(ctx -> adminCommands.execActionList(ctx.getSource().getSender(),
                                         PetCommandSupport.keyToToken(ctx.getArgument("target", NamespacedKey.class)), silent))))
                 .then(Commands.literal("test")
-                        .requires(AetherBrigadier.requirePermission(PetCommandSupport.PERM_ADMIN))
+                        .requires(AetherBrigadier.requirePermission("aetherpets.test"))
                         .then(Commands.argument("entity", ArgumentTypes.namespacedKey())
                                 .suggests(support.suggestEntities())
-                                .executes(ctx -> execActionTest(ctx.getSource().getSender(),
-                                        PetCommandSupport.keyToToken(ctx.getArgument("entity", NamespacedKey.class)), "all", silent))
+                                .executes(ctx -> support.execActionTest(ctx.getSource().getSender(),
+                                        PetCommandSupport.keyToToken(ctx.getArgument("entity", NamespacedKey.class)), "special", silent))
                                 .then(Commands.argument("action", StringArgumentType.word())
                                         .suggests(support.suggestActions())
-                                        .executes(ctx -> execActionTest(
+                                        .executes(ctx -> support.execActionTest(
                                                 ctx.getSource().getSender(),
                                                 PetCommandSupport.keyToToken(ctx.getArgument("entity", NamespacedKey.class)),
                                                 StringArgumentType.getString(ctx, "action"),
@@ -145,7 +148,9 @@ public final class PetPlayerCommands {
         if (sender instanceof Player p && support.menus().isEnabled()) {
             return support.menus().openDefault(p) ? 1 : 0;
         }
-        return adminCommands.showStatus(sender, false);
+        if (sender.hasPermission("aetherpets.admin")) return adminCommands.showStatus(sender, false);
+        support.send(sender, false, "common.help");
+        return 1;
     }
 
     private int execOpen(CommandSender sender, @Nullable String viewId, boolean silent) {
@@ -179,8 +184,8 @@ public final class PetPlayerCommands {
             support.send(p, silent, "pet.no-permission", TextTags.of("pet", def.id()));
             return 0;
         }
-        support.manager().switchPet(p, def.id());
-        support.send(p, silent, "pet.switched", TextTags.of("pet", def.id(), "pet_name", def.displayName()));
+        support.manager().switchPet(p, def.id()).thenAccept(ok ->
+                support.result(p, silent, ok, "pet.switched", TextTags.of("pet", def.id(), "pet_name", def.displayName())));
         return 1;
     }
 
@@ -190,8 +195,8 @@ public final class PetPlayerCommands {
             return 0;
         }
         boolean next = explicit != null ? explicit : !support.currentEnabled(p);
-        support.manager().setEnabled(p, next);
-        support.send(p, silent, next ? "pet.enabled" : "pet.disabled");
+        support.manager().setEnabled(p, next).thenAccept(ok ->
+                support.result(p, silent, ok, next ? "pet.enabled" : "pet.disabled"));
         return 1;
     }
 
@@ -269,6 +274,10 @@ public final class PetPlayerCommands {
         }
         ItemStack hand = p.getInventory().getItemInMainHand();
         EquipmentSlot slot = rawSlot != null ? support.parseSlot(rawSlot) : null;
+        if (rawSlot != null && slot == null) {
+            support.send(sender, silent, "pet.equip-unsupported");
+            return 0;
+        }
         return support.equipActions().equipItem(p, p, hand, slot, true, silent) ? 1 : 0;
     }
 
@@ -278,6 +287,10 @@ public final class PetPlayerCommands {
             return 0;
         }
         EquipmentSlot slot = rawSlot != null ? support.parseSlot(rawSlot) : null;
+        if (rawSlot != null && slot == null) {
+            support.send(sender, silent, "pet.equip-unsupported");
+            return 0;
+        }
         return support.equipActions().clearEquipment(p, p, slot, silent) ? 1 : 0;
     }
 
@@ -286,26 +299,21 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        ActivePetImpl pet = support.manager().livePet(p.getUniqueId());
+        var pet = support.actionTarget(p);
         if (pet == null) {
             support.send(p, silent, "pet.no-active");
             return 0;
         }
-        PetAction.Result res = pet.playAction(actionId);
-        return switch (res) {
-            case STARTED -> {
-                support.send(p, silent, "action.started", TextTags.of("action", actionId));
-                yield 1;
-            }
-            case BLOCKED -> {
-                support.send(p, silent, "action.blocked", TextTags.of("action", actionId));
-                yield 0;
-            }
-            case NOT_FOUND, UNSUPPORTED -> {
-                support.send(p, silent, "action.not-found", TextTags.of("action", actionId));
-                yield 0;
-            }
-        };
+        pet.playAction(actionId).whenComplete((res, error) -> {
+            String key = error != null ? "common.operation-failed" : switch (res) {
+                case STARTED -> "action.started";
+                case BLOCKED, CANCELLED -> "action.blocked";
+                case NOT_FOUND, UNSUPPORTED -> "action.not-found";
+                default -> "common.operation-failed";
+            };
+            support.send(p, silent, key, TextTags.of("action", actionId));
+        });
+        return 1;
     }
 
     private int execActionStop(CommandSender sender, boolean silent) {
@@ -313,13 +321,13 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        ActivePetImpl pet = support.manager().livePet(p.getUniqueId());
+        var pet = support.actionTarget(p);
         if (pet == null) {
             support.send(p, silent, "pet.no-active");
             return 0;
         }
-        pet.stopAction(PetAction.StopReason.CANCELLED);
-        support.send(p, silent, "action.stopped");
+        pet.stopAction(PetAction.StopReason.CANCELLED).whenComplete((stopped, failure) ->
+                support.result(p, silent, Boolean.TRUE.equals(stopped), "action.stopped"));
         return 1;
     }
 
@@ -333,62 +341,4 @@ public final class PetPlayerCommands {
         return 1;
     }
 
-    private int execActionList(CommandSender sender, @Nullable String targetArg, boolean silent) {
-        EntityType type = resolveListTarget(sender, targetArg);
-        if (type == null) {
-            support.send(sender, silent, "action.test-unsupported", TextTags.of("entity", targetArg != null ? targetArg : "none"));
-            return 0;
-        }
-        var lists = support.manager().actionCoordinator().actionsForEntity(type);
-        String arch = com.aether.pets.app.appearance.EntityCapabilityTable.archetype(type).name();
-        support.send(sender, silent, "action.list-header", TextTags.of("entity", type.name(), "archetype", arch));
-        support.send(sender, silent, "action.list-line", TextTags.of("label", "Species", "items", joinOrNone(lists.speciesActions())));
-        support.send(sender, silent, "action.list-line", TextTags.of("label", "General", "items", joinOrNone(lists.generalActions())));
-        support.send(sender, silent, "action.list-footer");
-        return 1;
-    }
-
-    private int execActionTest(CommandSender sender, String entityRaw, String actionOrAll, boolean silent) {
-        Player p = support.requirePlayer(sender, silent);
-        if (p == null) {
-            return 0;
-        }
-        var spec = PetCommandSupport.parseEntitySpec(entityRaw);
-        if (spec == null || !spec.type().isSpawnable()) {
-            support.send(p, silent, "action.test-unsupported", TextTags.of("entity", entityRaw));
-            return 0;
-        }
-        int count = support.manager().previewController().startPreview(p, spec.type(), spec.baby(), actionOrAll);
-        if ("all".equalsIgnoreCase(actionOrAll)) {
-            support.send(p, silent, "action.test-showcase",
-                    TextTags.of("entity", spec.type().name(), "count", Integer.toString(count)));
-        } else {
-            String cmd = support.manager().configHandle().get().core().commands().primary();
-            support.send(p, silent, "action.test-started",
-                    TextTags.of("entity", spec.type().name(), "action", actionOrAll, "command", cmd));
-        }
-        return 1;
-    }
-
-    private @Nullable EntityType resolveListTarget(CommandSender sender, @Nullable String targetArg) {
-        if (targetArg != null) {
-            var spec = PetCommandSupport.parseEntitySpec(targetArg);
-            return spec != null ? spec.type() : null;
-        }
-        if (sender instanceof Player p) {
-            EntityType prev = support.manager().previewController().previewEntityType(p.getUniqueId());
-            if (prev != null) {
-                return prev;
-            }
-            var active = support.manager().activePet(p.getUniqueId()).orElse(null);
-            if (active != null) {
-                return active.definition().appearance().entityType();
-            }
-        }
-        return null;
-    }
-
-    private static String joinOrNone(List<String> items) {
-        return items.isEmpty() ? "-" : String.join(", ", items);
-    }
 }

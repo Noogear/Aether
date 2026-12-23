@@ -19,6 +19,11 @@ database:
   file: "data/pets.db"
   pool-size: 4
   busy-timeout-ms: 5000
+  # 修改表名需要重启。使用新表名会从空表开始，不会复制数据。
+  tables:
+    users: aether_pet_profiles
+    equipment: aether_pet_loadouts
+    operations: aether_pet_transfers
 
 settings:
   default-pet: "allay"
@@ -73,7 +78,7 @@ movement:
 
 perch:
   head-scale-multiplier: 0.85
-  hide-from-owner-first-person: false
+  hide-from-owner: false
   shoulder-offsets:
     display-x: 0.42
     display-y: -0.32

@@ -290,4 +290,22 @@ public sealed interface SceneSpec permits
     private static Map<EquipmentSlot, ItemStack> copyEquipment(Map<EquipmentSlot, ItemStack> source) {
         return source.isEmpty() ? Map.of() : Map.copyOf(source);
     }
+
+    /** Prepares an immutable frame, preserving the payload, anchor and display styling. */
+    default SceneSpec animatedDisplay(float scale, float y, float w, int ticks) {
+        DisplayTransform base = switch (this) {
+            case ItemNode item -> item.transform();
+            case BlockNode block -> block.transform();
+            case TextNode text -> text.transform();
+            default -> throw new IllegalArgumentException("Expected display node");
+        };
+        var pose = new DisplayTransform(base.localOffset(), base.translation(), new Vector3f(scale),
+                new Quaternionf(0, y, 0, w), base.billboard(), base.viewRange(), ticks, base.posRotInterpolationTicks());
+        return switch (this) {
+            case ItemNode item -> new ItemNode(item.item(), item.displayTransform(), pose, item.displayStyle());
+            case BlockNode block -> new BlockNode(block.blockData(), pose, block.displayStyle());
+            case TextNode text -> new TextNode(text.text(), pose, text.style(), text.displayStyle());
+            default -> throw new IllegalArgumentException("Expected display node");
+        };
+    }
 }

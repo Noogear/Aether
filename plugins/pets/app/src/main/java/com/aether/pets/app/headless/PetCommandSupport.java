@@ -3,6 +3,7 @@ package com.aether.pets.app.headless;
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
+import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.api.PetUserData;
@@ -13,7 +14,6 @@ import com.aether.pets.app.pet.PetNametagController;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
 import org.bukkit.command.CommandSender;
@@ -49,29 +49,32 @@ public final class PetCommandSupport {
     private static final List<String> SPAWNABLE_ENTITIES = buildSpawnableEntities();
 
     private final PetManagerImpl manager;
-    private final MessageCatalog messages;
     private final PetMenuCoordinator menus;
     private final PetEquipmentActions equipActions;
 
     public PetCommandSupport(
-            PetManagerImpl manager, MessageCatalog messages,
+            PetManagerImpl manager,
             PetMenuCoordinator menus, PetEquipmentActions equipActions
     ) {
         this.manager = manager;
-        this.messages = messages;
         this.menus = menus;
         this.equipActions = equipActions;
     }
 
     PetManagerImpl manager() { return manager; }
-    MessageCatalog messages() { return messages; }
+    MessageCatalog messages() { return manager.messages(); }
     PetMenuCoordinator menus() { return menus; }
     PetEquipmentActions equipActions() { return equipActions; }
 
     void send(CommandSender sender, boolean silent, String key, TagResolver... tags) {
         if (!silent) {
-            messages.send(sender, key, tags);
+            feedback(manager, sender, () -> manager.messages().send(sender, key, tags));
         }
+    }
+
+    void result(CommandSender sender, boolean silent, boolean ok, String key, TagResolver... tags) {
+        if (ok) send(sender, silent, key, tags);
+        else send(sender, silent, "common.operation-failed");
     }
 
     @Nullable Player requirePlayer(CommandSender sender, boolean silent) {
@@ -97,6 +100,10 @@ public final class PetCommandSupport {
             return true;
         }
         var nickCfg = manager.configHandle().get().core().nickname();
+        if (rawName.indexOf('<') >= 0 && (!nickCfg.allowMiniMessage() || !target.hasPermission("aetherpets.rename.color"))) {
+            send(feedback, silent, "common.no-permission");
+            return false;
+        }
         if (!adminBypass && nickCfg.cooldownSeconds() > 0) {
             long remMs = manager.cooldowns().remainingMillis(target.getUniqueId(), RENAME_COOLDOWN_KEY);
             if (remMs > 0L) {
@@ -141,7 +148,7 @@ public final class PetCommandSupport {
     }
 
     String localizedMode(PetMode mode) {
-        return PlainTextComponentSerializer.plainText().serialize(messages.render("mode." + mode.id()));
+        return manager.messages().plain("mode." + mode.id());
     }
 
     private static final Map<String, Boolean> TOGGLE_TOKENS = Map.ofEntries(
@@ -182,8 +189,7 @@ public final class PetCommandSupport {
     }
 
     PetMode currentMode(Player target) {
-        return manager.userData(target.getUniqueId()).map(PetUserData::mode)
-                .orElse(manager.configHandle().get().core().settings().defaultMode());
+        return manager.effectiveMode(target.getUniqueId());
     }
 
     /** Converts a Brigadier {@link NamespacedKey} back to a bare key for default-namespace inputs. */
@@ -291,5 +297,75 @@ public final class PetCommandSupport {
         out.addAll(list.generalActions());
         out.add("all");
         return out;
+    }
+
+    int execActionTest(CommandSender sender, String entityRaw, String actionOrAll, boolean silent) {
+        Player p = requirePlayer(sender, silent);
+        if (p == null) {
+            return 0;
+        }
+        var spec = PetCommandSupport.parseEntitySpec(entityRaw);
+        if (spec == null || !spec.type().isSpawnable()) {
+            send(p, silent, "action.test-unsupported", TextTags.of("entity", entityRaw));
+            return 0;
+        }
+        int count = manager().previewController().startPreview(p, spec.type(), spec.baby(), actionOrAll);
+        if (count == 0) {
+            send(p, silent, "action.not-found", TextTags.of("action", actionOrAll));
+            return 0;
+        }
+        if ("all".equalsIgnoreCase(actionOrAll) || "special".equalsIgnoreCase(actionOrAll)) {
+            send(p, silent, "action.test-showcase",
+                    TextTags.of("entity", spec.type().name(), "count", Integer.toString(count)));
+        } else {
+            String cmd = manager().configHandle().get().core().commands().primary();
+            send(p, silent, "action.test-started",
+                    TextTags.of("entity", spec.type().name(), "action", actionOrAll, "command", cmd));
+        }
+        return 1;
+    }
+
+    void diagnostics(CommandSender sender) {
+        sender.sendMessage(manager.diagnostics());
+        manager.sampleDiagnostics().thenAccept(sample -> {
+            if (sample.isEmpty()) return;
+            feedback(manager, sender, () -> sample.forEach((pet, state) ->
+                    messages().send(sender, "info.line", TextTags.of("key", pet.ownerUuid() + "/" + pet.definition().id(),
+                            "value", state.display() + " " + state.navigation() + " viewers=" + state.observers().size()))));
+        });
+    }
+
+    static void feedback(PetManagerImpl manager, CommandSender sender, Runnable task) {
+        var scheduler = manager.plugin().scheduler();
+        if (sender instanceof org.bukkit.entity.Entity entity) scheduler.runOnEntity(entity, task, null);
+        else if (sender instanceof org.bukkit.command.BlockCommandSender command) {
+            var block = command.getBlock();
+            scheduler.runAtBlock(block.getWorld(), block.getX(), block.getZ(), task);
+        } else scheduler.runGlobal(task);
+    }
+
+    @Nullable ActivePet actionTarget(Player player) {
+        var id = player.getUniqueId();
+        var preview = manager.previewController().target(id);
+        return preview != null ? preview : manager.livePet(id);
+    }
+
+    int onTarget(CommandSender sender, String name, boolean silent, java.util.function.Consumer<Player> operation) {
+        var target = findOnlineTarget(sender, name, silent);
+        if (target == null) return 0;
+        Runnable failed = () -> send(sender, silent, "common.operation-failed");
+        manager.plugin().scheduler().runOnEntity(target, () -> {
+            if (manager.closed() || !target.isOnline() || manager.userStore().getOnline(target.getUniqueId()) == null) {
+                failed.run();
+                return;
+            }
+            try {
+                operation.accept(target);
+            } catch (RuntimeException failure) {
+                manager.plugin().getSLF4JLogger().error("Pet command failed for {}", name, failure);
+                failed.run();
+            }
+        }, failed);
+        return 1;
     }
 }

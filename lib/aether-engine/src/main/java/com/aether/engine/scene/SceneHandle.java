@@ -33,7 +33,13 @@ public interface SceneHandle extends AutoCloseable {
 
     int[] entityIds();
 
+    /** Validates an interaction against the current viewer and node visibility. */
+    boolean acceptsInteraction(java.util.UUID viewer, int entityId);
+
     int viewerCount();
+
+    /** Copies the current viewer ids for diagnostics and cold queries. */
+    java.util.Set<java.util.UUID> viewerIds();
 
     boolean isAlive();
 

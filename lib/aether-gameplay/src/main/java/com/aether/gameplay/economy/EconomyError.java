@@ -8,5 +8,6 @@ public enum EconomyError {
     INVALID_AMOUNT,
     PAY_BLOCKED,
     IDEMPOTENCY_CONFLICT,
+    STORAGE_BUSY,
     ROUTING_REJECTED
 }

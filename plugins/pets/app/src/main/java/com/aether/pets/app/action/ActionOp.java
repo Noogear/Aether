@@ -1,5 +1,11 @@
 package com.aether.pets.app.action;
 
+import com.aether.engine.item.ItemSpec;
+import org.bukkit.entity.Display;
+import static com.aether.pets.app.action.ActionMotionParser.parseFloat;
+import static com.aether.pets.app.action.ActionMotionParser.parseInt;
+import static com.aether.pets.app.action.ActionMotionParser.parseDouble;
+import static com.aether.pets.app.action.ActionMotionParser.parseSoundKey;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 import com.aether.engine.particle.ParticleFx;
@@ -8,7 +14,6 @@ import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.SpeciesTraitCatalog;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
-import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Pose;
@@ -63,46 +68,21 @@ public sealed interface ActionOp permits
     record AnimOp(SceneAction action) implements ActionOp {}
 
     /** Temporarily overrides or clears an entity equipment slot during an action. */
-    record EquipOp(EquipmentSlot slot, @Nullable Material material, @Nullable String customItemId) implements ActionOp {}
+    record EquipOp(EquipmentSlot slot, @Nullable ItemSpec item) implements ActionOp {}
 
     /** Sets Euler rotation degrees on one ArmorStand limb joint. */
     record LimbOp(LimbPart part, float x, float y, float z) implements ActionOp {}
 
+    /** Quaternion used by precompiled display operations. */
+    record Rotation(float x, float y, float z, float w) {}
+
     /** Temporarily applies or resets scale, quaternion rotation, and interpolation ticks on Display nodes. */
     record DisplayOp(
             float sx, float sy, float sz,
-            float rx, float ry, float rz, float rw,
+            Rotation rotation,
             int interpolationTicks, boolean reset
     ) implements ActionOp {}
 
-    /** Shared parser helper converting Adventure sound keys without throwing. */
-    static @Nullable Key parseSoundKey(@Nullable String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String norm = raw.strip().toLowerCase(Locale.ROOT);
-        int colon = norm.indexOf(':');
-        String ns = colon > 0 ? norm.substring(0, colon) : "minecraft";
-        String val = colon > 0 ? norm.substring(colon + 1) : norm;
-        return (Key.parseableNamespace(ns) && Key.parseableValue(val)) ? Key.key(ns, val) : null;
-    }
-
-    /** Parses {@code "key;volume;pitch"} feedback specs into an Adventure {@link Sound}. */
-    static @Nullable Sound parseCompactSound(@Nullable String spec) {
-        if (spec == null || spec.isBlank()) {
-            return null;
-        }
-        String[] parts = spec.split(";");
-        Key key = parseSoundKey(parts[0]);
-        if (key == null) {
-            return null;
-        }
-        float vol = parts.length >= 2 ? parseFloat(parts[1], 0.75F) : 0.75F;
-        float pitch = parts.length >= 3 ? parseFloat(parts[2], 1.0F) : 1.0F;
-        return vol <= 0.0F ? null : Sound.sound(key, Sound.Source.NEUTRAL, vol, Math.max(0.1F, Math.min(2.0F, pitch)));
-    }
-
-    /** Resolves a Bukkit {@link Particle} by enum or vanilla key name across offline unit tests and Paper. */
     static @Nullable Particle resolveParticle(@Nullable String rawName) {
         return CompilerTables.resolveParticle(rawName);
     }
@@ -131,35 +111,6 @@ public sealed interface ActionOp permits
 
     /** Bundled compilation context passed into verb parser handlers. */
     record ParseCtx(String actionId, String path, SourceSpan span, ActionTriggers.GlobalSettings global, ConfigDiagnostics diag) {}
-
-    private static float parseFloat(String raw, float fallback) {
-        try {
-            return Float.parseFloat(raw.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
-    }
-
-    private static int parseInt(String raw, int fallback) {
-        try {
-            return Integer.parseInt(raw.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
-    }
-
-    private static double parseDouble(String raw, double fallback) {
-        try {
-            return Double.parseDouble(raw.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
-    }
-
-    @FunctionalInterface
-    interface VerbParser {
-        @Nullable ActionOp parse(String[] tokens, ParseCtx ctx);
-    }
 
     /** Immutable static lookup tables shared by {@link ActionOp#compileLine}. */
     final class CompilerTables {
@@ -265,7 +216,7 @@ public sealed interface ActionOp permits
             }
             int scaled = Math.max(1, Math.round(cs[0] * ctx.global().particleCountScale()));
             return new ParticleOp(ParticleFx.ParticleSpec.of(particle),
-                    new ParticleFx.BurstStyle(scaled, cs[1], cs[1], cs[1], 0.02F), vec[0], vec[1], vec[2]);
+                    new ParticleFx.BurstStyle(scaled, cs[1], cs[1], cs[1], ctx.global().particleSpeed()), vec[0], vec[1], vec[2]);
         }
 
         private static void parseParticleArg(String arg, double[] vec, float[] cs) {
@@ -352,17 +303,14 @@ public sealed interface ActionOp permits
             }
             String token = t[2].trim();
             if ("clear".equalsIgnoreCase(token)) {
-                return new EquipOp(slot, null, null);
+                return new EquipOp(slot, null);
             }
-            if (token.indexOf(':') >= 0) {
-                return new EquipOp(slot, null, token);
-            }
-            Material mat = Material.matchMaterial(token);
-            if (mat == null) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown equip material '" + token + "'");
+            try {
+                return new EquipOp(slot, ItemSpec.fromToken(token));
+            } catch (IllegalArgumentException invalid) {
+                ctx.diag().error(ctx.span(), ctx.path(), invalid.getMessage());
                 return null;
             }
-            return new EquipOp(slot, mat, null);
         }
 
         private static @Nullable ActionOp parseLimb(String[] t, ParseCtx ctx) {
@@ -396,7 +344,7 @@ public sealed interface ActionOp permits
                     parseDisplayVec(arg, sr);
                 }
             }
-            return new DisplayOp(sr[0], sr[1], sr[2], sr[3], sr[4], sr[5], sr[6], interp, reset);
+            return new DisplayOp(sr[0], sr[1], sr[2], new Rotation(sr[3], sr[4], sr[5], sr[6]), interp, reset);
         }
 
         private static void parseDisplayVec(String arg, float[] sr) {
@@ -415,5 +363,14 @@ public sealed interface ActionOp permits
                 }
             }
         }
+    }
+
+    @FunctionalInterface
+    interface VerbParser {
+        @Nullable ActionOp parse(String[] tokens, ParseCtx ctx);
+    }
+
+    static @Nullable Sound parseCompactSound(@Nullable String value) {
+        return ActionMotionParser.parseCompactSound(value);
     }
 }

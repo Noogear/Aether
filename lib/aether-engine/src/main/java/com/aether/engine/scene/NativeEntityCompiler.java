@@ -104,9 +104,11 @@ final class NativeEntityCompiler {
             return CompletableFuture.completedFuture(compileBatchSync(templateWorld, snapshot));
         }
         CompletableFuture<List<EntityStatePatch>> future = new CompletableFuture<>();
-        scheduler.runGlobal(() -> {
+        // A fresh virtual prototype lives at the origin until configured. Folia checks its region on Bukkit access.
+        World world = templateWorld != null ? templateWorld : ((ServerLevel) resolveTemplateLevel(null)).getWorld();
+        scheduler.runAtChunk(world, 0, 0, () -> {
             try {
-                future.complete(compileBatchSync(templateWorld, snapshot));
+                future.complete(compileBatchSync(world, snapshot));
             } catch (Throwable failure) {
                 future.completeExceptionally(failure);
                 if (failure instanceof Error err) throw err;

@@ -11,11 +11,14 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Single-threaded engine frame loop backed by a dedicated {@link ShardThread} ({@link FastThreadLocalThread}).
@@ -49,6 +52,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
     /** Array-backed JCTools MPSC queue provided natively by Netty. */
     private final Queue<Runnable> queue = PlatformDependent.newMpscQueue();
     private final Consumer<Throwable> errorHandler;
+    private final CompletableFuture<Void> stopped = new CompletableFuture<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicBoolean parked = new AtomicBoolean(false);
@@ -84,7 +88,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
     public void setFrameEndHook(@Nullable Runnable hook) { this.frameEndHook = hook; }
     public int registeredTickCount() { return ticker.publishedCount(); }
 
-    public void start() {
+    public synchronized void start() {
         if (closed.get() || !running.compareAndSet(false, true)) return;
         ShardThread thread = new ShardThread(this, this::runLoop, name);
         this.worker = thread;
@@ -122,8 +126,37 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         enqueueInternal(command);
     }
 
+    /** Admits lifecycle work atomically with shutdown. Ordinary frame submissions stay lock-free. */
+    public synchronized boolean tryExecute(Runnable task) {
+        if (!running.get()) return false;
+        enqueueInternal(task);
+        return true;
+    }
+
+    /** Runs cleanup on the shard, or after the final drain if shutdown has already started. */
+    public void dispose(Runnable cleanup) {
+        if (tryExecute(cleanup)) return;
+        if (worker == null) cleanup.run();
+        else stopped.thenRun(() -> runTaskSafely(cleanup));
+    }
+
+    /** Queues an ordered request, including calls made from an event callback on this shard. */
+    public <T> CompletableFuture<T> submit(Supplier<T> action, long timeout, TimeUnit unit) {
+        var result = new CompletableFuture<T>();
+        if (!tryExecute(() -> {
+            if (result.isDone()) return;
+            try {
+                result.complete(action.get());
+            } catch (Throwable failure) {
+                result.completeExceptionally(failure);
+                if (failure instanceof Error fatal) throw fatal;
+            }
+        })) result.completeExceptionally(new RejectedExecutionException(name + " is stopped"));
+        return result.orTimeout(timeout, unit);
+    }
+
     @Override
-    public void close() {
+    public synchronized void close() {
         closed.set(true);
         if (!running.compareAndSet(true, false)) return;
         ShardThread t = worker;
@@ -175,6 +208,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         } finally {
             running.set(false);
             ticker.clear();
+            stopped.complete(null);
             FastThreadLocal.removeAll();
         }
     }

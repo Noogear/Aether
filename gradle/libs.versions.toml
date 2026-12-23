@@ -32,6 +32,7 @@ junitPlatform = "1.11.4"
 jmh = "1.37"
 
 [libraries]
+pathetic = { module = "de.bsommerfeld.pathetic:engine", version = "5.5.2" }
 # Paper & server-provided libraries
 paper-api = { module = "io.papermc.paper:paper-api", version.ref = "paper" }
 fastutil = { module = "it.unimi.dsi:fastutil", version.ref = "fastutil" }

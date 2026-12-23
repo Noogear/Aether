@@ -53,6 +53,9 @@ public final class SceneEngine implements AutoCloseable {
     private final ProtocolIngress ingress;
     private final ExternalMountAccess externalMounts;
     private final SpatialTrackAccess spatial;
+    /** Defers the first viewer scan until the caller installs the final visibility filter. */
+    public static final Predicate<Player> INITIALLY_HIDDEN = ignored -> false;
+
     private final SceneTracker tracker;
     private final AtomicInteger nextVirtualEntityId = new AtomicInteger(VIRTUAL_ID_MIN | VIRTUAL_ID_MASK);
     private final ToIntFunction<World> entityIdAllocator;
@@ -108,6 +111,13 @@ public final class SceneEngine implements AutoCloseable {
             List<SceneSpec> nodeList, double viewRadiusBlocks,
             @Nullable Predicate<Player> visibilityFilter
     ) {
+        return spawnOwned(null, world, x, y, z, yaw, pitch, nodeList, viewRadiusBlocks, visibilityFilter);
+    }
+
+    /** Pins scene updates to the given owner even when construction occurs on an entity thread. */
+    public SceneHandle spawnOwned(@Nullable UUID owner, World world, double x, double y, double z,
+                                  float yaw, float pitch, List<SceneSpec> nodeList, double viewRadiusBlocks,
+                                  @Nullable Predicate<Player> visibilityFilter) {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(nodeList, "nodeList");
         if (nodeList.isEmpty()) {
@@ -117,16 +127,21 @@ public final class SceneEngine implements AutoCloseable {
         SceneSpec[] nodes = nodeList.toArray(SceneSpec[]::new);
         int[] entityIds = allocateEntityIds(world, nodes);
         ManagedScene scene = new ManagedScene(
-                this, spatial.eventLoops().currentShard(), world,
+                this, owner == null ? spatial.eventLoops().currentShard() : spatial.eventLoops().shardFor(owner), world,
                 new SceneAnchorState(x, y, z, yaw, pitch), entityIds, nodes, clampedRadius
         );
         if (visibilityFilter != null) scene.viewers().setFilter(visibilityFilter);
         activeScenes.add(scene);
         tracker.addScene(scene);
+        if (visibilityFilter == INITIALLY_HIDDEN) return scene;
         long topo = spatial.topologyVersion();
         spawnToNearbyViewers(scene, clampedRadius);
         scene.viewers().markSynced(scene.x(), scene.z(), topo);
         return scene;
+    }
+
+    public void refreshViewer(UUID playerId) {
+        tracker.refreshViewer(playerId);
     }
 
     public int activeSceneCount() { return activeScenes.size(); }
@@ -212,7 +227,7 @@ public final class SceneEngine implements AutoCloseable {
         List<ManagedScene.ViewerEntry> drained = scene.viewers().drainAll();
         if (drained.isEmpty()) return;
         for (ManagedScene.ViewerEntry entry : drained) {
-            tracker.unrecordVisibleScene(entry.playerId(), scene);
+            tracker.unrecordVisibleScene(entry, scene);
         }
         delivery.broadcastSingle(drained, new ClientboundRemoveEntitiesPacket(scene.rawEntityIds()), false);
     }
@@ -229,8 +244,8 @@ public final class SceneEngine implements AutoCloseable {
                 if (survivingOut != null) survivingOut.add(entry);
                 continue;
             }
-            if (viewers.remove(entry.playerId())) {
-                tracker.unrecordVisibleScene(entry.playerId(), scene);
+            if (viewers.remove(entry.playerId(), entry)) {
+                tracker.unrecordVisibleScene(entry, scene);
                 if (removed == null) removed = new ArrayList<>(4);
                 removed.add(entry);
             }
@@ -280,10 +295,7 @@ public final class SceneEngine implements AutoCloseable {
         if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, pz)) return;
         if (delivery.isReady(player, hintedConn)) {
             ManagedScene.ViewerEntry added = scene.tryAddViewer(pid, player, hintedConn, true);
-            if (added != null) {
-                tracker.recordVisibleScene(pid, scene);
-                targets.add(added);
-            }
+            if (added != null && tracker.recordVisibleScene(added, scene)) targets.add(added);
         }
     }
 

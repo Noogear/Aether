@@ -120,8 +120,9 @@ final class AetherPetsPhase1Test {
 
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("pets-test-io", 4);
              DatabasePool pool = new DatabasePool(DatabaseConfig.sqlite(dbFile, PetsConfig.DEFAULT_POOL_NAME), io)) {
-            PetDatabaseCodec.migrate(pool);
-            PetDatabaseCodec.migrate(pool); // idempotent
+            var schema = new PetDatabaseCodec(pool, () -> cfg.core().settings());
+            schema.migrate();
+            schema.migrate();
             PetDatabaseCodec codec = new PetDatabaseCodec(pool, () -> cfg.core().settings());
             try (PlayerDataStore<PetUserData> store = new PlayerDataStore<>(
                     codec, io, PlayerDataStore.Options.DEFAULT, ex -> {
@@ -147,6 +148,7 @@ final class AetherPetsPhase1Test {
                 assertTrue(initial.customEquipment().isEmpty());
                 assertEquals(Map.of("helmet", "BASE64_HELM"), updated.equipmentForPet("wolf"));
 
+                codec.transfers().commit(initial, updated, null).get(5, TimeUnit.SECONDS);
                 store.releasePlayer(playerId);
                 store.flushAsync().get(5, TimeUnit.SECONDS);
             }
@@ -222,5 +224,25 @@ final class AetherPetsPhase1Test {
         guard.assertNoMethodCall("org.bukkit.Server", "getScheduler");
         guard.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
         guard.assertNoMethodCall("org.bukkit.inventory.ItemStack", "getItemMeta");
+    }
+
+    @Test
+    void configuredTablesAreUsedByTheDatabaseCodec(@TempDir Path dir) throws Exception {
+        try (var stream = AetherPetsPlugin.class.getResourceAsStream("/config.yml")) {
+            var yaml = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                    .replace("aether_pet_profiles", "accounts_one")
+                    .replace("aether_pet_loadouts", "items_one")
+                    .replace("aether_pet_transfers", "audit_one");
+            var cfg = PetsConfig.codec(dir).decodeOrThrow(YamlLoader.parseString(yaml));
+            assertEquals(List.of("accounts_one", "items_one", "audit_one"), PetsConfig.tableNames(cfg.database().tables()));
+            try (var io = new BackgroundIoExecutor("tables", 1); var pool = new DatabasePool(cfg.database(), io)) {
+                var codec = new PetDatabaseCodec(pool, () -> cfg.core().settings());
+                codec.migrate();
+                assertEquals(cfg.database().tables(), pool.tables());
+                var data = codec.createDefault(UUID.randomUUID(), "Test");
+                codec.saveBatch(List.of(new com.aether.gameplay.player.PlayerDataCodec.DirtyEntry<>(data.uuid(), data)));
+                assertEquals(data, codec.load(data.uuid()));
+            }
+        }
     }
 }

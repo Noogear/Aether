@@ -132,7 +132,7 @@ final class ManagedScene implements SceneHandle {
     @Override public void updateNode(int index, SceneSpec nextSpec) { updateAndAct(index, nextSpec, NO_ACTIONS); }
     @Override
     public boolean isNodeVisible(int index) {
-        checkNodeIndex(index);
+        java.util.Objects.checkIndex(index, nodes.length());
         return !layout.isHidden(index);
     }
     @Override
@@ -344,19 +344,19 @@ final class ManagedScene implements SceneHandle {
 
     private boolean ensureLiveNode(int index) {
         if (!alive.get()) return false;
-        checkNodeIndex(index);
+        java.util.Objects.checkIndex(index, nodes.length());
         return true;
-    }
-
-    private void checkNodeIndex(int index) {
-        if (index < 0 || index >= nodes.length()) {
-            throw new IndexOutOfBoundsException("Node index " + index + " out of bounds for " + nodes.length());
-        }
     }
 
     private void updateInteractionRoute(int entityId, @Nullable Consumer<VirtualInteraction> prev, @Nullable Consumer<VirtualInteraction> next) {
         if (prev == next) return;
         if (next != null) engine.ingress().registerEntity(entityId, next);
         else engine.ingress().unregisterEntity(entityId);
+    }
+
+    @Override public java.util.Set<java.util.UUID> viewerIds() { return viewerState.ids(); }
+
+    @Override public boolean acceptsInteraction(UUID viewer, int entityId) {
+        return viewerState.contains(viewer) && layout.isVisibleEntity(entityIds, entityId);
     }
 }

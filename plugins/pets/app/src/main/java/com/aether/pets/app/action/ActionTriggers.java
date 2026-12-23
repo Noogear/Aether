@@ -4,10 +4,9 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
-import com.aether.core.contract.ZeroAlloc;
 import com.aether.engine.item.ItemMatcher;
 import com.aether.pets.app.appearance.PetTemplateLoader;
-import org.bukkit.Material;
+import com.aether.pets.app.config.WeightedPool;
 import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
@@ -39,108 +38,11 @@ public record ActionTriggers(
     /** Continuous owner posture/movement states driving sustained pet reactions. */
     public enum SustainedKind { SLEEP, GLIDE, SWIM, SPRINT, SNEAK, RIDE }
 
-    /** Weighted random pool of action IDs decoded from single strings or {@code "id:weight"} lists. */
-    public static final class WeightedPool {
-        public static final WeightedPool EMPTY = new WeightedPool(new String[0], new double[0], 0.0D);
-
-        private final String[] ids;
-        private final double[] cumulative;
-        private final double total;
-
-        private WeightedPool(String[] ids, double[] cumulative, double total) {
-            this.ids = ids;
-            this.cumulative = cumulative;
-            this.total = total;
-        }
-
-        public static WeightedPool ofSingle(@Nullable String id) {
-            return (id == null || id.isBlank()) ? EMPTY : new WeightedPool(new String[]{id.trim().toLowerCase(Locale.ROOT)}, new double[]{1.0D}, 1.0D);
-        }
-
-        public static WeightedPool parseNode(@Nullable YamlNode node) {
-            if (node == null) {
-                return EMPTY;
-            }
-            if (node instanceof YamlNode.Scalar scalar) {
-                return parseList(List.of(scalar.asString()));
-            }
-            if (node instanceof YamlNode.Seq seq) {
-                List<String> items = new ArrayList<>(seq.size());
-                for (int i = 0, n = seq.size(); i < n; i++) {
-                    if (seq.get(i) instanceof YamlNode.Scalar s) {
-                        items.add(s.asString());
-                    }
-                }
-                return parseList(items);
-            }
-            return EMPTY;
-        }
-
-        public static WeightedPool parseList(List<String> rawEntries) {
-            if (rawEntries.isEmpty()) {
-                return EMPTY;
-            }
-            String[] idBuf = new String[rawEntries.size()];
-            double[] cumBuf = new double[rawEntries.size()];
-            int count = 0;
-            double sum = 0.0D;
-            for (String raw : rawEntries) {
-                if (raw == null || raw.isBlank()) {
-                    continue;
-                }
-                String trimmed = raw.trim();
-                int colon = trimmed.lastIndexOf(':');
-                String id = trimmed;
-                double weight = 1.0D;
-                if (colon > 0 && colon < trimmed.length() - 1) {
-                    try {
-                        weight = Double.parseDouble(trimmed.substring(colon + 1).trim());
-                        id = trimmed.substring(0, colon).trim();
-                    } catch (NumberFormatException ignored) {
-                        weight = 1.0D;
-                    }
-                }
-                if (!id.isEmpty() && weight > 0.0D) {
-                    idBuf[count] = id.toLowerCase(Locale.ROOT);
-                    sum += weight;
-                    cumBuf[count] = sum;
-                    count++;
-                }
-            }
-            if (count == 0) {
-                return EMPTY;
-            }
-            return new WeightedPool(java.util.Arrays.copyOf(idBuf, count), java.util.Arrays.copyOf(cumBuf, count), sum);
-        }
-
-        public boolean isEmpty() { return ids.length == 0; }
-        public int size() { return ids.length; }
-
-        /** Selects an action ID proportionally by weight without heap allocation. */
-        @ZeroAlloc
-        public @Nullable String pick(ThreadLocalRandom rng) {
-            int n = ids.length;
-            if (n == 0) {
-                return null;
-            }
-            if (n == 1) {
-                return ids[0];
-            }
-            double target = rng.nextDouble() * total;
-            for (int i = 0; i < n; i++) {
-                if (target <= cumulative[i]) {
-                    return ids[i];
-                }
-            }
-            return ids[n - 1];
-        }
-    }
-
     /** Global sound/particle enable toggles and intensity multipliers. */
     public record GlobalSettings(
-            boolean soundEnabled, float soundVolumeScale, boolean particleEnabled, float particleCountScale
+            boolean soundEnabled, float soundVolumeScale, boolean particleEnabled, float particleCountScale, float particleSpeed
     ) {
-        public static final GlobalSettings DEFAULT = new GlobalSettings(true, 1.0F, true, 1.0F);
+        public static final GlobalSettings DEFAULT = new GlobalSettings(true, 1.0F, true, 1.0F, 0.02F);
     }
 
     /** Automatic owner standstill idle scheduling parameters. */
@@ -174,15 +76,18 @@ public record ActionTriggers(
     }
 
     /** Hold-time rule for a sustained owner state reaction. */
-    public record SustainedRule(boolean enabled, int holdTicks, WeightedPool actions) {
-        public static final SustainedRule DISABLED = new SustainedRule(false, 10, WeightedPool.EMPTY);
+    public record SustainedRule(boolean enabled, int holdTicks, int cooldownTicks, int priority, WeightedPool actions) {
+        public static final SustainedRule DISABLED = new SustainedRule(false, 10, 0, -1, WeightedPool.EMPTY);
     }
 
     /** Threshold and cooldown configuration for one-shot impulse reactions. */
     public record ImpulseRule(
-            boolean enabled, double threshold, int windowTicks, int cooldownTicks, boolean flag, WeightedPool actions
+            boolean enabled, double threshold, int windowTicks, int cooldownTicks, boolean flag, int priority, WeightedPool actions
     ) {
-        public static final ImpulseRule DISABLED = new ImpulseRule(false, 0.0D, 18, 30, false, WeightedPool.EMPTY);
+        public static final ImpulseRule DISABLED = new ImpulseRule(false, 0.0D, 18, 30, false, -1, WeightedPool.EMPTY);
+
+        public boolean acceptsDamage(double damage) { return enabled && damage >= threshold; }
+        public boolean acceptsAttack(boolean swing) { return enabled && (!swing || flag); }
     }
 
     /** Impulse trigger rules covering hurt, attack, consume, jump, nod, and shake. */
@@ -201,6 +106,10 @@ public record ActionTriggers(
             boolean enabled, Map<SustainedKind, SustainedRule> sustained, ImpulseRules impulses
     ) {
         public static final ReactionsConfig DEFAULT = new ReactionsConfig(true, Map.of(), ImpulseRules.DEFAULT);
+
+        public ImpulseRules activeImpulses() {
+            return enabled ? impulses : ImpulseRules.DEFAULT;
+        }
 
         public SustainedRule sustained(SustainedKind kind) {
             return sustained.getOrDefault(kind, SustainedRule.DISABLED);
@@ -246,7 +155,7 @@ public record ActionTriggers(
                 r.opt("sound-enabled", YamlCodec.BOOL, true),
                 r.opt("sound-volume-scale", YamlCodec.floatRange(0.0F, 4.0F), 1.0F),
                 r.opt("particle-enabled", YamlCodec.BOOL, true),
-                r.opt("particle-count-scale", YamlCodec.floatRange(0.0F, 5.0F), 1.0F)
+                r.opt("particle-count-scale", YamlCodec.floatRange(0.0F, 5.0F), 1.0F), 0.02F
         );
         r.warnUnknownKeys();
         return out;
@@ -301,22 +210,7 @@ public record ActionTriggers(
         WeightedPool pool = WeightedPool.parseNode(r.node("actions"));
         List<String> rawItems = r.opt("items", YamlCodec.STRING_LIST, List.of());
         r.warnUnknownKeys();
-        return new FeedTrigger(enabled, cd, consume, pool, compileFoodMatcher(rawItems.isEmpty() ? DEFAULT_FOODS : rawItems));
-    }
-
-    private static @Nullable ItemMatcher compileFoodMatcher(List<String> tokens) {
-        List<ItemMatcher> list = new ArrayList<>(tokens.size());
-        for (String raw : tokens) {
-            Material mat = Material.matchMaterial(raw.trim());
-            if (mat != null) {
-                list.add(ItemMatcher.material(mat));
-            }
-        }
-        return switch (list.size()) {
-            case 0 -> null;
-            case 1 -> list.getFirst();
-            default -> ItemMatcher.anyOf(list.toArray(ItemMatcher[]::new));
-        };
+        return new FeedTrigger(enabled, cd, consume, pool, ItemMatcher.fromTokens(rawItems.isEmpty() ? DEFAULT_FOODS : rawItems, null));
     }
 
     private static ReactionsConfig decodeReactions(YamlNode.@Nullable Mapping node, ConfigDiagnostics diag) {
@@ -340,6 +234,8 @@ public record ActionTriggers(
                 map.put(kind, new SustainedRule(
                         r.opt("enabled", YamlCodec.BOOL, true),
                         r.opt("hold-ticks", YamlCodec.intRange(1, 200), 10),
+                        r.opt("cooldown-ticks", YamlCodec.intRange(0, 1200), 0),
+                        r.opt("priority", YamlCodec.intRange(0, 1000), -1),
                         WeightedPool.parseNode(r.node("actions"))
                 ));
                 r.warnUnknownKeys();
@@ -377,7 +273,7 @@ public record ActionTriggers(
         int cd = r.opt("cooldown-ticks", YamlCodec.intRange(0, 1_200), defaultCd);
         WeightedPool actions = WeightedPool.parseNode(r.node("actions"));
         r.warnUnknownKeys();
-        return new ImpulseRule(enabled, threshold, window, cd, flag, actions);
+        return new ImpulseRule(enabled, threshold, window, cd, flag, r.opt("priority", YamlCodec.intRange(0, 1000), -1), actions);
     }
 
     private static Map<String, Map<EntityType, WeightedPool>> decodeSpeciesRoutes(YamlNode.@Nullable Mapping node) {
@@ -402,5 +298,27 @@ public record ActionTriggers(
             }
         }
         return out.isEmpty() ? Map.of() : Collections.unmodifiableMap(out);
+    }
+
+    /** Validates every configured pool, including disabled rules, before publishing a revision. */
+    public void validate(java.util.function.Predicate<String> known) {
+        var pools = new java.util.ArrayList<WeightedPool>();
+        pools.add(idle.defaultActions());
+        pools.add(interaction.feed().actions());
+        pools.add(interaction.petting().actions());
+        pools.add(interaction.leftClick().actions());
+        pools.add(interaction.shiftLeftClick().actions());
+        pools.add(interaction.nonOwner().actions());
+        for (var rule : reactions.sustained().values()) pools.add(rule.actions());
+        var impulses = reactions.impulses();
+        for (var impulse : java.util.List.of(impulses.hurt(), impulses.attack(), impulses.consume(),
+                impulses.jump(), impulses.nod(), impulses.shake())) pools.add(impulse.actions());
+        for (var pool : pools) {
+            for (var id : pool.ids()) {
+                if (!known.test(id) && !speciesRoutes.containsKey(id)) {
+                    throw new IllegalArgumentException("Unknown trigger action " + id);
+                }
+            }
+        }
     }
 }

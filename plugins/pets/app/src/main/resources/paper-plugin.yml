@@ -3,7 +3,7 @@ version: '${version}'
 main: com.aether.pets.app.AetherPetsPlugin
 api-version: '26.3'
 folia-supported: true
-description: 'Aether V3 Headless-First Floating 3D Virtual Pets Plugin'
+description: 'Virtual companion pets, equipment and actions'
 authors:
   - Aether
 dependencies:
@@ -12,15 +12,51 @@ dependencies:
       load: BEFORE
       required: true
       join-classpath: true
-    PlaceholderAPI:
-      load: BEFORE
-      required: false
-    SkinsRestorer:
-      load: BEFORE
-      required: false
-    LuckPerms:
-      load: BEFORE
-      required: false
-    CraftEngine:
-      load: BEFORE
-      required: false
+permissions:
+  aetherpets.use:
+    default: true
+  aetherpets.pet.allay:
+    default: true
+  aetherpets.pet.zombie_baby:
+    default: true
+  aetherpets.rename:
+    default: true
+  aetherpets.nametag:
+    default: true
+  aetherpets.random:
+    default: true
+  aetherpets.action:
+    default: true
+  aetherpets.equip:
+    default: true
+  aetherpets.mode:
+    default: true
+  aetherpets.hideothers:
+    default: true
+  aetherpets.rename.color:
+    default: op
+  aetherpets.test:
+    default: op
+  aetherpets.list:
+    default: op
+  aetherpets.info:
+    default: op
+  aetherpets.save:
+    default: op
+  aetherpets.reload:
+    default: op
+  aetherpets.debug:
+    default: op
+  aetherpets.status:
+    default: op
+  aetherpets.admin:
+    default: op
+    children:
+      aetherpets.rename.color: true
+      aetherpets.test: true
+      aetherpets.list: true
+      aetherpets.info: true
+      aetherpets.save: true
+      aetherpets.reload: true
+      aetherpets.debug: true
+      aetherpets.status: true

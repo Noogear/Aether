@@ -18,7 +18,7 @@ import java.util.Set;
  */
 public sealed interface ItemMatcher
         permits ItemMatcher.Any,
-                ItemMatcher.ByMaterial,
+                ItemMatcher.ByMaterial, ItemMatcher.ByModel, ItemMatcher.ByTag,
                 ItemMatcher.BySignature,
                 ItemMatcher.ByIgnoringData,
                 ItemMatcher.ByCustomItem,
@@ -29,6 +29,22 @@ public sealed interface ItemMatcher
     /** Returns {@code true} if {@code stack} is non-empty and satisfies this matcher. */
     @HotPath
     boolean matches(@Nullable ItemStack stack);
+
+    /** Material and the first float of the native model data component. */
+    record ByModel(Material material, float model) implements ItemMatcher {
+        @Override public boolean matches(@Nullable ItemStack item) {
+            if (item == null || item.getType() != material) return false;
+            var data = item.getData(io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_MODEL_DATA);
+            return data != null && !data.floats().isEmpty() && data.floats().getFirst() == model;
+        }
+    }
+
+    /** Native item tag resolved when the filter is compiled. */
+    record ByTag(org.bukkit.Tag<Material> tag) implements ItemMatcher {
+        @Override public boolean matches(@Nullable ItemStack item) {
+            return item != null && tag.isTagged(item.getType());
+        }
+    }
 
     static ItemMatcher any() { return Any.INSTANCE; }
     static ItemMatcher material(Material material) { return new ByMaterial(material); }
@@ -147,5 +163,32 @@ public sealed interface ItemMatcher
             }
             return true;
         }
+    }
+
+    /** Compiles material, provider, tag and model predicates before inventory access. */
+    static ItemMatcher fromToken(String raw, @Nullable ItemRegistry registry) {
+        String token = raw.trim();
+        if (token.startsWith("#")) {
+            var key = org.bukkit.NamespacedKey.fromString(token.substring(1).toLowerCase(java.util.Locale.ROOT));
+            var tag = key == null ? null : org.bukkit.Bukkit.getTag(org.bukkit.Tag.REGISTRY_ITEMS, key, Material.class);
+            if (tag == null) throw new IllegalArgumentException("Unknown item tag " + token);
+            return new ByTag(tag);
+        }
+        int model = token.lastIndexOf('@');
+        var spec = ItemSpec.fromToken(model < 0 ? token : token.substring(0, model));
+        if (model >= 0) {
+            float value = Float.parseFloat(token.substring(model + 1));
+            if (spec.customItemId() != null || !Float.isFinite(value)) throw new IllegalArgumentException(token);
+            return new ByModel(spec.material(), value);
+        }
+        return spec.customItemId() == null ? material(spec.material()) : new ByCustomItem(spec.customItemId(), registry);
+    }
+
+    static @Nullable ItemMatcher fromTokens(List<String> tokens, @Nullable ItemRegistry registry) {
+        if (tokens.isEmpty()) return null;
+        if (tokens.size() == 1) return fromToken(tokens.getFirst(), registry);
+        var children = new java.util.ArrayList<ItemMatcher>(tokens.size());
+        for (var token : tokens) children.add(fromToken(token, registry));
+        return new AnyOf(children);
     }
 }

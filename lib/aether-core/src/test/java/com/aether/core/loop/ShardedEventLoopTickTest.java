@@ -147,4 +147,39 @@ final class ShardedEventLoopTickTest {
             reg.close();
         }
     }
+
+    @Test
+    void orderedRequestsDrainBeforeShutdownAndRejectLateWork() throws Exception {
+        var loop = new ShardedEventLoop(0, "ordered", null, ex -> {});
+        loop.start();
+        var first = loop.submit(loop::inEventLoop, 5, TimeUnit.SECONDS);
+        loop.close();
+        assertTrue(first.get(2, TimeUnit.SECONDS));
+        assertTrue(loop.submit(() -> 1, 5, TimeUnit.SECONDS).isCompletedExceptionally());
+        assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void expiredRequestsDoNotRunAndTeardownWaitsForTheLastFrame() throws Exception {
+        var loop = new ShardedEventLoop(0, "late-request", null, ex -> {});
+        var release = new java.util.concurrent.CompletableFuture<Void>();
+        var done = new CountDownLatch(1);
+        var ran = new AtomicInteger();
+        loop.start();
+        try {
+            loop.execute(() -> release.orTimeout(4, TimeUnit.SECONDS).join());
+            var late = loop.submit(ran::incrementAndGet, 20, TimeUnit.MILLISECONDS);
+            org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> late.get(2, TimeUnit.SECONDS));
+            loop.close();
+            loop.dispose(done::countDown);
+            assertEquals(1, done.getCount());
+        } finally {
+            release.complete(null);
+            loop.close();
+        }
+        assertTrue(done.await(2, TimeUnit.SECONDS));
+        assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
+        assertEquals(0, ran.get());
+    }
 }

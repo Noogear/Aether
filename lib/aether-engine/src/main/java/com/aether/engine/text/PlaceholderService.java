@@ -44,12 +44,36 @@ public final class PlaceholderService implements AutoCloseable {
 
     /** Registers a {@link CompiledNamespace} and exports it automatically to any active external backend. */
     public ResourceScope.Registration registerNamespace(CompiledNamespace namespace) {
+        return registerNamespace(namespace, true);
+    }
+
+    private final java.util.Set<String> privateNamespaces = ConcurrentHashMap.newKeySet();
+
+    public ResourceScope.Registration registerNamespace(CompiledNamespace namespace, boolean export) {
         String ns = Objects.requireNonNull(namespace, "namespace").namespace();
         localNamespaces.put(ns, namespace);
         bumpStructure();
         PlaceholderBackend backend = backendRef.get();
-        if (backend != null) backend.onNamespaceRegistered(namespace);
+        if (export) {
+            privateNamespaces.remove(ns);
+            if (backend != null) backend.onNamespaceRegistered(namespace);
+        } else if (privateNamespaces.add(ns) && backend != null) {
+            backend.onNamespaceUnregistered(ns);
+        }
         return () -> unregisterNamespace(ns, namespace);
+    }
+
+    public void setExported(String ns, boolean export) {
+        CompiledNamespace value = localNamespaces.get(ns);
+        if (value == null) return;
+        var backend = backendRef.get();
+        if (privateNamespaces.contains(ns) != export) return;
+        if (backend != null) {
+            if (export) backend.onNamespaceRegistered(value);
+            else backend.onNamespaceUnregistered(ns);
+        }
+        if (export) privateNamespaces.remove(ns);
+        else privateNamespaces.add(ns);
     }
 
     public boolean unregisterNamespace(String namespace) {
@@ -57,7 +81,7 @@ public final class PlaceholderService implements AutoCloseable {
         if (localNamespaces.remove(ns) == null) return false;
         bumpStructure();
         PlaceholderBackend backend = backendRef.get();
-        if (backend != null) backend.onNamespaceUnregistered(ns);
+        if (!privateNamespaces.remove(ns) && backend != null) backend.onNamespaceUnregistered(ns);
         return true;
     }
 
@@ -65,7 +89,7 @@ public final class PlaceholderService implements AutoCloseable {
         if (localNamespaces.remove(ns, expected)) {
             bumpStructure();
             PlaceholderBackend backend = backendRef.get();
-            if (backend != null) backend.onNamespaceUnregistered(ns);
+            if (!privateNamespaces.remove(ns) && backend != null) backend.onNamespaceUnregistered(ns);
         }
     }
 
@@ -85,7 +109,9 @@ public final class PlaceholderService implements AutoCloseable {
             for (String ns : localNamespaces.keySet()) previous.onNamespaceUnregistered(ns);
         }
         if (backend != null) {
-            for (CompiledNamespace ns : localNamespaces.values()) backend.onNamespaceRegistered(ns);
+            for (CompiledNamespace ns : localNamespaces.values()) {
+                if (!privateNamespaces.contains(ns.namespace())) backend.onNamespaceRegistered(ns);
+            }
         }
     }
 
@@ -210,6 +236,7 @@ public final class PlaceholderService implements AutoCloseable {
     @Override
     public void close() {
         setBackend(null);
+        privateNamespaces.clear();
         localNamespaces.clear();
         templateCache.invalidateAll();
         richTextCache.invalidateAll();

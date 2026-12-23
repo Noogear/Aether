@@ -16,13 +16,18 @@ import java.util.function.Consumer;
 
 /**
  * Concurrent-ingress write-behind batcher offloading high-frequency state mutations (ledger entries,
- * chest/quest deltas) onto {@link BackgroundIoExecutor} in strictly ordered chunks, with guaranteed
- * post-commit synchronous drain on {@link #close()}.
+ * chest/quest deltas) onto {@link BackgroundIoExecutor} in strictly ordered chunks, with bounded retries
+ * and synchronous drain on {@link #close()}.
  */
 @ThreadSafe
 public final class WriteBehindBatcher<T> implements AutoCloseable {
 
+    private final List<T> retained = new ArrayList<>();
     private final BackgroundIoExecutor io;
+    private final int capacity;
+    private volatile long retryAfter;
+    private int failures;
+    private static final int RETRIES = 2;
     private final int maxBatchSize;
     private final int triggerThreshold;
     private final Consumer<List<T>> flusher;
@@ -45,6 +50,7 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         this.io = Objects.requireNonNull(io, "io");
         this.maxBatchSize = Math.max(1, maxBatchSize);
         this.triggerThreshold = Math.max(1, triggerThreshold);
+        this.capacity = Math.max(65536, Math.max(this.maxBatchSize, this.triggerThreshold));
         this.flusher = Objects.requireNonNull(flusher, "flusher");
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
     }
@@ -59,18 +65,28 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
             if (closed.get()) {
                 throw new IllegalStateException("WriteBehindBatcher is closed");
             }
-            queue.add(item);
             count = pendingCount.incrementAndGet();
+            if (count > capacity) {
+                pendingCount.decrementAndGet();
+                throw new java.util.concurrent.RejectedExecutionException("Write backlog at capacity");
+            }
+            queue.add(item);
         } finally {
             readLock.unlock();
         }
-        if (count >= triggerThreshold) {
+        if (count >= triggerThreshold && (retryAfter == 0 || System.nanoTime() >= retryAfter)) {
             scheduleAsyncDrain();
         }
     }
 
     public int pendingEstimate() {
         return Math.max(0, pendingCount.get());
+    }
+
+    /** Coalesces non-blocking housekeeping. Explicit flushes always await their commit. */
+    public void flushIfPending() {
+        if (pendingCount.get() == 0 || closed.get()) return;
+        if (retryAfter == 0 || System.nanoTime() >= retryAfter) scheduleAsyncDrain();
     }
 
     /** Requests an asynchronous ordered drain on the virtual-thread IO executor. */
@@ -100,7 +116,23 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         } finally {
             writeLock.unlock();
         }
-        flushNow();
+        for (int attempt = 0; ; attempt++) {
+            try {
+                flushNow();
+                return;
+            } catch (RuntimeException failure) {
+                if (attempt >= RETRIES) throw failure;
+            }
+        }
+    }
+
+    private void retryLater() {
+        retryAfter = System.nanoTime() + 1_000_000_000L;
+        if (closed.get() || ++failures > RETRIES) return;
+        long deadline = retryAfter;
+        CompletableFuture.delayedExecutor(1, java.util.concurrent.TimeUnit.SECONDS, io).execute(() -> {
+            if (deadline == retryAfter && !closed.get() && drainScheduled.compareAndSet(false, true)) runDrain();
+        });
     }
 
     private void scheduleAsyncDrain() {
@@ -108,16 +140,7 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
             return;
         }
         try {
-            io.execute(() -> {
-                try {
-                    flushNow();
-                } finally {
-                    drainScheduled.set(false);
-                    if (!queue.isEmpty() && !closed.get()) {
-                        scheduleAsyncDrain();
-                    }
-                }
-            });
+            io.execute(this::runDrain);
         } catch (Throwable rejected) {
             drainScheduled.set(false);
             errorHandler.accept(rejected);
@@ -127,43 +150,41 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         }
     }
 
-    private int drainWhileOwned() {
-        int flushedTotal = 0;
-        List<T> batch = new ArrayList<>(Math.min(maxBatchSize, 64));
-        while (true) {
-            batch.clear();
-            while (batch.size() < maxBatchSize) {
-                T item = queue.poll();
-                if (item == null) {
-                    break;
-                }
-                pendingCount.decrementAndGet();
-                batch.add(item);
-            }
-            if (batch.isEmpty()) {
-                return flushedTotal;
-            }
-            if (flushBatchWithRetry(batch)) {
-                flushedTotal += batch.size();
-            }
+    private void runDrain() {
+        try {
+            flushNow();
+        } catch (RuntimeException reported) {
+            // Explicit flush and close propagate the failure. The batch remains at the head.
+            return;
+        } finally {
+            drainScheduled.set(false);
+            if (retryAfter == 0 && !queue.isEmpty() && !closed.get()) scheduleAsyncDrain();
         }
     }
 
-    private boolean flushBatchWithRetry(List<T> batch) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            try {
-                flusher.accept(batch);
-                return true;
-            } catch (Throwable failure) {
-                if (failure instanceof Error err) {
-                    errorHandler.accept(err);
-                    throw err;
-                }
-                if (attempt == 1) {
-                    errorHandler.accept(failure);
+    private int drainWhileOwned() {
+        int flushed = 0;
+        while (true) {
+            if (retained.isEmpty()) {
+                while (retained.size() < maxBatchSize) {
+                    T item = queue.poll();
+                    if (item == null) break;
+                    retained.add(item);
                 }
             }
+            if (retained.isEmpty()) return flushed;
+            try {
+                flusher.accept(retained);
+            } catch (RuntimeException | Error failure) {
+                retryLater();
+                errorHandler.accept(failure);
+                throw failure;
+            }
+            retryAfter = 0;
+            failures = 0;
+            flushed += retained.size();
+            pendingCount.addAndGet(-retained.size());
+            retained.clear();
         }
-        return false;
     }
 }

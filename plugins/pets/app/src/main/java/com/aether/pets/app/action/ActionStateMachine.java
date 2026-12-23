@@ -3,20 +3,17 @@ package com.aether.pets.app.action;
 import com.aether.core.contract.HotPath;
 import com.aether.core.math.FastTrig;
 import com.aether.engine.particle.ParticleFx;
-import com.aether.engine.scene.SceneAction;
 import com.aether.engine.scene.SceneInterpolation;
-import com.aether.engine.spatial.PlayerPose;
+import com.aether.engine.scene.SceneSpec;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.app.action.ActionDslCompiler.CompiledAction;
 import com.aether.pets.app.action.ActionDslCompiler.NativeSpec;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
-import org.bukkit.entity.EntityType;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
-import java.util.UUID;
 
 /**
  * Per-pet shard-thread action playback state machine handling priority preemption, timeline ops,
@@ -34,6 +31,12 @@ public final class ActionStateMachine {
         public boolean active;
         public boolean shouldBlend;
 
+        public void interpolate(SceneInterpolation.PoseSmoother smoother) {
+            if (shouldBlend) smoother.beginBlend(4);
+            if (active) smoother.stepActive(right, up, forward, yaw, pitch, yaw);
+            else smoother.stepRecover();
+        }
+
         void reset() {
             right = up = forward = 0.0D;
             yaw = pitch = 0.0F;
@@ -48,25 +51,28 @@ public final class ActionStateMachine {
     private final ActionHost.ActionVisualState visual = new ActionHost.ActionVisualState();
     private final ActionMotion.MotionOutput motionOut = new ActionMotion.MotionOutput();
     private final Vector3f scratchVec = new Vector3f();
-    private final PlayerPose scanPose = new PlayerPose();
+    private final NativePlayback effects;
+    private final boolean isDisplay;
     private final PetAction.Context spiCtx = new SpiContextView();
 
     private @Nullable CompiledAction currentCompiled;
     private @Nullable PetAction currentSpi;
     private @Nullable String currentId;
     private int currentPriority;
+    private long sequence;
+    private final FrameOutput spiMotion = new FrameOutput();
+
+    public long sequence() { return sequence; }
+    public org.bukkit.entity.@Nullable Pose pose() { return visual.pose; }
     private int elapsedTick;
     private int timelineCursor;
     private double startOwnerX;
     private double startOwnerZ;
     private boolean pendingBlend;
-    private boolean hasLookTarget;
-    private double lookTargetX;
-    private double lookTargetY;
-    private double lookTargetZ;
-
     public ActionStateMachine(ActionHost host) {
         this.host = Objects.requireNonNull(host, "host");
+        effects = new NativePlayback(host);
+        isDisplay = EntityCapabilityTable.supportsDisplayTransform(effects.entityType);
     }
 
     public @Nullable String currentActionId() { return currentId; }
@@ -74,37 +80,41 @@ public final class ActionStateMachine {
 
     /** Attempts to start a compiled YAML action, honoring entity support, priority, and start event. */
     public PetAction.Result startCompiled(CompiledAction action) {
-        EntityType entityType = host.template().definition().appearance().entityType();
-        if (!action.supports(entityType)) {
+        return startCompiled(action, -1);
+    }
+
+    public PetAction.Result startCompiled(CompiledAction action, int override) {
+        int priority = override >= 0 ? override : action.priority();
+        if (!action.supports(effects.entityType)) {
             return PetAction.Result.UNSUPPORTED;
         }
-        if (!canPreempt(action.priority())) {
+        if (!canPreempt(priority)) {
             return PetAction.Result.BLOCKED;
         }
         if (!host.fireActionStart(action.id(), action.category())) {
-            return PetAction.Result.BLOCKED;
+            return PetAction.Result.CANCELLED;
         }
         stopInternal(PetAction.StopReason.PREEMPTED);
+        sequence++;
         this.currentCompiled = action;
         this.currentId = action.id();
-        this.currentPriority = action.priority();
+        this.currentPriority = priority;
         this.elapsedTick = 0;
         this.timelineCursor = 0;
         this.startOwnerX = host.ownerX();
         this.startOwnerZ = host.ownerZ();
         this.pendingBlend = true;
-        this.hasLookTarget = false;
-        host.notifyActionState(action.id(), action.priority());
-        if (action.nativeSpec() instanceof NativeSpec.CuriousLook look) {
-            acquireNearestPlayerTarget(look.radius());
+        effects.reset();
+        host.notifyActionState(action.id(), priority);
+        if (action.timeline().nativeSpec() instanceof NativeSpec.CuriousLook look) {
+            effects.acquireNearestPlayerTarget(look.radius());
         }
         return PetAction.Result.STARTED;
     }
 
     /** Attempts to start a custom plugin-registered {@link PetAction}. */
     public PetAction.Result startSpi(PetAction action) {
-        EntityType entityType = host.template().definition().appearance().entityType();
-        if (!action.supports(entityType)) {
+        if (!action.supports(effects.entityType)) {
             return PetAction.Result.UNSUPPORTED;
         }
         int priority = action.category().priority();
@@ -112,16 +122,23 @@ public final class ActionStateMachine {
             return PetAction.Result.BLOCKED;
         }
         if (!host.fireActionStart(action.id(), action.category())) {
-            return PetAction.Result.BLOCKED;
+            return PetAction.Result.CANCELLED;
         }
         stopInternal(PetAction.StopReason.PREEMPTED);
+        sequence++;
         this.currentSpi = action;
         this.currentId = action.id();
         this.currentPriority = priority;
         this.elapsedTick = 0;
         this.pendingBlend = true;
         host.notifyActionState(action.id(), priority);
-        action.onStart(spiCtx);
+        spiMotion.reset();
+        try {
+            action.onStart(spiCtx);
+        } catch (RuntimeException problem) {
+            stopInternal(PetAction.StopReason.CANCELLED);
+            throw problem;
+        }
         return PetAction.Result.STARTED;
     }
 
@@ -155,6 +172,10 @@ public final class ActionStateMachine {
         if (action == null) {
             return;
         }
+        tickCompiled(action, out);
+    }
+
+    private void tickCompiled(CompiledAction action, FrameOutput out) {
         if (checkOwnerMovedStop(action)) {
             stopInternal(PetAction.StopReason.OWNER_MOVED);
             return;
@@ -165,16 +186,13 @@ public final class ActionStateMachine {
             return;
         }
         out.active = true;
-        out.suppressBobbing = action.suppressBobbing();
-        out.blockingMovement = action.blockingMovement();
+        out.suppressBobbing = action.movement().suppressBobbing();
+        out.blockingMovement = action.movement().blockingMovement();
         fireTimelineOps(action, tick);
         fireRepeatOps(action, tick);
         evaluateMotions(action, tick, out);
-        evaluateNative(action, tick, out);
-        if (visual.dirty) {
-            host.applyVisualOverrides(visual);
-            visual.dirty = false;
-        }
+        effects.evaluateNative(action, tick, out);
+        if (visual.dirty) visual.publish(host);
         elapsedTick = tick + 1;
     }
 
@@ -184,7 +202,16 @@ public final class ActionStateMachine {
             return;
         }
         out.active = true;
-        spi.onTick(spiCtx);
+        try {
+            spi.onTick(spiCtx);
+        } catch (RuntimeException problem) {
+            stopInternal(PetAction.StopReason.CANCELLED);
+            throw problem;
+        }
+        out.right = spiMotion.right;
+        out.up = spiMotion.up;
+        out.forward = spiMotion.forward;
+        if (visual.dirty) visual.publish(host);
         elapsedTick++;
     }
 
@@ -193,7 +220,7 @@ public final class ActionStateMachine {
     }
 
     private boolean checkOwnerMovedStop(CompiledAction action) {
-        if (!action.stopOnOwnerMove()) {
+        if (!action.movement().stopOnOwnerMove()) {
             return false;
         }
         double dx = host.ownerX() - startOwnerX;
@@ -202,19 +229,19 @@ public final class ActionStateMachine {
     }
 
     private void fireTimelineOps(CompiledAction action, int tick) {
-        int[] ticks = action.timelineTicks();
-        ActionOp[][] opsTable = action.timelineOps();
+        int[] ticks = action.timeline().timelineTicks();
+        ActionOp[][] opsTable = action.timeline().timelineOps();
         while (timelineCursor < ticks.length && ticks[timelineCursor] <= tick) {
             ActionOp[] ops = opsTable[timelineCursor];
             for (ActionOp op : ops) {
-                executeOp(op, 0.0D, 0.0D, 0.0D);
+                effects.executeOp(visual, op, 0.0D, 0.0D, 0.0D);
             }
             timelineCursor++;
         }
     }
 
     private void fireRepeatOps(CompiledAction action, int tick) {
-        ActionOp.RepeatRule[] repeats = action.repeats();
+        ActionOp.RepeatRule[] repeats = action.timeline().repeats();
         for (int i = 0; i < repeats.length; i++) {
             ActionOp.RepeatRule r = repeats[i];
             if (tick % r.everyTicks() != 0) {
@@ -227,21 +254,19 @@ public final class ActionStateMachine {
                 ox = FastTrig.cos(angle) * r.orbitRadius();
                 oz = FastTrig.sin(angle) * r.orbitRadius();
             }
-            executeOp(r.op(), ox, 0.0D, oz);
+            effects.executeOp(visual, r.op(), ox, 0.0D, oz);
         }
     }
 
     private void evaluateMotions(CompiledAction action, int tick, FrameOutput out) {
-        ActionMotion[] motions = action.motions();
+        ActionMotion[] motions = action.timeline().motions();
         if (motions.length == 0) {
             return;
         }
-        EntityType type = host.template().definition().appearance().entityType();
-        boolean isDisplay = EntityCapabilityTable.supportsDisplayTransform(type);
-        float baseScale = (float) host.template().definition().visual().scale();
         for (int i = 0; i < motions.length; i++) {
+            if (isDisplay && visual.advanceDisplay(motions[i], tick)) continue;
             motionOut.reset();
-            motions[i].evaluate(tick, baseScale, isDisplay, scratchVec, motionOut);
+            motions[i].evaluate(tick, effects.baseScale, isDisplay, scratchVec, motionOut);
             out.right += motionOut.right;
             out.up += motionOut.up;
             out.forward += motionOut.forward;
@@ -256,124 +281,6 @@ public final class ActionStateMachine {
         }
     }
 
-    private void evaluateNative(CompiledAction action, int tick, FrameOutput out) {
-        NativeSpec spec = action.nativeSpec();
-        if (spec == null) {
-            return;
-        }
-        if (spec instanceof NativeSpec.CuriousLook) {
-            stepCuriousLook(action.durationTicks(), tick, out);
-        } else if (spec instanceof NativeSpec.DashStrike dash) {
-            stepDashStrike(dash, tick, out);
-        }
-    }
-
-    private void stepCuriousLook(int duration, int tick, FrameOutput out) {
-        if (!hasLookTarget || duration <= 0) {
-            return;
-        }
-        double dx = lookTargetX - host.renderX();
-        double dy = lookTargetY - host.renderY();
-        double dz = lookTargetZ - host.renderZ();
-        double horiz = Math.sqrt(dx * dx + dz * dz);
-        float targetYaw = (float) -Math.toDegrees(Math.atan2(dx, dz));
-        float targetPitch = (float) -Math.toDegrees(Math.atan2(dy, Math.max(1.0e-4D, horiz)));
-        double blend = FastTrig.sin((tick / (double) duration) * Math.PI);
-        out.yaw += (float) (SceneInterpolation.angleDelta(host.baseBodyYaw(), targetYaw) * blend);
-        out.pitch += (float) ((targetPitch - host.basePitch()) * blend * 0.7D);
-    }
-
-    private void stepDashStrike(NativeSpec.DashStrike dash, int tick, FrameOutput out) {
-        int windup = dash.windupTicks();
-        int strike = dash.strikeTicks();
-        if (tick < windup) {
-            double pull = tick / (double) Math.max(1, windup);
-            out.up += 0.18D * pull;
-            out.forward += -0.22D * pull;
-            out.pitch += (float) (-16.0D * pull);
-            return;
-        }
-        int phase = tick - windup;
-        if (phase < strike) {
-            if (phase == 2) {
-                host.scene().triggerAction(0, SceneAction.swingMainHand());
-                if (dash.strikeSound() != null) {
-                    host.scene().emitSound(dash.strikeSound());
-                }
-                if (dash.strikeParticle() != null) {
-                    emitLocalParticle(dash.strikeParticle(), ParticleFx.BurstStyle.SINGLE, 0.0D, 0.25D, 0.65D);
-                }
-            }
-            double residual = Math.max(0.0D, 1.0D - phase / 3.0D);
-            double lunge = FastTrig.sin((phase / (double) Math.max(1, strike)) * Math.PI) * dash.lungeDistance();
-            out.up += 0.18D * residual;
-            out.forward += lunge - 0.22D * residual;
-            out.pitch += (float) (-16.0D * residual);
-        }
-    }
-
-    private void acquireNearestPlayerTarget(double radius) {
-        double rx = host.renderX();
-        double ry = host.renderY();
-        double rz = host.renderZ();
-        double[] bestDistSq = {radius * radius};
-        UUID ownerId = host.pet().ownerUuid();
-        host.spatial().forEachTrackedInRadius(host.worldId(), rx, rz, radius, candidateId -> {
-            if (candidateId.equals(ownerId)) {
-                return;
-            }
-            if (!host.spatial().readPose(candidateId, scanPose)) {
-                return;
-            }
-            double dx = scanPose.x() - rx;
-            double dy = scanPose.y() + 1.4D - ry;
-            double dz = scanPose.z() - rz;
-            double dSq = dx * dx + dy * dy + dz * dz;
-            if (dSq < bestDistSq[0]) {
-                bestDistSq[0] = dSq;
-                hasLookTarget = true;
-                lookTargetX = scanPose.x();
-                lookTargetY = scanPose.y() + 1.4D;
-                lookTargetZ = scanPose.z();
-            }
-        });
-    }
-
-    private void executeOp(ActionOp op, double extraX, double extraY, double extraZ) {
-        EntityType entityType = host.template().definition().appearance().entityType();
-        float baseScale = (float) host.template().definition().visual().scale();
-        switch (op) {
-            case ActionOp.SoundOp sound -> host.scene().emitSound(sound.sound());
-            case ActionOp.ParticleOp p -> emitLocalParticle(p.spec(), p.style(), p.ox() + extraX, p.oy() + extraY, p.oz() + extraZ);
-            case ActionOp.PoseOp pose -> {
-                visual.pose = pose.pose();
-                visual.dirty = true;
-            }
-            case ActionOp.TraitOp trait -> visual.applyTrait(trait, entityType);
-            case ActionOp.StatusOp status -> {
-                if (status.supports(entityType)) {
-                    host.scene().triggerAction(0, status.event());
-                }
-            }
-            case ActionOp.AnimOp anim -> host.scene().triggerAction(0, anim.action());
-            case ActionOp.EquipOp equip -> visual.applyEquip(equip, host.items());
-            case ActionOp.LimbOp limb -> visual.applyLimb(host, limb.part(), limb.x(), limb.y(), limb.z());
-            case ActionOp.DisplayOp disp -> visual.applyDisplay(disp, baseScale);
-        }
-    }
-
-    private void emitLocalParticle(
-            ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style, double right, double up, double forward
-    ) {
-        double rad = Math.toRadians(host.baseBodyYaw());
-        double sin = FastTrig.sin(rad);
-        double cos = FastTrig.cos(rad);
-        double wx = host.renderX() - cos * right - sin * forward;
-        double wy = host.renderY() + up;
-        double wz = host.renderZ() - sin * right + cos * forward;
-        host.scene().emitParticle(wx, wy, wz, spec, style);
-    }
-
     private void stopInternal(PetAction.StopReason reason) {
         String endedId = currentId;
         PetAction endedSpi = currentSpi;
@@ -383,22 +290,39 @@ public final class ActionStateMachine {
         currentPriority = 0;
         elapsedTick = 0;
         timelineCursor = 0;
-        hasLookTarget = false;
+        effects.reset();
         visual.clear();
-        if (visual.dirty) {
-            host.applyVisualOverrides(visual);
-            visual.dirty = false;
-        }
+        if (visual.dirty) visual.publish(host);
         if (endedId != null) {
             host.notifyActionState(null, 0);
-            if (endedSpi != null) {
-                endedSpi.onEnd(spiCtx, reason);
+            try {
+                if (endedSpi != null) endedSpi.onEnd(spiCtx, reason);
+            } finally {
+                host.fireActionEnd(endedId, reason);
             }
-            host.fireActionEnd(endedId, reason);
         }
     }
 
     private final class SpiContextView implements PetAction.Context {
+        @Override public double ownerX() { return host.ownerX(); }
+        @Override public double ownerZ() { return host.ownerZ(); }
+        @Override public void offset(double right, double up, double forward) {
+            spiMotion.right = right;
+            spiMotion.up = up;
+            spiMotion.forward = forward;
+        }
+        @Override public void pose(org.bukkit.entity.Pose pose) {
+            visual.pose = pose;
+            visual.dirty = true;
+        }
+        @Override public void equip(org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.ItemStack stack) {
+            visual.tempEquipment.put(slot, stack.clone());
+            visual.dirty = true;
+        }
+        @Override public void sound(net.kyori.adventure.sound.Sound sound) { host.scene().emitSound(sound); }
+        @Override public void particle(org.bukkit.Particle type) {
+            effects.emitLocalParticle(ParticleFx.ParticleSpec.of(type), ParticleFx.BurstStyle.SINGLE, 0, 0, 0);
+        }
         @Override public ActivePet pet() { return host.pet(); }
         @Override public int tick() { return elapsedTick; }
         @Override public int durationTicks() { return currentSpi != null ? currentSpi.durationTicks() : 0; }
@@ -407,5 +331,9 @@ public final class ActionStateMachine {
             int dur = durationTicks();
             return dur <= 0 ? 0.0D : Math.min(1.0D, elapsedTick / (double) dur);
         }
+    }
+
+    public void prepareDisplay(SceneSpec base) {
+        visual.prepareDisplay(host, base);
     }
 }

@@ -44,7 +44,8 @@ final class PreEncodedPacket {
     private volatile @Nullable ByteBuf cachedDelimiter;
 
     static boolean isPlayReady(@Nullable Connection conn) {
-        if (conn == null || conn.isPending || !conn.isConnected()) return false;
+        // Folia can retain the accept-queue flag after the PLAY listener is active.
+        if (conn == null || !conn.isConnected()) return false;
         PacketListener listener = conn.getPacketListener();
         if (listener == null || listener.protocol() != ConnectionProtocol.PLAY) return false;
         Channel channel = conn.channel;

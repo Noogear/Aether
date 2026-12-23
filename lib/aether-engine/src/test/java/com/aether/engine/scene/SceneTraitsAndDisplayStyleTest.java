@@ -1,5 +1,7 @@
 package com.aether.engine.scene;
 
+import org.bukkit.inventory.EquipmentSlot;
+import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherScheduler;
 import net.minecraft.SharedConstants;
@@ -139,6 +141,13 @@ final class SceneTraitsAndDisplayStyleTest {
                 });
         try (ResourceScope scope = new ResourceScope(ex -> { throw new AssertionError(ex); })) {
             AetherScheduler scheduler = new AetherScheduler(stubPlugin, scope);
+            var owner = UUID.randomUUID();
+            var guest = UUID.randomUUID();
+            var route = new VirtualInteraction.EntityRoute(scheduler, EquipmentSlot.HAND, owner, (player, event) -> {});
+            assertTrue(route.accepts(owner, VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND));
+            assertTrue(route.accepts(guest, VirtualInteraction.Kind.INTERACT, EquipmentSlot.HAND));
+            org.junit.jupiter.api.Assertions.assertFalse(route.accepts(guest, VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND));
+            org.junit.jupiter.api.Assertions.assertFalse(route.accepts(owner, VirtualInteraction.Kind.INTERACT, EquipmentSlot.OFF_HAND));
             var emptyBatch = EntityStatePatch.compileBatchAsync(scheduler, null, List.of());
             assertTrue(emptyBatch.isDone());
             assertTrue(emptyBatch.get().isEmpty());

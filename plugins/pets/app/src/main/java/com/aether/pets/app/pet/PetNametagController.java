@@ -18,7 +18,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Compiles and renders floating {@code TextDisplay} pet nametags using {@link CompiledRichText},
@@ -40,8 +40,13 @@ public final class PetNametagController {
 
     private volatile @Nullable String nickname;
     private volatile boolean visible;
-    private volatile @Nullable String[] lastPapiValues;
+    private @Nullable String[] lastPapiValues;
+    private @Nullable TextParams params;
+    private SceneSpec.@Nullable TextNode prepared;
+    private volatile SceneSpec.@Nullable TextNode desired;
+    private final AtomicBoolean queued = new AtomicBoolean();
     private volatile @Nullable Component cachedComponent;
+    private @Nullable Component displayName;
 
     public PetNametagController(
             PetsVisualConfig.NametagConfig config, boolean parseExternalPlaceholders, boolean allowMiniMessage
@@ -54,6 +59,7 @@ public final class PetNametagController {
     }
 
     public @Nullable String nickname() { return nickname; }
+    boolean allowsColor() { return allowMiniMessage; }
     public boolean isVisible() { return visible; }
     public boolean requiresPlaceholderSampling() { return parseExternalPlaceholders && format.hasPlaceholders(); }
 
@@ -62,6 +68,7 @@ public final class PetNametagController {
         if (!Objects.equals(this.nickname, nextNickname)) {
             this.nickname = nextNickname;
             this.cachedComponent = null;
+            params = null;
         }
         this.visible = nextVisible;
     }
@@ -71,21 +78,11 @@ public final class PetNametagController {
         if (!requiresPlaceholderSampling() || placeholders == null) {
             return false;
         }
-        String[] next = format.evaluateValues(placeholders, owner, owner);
-        String[] prev = this.lastPapiValues;
-        if (prev != null && prev.length == next.length) {
-            boolean same = true;
-            for (int i = 0; i < next.length; i++) {
-                if (!Objects.equals(prev[i], next[i])) {
-                    same = false;
-                    break;
-                }
-            }
-            if (same) {
-                return false;
-            }
-        }
-        this.lastPapiValues = next;
+        String[] values = lastPapiValues;
+        boolean first = values == null;
+        if (first) values = new String[format.placeholderCount()];
+        if (!format.sampleInto(placeholders, owner, owner, values) && !first) return false;
+        lastPapiValues = values;
         this.cachedComponent = null;
         return true;
     }
@@ -98,14 +95,16 @@ public final class PetNametagController {
         if (cached != null) {
             return cached;
         }
-        Component displayComp = CompiledRichText.compile(definition.displayName()).staticComponent();
+        if (displayName == null) displayName = CompiledRichText.compile(definition.displayName()).staticComponent();
+        Component displayComp = displayName;
         boolean hasCustomNick = nickname != null && !nickname.isBlank();
         if (!hasCustomNick && !config.applyWithoutNickname()) {
             cachedComponent = displayComp;
             return displayComp;
         }
-        TextParams params = buildParams(definition, ownerName, displayComp, hasCustomNick);
-        Component rendered = format.render(parseExternalPlaceholders ? placeholders : null, owner, owner, params);
+        if (params == null) params = buildParams(definition, ownerName, displayComp, hasCustomNick);
+        if (lastPapiValues == null && owner != null) sampleOnOwnerThread(owner, placeholders);
+        Component rendered = format.renderSampled(lastPapiValues, params);
         cachedComponent = rendered;
         return rendered;
     }
@@ -150,7 +149,9 @@ public final class PetNametagController {
                 3
         );
         Component text = renderComponent(definition, ownerName, owner, placeholders);
-        return new SceneSpec.TextNode(text, transform, textStyle, DisplayStyle.DEFAULT);
+        prepared = new SceneSpec.TextNode(text, transform, textStyle, DisplayStyle.DEFAULT);
+        desired = visible ? prepared : null;
+        return prepared;
     }
 
     /** Computes nametag scale clamped above {@code minScale}. */
@@ -212,7 +213,7 @@ public final class PetNametagController {
     private static NicknameValidation validatePlainContent(
             SafeMiniMessage.ParseResult.Ok ok, PetsCoreConfig.NicknameConfig cfg
     ) {
-        if (!cfg.allowedPattern().isBlank() && !Pattern.matches(cfg.allowedPattern(), ok.plainText())) {
+        if (cfg.pattern() != null && !cfg.pattern().matcher(ok.plainText()).matches()) {
             return new NicknameValidation.Invalid("PATTERN_MISMATCH", cfg.allowedPattern());
         }
         String lowerPlain = ok.plainText().toLowerCase(Locale.ROOT);
@@ -248,5 +249,29 @@ public final class PetNametagController {
                 useDefaultBg,
                 TextDisplay.TextAlignment.CENTER
         );
+    }
+
+    /** Called on the entity region. Reuse the initial transform and only publish a changed render. */
+    void publish(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, AtomicBoolean active) {
+        if (visible) {
+            var text = renderComponent(ctx.template().definition(), ctx.owner().name(), null, null);
+            var previous = Objects.requireNonNull(prepared);
+            if (!previous.text().equals(text)) prepared = previous.withText(text);
+        }
+        var next = visible ? prepared : null;
+        if (next == desired) return;
+        desired = next;
+        refresh(ctx, deps, active);
+    }
+
+    void refresh(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, AtomicBoolean active) {
+        if (!queued.compareAndSet(false, true)) return;
+        deps.loops().executeFor(ctx.owner().uuid(), () -> {
+            queued.set(false);
+            if (!active.get()) return;
+            var node = desired;
+            if (node != null) ctx.scene().updateNode(1, node);
+            ctx.scene().setNodeVisible(1, node != null);
+        });
     }
 }

@@ -143,4 +143,10 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         v |= v >>> 16;
         return v + 1;
     }
+
+    public int[] tickCounts() {
+        int[] counts = new int[loops.length];
+        for (int i = 0; i < counts.length; i++) counts[i] = loops[i].registeredTickCount();
+        return counts;
+    }
 }

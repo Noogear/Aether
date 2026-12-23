@@ -96,10 +96,23 @@ public final class CompiledRichText {
     ) {
         if (papiTokens.length == 0) return EMPTY_VALUES;
         String[] values = new String[papiTokens.length];
-        for (int i = 0; i < papiTokens.length; i++) {
-            values[i] = papiTokens[i].resolve(service, primary, viewer);
-        }
+        sampleInto(service, primary, viewer, values);
         return values;
+    }
+
+    /** Updates a caller-owned buffer once per sample, returning whether any value changed. */
+    public boolean sampleInto(PlaceholderService service, @Nullable OfflinePlayer primary, @Nullable Player viewer,
+            String[] values) {
+        if (values.length != papiTokens.length) throw new IllegalArgumentException("Wrong placeholder buffer size");
+        boolean changed = false;
+        for (int i = 0; i < papiTokens.length; i++) {
+            String value = papiTokens[i].resolve(service, primary, viewer);
+            if (!java.util.Objects.equals(values[i], value)) {
+                values[i] = value;
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     /** Renders plain text resolving both {@code %...%} and {@code {...}} parameters. */
@@ -177,6 +190,11 @@ public final class CompiledRichText {
     /** Renders directly from a pre-evaluated {@link #evaluateValues} snapshot. */
     @HotPath
     public Component renderFromValues(@Nullable String[] values, TagResolver... extraResolvers) {
+        return renderSampled(values, null, extraResolvers);
+    }
+
+    /** Renders one sampled placeholder snapshot together with typed parameters. */
+    public Component renderSampled(@Nullable String[] values, @Nullable TextParams params, TagResolver... extraResolvers) {
         if (isStatic()) return render(extraResolvers);
         TagResolver.Builder builder = startResolverBuilder(extraResolvers);
         int tagIndex = 0;
@@ -195,7 +213,7 @@ public final class CompiledRichText {
                 }
                 case ParamPart p -> builder.resolver(TagResolver.resolver(
                         RichTextCompiler.SYNTHETIC_TAG_PREFIX + tagIndex++,
-                        Tag.inserting(resolveComponentParam(p, null))
+                        Tag.inserting(resolveComponentParam(p, params))
                 ));
             }
         }

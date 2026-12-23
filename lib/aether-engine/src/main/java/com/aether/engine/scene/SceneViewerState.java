@@ -11,7 +11,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -64,8 +64,8 @@ final class SceneViewerState {
         return viewers.containsKey(playerId);
     }
 
-    boolean remove(UUID playerId) {
-        return viewers.remove(playerId) != null;
+    boolean remove(UUID playerId, ManagedScene.ViewerEntry expected) {
+        return viewers.remove(playerId, expected);
     }
 
     record PendingUnpinned(ManagedScene scene, ManagedScene.ViewerEntry entry, long epochBefore) {}
@@ -74,12 +74,12 @@ final class SceneViewerState {
         final List<Packet<? super ClientGamePacketListener>> spawnBatch = new ArrayList<>(4);
         @Nullable List<PendingUnpinned> unpinned;
 
-        void claimLocal(ManagedScene scene, UUID playerId, Set<ManagedScene> visibleScenes, Player player, @Nullable Connection conn) {
+        void claimLocal(ManagedScene scene, UUID playerId, Map<ManagedScene, ManagedScene.ViewerEntry> visibleScenes, Player player, @Nullable Connection conn) {
             boolean pinnedLocal = scene.ownerShard() != null;
             long epochBefore = pinnedLocal ? 0L : scene.mutationEpoch();
             ManagedScene.ViewerEntry entry = scene.tryAddViewer(playerId, player, conn, pinnedLocal);
             if (entry == null) return;
-            visibleScenes.add(scene);
+            visibleScenes.put(scene, entry);
             scene.appendSpawnPackets(spawnBatch);
             if (!pinnedLocal) {
                 if (unpinned == null) unpinned = new ArrayList<>(2);
@@ -89,15 +89,15 @@ final class SceneViewerState {
     }
 
     static @Nullable List<Packet<? super ClientGamePacketListener>> finalizeUnpinnedSpawns(
-            UUID playerId, Set<ManagedScene> visibleScenes, List<PendingUnpinned> unpinned
+            UUID playerId, Map<ManagedScene, ManagedScene.ViewerEntry> visibleScenes, List<PendingUnpinned> unpinned
     ) {
         if (unpinned.isEmpty()) return null;
         List<Packet<? super ClientGamePacketListener>> resync = null;
         for (int i = 0, n = unpinned.size(); i < n; i++) {
             PendingUnpinned p = unpinned.get(i);
             if (!p.scene().isAlive()) {
-                visibleScenes.remove(p.scene());
-                p.scene().viewers().remove(playerId);
+                visibleScenes.remove(p.scene(), p.entry());
+                p.scene().viewers().remove(playerId, p.entry());
                 if (resync == null) resync = new ArrayList<>(4);
                 resync.add(new ClientboundRemoveEntitiesPacket(p.scene().rawEntityIds()));
                 continue;
@@ -168,4 +168,6 @@ final class SceneViewerState {
         Predicate<Player> filter = this.visibilityFilter;
         return filter == null || filter.test(player);
     }
+
+    java.util.Set<UUID> ids() { return java.util.Set.copyOf(viewers.keySet()); }
 }

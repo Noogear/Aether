@@ -7,7 +7,6 @@ import com.aether.core.config.YamlInheritance;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.particle.ParticleFx;
-import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.app.appearance.PetTemplateLoader;
@@ -15,22 +14,18 @@ import com.aether.pets.app.appearance.SpeciesTraitCatalog;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import org.bukkit.Particle;
-import org.bukkit.World;
 import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
 
 /**
  * Compiles action YAML packs with {@link YamlInheritance#resolvePack} inheritance into immutable
@@ -49,6 +44,13 @@ public final class ActionDslCompiler {
         ) implements NativeSpec {}
     }
 
+    /** Movement rules fixed at action compilation. */
+    public record MovementRules(boolean suppressBobbing, boolean blockingMovement, boolean stopOnOwnerMove) {}
+
+    /** Operations and motion tracks indexed by playback tick. */
+    public record Timeline(int[] timelineTicks, ActionOp[][] timelineOps, ActionOp.RepeatRule[] repeats,
+                           ActionMotion[] motions, @Nullable NativeSpec nativeSpec) {}
+
     /** Immutable AOT-compiled action script ready for allocation-lean shard execution. */
     public record CompiledAction(
             String id,
@@ -56,15 +58,9 @@ public final class ActionDslCompiler {
             int priority,
             String description,
             int durationTicks,
-            boolean suppressBobbing,
-            boolean blockingMovement,
-            boolean stopOnOwnerMove,
+            MovementRules movement,
             @Nullable Set<EntityType> allowedEntities,
-            int[] timelineTicks,
-            ActionOp[][] timelineOps,
-            ActionOp.RepeatRule[] repeats,
-            ActionMotion[] motions,
-            @Nullable NativeSpec nativeSpec
+            Timeline timeline
     ) {
         public boolean supports(EntityType type) {
             return allowedEntities == null || allowedEntities.contains(type);
@@ -81,7 +77,7 @@ public final class ActionDslCompiler {
 
         private final Map<EntityType, Map<SpeciesTraitCatalog.PetTrait, EntityStatePatch>> table;
 
-        private TraitPatchTable(Map<EntityType, Map<SpeciesTraitCatalog.PetTrait, EntityStatePatch>> table) {
+        TraitPatchTable(Map<EntityType, Map<SpeciesTraitCatalog.PetTrait, EntityStatePatch>> table) {
             this.table = table;
         }
 
@@ -110,6 +106,11 @@ public final class ActionDslCompiler {
     public static ActionCatalog compilePack(
             Map<String, YamlSection> fileSections, long revision, ConfigDiagnostics diag
     ) {
+        return compilePack(fileSections, revision, diag, 0.02F);
+    }
+
+    public static ActionCatalog compilePack(Map<String, YamlSection> fileSections, long revision,
+                                            ConfigDiagnostics diag, float speed) {
         YamlSection triggerSec = fileSections.get("triggers");
         if (triggerSec == null) {
             triggerSec = fileSections.get("triggers.yml");
@@ -119,6 +120,15 @@ public final class ActionDslCompiler {
         if (triggers == null) {
             triggers = ActionTriggers.DEFAULT;
         }
+        var g = triggers.global();
+        var global = new ActionTriggers.GlobalSettings(g.soundEnabled(), g.soundVolumeScale(),
+                g.particleEnabled(), g.particleCountScale(), speed);
+        triggers = new ActionTriggers(global, triggers.idle(), triggers.interaction(), triggers.reactions(), triggers.speciesRoutes());
+        return compileFiles(fileSections, triggers, revision, diag);
+    }
+
+    private static ActionCatalog compileFiles(Map<String, YamlSection> fileSections, ActionTriggers triggers,
+                                              long revision, ConfigDiagnostics diag) {
         Map<String, YamlSection> actionFiles = new LinkedHashMap<>(fileSections.size());
         for (var entry : fileSections.entrySet()) {
             String key = entry.getKey().toLowerCase(Locale.ROOT);
@@ -145,79 +155,6 @@ public final class ActionDslCompiler {
     }
 
     /** Batches all unique {@code (EntityType, PetTrait)} overlays used by {@code catalog} in one tick hop. */
-    public static CompletableFuture<TraitPatchTable> compileTraitPatchesAsync(
-            AetherScheduler scheduler, @Nullable World world, ActionCatalog catalog, Consumer<String> warnings
-    ) {
-        List<EntityStatePatch.CompileRequest> requests = new ArrayList<>();
-        List<TraitSlot> slots = new ArrayList<>();
-        Map<EntityType, EnumSet<SpeciesTraitCatalog.PetTrait>> seen = new EnumMap<>(EntityType.class);
-        for (CompiledAction action : catalog.byId().values()) {
-            collectActionTraits(action, seen, requests, slots, warnings);
-        }
-        if (requests.isEmpty()) {
-            return CompletableFuture.completedFuture(TraitPatchTable.EMPTY);
-        }
-        return EntityStatePatch.compileBatchAsync(scheduler, world, requests).thenApply(patches -> {
-            EnumMap<EntityType, EnumMap<SpeciesTraitCatalog.PetTrait, EntityStatePatch>> built = new EnumMap<>(EntityType.class);
-            int n = Math.min(patches.size(), slots.size());
-            for (int i = 0; i < n; i++) {
-                TraitSlot s = slots.get(i);
-                built.computeIfAbsent(s.type(), k -> new EnumMap<>(SpeciesTraitCatalog.PetTrait.class)).put(s.trait(), patches.get(i));
-            }
-            Map<EntityType, Map<SpeciesTraitCatalog.PetTrait, EntityStatePatch>> imm = new EnumMap<>(EntityType.class);
-            built.forEach((k, v) -> imm.put(k, Collections.unmodifiableMap(v)));
-            return new TraitPatchTable(Collections.unmodifiableMap(imm));
-        });
-    }
-
-    private static void collectActionTraits(
-            CompiledAction action,
-            Map<EntityType, EnumSet<SpeciesTraitCatalog.PetTrait>> seen,
-            List<EntityStatePatch.CompileRequest> requests,
-            List<TraitSlot> slots,
-            Consumer<String> warnings
-    ) {
-        for (ActionOp[] ops : action.timelineOps()) {
-            for (ActionOp op : ops) {
-                if (op instanceof ActionOp.TraitOp traitOp && traitOp.trait() != null) {
-                    queueTrait(action.allowedEntities(), traitOp.trait(), seen, requests, slots, warnings);
-                }
-            }
-        }
-        for (ActionOp.RepeatRule rule : action.repeats()) {
-            if (rule.op() instanceof ActionOp.TraitOp traitOp && traitOp.trait() != null) {
-                queueTrait(action.allowedEntities(), traitOp.trait(), seen, requests, slots, warnings);
-            }
-        }
-    }
-
-    private static void queueTrait(
-            @Nullable Set<EntityType> actionEntities,
-            SpeciesTraitCatalog.PetTrait trait,
-            Map<EntityType, EnumSet<SpeciesTraitCatalog.PetTrait>> seen,
-            List<EntityStatePatch.CompileRequest> requests,
-            List<TraitSlot> slots,
-            Consumer<String> warnings
-    ) {
-        Set<EntityType> targets = SpeciesTraitCatalog.allowedEntities(trait);
-        if (targets == null) {
-            targets = actionEntities;
-        }
-        if (targets == null) {
-            return;
-        }
-        for (EntityType type : targets) {
-            EnumSet<SpeciesTraitCatalog.PetTrait> set = seen.computeIfAbsent(type, k -> EnumSet.noneOf(SpeciesTraitCatalog.PetTrait.class));
-            if (!set.add(trait)) {
-                continue;
-            }
-            EntityStatePatch.Builder b = EntityStatePatch.builder(type).onWarning(warnings);
-            SpeciesTraitCatalog.applyTrait(b, trait);
-            requests.add(b.toRequest());
-            slots.add(new TraitSlot(type, trait));
-        }
-    }
-
     private static @Nullable CompiledAction compileOne(
             String id, YamlNode.Mapping node, ActionTriggers.GlobalSettings global, ConfigDiagnostics diag
     ) {
@@ -232,7 +169,7 @@ public final class ActionDslCompiler {
         Set<EntityType> allowed = parseEntities(r.opt("entities", YamlCodec.STRING_LIST, List.of()));
         List<TimelineEntry> timeline = parseTimeline(id, r.optMapping("timeline"), global, diag);
         ActionOp.RepeatRule[] repeats = parseRepeats(id, r.optSeq("repeat"), global, diag);
-        int motionDefaultEnd = duration > 0 ? duration : 40;
+        int motionDefaultEnd = duration > 0 ? duration : Integer.MAX_VALUE;
         ActionMotion[] motions = parseMotions(id, r.optSeq("motion"), motionDefaultEnd, diag);
         NativeSpec nativeSpec = parseNative(r, global, diag);
         int[] ticks = new int[timeline.size()];
@@ -241,8 +178,9 @@ public final class ActionDslCompiler {
             ticks[idx] = timeline.get(idx).tick();
             ops[idx] = timeline.get(idx).ops();
         }
-        return new CompiledAction(id, category, priority, desc, duration, suppressBobbing, blocking,
-                stopOnMove, allowed, ticks, ops, repeats, motions, nativeSpec);
+        return new CompiledAction(id, category, priority, desc, duration,
+                new MovementRules(suppressBobbing, blocking, stopOnMove), allowed,
+                new Timeline(ticks, ops, repeats, motions, nativeSpec));
     }
 
     private record TimelineEntry(int tick, ActionOp[] ops) {}
@@ -360,7 +298,7 @@ public final class ActionDslCompiler {
         }
         if ("dash_strike".equals(norm)) {
             String rawSound = r.optNullable("sound", YamlCodec.STRING);
-            Key sk = ActionOp.parseSoundKey(rawSound);
+            Key sk = ActionMotionParser.parseSoundKey(rawSound);
             Sound sound = (sk != null && global.soundEnabled() && global.soundVolumeScale() > 0.0F)
                     ? Sound.sound(sk, Sound.Source.NEUTRAL, 0.75F * global.soundVolumeScale(), 1.3F) : null;
             Particle p = ActionOp.resolveParticle(r.optNullable("particle", YamlCodec.STRING));
@@ -379,5 +317,4 @@ public final class ActionDslCompiler {
         return null;
     }
 
-    private record TraitSlot(EntityType type, SpeciesTraitCatalog.PetTrait trait) {}
 }

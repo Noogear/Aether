@@ -1,5 +1,6 @@
 package com.aether.pets.app;
 
+import com.aether.engine.spatial.FlightSpace;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
@@ -16,8 +17,8 @@ import com.aether.pets.app.config.PetsConfig;
 import com.aether.pets.app.config.PetsCoreConfig;
 import com.aether.pets.app.config.PetsRuntimeConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
-import com.aether.pets.app.navigation.BoundedAStar3D;
-import com.aether.pets.app.navigation.ObstacleAvoidance;
+import com.aether.engine.spatial.BoundedAStar3D;
+import com.aether.engine.spatial.ObstacleAvoidance;
 import com.aether.pets.app.navigation.PetNavigator;
 import com.aether.pets.app.navigation.ShoulderPerchTracker;
 import com.aether.pets.app.navigation.SpringMover;
@@ -58,6 +59,19 @@ final class AetherPetsPhase2Test {
         assertEquals(0, diag.errorCount(), diag::formatReport);
         assertEquals(0, diag.warningCount(), diag::formatReport);
         assertEquals(19, catalog.definitions().size());
+        assertEquals(49, catalog.byId().values().stream().mapToInt(t -> t.idlePool().size()).sum());
+        var custom = Map.of("skin.yml", YamlLoader.parseString("""
+                pets:
+                  special:
+                    appearance: { type: 'test:look', entity: allay, eye-height: 1.25 }
+                """));
+        var alternate = PetTemplateLoader.compilePack(custom, cfg, 2L, new ConfigDiagnostics(),
+                key -> (id, input) -> new PetDefinition.AppearanceSpec("mob", EntityType.FOX, false, Map.of()));
+        assertEquals(EntityType.FOX, alternate.find("special").definition().appearance().entityType());
+        assertEquals(1.25F, PetAppearanceCompiler.eyeHeightOf(alternate.find("special"), null));
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () ->
+                PetTemplateLoader.compilePack(custom, cfg, 3L, new ConfigDiagnostics()));
+        assertEquals(1L, catalog.revision());
         assertNotNull(catalog.find("allay"));
         assertNotNull(catalog.find("warden"));
         assertNotNull(catalog.find("zombie:baby"));
@@ -103,12 +117,12 @@ final class AetherPetsPhase2Test {
         double[] force = new double[3];
         ObstacleAvoidance.computeAvoidanceForce(wallAtX1, 0.7D, 64.0D, 0.0D, 0.6D, 10.0D, force);
         assertTrue(force[0] < 0.0D, "Wall at +X should push pet toward -X");
-        assertFalse(ObstacleAvoidance.hasLineOfSight(wallAtX1, 0.0D, 64.0D, 0.0D, 4.0D, 64.0D, 0.0D));
+        assertFalse(wallAtX1.isPassable(1, 64, 0));
 
         // Bounded 3D A* navigates around a solid single-column wall within 32-node budget
         ObstacleAvoidance.PassabilityGrid pillar = (x, y, z) -> !(x == 1 && z == 0 && y == 64);
         double[] path = new double[BoundedAStar3D.DEFAULT_MAX_NODES * 3];
-        int waypoints = BoundedAStar3D.findPath(pillar, 0.5D, 64.5D, 0.5D, 2.5D, 64.5D, 0.5D, 32, path);
+        int waypoints = new BoundedAStar3D().findPath(pillar, 0.5D, 64.5D, 0.5D, 2.5D, 64.5D, 0.5D, 32, path);
         assertTrue(waypoints > 0);
         assertEquals(2.5D, path[(waypoints - 1) * 3], 0.01D);
 
@@ -132,7 +146,7 @@ final class AetherPetsPhase2Test {
 
         // PetNavigator hysteresis, head mount, and long-distance teleport
         PetNavigator nav = new PetNavigator(
-                1.5D, 65.62D, 0.0D, PetsRuntimeConfig.MovementConfig.DEFAULT, perchCfg, PetMode.COMFORT_HOVER, false
+                1.5D, 65.62D, 0.0D, PetsRuntimeConfig.MovementConfig.DEFAULT, perchCfg, PetMode.COMFORT_HOVER, false, new BoundedAStar3D()
         );
         PetNavigator.NavStepResult step = new PetNavigator.NavStepResult();
         nav.step(1L, 0, 0.0D, 64.0D, 0.0D, 1.62D, 0.0F, 0.0F, false, false, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
@@ -140,6 +154,9 @@ final class AetherPetsPhase2Test {
         assertFalse(step.perchedActive);
 
         nav.step(2L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, 0.0F, false, false, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        assertFalse(step.teleported, "Unknown destinations must be sampled before teleport");
+        nav.publish(com.aether.engine.spatial.FlightSpace.empty(nav.sample(2, java.util.UUID.randomUUID(), 0.6, 0.8)), 2);
+        nav.step(3L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, 0.0F, false, false, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
         assertTrue(step.teleported);
 
         nav.setMode(PetMode.HEAD_MOUNT, false);
@@ -231,7 +248,7 @@ final class AetherPetsPhase2Test {
     @Test
     void nametagSafetyValidationAndEquipmentMatcherCompilationWork() {
         PetDefinition def = new PetDefinition(
-                "allay", "<aqua>灵韵悦灵</aqua>", "aetherpets.pet.allay",
+                "allay", "<aqua>灵韵悦灵</aqua>", "灵韵悦灵", "aetherpets.pet.allay",
                 new PetDefinition.AppearanceSpec("mob", EntityType.ALLAY, false, Map.of()),
                 new PetDefinition.VisualSpec(1.0D, 0.0D, 0.9D, 0.35D, -0.75D, null),
                 new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),

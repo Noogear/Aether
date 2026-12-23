@@ -1,5 +1,11 @@
 package com.aether.pets.app.appearance;
 
+import com.aether.engine.text.SafeMiniMessage;
+import com.aether.pets.api.PetService;
+import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
+import com.aether.pets.app.appearance.PetTemplateLoader.PetCatalog;
+import org.bukkit.Bukkit;
+import com.aether.pets.app.config.WeightedPool;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
@@ -10,9 +16,7 @@ import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.YamlItemParser;
 import com.aether.engine.skin.SkinSource;
 import com.aether.pets.api.PetDefinition;
-import com.aether.pets.api.PetMode;
 import com.aether.pets.app.config.PetsConfig;
-import com.aether.pets.app.config.PetsCoreConfig;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.ItemDisplay;
@@ -20,9 +24,9 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.function.Function;
 import java.util.Collections;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -45,11 +49,15 @@ public final class PetTemplateLoader {
             int interpolationDuration,
             @Nullable String blockStateSpec,
             boolean visible,
-            boolean glowing
+            boolean glowing, @Nullable Float eyeHeight
     ) {}
 
     /** ArmorStand rig flags overriding global defaults. */
     public record ArmorStandOptions(boolean small, boolean arms, @Nullable Boolean marker) {}
+
+    /** Visual options and prototypes resolved when the catalog is loaded. */
+    public record RenderOptions(DisplayOptions displayOptions, ArmorStandOptions armorStandOptions,
+                                PetAppearanceCompiler.DisplayAssets assets) {}
 
     /** Parsed template combining public {@link PetDefinition} metadata with appearance assets. */
     public record CompiledPetTemplate(
@@ -59,8 +67,8 @@ public final class PetTemplateLoader {
             @Nullable SkinSource menuSkullSource,
             @Nullable SkinSource skinSource,
             Map<EquipmentSlot, ItemSpec> templateEquipment,
-            DisplayOptions displayOptions,
-            ArmorStandOptions armorStandOptions
+            RenderOptions render,
+            WeightedPool idlePool
     ) {
         public CompiledPetTemplate {
             templateEquipment = templateEquipment.isEmpty() ? Map.of() : Collections.unmodifiableMap(new EnumMap<>(templateEquipment));
@@ -76,7 +84,7 @@ public final class PetTemplateLoader {
 
     private static final YamlItemParser.ParseOptions MENU_ITEM_OPTIONS =
             new YamlItemParser.ParseOptions(null, Set.of("skull-source"), false, false);
-    private static final Map<String, EntityType> ENTITY_TYPES = buildEntityIndex();
+    private static final Map<String, EntityType> ENTITY_TYPES = EntityCapabilityTable.buildEntityIndex();
     private static final YamlCodec<ItemDisplay.ItemDisplayTransform> ITEM_TRANSFORM_CODEC =
             YamlCodec.enumOf(ItemDisplay.ItemDisplayTransform.class);
     private static final Map<String, AppearanceKind> APPEARANCE_KINDS = Map.of(
@@ -88,8 +96,6 @@ public final class PetTemplateLoader {
             "item_display", AppearanceKind.ITEM_DISPLAY,
             "block_display", AppearanceKind.BLOCK_DISPLAY
     );
-    private static final Display.Billboard[] BILLBOARDS = Display.Billboard.values();
-
     private PetTemplateLoader() {}
 
     /** Parses one YAML pet-pack file into a lowercase-keyed map of compiled templates with inheritance support. */
@@ -109,6 +115,11 @@ public final class PetTemplateLoader {
     public static PetCatalog compilePack(
             Map<String, YamlSection> fileSections, PetsConfig config, long revision, ConfigDiagnostics diagnostics
     ) {
+        return compilePack(fileSections, config, revision, diagnostics, ignored -> null);
+    }
+
+    public static PetCatalog compilePack(Map<String, YamlSection> fileSections, PetsConfig config, long revision,
+            ConfigDiagnostics diagnostics, Function<String, PetService.AppearanceFactory> factories) {
         Objects.requireNonNull(fileSections, "fileSections");
         Objects.requireNonNull(config, "config");
         Objects.requireNonNull(diagnostics, "diagnostics");
@@ -117,11 +128,15 @@ public final class PetTemplateLoader {
         List<PetDefinition> defs = new ArrayList<>(resolved.size());
         for (var entry : resolved.entrySet()) {
             YamlNode node = entry.getValue().asNode();
+            if (entry.getKey().isBlank() || entry.getKey().length() > 128) {
+                diagnostics.error(node.span(), node.path(), "Pet ID must contain 1 to 128 characters");
+                continue;
+            }
             if (!(node instanceof YamlNode.Mapping petNode)) {
                 diagnostics.error(node.span(), node.path(), "Expected YAML mapping for pet '" + entry.getKey() + "'");
                 continue;
             }
-            CompiledPetTemplate template = parseTemplate(entry.getKey(), petNode, config, diagnostics);
+            CompiledPetTemplate template = parseTemplate(entry.getKey(), petNode, config, diagnostics, factories);
             if (template != null) {
                 compiled.put(entry.getKey(), template);
                 defs.add(template.definition());
@@ -147,7 +162,8 @@ public final class PetTemplateLoader {
     }
 
     private static @Nullable CompiledPetTemplate parseTemplate(
-            String id, YamlNode.Mapping node, PetsConfig config, ConfigDiagnostics diag
+            String id, YamlNode.Mapping node, PetsConfig config, ConfigDiagnostics diag,
+            Function<String, PetService.AppearanceFactory> factories
     ) {
         YamlFieldReader r = node.reader(diag);
         String displayName = r.opt("display-name", YamlCodec.STRING, id);
@@ -157,36 +173,38 @@ public final class PetTemplateLoader {
             diag.error(node.span(), node.fullPath("appearance"), "Missing required 'appearance' section");
             return null;
         }
-        ParsedAppearance app = parseAppearance(id, appMap, config, diag);
+        ParsedAppearance app = parseAppearance(id, appMap, config, diag, factories);
         if (app == null) {
             return null;
         }
         YamlNode.Mapping menuMap = r.optMapping("menu-item");
         ItemSpec menuItem = menuMap != null ? YamlItemParser.parse(menuMap.section(), diag, MENU_ITEM_OPTIONS) : null;
         SkinSource menuSkull = menuMap != null ? parseMenuSkull(menuMap) : null;
-        ParsedMovement move = parseMovementOverride(r.optMapping("movement"), config, diag);
+        var move = com.aether.pets.app.config.PetsRuntimeConfig.parseMovementOverride(r.optMapping("movement"), config, diag);
         Float tagOffset = parseNametagOverride(r.optMapping("nametag"), diag);
         PetDefinition.BehaviorSpec behavior = parseBehavior(
                 r.optMapping("interaction"), r.optMapping("actions"), config, diag
         );
         PetDefinition def = new PetDefinition(
-                id, displayName, permission,
-                new PetDefinition.AppearanceSpec(app.kind.name().toLowerCase(Locale.ROOT), app.entityType, app.baby, app.props),
-                new PetDefinition.VisualSpec(app.scale, move.heightOffset, move.sx, move.sy, move.sz, tagOffset),
-                behavior, move.override
+                id, displayName, plainName(displayName), permission,
+                app.spec,
+                new PetDefinition.VisualSpec(app.scale, move.heightOffset(), move.sx(), move.sy(), move.sz(), tagOffset),
+                behavior, move.override()
         );
         r.warnUnknownKeys();
-        return new CompiledPetTemplate(def, app.kind, menuItem, menuSkull, app.skin, app.equipment, app.display, app.stand);
+        return new CompiledPetTemplate(def, app.kind, menuItem, menuSkull, app.skin, app.equipment,
+                new RenderOptions(app.display, app.stand, PetAppearanceCompiler.prepare(app.kind, menuItem, app.display)),
+                WeightedPool.parseList(def.behavior().idleActions()));
     }
 
     private record ParsedAppearance(
-            AppearanceKind kind, EntityType entityType, boolean baby, double scale,
-            Map<String, Object> props, @Nullable SkinSource skin,
+            AppearanceKind kind, PetDefinition.AppearanceSpec spec, double scale, @Nullable SkinSource skin,
             Map<EquipmentSlot, ItemSpec> equipment, DisplayOptions display, ArmorStandOptions stand
     ) {}
 
     private static @Nullable ParsedAppearance parseAppearance(
-            String id, YamlNode.Mapping appNode, PetsConfig config, ConfigDiagnostics diag
+            String id, YamlNode.Mapping appNode, PetsConfig config, ConfigDiagnostics diag,
+            Function<String, PetService.AppearanceFactory> factories
     ) {
         YamlFieldReader r = appNode.reader(diag);
         String entityRaw = r.req("entity", YamlCodec.NON_BLANK_STRING);
@@ -196,22 +214,26 @@ public final class PetTemplateLoader {
             return null;
         }
         String rawType = r.opt("type", YamlCodec.STRING, "auto").trim().toLowerCase(Locale.ROOT);
-        AppearanceKind kind = resolveKind(rawType, entityType);
         boolean baby = r.opt("baby", YamlCodec.BOOL, false);
+        Map<String, Object> props = readRawMap(r.optMapping("properties"));
+        var spec = compileAppearance(id, new PetDefinition.AppearanceSpec(rawType, entityType, baby, props), factories);
+        entityType = spec.entityType();
+        rawType = spec.type();
+        if (!rawType.equals("auto") && !APPEARANCE_KINDS.containsKey(rawType.replace('-', '_'))) {
+            throw new IllegalArgumentException("Unknown appearance type " + rawType);
+        }
+        AppearanceKind kind = resolveKind(rawType, entityType);
         double scale = r.opt("scale", YamlCodec.doubleRange(0.05D, 16.0D), config.core().settings().scale().defaultScale());
         boolean visible = r.opt("visible", YamlCodec.BOOL, true);
         boolean glowing = r.opt("glowing", YamlCodec.BOOL, false);
-        ArmorStandOptions stand = new ArmorStandOptions(
-                r.opt("small", YamlCodec.BOOL, true),
-                r.opt("arms", YamlCodec.BOOL, true),
-                r.optNullable("marker", YamlCodec.BOOL)
-        );
-        SkinSource skin = SkinSource.parse(r.opt("skin", YamlCodec.STRING, ""));
-        Map<String, Object> props = readRawMap(r.optMapping("properties"));
+        ArmorStandOptions stand = parseStand(r);
+        SkinSource skin = skin(r);
         Map<EquipmentSlot, ItemSpec> equip = parseEquipment(r.optMapping("equipment"), diag);
-        DisplayOptions display = parseDisplayOptions(r, props, config, visible, glowing);
+        DisplayOptions display = parseDisplayOptions(r, spec.properties(), config, visible, glowing);
         r.warnUnknownKeys();
-        return new ParsedAppearance(kind, entityType, baby, scale, props, skin, equip, display, stand);
+        var resolved = new PetDefinition.AppearanceSpec(kind.name().toLowerCase(Locale.ROOT), entityType,
+                spec.baby(), spec.properties());
+        return new ParsedAppearance(kind, resolved, scale, skin, equip, display, stand);
     }
 
     private static DisplayOptions parseDisplayOptions(
@@ -221,68 +243,11 @@ public final class PetTemplateLoader {
                 "item-display-transform", ITEM_TRANSFORM_CODEC, config.visual().visual().itemDisplayTransform()
         );
         int interp = r.opt("interpolation-duration", YamlCodec.intRange(0, 40), config.visual().visual().displayInterpolationDuration());
-        Display.Billboard billboard = parseBillboard(props.get("billboard"));
+        Display.Billboard billboard = EntityCapabilityTable.parseBillboard(props.get("billboard"));
         Object blockVal = props.get("block");
         String blockSpec = blockVal != null ? blockVal.toString() : null;
-        return new DisplayOptions(billboard, transform, interp, blockSpec, visible, glowing);
-    }
-
-    private record ParsedMovement(
-            PetDefinition.MovementOverride override, double heightOffset, double sx, double sy, double sz
-    ) {}
-
-    private static ParsedMovement parseMovementOverride(
-            YamlNode.@Nullable Mapping node, PetsConfig config, ConfigDiagnostics diag
-    ) {
-        var defaults = config.runtime().movement();
-        var shDefault = defaults.shoulderOffset();
-        if (node == null) {
-            return new ParsedMovement(PetDefinition.MovementOverride.NONE, 0.0D, shDefault.x(), shDefault.y(), shDefault.z());
-        }
-        YamlFieldReader r = node.reader(diag);
-        PetMode mode = r.optNullable("follow-mode", PetsCoreConfig::decodePetMode);
-        double hOff = r.opt("height-offset", YamlCodec.doubleRange(-8.0D, 8.0D), 0.0D);
-        double sx = shDefault.x();
-        double sy = shDefault.y();
-        double sz = shDefault.z();
-        YamlNode.Mapping sh = r.optMapping("shoulder-offset");
-        if (sh != null) {
-            YamlFieldReader shr = sh.reader(diag);
-            sx = shr.opt("x", YamlCodec.doubleRange(-8.0D, 8.0D), sx);
-            sy = shr.opt("y", YamlCodec.doubleRange(-8.0D, 8.0D), sy);
-            sz = shr.opt("z", YamlCodec.doubleRange(-8.0D, 8.0D), sz);
-            shr.warnUnknownKeys();
-        }
-        PetDefinition.MovementOverride ov = new PetDefinition.MovementOverride(
-                mode,
-                r.optNullable("comfort-radius", YamlCodec.doubleRange(0.2D, 16.0D)),
-                r.optNullable("stop-radius", YamlCodec.doubleRange(0.1D, 16.0D)),
-                r.optNullable("personal-radius", YamlCodec.doubleRange(0.0D, 12.0D)),
-                r.optNullable("bobbing-amplitude", YamlCodec.doubleRange(0.0D, 2.0D)),
-                r.optNullable("bobbing-frequency", YamlCodec.doubleRange(0.0D, 2.0D))
-        );
-        validateRadiiOverride(node, defaults.radii(), ov, diag);
-        r.warnUnknownKeys();
-        return new ParsedMovement(ov, hOff, sx, sy, sz);
-    }
-
-    private static void validateRadiiOverride(
-            YamlNode.Mapping node,
-            com.aether.pets.app.config.PetsRuntimeConfig.HoverRadii base,
-            PetDefinition.MovementOverride ov,
-            ConfigDiagnostics diag
-    ) {
-        double comfort = ov.comfortRadius() != null ? ov.comfortRadius() : base.comfortRadius();
-        double stop = ov.stopRadius() != null ? ov.stopRadius() : base.stopRadius();
-        double personal = ov.personalRadius() != null ? ov.personalRadius() : base.personalRadius();
-        if (stop > comfort) {
-            diag.error(node.span(), node.fullPath("stop-radius"),
-                    "stop-radius (" + stop + ") must be <= comfort-radius (" + comfort + ")");
-        }
-        if (personal > stop) {
-            diag.error(node.span(), node.fullPath("personal-radius"),
-                    "personal-radius (" + personal + ") must be <= stop-radius (" + stop + ")");
-        }
+        return new DisplayOptions(billboard, transform, interp, blockSpec, visible, glowing,
+                r.optNullable("eye-height", YamlCodec.floatRange(0.01F, 32F)));
     }
 
     private static @Nullable Float parseNametagOverride(YamlNode.@Nullable Mapping node, ConfigDiagnostics diag) {
@@ -364,7 +329,7 @@ public final class PetTemplateLoader {
         return out;
     }
 
-    private static AppearanceKind resolveKind(String rawType, EntityType entityType) {
+    public static AppearanceKind resolveKind(String rawType, EntityType entityType) {
         if (!"auto".equals(rawType)) {
             AppearanceKind explicit = APPEARANCE_KINDS.get(rawType.replace('-', '_'));
             if (explicit != null) {
@@ -380,28 +345,31 @@ public final class PetTemplateLoader {
         };
     }
 
-    private static Display.Billboard parseBillboard(@Nullable Object raw) {
-        if (raw instanceof Number n) {
-            int idx = n.intValue();
-            if (idx >= 0 && idx < BILLBOARDS.length) {
-                return BILLBOARDS[idx];
-            }
-        }
-        if (raw instanceof String s) {
-            try {
-                return Display.Billboard.valueOf(s.trim().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                return Display.Billboard.FIXED;
-            }
-        }
-        return Display.Billboard.FIXED;
+    private static PetDefinition.AppearanceSpec compileAppearance(String id, PetDefinition.AppearanceSpec input,
+            Function<String, PetService.AppearanceFactory> factories) {
+        if (!input.type().contains(":")) return input;
+        var factory = Objects.requireNonNull(factories.apply(input.type()), "Unknown appearance " + input.type());
+        return factory.compile(id, input);
     }
 
-    private static Map<String, EntityType> buildEntityIndex() {
-        Map<String, EntityType> map = new HashMap<>(EntityType.values().length * 2);
-        for (EntityType type : EntityType.values()) {
-            map.put(type.name().toLowerCase(Locale.ROOT), type);
+    private static @Nullable SkinSource skin(YamlFieldReader r) {
+        SkinSource skin = SkinSource.parse(r.opt("skin", YamlCodec.STRING, ""));
+        String signature = r.optNullable("skin-signature", YamlCodec.STRING);
+        if (signature != null && skin instanceof SkinSource.Texture texture) {
+            skin = new SkinSource.Texture(texture.value(), signature);
         }
-        return Map.copyOf(map);
+        return skin;
+    }
+
+    private static ArmorStandOptions parseStand(YamlFieldReader r) {
+        return new ArmorStandOptions(
+                r.opt("small", YamlCodec.BOOL, true),
+                r.opt("arms", YamlCodec.BOOL, true),
+                r.optNullable("marker", YamlCodec.BOOL)
+        );
+    }
+
+    private static String plainName(String name) {
+        return SafeMiniMessage.plainText(SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, name));
     }
 }

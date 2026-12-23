@@ -96,14 +96,17 @@ final class MenuToolkitTest {
         AtomicInteger refreshes = new AtomicInteger();
         Key topic = Key.key("aether", "shop/prices");
         try (MenuRefreshBus bus = new MenuRefreshBus()) {
-            bus.subscribeWithDispatch(s, topic, refreshes::incrementAndGet, queued::add);
+            Key inventory = Key.key("aether", "shop/inventory");
+            bus.subscribeWithDispatch(s, Set.of(topic, inventory), refreshes::incrementAndGet, queued::add);
             assertEquals(1, bus.publish(topic));
+            assertEquals(0, bus.publish(inventory));
             assertEquals(0, bus.publish(topic));
             queued.removeFirst().run();
             assertEquals(1, refreshes.get());
             s.close();
             assertEquals(0, bus.publish(topic));
             assertEquals(0, bus.subscriberCount(topic));
+            assertEquals(0, bus.subscriberCount(inventory));
         }
 
         MenuExtensionRegistry ext = new MenuExtensionRegistry();

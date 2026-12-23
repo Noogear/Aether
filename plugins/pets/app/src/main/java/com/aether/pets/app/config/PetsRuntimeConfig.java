@@ -1,5 +1,8 @@
 package com.aether.pets.app.config;
 
+import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.YamlNode;
+import com.aether.pets.api.PetMode;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
 import com.aether.pets.api.PetDefinition;
@@ -80,7 +83,7 @@ public record PetsRuntimeConfig(
     /** Head-mount and shoulder-perch behavior tuning. */
     public record PerchConfig(
             double headScaleMultiplier,
-            boolean hideFromOwnerFirstPerson,
+            boolean hideFromOwner,
             ShoulderOffsets offsets,
             double mobBodyYawDeadzoneDeg,
             boolean detachOnSprint,
@@ -148,7 +151,7 @@ public record PetsRuntimeConfig(
 
     private static final YamlCodec<PerchConfig> PERCH_CODEC = YamlCodec.record(
             YamlCodec.doubleRange(0.1D, 4.0D).optional("head-scale-multiplier", 0.85D),
-            YamlCodec.BOOL.optional("hide-from-owner-first-person", false),
+            YamlCodec.BOOL.optional("hide-from-owner", false),
             SHOULDER_OFFSETS_CODEC.optional("shoulder-offsets", ShoulderOffsets.DEFAULT),
             YamlCodec.doubleRange(0.0D, 120.0D).optional("mob-body-yaw-deadzone-deg", 50.0D),
             YamlCodec.BOOL.optional("detach-on-sprint", true),
@@ -191,5 +194,64 @@ public record PetsRuntimeConfig(
             return null;
         }
         return cfg;
+    }
+
+    /** Position and follow overrides bound to the containing template. */
+    public record ParsedMovement(
+            PetDefinition.MovementOverride override, double heightOffset, double sx, double sy, double sz
+    ) {}
+
+    public static ParsedMovement parseMovementOverride(
+            YamlNode.@Nullable Mapping node, PetsConfig config, ConfigDiagnostics diag
+    ) {
+        var defaults = config.runtime().movement();
+        var shDefault = defaults.shoulderOffset();
+        if (node == null) {
+            return new ParsedMovement(PetDefinition.MovementOverride.NONE, 0.0D, shDefault.x(), shDefault.y(), shDefault.z());
+        }
+        YamlFieldReader r = node.reader(diag);
+        PetMode mode = r.optNullable("follow-mode", PetsCoreConfig::decodePetMode);
+        double hOff = r.opt("height-offset", YamlCodec.doubleRange(-8.0D, 8.0D), 0.0D);
+        double sx = shDefault.x();
+        double sy = shDefault.y();
+        double sz = shDefault.z();
+        YamlNode.Mapping sh = r.optMapping("shoulder-offset");
+        if (sh != null) {
+            YamlFieldReader shr = sh.reader(diag);
+            sx = shr.opt("x", YamlCodec.doubleRange(-8.0D, 8.0D), sx);
+            sy = shr.opt("y", YamlCodec.doubleRange(-8.0D, 8.0D), sy);
+            sz = shr.opt("z", YamlCodec.doubleRange(-8.0D, 8.0D), sz);
+            shr.warnUnknownKeys();
+        }
+        PetDefinition.MovementOverride ov = new PetDefinition.MovementOverride(
+                mode,
+                r.optNullable("comfort-radius", YamlCodec.doubleRange(0.2D, 16.0D)),
+                r.optNullable("stop-radius", YamlCodec.doubleRange(0.1D, 16.0D)),
+                r.optNullable("personal-radius", YamlCodec.doubleRange(0.0D, 12.0D)),
+                r.optNullable("bobbing-amplitude", YamlCodec.doubleRange(0.0D, 2.0D)),
+                r.optNullable("bobbing-frequency", YamlCodec.doubleRange(0.0D, 2.0D))
+        );
+        validateRadiiOverride(node, defaults.radii(), ov, diag);
+        r.warnUnknownKeys();
+        return new ParsedMovement(ov, hOff, sx, sy, sz);
+    }
+
+    private static void validateRadiiOverride(
+            YamlNode.Mapping node,
+            com.aether.pets.app.config.PetsRuntimeConfig.HoverRadii base,
+            PetDefinition.MovementOverride ov,
+            ConfigDiagnostics diag
+    ) {
+        double comfort = ov.comfortRadius() != null ? ov.comfortRadius() : base.comfortRadius();
+        double stop = ov.stopRadius() != null ? ov.stopRadius() : base.stopRadius();
+        double personal = ov.personalRadius() != null ? ov.personalRadius() : base.personalRadius();
+        if (stop > comfort) {
+            diag.error(node.span(), node.fullPath("stop-radius"),
+                    "stop-radius (" + stop + ") must be <= comfort-radius (" + comfort + ")");
+        }
+        if (personal > stop) {
+            diag.error(node.span(), node.fullPath("personal-radius"),
+                    "personal-radius (" + personal + ") must be <= stop-radius (" + stop + ")");
+        }
     }
 }

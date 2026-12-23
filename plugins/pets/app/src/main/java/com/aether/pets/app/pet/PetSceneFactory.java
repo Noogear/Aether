@@ -1,7 +1,6 @@
 package com.aether.pets.app.pet;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.scene.ActorAppearance;
@@ -12,26 +11,21 @@ import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
+import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.PlayerSpatialService;
-import com.aether.engine.spatial.SpatialProbe;
 import com.aether.engine.text.PlaceholderService;
-import com.aether.pets.api.PetAction;
+import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.api.PetUserData;
 import com.aether.pets.app.action.ActionCoordinator;
-import com.aether.pets.app.action.ActionDslCompiler;
 import com.aether.pets.app.action.ActionHost;
-import com.aether.pets.app.action.ActionStateMachine;
 import com.aether.pets.app.appearance.PetAppearanceCompiler;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.config.PetsConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
-import com.aether.pets.app.navigation.PetNavigator;
 import com.aether.pets.app.navigation.ShoulderPerchTracker;
 import org.bukkit.Bukkit;
-import org.bukkit.World;
-import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Pose;
 import org.bukkit.inventory.EquipmentSlot;
@@ -44,11 +38,10 @@ import org.jspecify.annotations.Nullable;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Package-private factory assembling virtual pet {@link SceneHandle} groups, clickable hitbox
@@ -65,8 +58,8 @@ final class PetSceneFactory {
 
     record RuntimeDeps(
             PlayerSpatialService spatial, AetherScheduler scheduler, PlaceholderService placeholders,
-            ItemRegistry items, ShardedEventLoopGroup loops,
-            ActionCoordinator actionCoordinator, @Nullable EntityStatePatch basePatch
+            ShardedEventLoopGroup loops,
+            ActionCoordinator actionCoordinator, @Nullable EntityStatePatch basePatch, BoundedAStar3D search
     ) {}
 
     record InitialVisuals(
@@ -82,9 +75,9 @@ final class PetSceneFactory {
             SceneEngine scenes, Player player, List<SceneSpec> nodes, PetsConfig cfg
     ) {
         var loc = player.getLocation();
-        return scenes.spawnGroup(
-                player.getWorld(), loc.getX(), loc.getY() + player.getEyeHeight(), loc.getZ(),
-                loc.getYaw(), 0.0F, nodes, cfg.runtime().performance().viewDistance(), null
+        return scenes.spawnOwned(
+                player.getUniqueId(), player.getWorld(), loc.getX(), loc.getY() + player.getEyeHeight(), loc.getZ(),
+                loc.getYaw(), 0.0F, nodes, cfg.runtime().performance().viewDistance(), SceneEngine.INITIALLY_HIDDEN
         );
     }
 
@@ -98,19 +91,15 @@ final class PetSceneFactory {
             float primaryEyeHeight,
             PetsConfig cfg,
             PlaceholderService placeholders,
-            @Nullable BiConsumer<UUID, VirtualInteraction> interactionSink
+            @Nullable Consumer<VirtualInteraction> clickHandler
     ) {
-        UUID ownerId = player.getUniqueId();
-        Consumer<VirtualInteraction> clickHandler = interactionSink != null
-                ? event -> interactionSink.accept(ownerId, event)
-                : null;
         var input = new PetAppearanceCompiler.AppearanceRenderInput(
                 basePatch, null, skin, equip.slots(), equip.displayItemOverride(), 1.0D,
                 PetAppearanceCompiler.PoseOverride.NONE, PetAppearanceCompiler.DisplayOverride.NONE
         );
         boolean marker = cfg.visual().interaction().hitbox().mode() == PetsVisualConfig.HitboxMode.INTERACTION_ENTITY;
         var beh = tpl.definition().behavior();
-        Consumer<VirtualInteraction> primaryHandler = (!marker && beh.interactable()) ? clickHandler : null;
+        Consumer<VirtualInteraction> primaryHandler = (cfg.visual().interaction().hitbox().mode() == PetsVisualConfig.HitboxMode.NATIVE && beh.interactable()) ? clickHandler : null;
         SceneSpec primary = PetAppearanceCompiler.buildPrimaryNode(tpl, input, cfg.visual(), primaryHandler);
         SceneSpec.TextNode tag = nametag.buildNode(
                 tpl.definition(), tpl.definition().visual().scale(), primaryEyeHeight, marker,
@@ -122,15 +111,14 @@ final class PetSceneFactory {
     }
 
     static void resolveDeferredSkinAsync(
-            SkinService skins, ShardedEventLoopGroup loops, ActivePetImpl pet, CompiledPetTemplate tpl, Player player
+            SkinService skins, ActivePetImpl pet, CompiledPetTemplate tpl, Player player
     ) {
         if (tpl.kind() != AppearanceKind.PLAYER || tpl.skinSource() == null) {
             return;
         }
         SkinSource src = tpl.skinSource();
         if (src instanceof SkinSource.Named || src instanceof SkinSource.Url || src instanceof SkinSource.PlayerId) {
-            skins.resolveAsync(src, player).thenAccept(opt ->
-                    opt.ifPresent(resolved -> loops.executeFor(pet.ownerUuid(), () -> pet.applyLiveSkin(resolved))));
+            skins.resolveAsync(src, player).thenAccept(opt -> opt.ifPresent(pet::requestSkin));
         }
     }
 
@@ -138,7 +126,7 @@ final class PetSceneFactory {
             PetsConfig cfg, @Nullable String nickname, boolean visible, Player player, PlaceholderService placeholders
     ) {
         PetNametagController nametag = new PetNametagController(
-                cfg.visual().nametag(), cfg.core().hooks().parseExternalPlaceholders(), cfg.core().nickname().allowMiniMessage()
+                cfg.visual().nametag(), cfg.core().hooks().parseExternalPlaceholders(), cfg.core().nickname().allowMiniMessage() && player.hasPermission("aetherpets.rename.color")
         );
         nametag.updateState(nickname, visible);
         nametag.sampleOnOwnerThread(player, placeholders);
@@ -151,27 +139,20 @@ final class PetSceneFactory {
                 : null;
     }
 
-    static PetEquipmentController.ResolvedEquipment resolveInitialEquipment(
-            PetEquipmentController controller, CompiledPetTemplate tpl, PetUserData data,
-            Player player, ItemRegistry items
-    ) {
-        return controller.resolve(tpl, data, player, items);
-    }
-
     static SceneSpec buildLivePrimarySpec(
             SpawnContext ctx,
             RuntimeDeps deps,
             InitialVisuals init,
             PetMode targetMode,
             boolean perchedVisual,
-            boolean displayMountable,
+            boolean displayMountable, double ownerScale,
             @Nullable ResolvedSkin skin,
             PetEquipmentController.ResolvedEquipment equip,
             ActionHost.@Nullable ActionVisualState av
     ) {
         double scaleMult = targetMode == PetMode.HEAD_MOUNT ? ctx.config().runtime().perch().headScaleMultiplier() : 1.0D;
         var po = resolvePoseOverride(perchedVisual, av);
-        var dOv = resolveDisplayOverride(targetMode, displayMountable, ctx.config(), ctx.owner().scale(), av);
+        var dOv = resolveDisplayOverride(targetMode, displayMountable, ctx.config(), ownerScale, av);
         EntityStatePatch overlay = resolveOverlay(ctx.template(), deps.actionCoordinator(), init.sittingPatch(), perchedVisual, av);
         Map<EquipmentSlot, ItemStack> mergedEquip = mergeEquipment(equip.slots(), av);
         return PetAppearanceCompiler.buildPrimaryNode(ctx.template(),
@@ -218,28 +199,11 @@ final class PetSceneFactory {
         return perched;
     }
 
-    static void pushNametag(
-            SpawnContext ctx, PlaceholderService placeholders, double primaryEyeHeight,
-            @Nullable String nickname, boolean visible, @Nullable Player owner
-    ) {
-        ctx.nametag().updateState(nickname, visible);
-        if (owner != null) {
-            ctx.nametag().sampleOnOwnerThread(owner, placeholders);
-        }
-        ctx.scene().setNodeVisible(1, visible);
-        if (visible) {
-            boolean marker = ctx.config().visual().interaction().hitbox().mode() == PetsVisualConfig.HitboxMode.INTERACTION_ENTITY;
-            ctx.scene().updateNode(1, ctx.nametag().buildNode(ctx.template().definition(),
-                    ctx.template().definition().visual().scale(), (float) primaryEyeHeight,
-                    marker, ctx.owner().name(), owner, placeholders));
-        }
-    }
-
     static void refreshDynamicNametagAsync(
-            SpawnContext ctx, RuntimeDeps deps, double primaryEyeHeight,
+            SpawnContext ctx, RuntimeDeps deps,
             AtomicBoolean inFlight, AtomicBoolean active
     ) {
-        if (!ctx.nametag().isVisible() || !ctx.nametag().requiresPlaceholderSampling()
+        if (!ctx.nametag().isVisible()
                 || !inFlight.compareAndSet(false, true)) {
             return;
         }
@@ -251,7 +215,7 @@ final class PetSceneFactory {
         deps.scheduler().runOnEntity(owner, () -> {
             try {
                 if (active.get() && ctx.nametag().sampleOnOwnerThread(owner, deps.placeholders())) {
-                    pushNametag(ctx, deps.placeholders(), primaryEyeHeight, ctx.nametag().nickname(), ctx.nametag().isVisible(), owner);
+                    ctx.nametag().publish(ctx, deps, active);
                 }
             } finally {
                 inFlight.set(false);
@@ -259,28 +223,13 @@ final class PetSceneFactory {
         }, () -> inFlight.set(false));
     }
 
-    static void refreshVoxelMaskAsync(
-            SceneHandle scene, PetNavigator navigator, AetherScheduler scheduler, AtomicBoolean probeInFlight
-    ) {
-        double px = navigator.physicsX(), py = navigator.physicsY(), pz = navigator.physicsZ();
-        if (scene.externalVehicleEntityId() >= 0 || !navigator.voxels().needsRefresh(px, py, pz)
-                || !probeInFlight.compareAndSet(false, true)) {
-            return;
-        }
-        int cx = (int) Math.floor(px), cy = (int) Math.floor(py), cz = (int) Math.floor(pz);
-        World world = scene.world();
-        SpatialProbe.samplePassabilityMask27Async(scheduler, world, cx, cy, cz, mask -> {
-            navigator.voxels().update(cx, cy, cz, mask);
-            probeInFlight.set(false);
-        });
-    }
-
     private static @Nullable EntityStatePatch resolveOverlay(
             CompiledPetTemplate tpl, ActionCoordinator coordinator, @Nullable EntityStatePatch sittingPatch,
             boolean perchedVisual, ActionHost.@Nullable ActionVisualState av
     ) {
-        if (av != null && av.trait != null) {
-            EntityStatePatch tp = coordinator.traitPatch(tpl.definition().appearance().entityType(), av.trait);
+        if (av != null) {
+            EntityStatePatch tp = coordinator.overlay(tpl.definition().appearance().entityType(), av);
+            if (tp == null && av.pose == Pose.SITTING) return sittingPatch;
             if (tp != null) {
                 return tp;
             }
@@ -318,73 +267,59 @@ final class PetSceneFactory {
             Player player,
             CompiledPetTemplate tpl,
             PetUserData data,
-            PetsConfig cfg,
+            PetPack pack,
             PetManagerImpl.EngineServices engine,
-            PetEquipmentController equipment,
-            PetAppearanceCompiler.CompiledPatchSet patches,
-            ActionCoordinator actionCoordinator,
             com.aether.engine.runtime.AetherScheduler scheduler,
-            @Nullable BiConsumer<UUID, VirtualInteraction> sink
+            @Nullable Function<UUID, VirtualInteraction.EntityRoute> sink
     ) {
-        UUID uid = player.getUniqueId();
-        PetMode mode = tpl.definition().movement().mode() != null ? tpl.definition().movement().mode() : data.mode();
-        var basePatch = patches.baseFor(tpl.definition().id().toLowerCase(java.util.Locale.ROOT));
-        var sitPatch = patches.sittingFor(tpl.definition().appearance().entityType());
-        var resolvedEquip = resolveInitialEquipment(equipment, tpl, data, player, engine.items());
+        var cfg = pack.config().get();
+        PetMode mode = pack.mode(data);
+        var basePatch = pack.patches().baseFor(tpl.definition().id().toLowerCase(java.util.Locale.ROOT));
+        var sitPatch = pack.patches().sittingFor(tpl.definition().appearance().entityType());
+        var resolvedEquip = pack.equipment().resolve(tpl, data, player, engine.items());
         ResolvedSkin initialSkin = resolveInitialSkin(engine.skins(), tpl, player);
         float eyeHeight = PetAppearanceCompiler.eyeHeightOf(tpl, basePatch);
         PetNametagController nametag = createNametag(cfg, data.nickname(), data.nicknameVisible(), player, engine.placeholders());
+        var hitbox = cfg.visual().interaction().hitbox().mode();
+        var click = sink != null && hitbox != PetsVisualConfig.HitboxMode.NONE && tpl.definition().behavior().interactable()
+                ? sink.apply(player.getUniqueId()) : null;
         List<SceneSpec> nodes = buildSceneNodes(
-                tpl, basePatch, initialSkin, resolvedEquip, nametag, player, eyeHeight, cfg, engine.placeholders(), sink);
-        SceneHandle handle = spawnScene(engine.scenes(), player, nodes, cfg);
-        handle.mountNodes(0, 1);
-        handle.setNodeVisible(1, data.nicknameVisible());
-        var ownerInfo = new OwnerInfo(uid, player.getName(), player.getEntityId(),
+                tpl, basePatch, initialSkin, resolvedEquip, nametag, player, eyeHeight, cfg, engine.placeholders(), click);
+        var ownerInfo = new OwnerInfo(player.getUniqueId(), player.getName(), player.getEntityId(),
                 player.getEyeHeight(), readOwnerScale(player));
-        boolean marker = cfg.visual().interaction().hitbox().mode() == PetsVisualConfig.HitboxMode.INTERACTION_ENTITY;
-        Consumer<VirtualInteraction> primaryClick = (!marker && tpl.definition().behavior().interactable() && sink != null)
-                ? ev -> sink.accept(uid, ev) : null;
-        return new ActivePetImpl(
-                new SpawnContext(ownerInfo, tpl, cfg, handle, nodes.size() > 2 ? 2 : -1, nametag),
-                new RuntimeDeps(engine.spatial(), scheduler, engine.placeholders(),
-                        engine.items(), engine.loops(), actionCoordinator, basePatch),
-                new InitialVisuals(sitPatch, resolvedEquip, initialSkin, primaryClick),
-                mode, eyeHeight
-        );
+        var deps = new RuntimeDeps(engine.spatial(), scheduler, engine.placeholders(),
+                engine.loops(), pack.actions(), basePatch, searchFor(engine, ownerInfo.uuid()));
+        var visuals = new InitialVisuals(sitPatch, resolvedEquip, initialSkin,
+                hitbox == PetsVisualConfig.HitboxMode.NATIVE ? click : null);
+        SceneHandle handle = spawnScene(engine.scenes(), player, nodes, cfg);
+        var context = new SpawnContext(ownerInfo, tpl, cfg, handle, nodes.size() > 2 ? 2 : -1, nametag);
+        return initializeScene(context, deps, visuals, data.nicknameVisible(), mode);
     }
 
-    static PetAction.Result dispatchPlayAction(
-            ActivePetImpl pet, ActionStateMachine machine, SpawnContext ctx,
-            RuntimeDeps deps, AtomicBoolean active, String actionId
-    ) {
-        Objects.requireNonNull(actionId, "actionId");
-        EntityType type = ctx.template().definition().appearance().entityType();
-        ActionDslCompiler.CompiledAction compiled = deps.actionCoordinator().findCompiled(actionId, type);
-        if (compiled != null) {
-            if (pet.currentActionId() != null && compiled.priority() < pet.currentActionPriority()) {
-                return PetAction.Result.BLOCKED;
+    private static ActivePetImpl initializeScene(SpawnContext context, RuntimeDeps deps,
+            InitialVisuals visuals, boolean nicknameVisible, PetMode mode) {
+        var handle = context.scene();
+        var tpl = context.template();
+        try {
+            handle.mountNodes(0, 1);
+            handle.setNodeVisible(1, nicknameVisible);
+            if ((tpl.kind() == AppearanceKind.ITEM_DISPLAY || tpl.kind() == AppearanceKind.BLOCK_DISPLAY)
+                    && !tpl.render().displayOptions().visible()) {
+                handle.setNodeVisible(0, false);
             }
-            deps.loops().executeFor(ctx.owner().uuid(), () -> {
-                if (active.get()) machine.startCompiled(compiled);
-            });
-            return PetAction.Result.STARTED;
+            return new ActivePetImpl(context, deps, visuals, mode);
+        } catch (RuntimeException | Error failure) {
+            handle.close();
+            throw failure;
         }
-        PetAction spi = deps.actionCoordinator().findSpi(actionId);
-        if (spi != null) {
-            if (!spi.supports(type)) return PetAction.Result.UNSUPPORTED;
-            if (pet.currentActionId() != null && spi.category().priority() < pet.currentActionPriority()) {
-                return PetAction.Result.BLOCKED;
-            }
-            deps.loops().executeFor(ctx.owner().uuid(), () -> {
-                if (active.get()) machine.startSpi(spi);
-            });
-            return PetAction.Result.STARTED;
-        }
-        return deps.actionCoordinator().exists(actionId) ? PetAction.Result.UNSUPPORTED : PetAction.Result.NOT_FOUND;
     }
 
     static double readOwnerScale(Player player) {
         var attr = player.getAttribute(org.bukkit.attribute.Attribute.SCALE);
         return attr != null ? attr.getValue() : 1.0D;
+    }
+
+    private static BoundedAStar3D searchFor(PetManagerImpl.EngineServices engine, UUID ownerId) {
+        return engine.searches().get(engine.loops().shardFor(ownerId).index());
     }
 }

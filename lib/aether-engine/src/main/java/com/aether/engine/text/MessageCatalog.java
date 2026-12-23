@@ -49,7 +49,7 @@ public final class MessageCatalog implements Reloadable {
     private record Snapshot(
             Map<String, CompiledRichText> templates,
             Map<String, List<CompiledRichText>> listTemplates,
-            Map<String, List<Component>> staticListCache
+            Map<String, List<Component>> staticListCache, Map<String, String> plain
     ) {}
 
     private static final class GlobalBinding {
@@ -123,6 +123,11 @@ public final class MessageCatalog implements Reloadable {
             globalBinding.compareAndSet(binding, null);
             binding.uninstall();
         });
+    }
+
+    /** Returns a precompiled single-line message without formatting, or its key when absent. */
+    public String plain(String key) {
+        return handle.get().plain().getOrDefault(key, key);
     }
 
     /** O(1) pre-rendered static component lookup (zero MiniMessage parsing on hot paths). */
@@ -259,10 +264,12 @@ public final class MessageCatalog implements Reloadable {
             listTemplates.put(entry.getKey(), List.copyOf(richLines));
             staticLists.put(entry.getKey(), List.copyOf(staticLines));
         }
+        var plain = new LinkedHashMap<String, String>();
+        compiled.forEach((key, rich) -> plain.put(key, SafeMiniMessage.plainText(rich.staticComponent())));
         return new Snapshot(
                 Collections.unmodifiableMap(compiled),
                 Collections.unmodifiableMap(listTemplates),
-                Collections.unmodifiableMap(staticLists)
+                Collections.unmodifiableMap(staticLists), Map.copyOf(plain)
         );
     }
 

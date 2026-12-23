@@ -3,7 +3,7 @@ version: '${version}'
 main: com.aether.economy.app.AetherEconomyPlugin
 api-version: '26.3'
 folia-supported: true
-description: 'Aether V3 Thin Multi-Currency ACID Economy Plugin'
+description: 'Multi-currency ledger with transaction history'
 authors:
   - Aether
 dependencies:

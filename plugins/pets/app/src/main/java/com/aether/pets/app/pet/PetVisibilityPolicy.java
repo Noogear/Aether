@@ -28,7 +28,7 @@ final class PetVisibilityPolicy {
     private final PlayerVisibilityService visibility;
     private final CooldownStore cooldowns;
     private final ConcurrentHashMap<UUID, GameMode> ownerGameModes = new ConcurrentHashMap<>();
-    private final Set<UUID> hideOthersSet = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> showOthersSet = ConcurrentHashMap.newKeySet();
 
     PetVisibilityPolicy(PlayerVisibilityService visibility, CooldownStore cooldowns) {
         this.visibility = Objects.requireNonNull(visibility, "visibility");
@@ -36,15 +36,15 @@ final class PetVisibilityPolicy {
     }
 
     void setHideOthers(UUID playerId, boolean hideOthers) {
-        if (hideOthers) {
-            hideOthersSet.add(playerId);
+        if (!hideOthers) {
+            showOthersSet.add(playerId);
         } else {
-            hideOthersSet.remove(playerId);
+            showOthersSet.remove(playerId);
         }
     }
 
     boolean isHidingOthers(UUID viewerId) {
-        return hideOthersSet.contains(viewerId);
+        return !showOthersSet.contains(viewerId);
     }
 
     void updateGameMode(UUID playerId, GameMode gameMode) {
@@ -57,19 +57,23 @@ final class PetVisibilityPolicy {
         }
     }
 
+    long combatRemaining(UUID playerId) {
+        return cooldowns.remainingNanos(playerId, COMBAT_HIDE_KEY);
+    }
+
     boolean isCombatHidden(UUID playerId) {
-        return cooldowns.remainingNanos(playerId, COMBAT_HIDE_KEY) > 0L;
+        return combatRemaining(playerId) > 0L;
     }
 
     /** Clears only pet-owned state for {@code playerId} without disturbing other plugins' cooldowns. */
     void forgetPlayer(UUID playerId) {
-        hideOthersSet.remove(playerId);
+        showOthersSet.remove(playerId);
         ownerGameModes.remove(playerId);
         cooldowns.reset(playerId, COMBAT_HIDE_KEY);
     }
 
     void clearLocalState() {
-        hideOthersSet.clear();
+        showOthersSet.clear();
         ownerGameModes.clear();
     }
 
@@ -77,10 +81,10 @@ final class PetVisibilityPolicy {
     boolean canSee(UUID ownerId, UUID viewerId, @Nullable PetMode liveMode, PetsConfig cfg) {
         if (viewerId.equals(ownerId)
                 && liveMode == PetMode.HEAD_MOUNT
-                && cfg.runtime().perch().hideFromOwnerFirstPerson()) {
+                && cfg.runtime().perch().hideFromOwner()) {
             return false;
         }
-        if (!viewerId.equals(ownerId) && hideOthersSet.contains(viewerId)) {
+        if (!viewerId.equals(ownerId) && !showOthersSet.contains(viewerId)) {
             return false;
         }
         if (isOwnerHidden(ownerId, cfg.core().visibility())) {

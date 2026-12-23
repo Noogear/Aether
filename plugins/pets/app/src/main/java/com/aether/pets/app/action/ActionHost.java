@@ -1,8 +1,7 @@
 package com.aether.pets.app.action;
 
-import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.scene.ActorAppearance;
-import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.pets.api.ActivePet;
@@ -43,6 +42,41 @@ public interface ActionHost {
         public final Quaternionf displayRotation = new Quaternionf();
         public int displayInterpTicks = -1;
         public boolean dirty;
+        private @Nullable Map<ActionMotion, SceneSpec[]> frames;
+        private @Nullable SceneSpec frame;
+        private @Nullable SceneSpec base;
+
+        void prepareDisplay(ActionHost host, SceneSpec node) {
+            if (!(node instanceof SceneSpec.ItemNode || node instanceof SceneSpec.BlockNode)) return;
+            base = node;
+            frame = null;
+            float scale = (float) host.template().definition().visual().scale();
+            if (frames == null) frames = new java.util.IdentityHashMap<>();
+            for (var action : host.actions().catalog().byId().values()) {
+                for (var motion : action.timeline().motions()) {
+                    if (motion.kind() == ActionMotion.Kind.DISPLAY_GYRO) {
+                        frames.put(motion, motion.displayFrames(node, scale));
+                    }
+                }
+            }
+        }
+
+        boolean advanceDisplay(ActionMotion motion, int tick) {
+            if (frames == null || motion.kind() != ActionMotion.Kind.DISPLAY_GYRO) return false;
+            int index = motion.frameIndex(tick);
+            if (index >= 0) {
+                frame = frames.get(motion)[index];
+                hasDisplayOverride = true;
+                dirty = true;
+            }
+            return true;
+        }
+
+        void publish(ActionHost host) {
+            if (frame != null) host.scene().updateNode(0, frame);
+            else host.applyVisualOverrides(this);
+            dirty = false;
+        }
 
         public void clear() {
             boolean hadState = pose != null || trait != null || elytraFlying
@@ -57,6 +91,7 @@ public interface ActionHost {
             displayScale.set(1.0F, 1.0F, 1.0F);
             displayRotation.identity();
             displayInterpTicks = -1;
+            frame = base;
             dirty = hadState;
         }
 
@@ -78,13 +113,13 @@ public interface ActionHost {
             }
         }
 
-        void applyEquip(ActionOp.EquipOp op, ItemRegistry items) {
-            if (op.material() == null && op.customItemId() == null) {
+        void applyEquip(ActionOp.EquipOp op, ActionCoordinator actions) {
+            if (op.item() == null) {
                 tempEquipment.remove(op.slot());
                 dirty = true;
                 return;
             }
-            ItemStack stack = op.material() != null ? ItemStack.of(op.material()) : items.build(op.customItemId(), null);
+            ItemStack stack = actions.item(op.item());
             if (stack != null && !EntityCapabilityTable.isAir(stack.getType())) {
                 tempEquipment.put(op.slot(), stack);
                 dirty = true;
@@ -97,7 +132,7 @@ public interface ActionHost {
             }
             ActorAppearance.ArmorStandRig base = rigOverride != null
                     ? rigOverride
-                    : PetAppearanceCompiler.buildArmorStandRig(host.template().armorStandOptions(), host.visualConfig(), pose);
+                    : PetAppearanceCompiler.buildArmorStandRig(host.template().render().armorStandOptions(), host.visualConfig(), pose);
             Vector3f vec = new Vector3f(x, y, z);
             rigOverride = switch (part) {
                 case HEAD -> base.withHead(vec);
@@ -112,13 +147,15 @@ public interface ActionHost {
         }
 
         void applyDisplay(ActionOp.DisplayOp op, float baseScale) {
+            frame = op.reset() ? base : null;
             if (op.reset()) {
                 hasDisplayOverride = false;
                 displayInterpTicks = -1;
             } else {
                 hasDisplayOverride = true;
                 displayScale.set(baseScale * op.sx(), baseScale * op.sy(), baseScale * op.sz());
-                displayRotation.set(op.rx(), op.ry(), op.rz(), op.rw());
+                var rotation = op.rotation();
+                displayRotation.set(rotation.x(), rotation.y(), rotation.z(), rotation.w());
                 displayInterpTicks = op.interpolationTicks();
             }
             dirty = true;
@@ -141,11 +178,9 @@ public interface ActionHost {
 
     PlayerSpatialService spatial();
 
-    ItemRegistry items();
-
     PetsVisualConfig visualConfig();
 
-    @Nullable EntityStatePatch traitPatch(EntityType type, SpeciesTraitCatalog.PetTrait trait);
+    ActionCoordinator actions();
 
     UUID worldId();
 

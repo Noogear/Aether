@@ -97,6 +97,8 @@ public final class ItemSpec {
     private final Map<String, Object> rawComponents;
     private final List<String> removeComponents;
     private volatile NativeItemComponents.@Nullable CompiledPatch compiledPatch;
+    private static final com.github.benmanes.caffeine.cache.Cache<ItemSpec, CachedPrototype> PROTOTYPES =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().weakKeys().maximumSize(8192).build();
     private volatile @Nullable CachedPrototype staticPrototype;
 
     public ItemSpec(
@@ -196,11 +198,14 @@ public final class ItemSpec {
         if (cached != null && cached.epoch() == currentEpoch) {
             return NativeItemComponents.copyFromNmsPrototype(cached.nms(), amount);
         }
-        ItemStack built = buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
-        if (Bukkit.getServer() != null) {
-            staticPrototype = new CachedPrototype(currentEpoch, NativeItemComponents.snapshotNmsPrototype(built));
-        }
-        return built;
+        if (Bukkit.getServer() == null) return buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
+        CachedPrototype loaded = PROTOTYPES.asMap().compute(this, (spec, old) -> {
+            if (old != null && old.epoch() == currentEpoch) return old;
+            var built = buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
+            return new CachedPrototype(currentEpoch, NativeItemComponents.snapshotNmsPrototype(built));
+        });
+        staticPrototype = loaded;
+        return NativeItemComponents.copyFromNmsPrototype(loaded.nms(), amount);
     }
 
     private ItemStack buildDirect(
@@ -260,5 +265,18 @@ public final class ItemSpec {
         return "ItemSpec[material=" + material + ", amount=" + amount
                 + (customItemId != null ? ", customItemId=" + customItemId : "")
                 + ", components=" + rawComponents.size() + "]";
+    }
+
+    /** Resolves a compact material or provider ID once at pack compilation. */
+    public static ItemSpec fromToken(String raw) {
+        String id = raw.trim();
+        var mat = YamlItemParser.matchMaterialAdaptive(id);
+        if (mat != null && mat != Material.AIR) {
+            return new ItemSpec(mat, null, 1, TextPart.EMPTY, Map.of(), List.of());
+        }
+        if (id.regionMatches(true, 0, "minecraft:", 0, 10) || !id.matches("[A-Za-z0-9_.-]+:[A-Za-z0-9_:./-]+")) {
+            throw new IllegalArgumentException("Unknown item " + raw);
+        }
+        return new ItemSpec(Material.AIR, id, 1, TextPart.EMPTY, Map.of(), List.of());
     }
 }

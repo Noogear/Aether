@@ -1,6 +1,8 @@
 prefix: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>»</dark_gray> '
 
 common:
+  help: '<gray>set · show · hide · rename · nametag · random · mode · equip · action'
+  operation-failed: '<red>Operation failed. Ask an administrator to review uncertain transfers.'
   no-permission: '<red>You do not have permission to perform this action.'
   player-only: '<red>This command can only be executed by a player.'
   invalid-player: '<red>Online player not found: <white><player></white>.'
@@ -10,6 +12,9 @@ common:
   save-finished: '<green>Save completed, committed <yellow><count></yellow> records.'
 
 pet:
+  empty: "<gray>No pets unlocked yet."
+  transfer-busy: '<yellow>Item transfer in progress.'
+  claimed: '<green>Claimed <count> items. Retry with empty slots if necessary.'
   not-found: '<red>Pet template not found: <white><pet></white>.'
   no-permission: '<red>You have not unlocked pet <white><pet></white>.'
   switched: '<green>Summoned pet <aqua><pet_name></aqua> <dark_gray>(<gray><pet></gray>)</dark_gray>.'
@@ -67,6 +72,14 @@ preview:
   showcase-actionbar: '<aqua>[Preview <current>/<total>] <action></aqua>'
 
 action:
+  species: "<aqua>Species"
+  general: "<gold>General"
+  categories:
+    idle: "Idle"
+    reaction: "Reaction"
+    appearance: "Appearance"
+    emote: "Emote"
+    combat: "Combat"
   started: '<green>Triggered pet action <aqua><action></aqua>.'
   blocked: '<yellow>Action <aqua><action></aqua> was blocked by a higher-priority action.'
   stopped: '<yellow>Stopped current pet action.'

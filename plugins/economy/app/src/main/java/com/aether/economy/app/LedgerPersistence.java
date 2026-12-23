@@ -1,5 +1,12 @@
 package com.aether.economy.app;
 
+import com.aether.economy.app.LedgerPersistence.AuditWrite;
+import com.aether.economy.app.LedgerPersistence.BalanceWrite;
+import com.aether.economy.app.LedgerPersistence.IdempotencyWrite;
+import com.aether.economy.app.LedgerPersistence.LoadedPref;
+import com.aether.economy.app.LedgerPersistence.PersistOp;
+import com.aether.gameplay.economy.LedgerTransfer;
+import com.aether.gameplay.economy.TransferResult;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SqlSession;
 import com.aether.gameplay.economy.AccountId;
@@ -24,22 +31,30 @@ import java.util.concurrent.CompletableFuture;
  */
 final class LedgerPersistence {
 
-    sealed interface PersistOp permits BalanceWrite, AuditWrite, PrefWrite, IdempotencyWrite {}
+    sealed interface PersistOp permits TransactionWrite, PrefWrite {}
 
-    record BalanceWrite(AccountId account, CurrencyId currency, long balanceMinor, long updatedAtMs) implements PersistOp {}
+    record BalanceKey(AccountId account, CurrencyId currency) {}
+
+    // The producer transfers ownership of the staged map. A transaction is never split across drains.
+    record TransactionWrite(LedgerTransfer transfer, Object2LongMap<BalanceKey> staged,
+                            TransferResult.Committed result, long timestamp) implements PersistOp {}
+
+    record BalanceWrite(AccountId account, CurrencyId currency, long balanceMinor, long updatedAtMs) {}
 
     record AuditWrite(
             EconomyReportService.TxMeta meta, AccountId account, CurrencyId currency,
             long deltaMinor, long balanceAfter
-    ) implements PersistOp {}
+    ) {}
 
     record PrefWrite(UUID playerId, String playerName, boolean payBlocked, long updatedAtMs) implements PersistOp {}
 
-    record IdempotencyWrite(UUID txId, Map<AccountId, Long> postBalances, long tsMs) implements PersistOp {}
+    record IdempotencyWrite(UUID txId, Map<AccountId, Long> postBalances, long tsMs) {}
 
     record LoadedPref(UUID playerId, String playerName, boolean payBlocked) {}
 
     private final DatabasePool pool;
+    // One serial writer per SQLite ledger. Keep the token if commit acknowledgement fails.
+    private @Nullable String pendingToken;
 
     LedgerPersistence(DatabasePool pool) {
         this.pool = pool;
@@ -117,13 +132,16 @@ final class LedgerPersistence {
         List<IdempotencyWrite> idemOps = new ArrayList<>();
         for (PersistOp op : ops) {
             switch (op) {
-                case BalanceWrite b -> balOps.add(b);
-                case AuditWrite a -> auditOps.add(a);
                 case PrefWrite p -> prefOps.add(p);
-                case IdempotencyWrite id -> idemOps.add(id);
+                case TransactionWrite tx -> expand(tx, balOps, auditOps, idemOps);
             }
         }
-        pool.writeTransactionVoid(session -> writeGroupedOps(session, balOps, auditOps, prefOps, idemOps));
+        if (pendingToken == null) pendingToken = UUID.randomUUID().toString();
+        String token = pendingToken;
+        pool.writeTransactionVoid(session -> {
+            if (claimFlush(session, token)) writeGroupedOps(session, balOps, auditOps, prefOps, idemOps);
+        });
+        pendingToken = null;
     }
 
     CompletableFuture<List<EconomyReportService.BalanceRow>> queryLeaderboard(CurrencyId currency, int page, int pageSize) {
@@ -241,5 +259,28 @@ final class LedgerPersistence {
             start = sep + 1;
         }
         return out;
+    }
+
+    static boolean claimFlush(SqlSession session, String token) {
+        return session.update("""
+                INSERT INTO aethereco_flush (slot,token) VALUES (1,?)
+                ON CONFLICT(slot) DO UPDATE SET token=excluded.token WHERE token<>excluded.token
+                """, p -> p.setString(1, token)) == 1;
+    }
+
+    private static void expand(TransactionWrite tx, List<BalanceWrite> balances, List<AuditWrite> audit,
+                               List<IdempotencyWrite> receipts) {
+        var transfer = tx.transfer();
+        var meta = new EconomyReportService.TxMeta(transfer.txId(), tx.timestamp(), transfer.channel(),
+                transfer.actorId(), transfer.note());
+        for (var entry : tx.staged().object2LongEntrySet()) {
+            var key = entry.getKey();
+            balances.add(new BalanceWrite(key.account(), key.currency(), entry.getLongValue(), tx.timestamp()));
+        }
+        for (var leg : transfer.legs()) {
+            long after = tx.staged().getLong(new BalanceKey(leg.account(), leg.currency()));
+            audit.add(new AuditWrite(meta, leg.account(), leg.currency(), leg.deltaMinor(), after));
+        }
+        receipts.add(new IdempotencyWrite(transfer.txId(), tx.result().postBalances(), tx.timestamp()));
     }
 }

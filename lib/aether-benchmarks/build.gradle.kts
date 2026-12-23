@@ -14,6 +14,7 @@ dependencies {
     implementation(libs.netty.common)
     implementation(libs.slf4j.api)
     implementation(libs.jmh.core)
+    implementation(libs.pathetic)
     annotationProcessor(libs.jmh.annprocess)
 }
 
@@ -55,4 +56,13 @@ tasks.register<Exec>("verifyJmhBudgets") {
         "--current", jmhReportFile.get().asFile.absolutePath,
         "--baseline", "governance/benchmarks/baseline.json",
     )
+}
+
+tasks.register<JavaExec>("compareFlightPaths") {
+    group = "benchmark"
+    description = "Compares production navigation and the external candidate on the same bounded obstacle grid."
+    dependsOn(tasks.named("classes"))
+    mainClass.set("org.openjdk.jmh.Main")
+    classpath = sourceSets.main.get().runtimeClasspath
+    args("FlightPathBenchmark|PatheticBenchmark", "-prof", "gc", "-foe", "true")
 }

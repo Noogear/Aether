@@ -20,5 +20,7 @@ public interface PlayerDataCodec<T> {
     /** Persists a deduplicated dirty batch atomically (called on {@code BackgroundIoExecutor}). */
     void saveBatch(List<DirtyEntry<T>> batch);
 
-    record DirtyEntry<T>(UUID playerId, T data) {}
+    record DirtyEntry<T>(UUID playerId, T data, long sequence) {
+        public DirtyEntry(UUID playerId, T data) { this(playerId, data, 0); }
+    }
 }

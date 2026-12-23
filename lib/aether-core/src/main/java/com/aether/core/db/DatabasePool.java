@@ -40,6 +40,7 @@ public final class DatabasePool implements AutoCloseable {
 
     public DatabasePool(DatabaseConfig config, BackgroundIoExecutor io) {
         this.config = Objects.requireNonNull(config, "config");
+        config.prepareDirectory();
         this.io = Objects.requireNonNull(io, "io");
         if (config.dialect() == SqlDialect.SQLITE) {
             this.writePool = new HikariDataSource(buildSqliteConfig(config, false));
@@ -235,4 +236,7 @@ public final class DatabasePool implements AutoCloseable {
         }
         return hc;
     }
+
+    /** Immutable table overrides for statement compilation. */
+    public java.util.Map<String, String> tables() { return config.tables(); }
 }

@@ -4,17 +4,16 @@ import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlSync;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
-import com.aether.core.db.SqlDialect;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.item.ItemRegistry;
-import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.skin.SkinService;
+import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.PlaceholderService;
@@ -37,27 +36,23 @@ import com.aether.pets.app.headless.PetMenuCoordinator;
 import com.aether.pets.app.headless.PetPlaceholders;
 import com.aether.pets.app.headless.PetPlayerCommands;
 import com.aether.pets.app.pet.PetManagerImpl;
+import com.aether.pets.app.pet.PetPack;
 import com.aether.pets.app.storage.PetDatabaseCodec;
+import com.aether.pets.app.storage.PetTransfers;
 import net.kyori.adventure.key.Key;
 import org.bukkit.Bukkit;
 import org.jspecify.annotations.Nullable;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Thin V3 entry point for {@code AetherPets}, assembling declarative config, localization,
+ * Entry point for {@code AetherPets}, assembling declarative config, localization,
  * database persistence, templates, actions, interactions, Brigadier commands, PAPI exports,
  * optional declarative views, and {@link PetService} atop {@code AetherLib}.
  */
 public final class AetherPetsPlugin extends AetherPlugin {
-
-    private static final String SQLITE_PREFIX = "jdbc:sqlite:";
 
     @Override
     protected List<Object> components() {
@@ -66,80 +61,102 @@ public final class AetherPetsPlugin extends AetherPlugin {
 
     private final class PetsRuntimeComponent implements ComponentLifecycle {
 
+        private PetTransfers transfers;
+        private PetManagerImpl manager;
+        private PetMenuCoordinator menus;
+        private com.aether.core.kernel.ResourceScope.@Nullable Registration revisionResources;
+        private final java.util.concurrent.atomic.AtomicLong revisions = new java.util.concurrent.atomic.AtomicLong();
+
         @Override
         public void onStart(ComponentContext ctx) {
-            Path dataDir = getDataPath();
-            AtomicReference<@Nullable PetManagerImpl> managerRef = new AtomicReference<>();
-            AtomicReference<@Nullable PetMenuCoordinator> menuRef = new AtomicReference<>();
-            ConfigHandle<PetsConfig> config = buildConfigHandle(ctx, dataDir, managerRef, menuRef);
-            PetsConfig current = config.get();
-            MessageCatalog messages = startMessages(ctx, dataDir, current.locale());
-            PlayerDataStore<PetUserData> userStore = startUserStore(ctx, config);
-            PetManagerImpl manager = ctx.scope().own(
-                    new PetManagerImpl(AetherPetsPlugin.this, config, userStore, resolveServices(), dataDir, messages)
-            );
-            managerRef.set(manager);
-            ctx.registerReloadable(manager.templateHandle());
-            ctx.registerReloadable(manager.actionHandle());
-            wireHeadless(ctx, dataDir, manager, messages, menuRef);
+            var config = configuration();
+            var store = startUserStore(ctx, config);
+            manager = ctx.scope().own(new PetManagerImpl(AetherPetsPlugin.this, store, resolveServices()));
+            menus = new PetMenuCoordinator(manager, AetherServiceHub.find(ViewNavHub.class));
+            publish(ctx, prepare(config));
+            wireHeadless(ctx);
+            ctx.registerReloadable(new com.aether.core.kernel.Reloadable() {
+                @Override public String reloadName() { return "pets"; }
+
+                @Override public Prepared prepareReload() {
+                    var next = configuration();
+                    var current = manager.configHandle().get();
+                    if (!current.database().equals(next.get().database())
+                            || !current.core().commands().equals(next.get().core().commands())) {
+                        throw new IllegalArgumentException("Database and command changes require restart");
+                    }
+                    var candidate = prepare(next);
+                    return () -> publish(ctx, candidate);
+                }
+            });
             publishService(PetService.class, manager);
             manager.attachOnlinePlayers(Bukkit.getOnlinePlayers());
-            getSLF4JLogger().info("AetherPets {} enabled (pets={}, actions={}, views={}, locale={}, db={}, menus={})",
+            getSLF4JLogger().info("AetherPets {} enabled (pets={}, actions={}, views={})",
                     getPluginMeta().getVersion(), manager.definitions().size(),
-                    manager.actionCoordinator().actionIds().size(),
-                    menuRef.get() != null ? menuRef.get().registeredViewIds().size() : 0,
-                    current.locale(), current.database().dialect(), current.core().menus().enabled());
+                    manager.actionCoordinator().actionIds().size(), menus.registeredViewIds().size());
         }
 
-        private ConfigHandle<PetsConfig> buildConfigHandle(
-                ComponentContext ctx, Path dataDir,
-                AtomicReference<@Nullable PetManagerImpl> managerRef,
-                AtomicReference<@Nullable PetMenuCoordinator> menuRef
-        ) {
-            ConfigHandle<PetsConfig> config = ConfigHandle.ofCodec(
-                            "pets-config", dataDir.resolve("config.yml"), PetsConfig.codec(dataDir))
+        private ConfigHandle<PetsConfig> configuration() {
+            Path dir = getDataPath();
+            return ConfigHandle.ofCodec("pets-config", dir.resolve("config.yml"), PetsConfig.codec(dir))
                     .defaultResource(() -> getResource("config.yml"))
-                    .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                    .onCommit(ignored -> {
-                        PetManagerImpl active = managerRef.get();
-                        if (active != null) {
-                            active.onConfigReloaded();
-                        }
-                        PetMenuCoordinator menus = menuRef.get();
-                        if (menus != null) {
-                            menus.onConfigReloaded();
-                        }
-                    })
-                    .build();
-            ctx.registerReloadable(config);
-            return config;
+                    .syncMode(YamlSync.SyncMode.MERGE_MISSING).build();
         }
 
-        private void wireHeadless(
-                ComponentContext ctx, Path dataDir, PetManagerImpl manager,
-                MessageCatalog messages, AtomicReference<@Nullable PetMenuCoordinator> menuRef
-        ) {
-            PetMenuCoordinator menus = new PetMenuCoordinator(manager, dataDir, AetherServiceHub.find(ViewNavHub.class));
-            menuRef.set(menus);
-            ctx.registerReloadable(menus.directoryHandle());
-            PetEquipmentActions equipActions = new PetEquipmentActions(manager, messages);
-            PetInteractionRouter interactionRouter = new PetInteractionRouter(manager, equipActions, menus);
-            manager.setInteractionSink(interactionRouter::onVirtualClick);
-            new PetPlaceholders(manager, manager.placeholders(), messages).register(ctx.scope());
-            PetCommandSupport cmdSupport = new PetCommandSupport(manager, messages, menus, equipActions);
-            PetPlayerCommands playerCommands = new PetPlayerCommands(cmdSupport, new PetAdminCommands(cmdSupport));
-            AetherBrigadier.register(AetherPetsPlugin.this, playerCommands::register);
+        private PetPack prepare(ConfigHandle<PetsConfig> config) {
+            long revision = revisions.incrementAndGet();
+            boolean english = "en_US".equalsIgnoreCase(config.get().locale());
+            String resource = english ? "lang/en_US.yml" : "lang/zh_CN.yml";
+            var messages = MessageCatalog.builder("pets-lang", getDataPath().resolve(resource))
+                    .defaultResource(() -> getResource(resource))
+                    .syncMode(YamlSync.SyncMode.MERGE_MISSING).build();
+            return manager.prepare(config, messages, menus.prepare(getDataPath(), config.get()), revision);
+        }
+
+        private void publish(ComponentContext ctx, PetPack pack) {
+            if (manager.closed() || pack.catalog().revision() != revisions.get()) {
+                throw new IllegalStateException("Pet revision expired");
+            }
+            var cfg = pack.config().get();
+            Locale locale = "en_US".equalsIgnoreCase(cfg.locale()) ? Locale.US : Locale.SIMPLIFIED_CHINESE;
+            var resources = new com.aether.core.kernel.ResourceScope(
+                    ex -> getSLF4JLogger().error("Pet resource cleanup failed", ex));
+            var registration = ctx.scope().register(resources);
+            try {
+                long period = cfg.runtime().performance().autoSaveIntervalMs();
+                if (period > 0) resources.own(manager.userStore().enableAutoFlush(scheduler(), period));
+                pack.messages().registerGlobalTranslations(Key.key("aether", "pets/" + pack.catalog().revision()),
+                        "aether.pets", locale, resources);
+                manager.placeholders().setExported("aetherpets", cfg.core().hooks().placeholderApiEnabled());
+                manager.publish(pack);
+            } catch (RuntimeException | Error failure) {
+                registration.close();
+                throw failure;
+            }
+            if (revisionResources != null) revisionResources.close();
+            revisionResources = registration;
+        }
+
+        private void wireHeadless(ComponentContext ctx) {
+            PetEquipmentActions equipment = new PetEquipmentActions(manager, transfers);
+            PetInteractionRouter router = new PetInteractionRouter(manager, equipment, menus);
+            manager.setInteractionSink(router::route);
+            new PetPlaceholders(manager, manager.placeholders(), manager.messages()).register(ctx.scope());
+            PetCommandSupport support = new PetCommandSupport(manager, menus, equipment);
+            PetPlayerCommands commands = new PetPlayerCommands(support, new PetAdminCommands(support));
+            AetherBrigadier.register(AetherPetsPlugin.this, commands::register);
         }
 
         private static PetManagerImpl.Services resolveServices() {
+            var loops = AetherServiceHub.require(ShardedEventLoopGroup.class);
             var engine = new PetManagerImpl.EngineServices(
                     AetherServiceHub.require(SceneEngine.class),
                     AetherServiceHub.require(PlayerSpatialService.class),
                     AetherServiceHub.require(SkinService.class),
-                    AetherServiceHub.require(ShardedEventLoopGroup.class),
+                    loops,
                     AetherServiceHub.require(PlaceholderService.class),
                     AetherServiceHub.require(ItemRegistry.class),
-                    AetherServiceHub.require(ParticleFx.class),
+                    java.util.stream.IntStream.range(0, loops.workerCount()).mapToObj(i -> new BoundedAStar3D()).toList(),
                     AetherServiceHub.require(MenuRefreshBus.class)
             );
             var gameplay = new PetManagerImpl.GameplayServices(
@@ -150,55 +167,20 @@ public final class AetherPetsPlugin extends AetherPlugin {
             return new PetManagerImpl.Services(engine, gameplay, AetherServiceHub.require(HudArbitrator.class));
         }
 
-        private MessageCatalog startMessages(ComponentContext ctx, Path dataDir, String localeName) {
-            boolean english = "en_US".equalsIgnoreCase(localeName);
-            String resourcePath = english ? "lang/en_US.yml" : "lang/zh_CN.yml";
-            Locale locale = english ? Locale.US : Locale.SIMPLIFIED_CHINESE;
-            MessageCatalog messages = MessageCatalog.builder("pets-lang", dataDir.resolve(resourcePath))
-                    .defaultResource(() -> getResource(resourcePath))
-                    .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                    .build();
-            messages.registerGlobalTranslations(Key.key("aether", "pets"), "aether.pets", locale, ctx.scope());
-            ctx.registerReloadable(messages);
-            return messages;
-        }
-
         private PlayerDataStore<PetUserData> startUserStore(ComponentContext ctx, ConfigHandle<PetsConfig> config) {
             DatabaseConfig dbConfig = config.get().database();
-            ensureSqliteDirectory(dbConfig);
             BackgroundIoExecutor io = createIoBulkhead("pets-db", Math.max(4, dbConfig.readPoolSize() + 2));
             DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, io));
-            PetDatabaseCodec.migrate(pool);
-            PetDatabaseCodec codec = new PetDatabaseCodec(pool, () -> config.get().core().settings());
+            PetDatabaseCodec codec = new PetDatabaseCodec(pool, () -> manager.configHandle().get().core().settings());
+            codec.migrate();
+            transfers = codec.transfers();
             PlayerDataStore<PetUserData> store = ctx.scope().own(new PlayerDataStore<>(
                     codec, io, PlayerDataStore.Options.DEFAULT,
                     ex -> getSLF4JLogger().error("Pet player-data persistence error", ex)
             ));
             ctx.scope().own(store.registerEvents(AetherPetsPlugin.this));
-            long autoSaveMs = config.get().runtime().performance().autoSaveIntervalMs();
-            if (autoSaveMs > 0L) {
-                ctx.scope().own(store.enableAutoFlush(scheduler(), autoSaveMs));
-            }
             return store;
         }
 
-        private static void ensureSqliteDirectory(DatabaseConfig dbConfig) {
-            if (dbConfig.dialect() != SqlDialect.SQLITE) {
-                return;
-            }
-            String url = dbConfig.jdbcUrl();
-            if (!url.startsWith(SQLITE_PREFIX)) {
-                return;
-            }
-            Path dbPath = Path.of(url.substring(SQLITE_PREFIX.length()));
-            Path parent = dbPath.getParent();
-            if (parent != null) {
-                try {
-                    Files.createDirectories(parent);
-                } catch (IOException ex) {
-                    throw new UncheckedIOException("Failed creating SQLite directory: " + parent, ex);
-                }
-            }
-        }
     }
 }

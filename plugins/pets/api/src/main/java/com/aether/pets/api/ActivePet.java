@@ -29,9 +29,29 @@ public interface ActivePet {
 
     @Nullable String currentActionId();
 
-    PetAction.Result playAction(String actionId);
+    /** Completes on the scene shard after priority and event checks. */
+    java.util.concurrent.CompletableFuture<PetAction.Result> playAction(String actionId);
 
-    void stopAction(PetAction.StopReason reason);
+    /** Snapshot captured on the owning simulation shard. */
+    record State(Position physics, Position display, java.util.Set<UUID> observers, PetMode mode,
+                 Navigation navigation, @Nullable String action, org.bukkit.entity.@Nullable Pose pose,
+                 java.util.Set<org.bukkit.inventory.EquipmentSlot> equipped) {
+        public State {
+            observers = java.util.Set.copyOf(observers);
+            equipped = java.util.Set.copyOf(equipped);
+        }
+    }
+
+    /** World-space position of the physics anchor or the displayed actor. */
+    record Position(UUID world, double x, double y, double z) {}
+
+    /** Current movement policy observed on the simulation shard. */
+    enum Navigation { PREVIEW, PERCHED, PATH, IDLE, FOLLOWING }
+
+    java.util.concurrent.CompletableFuture<State> snapshot();
+
+    /** Completes after the active playback or preview has actually stopped. */
+    java.util.concurrent.CompletableFuture<Boolean> stopAction(PetAction.StopReason reason);
 
     void refreshNametag();
 

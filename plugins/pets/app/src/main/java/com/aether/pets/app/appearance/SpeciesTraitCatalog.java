@@ -1,6 +1,10 @@
 package com.aether.pets.app.appearance;
 
 import com.aether.engine.scene.EntityStatePatch;
+import org.bukkit.DyeColor;
+import org.bukkit.entity.Rabbit;
+import org.bukkit.entity.Horse;
+import org.bukkit.entity.Llama;
 import org.bukkit.entity.Allay;
 import org.bukkit.entity.Armadillo;
 import org.bukkit.entity.Axolotl;
@@ -239,6 +243,12 @@ public final class SpeciesTraitCatalog {
             case FOX_INTERESTED -> builder.configure(Fox.class, f -> f.setInterested(true));
             case FOX_POUNCING -> builder.configure(Fox.class, f -> f.setLeaping(true));
             case FOX_SLEEPING -> builder.configure(Fox.class, f -> f.setSleeping(true));
+            default -> applyAdditionalTrait(builder, trait);
+        }
+    }
+
+    private static void applyAdditionalTrait(EntityStatePatch.Builder builder, PetTrait trait) {
+        switch (trait) {
             case GHAST_CHARGING -> builder.configure(Ghast.class, g -> g.setCharging(true));
             case PANDA_SITTING -> builder.configure(Panda.class, p -> p.setSitting(true));
             case PANDA_SNEEZING -> builder.configure(Panda.class, p -> p.setSneezing(true));
@@ -273,12 +283,15 @@ public final class SpeciesTraitCatalog {
             String lower = rawKey.trim().toLowerCase(Locale.ROOT);
             PetTrait trait = BY_KEY.get(lower);
             if (trait != null && Boolean.TRUE.equals(value)) {
+                var allowed = allowedEntities(trait);
+                if (allowed != null && !allowed.contains(entityType)) throw new IllegalArgumentException(rawKey);
                 applyTrait(builder, trait);
                 continue;
             }
             if ("billboard".equals(lower) && EntityCapabilityTable.supportsDisplayTransform(entityType)) {
                 continue;
             }
+            if (variant(builder, entityType, lower, value)) continue;
             String nbtKey = NBT_ALIASES.getOrDefault(lower, rawKey);
             builder.nbt(nbtKey, value);
         }
@@ -297,6 +310,50 @@ public final class SpeciesTraitCatalog {
             case PANDA -> b -> applyTrait(b, PetTrait.PANDA_SITTING);
             case BAT -> b -> applyTrait(b, PetTrait.BAT_HANGING);
             case ARMADILLO -> b -> applyTrait(b, PetTrait.ARMADILLO_SCARED);
+            default -> null;
+        };
+    }
+
+    private static boolean variant(EntityStatePatch.Builder b, EntityType type, String key, Object raw) {
+        String value = raw.toString().toUpperCase(Locale.ROOT).replace('-', '_');
+        switch (key.replace('_', '-')) {
+            case "collar-color" -> {
+                var color = DyeColor.valueOf(value);
+                if (type == EntityType.WOLF) b.configure(Wolf.class, wolf -> wolf.setCollarColor(color));
+                else if (type == EntityType.CAT) b.configure(Cat.class, cat -> cat.setCollarColor(color));
+                else throw new IllegalArgumentException(type + " cannot wear a collar");
+            }
+            case "fox-type" -> {
+                var variant = Fox.Type.valueOf(value);
+                b.configure(Fox.class, fox -> fox.setFoxType(variant));
+            }
+            case "rabbit-type" -> {
+                var variant = Rabbit.Type.valueOf(value);
+                b.configure(Rabbit.class, rabbit -> rabbit.setRabbitType(variant));
+            }
+            case "llama-color" -> {
+                var color = Llama.Color.valueOf(value);
+                b.configure(Llama.class, llama -> llama.setColor(color));
+            }
+            case "horse-style" -> {
+                var style = Horse.Style.valueOf(value);
+                b.configure(Horse.class, horse -> horse.setStyle(style));
+            }
+            default -> { return false; }
+        }
+        return true;
+    }
+
+    public static @Nullable PetTrait poseTrait(EntityType type, @Nullable Pose pose) {
+        if (pose == Pose.SITTING && type == EntityType.FOX) return PetTrait.FOX_SITTING;
+        if (pose == Pose.SITTING && type == EntityType.PANDA) return PetTrait.PANDA_SITTING;
+        if (pose != Pose.SLEEPING) return null;
+        return switch (type) {
+            case CAT -> PetTrait.CAT_LYING;
+            case AXOLOTL -> PetTrait.AXOLOTL_PLAY_DEAD;
+            case BAT -> PetTrait.BAT_HANGING;
+            case FOX -> PetTrait.FOX_SLEEPING;
+            case PANDA -> PetTrait.PANDA_ON_BACK;
             default -> null;
         };
     }

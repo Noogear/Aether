@@ -22,7 +22,6 @@ import com.aether.pets.app.headless.PetCommandSupport;
 import com.aether.pets.app.headless.PetEquipmentActions;
 import com.aether.pets.app.headless.PetInteractionRouter;
 import com.aether.pets.app.headless.PetPlaceholders;
-import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.EntityType;
 import org.bukkit.inventory.EquipmentSlot;
@@ -91,19 +90,19 @@ final class AetherPetsPhase4Test {
     void all34PlaceholderRoutesResolveAndLocalize(@TempDir Path tempDir) {
         UUID ownerId = UUID.randomUUID();
         OfflinePlayer player = fakeOfflinePlayer(ownerId);
-        PetDefinition allay = new PetDefinition("allay", "<aqua>小悦灵", "aetherpets.pet.allay",
+        PetDefinition allay = new PetDefinition("allay", "<aqua>小悦灵", "小悦灵", "aetherpets.pet.allay",
                 new PetDefinition.AppearanceSpec("mob", EntityType.ALLAY, false, Map.of()),
                 new PetDefinition.VisualSpec(1.0D, 0.0D, 0.0D, 0.0D, 0.0D, null),
                 new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),
                 PetDefinition.MovementOverride.NONE);
-        PetDefinition warden = new PetDefinition("warden", "<dark_aqua>监守者", "aetherpets.pet.warden",
+        PetDefinition warden = new PetDefinition("warden", "<dark_aqua>监守者", "监守者", "aetherpets.pet.warden",
                 new PetDefinition.AppearanceSpec("mob", EntityType.WARDEN, false, Map.of()),
                 new PetDefinition.VisualSpec(1.0D, 0.0D, 0.0D, 0.0D, 0.0D, null),
                 new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),
                 PetDefinition.MovementOverride.NONE);
         PetUserData data = new PetUserData(ownerId, "Alex", "allay",
                 new PetUserData.Preferences(true, "Pebble", false, true, PetMode.PERCH_LEFT, true),
-                Map.of("allay:helmet", "mock-b64"));
+                Map.of(new PetUserData.Slot("allay", "helmet"), new PetUserData.Equipment("mock-b64", false, "diamond_helmet")));
         ActivePet active = fakeActivePet(ownerId, allay, "allay_dance");
         MessageCatalog messages = MessageCatalog.builder("pets-lang-test", tempDir.resolve("zh_CN.yml"))
                 .defaultResource(() -> AetherPetsPlugin.class.getResourceAsStream("/lang/zh_CN.yml"))
@@ -111,7 +110,7 @@ final class AetherPetsPhase4Test {
         PetPlaceholders.Source src = new StubPlaceholderSource(ownerId, data, Map.of("allay", allay, "warden", warden), active);
 
         try (PlaceholderService svc = new PlaceholderService()) {
-            svc.registerNamespace(new PetPlaceholders(src, svc, messages).buildNamespace());
+            svc.registerNamespace(new PetPlaceholders(src, svc, messages).buildNamespace(), false);
             assertEquals("2", svc.resolve(player, "aetherpets", "total_count"));
             assertEquals("1", svc.resolve(player, "aetherpets", "active_count"));
             assertEquals("allay", svc.resolve(player, "aetherpets", "pet"));
@@ -146,6 +145,8 @@ final class AetherPetsPhase4Test {
             assertEquals("allay", svc.resolve(player, "aetherpets", "pet_entity_allay"));
             assertEquals("flying", svc.resolve(player, "aetherpets", "pet_archetype_allay"));
             assertEquals("diamond_helmet", svc.resolve(player, "aetherpets", "equipped_helmet"));
+            assertEquals("diamond_helmet", svc.resolve(player, "aetherpets", "equipped_head"));
+            assertEquals("", svc.resolve(player, "aetherpets", "equipped_bad"));
             assertEquals("true", svc.resolve(player, "aetherpets", "has_equipped_helmet"));
             assertEquals("false", svc.resolve(player, "aetherpets", "has_equipped_boots"));
             assertEquals("true", svc.resolve(player, "aetherpets", "can_action_allay_dance"));
@@ -197,14 +198,14 @@ final class AetherPetsPhase4Test {
         return new String(AetherPetsPlugin.class.getResourceAsStream(path).readAllBytes(), StandardCharsets.UTF_8);
     }
 
-    private static OfflinePlayer fakeOfflinePlayer(UUID id) {
+    static OfflinePlayer fakeOfflinePlayer(UUID id) {
         return (OfflinePlayer) Proxy.newProxyInstance(
                 OfflinePlayer.class.getClassLoader(), new Class<?>[]{OfflinePlayer.class},
                 (proxy, method, args) -> "getUniqueId".equals(method.getName()) ? id : null
         );
     }
 
-    private static ActivePet fakeActivePet(UUID ownerId, PetDefinition def, String actionId) {
+    static ActivePet fakeActivePet(UUID ownerId, PetDefinition def, String actionId) {
         return (ActivePet) Proxy.newProxyInstance(
                 ActivePet.class.getClassLoader(), new Class<?>[]{ActivePet.class},
                 (proxy, method, args) -> switch (method.getName()) {
@@ -219,7 +220,7 @@ final class AetherPetsPhase4Test {
         );
     }
 
-    private record StubPlaceholderSource(
+    record StubPlaceholderSource(
             UUID ownerId, PetUserData data, Map<String, PetDefinition> defs, ActivePet active
     ) implements PetPlaceholders.Source {
         @Override public boolean placeholderApiEnabled() { return true; }
@@ -231,7 +232,6 @@ final class AetherPetsPhase4Test {
         @Override public boolean hasPermission(@Nullable OfflinePlayer player, String permission) { return "aetherpets.pet.allay".equals(permission); }
         @Override public @Nullable ActivePet activePet(UUID playerId) { return ownerId.equals(playerId) ? active : null; }
         @Override public @Nullable String actionDescription(String actionId) { return "allay_dance".equals(actionId) ? "悦灵舞" : null; }
-        @Override public @Nullable Material decodeEquipmentMaterial(@Nullable String encoded) { return "mock-b64".equals(encoded) ? Material.DIAMOND_HELMET : null; }
         @Override public boolean canAction(String actionId, EntityType entityType) { return "allay_dance".equals(actionId) && entityType == EntityType.ALLAY; }
     }
 }

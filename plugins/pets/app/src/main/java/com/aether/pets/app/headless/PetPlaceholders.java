@@ -4,7 +4,6 @@ import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.PlaceholderService;
-import com.aether.engine.text.SafeMiniMessage;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetUserData;
@@ -13,8 +12,6 @@ import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.pet.PetEquipmentController;
 import com.aether.pets.app.pet.PetManagerImpl;
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
-import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
@@ -41,11 +38,16 @@ public final class PetPlaceholders {
         boolean hasPermission(@Nullable OfflinePlayer player, String permission);
         @Nullable ActivePet activePet(UUID playerId);
         @Nullable String actionDescription(String actionId);
-        @Nullable Material decodeEquipmentMaterial(@Nullable String encoded);
         boolean canAction(String actionId, EntityType entityType);
     }
 
-    private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
+    private static final java.util.Map<String, String> MODE_KEYS = modeKeys();
+
+    private static java.util.Map<String, String> modeKeys() {
+        var keys = new java.util.HashMap<String, String>();
+        for (var mode : com.aether.pets.api.PetMode.values()) keys.put(mode.id(), "mode." + mode.id());
+        return java.util.Map.copyOf(keys);
+    }
 
     private final Source source;
     private final PlaceholderService service;
@@ -61,12 +63,9 @@ public final class PetPlaceholders {
         this.messages = messages;
     }
 
-    /** Registers the {@code aetherpets} namespace when hooks are enabled and binds it to {@code scope}. */
+    /** Registers the {@code aetherpets} namespace for internal views and optionally for external expansion and binds it to {@code scope}. */
     public ResourceScope.@Nullable Registration register(ResourceScope scope) {
-        if (!source.placeholderApiEnabled()) {
-            return null;
-        }
-        return scope.own(service.registerNamespace(buildNamespace()));
+        return scope.own(service.registerNamespace(buildNamespace(), source.placeholderApiEnabled()));
     }
 
     /** Builds the immutable {@link CompiledNamespace} exposing all 34 global, player, and query routes. */
@@ -112,6 +111,11 @@ public final class PetPlaceholders {
     }
 
     private void registerPrefixRoutes(CompiledNamespace.Builder b) {
+        for (var slot : org.bukkit.inventory.EquipmentSlot.values()) {
+            String key = PetEquipmentActions.canonicalSlotKey(slot);
+            b.exact("equipped_" + key, player -> material(player, key));
+            b.exact("has_equipped_" + key, player -> Boolean.toString(!material(player, key).isEmpty()));
+        }
         b.prefix("has_pet_", this::hasPet)
                 .prefix("is_selected_", this::isSelected)
                 .prefix("pet_name_", (p, id) -> petDisplayPlain(source.findDefinition(id)))
@@ -124,7 +128,8 @@ public final class PetPlaceholders {
     }
 
     private String plainLang(String key) {
-        return PLAIN.serialize(messages.render(key));
+        var current = source instanceof ManagerSource m ? m.manager().messages() : messages;
+        return current.plain(key);
     }
 
     private boolean isFlag(@Nullable OfflinePlayer player, Predicate<PetUserData> pred) {
@@ -138,13 +143,16 @@ public final class PetPlaceholders {
     }
 
     private String modeId(@Nullable OfflinePlayer player) {
+        if (player != null && source instanceof ManagerSource m) return m.manager().effectiveMode(player.getUniqueId()).id();
         PetUserData data = dataOf(player);
+        var active = player == null ? null : source.activePet(player.getUniqueId());
+        if (active != null && active.mode() != null) return active.mode().id();
         return data != null ? data.mode().id() : "";
     }
 
     private String modeDisplay(@Nullable OfflinePlayer player) {
-        PetUserData data = dataOf(player);
-        return data != null ? plainLang("mode." + data.mode().id()) : "";
+        String mode = modeId(player);
+        return mode.isEmpty() ? "" : plainLang(MODE_KEYS.get(mode));
     }
 
     private @Nullable PetUserData dataOf(@Nullable OfflinePlayer player) {
@@ -166,7 +174,7 @@ public final class PetPlaceholders {
     }
 
     private static String petDisplayPlain(@Nullable PetDefinition def) {
-        return def != null ? SafeMiniMessage.plainText(SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, def.displayName())) : "";
+        return def != null ? def.plainName() : "";
     }
 
     private boolean hasNickname(@Nullable OfflinePlayer player) {
@@ -201,7 +209,7 @@ public final class PetPlaceholders {
 
     private String equippedCount(@Nullable OfflinePlayer player) {
         PetUserData data = dataOf(player);
-        return data == null ? "0" : Integer.toString(data.equipmentForPet(data.selectedPetId()).size());
+        return data == null ? "0" : data.equippedCount();
     }
 
     private String hasPet(@Nullable OfflinePlayer player, String petId) {
@@ -228,13 +236,14 @@ public final class PetPlaceholders {
     }
 
     private String equippedSlot(@Nullable OfflinePlayer player, String rawSlot) {
-        PetUserData data = dataOf(player);
-        var slot = data != null ? PetEquipmentController.parseSlot(rawSlot) : null;
-        if (data == null || slot == null) {
-            return "";
-        }
-        Material mat = source.decodeEquipmentMaterial(data.equipmentForPet(data.selectedPetId(), PetEquipmentActions.canonicalSlotKey(slot)));
-        return mat != null ? mat.name().toLowerCase(Locale.ROOT) : "";
+        var slot = PetEquipmentController.parseSlot(rawSlot);
+        return slot == null ? "" : material(player, PetEquipmentActions.canonicalSlotKey(slot));
+    }
+
+    private String material(@Nullable OfflinePlayer player, String key) {
+        var data = dataOf(player);
+        var equipped = data == null ? null : data.selectedEquipment().get(key);
+        return equipped == null ? "" : equipped.material();
     }
 
     private String hasEquippedSlot(@Nullable OfflinePlayer player, String rawSlot) {
@@ -249,7 +258,7 @@ public final class PetPlaceholders {
     private record ManagerSource(PetManagerImpl manager) implements Source {
         @Override public boolean placeholderApiEnabled() { return manager.configHandle().get().core().hooks().placeholderApiEnabled(); }
         @Override public int totalCount() { return manager.definitions().size(); }
-        @Override public int activeCount() { return manager.activePets().size(); }
+        @Override public int activeCount() { return manager.activeCount(); }
         @Override public @Nullable PetUserData userData(UUID id) { return manager.userData(id).orElse(null); }
         @Override public @Nullable PetDefinition findDefinition(String id) {
             CompiledPetTemplate tpl = manager.catalog().find(id);
@@ -261,14 +270,10 @@ public final class PetPlaceholders {
         @Override public boolean hasPermission(@Nullable OfflinePlayer p, String perm) {
             return p instanceof Player online && online.hasPermission(perm);
         }
-        @Override public @Nullable ActivePet activePet(UUID id) { return manager.activePet(id).orElse(null); }
+        @Override public @Nullable ActivePet activePet(UUID id) { return manager.livePet(id); }
         @Override public @Nullable String actionDescription(String id) {
             ActionDslCompiler.CompiledAction act = manager.actionCoordinator().catalog().find(id);
             return act != null ? act.description() : null;
-        }
-        @Override public @Nullable Material decodeEquipmentMaterial(@Nullable String enc) {
-            var item = manager.equipmentController().decodeItem(enc);
-            return item != null ? item.getType() : null;
         }
         @Override public boolean canAction(String id, EntityType type) { return manager.actionCoordinator().canExecute(id, type); }
     }

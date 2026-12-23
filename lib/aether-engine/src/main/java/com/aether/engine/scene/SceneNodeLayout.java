@@ -346,4 +346,11 @@ final class SceneNodeLayout {
             extraDetached[index] = false;
         }
     }
+
+    boolean isVisibleEntity(int[] ids, int entityId) {
+        for (int i = 0; i < ids.length; i++) {
+            if (ids[i] == entityId) return !isHidden(i);
+        }
+        return false;
+    }
 }

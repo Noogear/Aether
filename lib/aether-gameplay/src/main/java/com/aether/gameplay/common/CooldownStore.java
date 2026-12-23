@@ -126,7 +126,8 @@ public final class CooldownStore {
     public long remainingNanos(UUID owner, String key) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(key, "key");
-        OwnerBuckets bucket = owners.getIfPresent(owner);
+        // Rendering a countdown must not refresh idle retention or enqueue cache maintenance.
+        OwnerBuckets bucket = owners.policy().getIfPresentQuietly(owner);
         if (bucket == null) return 0L;
         ExpiryEntry expiry = bucket.cooldowns.get(key);
         return expiry == null ? 0L : Math.max(0L, expiry.expiresAtNanos - nanoClock.getAsLong());

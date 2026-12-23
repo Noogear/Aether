@@ -86,25 +86,7 @@ public final class SpringMover {
             vy = 0.0D;
             vz = 0.0D;
         } else {
-            double ax = dx * stiffness + steerX - vx * damping;
-            double ay = dy * stiffness + steerY - vy * damping;
-            double az = dz * stiffness + steerZ - vz * damping;
-            double nvx = vx + ax * DT;
-            double nvy = vy + ay * DT;
-            double nvz = vz + az * DT;
-            double newVelSq = nvx * nvx + nvy * nvy + nvz * nvz;
-            if (newVelSq > maxSpeedSq && newVelSq > 1.0e-12D) {
-                double scale = maxSpeed / Math.sqrt(newVelSq);
-                nvx *= scale;
-                nvy *= scale;
-                nvz *= scale;
-            }
-            vx = nvx;
-            vy = nvy;
-            vz = nvz;
-            px += nvx * DT;
-            py += nvy * DT;
-            pz += nvz * DT;
+            integrate(dx, dy, dz, steerX, steerY, steerZ);
         }
         float yawDiff = SceneInterpolation.angleDelta(this.yaw, desiredYaw);
         this.yaw = SceneInterpolation.normalizeAngle(this.yaw + yawDiff * 0.35F);
@@ -154,5 +136,27 @@ public final class SpringMover {
 
     private static float clampPitch(float pitch) {
         return Math.max(-60.0F, Math.min(60.0F, pitch));
+    }
+
+    private void integrate(double dx, double dy, double dz, double steerX, double steerY, double steerZ) {
+        double ax = dx * stiffness + steerX - vx * damping;
+            double ay = dy * stiffness + steerY - vy * damping;
+            double az = dz * stiffness + steerZ - vz * damping;
+            double nvx = vx + ax * DT;
+            double nvy = vy + ay * DT;
+            double nvz = vz + az * DT;
+            double newVelSq = nvx * nvx + nvy * nvy + nvz * nvz;
+            if (newVelSq > maxSpeedSq && newVelSq > 1.0e-12D) {
+                double scale = maxSpeed / Math.sqrt(newVelSq);
+                nvx *= scale;
+                nvy *= scale;
+                nvz *= scale;
+            }
+            vx = nvx;
+            vy = nvy;
+            vz = nvz;
+            px += nvx * DT;
+            py += nvy * DT;
+            pz += nvz * DT;
     }
 }

@@ -1,20 +1,22 @@
 package com.aether.pets.app.appearance;
 
+import com.aether.engine.item.ItemSpec;
 import com.aether.engine.protocol.VirtualInteraction;
-import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.scene.ActorAppearance;
 import com.aether.engine.scene.DisplayStyle;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.skin.ResolvedSkin;
+import com.aether.pets.api.PetDefinition;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.appearance.PetTemplateLoader.PetCatalog;
 import com.aether.pets.app.config.PetsVisualConfig;
+import com.aether.pets.app.config.WeightedPool;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.World;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Pose;
 import org.bukkit.inventory.EquipmentSlot;
@@ -30,7 +32,6 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -128,14 +129,11 @@ public final class PetAppearanceCompiler {
 
     private record PatchSlot(@Nullable String basePetId, @Nullable EntityType sittingType) {}
 
-    /** Batch-compiles base mob patches and species sitting overlays in a single scheduler hop. */
-    public static CompletableFuture<CompiledPatchSet> compileCatalogAsync(
-            AetherScheduler scheduler,
-            @Nullable World templateWorld,
-            PetCatalog catalog,
-            Consumer<String> warningSink
+    /** Appends model patches and maps their contiguous slice after compilation. */
+    public static java.util.function.Function<List<EntityStatePatch>, CompiledPatchSet> prepareCatalog(
+            List<EntityStatePatch.CompileRequest> requests, PetCatalog catalog, Consumer<String> warningSink
     ) {
-        List<EntityStatePatch.CompileRequest> requests = new ArrayList<>();
+        int offset = requests.size();
         List<PatchSlot> slots = new ArrayList<>();
         EnumSet<EntityType> queuedSitting = EnumSet.noneOf(EntityType.class);
         for (var entry : catalog.byId().entrySet()) {
@@ -158,11 +156,7 @@ public final class PetAppearanceCompiler {
                 }
             }
         }
-        if (requests.isEmpty()) {
-            return CompletableFuture.completedFuture(CompiledPatchSet.EMPTY);
-        }
-        return EntityStatePatch.compileBatchAsync(scheduler, templateWorld, requests)
-                .thenApply(patches -> indexCompiledPatches(patches, slots));
+        return patches -> indexCompiledPatches(patches.subList(offset, offset + slots.size()), slots);
     }
 
     /** Builds the primary {@link SceneSpec} node for {@code template} with active overrides applied. */
@@ -173,7 +167,7 @@ public final class PetAppearanceCompiler {
             @Nullable Consumer<VirtualInteraction> interactionHandler
     ) {
         double scale = Math.max(0.05D, template.definition().visual().scale() * input.scaleMultiplier());
-        var disp = template.displayOptions();
+        var disp = template.render().displayOptions();
         return switch (template.kind()) {
             case PLAYER -> buildMannequin(input, scale, disp.visible(), disp.glowing(), interactionHandler);
             case ARMOR_STAND -> buildArmorStand(template, input, visualConfig, scale, interactionHandler);
@@ -185,6 +179,7 @@ public final class PetAppearanceCompiler {
 
     /** Returns the effective eye height in blocks for {@code template}, honoring compiled patch dimensions. */
     public static float eyeHeightOf(CompiledPetTemplate template, @Nullable EntityStatePatch basePatch) {
+        if (template.render().displayOptions().eyeHeight() != null) return template.render().displayOptions().eyeHeight();
         if (basePatch != null) {
             return basePatch.eyeHeight();
         }
@@ -235,12 +230,12 @@ public final class PetAppearanceCompiler {
             double scale,
             @Nullable Consumer<VirtualInteraction> interactionHandler
     ) {
-        var stand = template.armorStandOptions();
+        var stand = template.render().armorStandOptions();
         PoseOverride po = input.poseOverride();
         ActorAppearance.ArmorStandRig rig = po.rigOverride() != null
                 ? po.rigOverride()
                 : buildArmorStandRig(stand, visualConfig, po.pose());
-        var disp = template.displayOptions();
+        var disp = template.render().displayOptions();
         ActorAppearance.MobProfile profile = ActorAppearance.MobProfile.DEFAULT
                 .withScale(scale)
                 .withArmorStandRig(rig)
@@ -285,13 +280,8 @@ public final class PetAppearanceCompiler {
 
     private static SceneSpec buildItemDisplay(CompiledPetTemplate template, AppearanceRenderInput input, double scale) {
         ItemStack displayItem = input.displayItemOverride();
-        if (displayItem == null && template.menuItem() != null) {
-            displayItem = template.menuItem().build(null);
-        }
-        if (displayItem == null) {
-            displayItem = ItemStack.of(Material.AMETHYST_CLUSTER);
-        }
-        var disp = template.displayOptions();
+        if (displayItem == null) displayItem = template.render().assets().item();
+        var disp = template.render().displayOptions();
         return new SceneSpec.ItemNode(
                 displayItem, disp.itemTransform(), buildDisplayTransform(disp, input.displayOverride(), scale),
                 DisplayStyle.DEFAULT.withGlowing(disp.glowing())
@@ -299,15 +289,8 @@ public final class PetAppearanceCompiler {
     }
 
     private static SceneSpec buildBlockDisplay(CompiledPetTemplate template, AppearanceRenderInput input, double scale) {
-        var disp = template.displayOptions();
-        BlockData blockData;
-        try {
-            blockData = disp.blockStateSpec() != null && !disp.blockStateSpec().isBlank()
-                    ? Bukkit.createBlockData(disp.blockStateSpec())
-                    : Material.AMETHYST_BLOCK.createBlockData();
-        } catch (IllegalArgumentException ignored) {
-            blockData = Material.AMETHYST_BLOCK.createBlockData();
-        }
+        var disp = template.render().displayOptions();
+        BlockData blockData = template.render().assets().block();
         return new SceneSpec.BlockNode(
                 blockData, buildDisplayTransform(disp, input.displayOverride(), scale),
                 DisplayStyle.DEFAULT.withGlowing(disp.glowing())
@@ -332,7 +315,7 @@ public final class PetAppearanceCompiler {
             double scale,
             @Nullable Consumer<VirtualInteraction> interactionHandler
     ) {
-        var disp = template.displayOptions();
+        var disp = template.render().displayOptions();
         PoseOverride po = input.poseOverride();
         EntityType type = template.definition().appearance().entityType();
         Pose pose = po.pose() != null && EntityCapabilityTable.isPoseSupported(type, po.pose())
@@ -351,5 +334,37 @@ public final class PetAppearanceCompiler {
 
     private static Vector3fc toVec(PetsVisualConfig.Vec3f v) {
         return new Vector3f(v.x(), v.y(), v.z());
+    }
+
+    /** Read-only base payload prepared before any transform is animated. */
+    public record DisplayAssets(@Nullable ItemStack item, @Nullable BlockData block) {
+        public static final DisplayAssets NONE = new DisplayAssets(null, null);
+    }
+
+    public static DisplayAssets prepare(PetTemplateLoader.AppearanceKind kind, @Nullable ItemSpec item,
+            PetTemplateLoader.DisplayOptions display) {
+        if (Bukkit.getServer() == null) return DisplayAssets.NONE;
+        return switch (kind) {
+            case ITEM_DISPLAY -> new DisplayAssets(item == null ? ItemStack.of(Material.AMETHYST_CLUSTER) : item.build(null), null);
+            case BLOCK_DISPLAY -> new DisplayAssets(null, display.blockStateSpec() == null
+                    ? Material.AMETHYST_BLOCK.createBlockData() : Bukkit.createBlockData(display.blockStateSpec()));
+            default -> DisplayAssets.NONE;
+        };
+    }
+
+    public static CompiledPetTemplate previewTemplate(EntityType type, boolean baby) {
+        AppearanceKind kind = PetTemplateLoader.resolveKind("auto", type);
+        PetDefinition def = new PetDefinition(
+                "preview:" + type.name().toLowerCase(), type.name(), type.name(), "",
+                new PetDefinition.AppearanceSpec(kind.name().toLowerCase(), type, baby, Map.of()),
+                new PetDefinition.VisualSpec(Math.min(0.9D, 1.7D / Math.max(0.1D, EntityStatePatch.defaultDimensions(type, baby).height())), 0.0D, 0.0D, 0.0D, 0.0D, null),
+                new PetDefinition.BehaviorSpec(false, 0.8F, 0.9F, List.of(), null),
+                PetDefinition.MovementOverride.NONE
+        );
+        var display = new PetTemplateLoader.DisplayOptions(Display.Billboard.FIXED,
+                        org.bukkit.entity.ItemDisplay.ItemDisplayTransform.FIXED, 2, null, true, false, null);
+        return new CompiledPetTemplate(def, kind, null, null, null, Map.of(), new PetTemplateLoader.RenderOptions(display,
+                new PetTemplateLoader.ArmorStandOptions(true, true, null), PetAppearanceCompiler.prepare(kind, null, display)), WeightedPool.EMPTY
+        );
     }
 }

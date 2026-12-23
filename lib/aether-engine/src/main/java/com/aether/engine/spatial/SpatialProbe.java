@@ -40,6 +40,88 @@ public final class SpatialProbe {
 
     private SpatialProbe() {}
 
+    /** Samples already loaded chunks on their owning regions and publishes the completed snapshot once. */
+    public static void sampleFlight(AetherScheduler scheduler, World world, FlightSpace.Request request,
+                                    java.util.function.Consumer<FlightSpace> ready) {
+        if (!world.getUID().equals(request.world())) throw new IllegalArgumentException("World changed");
+        scheduler.runAtChunk(world, request.x() >> 4, request.z() >> 4,
+                () -> collectFlight(scheduler, world, request, ready));
+    }
+
+    private static void collectFlight(AetherScheduler scheduler, World world, FlightSpace.Request request,
+                                      java.util.function.Consumer<FlightSpace> ready) {
+        int reach = request.radius() + (int) Math.ceil(request.width() * 0.5);
+        int x0 = request.x() - reach >> 4, x1 = request.x() + reach >> 4;
+        int z0 = request.z() - reach >> 4, z1 = request.z() + reach >> 4;
+        int count = (x1 - x0 + 1) * (z1 - z0 + 1);
+        var result = new FlightSpace(request, count);
+        var left = new AtomicInteger(count);
+        int index = 0;
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                int cx = x, cz = z;
+                var slice = result.slice(index++);
+                try {
+                    scheduler.runAtChunk(world, cx, cz, () -> {
+                        try {
+                            collect(((CraftWorld) world).getHandle(), request, slice, cx, cz, reach);
+                        } catch (RuntimeException failure) {
+                            blockChunk(request, slice, cx, cz);
+                        }
+                        if (left.decrementAndGet() == 0) ready.accept(result.seal());
+                    });
+                } catch (RuntimeException rejected) {
+                    blockChunk(request, slice, cx, cz);
+                    if (left.decrementAndGet() == 0) ready.accept(result.seal());
+                }
+            }
+        }
+    }
+
+    private static void blockChunk(FlightSpace.Request r, FlightSpace.Slice slice, int cx, int cz) {
+        double w = r.width() * 0.5;
+        slice.add(cx * 16 - w, -Double.MAX_VALUE, cz * 16 - w,
+                cx * 16 + 16 + w, Double.MAX_VALUE, cz * 16 + 16 + w);
+    }
+
+    private static void collect(ServerLevel level, FlightSpace.Request r, FlightSpace.Slice slice,
+                                int cx, int cz, int reach) {
+        LevelChunk chunk = TickThread.isTickThreadFor(level, cx, cz)
+                ? ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz) : null;
+        if (chunk == null) {
+            blockChunk(r, slice, cx, cz);
+            return;
+        }
+        int minX = Math.max(cx * 16, r.x() - reach), maxX = Math.min(cx * 16 + 15, r.x() + reach);
+        int minZ = Math.max(cz * 16, r.z() - reach), maxZ = Math.min(cz * 16 + 15, r.z() + reach);
+        int top = r.y() + r.radius() + (int) Math.ceil(r.height());
+        for (int y = r.y() - r.radius() - 1; y <= top; y++) {
+            int section = chunk.getSectionIndexFromSectionY(y >> 4);
+            if (section < 0 || section >= chunk.getSections().length) {
+                slice.add(minX, y - r.height(), minZ, maxX + 1, y + 1, maxZ + 1);
+                continue;
+            }
+            var layer = chunk.getSections()[section];
+            if (layer.hasOnlyAir()) continue;
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    var state = layer.getBlockState(x & 15, y & 15, z & 15);
+                    if (!((CollisionBlockState) state).moonrise$emptyCollisionShape()) {
+                        addShape(level, state, r, slice, x, y, z);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void addShape(ServerLevel level, BlockState state, FlightSpace.Request r,
+                                 FlightSpace.Slice slice, int x, int y, int z) {
+        double w = r.width() * 0.5;
+        state.getCollisionShape(level, new net.minecraft.core.BlockPos(x, y, z)).forAllBoxes(
+                (a, b, c, d, e, f) -> slice.add(x + a - w, y + b - r.height(), z + c - w,
+                        x + d + w, y + e, z + f + w));
+    }
+
     /** O(1) primitive bit lookup against a 27-bit passability mask; out-of-range coordinates return {@code true}. */
     @ZeroAlloc
     public static boolean testMask27(int centerX, int centerY, int centerZ, int mask27, int x, int y, int z) {

@@ -19,6 +19,7 @@ import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.CommonPlayerSpawnInfo;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
@@ -215,6 +216,7 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
             case OUT_LOGIN -> observeWorldReset(observer, ((ClientboundLoginPacket) pkt).commonPlayerSpawnInfo());
             case OUT_POS -> pose.observeTeleport(observer, resolvePlayerId(), resolveBukkitPlayer(),
                     connection, resolveWorldId(), (ClientboundPlayerPositionPacket) pkt);
+            case OUT_ATTRIBUTES -> observeAttributes(observer, (ClientboundUpdateAttributesPacket) pkt);
             case OUT_CONFIG -> observeConfigurationReset(observer);
         }
     }
@@ -224,21 +226,27 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
         UUID playerId = target != null ? resolvePlayerId() : null;
         if (target == null || playerId == null) return false;
         EquipmentSlot slot = interact.hand() == InteractionHand.MAIN_HAND ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND;
-        VirtualInteraction event = new VirtualInteraction(
-                playerId, interact.entityId(), VirtualInteraction.Kind.INTERACT, slot, interact.usingSecondaryAction()
-        );
-        loops.executeFor(playerId, () -> target.accept(event));
-        return true;
+        return route(target, playerId, interact.entityId(), VirtualInteraction.Kind.INTERACT, slot, interact.usingSecondaryAction());
     }
 
     private boolean dispatchAttack(ServerboundAttackPacket attack) {
         Consumer<VirtualInteraction> target = routes.get(attack.entityId());
         UUID playerId = target != null ? resolvePlayerId() : null;
         if (target == null || playerId == null) return false;
-        VirtualInteraction event = new VirtualInteraction(
-                playerId, attack.entityId(), VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND, pose.isSneaking()
-        );
-        loops.executeFor(playerId, () -> target.accept(event));
+        return route(target, playerId, attack.entityId(), VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND, pose.isSneaking());
+    }
+
+    private boolean route(Consumer<VirtualInteraction> target, UUID id, int entity, VirtualInteraction.Kind kind,
+                          EquipmentSlot hand, boolean sneaking) {
+        if (target instanceof VirtualInteraction.EntityRoute route) {
+            Player actor = resolveBukkitPlayer();
+            if (actor != null && route.accepts(id, kind, hand)) {
+                route.dispatch(actor, new VirtualInteraction(id, entity, kind, hand, sneaking));
+            }
+        } else {
+            var event = new VirtualInteraction(id, entity, kind, hand, sneaking);
+            loops.executeFor(id, () -> target.accept(event));
+        }
         return true;
     }
 
@@ -297,5 +305,16 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
         MinecraftServer server = MinecraftServer.getServer();
         ServerLevel target = server != null ? server.getLevel(spawnInfo.dimension()) : null;
         return target != null ? target.uuid : lastWorldId;
+    }
+
+    private void observeAttributes(PlayerPacketObserver observer, ClientboundUpdateAttributesPacket packet) {
+        Player player = resolveBukkitPlayer();
+        if (player == null || player.getEntityId() != packet.getEntityId()) return;
+        for (var update : packet.getValues()) {
+            if (update.attribute().equals(net.minecraft.world.entity.ai.attributes.Attributes.SCALE)) {
+                observer.onScaleChanged(player);
+                return;
+            }
+        }
     }
 }

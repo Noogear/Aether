@@ -40,7 +40,7 @@ icons:
     actions:
       all:
         - 'sound: minecraft:ui.button.click 0.8 1.2'
-        - 'player: aetherpets -s set {pet.id}'
+        - 'player: ${pets_command:aetherpets} -s set {pet.id}'
   '<':
     display:
       material: ARROW
@@ -83,7 +83,7 @@ icons:
     actions:
       all:
         - 'sound: minecraft:ui.button.click 0.8 1.1'
-        - 'player: aetherpets -s random toggle'
+        - 'player: ${pets_command:aetherpets} -s random toggle'
   M:
     display:
       material: FEATHER
@@ -93,7 +93,7 @@ icons:
     actions:
       all:
         - 'sound: minecraft:ui.button.click 0.8 1.2'
-        - 'player: aetherpets -s mode cycle'
+        - 'player: ${pets_command:aetherpets} -s mode cycle'
   E:
     display:
       material: GRAY_DYE
@@ -108,7 +108,7 @@ icons:
     actions:
       all:
         - 'sound: minecraft:ui.button.click 0.8 1.1'
-        - 'player: aetherpets -s toggle'
+        - 'player: ${pets_command:aetherpets} -s toggle'
   S:
     display:
       material: COMPARATOR
@@ -126,7 +126,7 @@ icons:
     actions:
       left:
         - 'prompt: nick;<lang:aether.pets.ui.prompt.rename-title>;<lang:aether.pets.ui.prompt.rename-label>;%aetherpets_nickname_raw%;32'
-        - 'player: aetherpets -s rename {var.nick}'
+        - 'player: ${pets_command:aetherpets} -s rename {var.nick}'
       right:
         - 'sound: minecraft:ui.button.click 0.8 1.1'
-        - 'player: aetherpets -s nametag toggle'
+        - 'player: ${pets_command:aetherpets} -s nametag toggle'

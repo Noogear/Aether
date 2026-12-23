@@ -1,5 +1,8 @@
 package com.aether.pets.app.pet;
 
+import net.kyori.adventure.sound.Sound;
+import com.aether.pets.app.appearance.PetTemplateLoader;
+import org.bukkit.Bukkit;
 import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.pets.api.PetUserData;
@@ -10,16 +13,13 @@ import com.aether.pets.app.config.PetsVisualConfig;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.papermc.paper.datacomponent.DataComponentTypes;
-import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.EnumMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -40,18 +40,12 @@ public final class PetEquipmentController {
             @Nullable ItemMatcher unequipMatcher
     ) {}
 
-    private record FilterCacheEntry(
-            PetsVisualConfig.EquipFilterConfig config,
-            @Nullable ItemRegistry registry,
-            CompiledEquipFilter compiled
-    ) {}
-
     private static final int MAX_DECODE_CACHE = 1_024;
 
     private final Cache<String, ItemStack> decodeCache = Caffeine.newBuilder()
             .maximumSize(MAX_DECODE_CACHE)
             .build();
-    private volatile @Nullable FilterCacheEntry filterCache;
+    private @Nullable CompiledEquipFilter compiled;
 
     /** Serializes a Bukkit {@link ItemStack} via native Paper 26.3 byte encoding into Base64. */
     public String encodeItem(ItemStack item) {
@@ -63,24 +57,17 @@ public final class PetEquipmentController {
         if (base64 == null || base64.isBlank()) {
             return null;
         }
-        ItemStack cached = decodeCache.getIfPresent(base64);
-        if (cached != null) {
-            return cached.clone();
-        }
         try {
-            byte[] bytes = Base64.getDecoder().decode(base64);
-            ItemStack item = ItemStack.deserializeBytes(bytes);
-            if (EntityCapabilityTable.isAir(item.getType())) {
-                return null;
-            }
-            decodeCache.put(base64, item.clone());
-            return item;
-        } catch (IllegalArgumentException ignored) {
+            ItemStack cached = decodeCache.get(base64, key -> {
+                ItemStack item = ItemStack.deserializeBytes(Base64.getDecoder().decode(key));
+                return EntityCapabilityTable.isAir(item.getType()) ? null : item;
+            });
+            return cached == null ? null : cached.clone();
+        } catch (IllegalArgumentException invalid) {
             return null;
         }
     }
 
-    /** Resolves a canonical Bukkit {@link EquipmentSlot} from persisted or command slot keys. */
     public static @Nullable EquipmentSlot parseSlot(@Nullable String rawKey) {
         return EntityCapabilityTable.parseEquipmentSlot(rawKey);
     }
@@ -89,19 +76,9 @@ public final class PetEquipmentController {
     public static CompiledEquipFilter compileFilter(
             PetsVisualConfig.EquipFilterConfig filter, @Nullable ItemRegistry items
     ) {
-        List<ItemMatcher> matchers = new ArrayList<>(filter.materials().size());
-        for (int i = 0, n = filter.materials().size(); i < n; i++) {
-            ItemMatcher matcher = compileToken(filter.materials().get(i), items);
-            if (matcher != null) {
-                matchers.add(matcher);
-            }
-        }
-        ItemMatcher materialMatcher = switch (matchers.size()) {
-            case 0 -> null;
-            case 1 -> matchers.getFirst();
-            default -> ItemMatcher.anyOf(matchers.toArray(ItemMatcher[]::new));
-        };
-        ItemMatcher unequipMatcher = compileToken(filter.unequipMaterial(), items);
+        var materialMatcher = ItemMatcher.fromTokens(filter.materials(), items);
+        var token = filter.unequipMaterial();
+        var unequipMatcher = token == null || token.isBlank() ? null : ItemMatcher.fromToken(token, items);
         return new CompiledEquipFilter(materialMatcher, unequipMatcher);
     }
 
@@ -119,40 +96,32 @@ public final class PetEquipmentController {
                 merged.put(entry.getKey(), built);
             }
         }
-        ItemStack displayOverride = null;
-        if (userData != null) {
-            Map<String, String> scoped = userData.equipmentForPet(template.definition().id());
-            boolean displaySwap = EntityCapabilityTable.supportsItemDisplaySwap(
-                    template.definition().appearance().entityType()
-            );
-            for (var entry : scoped.entrySet()) {
-                ItemStack item = decodeItem(entry.getValue());
-                if (item == null) {
-                    continue;
-                }
-                if (displaySwap) {
-                    displayOverride = item;
-                    continue;
-                }
-                EquipmentSlot slot = parseSlot(entry.getKey());
-                if (slot != null) {
-                    merged.put(slot, item);
-                }
+        ItemStack displayOverride = template.kind() == PetTemplateLoader.AppearanceKind.ITEM_DISPLAY
+                && template.menuItem() != null && template.menuItem().customItemId() != null
+                ? template.menuItem().build(items, null, owner, null) : null;
+        if (userData == null) return new ResolvedEquipment(Map.copyOf(merged), displayOverride);
+        Map<String, String> scoped = userData.equipmentForPet(template.definition().id());
+        boolean displaySwap = EntityCapabilityTable.supportsItemDisplaySwap(
+                template.definition().appearance().entityType()
+        );
+        for (var entry : scoped.entrySet()) {
+            ItemStack item = decodeItem(entry.getValue());
+            if (item == null) continue;
+            if (displaySwap) {
+                displayOverride = item;
+                continue;
+            }
+            EquipmentSlot slot = parseSlot(entry.getKey());
+            if (slot != null) {
+                merged.put(slot, item);
             }
         }
         return new ResolvedEquipment(merged.isEmpty() ? Map.of() : Map.copyOf(merged), displayOverride);
     }
 
     /** Returns {@code true} if {@code item} matches the configured unequip trigger material or custom ID. */
-    public boolean isUnequipItem(ItemStack item, PetsVisualConfig.EquipFilterConfig filter) {
-        return isUnequipItem(item, filter, null);
-    }
-
-    /** Returns {@code true} if {@code item} matches the configured unequip trigger material or custom ID. */
-    public boolean isUnequipItem(
-            ItemStack item, PetsVisualConfig.EquipFilterConfig filter, @Nullable ItemRegistry items
-    ) {
-        ItemMatcher matcher = resolveFilter(filter, items).unequipMatcher();
+    public boolean isUnequipItem(ItemStack item) {
+        ItemMatcher matcher = compiled == null ? null : compiled.unequipMatcher();
         return matcher != null && matcher.matches(item);
     }
 
@@ -160,7 +129,7 @@ public final class PetEquipmentController {
     public boolean isAllowed(
             ItemStack item, PetsVisualConfig.EquipFilterConfig filter, @Nullable ItemRegistry items
     ) {
-        if (EntityCapabilityTable.isAir(item.getType())) {
+        if (compiled == null || EntityCapabilityTable.isAir(item.getType())) {
             return false;
         }
         if (filter.blockNamedItems() && item.isDataOverridden(DataComponentTypes.CUSTOM_NAME)) {
@@ -175,42 +144,12 @@ public final class PetEquipmentController {
         if (filter.blockCustomItems() && isCustomComponentItem(item, items)) {
             return false;
         }
-        ItemMatcher materialMatcher = resolveFilter(filter, items).materialMatcher();
+        ItemMatcher materialMatcher = compiled.materialMatcher();
         if (materialMatcher == null) {
             return filter.mode() == PetsCoreConfig.FilterMode.BLACK_LIST;
         }
         boolean matched = materialMatcher.matches(item);
         return filter.mode() == PetsCoreConfig.FilterMode.WHITE_LIST ? matched : !matched;
-    }
-
-    private CompiledEquipFilter resolveFilter(
-            PetsVisualConfig.EquipFilterConfig filter, @Nullable ItemRegistry items
-    ) {
-        FilterCacheEntry cached = this.filterCache;
-        if (cached != null && cached.config() == filter && cached.registry() == items) {
-            return cached.compiled();
-        }
-        CompiledEquipFilter compiled = compileFilter(filter, items);
-        this.filterCache = new FilterCacheEntry(filter, items, compiled);
-        return compiled;
-    }
-
-    private static @Nullable ItemMatcher compileToken(@Nullable String rawToken, @Nullable ItemRegistry items) {
-        if (rawToken == null) {
-            return null;
-        }
-        String token = rawToken.trim();
-        if (token.isEmpty()) {
-            return null;
-        }
-        if (token.indexOf(':') >= 0) {
-            return items != null ? ItemMatcher.customItem(token, items) : ItemMatcher.customItem(token);
-        }
-        Material mat = Material.matchMaterial(token);
-        if (mat != null) {
-            return ItemMatcher.material(mat);
-        }
-        return items != null ? ItemMatcher.customItem(token, items) : ItemMatcher.customItem(token);
     }
 
     private static boolean isCustomComponentItem(ItemStack item, @Nullable ItemRegistry items) {
@@ -220,5 +159,27 @@ public final class PetEquipmentController {
             return true;
         }
         return items != null && items.identify(item) != null;
+    }
+
+    private @Nullable Sound equipSound;
+    private @Nullable Sound unequipSound;
+
+    public void prepare(PetsVisualConfig.InteractionConfig interaction, ItemRegistry items, float scale) {
+        if (interaction.equip().enabled()) compiled = compileFilter(interaction.filter(), items);
+        if (scale <= 0) return;
+        equipSound = feedback(interaction.equipSound(), scale);
+        unequipSound = feedback(interaction.unequipSound(), scale);
+    }
+
+    private static @Nullable Sound feedback(String raw, float volume) {
+        if (raw.isBlank()) return null;
+        Sound sound = com.aether.pets.app.action.ActionMotionParser.parseCompactSound(raw);
+        if (sound == null) throw new IllegalArgumentException("Invalid equipment sound " + raw);
+        return Sound.sound(sound.name(), sound.source(), sound.volume() * volume, sound.pitch());
+    }
+
+    public void feedback(Player player, boolean removed) {
+        Sound sound = removed ? unequipSound : equipSound;
+        if (sound != null) player.playSound(sound);
     }
 }

@@ -195,4 +195,38 @@ final class AetherCoreConfigDbTest {
             assertEquals(5500L, sum);
         }
     }
+
+    @org.junit.jupiter.api.Test
+    void failedBatchRetriesWithoutAnotherWrite() throws Exception {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var persisted = new java.util.concurrent.CompletableFuture<Integer>();
+        try (var io = new BackgroundIoExecutor("recovery", 1);
+             var writer = new WriteBehindBatcher<Integer>(io, 1, 1, batch -> {
+                 if (attempts.incrementAndGet() == 1) throw new IllegalStateException("offline");
+                 persisted.complete(batch.getFirst());
+             }, ignored -> {})) {
+            writer.enqueue(123);
+            assertEquals(123, persisted.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(2, attempts.get());
+        }
+    }
+
+    @Test
+    void periodicFlushAvoidsEmptySubmissionAndExplicitBarrierStillCommits() throws Exception {
+        var writes = new java.util.concurrent.atomic.AtomicInteger();
+        var errors = new java.util.concurrent.atomic.AtomicInteger();
+        try (var io = new BackgroundIoExecutor("periodic", 1);
+             var writer = new WriteBehindBatcher<Integer>(io, 4, 4,
+                     batch -> writes.addAndGet(batch.size()), failure -> errors.incrementAndGet())) {
+            writer.enqueue(1);
+            writer.flushIfPending();
+            writer.flushIfPending();
+            writer.flushAsync().get(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(1, writes.get());
+            assertEquals(0, writer.pendingEstimate());
+            io.close();
+            writer.flushIfPending();
+            assertEquals(0, errors.get());
+        }
+    }
 }

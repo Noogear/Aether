@@ -20,15 +20,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MenuRefreshBus implements AutoCloseable {
 
     private static final class Subscription {
-        final Key topic;
+        final Set<Key> keys;
         final MenuSession session;
         final Runnable callback;
         final Executor dispatch;
         final AtomicBoolean scheduled = new AtomicBoolean(false);
         volatile boolean cancelled;
 
-        Subscription(Key topic, MenuSession session, Runnable callback, Executor dispatch) {
-            this.topic = topic;
+        Subscription(Set<Key> keys, MenuSession session, Runnable callback, Executor dispatch) {
+            this.keys = Set.copyOf(keys);
             this.session = session;
             this.callback = callback;
             this.dispatch = dispatch;
@@ -37,20 +37,26 @@ public final class MenuRefreshBus implements AutoCloseable {
 
     private final ConcurrentHashMap<Key, Set<Subscription>> topics = new ConcurrentHashMap<>();
 
-    /** Subscribes an open {@link MenuSession} to {@code topic}, deferring coalesced refreshes onto its entity thread. */
-    public Registration subscribe(MenuSession session, Key topic, Runnable onRefresh, AetherScheduler scheduler) {
+    /** Subscribes an open {@link MenuSession} to all supplied topics, deferring coalesced refreshes onto its entity thread. */
+    public Registration subscribe(MenuSession session, Set<Key> keys, Runnable onRefresh, AetherScheduler scheduler) {
         Objects.requireNonNull(scheduler, "scheduler");
-        return subscribeWithDispatch(session, topic, onRefresh,
+        return subscribeWithDispatch(session, keys, onRefresh,
                 task -> scheduler.deferOnEntity(session.viewer(), task, null));
     }
 
-    Registration subscribeWithDispatch(MenuSession session, Key topic, Runnable onRefresh, Executor dispatch) {
+    Registration subscribeWithDispatch(MenuSession session, Set<Key> keys, Runnable onRefresh, Executor dispatch) {
         Objects.requireNonNull(session, "session");
-        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(keys, "keys");
         Objects.requireNonNull(onRefresh, "onRefresh");
         Objects.requireNonNull(dispatch, "dispatch");
-        Subscription sub = new Subscription(topic, session, onRefresh, dispatch);
-        topics.computeIfAbsent(topic, ignored -> ConcurrentHashMap.newKeySet()).add(sub);
+        Subscription sub = new Subscription(keys, session, onRefresh, dispatch);
+        for (Key topic : sub.keys) {
+            topics.compute(topic, (key, existing) -> {
+                Set<Subscription> subscribers = existing == null ? ConcurrentHashMap.newKeySet() : existing;
+                subscribers.add(sub);
+                return subscribers;
+            });
+        }
         return () -> removeSubscription(sub);
     }
 
@@ -98,10 +104,11 @@ public final class MenuRefreshBus implements AutoCloseable {
 
     private void removeSubscription(Subscription sub) {
         sub.cancelled = true;
-        Set<Subscription> subs = topics.get(sub.topic);
-        if (subs != null) {
-            subs.remove(sub);
-            if (subs.isEmpty()) topics.remove(sub.topic, subs);
+        for (Key topic : sub.keys) {
+            topics.computeIfPresent(topic, (key, subs) -> {
+                subs.remove(sub);
+                return subs.isEmpty() ? null : subs;
+            });
         }
     }
 }

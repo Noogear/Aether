@@ -1,5 +1,7 @@
 package com.aether.pets.app.appearance;
 
+import java.util.HashMap;
+import org.bukkit.entity.Display;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.registry.RegistryKey;
 import io.papermc.paper.registry.TypedKey;
@@ -245,5 +247,32 @@ public final class EntityCapabilityTable {
             return Optional.of(declared);
         }
         return (f & FLAG_HAND_ITEM) != 0 ? Optional.of(EquipmentSlot.HAND) : Optional.empty();
+    }
+
+    private static final Display.Billboard[] BILLBOARDS = Display.Billboard.values();
+
+    static Display.Billboard parseBillboard(@Nullable Object raw) {
+        if (raw instanceof Number n) {
+            int idx = n.intValue();
+            if (idx >= 0 && idx < BILLBOARDS.length) {
+                return BILLBOARDS[idx];
+            }
+        }
+        if (raw instanceof String s) {
+            try {
+                return Display.Billboard.valueOf(s.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                throw new IllegalArgumentException("Unknown billboard " + s);
+            }
+        }
+        return Display.Billboard.FIXED;
+    }
+
+    static Map<String, EntityType> buildEntityIndex() {
+        Map<String, EntityType> map = new HashMap<>(EntityType.values().length * 2);
+        for (EntityType type : EntityType.values()) {
+            map.put(type.name().toLowerCase(Locale.ROOT), type);
+        }
+        return Map.copyOf(map);
     }
 }

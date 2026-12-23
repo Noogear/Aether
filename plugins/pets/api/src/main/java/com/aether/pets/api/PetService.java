@@ -30,7 +30,7 @@ public interface PetService {
 
     CompletableFuture<Boolean> switchPet(Player owner, String petId);
 
-    void setEnabled(Player owner, boolean enabled);
+    CompletableFuture<Boolean> setEnabled(Player owner, boolean enabled);
 
     void setMode(Player owner, PetMode mode);
 
@@ -44,9 +44,23 @@ public interface PetService {
 
     void despawnPet(UUID ownerUuid);
 
-    ResourceScope.Registration registerAction(PetAction action);
+    ResourceScope.Registration registerAction(PetAction.Factory action);
 
     ResourceScope.Registration registerInteraction(PetInteractionHandler handler);
 
     void reload();
+
+    /** Converts a namespaced appearance to a built-in model during pack compilation. No world access. */
+    @FunctionalInterface
+    interface AppearanceFactory {
+        PetDefinition.AppearanceSpec compile(String templateId, PetDefinition.AppearanceSpec requested);
+    }
+
+    /** Closing the registration detaches the compiler for subsequent revisions. */
+    ResourceScope.Registration registerAppearance(String id, AppearanceFactory factory);
+
+    default CompletableFuture<PetAction.Result> playAction(UUID owner, String action) {
+        var active = activePet(owner).orElse(null);
+        return active == null ? CompletableFuture.completedFuture(PetAction.Result.EXPIRED) : active.playAction(action);
+    }
 }

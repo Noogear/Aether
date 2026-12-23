@@ -2,14 +2,6 @@ package com.aether.engine.ui.view.container;
 
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.engine.ui.view.internal.ViewActionExecutor;
-import com.aether.engine.ui.view.internal.ViewBridge;
-import com.aether.engine.ui.view.internal.ViewHost;
-import com.aether.engine.ui.view.internal.ViewParams;
-import com.aether.engine.ui.view.internal.ViewParams.SlotSnapshot;
-import com.aether.engine.ui.view.internal.ViewSourceStore;
-import com.aether.engine.ui.view.internal.ViewState;
-import com.aether.engine.ui.view.internal.ViewState.DirtyLevel;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuRefreshBus;
@@ -20,12 +12,18 @@ import com.aether.engine.ui.view.core.ViewAction;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
 import com.aether.engine.ui.view.core.ViewNavHub;
-import net.kyori.adventure.key.Key;
+import com.aether.engine.ui.view.internal.ViewActionExecutor;
+import com.aether.engine.ui.view.internal.ViewBridge;
+import com.aether.engine.ui.view.internal.ViewHost;
+import com.aether.engine.ui.view.internal.ViewParams.SlotSnapshot;
+import com.aether.engine.ui.view.internal.ViewParams;
+import com.aether.engine.ui.view.internal.ViewSourceStore;
+import com.aether.engine.ui.view.internal.ViewState.DirtyLevel;
+import com.aether.engine.ui.view.internal.ViewState;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -45,7 +43,7 @@ public final class ContainerSession {
     private final ContainerRenderer renderer;
     private final ViewActionExecutor executor;
     private final ContainerRenderer.RenderHost renderHost;
-    private final List<Registration> busSubscriptions = new ArrayList<>();
+    private @Nullable Registration busSubscription;
     private long sessionEpoch;
     private @Nullable MenuSession liveSession;
     private boolean suspended;
@@ -279,14 +277,12 @@ public final class ContainerSession {
         MenuRefreshBus bus = config.services().refreshBus();
         var sched = config.services().scheduler();
         if (bus == null || sched == null || config.refreshTopics().isEmpty()) return;
-        for (Key topic : config.refreshTopics()) {
-            busSubscriptions.add(bus.subscribe(opened, topic, this::refresh, sched));
-        }
+        busSubscription = bus.subscribe(opened, config.refreshTopics(), this::refresh, sched);
     }
 
     private void detachSubscriptions() {
-        for (int i = 0, n = busSubscriptions.size(); i < n; i++) busSubscriptions.get(i).close();
-        busSubscriptions.clear();
+        if (busSubscription != null) busSubscription.close();
+        busSubscription = null;
     }
 
     private final class RenderAdapter implements ContainerRenderer.RenderHost {

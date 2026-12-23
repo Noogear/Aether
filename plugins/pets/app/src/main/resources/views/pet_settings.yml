@@ -42,14 +42,14 @@ buttons:
     display:
       label: '<lang:aether.pets.ui.prompt.submit>'
     actions:
-      - 'player: aetherpets -s rename {input.nickname}'
-      - 'player: aetherpets -s mode {input.mode}'
+      - 'player: ${pets_command:aetherpets} -s rename {input.nickname}'
+      - 'player: ${pets_command:aetherpets} -s mode {input.mode}'
       - 'open: pets'
   toggle_others:
     display:
       label: '<lang:aether.pets.ui.settings.hide-others>'
     actions:
-      - 'player: aetherpets -s hideothers toggle'
+      - 'player: ${pets_command:aetherpets} -s hideothers toggle'
       - 'open: pets'
 exit-action:
   display:

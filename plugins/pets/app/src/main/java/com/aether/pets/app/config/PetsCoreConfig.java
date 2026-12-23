@@ -110,8 +110,13 @@ public record PetsCoreConfig(
             String allowedPattern,
             List<String> blockedWords,
             int cooldownSeconds,
-            boolean allowMiniMessage
+            boolean allowMiniMessage,
+            @Nullable Pattern pattern
     ) {
+        public NicknameConfig(int min, int max, String allowed, List<String> blocked, int cooldown, boolean mini) {
+            this(min, max, allowed, blocked, cooldown, mini, allowed.isBlank() ? null : Pattern.compile(allowed));
+        }
+
         public static final NicknameConfig DEFAULT = new NicknameConfig(1, 32, "", List.of(), 0, false);
 
         public NicknameConfig {
@@ -188,7 +193,12 @@ public record PetsCoreConfig(
                 int cooldown = r.opt("cooldown-seconds", YamlCodec.intRange(0, 86_400), 0);
                 boolean mini = r.opt("allow-mini-message", YamlCodec.BOOL, false);
                 r.warnUnknownKeys();
-                return validateNickname(r, new NicknameConfig(min, max, pattern, blocked, cooldown, mini));
+                try {
+                    return validateNickname(r, new NicknameConfig(min, max, pattern, blocked, cooldown, mini));
+                } catch (PatternSyntaxException ex) {
+                    r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("allowed-pattern"), ex.getMessage());
+                    return null;
+                }
             }
     );
 
@@ -228,15 +238,6 @@ public record PetsCoreConfig(
             r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("min-length"),
                     "min-length (" + cfg.minLength() + ") exceeds max-length (" + cfg.maxLength() + ")");
             return null;
-        }
-        if (!cfg.allowedPattern().isBlank()) {
-            try {
-                Pattern.compile(cfg.allowedPattern());
-            } catch (PatternSyntaxException ex) {
-                r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("allowed-pattern"),
-                        "Invalid regex pattern: " + ex.getMessage());
-                return null;
-            }
         }
         return cfg;
     }

@@ -35,7 +35,11 @@ final class PetVisibilityPolicyTest {
         UUID owner = UUID.randomUUID();
         UUID viewer = UUID.randomUUID();
 
-        // Live HEAD_MOUNT first-person hide toggles immediately with PetMode
+        // Chunk packets may arrive before login preferences are available.
+        assertFalse(policy.canSee(owner, viewer, PetMode.COMFORT_HOVER, cfg));
+        policy.setHideOthers(viewer, false);
+
+        // Live HEAD_MOUNT owner visibility toggles immediately with PetMode
         assertTrue(policy.canSee(owner, owner, PetMode.COMFORT_HOVER, cfg));
         assertFalse(policy.canSee(owner, owner, PetMode.HEAD_MOUNT, cfg));
         assertTrue(policy.canSee(owner, viewer, PetMode.HEAD_MOUNT, cfg));
@@ -81,7 +85,7 @@ final class PetVisibilityPolicyTest {
     }
 
     private static PetsConfig withVisibilityOverrides(
-            PetsConfig base, boolean hideFirstPerson, boolean hideInCombat, Set<GameMode> hiddenModes
+            PetsConfig base, boolean hideFromOwner, boolean hideInCombat, Set<GameMode> hiddenModes
     ) {
         var oldCore = base.core();
         var oldVis = oldCore.visibility();
@@ -98,7 +102,7 @@ final class PetVisibilityPolicyTest {
         PetsRuntimeConfig nextRun = new PetsRuntimeConfig(
                 oldRun.movement(),
                 new PetsRuntimeConfig.PerchConfig(
-                        oldPerch.headScaleMultiplier(), hideFirstPerson, oldPerch.offsets(),
+                        oldPerch.headScaleMultiplier(), hideFromOwner, oldPerch.offsets(),
                         oldPerch.mobBodyYawDeadzoneDeg(), oldPerch.detachOnSprint(),
                         oldPerch.detachOnGlide(), oldPerch.autoUnperchOnSwim()
                 ),

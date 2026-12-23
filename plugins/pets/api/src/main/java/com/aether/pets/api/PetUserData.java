@@ -17,8 +17,15 @@ public record PetUserData(
         String username,
         String selectedPetId,
         Preferences preferences,
-        Map<String, String> customEquipment
+        Map<Slot, Equipment> customEquipment,
+        Map<String, Equipment> selectedEquipment,
+        String equippedCount
 ) {
+    public PetUserData(UUID uuid, String username, String selectedPetId, Preferences preferences,
+                       Map<Slot, Equipment> customEquipment) {
+        this(uuid, username, selectedPetId, preferences, customEquipment, Map.of(), "0");
+    }
+
     /** Toggleable display, mode, nickname, and visibility preferences for one player. */
     public record Preferences(
             boolean enabled,
@@ -26,8 +33,13 @@ public record PetUserData(
             boolean nicknameVisible,
             boolean randomOnRespawn,
             PetMode mode,
-            boolean hideOthers
+            boolean hideOthers, boolean explicitMode
     ) {
+        public Preferences(boolean enabled, @Nullable String nickname, boolean nicknameVisible,
+                           boolean randomOnRespawn, PetMode mode, boolean hideOthers) {
+            this(enabled, nickname, nicknameVisible, randomOnRespawn, mode, hideOthers, false);
+        }
+
         public Preferences {
             Objects.requireNonNull(mode, "mode");
         }
@@ -38,7 +50,10 @@ public record PetUserData(
         Objects.requireNonNull(username, "username");
         Objects.requireNonNull(selectedPetId, "selectedPetId");
         Objects.requireNonNull(preferences, "preferences");
-        customEquipment = sanitizeEquipmentMap(customEquipment);
+        customEquipment = Map.copyOf(customEquipment);
+        if (selectedPetId.isBlank() || selectedPetId.length() > 128) throw new IllegalArgumentException("Invalid pet ID");
+        selectedEquipment = selectedItems(selectedPetId, customEquipment);
+        equippedCount = Integer.toString(selectedEquipment.size());
     }
 
     public boolean enabled() { return preferences.enabled(); }
@@ -53,132 +68,113 @@ public record PetUserData(
     }
 
     public PetUserData withSelectedPet(String petId) {
-        return new PetUserData(uuid, username, petId, preferences, customEquipment);
+        return new PetUserData(uuid, username, petId, preferences, customEquipment).withEnabled(true);
     }
 
     public PetUserData withEnabled(boolean enabled) {
         return withPreferences(new Preferences(
                 enabled, preferences.nickname(), preferences.nicknameVisible(),
-                preferences.randomOnRespawn(), preferences.mode(), preferences.hideOthers()
+                preferences.randomOnRespawn(), preferences.mode(), preferences.hideOthers(), preferences.explicitMode()
         ));
     }
 
     public PetUserData withNickname(@Nullable String nickname) {
+        if (nickname != null && nickname.isBlank()) nickname = null;
         return withPreferences(new Preferences(
-                preferences.enabled(), nickname, preferences.nicknameVisible(),
-                preferences.randomOnRespawn(), preferences.mode(), preferences.hideOthers()
+                preferences.enabled(), nickname, nickname != null && preferences.nicknameVisible(),
+                preferences.randomOnRespawn(), preferences.mode(), preferences.hideOthers(), preferences.explicitMode()
         ));
     }
 
     public PetUserData withNicknameVisible(boolean visible) {
         return withPreferences(new Preferences(
                 preferences.enabled(), preferences.nickname(), visible,
-                preferences.randomOnRespawn(), preferences.mode(), preferences.hideOthers()
+                preferences.randomOnRespawn(), preferences.mode(), preferences.hideOthers(), preferences.explicitMode()
         ));
     }
 
     public PetUserData withRandomOnRespawn(boolean random) {
         return withPreferences(new Preferences(
                 preferences.enabled(), preferences.nickname(), preferences.nicknameVisible(),
-                random, preferences.mode(), preferences.hideOthers()
+                random, preferences.mode(), preferences.hideOthers(), preferences.explicitMode()
         ));
     }
 
     public PetUserData withMode(PetMode mode) {
         return withPreferences(new Preferences(
                 preferences.enabled(), preferences.nickname(), preferences.nicknameVisible(),
-                preferences.randomOnRespawn(), Objects.requireNonNull(mode, "mode"), preferences.hideOthers()
+                preferences.randomOnRespawn(), Objects.requireNonNull(mode, "mode"), preferences.hideOthers(), true
         ));
     }
 
     public PetUserData withHideOthers(boolean hideOthers) {
         return withPreferences(new Preferences(
                 preferences.enabled(), preferences.nickname(), preferences.nicknameVisible(),
-                preferences.randomOnRespawn(), preferences.mode(), hideOthers
+                preferences.randomOnRespawn(), preferences.mode(), hideOthers, preferences.explicitMode()
         ));
     }
 
-    /** Returns a copy with one pet equipment slot updated or removed when {@code base64Bytes} is null or blank. */
-    public PetUserData withEquipmentForPet(String petId, String slotKey, @Nullable String base64Bytes) {
-        if (petId.isBlank() || slotKey.isBlank()) {
-            return this;
+    /** Equipment identity, independent of delimiters in template IDs. */
+    public record Slot(String pet, String name) {
+        public Slot {
+            pet = pet.toLowerCase(Locale.ROOT);
+            name = name.toLowerCase(Locale.ROOT);
+            if (pet.isBlank() || name.isBlank() || pet.length() > 128 || name.length() > 32) {
+                throw new IllegalArgumentException("Invalid equipment key");
+            }
         }
-        String scoped = scopedEquipmentKey(petId, slotKey);
-        Map<String, String> next = new LinkedHashMap<>(customEquipment);
-        if (base64Bytes == null || base64Bytes.isBlank()) {
-            next.remove(scoped);
-        } else {
-            next.put(scoped, base64Bytes);
+    }
+
+    /** Only items withdrawn from a survival inventory carry a return entitlement. */
+    public record Equipment(String bytes, boolean withdrawn, String material) {
+        public Equipment {
+            Objects.requireNonNull(bytes);
+            material = material.toLowerCase(Locale.ROOT);
         }
+    }
+
+    public PetUserData withEquipmentForPet(String pet, String name, String bytes) {
+        return replace(new Slot(pet, name), new Equipment(bytes, false, ""));
+    }
+
+    public PetUserData replace(Slot key, @Nullable Equipment item) {
+        var next = new LinkedHashMap<>(customEquipment);
+        if (item == null) next.remove(key);
+        else next.put(key, item);
         return new PetUserData(uuid, username, selectedPetId, preferences, next);
     }
 
-    /** Returns a copy with all equipment slots for {@code petId} removed. */
-    public PetUserData withoutEquipmentForPet(String petId) {
-        if (petId.isBlank() || customEquipment.isEmpty()) {
-            return this;
-        }
-        String prefix = petId.toLowerCase(Locale.ROOT) + ":";
-        Map<String, String> next = new LinkedHashMap<>(customEquipment.size());
-        boolean changed = false;
-        for (var entry : customEquipment.entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                changed = true;
-            } else {
-                next.put(entry.getKey(), entry.getValue());
-            }
-        }
-        return changed ? new PetUserData(uuid, username, selectedPetId, preferences, next) : this;
+    public PetUserData withoutEquipmentForPet(String pet) {
+        var next = new LinkedHashMap<>(customEquipment);
+        next.keySet().removeIf(key -> key.pet().equalsIgnoreCase(pet));
+        return new PetUserData(uuid, username, selectedPetId, preferences, next);
     }
 
-    /** Returns a copy with a single equipment slot for {@code petId} removed. */
-    public PetUserData withoutEquipmentSlot(String petId, String slotKey) {
-        return withEquipmentForPet(petId, slotKey, null);
-    }
-
-    /** Formats the canonical lowercase persistence key {@code <petId>:<slotKey>}. */
-    public static String scopedEquipmentKey(String petId, String slotKey) {
-        String normalizedPet = petId.isBlank() ? "default" : petId.toLowerCase(Locale.ROOT);
-        return normalizedPet + ":" + slotKey;
-    }
-
-    /** Returns an unmodifiable view of slot-to-base64 equipment entries belonging to {@code petId}. */
     public Map<String, String> equipmentForPet(@Nullable String petId) {
-        if (petId == null || petId.isBlank() || customEquipment.isEmpty()) {
-            return Map.of();
-        }
-        String prefix = petId.toLowerCase(Locale.ROOT) + ":";
+        if (petId == null || customEquipment.isEmpty()) return Map.of();
         Map<String, String> out = new LinkedHashMap<>();
-        for (var entry : customEquipment.entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                out.put(entry.getKey().substring(prefix.length()), entry.getValue());
-            }
-        }
-        return out.isEmpty() ? Map.of() : Collections.unmodifiableMap(out);
+        customEquipment.forEach((key, item) -> {
+            if (key.pet().equalsIgnoreCase(petId)) out.put(key.name(), item.bytes());
+        });
+        return Collections.unmodifiableMap(out);
     }
 
-    /** Returns the persisted base64 payload for {@code (petId, slotKey)}, or {@code null} if unset. */
-    public @Nullable String equipmentForPet(@Nullable String petId, @Nullable String slotKey) {
-        if (petId == null || petId.isBlank() || slotKey == null || slotKey.isBlank()) {
-            return null;
-        }
-        return customEquipment.get(scopedEquipmentKey(petId, slotKey));
+    public @Nullable String equipmentForPet(String petId, String name) {
+        var value = customEquipment.get(new Slot(petId, name));
+        return value == null ? null : value.bytes();
     }
 
     private PetUserData withPreferences(Preferences nextPrefs) {
+        if (preferences.equals(nextPrefs)) return this;
         return new PetUserData(uuid, username, selectedPetId, nextPrefs, customEquipment);
     }
 
-    private static Map<String, String> sanitizeEquipmentMap(@Nullable Map<String, String> source) {
-        if (source == null || source.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> copy = new LinkedHashMap<>(source.size());
-        source.forEach((k, v) -> {
-            if (k != null && !k.isBlank() && v != null && !v.isBlank()) {
-                copy.put(k, v);
-            }
+    private static Map<String, Equipment> selectedItems(String id, Map<Slot, Equipment> all) {
+        if (all.isEmpty()) return Map.of();
+        Map<String, Equipment> items = new LinkedHashMap<>();
+        all.forEach((key, value) -> {
+            if (key.pet().equalsIgnoreCase(id)) items.put(key.name(), value);
         });
-        return copy.isEmpty() ? Map.of() : Collections.unmodifiableMap(copy);
+        return Map.copyOf(items);
     }
 }

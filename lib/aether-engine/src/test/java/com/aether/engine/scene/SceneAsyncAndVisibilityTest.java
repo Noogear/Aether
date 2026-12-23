@@ -265,6 +265,19 @@ final class SceneAsyncAndVisibilityTest {
     }
 
     @Test
+    void staleDetachCannotRemoveNewViewerWithSameId() {
+        UUID id = UUID.randomUUID();
+        World world = stubWorld(UUID.randomUUID());
+        var viewers = new SceneViewerState(32);
+        var alive = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var first = viewers.tryAdd(alive, id, stubPlayer(id, world), null, true);
+        assertTrue(viewers.remove(id, first));
+        var next = viewers.tryAdd(alive, id, stubPlayer(id, world), null, true);
+        assertFalse(viewers.remove(id, first));
+        assertTrue(viewers.remove(id, next));
+    }
+
+    @Test
     void shardPinnedSceneSerializesCrossShardViewerClaimsAndExternalRefreshWithoutOutOfOrderMoves() throws Exception {
         UUID worldId = UUID.randomUUID();
         World world = stubWorld(worldId);
@@ -317,6 +330,20 @@ final class SceneAsyncAndVisibilityTest {
             assertFalse(viewerPkts.isEmpty(), "Cross-shard viewer must receive spawn packets");
             assertInstanceOf(ClientboundAddEntityPacket.class, viewerPkts.get(0),
                     "First packet for cross-shard viewer must ALWAYS be AddEntity, never MoveEntity");
+
+            // Hold the owner until both viewer scans have run. The old eviction must recheck the new position.
+            var release = new java.util.concurrent.CompletableFuture<Void>();
+            ownerShard.execute(() -> release.orTimeout(5, TimeUnit.SECONDS).join());
+            try {
+                obs.onPlayerPosition(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0);
+                drainShards(loops, viewerId);
+                obs.onPlayerPosition(viewerId, viewer, null, worldId, 9.0, 64.0, 9.0);
+                drainShards(loops, viewerId);
+            } finally {
+                release.complete(null);
+            }
+            drainShards(loops, ownerId);
+            assertEquals(1, handle.viewerCount());
 
             // Viewer moves far out of range -> eviction routes cleanly to ownerShard and removes viewer
             obs.onPlayerPosition(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0);

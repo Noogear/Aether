@@ -1,5 +1,6 @@
 package com.aether.pets.api;
 
+import org.jspecify.annotations.Nullable;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
@@ -14,6 +15,26 @@ import java.util.Objects;
 public final class PetEvents {
 
     private PetEvents() {}
+
+    /** Owner-thread veto point before a scene or selection is published. */
+    public static final class PreSpawn extends Event implements Cancellable {
+        private static final HandlerList HANDLERS = new HandlerList();
+        private final Player owner;
+        private final PetDefinition definition;
+        private boolean cancelled;
+
+        public PreSpawn(Player owner, PetDefinition definition) {
+            this.owner = owner;
+            this.definition = definition;
+        }
+
+        public Player owner() { return owner; }
+        public PetDefinition definition() { return definition; }
+        @Override public boolean isCancelled() { return cancelled; }
+        @Override public void setCancelled(boolean value) { cancelled = value; }
+        @Override public HandlerList getHandlers() { return HANDLERS; }
+        public static HandlerList getHandlerList() { return HANDLERS; }
+    }
 
     /** Fired after a pet finishes spawning for its owner. */
     public static final class Spawn extends Event {
@@ -55,18 +76,18 @@ public final class PetEvents {
         private static final HandlerList HANDLERS = new HandlerList();
 
         private final Player owner;
-        private final PetDefinition previous;
+        private final @Nullable PetDefinition previous;
         private final PetDefinition next;
         private boolean cancelled;
 
-        public Switch(Player owner, PetDefinition previous, PetDefinition next) {
+        public Switch(Player owner, @Nullable PetDefinition previous, PetDefinition next) {
             this.owner = Objects.requireNonNull(owner, "owner");
-            this.previous = Objects.requireNonNull(previous, "previous");
+            this.previous = previous;
             this.next = Objects.requireNonNull(next, "next");
         }
 
         public Player owner() { return owner; }
-        public PetDefinition previous() { return previous; }
+        public @Nullable PetDefinition previous() { return previous; }
         public PetDefinition next() { return next; }
 
         @Override public boolean isCancelled() { return cancelled; }

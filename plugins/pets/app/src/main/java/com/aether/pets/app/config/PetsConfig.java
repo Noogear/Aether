@@ -5,6 +5,7 @@ import com.aether.core.db.DatabaseConfig;
 
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.List;
 
 /**
  * Immutable root configuration snapshot for {@code AetherPets}, decoded declaratively via {@link YamlCodec}.
@@ -24,6 +25,7 @@ public record PetsConfig(
     public PetsConfig {
         Objects.requireNonNull(locale, "locale");
         Objects.requireNonNull(database, "database");
+        tableNames(database.tables());
         Objects.requireNonNull(core, "core");
         Objects.requireNonNull(runtime, "runtime");
         Objects.requireNonNull(visual, "visual");
@@ -44,5 +46,22 @@ public record PetsConfig(
             r.warnUnknownKeys();
             return r.hasErrors() ? null : new PetsConfig(locale, db, core, runtime, visual);
         });
+    }
+
+    public static List<String> tableNames(java.util.Map<String, String> overrides) {
+        if (!java.util.Set.of("users", "equipment", "operations").containsAll(overrides.keySet())) {
+            throw new IllegalArgumentException("Unknown pet table key");
+        }
+        var names = List.of(overrides.getOrDefault("users", "aether_pet_profiles"),
+                overrides.getOrDefault("equipment", "aether_pet_loadouts"),
+                overrides.getOrDefault("operations", "aether_pet_transfers"));
+        var unique = new java.util.HashSet<String>();
+        for (String name : names) {
+            DatabaseConfig.validateIdentifier(name);
+            if (!unique.add(name.toLowerCase(java.util.Locale.ROOT))) {
+                throw new IllegalArgumentException("Duplicate pet table " + name);
+            }
+        }
+        return names;
     }
 }

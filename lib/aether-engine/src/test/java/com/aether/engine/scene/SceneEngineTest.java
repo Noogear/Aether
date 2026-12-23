@@ -498,4 +498,39 @@ final class SceneEngineTest {
             work.run();
         }
     }
+
+    @Test
+    void displayFramesShareOneMetadataPacketAndSkipUnchangedValues() throws Exception {
+        var worldId = UUID.randomUUID();
+        var world = stubWorld(worldId);
+        var delivery = new RecordingDelivery();
+        var ids = new AtomicInteger(22_000);
+        var a = UUID.randomUUID();
+        var b = UUID.randomUUID();
+        try (var loops = new ShardedEventLoopGroup("frames", 2, null, e -> { throw new AssertionError(e); });
+             var ingress = new ProtocolIngress(loops);
+             var spatial = new PlayerSpatialService(ingress);
+             var engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet())) {
+            loops.startAll();
+            var node = SceneSpec.TextNode.simple(Component.text("pet"));
+            var frame = node.animatedDisplay(1.5f, 1f, 0f, 4);
+            var scene = engine.spawnGroup(world, 8, 64, 8, 0, 0, List.of(node), 32);
+            var obs = EngineInternals.spatialOf(spatial).packetObserver();
+            for (var id : List.of(a, b)) {
+                var player = stubPlayer(id, world);
+                obs.onPlayerPosition(id, player, null, worldId, 8, 64, 8);
+                obs.onPlayerChunkSent(id, player, null, worldId, 0, 0);
+            }
+            drainShards(loops, a, b);
+            assertEquals(2, scene.viewerCount());
+            delivery.clear();
+            scene.updateNode(0, frame);
+            assertEquals(2, delivery.events.size());
+            assertTrue(delivery.events.getFirst().packet() instanceof ClientboundSetEntityDataPacket);
+            assertTrue(delivery.events.getFirst().packet() == delivery.events.getLast().packet());
+            delivery.clear();
+            scene.updateNode(0, frame);
+            assertTrue(delivery.events.isEmpty());
+        }
+    }
 }

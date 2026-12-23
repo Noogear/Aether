@@ -34,7 +34,7 @@ final class EconomyMigrations {
             """;
 
     static final List<SchemaMigration> ALL = List.of(
-            new SchemaMigration(1, "init_aether_economy_v3", List.of(
+            new SchemaMigration(1, "init_aether_economy", List.of(
                     """
                     CREATE TABLE IF NOT EXISTS aethereco_accounts (
                         account_type  INTEGER NOT NULL,
@@ -78,6 +78,9 @@ final class EconomyMigrations {
                         ts_ms         INTEGER NOT NULL
                     ) WITHOUT ROWID
                     """
+            )),
+            new SchemaMigration(2, "ledger_flush_receipt", List.of(
+                    "CREATE TABLE aethereco_flush (slot INTEGER PRIMARY KEY, token TEXT NOT NULL)"
             ))
     );
 

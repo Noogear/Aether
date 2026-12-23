@@ -192,7 +192,11 @@ final class DialogRenderer {
             ViewParams params = host.paramsFor(rule.sourceId(), null, null);
             InputBranch matched = matchFirst(rule.branches(), InputBranch::condition, host.conditionContext(params));
             if (matched == null) continue;
-            InputEntry built = buildInputEntry(rule, matched.display(), draft.get(rule.key()), params);
+            String initial = draft.get(rule.key());
+            if (initial == null && matched.display() instanceof SingleOptionInputDisplay) {
+                initial = params.string("var.initial." + rule.key());
+            }
+            InputEntry built = buildInputEntry(rule, matched.display(), initial, params);
             if (built != null) out.add(built);
         }
         return out;
