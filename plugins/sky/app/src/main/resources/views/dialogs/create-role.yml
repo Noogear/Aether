@@ -23,8 +23,8 @@ buttons:
     display:
       label: '${newrole-create}'
     actions:
-      - 'player: is newrole {input.role} {input.priority}'
+      - 'open: submit_create_role role={input.role} priority={input.priority}'
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

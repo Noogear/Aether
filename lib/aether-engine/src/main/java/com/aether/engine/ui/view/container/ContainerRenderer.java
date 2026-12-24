@@ -29,6 +29,8 @@ final class ContainerRenderer {
     interface RenderHost {
         String activeLayoutId();
         boolean isArmed(int slot);
+        default void beginFrame() {}
+        default void endFrame() {}
         ViewParams paramsFor(@Nullable String sourceId, @Nullable SlotSnapshot slot, @Nullable Entry entry);
         void handleSlotClick(
                 MenuClick click, @Nullable String sourceId, SlotSnapshot snap,
@@ -41,6 +43,10 @@ final class ContainerRenderer {
     private final ViewBridge bridge;
     private final ViewSourceStore sources;
     private boolean[] staticPainted = new boolean[0];
+    private boolean[] lastArmed = new boolean[0];
+    private @Nullable ItemStack[] lastItems = new ItemStack[0];
+    private @Nullable Entry[] lastEntries = new Entry[0];
+    private ViewAction.@Nullable Script[] lastScripts = new ViewAction.Script[0];
     private @Nullable Component lastTitle;
 
     ContainerRenderer(
@@ -52,10 +58,16 @@ final class ContainerRenderer {
         this.sources = sources;
     }
 
-    void invalidateStatic(int size) { staticPainted = new boolean[size]; }
+    void invalidateStatic(int size) {
+        staticPainted = new boolean[size];
+        lastArmed = new boolean[size];
+        lastItems = new ItemStack[size];
+        lastEntries = new Entry[size];
+        lastScripts = new ViewAction.Script[size];
+    }
 
     Component resetFrameAndRenderTitle(int size, RenderHost host) {
-        staticPainted = new boolean[size];
+        invalidateStatic(size);
         lastTitle = renderTitle(host);
         return lastTitle;
     }
@@ -65,18 +77,23 @@ final class ContainerRenderer {
             boolean allowTitleUpdate, RenderHost host
     ) {
         PlaceholderEvalScope.run(() -> {
-            char[] symbols = onlySymbols != null ? onlySymbols : layout.symbols();
-            boolean forced = onlySymbols != null;
-            for (char sym : symbols) paintSymbol(live, layout, sym, forced, host);
-            if (allowTitleUpdate) {
-                Component nextTitle = renderTitle(host);
-                if (!nextTitle.equals(lastTitle)) {
-                    lastTitle = nextTitle;
-                    live.updateTitle(nextTitle);
-                    return;
+            host.beginFrame();
+            try {
+                char[] symbols = onlySymbols != null ? onlySymbols : layout.symbols();
+                boolean forced = onlySymbols != null;
+                for (char sym : symbols) paintSymbol(live, layout, sym, forced, host);
+                if (allowTitleUpdate) {
+                    Component nextTitle = renderTitle(host);
+                    if (!nextTitle.equals(lastTitle)) {
+                        lastTitle = nextTitle;
+                        live.updateTitle(nextTitle);
+                        return;
+                    }
                 }
+                live.broadcastChanges();
+            } finally {
+                host.endFrame();
             }
-            live.broadcastChanges();
         });
     }
 
@@ -111,15 +128,51 @@ final class ContainerRenderer {
                 config.services().placeholders(), viewer, params, config.services().permissionChecker()
         );
         ContainerTemplate.IconBranch matched = matchBranch(rule.branches(), evalCtx);
+        int rawSlot = snap.raw();
         if (matched == null) {
-            live.clearSlotWithHandler(snap.raw());
+            clearCachedSlot(live, rawSlot);
             return;
         }
         ItemStack icon = renderBranchItem(matched.display(), entry, params);
         ViewAction.Script script = resolveSlotScript(rule, matched, snap.hasItem());
+        if (isSlotUnchanged(rawSlot, snap.armed(), script, entry, icon)) return;
+        storeSlotCache(rawSlot, snap.armed(), icon, entry, script);
         boolean hasNative = entry != null && entry.nativeClick() != null;
-        live.setSlot(snap.raw(), icon, (script.isEmpty() && !hasNative)
+        live.setSlot(rawSlot, icon, (script.isEmpty() && !hasNative)
                 ? null : click -> host.handleSlotClick(click, rule.sourceId(), snap, entry, script));
+    }
+
+    private void clearCachedSlot(MenuSession live, int rawSlot) {
+        if (rawSlot < lastItems.length && lastItems[rawSlot] == null
+                && lastScripts[rawSlot] == null && lastEntries[rawSlot] == null) {
+            return;
+        }
+        live.clearSlotWithHandler(rawSlot);
+        storeSlotCache(rawSlot, false, null, null, null);
+    }
+
+    private boolean isSlotUnchanged(
+            int rawSlot, boolean armed, ViewAction.Script script, @Nullable Entry entry, @Nullable ItemStack icon
+    ) {
+        if (rawSlot >= lastItems.length
+                || lastArmed[rawSlot] != armed
+                || lastScripts[rawSlot] != script
+                || lastEntries[rawSlot] != entry) {
+            return false;
+        }
+        ItemStack prev = lastItems[rawSlot];
+        if (prev == icon) return true;
+        return prev != null && icon != null && org.bukkit.Bukkit.getServer() != null && prev.equals(icon);
+    }
+
+    private void storeSlotCache(
+            int rawSlot, boolean armed, @Nullable ItemStack icon, @Nullable Entry entry, ViewAction.@Nullable Script script
+    ) {
+        if (rawSlot >= lastItems.length) return;
+        lastArmed[rawSlot] = armed;
+        lastItems[rawSlot] = icon;
+        lastEntries[rawSlot] = entry;
+        lastScripts[rawSlot] = script;
     }
 
     private @Nullable ItemStack renderBranchItem(ItemSpec spec, @Nullable Entry entry, ViewParams params) {

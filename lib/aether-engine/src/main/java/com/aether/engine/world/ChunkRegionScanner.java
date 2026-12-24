@@ -81,22 +81,27 @@ public final class ChunkRegionScanner {
         return new ChunkSummary(nonAirSections, ticking, special);
     }
 
-    /** Counts every non-air {@link Material} in a loaded chunk skipping void/air sections in O(1). */
+    /** Counts every non-air {@link Material} in a loaded chunk skipping void/air sections in O(1) via palette counts. */
     public static int scanChunkMaterials(World world, int chunkX, int chunkZ, ObjIntConsumer<Material> consumer) {
         Objects.requireNonNull(consumer, "consumer");
         LevelChunk chunk = requireLoadedChunk(world, chunkX, chunkZ);
         if (chunk == null) return 0;
-        Reference2IntOpenHashMap<Material> counts = new Reference2IntOpenHashMap<>(32);
-        int total = 0;
+        Reference2IntOpenHashMap<net.minecraft.world.level.block.Block> counts = new Reference2IntOpenHashMap<>(32);
+        int[] total = {0};
         for (LevelChunkSection section : chunk.getSections()) {
             if (section == null || section.hasOnlyAir()) continue;
-            total += accumulateSection(section, counts);
+            section.getStates().count((state, count) -> {
+                if (!state.isAir()) {
+                    counts.addTo(state.getBlock(), count);
+                    total[0] += count;
+                }
+            });
         }
         for (var it = counts.reference2IntEntrySet().fastIterator(); it.hasNext(); ) {
             var entry = it.next();
-            consumer.accept(entry.getKey(), entry.getIntValue());
+            consumer.accept(CraftBlockType.minecraftToBukkit(entry.getKey()), entry.getIntValue());
         }
-        return total;
+        return total[0];
     }
 
     /** Reads raw quart cells in Y, Z, X order on the chunk's owning thread. */
@@ -105,9 +110,15 @@ public final class ChunkRegionScanner {
         if (chunk == null) throw new IllegalStateException("Chunk unloaded during biome capture");
         int start = world.getMinHeight() >> 2;
         var cells = new org.bukkit.block.Biome[(world.getMaxHeight() - world.getMinHeight()) * 4];
+        net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> lastHolder = null;
+        org.bukkit.block.Biome lastBiome = null;
         for (int i = 0; i < cells.length; i++) {
             var holder = chunk.getNoiseBiome(i & 3, start + (i >> 4), (i >> 2) & 3);
-            cells[i] = org.bukkit.craftbukkit.block.CraftBiome.minecraftHolderToBukkit(holder);
+            if (!holder.equals(lastHolder)) {
+                lastHolder = holder;
+                lastBiome = org.bukkit.craftbukkit.block.CraftBiome.minecraftHolderToBukkit(holder);
+            }
+            cells[i] = lastBiome;
         }
         return cells;
     }
@@ -137,21 +148,6 @@ public final class ChunkRegionScanner {
         ServerLevel level = ((CraftWorld) world).getHandle();
         TickThread.ensureTickThread(level, chunkX, chunkZ, "ChunkRegionScanner must run on owning region tick thread");
         return ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(chunkX, chunkZ);
-    }
-
-    private static int accumulateSection(LevelChunkSection section, Reference2IntOpenHashMap<Material> counts) {
-        int total = 0;
-        for (int y = 0; y < 16; y++) {
-            for (int z = 0; z < 16; z++) {
-                for (int x = 0; x < 16; x++) {
-                    BlockState state = section.getBlockState(x, y, z);
-                    if (state.isAir()) continue;
-                    counts.addTo(CraftBlockType.minecraftToBukkit(state.getBlock()), 1);
-                    total++;
-                }
-            }
-        }
-        return total;
     }
 
     private static void captureChunkSlice(CaptureCtx ctx, LevelChunk chunk) {

@@ -14,21 +14,27 @@ inputs:
       max-length: 24
 buttons:
   action_0:
-    display:
-      label: '${homeedit-rename}'
-    actions:
-      - 'player: is renamehome {arg.home} {input.name}'
+    buttons:
+      - condition: '!{arg.is_home_main}'
+        display:
+          label: '${homeedit-rename}'
+        actions:
+          - 'open: submit_homeedit op=rename home={arg.home} name={input.name}'
   action_1:
-    display:
-      label: '${homeedit-make-primary}'
-    actions:
-      - 'player: is mainhome {arg.home}'
+    buttons:
+      - condition: '!{arg.is_home_primary}'
+        display:
+          label: '${homeedit-make-primary}'
+        actions:
+          - 'open: submit_homeedit op=primary home={arg.home}'
   action_2:
-    display:
-      label: '${homeedit-delete}'
-    actions:
-      - 'player: is delhome {arg.home}'
+    buttons:
+      - condition: '{arg.can_delete_home}'
+        display:
+          label: '${homeedit-delete}'
+        actions:
+          - 'open: submit_homeedit op=delete home={arg.home}'
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

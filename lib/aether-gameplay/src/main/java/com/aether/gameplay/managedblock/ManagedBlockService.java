@@ -8,7 +8,9 @@ import com.aether.core.io.AtomicFiles;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.spatial.SpatialProbe;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.TileState;
@@ -25,6 +27,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -69,6 +72,7 @@ public final class ManagedBlockService implements AutoCloseable {
     private final ConcurrentHashMap<WorldBlockKey, TempEntry> tempBlocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, List<TempBlockJournal.SavedBlock>> pendingRecovery = new ConcurrentHashMap<>();
     private final AtomicIntegerArray chunkPresence = new AtomicIntegerArray(CHUNK_FILTER_MASK + 1);
+    private final AtomicInteger totalTracked = new AtomicInteger();
     private final AtomicLong tokenSeq = new AtomicLong();
     private final AtomicBoolean listenerRegistered = new AtomicBoolean(false);
     private final AtomicBoolean journalDirty = new AtomicBoolean(false);
@@ -111,9 +115,15 @@ public final class ManagedBlockService implements AutoCloseable {
         int bucket = chunkBucket(worldId, x, z);
         WorldBlockKey key = keyOf(worldId, x, y, z);
         ManagedEntry entry = new ManagedEntry(ownerId, bucket, breakGuard);
-        if (managedBlocks.put(key, entry) == null) chunkPresence.incrementAndGet(bucket);
+        if (managedBlocks.put(key, entry) == null) {
+            chunkPresence.incrementAndGet(bucket);
+            totalTracked.incrementAndGet();
+        }
         return () -> {
-            if (managedBlocks.remove(key, entry)) chunkPresence.decrementAndGet(bucket);
+            if (managedBlocks.remove(key, entry)) {
+                chunkPresence.decrementAndGet(bucket);
+                totalTracked.decrementAndGet();
+            }
         };
     }
 
@@ -123,10 +133,15 @@ public final class ManagedBlockService implements AutoCloseable {
         managedBlocks.entrySet().removeIf(e -> {
             if (!ownerId.equals(e.getValue().ownerId())) return false;
             chunkPresence.decrementAndGet(e.getValue().chunkBucket());
+            totalTracked.decrementAndGet();
             count[0]++;
             return true;
         });
         return count[0];
+    }
+
+    boolean isEmpty() {
+        return totalTracked.get() == 0;
     }
 
     @HotPath
@@ -160,7 +175,10 @@ public final class ManagedBlockService implements AutoCloseable {
             newlyTracked[0] = true;
             return new TempEntry(token, world.getUID(), x, y, z, block.getBlockData().getAsString(), new AtomicReference<>());
         });
-        if (newlyTracked[0]) bumpChunk(world.getUID(), x, z, 1);
+        if (newlyTracked[0]) {
+            bumpChunk(world.getUID(), x, z, 1);
+            totalTracked.incrementAndGet();
+        }
         block.setBlockData(temporaryData, false);
         if (durationTicks > 0L) {
             ResourceScope.Registration reg = dispatch.runAtChunkDelayed(
@@ -181,6 +199,7 @@ public final class ManagedBlockService implements AutoCloseable {
         TempEntry removed = tempBlocks.remove(key);
         if (removed == null) return false;
         bumpChunk(world.getUID(), x, z, -1);
+        totalTracked.decrementAndGet();
         cancelExpiry(removed);
         world.getBlockAt(x, y, z).setBlockData(blockDataParser.apply(removed.originalData()), false);
         scheduleJournalFlush();
@@ -241,6 +260,7 @@ public final class ManagedBlockService implements AutoCloseable {
         }
         restoreAllOnShutdown();
         managedBlocks.clear();
+        totalTracked.set(0);
         for (int i = 0; i <= CHUNK_FILTER_MASK; i++) chunkPresence.set(i, 0);
         synchronized (journalLock) {
             if (journalFile != null) {
@@ -267,6 +287,7 @@ public final class ManagedBlockService implements AutoCloseable {
         TempEntry current = tempBlocks.get(key);
         if (current == null || current.token() != expectedToken || !tempBlocks.remove(key, current)) return false;
         bumpChunk(current.worldId(), current.x(), current.z(), -1);
+        totalTracked.decrementAndGet();
         world.getBlockAt(current.x(), current.y(), current.z()).setBlockData(blockDataParser.apply(current.originalData()), false);
         scheduleJournalFlush();
         return true;
@@ -359,12 +380,18 @@ public final class ManagedBlockService implements AutoCloseable {
     }
 
     private static boolean isUnreplaceable(Block block) {
-        if (block.getState() instanceof TileState) return true;
-        if (Bukkit.getServer() != null && block.getType().getHardness() < 0.0F) return true;
-        return switch (block.getType()) {
-            case BEDROCK, BARRIER, END_PORTAL_FRAME, END_PORTAL, NETHER_PORTAL, END_GATEWAY -> true;
-            default -> false;
-        };
+        Material type = block.getType();
+        if (type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR) return false;
+        if (Bukkit.getServer() != null && type.getHardness() < 0.0F) return true;
+        switch (type) {
+            case BEDROCK, BARRIER, END_PORTAL_FRAME, END_PORTAL, NETHER_PORTAL, END_GATEWAY -> {
+                return true;
+            }
+            default -> {}
+        }
+        return Bukkit.getServer() != null
+                ? SpatialProbe.hasBlockEntityIfLoaded(block.getWorld(), block.getX(), block.getY(), block.getZ())
+                : block.getState() instanceof TileState;
     }
 
     private static void cancelExpiry(TempEntry entry) {

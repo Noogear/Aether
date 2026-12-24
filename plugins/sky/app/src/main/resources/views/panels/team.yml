@@ -56,10 +56,13 @@ icons:
       all:
         - 'player: is coop'
   'K':
+    icons:
+      - condition: '{arg.is_visitor_open}'
+        display: { glint: true }
     display:
       material: IRON_DOOR
       name: '${people-visitor-access}'
-      lore: ['${people-left-lock-right-open}']
+      lore: ['<aqua>{arg.access}', '${people-left-lock-right-open}']
     actions:
       left:
         - 'player: is lock'

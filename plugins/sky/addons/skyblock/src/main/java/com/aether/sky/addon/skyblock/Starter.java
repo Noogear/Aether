@@ -2,30 +2,58 @@ package com.aether.sky.addon.skyblock;
 
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.engine.world.ChunkTemplateImporters;
+import com.aether.engine.world.ChunkTemplateImporters.SlotItem;
 import org.bukkit.World;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class Starter {
-    private Starter() {}
+    static final List<SlotItem> DEFAULT_CHEST = List.of(
+            new SlotItem(0, "minecraft:ice", 1),
+            new SlotItem(1, "minecraft:lava_bucket", 1),
+            new SlotItem(2, "minecraft:wheat_seeds", 1),
+            new SlotItem(3, "minecraft:oak_sapling", 1),
+            new SlotItem(4, "minecraft:ice", 1),
+            new SlotItem(5, "minecraft:melon_slice", 1)
+    );
 
-    static ChunkTemplate load(Path path, World.Environment env) {
+    private final Map<World.Environment, ChunkTemplate> cache = new ConcurrentHashMap<>();
+
+    @Nullable ChunkTemplate getCached(World.Environment env) { return cache.get(env); }
+
+    ChunkTemplate load(Path path, World.Environment env, List<SlotItem> chestItems) {
+        ChunkTemplate cached = cache.get(env);
+        if (cached != null) return cached;
+        return cache.computeIfAbsent(env, key -> loadOrCreate(path, key, chestItems));
+    }
+
+    void invalidate() { cache.clear(); }
+
+    private static ChunkTemplate loadOrCreate(Path path, World.Environment env, List<SlotItem> chestItems) {
         try {
             if (!Files.isRegularFile(path)) {
                 Files.createDirectories(path.getParent());
-                build(env).saveToFile(path);
+                ChunkTemplate built = build(env, chestItems);
+                built.saveToFile(path);
+                return built;
             }
-            return ChunkTemplate.loadFromFile(path);
+            ChunkTemplate loaded = ChunkTemplate.loadFromFile(path);
+            return env == World.Environment.NORMAL
+                    ? loaded.withBlockEntityNbtForPrefix("minecraft:chest", ChunkTemplateImporters.chest(chestItems))
+                    : loaded;
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
     }
 
-    static ChunkTemplate build(World.Environment env) {
+    static ChunkTemplate build(World.Environment env, List<SlotItem> chestItems) {
         var template = ChunkTemplate.builder(7, 10, 7, 3, 0, 3);
         String ground = switch (env) {
             case NORMAL -> "minecraft:grass_block";
@@ -48,14 +76,13 @@ final class Starter {
         }
         tree(template);
         template.set(5, 3, 3, "minecraft:chest[facing=west]");
-        template.setBlockEntityNbt(5, 3, 3, ChunkTemplateImporters.chest(List.of("minecraft:ice", "minecraft:lava_bucket",
-                "minecraft:wheat_seeds", "minecraft:oak_sapling", "minecraft:ice", "minecraft:melon_slice")));
+        template.setBlockEntityNbt(5, 3, 3, ChunkTemplateImporters.chest(chestItems));
         return template.build();
     }
 
     private static void returnGate(ChunkTemplate.Builder t, World.Environment env) {
         if (env == World.Environment.THE_END) {
-            t.set(3, 2, 5, "minecraft:end_portal");
+            t.set(5, 2, 5, "minecraft:end_portal");
             return;
         }
         for (int x = 1; x <= 4; x++) {

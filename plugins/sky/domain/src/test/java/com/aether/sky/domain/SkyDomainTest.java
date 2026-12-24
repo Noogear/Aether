@@ -20,6 +20,7 @@ final class SkyDomainTest {
             long key = grid.slot(index);
             assertTrue(seen.add(key));
             int x = PackedPos.chunkX(key), z = PackedPos.chunkZ(key);
+            assertEquals(index, grid.indexOf(x, z));
             assertEquals(key, grid.cell(x * 33 - 16, z * 33 + 16));
             if (index != 0) assertEquals(1, Math.abs(x - px) + Math.abs(z - pz));
             px = x;
@@ -30,21 +31,27 @@ final class SkyDomainTest {
     }
 
     @Test
-    void permissionLayersRetainParentVetoAndProtectPeers() {
+    void permissionLayersEqualityTrimAndCorruptBits() {
         var empty = TriStateBitSet.EMPTY;
         var template = empty.with(31, ALLOW).with(32, DENY).with(64, ALLOW);
         var role = empty.with(32, ALLOW);
         assertTrue(TriStateBitSet.allows(32, 31, empty, role, template));
         assertFalse(TriStateBitSet.allows(32, 31, role, empty.with(31, DENY), template));
         assertFalse(TriStateBitSet.allows(32, 31, empty.with(32, DENY), role, template));
-        assertEquals(ALLOW, TriStateBitSet.decode(template.encode()).value(64));
-        assertThrows(IllegalArgumentException.class, () -> RoleLadder.requireSuperior(100, 100, 5));
-        assertThrows(IllegalArgumentException.class, () -> RoleLadder.requireSuperior(100, 1, 100));
-        RoleLadder.requireSuperior(100, 10, 50);
+        assertEquals(template, TriStateBitSet.decode(template.encode()));
+        assertEquals(template.hashCode(), TriStateBitSet.decode(template.encode()).hashCode());
+        assertEquals(empty, template.with(31, INHERIT).with(32, INHERIT).with(64, INHERIT));
+        assertEquals(0, empty.with(200, ALLOW).with(200, INHERIT).encode().length);
+        assertThrows(IllegalArgumentException.class, () -> TriStateBitSet.decode(new byte[]{0, 0, 0, 0, 0, 0, 0, 3}));
+        assertTrue(TriStateBitSet.allows(5, -1, empty.with(5, ALLOW), empty, empty));
+        assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 100, 5));
+        assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 1, 100));
+        assertEquals(RoleLadder.Violation.PRIORITY, RoleLadder.checkCustom(1000));
+        assertEquals(RoleLadder.Violation.NONE, RoleLadder.checkSuperior(100, 10, 50));
     }
 
     @Test
-    void coopRenewalSurvivesOldExpiryAndLogoutIsPlayerScoped() {
+    void coopRenewalCompactionAndOverflowSafeReminders() {
         var index = new CoopExpirations();
         UUID player = UUID.randomUUID(), island = UUID.randomUUID();
         var later = new CoopExpirations.Grant(island, player, 20, true);
@@ -60,12 +67,24 @@ final class SkyDomainTest {
         assertEquals(List.of(later), index.due(20));
         assertTrue(index.logout(player).isEmpty());
         assertEquals(1, index.due(40).size());
+        var keep = new CoopExpirations.Grant(island, player, 5000, false);
+        index.add(keep);
+        assertEquals(List.of(keep), index.expiring(4990, 20));
+        for (int i = 0; i < 200; i++) index.add(new CoopExpirations.Grant(UUID.randomUUID(), player, 6000 + i, false));
+        assertTrue(index.expiring(4995, 20).isEmpty());
+        index.remove(island, player);
+        assertEquals(200, index.due(7000).size());
     }
 
     @Test
     void locksAndLifecycle() {
         assertTrue(IslandStatus.CREATING.locksMembers());
+        assertTrue(IslandStatus.MUTATING.locksMembers());
+        assertTrue(IslandStatus.QUARANTINED.locksMembers());
+        assertEquals(IslandStatus.QUARANTINED, IslandStatus.CREATING.transition(IslandStatus.QUARANTINED));
+        assertEquals(IslandStatus.ACTIVE, IslandStatus.QUARANTINED.transition(IslandStatus.ACTIVE));
         assertFalse(IslandStatus.ACTIVE.transition(IslandStatus.SOFT_DELETED).locksMembers());
+        assertEquals(IslandStatus.ACTIVE, IslandStatus.ACTIVE.transition(IslandStatus.MUTATING).transition(IslandStatus.ACTIVE));
         assertThrows(IllegalStateException.class, () -> IslandStatus.DELETED.transition(IslandStatus.ACTIVE));
     }
 }

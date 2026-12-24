@@ -116,6 +116,10 @@ final class PlayerVisibilityServiceTest {
             assertFalse(service.isSpectatorAsync(ownerId));
             assertTrue(service.canSeeAsync(lateJoinerId, ownerId));
 
+            // 7. After all hides clear, activeHiddenPairs fast-path reports full visibility
+            listener.onPlayerQuit(new PlayerQuitEvent(normalViewer, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
+            assertTrue(service.canSeeAsync(normalViewerId, staffViewerId));
+
             int beforeUnreg = notifications.size();
             reg.close();
             service.setVanished(staffViewerId, true);

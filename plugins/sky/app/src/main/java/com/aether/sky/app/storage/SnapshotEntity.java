@@ -11,6 +11,8 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -23,6 +25,7 @@ import java.util.UUID;
 
 /** One persistent entity with its passengers and equipment, encoded by Paper. */
 public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
+    private static final Logger LOG = LoggerFactory.getLogger(SnapshotEntity.class);
     private static final int MAX_BYTES = 16 * 1024 * 1024;
 
     public static List<SnapshotEntity> capture(Chunk chunk) {
@@ -32,7 +35,11 @@ public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
             var vehicle = entity.getVehicle();
             if (vehicle != null && eligible(vehicle)) continue;
             var snapshot = entity.createSnapshot();
-            if (snapshot == null) throw new IllegalStateException("Cannot capture " + entity.getType());
+            if (snapshot == null) {
+                LOG.warn("Skipping non-serializable entity {} in chunk ({}, {})",
+                        entity.getType(), chunk.getX(), chunk.getZ());
+                continue;
+            }
             entities.add(new SnapshotEntity(IslandSpot.at(entity.getLocation()), snapshot));
         }
         if (entities.size() > 65536) throw new IllegalStateException("Too many entities for snapshot column");
@@ -69,30 +76,61 @@ public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
             int size = in.readInt();
             if (size < 1 || size > MAX_BYTES || size > in.available()) throw new IOException("Invalid entity size");
             String encoded = new String(in.readNBytes(size), StandardCharsets.UTF_8);
-            var snapshot = Bukkit.getEntityFactory().createEntitySnapshot(encoded);
-            if (snapshot == null) throw new IOException("Invalid entity data");
-            entities.add(new SnapshotEntity(spot, snapshot));
+            try {
+                var snapshot = Bukkit.getEntityFactory().createEntitySnapshot(encoded);
+                if (snapshot == null) {
+                    LOG.warn("Skipping null entity snapshot in {} at ({}, {})", world, x, z);
+                    continue;
+                }
+                entities.add(new SnapshotEntity(spot, snapshot));
+            } catch (RuntimeException ex) {
+                LOG.warn("Skipping corrupt entity snapshot in {} at ({}, {}): {}", world, x, z, ex.getMessage());
+            }
         }
         return entities;
     }
 
     public void spawn(World world, Set<UUID> restoring) {
-        Entity entity = data.createEntity(world);
-        var ids = new ArrayList<UUID>();
-        collect(entity, ids);
+        Entity entity;
+        try {
+            entity = data.createEntity(world);
+        } catch (RuntimeException ex) {
+            LOG.warn("Skipping entity snapshot {} that failed to instantiate in {}", data.getEntityType(), world.getName(), ex);
+            return;
+        }
+        if (!eligible(entity)) {
+            LOG.warn("Skipping ineligible entity snapshot {} in world {}", data.getEntityType(), world.getName());
+            return;
+        }
+        List<UUID> ids;
+        if (entity.getPassengers().isEmpty()) {
+            ids = List.of(entity.getUniqueId());
+        } else {
+            ArrayList<UUID> collected = new ArrayList<>();
+            if (!collect(entity, collected)) {
+                LOG.warn("Skipping ineligible entity snapshot {} in world {}", data.getEntityType(), world.getName());
+                return;
+            }
+            ids = collected;
+        }
         restoring.addAll(ids);
         try {
             if (!entity.spawnAt(spot.location(world), CreatureSpawnEvent.SpawnReason.CUSTOM)) {
-                throw new IllegalStateException("Cannot restore " + data.getEntityType());
+                LOG.warn("Skipped entity {} whose spawn was cancelled at {}", data.getEntityType(), spot);
             }
+        } catch (RuntimeException ex) {
+            LOG.warn("Skipped entity {} that threw during spawn at {}", data.getEntityType(), spot, ex);
         } finally {
-            ids.forEach(restoring::remove);
+            for (int i = 0; i < ids.size(); i++) restoring.remove(ids.get(i));
         }
     }
 
-    private static void collect(Entity entity, List<UUID> ids) {
-        if (!eligible(entity)) throw new IllegalStateException("Unexpected entity " + entity.getType());
+    private static boolean collect(Entity entity, List<UUID> ids) {
+        if (!eligible(entity)) return false;
         ids.add(entity.getUniqueId());
-        entity.getPassengers().forEach(passenger -> collect(passenger, ids));
+        for (Entity passenger : entity.getPassengers()) {
+            if (!collect(passenger, ids)) return false;
+        }
+        return true;
     }
 }

@@ -97,7 +97,7 @@ final class LedgerCaches {
         TransferResult mem = pending.get(txId);
         if (mem == null) mem = idempotency.getIfPresent(txId);
         if (mem instanceof TransferResult.Committed ok) {
-            return new TransferResult.Committed(ok.txId(), ok.postBalances(), true);
+            return new TransferResult.Committed(ok.txId(), ok.postBalances(), true, ok.deltas());
         }
         if (mem != null || idempotencyWindowComplete) return mem;
         Map<AccountId, Long> persisted = persistence.loadIdempotentPostBalances(txId);

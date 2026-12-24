@@ -36,8 +36,8 @@ buttons:
     display:
       label: '${profile-save-profile}'
     actions:
-      - 'player: is profile {input.name}|{input.description}|{input.welcome}|{input.visible}'
+      - 'open: submit_profile name={input.name} description={input.description} welcome={input.welcome} visible={input.visible}'
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

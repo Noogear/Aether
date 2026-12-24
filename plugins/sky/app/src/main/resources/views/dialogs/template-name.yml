@@ -17,8 +17,8 @@ buttons:
     display:
       label: '${rename-save}'
     actions:
-      - 'player: is template save {arg.role} {input.name}'
+      - 'open: submit_template_name role={arg.role} name={input.name}'
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

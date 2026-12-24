@@ -14,33 +14,46 @@ icons:
       name: ' '
       hide-tooltip: true
   'F':
+    icons:
+      - condition: '{arg.is_flight_on}'
+        display: { glint: true }
     display:
       material: FEATHER
       name: '${settings-toggle-flight}'
+      lore: ['<aqua>{arg.flight_state}']
     actions:
       all:
         - 'player: is fly'
   'C':
+    icons:
+      - condition: '{arg.is_border_on}'
+        display: { glint: true }
     display:
       material: BLUE_STAINED_GLASS
       name: '${settings-border-color}'
-      lore: ['${settings-blue-green-red-off}']
+      lore: ['${settings-blue-green-red-off}', '<aqua>{arg.border_state}']
     actions:
       all:
         - 'player: is border'
   'T':
+    icons:
+      - condition: '{arg.is_time_locked}'
+        display: { glint: true }
     display:
       material: CLOCK
       name: '${settings-time-lock}'
-      lore: ['${settings-auto-day-night}']
+      lore: ['${settings-auto-day-night}', '<aqua>{arg.time_state}']
     actions:
       all:
         - 'player: is time'
   'W':
+    icons:
+      - condition: '{arg.is_weather_locked}'
+        display: { glint: true }
     display:
       material: WATER_BUCKET
       name: '${settings-weather-lock}'
-      lore: ['${settings-auto-clear-rain}']
+      lore: ['${settings-auto-clear-rain}', '<aqua>{arg.weather_state}']
     actions:
       all:
         - 'player: is weather'
@@ -59,6 +72,7 @@ icons:
     display:
       material: NAME_TAG
       name: '${settings-language}'
+      lore: ['<aqua>{arg.lang_state}']
     actions:
       all:
         - 'player: is language'

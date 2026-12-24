@@ -26,4 +26,4 @@ buttons:
 exit-action:
   display:
     label: '${dividends-cancel}'
-  actions: ['close']
+  actions: ['back']

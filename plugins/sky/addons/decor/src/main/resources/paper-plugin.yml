@@ -1,5 +1,7 @@
 name: AetherSky-Decor
 version: '${version}'
+description: Persistent holograms and interactive island guide NPCs
+authors: [Aether]
 main: com.aether.sky.addon.decor.DecorPlugin
 api-version: '26.3'
 folia-supported: true

@@ -12,7 +12,7 @@ import java.util.List;
 
 /** Registers the active game mode, island lifecycle and shared command roots. */
 public final class AetherSkyPlugin extends AetherPlugin {
-    private @Nullable SkyRuntime sky;
+    private volatile @Nullable SkyRuntime sky;
 
     @Override
     protected List<Object> components() {

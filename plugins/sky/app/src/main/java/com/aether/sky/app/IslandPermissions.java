@@ -1,30 +1,45 @@
 package com.aether.sky.app;
 
-import com.aether.sky.app.storage.IslandBinary;
-import com.aether.sky.app.storage.SkySchema;
-import com.aether.sky.api.SkyProblem;
 import com.aether.core.db.SqlSession;
+import com.aether.sky.api.SkyProblem;
+import com.aether.sky.app.storage.SkySchema;
 import com.aether.sky.domain.TriStateBitSet;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-import static com.aether.sky.domain.TriStateBitSet.Value.*;
+import static com.aether.sky.domain.TriStateBitSet.Value.ALLOW;
+import static com.aether.sky.domain.TriStateBitSet.Value.DENY;
 
 final class IslandPermissions {
-    private record Flag(int id, int parent, boolean rule, boolean membersOnly) {}
+    private static final Logger LOG = LoggerFactory.getLogger(IslandPermissions.class);
+    record Flag(int id, int parent, String parentKey, boolean rule, boolean membersOnly) {}
+    private static final Set<String> LOCKED_VISITOR_GROUPS = Set.of("team", "manage");
+
     private final Set<String> memberFlags = ConcurrentHashMap.newKeySet();
     private final Set<String> memberDefaults = ConcurrentHashMap.newKeySet();
     private final Map<String, String> pending = new LinkedHashMap<>();
-    private boolean templatesLoaded;
-    private final Map<String, Flag> flags = new ConcurrentHashMap<>();
+    private final AtomicBoolean templatesLoaded = new AtomicBoolean();
+    private volatile Map<String, Flag> flags = Map.of();
+    private volatile List<String> orderedKeys = List.of();
+    volatile @Nullable Flag fluidFlag, pistonsFlag, spawnFlag, fireFlag, explosionFlag, explosionDamageFlag;
+    volatile @Nullable Flag trampleFlag, mobGriefFlag, visitorSafeFlag, visitorKeepFlag, pvpFlag;
     private final Map<String, TriStateBitSet> templates = new ConcurrentHashMap<>();
-    private final Map<String, Set<String>> names = new java.util.HashMap<>();
+    private final Map<String, Set<String>> names = new ConcurrentHashMap<>();
 
     IslandPermissions() {
         group("build", "place", "break", "spawner", "beacon", "hopper", "bucket", "custom", "furniture", "farmland");
@@ -43,64 +58,118 @@ final class IslandPermissions {
         for (String key : children) register(key, parent);
     }
 
-    synchronized void register(String key, String parent) {
+    void register(String key, String parent) {
         if (!key.matches("[a-z0-9_:-]{1,128}")) throw new IllegalArgumentException(key);
-        String existing = pending.putIfAbsent(key, parent);
-        if (existing != null && !existing.equals(parent)) throw new IllegalStateException("Permission conflict: " + key);
-    }
-
-    synchronized void persist(SkySchema t, SqlSession s) {
-        var ids = new it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap<String>();
-        s.forEachRow("SELECT key_str,id,parent_key FROM " + t.permissions, SqlSession.ParamBinder.NONE, row -> {
-            String key = row.getString(1);
-            String parent = pending.get(key);
-            if (parent != null && !parent.equals(row.getString(3))) throw new IllegalStateException("Permission parent changed: " + key);
-            ids.put(key, row.getInt(2));
-        });
-        int next = ids.values().intStream().max().orElse(-1) + 1;
-        for (String key : pending.keySet()) {
-            if (ids.containsKey(key)) continue;
-            int id = next++;
-            if (id > 65535) throw new IllegalStateException("Permission registry full");
-            String kind = "environment".equals(pending.get(key)) ? "rule" : "permission";
-            s.update("INSERT INTO " + t.permissions + "(kind,key_str,parent_key,id) VALUES(?,?,?,?)",
-                    p -> p.setString(1, kind).setString(2, key).setString(3, pending.get(key)).setInt(4, id));
-            ids.put(key, id);
-        }
-        pending.forEach((key, parent) -> {
-            if (!parent.isEmpty() && !pending.containsKey(parent)) throw new IllegalArgumentException("Missing parent " + parent);
-            flags.put(key, new Flag(ids.getInt(key), ids.getOrDefault(parent, -1), parent.equals("environment"), memberFlags.contains(key)));
-        });
-        if (!templatesLoaded) {
-            s.forEachRow("SELECT id,entries_bits FROM " + t.templates, SqlSession.ParamBinder.NONE,
-                    r -> templateChanged(r.getString(1), IslandBinary.bits(r.getBytes(2))));
-            templatesLoaded = true;
+        synchronized (pending) {
+            String existing = pending.putIfAbsent(key, parent);
+            if (existing != null && !existing.equals(parent)) throw new IllegalStateException("Permission conflict: " + key);
         }
     }
 
-    synchronized void registerMember(String key, String parent, boolean grantedByDefault) {
+    void registerMember(String key, String parent, boolean grantedByDefault) {
         register(key, parent);
         memberFlags.add(key);
         if (grantedByDefault) memberDefaults.add(key);
     }
 
+    /** Executes SQL outside reader locks and swaps immutable flag snapshots atomically. */
+    void persist(SkySchema t, SqlSession s) {
+        persist(t, s, false);
+    }
+
+    /** Executes SQL without holding any monitor lock and optionally migrates reparented flags. */
+    void persist(SkySchema t, SqlSession s, boolean autoMigrate) {
+        Map<String, String> snapshot;
+        synchronized (pending) {
+            snapshot = new LinkedHashMap<>(pending);
+        }
+        var ids = syncIds(t, s, snapshot, autoMigrate);
+        Map<String, Flag> built = Collections.unmodifiableMap(buildFlags(snapshot, ids));
+        flags = built;
+        cacheHotFlags(built);
+        orderedKeys = List.copyOf(snapshot.keySet());
+        if (templatesLoaded.compareAndSet(false, true)) {
+            s.forEachRow("SELECT id,entries_bits FROM " + t.templates, SqlSession.ParamBinder.NONE,
+                    r -> templateChanged(r.getString(1), TriStateBitSet.decode(Objects.requireNonNull(r.getBytes(2)))));
+        }
+    }
+
+    private Object2IntOpenHashMap<String> syncIds(
+            SkySchema t, SqlSession s, Map<String, String> snapshot, boolean autoMigrate
+    ) {
+        var ids = new Object2IntOpenHashMap<String>();
+        Map<String, String> reparented = new LinkedHashMap<>();
+        s.forEachRow("SELECT key_str,id,parent_key FROM " + t.permissions, SqlSession.ParamBinder.NONE, row -> {
+            String key = row.getString(1);
+            String parent = snapshot.get(key);
+            if (parent != null && !parent.equals(row.getString(3))) {
+                if (!autoMigrate) throw new IllegalStateException("Permission parent changed: " + key);
+                reparented.put(key, parent);
+            }
+            ids.put(key, row.getInt(2));
+        });
+        for (var entry : reparented.entrySet()) {
+            String key = entry.getKey();
+            String parent = entry.getValue();
+            String kind = "environment".equals(parent) ? "rule" : "permission";
+            LOG.warn("Migrating permission '{}' parent to '{}' (kind={})", key, parent, kind);
+            s.update("UPDATE " + t.permissions + " SET parent_key=?,kind=? WHERE key_str=?",
+                    p -> p.setString(1, parent).setString(2, kind).setString(3, key));
+        }
+        int next = 0;
+        for (int id : ids.values()) {
+            if (id >= next) next = id + 1;
+        }
+        for (var entry : snapshot.entrySet()) {
+            String key = entry.getKey();
+            if (ids.containsKey(key)) continue;
+            if (next > 65535) throw new IllegalStateException("Permission registry full");
+            int id = next++;
+            String parent = entry.getValue();
+            String kind = "environment".equals(parent) ? "rule" : "permission";
+            s.update("INSERT INTO " + t.permissions + "(kind,key_str,parent_key,id) VALUES(?,?,?,?)",
+                    p -> p.setString(1, kind).setString(2, key).setString(3, parent).setInt(4, id));
+            ids.put(key, id);
+        }
+        return ids;
+    }
+
+    private Map<String, Flag> buildFlags(Map<String, String> snapshot, Object2IntOpenHashMap<String> ids) {
+        Map<String, Flag> nextFlags = new HashMap<>(snapshot.size());
+        for (var entry : snapshot.entrySet()) {
+            String key = entry.getKey();
+            String parent = entry.getValue();
+            if (!parent.isEmpty() && !snapshot.containsKey(parent)) {
+                throw new IllegalArgumentException("Missing parent " + parent);
+            }
+            nextFlags.put(key, new Flag(ids.getInt(key), ids.getOrDefault(parent, -1), parent,
+                    "environment".equals(parent), memberFlags.contains(key)));
+        }
+        return nextFlags;
+    }
+
     boolean restricted(String key) { return memberFlags.contains(key); }
+    List<String> keys() { return orderedKeys; }
 
-    synchronized List<String> keys() { return pending.keySet().stream().filter(flags::containsKey).toList(); }
-
-    synchronized String parent(String key) { return pending.getOrDefault(key, ""); }
+    String parent(String key) {
+        Flag flag = flags.get(key);
+        if (flag != null) return flag.parentKey;
+        synchronized (pending) {
+            return pending.getOrDefault(key, "");
+        }
+    }
 
     boolean environment(String key) {
-        var flag = flags.get(key);
+        Flag flag = flags.get(key);
         return flag != null && flag.rule;
     }
 
-    synchronized boolean editable(String scope, String key) {
-        String parent = pending.getOrDefault(key, "");
-        if (scope.equals("rule")) return parent.equals("environment");
-        if (parent.equals("environment") || key.equals("environment")) return false;
-        if (!scope.equals("visitor")) return true;
-        return !Set.of("team", "manage").contains(parent.isBlank() ? key : parent) && !restricted(key);
+    boolean editable(String scope, String key) {
+        String parent = parent(key);
+        if ("rule".equals(scope)) return "environment".equals(parent);
+        if ("environment".equals(parent) || "environment".equals(key)) return false;
+        if (!"visitor".equals(scope)) return true;
+        return !LOCKED_VISITOR_GROUPS.contains(parent.isEmpty() ? key : parent) && !restricted(key);
     }
 
     int id(String key) {
@@ -126,24 +195,45 @@ final class IslandPermissions {
         d.roles.put("manager", new IslandData.Role(500, member.with(id("team"), ALLOW).with(id("settings"), ALLOW), null));
         d.members.put(d.owner, new IslandData.Member("owner", TriStateBitSet.EMPTY));
         preset(d, "private");
+        d.rules = allow("pistons", "fluid", "spawn", "visitor_safe", "visitor_keep");
     }
 
+    /** Updates visitor access preset without clobbering customized environment rules. */
     void preset(IslandData d, String name) {
-        var preset = Preset.valueOf(name.toUpperCase(java.util.Locale.ROOT));
+        Preset preset;
+        try {
+            preset = Preset.valueOf(name.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            throw new SkyProblem("errors.invalid");
+        }
         d.visitors = switch (preset) {
             case PRIVATE -> TriStateBitSet.EMPTY;
             case TOUR -> allow("door", "button");
             case MARKET -> allow("door", "button", "trade", "sign");
             case FRIENDS -> allow("place", "break", "door", "button", "items", "custom", "furniture");
         };
-        d.preset = preset.name().toLowerCase(java.util.Locale.ROOT);
+        d.preset = preset.name().toLowerCase(Locale.ROOT);
         d.locked = preset == Preset.PRIVATE;
-        d.rules = allow("pistons", "fluid", "spawn", "visitor_safe", "visitor_keep");
     }
 
     private enum Preset { PRIVATE, TOUR, MARKET, FRIENDS }
 
+    private void cacheHotFlags(Map<String, Flag> built) {
+        fluidFlag = built.get("fluid");
+        pistonsFlag = built.get("pistons");
+        spawnFlag = built.get("spawn");
+        fireFlag = built.get("fire");
+        explosionFlag = built.get("explosion");
+        explosionDamageFlag = built.get("explosion_damage");
+        trampleFlag = built.get("trample");
+        mobGriefFlag = built.get("mob_grief");
+        visitorSafeFlag = built.get("visitor_safe");
+        visitorKeepFlag = built.get("visitor_keep");
+        pvpFlag = built.get("pvp");
+    }
+
     boolean rule(IslandData data, String key) { return data.rules.value(id(key)) == ALLOW; }
+    boolean rule(IslandData data, @Nullable Flag flag) { return flag != null && data.rules.value(flag.id) == ALLOW; }
 
     boolean allowed(IslandData d, UUID player, String key) {
         return denied(d, player, key, null) == null;
@@ -153,17 +243,22 @@ final class IslandPermissions {
         Flag flag = flags.get(key);
         if (flag == null) return key;
         if (flag.rule) return d.rules.value(flag.id) == ALLOW && d.mayEnter(player) ? null : key;
-        if (d.bans.contains(player)) return key;
         if (d.owner.equals(player)) return null;
+        if (!d.bans.isEmpty() && d.bans.contains(player)) return key;
+        return checkNonOwner(d, player, flag, key, also);
+    }
+
+    private @Nullable String checkNonOwner(IslandData d, UUID player, Flag flag, String key, @Nullable String also) {
         var member = d.members.get(player);
         if (member != null) return evaluate(d.roles.get(member.role()), member.bits(), flag, key, also);
         if (flag.membersOnly) return key;
-        var grant = d.coops.get(player);
-        if (grant != null && grant.expires() > System.currentTimeMillis()) {
-            return evaluate(d.roles.get(grant.role()), TriStateBitSet.EMPTY, flag, key, also);
+        if (!d.coops.isEmpty()) {
+            var grant = d.coops.get(player);
+            if (grant != null && grant.expires() > System.currentTimeMillis()) {
+                return evaluate(d.roles.get(grant.role()), TriStateBitSet.EMPTY, flag, key, also);
+            }
         }
-        if (d.locked) return key;
-        return check(d.visitors, TriStateBitSet.EMPTY, TriStateBitSet.EMPTY, flag, key, also);
+        return d.locked ? key : check(d.visitors, TriStateBitSet.EMPTY, TriStateBitSet.EMPTY, flag, key, also);
     }
 
     private @Nullable String evaluate(IslandData.@Nullable Role role, TriStateBitSet personal,
@@ -176,7 +271,7 @@ final class IslandPermissions {
                                    Flag flag, String key, @Nullable String also) {
         if (!TriStateBitSet.allows(flag.id, flag.parent, personal, role, template)) return key;
         if (also == null) return null;
-        var extra = flags.get(also);
+        Flag extra = flags.get(also);
         return extra != null && TriStateBitSet.allows(extra.id, extra.parent, personal, role, template) ? null : also;
     }
 
@@ -196,21 +291,24 @@ final class IslandPermissions {
         return name == null ? TriStateBitSet.EMPTY : templates.getOrDefault(name, TriStateBitSet.EMPTY);
     }
 
-    synchronized void templateChanged(String key, @Nullable TriStateBitSet value) {
+    void templateChanged(String key, @Nullable TriStateBitSet value) {
         int split = key.indexOf('/');
         if (split < 1) return;
         String island = key.substring(0, split);
         if (value == null) {
             templates.remove(key);
-            var ids = names.get(island);
-            if (ids != null && ids.remove(key) && ids.isEmpty()) names.remove(island);
+            names.computeIfPresent(island, (k, set) -> {
+                set.remove(key);
+                return set.isEmpty() ? null : set;
+            });
         } else {
             templates.put(key, value);
-            names.computeIfAbsent(island, ignored -> new java.util.TreeSet<>()).add(key);
+            names.computeIfAbsent(island, k -> new ConcurrentSkipListSet<>()).add(key);
         }
     }
 
-    synchronized List<String> templates(UUID island) {
-        return List.copyOf(names.getOrDefault(island.toString(), Set.of()));
+    List<String> templates(UUID island) {
+        Set<String> ids = names.get(island.toString());
+        return ids == null ? List.of() : List.copyOf(ids);
     }
 }

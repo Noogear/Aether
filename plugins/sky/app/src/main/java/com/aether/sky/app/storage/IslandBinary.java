@@ -1,7 +1,6 @@
 package com.aether.sky.app.storage;
 
 import com.aether.sky.api.IslandSpot;
-import com.aether.sky.domain.TriStateBitSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.jspecify.annotations.Nullable;
 
@@ -14,17 +13,15 @@ import java.io.UncheckedIOException;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Encodes the bounded home index, permission bits and sparse dirty chunk sets. */
+/** Versioned binary codecs for homes and dirty chunks. */
 public final class IslandBinary {
+    private static final int MAGIC = 0x534B;
+    private static final int VERSION = 1;
+
     @FunctionalInterface
     private interface Writer { void write(DataOutputStream out) throws IOException; }
 
     private IslandBinary() {}
-
-    public static TriStateBitSet bits(byte @Nullable [] bytes) {
-        if (bytes == null) throw new IllegalArgumentException("Missing permission bits");
-        return TriStateBitSet.decode(bytes);
-    }
 
     static void spot(DataOutputStream out, IslandSpot home) throws IOException {
         out.writeUTF(home.world());
@@ -41,6 +38,8 @@ public final class IslandBinary {
 
     public static byte[] homes(Map<String, IslandSpot> homes) {
         return write(out -> {
+            out.writeShort(MAGIC);
+            out.writeByte(VERSION);
             out.writeInt(homes.size());
             for (var entry : homes.entrySet()) {
                 out.writeUTF(entry.getKey());
@@ -50,8 +49,9 @@ public final class IslandBinary {
     }
 
     public static void homes(byte @Nullable [] bytes, Map<String, IslandSpot> homes) {
-        if (bytes == null) return;
+        if (bytes == null || bytes.length == 0) return;
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            verifyHeader(in);
             int count = in.readInt();
             if (count < 0 || count > 10_000) throw new IOException("Invalid home count");
             for (int i = 0; i < count; i++) {
@@ -67,6 +67,8 @@ public final class IslandBinary {
 
     public static byte[] chunks(Map<String, LongOpenHashSet> data) {
         return write(out -> {
+            out.writeShort(MAGIC);
+            out.writeByte(VERSION);
             for (var entry : data.entrySet()) {
                 out.writeUTF(entry.getKey());
                 out.writeInt(entry.getValue().size());
@@ -78,8 +80,9 @@ public final class IslandBinary {
 
     public static Map<String, LongOpenHashSet> chunks(byte @Nullable [] bytes) {
         Map<String, LongOpenHashSet> chunks = new HashMap<>();
-        if (bytes == null) return chunks;
+        if (bytes == null || bytes.length == 0) return chunks;
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            verifyHeader(in);
             while (in.available() > 0) {
                 String name = in.readUTF();
                 int length = in.readInt();
@@ -91,6 +94,12 @@ public final class IslandBinary {
             return chunks;
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
+        }
+    }
+
+    private static void verifyHeader(DataInputStream in) throws IOException {
+        if (in.readUnsignedShort() != MAGIC || in.readUnsignedByte() != VERSION) {
+            throw new IOException("Invalid IslandBinary header");
         }
     }
 

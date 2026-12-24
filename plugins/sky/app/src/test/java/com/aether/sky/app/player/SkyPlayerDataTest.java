@@ -19,4 +19,16 @@ final class SkyPlayerDataTest {
         assertTrue(joined.arrived("island-a").evict().isEmpty());
         assertTrue(before.removed("island-a", false).entered("after").prefs().flight());
     }
+
+    @Test void pendingNoticesAreCountCappedAtTwentyLines() {
+        var data = new SkyPlayerData(
+                "p", new SkyPlayerData.Preferences("zh_cn", "smart", "blue", false),
+                new SkyPlayerData.Progress(0, 0, 0, ""), "", false, ""
+        );
+        for (int i = 1; i <= 25; i++) data = data.notify("line-" + i);
+        String[] lines = data.pending().split("\n");
+        assertEquals(20, lines.length);
+        assertEquals("line-6", lines[0]);
+        assertEquals("line-25", lines[19]);
+    }
 }

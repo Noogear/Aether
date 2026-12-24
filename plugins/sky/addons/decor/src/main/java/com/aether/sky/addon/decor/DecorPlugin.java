@@ -1,27 +1,339 @@
 package com.aether.sky.addon.decor;
 
+import com.aether.core.config.ConfigHandle;
+import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlSync;
+import com.aether.core.db.SchemaMigration;
+import com.aether.core.db.SharedDatabaseRegistry;
+import com.aether.core.db.SqlParams;
+import com.aether.core.db.SqlRow;
+import com.aether.core.db.SqlSession;
+import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
+import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.engine.text.SafeMiniMessage;
+import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.sky.api.Island;
+import com.aether.sky.api.IslandSpot;
+import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.entity.Player;
+import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
-/** Registers the island sign and guide editor and its scene lifecycle. */
+/** Persistent holograms and interactive NPC guides with spatial lazy per-island rendering. */
 public final class DecorPlugin extends AetherPlugin {
+    static final String MANAGE = "sky_decor:manage";
+    private static final String SPOT_COLUMNS = "world_key,pos_x,pos_y,pos_z,yaw,pitch";
+    private static final String SPOT_DDL = "world_key VARCHAR(128) NOT NULL,pos_x DOUBLE PRECISION NOT NULL,"
+            + "pos_y DOUBLE PRECISION NOT NULL,pos_z DOUBLE PRECISION NOT NULL,yaw REAL NOT NULL,pitch REAL NOT NULL";
+    private static final Pattern SKIN_PATTERN = Pattern.compile("[A-Za-z0-9_]{0,16}");
+
+    enum Action { TEXT, INTRO, MENU, TRAVEL }
+    record Config(int viewRange, double eyeOffset, int maxTextLength, boolean allowExternalSkins, Set<Action> allowedActions) {}
+    record Element(UUID id, UUID island, IslandSpot spot, Action action,
+                   String label, Component display, String skin, String target, UUID revision) {}
+
+    private static final YamlCodec<Config> CONFIG_CODEC = YamlCodec.record(
+            YamlCodec.intRange(8, 96).optional("view-range", 40),
+            YamlCodec.doubleRange(0.0, 4.0).optional("hologram-eye-offset", 1.4),
+            YamlCodec.intRange(16, 256).optional("max-text-length", 96),
+            YamlCodec.BOOL.optional("allow-external-skins", true),
+            YamlCodec.listOf(YamlCodec.enumOf(Action.class)).optional("allowed-guide-actions", List.of(Action.values())),
+            (range, offset, maxLen, extSkins, actions) -> new Config(
+                    range, offset, maxLen, extSkins,
+                    actions.isEmpty() ? Set.copyOf(EnumSet.allOf(Action.class)) : Set.copyOf(EnumSet.copyOf(actions))));
+
+    private final Map<UUID, Map<UUID, Element>> elements = new ConcurrentHashMap<>();
+    private ConfigHandle<Config> configHandle;
+    private SkyService sky;
+    private DecorScenes sceneManager;
+    private volatile SharedDatabaseRegistry.@Nullable Handle db;
+    private volatile @Nullable String table;
+
     @Override protected List<Object> components() { return List.of((ComponentLifecycle) this::install); }
 
     private void install(ComponentContext ctx) {
-        var sky = get(SkyService.class);
-        sky.permission(DecorService.MANAGE, "manage");
+        sky = get(SkyService.class);
+        sky.permission(MANAGE, "manage");
+        configHandle = ConfigHandle.ofCodec("sky-decor", getDataPath().resolve("config.yml"), CONFIG_CODEC)
+                .defaultResource(() -> getResource("config.yml"))
+                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
+                .onCommit(ignored -> {
+                    if (sceneManager != null) sceneManager.rerenderSpawned();
+                })
+                .build();
+        ctx.registerReloadable(configHandle);
+        sceneManager = new DecorScenes(this, sky, elements, configHandle::get);
         var scope = ctx.scope();
-        var service = scope.own(new DecorService(this, sky));
-        registerListener(service);
-        scope.own(sky.initialize("sky_decor", service::load));
-        scope.own(sky.commands().player("decor", service::command));
+        scope.own(sky.registerReloadable(configHandle));
+        registerListener(sceneManager);
+        scope.own(get(PlayerSpatialService.class).addListener(sceneManager));
+        scope.own(get(SharedDatabaseRegistry.class).onPublish("aether-sky", handle -> attachDatabase(ctx, handle)));
+        scope.own(sky.commands().player("decor", this::command));
         scope.own(sky.views().extension(this, "sky_decor:edit", Material.ARMOR_STAND, "addons.decor", "decor"));
         scope.own(sky.views().register(this, "ornament"));
-        scope.own(sky.views().submission("apply_decor", service::apply));
+        scope.own(sky.views().submission("apply_decor", this::apply));
+        scope.own(sky.onReady(() -> Bukkit.getOnlinePlayers().forEach(sceneManager::ensureIsland)));
+        scope.own(scheduler().runAsyncRepeating(60_000L, 60_000L, sceneManager::sweepIdle));
+        scope.onClose(sceneManager::shutdown);
+    }
+
+    private void attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle handle) {
+        io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
+            String tbl = handle.table("sky_decor_elements");
+            handle.pool().migrate("sky_decor", List.of(new SchemaMigration(1, "Island scene elements", List.of(
+                    "CREATE TABLE " + tbl + "(id VARCHAR(36) PRIMARY KEY,island_id VARCHAR(36) NOT NULL," + SPOT_DDL
+                            + ",action_type VARCHAR(16) NOT NULL,label VARCHAR(192) NOT NULL,skin VARCHAR(16) NOT NULL,"
+                            + "target VARCHAR(64) NOT NULL DEFAULT '',"
+                            + "FOREIGN KEY(island_id) REFERENCES " + handle.table("sky_islands") + "(id) ON DELETE CASCADE)",
+                    "CREATE INDEX idx_sky_decor_island ON " + tbl + "(island_id)"))));
+            table = tbl;
+            db = handle;
+            ctx.scope().own(handle.registerTable("sky_decor_elements", List.of(), this::load));
+        });
+    }
+
+    private void load(SqlSession s) {
+        String tbl = table;
+        if (tbl == null) return;
+        s.forEachRow("SELECT id,island_id," + SPOT_COLUMNS + ",action_type,label,skin,target FROM " + tbl,
+                SqlSession.ParamBinder.NONE, row -> {
+                    String label = row.getString(10);
+                    var e = new Element(UUID.fromString(row.getString(1)), UUID.fromString(row.getString(2)),
+                            readSpot(row, 3), Action.valueOf(row.getString(9)),
+                            label, parseMultiline(label), row.getString(11), row.getString(12), UUID.randomUUID());
+                    group(e.island).put(e.id, e);
+                });
+    }
+
+    void deleteIslandRows(UUID id) {
+        SharedDatabaseRegistry.Handle handle = db;
+        String tbl = table;
+        if (handle == null || tbl == null) return;
+        handle.pool().writeVoidAsync(s -> s.update("DELETE FROM " + tbl + " WHERE island_id=?",
+                q -> q.setString(1, id.toString()))).exceptionally(ex -> {
+            getSLF4JLogger().warn("Failed to delete decor elements on reset for {}", id, ex);
+            return null;
+        });
+    }
+
+    private static IslandSpot readSpot(SqlRow row, int start) {
+        return new IslandSpot(row.getString(start), row.getDouble(start + 1), row.getDouble(start + 2),
+                row.getDouble(start + 3), (float) row.getDouble(start + 4), (float) row.getDouble(start + 5));
+    }
+
+    private static SqlParams bindSpot(SqlParams p, IslandSpot s, int start) {
+        return p.setString(start, s.world()).setDouble(start + 1, s.x()).setDouble(start + 2, s.y())
+                .setDouble(start + 3, s.z()).setDouble(start + 4, s.yaw()).setDouble(start + 5, s.pitch());
+    }
+
+    private Map<UUID, Element> group(UUID island) { return elements.computeIfAbsent(island, k -> new ConcurrentHashMap<>()); }
+
+    private void command(Player p, String args) {
+        var island = sky.require(p, MANAGE);
+        if (args.isBlank()) {
+            openDecorList(p, island);
+            return;
+        }
+        var parts = args.split(" +");
+        if ("add".equals(parts[0])) {
+            editor(p, null, parts.length > 1 && "guide".equalsIgnoreCase(parts[1]));
+            return;
+        }
+        handleElementCommand(p, island, parts);
+    }
+
+    private void openDecorList(Player p, Island island) {
+        sky.views().list(p, sky.text(p, "addons.decor"), () -> {
+            List<Entry> entries = new ArrayList<>();
+            entries.add(sky.views().button(Material.OAK_SIGN, sky.text(p, "addons.ornament-add"), "", () -> editor(p, null, false)));
+            entries.add(sky.views().button(Material.PLAYER_HEAD, sky.text(p, "addons.guide"), "", () -> editor(p, null, true)));
+            var grp = elements.get(island.id());
+            if (grp != null) {
+                for (var e : grp.values()) {
+                    entries.add(sky.views().button(e.action == Action.TEXT ? Material.OAK_SIGN : Material.PLAYER_HEAD,
+                            e.label, sky.text(p, "addons.ornament-edit"), () -> editor(p, e, e.action != Action.TEXT)));
+                }
+            }
+            return entries;
+        }, island.id());
+    }
+
+    private void handleElementCommand(Player p, Island island, String[] parts) {
+        if (parts.length < 2 || "new".equals(parts[1])) throw new SkyProblem("errors.invalid");
+        var old = required(island, parts[1]);
+        if (parts.length > 2 && !old.revision.toString().equals(parts[2])) throw new SkyProblem("addons.stale");
+        if ("move".equals(parts[0])) {
+            save(p, island, old, new Element(old.id, old.island, IslandSpot.capture(sky, island, p),
+                    old.action, old.label, old.display, old.skin, old.target, UUID.randomUUID()));
+        } else if ("delete".equals(parts[0])) {
+            sky.commands().confirm(p, sky.text(p, "addons.ornament-remove", old.label), old.label, () -> save(p, island, old, null));
+        }
+    }
+
+    private Element required(Island island, String id) {
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(id);
+        } catch (IllegalArgumentException ex) {
+            throw new SkyProblem("errors.invalid");
+        }
+        var grp = elements.get(island.id());
+        var element = grp == null ? null : grp.get(uuid);
+        if (element == null) throw new SkyProblem("addons.stale");
+        return element;
+    }
+
+    private void editor(Player p, @Nullable Element e, boolean guide) {
+        Set<Action> allowed = configHandle.get().allowedActions();
+        sky.views().open(p, "ornament", Map.ofEntries(
+                Map.entry("id", e == null ? "new" : e.id.toString()),
+                Map.entry("version", e == null ? "0" : e.revision.toString()),
+                Map.entry("existing", String.valueOf(e != null)),
+                Map.entry("show_skin", String.valueOf(guide)),
+                Map.entry("show_target", String.valueOf(guide)),
+                Map.entry("allow_text", String.valueOf(!guide && allowed.contains(Action.TEXT))),
+                Map.entry("allow_intro", String.valueOf(guide && allowed.contains(Action.INTRO))),
+                Map.entry("allow_menu", String.valueOf(guide && allowed.contains(Action.MENU))),
+                Map.entry("allow_travel", String.valueOf(guide && allowed.contains(Action.TRAVEL))),
+                Map.entry("label", e == null ? sky.text(p, "addons.guide") : e.label),
+                Map.entry("skin", e == null ? p.getName() : e.skin),
+                Map.entry("target", e == null ? "" : e.target)
+        ));
+    }
+
+    private void apply(Player p, Map<String, String> args) {
+        var island = sky.require(p, MANAGE);
+        Config cfg = configHandle.get();
+        String id = args.getOrDefault("id", "new");
+        Element old = "new".equals(id) ? null : required(island, id);
+        if (old != null && !old.revision.toString().equals(args.get("version"))) throw new SkyProblem("addons.stale");
+        var spot = old == null ? IslandSpot.capture(sky, island, p) : old.spot;
+        Action action = parseAction(args.getOrDefault("kind", "text"), cfg);
+        String label = args.getOrDefault("text", "").strip();
+        String skin = args.getOrDefault("skin", "").strip();
+        String target = args.getOrDefault("target", "").strip();
+        validateFields(cfg, label, skin, target);
+        save(p, island, old, new Element(old == null ? UUID.randomUUID() : old.id, island.id(),
+                spot, action, label, parseMultiline(label), skin.isEmpty() ? p.getName() : skin, target, UUID.randomUUID()));
+    }
+
+    private static Action parseAction(String raw, Config cfg) {
+        Action action;
+        try {
+            action = Action.valueOf(raw.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new SkyProblem("errors.invalid");
+        }
+        if (!cfg.allowedActions().contains(action)) throw new SkyProblem("errors.invalid");
+        return action;
+    }
+
+    private static void validateFields(Config cfg, String label, String skin, String target) {
+        if (label.isBlank() || label.length() > cfg.maxTextLength() || label.chars().anyMatch(Character::isISOControl)) {
+            throw new SkyProblem("errors.text");
+        }
+        if (target.length() > 64 || !SKIN_PATTERN.matcher(skin).matches()) throw new SkyProblem("errors.invalid");
+    }
+
+    private void save(Player p, Island island, @Nullable Element old, @Nullable Element next) {
+        SharedDatabaseRegistry.Handle handle = db;
+        String tbl = table;
+        if (handle == null || tbl == null) throw new SkyProblem("loading");
+        UUID id = old == null ? Objects.requireNonNull(next).id : old.id;
+        sky.commands().done(p, sky.exclusive(island, p.getUniqueId(), MANAGE, () -> {
+            var grp = next != null ? group(island.id()) : elements.get(island.id());
+            verifyMutable(island, grp, id, old);
+            return handle.pool().writeVoidAsync(s -> persistChange(s, tbl, id, old, next))
+                    .thenRun(() -> applyCommitted(island.id(), grp, id, next));
+        }));
+    }
+
+    private void verifyMutable(Island island, @Nullable Map<UUID, Element> grp, UUID id, @Nullable Element old) {
+        Element current = grp == null ? null : grp.get(id);
+        if (current != old) throw new SkyProblem("addons.stale");
+        if (old == null && grp != null && grp.size() >= sky.cap(island, "decor", 4)) {
+            throw new SkyProblem("addons.limit");
+        }
+    }
+
+    private static void persistChange(
+            SqlSession s, String tbl, UUID id, @Nullable Element old, @Nullable Element next
+    ) {
+        if (old != null && next != null) {
+            s.update("UPDATE " + tbl + " SET world_key=?,pos_x=?,pos_y=?,pos_z=?,yaw=?,pitch=?,"
+                            + "action_type=?,label=?,skin=?,target=? WHERE id=?", q ->
+                    bindSpot(q, next.spot, 1).setString(7, next.action.name()).setString(8, next.label)
+                            .setString(9, next.skin).setString(10, next.target).setString(11, id.toString()));
+        } else if (old != null) {
+            s.update("DELETE FROM " + tbl + " WHERE id=?", q -> q.setString(1, id.toString()));
+        } else if (next != null) {
+            s.update("INSERT INTO " + tbl + "(id,island_id," + SPOT_COLUMNS
+                            + ",action_type,label,skin,target) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", q ->
+                    bindSpot(q.setString(1, id.toString()).setString(2, next.island.toString()), next.spot, 3)
+                            .setString(9, next.action.name()).setString(10, next.label)
+                            .setString(11, next.skin).setString(12, next.target));
+        }
+    }
+
+    private void applyCommitted(UUID islandId, @Nullable Map<UUID, Element> grp, UUID id, @Nullable Element next) {
+        if (grp != null) {
+            grp.remove(id);
+            if (next != null) grp.put(id, next);
+            else if (grp.isEmpty()) elements.remove(islandId, grp);
+        }
+        sceneManager.hide(id);
+        if (next != null) {
+            sceneManager.markSpawned(islandId);
+            sceneManager.show(next);
+        }
+    }
+
+    void onInteract(Player p, VirtualInteraction event, Element e, Location pos) {
+        if (event.kind() != VirtualInteraction.Kind.INTERACT || !pos.getWorld().equals(p.getWorld())) return;
+        double dx = pos.getX() - p.getX(), dy = pos.getY() - p.getY(), dz = pos.getZ() - p.getZ();
+        var grp = elements.get(e.island);
+        if (dx * dx + dy * dy + dz * dz > 36 || grp == null || grp.get(e.id) != e) return;
+        if (p.isSneaking() && sky.allowed(e.island, p.getUniqueId(), MANAGE)) {
+            editor(p, e, e.action != Action.TEXT);
+            return;
+        }
+        switch (e.action) {
+            case MENU -> sky.commands().run(p, "menu", "");
+            case TRAVEL -> handleTravel(p, e);
+            case INTRO, TEXT -> p.sendMessage(e.display);
+        }
+    }
+
+    private void handleTravel(Player p, Element e) {
+        if (e.target.isBlank()) {
+            sky.views().open(p, "homes", Map.of());
+        } else if (e.target.startsWith("warp:") && sky.commands().commands().contains("warp")) {
+            sky.commands().run(p, "warp", e.target.substring(5).strip());
+        } else {
+            sky.commands().run(p, "go", e.target);
+        }
+    }
+
+    private static Component parseMultiline(String raw) {
+        return SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, raw.replace("\\n", "\n"));
     }
 }

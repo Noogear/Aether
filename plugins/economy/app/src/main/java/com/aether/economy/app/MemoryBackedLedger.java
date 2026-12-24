@@ -282,7 +282,11 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         for (var entry : staged.object2LongEntrySet()) {
             postBalances.put(entry.getKey().account(), entry.getLongValue());
         }
-        var committed = new TransferResult.Committed(transfer.txId(), postBalances, false);
+        var deltas = new Object2LongLinkedOpenHashMap<AccountId>(transfer.legs().size());
+        for (LedgerTransfer.Leg leg : transfer.legs()) {
+            deltas.addTo(leg.account(), leg.deltaMinor());
+        }
+        var committed = new TransferResult.Committed(transfer.txId(), postBalances, false, deltas);
         var write = new TransactionWrite(transfer, staged, committed, System.currentTimeMillis());
         try {
             batcher.enqueue(write);

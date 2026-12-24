@@ -149,7 +149,11 @@ public final class CombatProtectionService implements AutoCloseable {
             ProtectionAction action = victim instanceof Player
                     ? ProtectionAction.DAMAGE_PLAYER
                     : ProtectionAction.DAMAGE_ENTITY;
-            return protectionService.canPerform(player, victim.getLocation(), action).allowed();
+            return protectionService.canPerform(
+                    player.getUniqueId(), victim.getWorld(),
+                    (int) Math.floor(victim.getX()), (int) Math.floor(victim.getY()), (int) Math.floor(victim.getZ()),
+                    action
+            ).allowed();
         }
         return true;
     }

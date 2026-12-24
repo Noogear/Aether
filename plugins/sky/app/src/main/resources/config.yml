@@ -1,16 +1,83 @@
+# AetherSky V3 单服配置（支持 /asky reload 热重载，敏感凭证支持 ${ENV_VAR} 插值）
+
 database:
+  # 可选: sqlite | mariadb | postgresql
   type: sqlite
   file: sky.db
-  tables: {}
-preload-all: false
-snapshots: 5
-warmup-ticks: 0
-team-chat: true
-time-weather: true
-welcome: true
+  # 远程数据库示例（使用 sqlite 时忽略）
+  # host: 127.0.0.1
+  # port: 3306
+  # database: aether_sky
+  # username: ${SKY_DB_USER}
+  # password: ${SKY_DB_PASS}
+  # pool-size: 8
+
+locale:
+  # 未设置个人语言时的默认语种，对应 lang/<语言>/ 目录
+  default: zh_cn
+
+economy:
+  # 用于建岛/重置/扩容/地标/群系/金库的默认货币 ID
+  currency: coins
+
 costs:
+  # 单位：最小货币单位（若 coins scale=2，则 100 = 1.00）
   reset-minor: 0
   rescue-minor: 0
+
+teleport:
+  # 传送预热 tick（20 tick = 1 秒；0 为立即传送）
+  warmup-ticks: 0
+  # 找不到落点时是否生成 3x3 临时玻璃平台
+  platform: true
+
 cooldowns:
   create-seconds: 15
   reset-seconds: 300
+  snapshot-seconds: 300
+
+limits:
+  default-members: 4
+  max-roles: 16
+  max-templates: 16
+  invite-seconds: 300
+  max-coop-days: 30
+
+storage:
+  # 仅小型服建议开启；开启后启动期使用 6 条批量查询预载全部活跃岛
+  preload-all: false
+  hot-cache-size: 4096
+  hot-cache-minutes: 15
+  # 每座岛保留的快照份数（1..100）
+  snapshots: 5
+  # 自动保留的最近全库备份文件数
+  backup-retain: 10
+  # 审计日志保留天数
+  audit-retention-days: 90
+  # 每次回收任务清理的槽位上限
+  drain-batch: 4
+
+protection:
+  # 默认关闭全局 InventoryMoveItemEvent 以保护大型漏斗服 TPS（岛间已由间距物理隔离）
+  cross-island-hoppers: false
+
+permissions:
+  # 权限父组变更时是否自动迁移数据库记录并告警（默认 false 防止误改）
+  auto-migrate-parents: false
+
+features:
+  team-chat: true
+  time-weather: true
+  welcome: true
+  entity-snapshots: true
+
+integrations:
+  bluemap: true
+  bluemap-layer-id: aethersky-islands
+  bluemap-stroke: "#38BDF8"
+  bluemap-fill: "#0EA5E9"
+  bluemap-opacity: 0.16
+  bluemap-locale: zh_cn
+  bluemap-hide-private: false
+  bluemap-show-warps: true
+  quests: true

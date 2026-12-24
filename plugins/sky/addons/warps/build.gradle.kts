@@ -18,4 +18,7 @@ dependencies {
     testImplementation(project(":lib:aether-engine"))
     testImplementation(project(":lib:aether-gameplay"))
     testImplementation(project(":plugins:sky:api"))
+    testRuntimeOnly(libs.hikaricp)
+    testRuntimeOnly(libs.sqlite.jdbc)
+    testRuntimeOnly(libs.snakeyaml)
 }

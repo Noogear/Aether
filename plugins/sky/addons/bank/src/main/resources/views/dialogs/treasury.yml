@@ -29,16 +29,16 @@ buttons:
       label: '${treasury-btn-withdraw}'
     actions:
       - 'player: is bank withdraw {input.amount}'
-  half:
+  deposit_all:
     display:
-      label: '${treasury-btn-half}'
+      label: '${treasury-btn-deposit-all}'
     actions:
-      - 'player: is bank deposit half'
-  all:
+      - 'player: is bank deposit all'
+  withdraw_all:
     display:
-      label: '${treasury-btn-all}'
+      label: '${treasury-btn-withdraw-all}'
     actions:
-      - 'player: is bank withdraw half'
+      - 'player: is bank withdraw all'
   history:
     display:
       label: '${treasury-btn-history}'
@@ -49,7 +49,14 @@ buttons:
       label: '${treasury-btn-share}'
     actions:
       - 'player: is bank share'
+  dividends:
+    buttons:
+      - condition: '{arg.is_owner}'
+        display:
+          label: '${dividends-title}'
+        actions:
+          - 'player: is bank payout'
 exit-action:
   display:
     label: '${treasury-cancel}'
-  actions: ['close']
+  actions: ['back']

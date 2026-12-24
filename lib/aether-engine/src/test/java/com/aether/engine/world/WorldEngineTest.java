@@ -148,6 +148,36 @@ final class WorldEngineTest {
     }
 
     @Test
+    void chunkTemplateInlineRotationsPrefixNbtAndSharedAppendBatchWork() {
+        byte[] oldNbt = "old".getBytes(StandardCharsets.UTF_8);
+        byte[] newNbt = "replaced".getBytes(StandardCharsets.UTF_8);
+        ChunkTemplate tpl = ChunkTemplate.builder(3, 2, 2, 0, 0, 0)
+                .set(0, 0, 0, "minecraft:chest[facing=north]")
+                .setBlockEntityNbt(0, 0, 0, oldNbt)
+                .set(2, 1, 1, "minecraft:stone")
+                .build();
+        for (StructureRotation rot : StructureRotation.values()) {
+            List<StructureRotation> seen = new ArrayList<>();
+            BlockEditBatch batch = tpl.toEditBatch(10, 64, 20, rot, true, s -> stubBlockData(s, seen));
+            assertEquals(2, batch.blockCount());
+            assertEquals(1, batch.blockEntityCount());
+            assertEquals(rot == StructureRotation.NONE ? 0 : 2, seen.size());
+        }
+        ChunkTemplate replaced = tpl.withBlockEntityNbtForPrefix("minecraft:chest", newNbt);
+        assertArrayEquals(newNbt, replaced.blockEntityNbtAt(0, 0, 0));
+        assertArrayEquals(oldNbt, tpl.blockEntityNbtAt(0, 0, 0));
+        java.util.Map<String, BlockData> shared = new java.util.HashMap<>();
+        BlockEditBatch.Builder merged = BlockEditBatch.builder();
+        List<StructureRotation> unused = new ArrayList<>();
+        replaced.appendToBatch(merged, 0, 64, 0, true, shared, s -> stubBlockData(s, unused));
+        replaced.appendToBatch(merged, 16, 64, 0, true, shared, s -> stubBlockData(s, unused));
+        BlockEditBatch built = merged.build();
+        assertEquals(4, built.blockCount());
+        assertEquals(2, built.chunkCount());
+        assertEquals(2, shared.size());
+    }
+
+    @Test
     void asyncChunkLeaseSerializesOverlapsRunsDisjointInParallelAndHasZeroLeaks() throws Exception {
         UUID worldId = UUID.randomUUID();
         World world = stubWorld(worldId);

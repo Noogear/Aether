@@ -18,11 +18,17 @@ public sealed interface TransferResult permits TransferResult.Committed, Transfe
     record Committed(
             UUID txId,
             Map<AccountId, Long> postBalances,
-            boolean idempotentReplay
+            boolean idempotentReplay,
+            Map<AccountId, Long> deltas
     ) implements TransferResult {
         public Committed {
             Objects.requireNonNull(txId, "txId");
             postBalances = Map.copyOf(Objects.requireNonNull(postBalances, "postBalances"));
+            deltas = Map.copyOf(Objects.requireNonNull(deltas, "deltas"));
+        }
+
+        public Committed(UUID txId, Map<AccountId, Long> postBalances, boolean idempotentReplay) {
+            this(txId, postBalances, idempotentReplay, Map.of());
         }
     }
 

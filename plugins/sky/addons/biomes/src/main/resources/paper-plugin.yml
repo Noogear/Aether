@@ -1,5 +1,7 @@
 name: AetherSky-Biomes
 version: '${version}'
+description: Chunk-aligned island biome editor with wand selection and wireframe previews
+authors: [Aether]
 main: com.aether.sky.addon.biomes.BiomesPlugin
 api-version: '26.3'
 folia-supported: true

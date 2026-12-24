@@ -4,6 +4,9 @@ main: com.aether.sky.addon.bank.BankPlugin
 api-version: '26.3'
 folia-supported: true
 load: POSTWORLD
+description: 'Island treasury, budgets, contributions, dividends, and economy routing.'
+authors:
+  - Aether
 dependencies:
   server:
     AetherLib:
@@ -20,4 +23,5 @@ dependencies:
       join-classpath: true
 permissions:
   aethersky.bank.vip:
-    default: op
+    description: 'Grants VIP island treasury capacity bonus.'
+    default: false

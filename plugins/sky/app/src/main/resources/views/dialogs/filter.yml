@@ -17,8 +17,8 @@ buttons:
     display:
       label: '${filter-search}'
     actions:
-      - 'player: is {arg.branch} {input.name}'
+      - 'open: submit_filter branch={arg.branch} name={input.name}'
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

@@ -1,92 +1,33 @@
-# AetherSky V3 蓝图逐项审查
+# AetherSky V3 全量重构审计摘要
 
-对应 `doc/AetherSky-V3-Design-Blueprint.md`。范围为 V3 核心、八个扩展、AetherLib 相关服务和 AetherEconomy 账本。第 1 部分的 V2 清单用来追踪功能来源，目标取第 2 至 5 部分。没有改动旧版工程或迁移旧服数据。
+本轮基于 `Aether/` 提交 `9bac8f4` 的深度审查报告完成了第一轮 52 项修复（见 `doc/AetherSky-V3-Fix-Checklist.md`）与第二轮 46 项全量优化（13 P0 / 24 P1 / 9 P2，逐项追踪见 `doc/AetherSky-V3-Optimization-Checklist.md`）。
 
-## 需要服主先确认的行为
+## 第二轮全量优化摘要（46 项）
 
-- 手动快照仍允许拥有 `aethersky.snapshot` 的岛主。回滚须同时是岛主并拥有 `aethersky.rollback`，默认仅 OP 获授权。世界回滚保留背包和经济账本，随意开放会导致箱内物品重复。管理员可在核对物品后临时授予权限。
-- 既有预览版布局会保留。升级前按 README 合并核心高级权限面板、地标广场与编辑表单、装扮编辑表单。语言目录自动补缺。编辑动作丢失版本号时拒绝旧提交。
-- 新快照用 Paper 的实体快照保存持久化实体。恢复会重建实体并产生新 UUID。投射物、掉落物和玩家不随之还原。旧快照没有实体记录。整服灾备仍需同一时间点的世界、插件目录与经济账本。
-- `/is reset` 展示当前蓝图与重置费合计。重建世界与家，保留成员和金库。回滚、软删除、永久清除使用不同的确认文案。单次确认绑定玩家、岛屿与操作，45 秒过期。
+- **P0 正确性与漏洞修复（13 项）**：`BankBooks.rollover()` 修正跨 UTC 零点倒退漏洞并补单测；`DecorPlugin` 接入 `PlayerSpatialListener` 解决同世界传送不懒加载并修复导游 `TRAVEL` 目标与表单显隐；`SkyPresence.voidDamage()` 补检 `aethersky.bypass`；`TransferResult.Committed` 记录每条腿精确 `deltas`，`SkyPayments` 新增 `sky_pending_refunds` 启动自动重试对账；`/asky backup` 改用 `readAsync` 只读事务；`addHome` 拒绝同名覆盖且 `homeedit.yml` 修正主家保护；`SnapshotEntity` 逐实体容错跳过；`SkyListMenus` `coop` 候选过滤成员与封禁；`WarpTravel` 改为预付费原子转账、失败原路冲正；`Bank` 补岛主分红鉴权、动态配置读取与异步 VIP 判定；`BiomeArea` 捕获数字解析异常；`IslandStatus.QUARANTINED` 持久化跳过坏岛。
+- **P1 性能、并发、Folia 与体验/运维（24 项）**：`SpatialProbe` 新增 `isSectionOnlyAir`/`blockTypeIfLoaded`/`blockMaxYIfLoaded`；`ProtectionGate` 改用静态 `EnumSet<Material> CONTAINERS`；`SkyBootstrap` 异步初始化连接池与迁移；`IslandStore.diff()` 批处理；`IslandData.view()`/`Island.region()` 不可变缓存；`QueryFilterState.matchesLower()` 与 `WarpStore` 异步版本缓存排序；`ViewNavHub.beginAsyncTransition(UUID)` 5 秒安全超时；`IslandPermissions.persist()` 去锁并支持 `auto-migrate-parents`；`Growth` 接入 `KeyedCoalescer` 防抖；核心面板附魔光效、`Growth` 4 态视觉与右键 5 秒预览、权限改名/优先级/子级冲突检测与 5 分钟草稿暂存、30 秒玻璃平台倒计时与多阶段 `HudArbitrator` 进度、`SceneOverlayKit` 确定性体素网格降采样与断线清理、`Warps` 广场标签页/收藏状态/在线玩家白名单选择器/`unpromote`/Brigadier `/pwarp`、`Biomes` 分类+搜索对话框/恢复默认群系/整岛预估价、候选真分页与快照区块数、`SkyConfig` `YamlCodec.record(...)`、单一 `messages.yml` 直连 `MessageCatalog`、`TableArchive` 方言序列重置、`SkyMaps` 全维度+独立 `locale`+POI 钩子、三大扩展配置去硬编码。
+- **P2 架构精简与 API 纯净度（9 项）**：`aether-core` 新增 `SharedDatabaseRegistry`（无锁 `ConcurrentHashMap.newKeySet()` 监听），`SkyService` 移除 `storage()`/`registerTable()`/`table()`；补齐 `:api`/`:domain` 线程契约与 `@RegionThreadOnly`；补全冷缓存语义 Javadoc 与 `membersAsync`/`roleAsync`/`allowedAsync`；`GameModeProfile.Blueprint` 引入 `Display` 与可空 `CurrencyId`；`IslandBankService.currency()`；`SkyEvents.Changed` 携带 `@Nullable Island before`；`SafeTeleportService.Result` 重构为 `sealed interface`；合并 `RoleLadder` 至 `TriStateBitSet.RoleLadder` 并移除 `IslandBinary.bits()`；`IslandQuestBridge` 下沉至 `aether-gameplay`。
 
-## 章节与实现核对
+## 核心架构变更
 
-下表中的“实现”表示已核对代码和资源。实服覆盖和未实测项在文末单列。核心含 60 个主源码文件，含 `package-info.java`，其中 API 17、领域 6、应用 37。核心的配置、经济、网格、语言、玩家和存储分包。八个扩展各有独立源码、资源和 Gradle 模块。
+- **模块收敛（8 -> 6 官方扩展）**：过薄的 `addons/maps` 与 `addons/quests` 并入 `plugins/sky/app/integration/{SkyMaps,SkyQuests}`（受 `config.yml` `integrations.*` 控制）；`addons/scanner` 重命名为 `addons/growth`；合并 `DecorPlugin` + `DecorService`；删除 `BankMath` 并上移为共享 `MoneyMath128.splitProportional()`；`:plugins:sky:api` 合并事件为 `SkyEvents`、移除 `IslandFlightPolicy` / `IslandGeometryService` / `IslandSpot` SQL 方法与死接口，`SkyProblem` 无栈化；`plugins/sky/app` 拆分 `ProtectionBridge`、`SkyAdminCommands`、`SkyWorlds`、`SkyListMenus`，全仓主类均低于预警线。
+- **共享底座强化**：修复 `TableArchive`（缓冲流、500 行批插入、扩展类型与显式列名）、`ViewNavHub`/`ContainerSession`/`DialogSession` 过渡期竞态、`BorderService`（世界追踪与清理）、`ChunkTemplateImporters`（Sponge v2 偏移、非连续调色板、纯 `read()` 与 `SlotItem`）、`SceneOverlayKit`（确定性分层采样与 12 棱线框）、`SafeTeleportService`（半砖/楼梯/玻璃顶面、精确锚点优先、`HudArbitrator` 预热与免摔）、`PasswordHash`（100k 迭代格式）、`SignBinding`（纯文本比对与绑定回调）、`CoopExpirations`（单调代际与定期压缩）。
+- **核心数据与安全**：`IslandRepository` 防缓存投毒；`IslandGridDirectory` 原子双表同步；`ChunkJournal` 内存脏区块去重 + `WriteBehindBatcher` 跨岛合批 + `evict()`；`SkyLifecycle` 单岛隔离恢复、`MUTATING` 状态、晚绑定自动启动；`SkySchema` 14 张核心表与声明式拓扑 `archiveTables()`；`SkyArchive` UTC 文件名、保留裁剪与 nonce 恢复；`SnapshotEntity`/`IslandSnapshots` 容错实体跳过、chunk ticket 与按世界合批恢复；`SkyPayments` 按实际扣费腿原路冲正。
+- **玩家与服主体验**：全线接入 `CurrencySpec.format()` 与 `MoneyMath128.parseMinor()`；消除裸 UUID 展示（贡献榜/BlueMap/传送点白名单）；9 份核心及全部扩展 Dialog `exit-action` 改为 `['back']` 并迁至内部 `open:` 回调；`SkyMessages`/`LocalizedViews` 全面基于 `CompiledRichText` 与 `Reloadable`；全部配置迁至 `ConfigHandle` 支持 `/asky reload`。
+- **扩展安全性与性能**：`Skyblock` 封堵地狱返程门黑曜石刷岩浆漏洞并移离末地出生点；`Biomes` 默认 `generateMissing = false` 与黑名单；`Warps` 口令校验限频、`WriteBehindBatcher` 访问计数与直达可视化广场；`Bank` 跨 UTC 零点隔离、按权重扣减防重复分红与持久化日结；`Decor` 懒加载、Shift+右键编辑、`RESET` 清理与全息眼高修正；`Growth` 防抖榜单与 `bank_capacity_minor` 步长修正。
 
-| 蓝图条目 | 实现与审查结论 |
-| --- | --- |
-| 0.1、0.2、1、2.5 范围 | 单服单玩法、单人一座正式岛、跨岛临时协作。沿用方案 A，淘汰集群、旧表兼容、方块价值扫描及独立升级钱包。未引入旧版依赖。 |
-| 2.1、2.2 共享能力 | 复用服务中心、调度、保护、菜单、玩家数据、公式与经济服务。边界、空世界、安全传送、区域编辑、模板导入、场景叠加、口令与木牌校验归共享库。账本按账户查历史，金库没有第二份余额。 |
-| 2.3.1 空间与生命周期 | 螺旋网格、回收租约、轻目录和热缓存、按玩家和岛屿互斥。修改岛屿时不再临时移除未变化的成员索引。几何修改与预览集中到 IslandGeometry，扩容预览校验玩家所在岛。 |
-| 2.3.2 角色与保护 | 成员、协作、邀请、访客与黑名单共用访问判断。角色优先级检查在写入时复验。个人、角色和链接模板复用同一位集继承顺序。补齐分配角色的选择面板和父权限遮蔽提示。 |
-| 2.3.3 蓝图 | 内置包、导入、魔杖选区、保存、预览和多维粘贴共用模板管线。启动等待自定义蓝图目录就绪，保留名和重名均拒绝。创建与重置在释放玩家互斥锁前等待进度写入。 |
-| 2.3.4、3.1、3.2 启动与交互 | 核心及玩法 STARTUP，其余 POSTWORLD。核心一次注册 /is 和 /asky，扩展汇入一级命令，Warps 另提供 /pwarp。服务可用性按加载阶段解析。界面复用 ViewCatalog、ViewNavHub、MenuRefreshBus 和扩展栏。 |
-| 2.3.5 生存体验 | 飞行由核心控制，成长插件只提供解锁条件。支持边界颜色、时间天气切换、欢迎场景、队聊和监听。安全传送执行前重查岛屿状态、权限和版本，虚空救援成功后才结算。 |
-| 2.3.6、3.3 数据 | SkySchema 维护 13 张核心表。活跃成员唯一约束允许软删除释放资格。备份包含权限注册表、模板及已注册扩展表。审计和世界快照分别存储。 |
-| 3.4 并发与性能 | 使用 PackedPos、PlayerSpatialService、SpatialProbe、区块租约及所属区域调度。群系批处理出错时，在释放区块租约前尝试恢复已写入的原始群系数据，每个采样单元覆盖 4×4×4 个方块。区块加载或调度异常会传递给调用者。 |
-| 4.1 入口与命令 | 无岛画廊、异地回家、岛内面板及手动偏好。邀请、协作、改名等缺参时打开选择器或表单。撤销、拒绝、过期和邀请人失权会影响访客准入。 |
-| 4.2 六宫格 | 档案、家、成员与访客、安全预设和专家选项、外观、成长、金库与探索、扩展翻页和危险操作。主家有明确标识。成长扩展缺席时展示只读信息。聊天、提示、按钮及表单标签来自中英文资源。 |
-| 4.3.1–2 生存与救援 | 经典岛带新手箱、树和基岩锚点。保留黑曜石回收、落点探测、临时垫脚、缓降与免摔窗口、访客免伤与保留物品。 |
-| 4.3.3–4 保护与恢复 | 复核龙蛋、刷怪蛋、刷怪笼、信标、漏斗、增益与伤害药水、爆炸、拾取、跨岛操作及自定义方块入口。补齐载具、拴绳、繁殖、钓鱼、农田、桶捕捉、容器开启和操作校验。世界编辑前等待快照，实体恢复安排在全部方块恢复之后。 |
-| 4.3.5 维度与离线 | 同网格下界和末地、首次进入粘贴、回程、末影龙拦截。离线事件由 PlayerDataStore 保存，BatchedPlayerNotifier 聚合。 |
+## 最终验证口径
 
-## 共享库复用与重复实现检查
+- `node scripts/gen-index.mjs Aether`
+- `node scripts/guard/self-test.mjs`
+- `node scripts/aether-guard.mjs --profile v3-strict --root Aether` -> `100/100 | 0 ERROR | 0 WARN | 0/15 Suppressions`
+- `verifyAll` + 发行包 `:plugins:sky:distribution` + `:lib:aether-benchmarks:verifyJmhBudgets` 全量通过。
 
-| 第 2.2 节及 Phase 0 | 归属及调用方 |
-| --- | --- |
-| 客户端边界 | BorderService 归引擎，SkyPresence 应用个人偏好并在离岛时清除。 |
-| 稀疏编辑与清理 | BlockEditBatch 和 EditResult 暴露区块键。ChunkJournal 记账，WorldEditEngine 负责分批编辑、实体清理、群系复原和更新。 |
-| 结构导入 | ChunkTemplateImporters 把结构文件交给同一套 ChunkTemplate，管理员入口负责路径和名称校验。 |
-| 安全传送 | SafeTeleportService 复用 SpatialProbe 与临时方块服务。回家、访客、地标和跨维度共用准入检查。 |
-| 经济报表 | EconomyReportService.accountHistory 按账户分页，Bank 只保留预算和贡献等业务数据。 |
-| 空世界 | VoidWorldGenerator 在引擎内定义空地形和规则，Skyblock 提供三维度规格。 |
-| 展示与交互 | SceneOverlayKit 处理预览。Decor 使用 SceneEngine，Warps 使用 PasswordHash 和 SignBinding。 |
-| 本轮合并 | IslandSpot 统一家、地标和装扮坐标。筛选使用 QueryFilterState，语言文件交给 YamlSync 补键。SkyService.exclusive 承接需要按岛互斥和复验权限的扩展写入。 |
+## 第三轮专项审计与优化摘要
 
-## 八个扩展
+针对前两轮重构产物开展三路并行审计（共享底座与 API、`sky:app` 核心架构、6 个官方扩展），重点排查重复造轮子、并发/事务隐患及 V3.7 宪章合规性并直接落地重构优化：
 
-| 模块 | 核对结果 |
-| --- | --- |
-| Skyblock | 独立 GameModeProfile，定义三维世界、经典模板、欢迎流程、岩浆回收和重置统计。 |
-| Scanner | 升级树、前置、公式费用、扩容预览、计数配额、金库容量、机器倍率、飞行解锁、等级和榜单。计数与金融上限分离，默认飞行为永久解锁。 |
-| Bank | 存取、预算、贡献、分红、路由、利息与维护费。操作通过核心岛锁复验成员身份。账本重启预载不再限于最近六小时，超出缓存容量时按交易标识回查历史回执，结算失败保留重试机会。 |
-| Warps | 统一地标坐标，支持分类精确过滤、文字搜索、收藏、排序、随机、口令、白名单、木牌和收费。黑名单在广场、随机访问和表单提交时均生效。推广先预留名额再扣款。编辑、移动、删除和付费访问校验版本，访问计数变化不使编辑表单失效。 |
-| Biomes | 岛、区块和自定义区域，按维度过滤注册表，按蓝图设置初始群系。确认扣费后走共享引擎，群系快照与失败恢复共用原始采样。 |
-| Decor | 持久化全息与导游经 SceneEngine 渲染。编辑、移动、删除检查版本，防止旧表单覆盖其他人的变更。 |
-| Maps | 通过 BlueMapHook 同步三维度边界及成长信息。实际网页显示有待接入 BlueMap 验收。 |
-| Quests | SoftPluginBinder 绑定任务提供方，提供岛屿作用域、成员、等级和事件。奖励策略留在桥接契约中，真实发奖需任务提供方参与。 |
-
-## 设计约束核对
-
-| 0.2 的冲突编号 | 证据与处理 |
-| --- | --- |
-| 1、2 | 守卫检查包名与共享服务归属。所有扩展使用 `com.aether.sky.addon.<name>`。已检查发行包，扩展 JAR 未夹带核心实现和 API 副本。 |
-| 3、4 | 聚合注册命令。启动阶段不缓存尚未就绪的经济服务，实际收费时通过 AetherServiceHub 解析。 |
-| 5、6 | 计数走 RegionQuotaService，金额与倍率走 IslandModifierService。稀疏区块、原始群系、清理和更新走 WorldEditEngine。 |
-| 7 | 活跃成员的唯一键仅在创建和活跃阶段占用。软删除释放，恢复时重新校验唯一性。 |
-| 8、9 | 核心独占飞行状态，Scanner 提供策略。Bank 注册经济路由，其他模块按路由回执中的真实账户退款。 |
-| 10 | 13 张表依次包含权限注册表、权限模板、网格、回收槽、岛、角色、成员、协作、黑名单、元数据、玩家、审计和系统元数据。离线修改由共享玩家存储合并。 |
-
-## 验证记录
-
-- 已刷新 V3 索引，守卫自测通过。严格检查 100/100，0 错误、0 警告、0 抑制。
-- 强制重跑 13 个有测试的 Gradle 任务。全工作区合计 243 项通过，失败 0，跳过 0。其中 Sky 直接单测 19 项。新增检查覆盖实体交互权限、个人与角色继承、旧快照兼容、损坏数据、坐标、地标版本与旧经济回执。
-- 首轮性能测试与全量构建重叠，有 5 项超出预算。单独重跑全部 21 项通过，未修改阈值和基线。基准覆盖共享库的既有热路径，未测十万岛占用和多人峰值。
-- 已校验 ZIP 与各 JAR 的完整性，包含 README、共享库、经济、Sky 核心和八个独立扩展。测试探针未打入发行包。
-
-## 隔离服务端与未验证项
-
-最终 ZIP 解出的 11 个 JAR 已分别启动于 Paper 26.3 build 278 和 Folia 26.3 build 31。通过两个协议机器人、临时探针和 SQLite 检查结果。长流程在增加黑名单目录前完成，增加后用最终包复测地标、口令、收费、团队和快照。SpectraMC 的自定义核心启动模式对两个服务端都显示 paper 调度标签，版本以服务端实际返回的构建号为准。
-
-| 场景 | 实测结果 |
-| --- | --- |
-| 世界与快照 | 建岛后保存带金头盔的盔甲架，将箱子换成钻石块。撤销回滚权限时收到中文拒绝提示，授权确认后箱子恢复，只有一个戴金头盔的盔甲架。另测软删除及恢复，实体 UUID 会改变。 |
-| 团队 | 锁岛邀请允许先参观，拒绝后撤离。重新邀请并接受，分配自定义角色 builder，检查角色归属，确认踢出后失去成员资格并回到出生世界。 |
-| 金库与成长 | 存入 2000 后故意让一笔 200 的消费失败，金库由 2000 变为 1800 再回到 2000。确认升级后重放旧确认，家上限只从 3 升到 4，金库余 1000。 |
-| 双语、维度与扩展 | 检查快捷入口、语言切换、模板、地标分类、装扮场景、备份文件生成、改为沙漠群系、下界和末地往返。表单提交与传送门事件由探针触发。未验证真人客户端实际点击、光照刷新、边界视觉和物理穿门。 |
-| 黑名单 | Paper 与 Folia 均检查封禁后随机入口和列表不再返回该岛地标。Folia 额外读取封禁状态，分别为未封禁、已封禁、解封，确认解封后才出现口令框。 |
-| 付费传送 | 错误口令与取消 SkyOperationEvent 都保持访客余额 10000。成功访问每次扣 200，按默认税率岛屿实收 190。Paper 上取消 PlayerTeleportEvent 后没有收费。Folia 上该监听未收到异步传送事件，传送成功并正常结算。需要跨端拦截收费的扩展应使用 SkyOperationEvent。 |
-
-尚未接入真实 BlueMap、CraftEngine 和 V3 任务提供方。未演练 MariaDB、PostgreSQL、跨数据库断电恢复、多人压力和区块批处理中的强制故障。快照恢复和账本结算没有跨数据库统一事务，故障后应核对快照、审计和退款记录。
-
-发行包 SHA-256 为 `b128d36297ee5c86f93bdff7eac906b26749a2940b0186bbea9652250d14db79`。
+- **AetherLib 与 Economy 底座加固**：`SharedDatabaseRegistry` 改为单 `ConcurrentHashMap<String, DomainState>` + 锁外安全回调（改用纯 JDK `System.Logger` 满足 `AetherCoreArchTest`）并清理空域；`TableArchive` 引入 `ColumnMeta` 类型化空值绑定、修正 PostgreSQL `regclass` 小写序列与 SQLite `autoincrement` 单列主键判定，移除 MySQL 隐式提交重置；`SceneOverlayKit` 接入可选 `PlayerSpatialService`、`AtomicBoolean`/`AtomicReference` 状态、修复体素降采样维度并立即释放选区句柄；`ViewNavHub`/`ContainerSession` 修复异步过渡超时比较与 `epoch` 清理（补齐 `UUID` 导入）；`SafeTeleportService` 拆分 `SafeFloorProbe`（移除公共类 `PlayerSpatialListener` 实现，仅在 `commitTeleport` 启动临时平台倒计时，修复 `Warmup` 竞态与摔伤保护时钟）；`IslandQuestBridge` 补齐空值校验与成员 `ACTOR` 判定；`PasswordHash` 补标 `@ThreadSafe`；`LedgerCaches` 幂等回放保留 `deltas`。
+- **`:plugins:sky:domain` 与 `:plugins:sky:api` 净化**：恢复独立 `RoleLadder`（自 `TriStateBitSet` 解耦）；`CoopExpirations` 压缩时跳过已提醒条目防重复提醒；`SpiralGrid` 防止坐标转 `long` 前溢出；`Island` 修正 `gridX/gridZ * spacing` 溢出校验；`GameModeProfile` 扩展 `baseY` 范围并内聚正则；`SkyEvents` 移除可变 `Operation` 上的 `@ThreadSafe` 并在 `setCancelled(false)` 清除原因；`SkyProblem` 补齐非空校验并修复 `Player` 签名；`SkyService` 补齐多币种金额格式/解析/扣费、`registerReloadable`、`refreshMapPois` 与 `incrementPlayerStat`。
+- **`:plugins:sky:app` 架构与并发优化**：`SkyConfig` 全面迁至声明式 `YamlCodec`（单字段段用 `YamlCodec.mapping`）并接入 `ConfigHandle.ofCodec` 与 `onCommit`；`LocalizedViews` 合并标签与模板为原子 `OwnerBundle implements Reloadable`；`ChunkJournal` 消除 AB-BA 死锁；`IslandPermissions` `parentKey` 无锁读取并改用 `ConcurrentSkipListSet`；`SkyBootstrap`/`SkyRuntime` 彻底分离启动、周期任务（`ResourceScope(sky::log)`）与运行时门面，补齐延迟字段空值保护，使 `SkyRuntime` 稳居预警线以下；`SkyMenus` 按插件引用计数卸载并动态渲染本地化状态与 `sourceIds` 门控扩展；`SkyPayments` 退款重试设 20 次上限并补齐异常日志；`SkyMaps`/`SkyQuests` 支持热重载配置与 stale POI 清理；`SkySettings` 复用 `SafeMiniMessage.parseAndValidate`；`PermissionEditor` 草稿暂存改为 `PermissionActions.stash` 实例字段；`SkyListMenus` 快照列表改为 `ViewDataSource.async` 分页切片。
+- **6 个官方扩展全面合规收敛**：全员接入 `sky.registerReloadable(configHandle)`、`YamlCodec` 与 4 参实时列表；`warps` 接入 `asyncCoalescer`、预付费成功后再结算接收方、白名单上限与 `SkyMaps` 同步、拆解保存辅助方法；`bank` 接入 typed `BankConfig`、`BankFacade` 补齐 `expenseRefunded`、每日结算改为全异步链式调用消除阻塞（`CONC-03`）、`Treasury` 保留在线 VIP 快路径；`skyblock` 接入 `Starter.DEFAULT_CHEST`、重置统计与全息清理；`growth` 接入 `FormulaEngine.codec` 与先落库再扩容/失败回滚；`biomes` 修复 `Object2LongMap` 无弃用写入、群系分类关键字与溢出保护；`decor` 抽离私有 `DecorListener`（`ARCH-07`）并原子关闭被替换场景句柄。

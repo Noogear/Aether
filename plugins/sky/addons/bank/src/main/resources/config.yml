@@ -1,4 +1,5 @@
-# All balances use the smallest currency unit. Daily boundaries use UTC.
+# AetherSky-Bank configuration (supports /asky reload via ConfigHandle and ${ENV_VAR} interpolation)
+# All monetary values are in minor units of the configured economy currency (UTC day boundary).
 capacity: 10000000
 vip-bonus: 5000000
 notify-above: 100000

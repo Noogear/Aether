@@ -62,6 +62,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
     private final @Nullable AetherScheduler scheduler;
     private final ConcurrentHashMap<UUID, VisibilityState> states = new ConcurrentHashMap<>();
     private final Set<UUID> vanishedPlayers = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger activeHiddenPairs = new AtomicInteger();
     private final ConcurrentHashMap<Object, Consumer<UUID>> changeListeners = new ConcurrentHashMap<>();
     private final PlayerVisibilityListener listener = new PlayerVisibilityListener(this);
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -114,7 +115,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
     public boolean canSeeAsync(UUID viewerId, UUID targetId) {
         Objects.requireNonNull(viewerId, "viewerId");
         Objects.requireNonNull(targetId, "targetId");
-        if (viewerId.equals(targetId)) return true;
+        if (activeHiddenPairs.get() == 0 || viewerId.equals(targetId)) return true;
         VisibilityState viewerState = states.get(viewerId);
         Set<UUID> hidden = viewerState != null ? viewerState.hiddenTargets.get() : null;
         return hidden == null || !hidden.contains(targetId);
@@ -194,6 +195,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
         Objects.requireNonNull(targetId, "targetId");
         if (closed.get() || viewerId.equals(targetId)) return;
         if (stateOf(viewerId).ensureHiddenTargets().add(targetId)) {
+            activeHiddenPairs.incrementAndGet();
             stateOf(targetId).ensureHiddenByViewers().add(viewerId);
             fireChanged(targetId);
         }
@@ -205,6 +207,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
         VisibilityState viewerState = states.get(viewerId);
         Set<UUID> hidden = viewerState != null ? viewerState.hiddenTargets.get() : null;
         if (hidden != null && hidden.remove(targetId)) {
+            activeHiddenPairs.decrementAndGet();
             VisibilityState targetState = states.get(targetId);
             Set<UUID> reverse = targetState != null ? targetState.hiddenByViewers.get() : null;
             if (reverse != null) reverse.remove(viewerId);
@@ -228,6 +231,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
         HandlerList.unregisterAll(listener);
         changeListeners.clear();
         vanishedPlayers.clear();
+        activeHiddenPairs.set(0);
         states.clear();
     }
 
@@ -269,7 +273,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
             VisibilityState peer = states.get(peerId);
             if (peer == null) continue;
             Set<UUID> back = removingViewer ? peer.hiddenByViewers.get() : peer.hiddenTargets.get();
-            if (back != null) back.remove(selfId);
+            if (back != null && back.remove(selfId)) activeHiddenPairs.decrementAndGet();
         }
         peers.clear();
     }

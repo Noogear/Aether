@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Live flicker-free declarative container session coordinating container lifecycle,
@@ -91,14 +92,18 @@ public final class ContainerSession {
 
     boolean start() {
         ViewNavHub hub = config.services().navHub();
+        ViewNavHub.NavFrame frame = new ViewNavHub.NavFrame(state.captureSnapshot(), this::reopenFromNav);
         if (hub != null) {
-            hub.push(viewer.getUniqueId(), new ViewNavHub.NavFrame(state.captureSnapshot(), this::reopenFromNav));
+            hub.push(viewer.getUniqueId(), frame);
+            boolean[] opened = new boolean[1];
+            hub.runInTransition(viewer.getUniqueId(), () -> opened[0] = openContainer(true));
+            if (!opened[0]) {
+                hub.popTop(viewer.getUniqueId(), frame);
+                return false;
+            }
+            return true;
         }
-        if (!openContainer(true)) {
-            if (hub != null) hub.clear(viewer.getUniqueId());
-            return false;
-        }
-        return true;
+        return openContainer(true);
     }
 
     private void armSlot(int slot, long windowMillis) {
@@ -159,7 +164,15 @@ public final class ContainerSession {
         if (closed || suspended) return;
         clearForeignArm(snap.raw());
         if (entry != null && entry.nativeClick() != null) {
-            entry.nativeClick().accept(click);
+            ViewNavHub hub = config.services().navHub();
+            if (hub != null) {
+                UUID id = viewer.getUniqueId();
+                long beforeEpoch = hub.epoch(id);
+                hub.runInTransition(id, () -> entry.nativeClick().accept(click));
+                if (closed && hub.epoch(id) == beforeEpoch) hub.clear(id);
+            } else {
+                entry.nativeClick().accept(click);
+            }
             flushDirty();
             return;
         }
@@ -225,7 +238,10 @@ public final class ContainerSession {
     private void handleUnexpectedClose(long closedEpoch) {
         if (closed || suspended || closedEpoch != sessionEpoch) return;
         ViewNavHub hub = config.services().navHub();
-        if (hub != null && hub.isInTransition(viewer.getUniqueId())) return;
+        if (hub != null && hub.isInTransition(viewer.getUniqueId())) {
+            finishClose(true, false, false);
+            return;
+        }
         liveSession = null;
         if (config.template().options().backOnEsc() && state.canGoBack()) {
             scheduleEscBack(hub);
@@ -288,6 +304,8 @@ public final class ContainerSession {
     private final class RenderAdapter implements ContainerRenderer.RenderHost {
         @Override public String activeLayoutId() { return state.activeLayoutId(); }
         @Override public boolean isArmed(int slot) { return state.isArmed(slot); }
+        @Override public void beginFrame() { state.beginFrameSnapshot(); }
+        @Override public void endFrame() { state.endFrameSnapshot(); }
         @Override public ViewParams paramsFor(@Nullable String src, @Nullable SlotSnapshot snap, @Nullable Entry entry) {
             return state.paramsFor(src, snap, entry, null);
         }

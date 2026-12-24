@@ -4,6 +4,7 @@ import com.aether.engine.text.SafeMiniMessage;
 import com.aether.gameplay.common.SignBinding;
 import com.aether.sky.api.SkyService;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Tag;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -11,29 +12,38 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
+import org.jspecify.annotations.Nullable;
 
-record WarpSigns(SkyService sky, WarpStore store, SignBinding binding, NamespacedKey key) implements Listener {
+import java.util.Locale;
+import java.util.function.Supplier;
+
+record WarpSigns(SkyService sky, Supplier<@Nullable WarpStore> storeSupplier, SignBinding binding, NamespacedKey key) implements Listener {
+    private static final String DEFAULT_HEADER = "[skywarp]";
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void write(SignChangeEvent e) {
+        WarpStore store = storeSupplier.get();
+        if (store == null) return;
         var p = e.getPlayer();
-        if (!SafeMiniMessage.plainText(e.line(0)).equalsIgnoreCase(sky.text(p, "addons.sign"))) return;
+        String header = SafeMiniMessage.plainText(e.line(0)).strip().toLowerCase(Locale.ROOT);
+        if (!DEFAULT_HEADER.equals(header) && !header.equalsIgnoreCase(sky.text(p, "addons.sign"))) return;
         var b = e.getBlock();
         var island = sky.at(b.getWorld().getUID(), b.getX(), b.getZ());
         if (island == null || !sky.allowed(island.id(), p.getUniqueId(), WarpsPlugin.MANAGE)) return;
-        String label = SafeMiniMessage.plainText(e.line(1));
-        for (var w : store.entries.values()) {
-            if (!w.island().equals(island.id()) || !w.listing().label().equals(label)) continue;
-            binding.bind(b, e.getSide(), e.lines(), key, w.id());
-            p.sendMessage(sky.text(p, "addons.sign-bound"));
+        String label = SafeMiniMessage.plainText(e.line(1)).strip();
+        for (Warp w : store.ofIsland(island.id())) {
+            if (!w.listing().label().equalsIgnoreCase(label)) continue;
+            binding.bind(b, e.getSide(), e.lines(), key, w.id(), () -> p.sendMessage(sky.text(p, "addons.sign-bound")));
             return;
         }
+        p.sendMessage(sky.text(p, "addons.ineligible"));
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void use(PlayerInteractEvent e) {
         if (e.getHand() != EquipmentSlot.HAND || e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         var b = e.getClickedBlock();
-        if (b == null || !org.bukkit.Tag.ALL_SIGNS.isTagged(b.getType())) return;
+        if (b == null || sky.dimension(b.getWorld()) == null || !Tag.ALL_SIGNS.isTagged(b.getType())) return;
         var id = binding.read(b, key);
         if (id == null) return;
         e.setCancelled(true);

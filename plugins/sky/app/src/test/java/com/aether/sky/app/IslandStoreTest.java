@@ -9,7 +9,9 @@ import com.aether.core.db.UncheckedSqlException;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.sky.api.GameModeProfile;
+import com.aether.sky.api.Island;
 import com.aether.sky.domain.IslandStatus;
+import com.aether.sky.domain.SpiralGrid;
 import com.aether.sky.domain.TriStateBitSet;
 import org.bukkit.World;
 import org.junit.jupiter.api.Test;
@@ -40,7 +42,7 @@ final class IslandStoreTest {
             var t = new SkySchema(db);
             t.migrate();
             t.migrate();
-            assertEquals(13, t.all().size());
+            assertEquals(15, t.all().size());
             var store = new IslandStore(t, PROFILE);
             var flags = new IslandPermissions();
             db.writeTransactionVoid(s -> {
@@ -134,7 +136,7 @@ final class IslandStoreTest {
             for (String action : List.of("link member base", "unlink member")) {
                 var before = db.read(s -> store.load(s, id));
                 var next = before.copy();
-                var op = TemplateChange.parse(before, action.split(" "));
+                var op = TemplateLibrary.Change.parse(before, action.split(" "));
                 op.apply(flags, next, op.contents(flags, before));
                 db.writeTransactionVoid(s -> store.update(s, before, next));
                 var role = db.read(s -> store.load(s, id)).roles.get("member");
@@ -177,16 +179,43 @@ final class IslandStoreTest {
             data.members.put(guest, new IslandData.Member("member", flags.allow("spawner")));
             assertTrue(flags.allowed(data, guest, "spawner"));
             assertFalse(flags.allowed(data, guest, "upgrade"));
-            assertEquals("lock", PermissionScope.of(flags, data, "visitor").explain("break").conflict());
+            assertEquals("lock", PermissionActions.Scope.of(flags, data, "visitor").explain("break").conflict());
             var denied = flags.allow("spawner").with(flags.id("build"), TriStateBitSet.Value.DENY);
             data.roles.put("builder", new IslandData.Role(101, denied, null));
             data.members.put(guest, new IslandData.Member("builder", TriStateBitSet.EMPTY));
-            assertEquals("build", PermissionScope.of(flags, data, "builder").explain("spawner").conflict());
-            assertEquals("build", PermissionScope.of(flags, data, guest.toString()).explain("spawner").conflict());
+            assertEquals("build", PermissionActions.Scope.of(flags, data, "builder").explain("spawner").conflict());
+            assertEquals("build", PermissionActions.Scope.of(flags, data, guest.toString()).explain("spawner").conflict());
             assertFalse(flags.allowed(data, guest, "spawner"));
             data.members.put(guest, new IslandData.Member("builder", flags.allow("build")));
-            assertEquals("", PermissionScope.of(flags, data, guest.toString()).explain("spawner").conflict());
+            assertEquals("", PermissionActions.Scope.of(flags, data, guest.toString()).explain("spawner").conflict());
             assertTrue(flags.allowed(data, guest, "spawner"));
+        }
+    }
+
+    @Test
+    void gridDirectoryEntryFreezePow2AndNonPow2Work() {
+        for (int spacing : List.of(32, 30)) {
+            SpiralGrid grid = new SpiralGrid(spacing, 15);
+            IslandGridDirectory dir = new IslandGridDirectory(grid);
+            UUID id = UUID.randomUUID();
+            UUID owner = UUID.randomUUID();
+            Island island = new Island(id, owner, "demo",
+                    new Island.Area(1, -1, spacing, 3, 15, 80), "classic", false, 1);
+            IslandGridDirectory.Entry entry = dir.put(island);
+            dir.publish();
+            assertSame(entry, dir.atEntry(island.area().anchorX(), island.area().anchorZ()));
+            assertSame(entry, dir.put(island));
+            assertFalse(entry.frozen);
+            dir.setFrozen(id, true);
+            assertTrue(dir.atEntry(island.area().anchorX(), island.area().anchorZ()).frozen);
+            dir.setFrozen(id, false);
+            assertFalse(entry.frozen);
+            dir.track(owner, id);
+            assertEquals(id, dir.position(owner));
+            dir.track(owner, id);
+            assertEquals(List.of(owner), dir.onlinePlayersOnIsland(id));
+            dir.track(owner, null);
+            assertNull(dir.position(owner));
         }
     }
 }

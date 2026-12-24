@@ -204,13 +204,52 @@ final class PlayerSpatialRecord {
         return snap != null ? snap.distanceSquared3D(cx, cy, cz) : Double.NaN;
     }
 
+    double distanceSquared2D(double cx, double cz, @Nullable Player fallback) {
+        if (disconnected) return Double.NaN;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long v1 = poseVersion.getAcquire();
+            if (v1 == 0L) break;
+            if ((v1 & 1L) != 0L) {
+                Thread.onSpinWait();
+                continue;
+            }
+            double rx = this.x, rz = this.z;
+            VarHandle.loadLoadFence();
+            if (poseVersion.getAcquire() == v1) {
+                if (Double.isNaN(rx) || Double.isNaN(rz)) return Double.NaN;
+                double dx = rx - cx, dz = rz - cz;
+                return dx * dx + dz * dz;
+            }
+        }
+        PlayerSpatialSnapshot snap = this.cachedSnapshot;
+        if (snap != null) {
+            double dx = snap.x() - cx, dz = snap.z() - cz;
+            return dx * dx + dz * dz;
+        }
+        if (fallback instanceof CraftPlayer craft) {
+            ServerPlayer sp = craft.getHandle();
+            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) {
+                double dx = sp.getX() - cx, dz = sp.getZ() - cz;
+                return dx * dx + dz * dz;
+            }
+        }
+        return Double.NaN;
+    }
+
     double resolveX(@Nullable Player fallback) {
-        long v1 = poseVersion.getAcquire();
-        if (v1 != 0L && (v1 & 1L) == 0L) {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long v1 = poseVersion.getAcquire();
+            if (v1 == 0L) break;
+            if ((v1 & 1L) != 0L) {
+                Thread.onSpinWait();
+                continue;
+            }
             double rx = this.x;
             VarHandle.loadLoadFence();
-            if (poseVersion.getAcquire() == v1 && !Double.isNaN(rx)) return rx;
+            if (poseVersion.getAcquire() == v1) return rx;
         }
+        PlayerSpatialSnapshot snap = this.cachedSnapshot;
+        if (snap != null) return snap.x();
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
             if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getX();
@@ -219,12 +258,19 @@ final class PlayerSpatialRecord {
     }
 
     double resolveZ(@Nullable Player fallback) {
-        long v1 = poseVersion.getAcquire();
-        if (v1 != 0L && (v1 & 1L) == 0L) {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long v1 = poseVersion.getAcquire();
+            if (v1 == 0L) break;
+            if ((v1 & 1L) != 0L) {
+                Thread.onSpinWait();
+                continue;
+            }
             double rz = this.z;
             VarHandle.loadLoadFence();
-            if (poseVersion.getAcquire() == v1 && !Double.isNaN(rz)) return rz;
+            if (poseVersion.getAcquire() == v1) return rz;
         }
+        PlayerSpatialSnapshot snap = this.cachedSnapshot;
+        if (snap != null) return snap.z();
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
             if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getZ();

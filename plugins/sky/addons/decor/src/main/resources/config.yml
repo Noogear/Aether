@@ -1,0 +1,10 @@
+# AetherSky-Decor configuration (supports /asky reload via ConfigHandle)
+view-range: 40
+hologram-eye-offset: 1.4
+max-text-length: 96
+allow-external-skins: true
+allowed-guide-actions:
+  - TEXT
+  - INTRO
+  - MENU
+  - TRAVEL

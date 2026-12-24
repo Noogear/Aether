@@ -61,6 +61,7 @@ public final class ViewState {
     private String activeLayoutId;
     private int refreshCount;
     private DirtyLevel dirtyLevel = DirtyLevel.NONE;
+    private ViewParams.@Nullable Snapshot frameSnapshot;
 
     public ViewState(
             Player viewer, ViewSpec spec, ViewSourceStore sources,
@@ -148,11 +149,24 @@ public final class ViewState {
         return new PrevSnapshot(spec.menuId(), activeLayoutId, primary != null ? sources.pageOf(primary) : 1, spec.args(), vars);
     }
 
+    public ViewParams.Snapshot captureParamsSnapshot() {
+        return buildSnapshot();
+    }
+
+    public void beginFrameSnapshot() {
+        frameSnapshot = buildSnapshot();
+    }
+
+    public void endFrameSnapshot() {
+        frameSnapshot = null;
+    }
+
     public ViewParams paramsFor(
             @Nullable String sourceId, @Nullable SlotSnapshot slot,
             @Nullable Entry entry, @Nullable MenuClick click
     ) {
-        return new ViewParams(buildSnapshot(), resolveSourceId(sourceId), slot, entry, click);
+        ViewParams.Snapshot snap = frameSnapshot != null ? frameSnapshot : buildSnapshot();
+        return new ViewParams(snap, resolveSourceId(sourceId), slot, entry, click);
     }
 
     public ViewCondition.EvalContext conditionContext(ViewParams params) {

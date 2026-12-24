@@ -51,4 +51,4 @@ buttons:
 exit-action:
   display:
     label: '${plaza-cancel}'
-  actions: ['close']
+  actions: ['back']

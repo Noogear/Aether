@@ -114,6 +114,7 @@ public final class BlockEditBatch {
         private @Nullable BlockData cachedAir;
         private int totalBlocks;
         private int totalBlockEntities;
+        private boolean built;
 
         private Builder() {}
 
@@ -166,6 +167,12 @@ public final class BlockEditBatch {
             Long2ObjectOpenHashMap<ChunkEdits> snapshot = new Long2ObjectOpenHashMap<>(chunks.size());
             chunks.long2ObjectEntrySet().fastForEach(e -> snapshot.put(e.getLongKey(), e.getValue().copy()));
             return new BlockEditBatch(snapshot, totalBlocks, totalBlockEntities);
+        }
+
+        BlockEditBatch buildOnce() {
+            if (built) throw new IllegalStateException("BlockEditBatch.Builder already consumed");
+            built = true;
+            return new BlockEditBatch(chunks, totalBlocks, totalBlockEntities);
         }
     }
 }

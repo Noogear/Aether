@@ -4,7 +4,9 @@ import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.engine.internal.EngineInternals;
+import net.minecraft.world.CompoundContainer;
 import net.minecraft.world.Container;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
@@ -29,7 +31,72 @@ public final class InventoryOps {
 
     private static final int PLAYER_STORAGE_SLOTS = 36;
 
+    /** Receives raw world and block coordinates for container positions without allocating {@link Location}. */
+    @FunctionalInterface
+    public interface BlockPosConsumer {
+        void accept(World world, int blockX, int blockZ);
+    }
+
     private InventoryOps() {}
+
+    /** Returns {@code true} when both inventories are single block/entity containers inside the same world chunk. */
+    public static boolean isSameChunk(Inventory source, Inventory destination) {
+        if (source == destination) return true;
+        if (!(source instanceof CraftInventory srcCraft) || !(destination instanceof CraftInventory dstCraft)) return false;
+        Container s = srcCraft.getInventory(), d = dstCraft.getInventory();
+        Object sw = singleWorld(s);
+        if (sw == null || sw != singleWorld(d)) return false;
+        return (singleBlockX(s) >> 4) == (singleBlockX(d) >> 4)
+                && (singleBlockZ(s) >> 4) == (singleBlockZ(d) >> 4);
+    }
+
+    /** Visits every backing block/entity coordinate (including both halves of a double chest) without {@link Location}. */
+    public static boolean forEachPosition(Inventory inventory, BlockPosConsumer consumer) {
+        Objects.requireNonNull(inventory, "inventory");
+        Objects.requireNonNull(consumer, "consumer");
+        if (inventory instanceof CraftInventory craft) {
+            return visitNativeContainer(craft.getInventory(), consumer);
+        }
+        Location loc = inventory.getLocation();
+        if (loc == null || loc.getWorld() == null) return false;
+        consumer.accept(loc.getWorld(), loc.getBlockX(), loc.getBlockZ());
+        return true;
+    }
+
+    private static boolean visitNativeContainer(Container container, BlockPosConsumer consumer) {
+        if (container instanceof BlockEntity be) {
+            if (be.getLevel() == null) return false;
+            consumer.accept(be.getLevel().getWorld(), be.getBlockPos().getX(), be.getBlockPos().getZ());
+            return true;
+        }
+        if (container instanceof CompoundContainer cc) {
+            boolean first = visitNativeContainer(cc.container1, consumer);
+            boolean second = visitNativeContainer(cc.container2, consumer);
+            return first || second;
+        }
+        if (container instanceof net.minecraft.world.entity.Entity e) {
+            consumer.accept(e.level().getWorld(), e.getBlockX(), e.getBlockZ());
+            return true;
+        }
+        Location fallback = container.getLocation();
+        if (fallback == null || fallback.getWorld() == null) return false;
+        consumer.accept(fallback.getWorld(), fallback.getBlockX(), fallback.getBlockZ());
+        return true;
+    }
+
+    private static @Nullable Object singleWorld(Container c) {
+        if (c instanceof BlockEntity be) return be.getLevel();
+        if (c instanceof net.minecraft.world.entity.Entity e) return e.level();
+        return null;
+    }
+
+    private static int singleBlockX(Container c) {
+        return c instanceof BlockEntity be ? be.getBlockPos().getX() : ((net.minecraft.world.entity.Entity) c).getBlockX();
+    }
+
+    private static int singleBlockZ(Container c) {
+        return c instanceof BlockEntity be ? be.getBlockPos().getZ() : ((net.minecraft.world.entity.Entity) c).getBlockZ();
+    }
 
     /** Counts total items in storage slots satisfying {@code matcher}. */
     public static int countMatching(Inventory inventory, ItemMatcher matcher) {

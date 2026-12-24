@@ -1,6 +1,8 @@
 package com.aether.engine.ui.menu;
 
 import com.aether.engine.internal.ContainerClickRing;
+import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
+import com.aether.engine.ui.view.core.ViewNavHub;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -9,6 +11,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -94,6 +98,38 @@ final class MenuCoreTest {
         assertSame(placeholder, session.items[4]);
         f2.complete(freshResult);
         assertSame(freshResult, session.items[4]);
+    }
+
+    @Test
+    void viewNavHubTracksCachedDepthCanGoBackAndEpochAcrossStackOps() {
+        try (ViewNavHub hub = new ViewNavHub()) {
+            UUID player = UUID.randomUUID();
+            assertEquals(0, hub.depth(player));
+            assertFalse(hub.canGoBack(player));
+            assertEquals(0L, hub.epoch(player));
+
+            var f1 = new ViewNavHub.NavFrame(new PrevSnapshot("a", "", 0, Map.of(), Map.of()), () -> {});
+            var f2 = new ViewNavHub.NavFrame(new PrevSnapshot("b", "", 0, Map.of(), Map.of()), () -> {});
+            hub.push(player, f1);
+            assertEquals(1, hub.depth(player));
+            assertFalse(hub.canGoBack(player));
+            long e1 = hub.epoch(player);
+            assertTrue(e1 > 0L);
+
+            hub.push(player, f2);
+            assertEquals(2, hub.depth(player));
+            assertTrue(hub.canGoBack(player));
+            assertTrue(hub.epoch(player) > e1);
+
+            assertTrue(hub.popTop(player, f2));
+            assertEquals(1, hub.depth(player));
+            assertFalse(hub.canGoBack(player));
+
+            assertTrue(hub.popTop(player, f1));
+            assertEquals(0, hub.depth(player));
+            assertFalse(hub.canGoBack(player));
+            assertEquals(0L, hub.epoch(player));
+        }
     }
 
     private static final class StubSession implements MenuSession {

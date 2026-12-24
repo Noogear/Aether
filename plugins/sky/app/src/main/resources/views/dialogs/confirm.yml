@@ -16,8 +16,8 @@ buttons:
     display:
       label: '${confirm-confirm}'
     actions:
-      - 'player: {arg.action}'
+      - 'open: sky_confirm token={arg.token}'
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

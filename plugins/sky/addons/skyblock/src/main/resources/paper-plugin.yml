@@ -5,6 +5,9 @@ main: com.aether.sky.addon.skyblock.SkyblockPlugin
 api-version: '26.3'
 folia-supported: true
 load: STARTUP
+description: 'Classic three-dimensional skyblock game mode profile for AetherSky V3.'
+authors:
+  - Aether
 dependencies:
   server:
     AetherLib:

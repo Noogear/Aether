@@ -1,4 +1,16 @@
+# AetherSky-Biomes configuration (supports /asky reload via ConfigHandle)
 cost-per-chunk: 100
+
+# Biomes blocked in all dimensions regardless of registry presence.
+blacklist:
+  - minecraft:the_void
+
+# Optional per-biome price overrides (minor currency units per chunk).
+prices: {}
+
+# Optional per-biome permission overrides.
+permissions: {}
+
 # Associate custom data pack keys with dimensions here. Unlisted custom biomes are available everywhere.
 dimensions:
   nether: [minecraft:nether_wastes, minecraft:soul_sand_valley, minecraft:crimson_forest, minecraft:warped_forest, minecraft:basalt_deltas]

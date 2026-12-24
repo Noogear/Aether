@@ -73,4 +73,18 @@ public record QueryFilterState(
         if (candidate == null || candidate.isEmpty()) return false;
         return candidate.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT));
     }
+
+    /** Substring check against an already lowercased candidate, avoiding redundant lowercasing. */
+    public boolean matchesLower(@Nullable String lowerCandidate) {
+        if (query.isEmpty()) return true;
+        if (lowerCandidate == null || lowerCandidate.isEmpty()) return false;
+        return lowerCandidate.contains(hasUpper(query) ? query.toLowerCase(Locale.ROOT) : query);
+    }
+
+    private static boolean hasUpper(String text) {
+        for (int i = 0, n = text.length(); i < n; i++) {
+            if (Character.isUpperCase(text.charAt(i))) return true;
+        }
+        return false;
+    }
 }

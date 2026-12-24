@@ -1,12 +1,16 @@
 package com.aether.engine.world;
 
+import ca.spottedleaf.moonrise.common.list.ReferenceList;
+import ca.spottedleaf.moonrise.common.misc.NearbyPlayers;
 import ca.spottedleaf.moonrise.common.util.TickThread;
+import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel;
+import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.engine.internal.NativePacketAccess;
-import com.aether.engine.spatial.NearbyPlayerQuery;
 import it.unimi.dsi.fastutil.shorts.Short2ObjectMap;
 import it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
@@ -17,14 +21,19 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundChunksBiomesPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
+import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.level.levelgen.Heightmap;
-import org.bukkit.World;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.jspecify.annotations.Nullable;
@@ -75,71 +84,52 @@ final class ChunkSectionWriter {
         return written;
     }
 
-    static int clearLoadedChunk(ServerLevel level, LevelChunk chunk) {
+    static int clearLoadedChunk(ServerLevel level, LevelChunk chunk, @Nullable Holder<Biome> resetBiome) {
         int cx = chunk.getPos().x(), cz = chunk.getPos().z();
         TickThread.ensureTickThread(level, cx, cz, "ChunkSectionWriter#clearLoadedChunk must run on owning region tick thread");
         LevelChunkSection[] sections = chunk.getSections();
+        PalettedContainerFactory factory = level.palettedContainerFactory();
         int clearedSections = 0;
-
         if (!chunk.getBlockEntities().isEmpty()) {
-            for (BlockPos bePos : List.copyOf(chunk.getBlockEntities().keySet())) {
-                chunk.removeBlockEntity(bePos);
-            }
+            for (BlockPos bePos : List.copyOf(chunk.getBlockEntities().keySet())) chunk.removeBlockEntity(bePos);
         }
         for (int secIdx = 0; secIdx < sections.length; secIdx++) {
-            LevelChunkSection section = sections[secIdx];
-            if (section == null || section.hasOnlyAir()) continue;
-            // O(1) section replacement preserves biomes while resetting vanilla + Moonrise block counters cleanly
-            sections[secIdx] = new LevelChunkSection(
-                    level.palettedContainerFactory().createForBlockStates(), section.getBiomes().recreate()
-            );
-            clearedSections++;
+            if (clearSection(level, chunk, sections, factory, secIdx, resetBiome)) clearedSections++;
         }
-        if (clearedSections > 0) {
-            Heightmap.primeHeightmaps(chunk, TRACKED_HEIGHTMAP_SET);
-            chunk.markUnsaved();
-        }
+        if (clearedSections > 0) Heightmap.primeHeightmaps(chunk, TRACKED_HEIGHTMAP_SET);
+        if (clearedSections > 0 || (resetBiome != null && sections.length > 0)) chunk.markUnsaved();
         return clearedSections * 4096;
     }
 
-    static void restoreBiomes(ServerLevel level, LevelChunk chunk, org.bukkit.block.Biome[] cells,
-                              @Nullable NativePacketAccess packets) {
-        int y = level.getMinY() >> 2;
-        for (int i = 0; i < cells.length; i++) {
-            chunk.setNoiseBiome(i & 3, y + (i >> 4), (i >> 2) & 3,
-                    org.bukkit.craftbukkit.block.CraftBiome.bukkitToMinecraftHolder(cells[i]));
+    private static boolean clearSection(
+            ServerLevel level, LevelChunk chunk, LevelChunkSection[] sections,
+            PalettedContainerFactory factory, int secIdx, @Nullable Holder<Biome> resetBiome
+    ) {
+        LevelChunkSection section = sections[secIdx];
+        if (section == null) return false;
+        boolean air = section.hasOnlyAir();
+        if (air && (resetBiome == null || isUniformBiome(section.getBiomes(), resetBiome))) return false;
+        PalettedContainer<Holder<Biome>> nextBiomes = resetBiome == null
+                ? section.getBiomes().copy()
+                : factory.createForBiomes();
+        int sectionY = chunk.getSectionYFromSectionIndex(secIdx);
+        LevelChunkSection nextSection = new LevelChunkSection(
+                factory.createForBlockStates(level, chunk.getPos(), sectionY), nextBiomes);
+        if (resetBiome != null && !isUniformBiome(nextBiomes, resetBiome)) {
+            nextSection.fillBiomesFromNoise((lx, ly, lz) -> resetBiome, 0, 0, 0);
         }
-        chunk.markUnsaved();
-        if (packets != null) broadcastBiomes(level, chunk, packets);
+        sections[secIdx] = nextSection;
+        return !air;
     }
 
-    static void fillBiomes(ServerLevel level, LevelChunk chunk, org.bukkit.block.Biome biome,
-                           ChunkRegionScanner.@Nullable RegionBox box, @Nullable NativePacketAccess packets) {
-        int x0 = chunk.getPos().x() << 2, z0 = chunk.getPos().z() << 2;
-        int y0 = level.getMinY() >> 2, y1 = level.getMaxY() >> 2;
-        int x1 = x0 + 3, z1 = z0 + 3;
-        if (box != null) {
-            x0 = Math.max(x0, box.minX() >> 2);
-            z0 = Math.max(z0, box.minZ() >> 2);
-            y0 = Math.max(y0, box.minY() >> 2);
-            x1 = Math.min(x1, box.maxX() >> 2);
-            z1 = Math.min(z1, box.maxZ() >> 2);
-            y1 = Math.min(y1, box.maxY() >> 2);
-        }
-        var holder = org.bukkit.craftbukkit.block.CraftBiome.bukkitToMinecraftHolder(biome);
-        for (int y = y0; y <= y1; y++) {
-            for (int z = z0; z <= z1; z++) {
-                for (int x = x0; x <= x1; x++) chunk.setNoiseBiome(x, y, z, holder);
-            }
-        }
-        chunk.markUnsaved();
-        if (packets != null) broadcastBiomes(level, chunk, packets);
+    private static boolean isUniformBiome(PalettedContainerRO<Holder<Biome>> container, Holder<Biome> target) {
+        return container.bitsPerEntry() == 0 && target.equals(container.get(0, 0, 0));
     }
 
     static void broadcastBiomes(ServerLevel level, LevelChunk chunk, NativePacketAccess packets) {
         List<Connection> targets = packets.borrowConnectionScratch();
         try {
-            fillChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets, targets);
+            fillChunkViewers(level, chunk.getPos().x(), chunk.getPos().z(), packets, targets);
             if (!targets.isEmpty()) packets.broadcastPacket(targets, ClientboundChunksBiomesPacket.forChunks(List.of(chunk)));
         } finally {
             packets.releaseConnectionScratch(targets);
@@ -149,7 +139,7 @@ final class ChunkSectionWriter {
     static void broadcastFullChunk(ServerLevel level, LevelChunk chunk, NativePacketAccess packets) {
         List<Connection> targets = packets.borrowConnectionScratch();
         try {
-            fillChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets, targets);
+            fillChunkViewers(level, chunk.getPos().x(), chunk.getPos().z(), packets, targets);
             if (targets.isEmpty()) return;
             // modifyBlocks = true preserves Paper Anti-Xray obfuscation (no-op when Anti-Xray is disabled)
             ClientboundLevelChunkWithLightPacket pkt = new ClientboundLevelChunkWithLightPacket(
@@ -259,7 +249,7 @@ final class ChunkSectionWriter {
         if (deltaPackets.isEmpty()) return;
         List<Connection> targets = packets.borrowConnectionScratch();
         try {
-            fillChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets, targets);
+            fillChunkViewers(level, chunk.getPos().x(), chunk.getPos().z(), packets, targets);
             if (targets.isEmpty()) return;
             if (deltaPackets.size() == 1) packets.broadcastPacket(targets, deltaPackets.get(0));
             else packets.broadcastAtomicBundle(targets, deltaPackets);
@@ -269,12 +259,22 @@ final class ChunkSectionWriter {
     }
 
     private static void fillChunkViewers(
-            World world, int cx, int cz, NativePacketAccess packets, List<Connection> out
+            ServerLevel level, int cx, int cz, NativePacketAccess packets, List<Connection> out
     ) {
-        NearbyPlayerQuery.forEachInChunkView(world, cx, cz, player -> {
-            Connection conn = packets.resolveConnection(player);
+        ChunkSystemServerLevel sys = (ChunkSystemServerLevel) level;
+        NewChunkHolder nch = sys.moonrise$getChunkTaskScheduler().chunkHolderManager.getChunkHolder(cx, cz);
+        ChunkHolder vanilla = nch != null ? nch.vanillaChunkHolder : null;
+        if (vanilla == null || !vanilla.moonrise$hasChunkBeenSent()) return;
+        ReferenceList<ServerPlayer> players = sys.moonrise$getNearbyPlayers()
+                .getPlayersByChunk(cx, cz, NearbyPlayers.NearbyMapType.VIEW_DISTANCE);
+        if (players == null) return;
+        Object[] raw = players.getRawDataUnchecked();
+        for (int i = 0, n = players.size(); i < n; i++) {
+            ServerPlayer sp = (ServerPlayer) raw[i];
+            if (sp == null || !vanilla.moonrise$hasChunkBeenSent(sp)) continue;
+            Connection conn = sp.connection != null ? sp.connection.connection : null;
             if (conn != null && packets.isPlayReady(conn)) out.add(conn);
-        });
+        }
     }
 
     private static Heightmap[] resolveHeightmaps(LevelChunk chunk) {

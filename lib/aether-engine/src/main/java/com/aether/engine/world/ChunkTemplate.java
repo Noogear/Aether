@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
@@ -45,6 +46,7 @@ public final class ChunkTemplate {
     private final String[] palette;
     private final int[] indices;
     private final @Nullable Int2ObjectOpenHashMap<byte[]> blockEntities;
+    private volatile BlockData @Nullable [] cachedNonePalette;
 
     ChunkTemplate(Bounds bounds, String[] palette, int[] indices, @Nullable Int2ObjectOpenHashMap<byte[]> blockEntities) {
         int volume = bounds.volume();
@@ -97,39 +99,115 @@ public final class ChunkTemplate {
         return new ChunkTemplate(geom.bounds, rotatedPalette, geom.indices, geom.blockEntities);
     }
 
-    /** Compiles this template (with native {@link BlockData#rotate} directional rotation) into a {@link BlockEditBatch}. */
-    public BlockEditBatch toEditBatch(
-            int anchorX, int anchorY, int anchorZ, StructureRotation rotation, boolean skipAir
-    ) {
-        return toEditBatch(anchorX, anchorY, anchorZ, rotation, skipAir, Bukkit::createBlockData);
+    /**
+     * Returns a copy with {@code nbtBytes} attached to every voxel whose palette state begins with
+     * {@code statePrefix}, or {@code this} immediately if no matching palette entry exists.
+     */
+    public ChunkTemplate withBlockEntityNbtForPrefix(String statePrefix, byte[] nbtBytes) {
+        Objects.requireNonNull(statePrefix, "statePrefix");
+        Objects.requireNonNull(nbtBytes, "nbtBytes");
+        if (nbtBytes.length == 0) return this;
+        boolean[] matching = null;
+        for (int i = 0; i < palette.length; i++) {
+            if (palette[i].startsWith(statePrefix)) {
+                if (matching == null) matching = new boolean[palette.length];
+                matching[i] = true;
+            }
+        }
+        if (matching == null) return this;
+        Int2ObjectOpenHashMap<byte[]> nextBe = blockEntities != null
+                ? new Int2ObjectOpenHashMap<>(blockEntities) : new Int2ObjectOpenHashMap<>(4);
+        byte[] copy = nbtBytes.clone();
+        for (int i = 0; i < indices.length; i++) {
+            if (matching[indices[i]]) nextBe.put(i, copy);
+        }
+        return new ChunkTemplate(bounds, palette, indices, nextBe);
     }
 
-    BlockEditBatch toEditBatch(
-            int anchorX, int anchorY, int anchorZ, StructureRotation rotation, boolean skipAir,
-            Function<String, BlockData> parser
+    /** Appends all voxels directly into {@code batch} reusing a shared {@code BlockData} cache across columns. */
+    public void appendToBatch(
+            BlockEditBatch.Builder batch, int baseX, int baseY, int baseZ,
+            boolean skipAir, Map<String, BlockData> sharedCache
     ) {
-        Objects.requireNonNull(rotation, "rotation");
-        ChunkTemplate oriented = rotation == StructureRotation.NONE
-                ? this : rotate(rotation, (s, r) -> s);
-        BlockData[] resolved = resolvePalette(oriented.palette, rotation, skipAir, parser);
-        BlockEditBatch.Builder batch = BlockEditBatch.builder();
-        int baseX = anchorX - oriented.originX();
-        int baseY = anchorY - oriented.originY();
-        int baseZ = anchorZ - oriented.originZ();
+        appendToBatch(batch, baseX, baseY, baseZ, skipAir, sharedCache, Bukkit::createBlockData);
+    }
+
+    void appendToBatch(
+            BlockEditBatch.Builder batch, int baseX, int baseY, int baseZ,
+            boolean skipAir, Map<String, BlockData> sharedCache, Function<String, BlockData> resolver
+    ) {
+        Objects.requireNonNull(batch, "batch");
+        Objects.requireNonNull(sharedCache, "sharedCache");
+        Objects.requireNonNull(resolver, "resolver");
+        BlockData[] resolved = new BlockData[palette.length];
+        for (int i = 0; i < palette.length; i++) {
+            String state = palette[i];
+            if (!skipAir || !isAirState(state)) {
+                resolved[i] = sharedCache.computeIfAbsent(state, resolver);
+            }
+        }
         int idx = 0;
-        for (int y = 0; y < oriented.sizeY(); y++) {
-            for (int z = 0; z < oriented.sizeZ(); z++) {
-                for (int x = 0; x < oriented.sizeX(); x++) {
-                    BlockData data = resolved[oriented.indices[idx]];
+        for (int y = 0; y < bounds.sizeY(); y++) {
+            for (int z = 0; z < bounds.sizeZ(); z++) {
+                for (int x = 0; x < bounds.sizeX(); x++) {
+                    BlockData data = resolved[indices[idx]];
                     if (data != null) {
-                        byte[] nbt = oriented.blockEntities != null ? oriented.blockEntities.get(idx) : null;
+                        byte[] nbt = blockEntities != null ? blockEntities.get(idx) : null;
                         batch.set(baseX + x, baseY + y, baseZ + z, data, nbt);
                     }
                     idx++;
                 }
             }
         }
-        return batch.build();
+    }
+
+    /** Compiles this template (with native {@link BlockData#rotate} directional rotation) into a {@link BlockEditBatch}. */
+    public BlockEditBatch toEditBatch(
+            int anchorX, int anchorY, int anchorZ, StructureRotation rotation, boolean skipAir
+    ) {
+        return toEditBatch(anchorX, anchorY, anchorZ, rotation, skipAir, null);
+    }
+
+    BlockEditBatch toEditBatch(
+            int anchorX, int anchorY, int anchorZ, StructureRotation rotation, boolean skipAir,
+            @Nullable Function<String, BlockData> parser
+    ) {
+        Objects.requireNonNull(rotation, "rotation");
+        BlockData[] resolved = resolveCachedOrFresh(rotation, skipAir, parser);
+        BlockEditBatch.Builder batch = BlockEditBatch.builder();
+        int sx = bounds.sizeX(), sy = bounds.sizeY(), sz = bounds.sizeZ();
+        int ox = rotX(rotation, bounds.originX(), bounds.originZ(), sx, sz);
+        int oz = rotZ(rotation, bounds.originX(), bounds.originZ(), sx, sz);
+        int baseX = anchorX - ox, baseY = anchorY - bounds.originY(), baseZ = anchorZ - oz;
+        int idx = 0;
+        for (int y = 0; y < sy; y++) {
+            for (int z = 0; z < sz; z++) {
+                for (int x = 0; x < sx; x++) {
+                    BlockData data = resolved[indices[idx]];
+                    if (data != null) {
+                        int wx = baseX + rotX(rotation, x, z, sx, sz);
+                        int wz = baseZ + rotZ(rotation, x, z, sx, sz);
+                        byte[] nbt = blockEntities != null ? blockEntities.get(idx) : null;
+                        batch.set(wx, baseY + y, wz, data, nbt);
+                    }
+                    idx++;
+                }
+            }
+        }
+        return batch.buildOnce();
+    }
+
+    private BlockData[] resolveCachedOrFresh(
+            StructureRotation rotation, boolean skipAir, @Nullable Function<String, BlockData> parser
+    ) {
+        if (parser == null && rotation == StructureRotation.NONE && skipAir) {
+            BlockData[] cached = cachedNonePalette;
+            if (cached != null) return cached;
+            BlockData[] built = resolvePalette(palette, rotation, true, Bukkit::createBlockData);
+            cachedNonePalette = built;
+            return built;
+        }
+        return resolvePalette(palette, rotation, skipAir, parser != null ? parser : Bukkit::createBlockData);
     }
 
     public byte[] toLz4Bytes() throws IOException { return ChunkTemplateCodec.encodeLz4(this); }

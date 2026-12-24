@@ -58,6 +58,12 @@ final class PlayerChunkIndex {
     /** Iterates every tracked player within horizontal Euclidean {@code radiusBlocks} of {@code (x, z)}. */
     @HotPath
     void forEachInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<UUID> visitor) {
+        forEachRecordInRadius(worldId, x, z, radiusBlocks, rec -> visitor.accept(rec.playerId));
+    }
+
+    /** Iterates matching {@link PlayerSpatialRecord} entries directly without secondary map lookups. */
+    @HotPath
+    void forEachRecordInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<PlayerSpatialRecord> visitor) {
         if (radiusBlocks < 0.0D) return;
         ChunkBucketGrid.WorldBuckets<PlayerSpatialRecord> world = grid.world(worldId);
         if (world == null || world.isEmpty()) return;
@@ -98,18 +104,12 @@ final class PlayerChunkIndex {
     }
 
     private static void visitBucket(
-            Set<PlayerSpatialRecord> bucket, UUID worldId, double x, double z, double radiusSq, Consumer<UUID> visitor
+            Set<PlayerSpatialRecord> bucket, UUID worldId, double x, double z, double radiusSq, Consumer<PlayerSpatialRecord> visitor
     ) {
         for (PlayerSpatialRecord rec : bucket) {
             if (rec.disconnected || !worldId.equals(rec.worldId)) continue;
-            double px = rec.resolveX(rec.player);
-            double pz = rec.resolveZ(rec.player);
-            if (Double.isNaN(px) || Double.isNaN(pz)) continue;
-            double dx = px - x;
-            double dz = pz - z;
-            if (dx * dx + dz * dz <= radiusSq) {
-                visitor.accept(rec.playerId);
-            }
+            double distSq = rec.distanceSquared2D(x, z, rec.player);
+            if (distSq <= radiusSq) visitor.accept(rec);
         }
     }
 }

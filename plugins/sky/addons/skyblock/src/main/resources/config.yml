@@ -1,0 +1,43 @@
+# AetherSky-Skyblock configuration (supports /asky reload via ConfigHandle)
+
+# Classic 3D island grid layout (spacing is locked once the first island is created).
+grid:
+  spacing: 32
+  initial: 3
+  maximum: 25
+  base-y: 80
+
+# Configured sky dimensions.
+dimensions:
+  - name: sky_islands
+    environment: NORMAL
+    biome: PLAINS
+  - name: sky_nether
+    environment: NETHER
+    biome: NETHER_WASTES
+  - name: sky_end
+    environment: THE_END
+    biome: THE_END
+
+# Default blueprint display, pricing, and icon.
+blueprint:
+  title-key: addons.classic
+  description-key: addons.classic-desc
+  icon: GRASS_BLOCK
+  price-minor: 0
+  currency: coins
+
+# Starter chest contents for newly generated Overworld classic islands.
+starter-chest:
+  - { slot: 0, item: "minecraft:ice", amount: 1 }
+  - { slot: 1, item: "minecraft:lava_bucket", amount: 1 }
+  - { slot: 2, item: "minecraft:wheat_seeds", amount: 1 }
+  - { slot: 3, item: "minecraft:oak_sapling", amount: 1 }
+  - { slot: 4, item: "minecraft:ice", amount: 1 }
+  - { slot: 5, item: "minecraft:melon_slice", amount: 1 }
+
+# Allow players in Survival to reclaim Overworld obsidian into a lava bucket (nether portals excluded).
+lava-reclaim: true
+
+# Show a temporary welcome hologram above newly created or reset islands.
+welcome-hologram: true

@@ -1,10 +1,11 @@
 package com.aether.sky.app;
 
-import com.aether.sky.api.SkyProblem;
 import com.aether.core.math.UnitParser;
+import com.aether.gameplay.permission.PermissionService;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.Island;
-import com.aether.sky.api.SkyChangeEvent.Kind;
+import com.aether.sky.api.SkyEvents.Changed.Kind;
+import com.aether.sky.api.SkyProblem;
 import com.aether.sky.domain.CoopExpirations.Grant;
 import com.aether.sky.domain.RoleLadder;
 import com.aether.sky.domain.TriStateBitSet;
@@ -19,38 +20,53 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
 
 final class SkyTeams implements Listener {
     private record Invitation(UUID sender, long until) {}
+    private enum Action { KICK, BAN, UNBAN, UNCOOP, COOP, EXPEL, TRANSFER, ROLE }
+
     private final Cache<UUID, ConcurrentHashMap<UUID, Invitation>> invitations =
             Caffeine.newBuilder().maximumSize(10_000).expireAfterAccess(Duration.ofMinutes(5)).build();
     private final Set<UUID> chatting = ConcurrentHashMap.newKeySet();
     private final Set<UUID> spying = ConcurrentHashMap.newKeySet();
     private final SkyRuntime sky;
+    private final PermissionService permissions;
 
-    SkyTeams(SkyRuntime sky) { this.sky = sky; }
+    SkyTeams(SkyRuntime sky) {
+        this.sky = sky;
+        permissions = sky.plugin.get(PermissionService.class);
+    }
 
     void install(SkyCommands cmd) {
-        cmd.player("invite", this::invite);
+        cmd.player("invite", this::invite, p -> onlineNames(p));
         cmd.player("accept", (p, arg) -> answer(p, arg, true));
         cmd.player("deny", (p, arg) -> answer(p, arg, false));
-        cmd.player("visit", this::visit);
+        cmd.player("visit", this::visit, p -> onlineNames(p));
         cmd.player("leave", this::leave);
         cmd.player("chat", this::chat);
-        cmd.admin("spy", (p, arg) -> {
-            if (!p.hasPermission("aethersky.spy")) throw new SkyProblem("errors.command");
+        cmd.admin("spy", (sender, arg) -> {
+            if (!(sender instanceof Player p) || !p.hasPermission("aethersky.spy")) throw new SkyProblem("errors.command");
             if (!spying.add(p.getUniqueId())) spying.remove(p.getUniqueId());
-            p.sendMessage(sky.text(p, "spy", sky.text(p, spying.contains(p.getUniqueId()) ? "yes" : "no")));
+            p.sendMessage(sky.message(p, "spy", sky.text(p, spying.contains(p.getUniqueId()) ? "yes" : "no")));
         });
         for (String action : List.of("kick", "ban", "unban", "coop", "uncoop", "expel", "transfer", "role")) {
-            cmd.player(action, (p, arg) -> target(p, action, arg));
+            cmd.player(action, (p, arg) -> target(p, action, arg), p -> onlineNames(p));
         }
+    }
+
+    private List<String> onlineNames(Player viewer) {
+        var visible = sky.plugin.get(PlayerVisibilityService.class);
+        return sky.presence.players().stream()
+                .filter(p -> !p.equals(viewer) && visible.canSee(viewer, p))
+                .map(Player::getName).toList();
     }
 
     void invite(Player actor, String name) {
@@ -63,21 +79,22 @@ final class SkyTeams implements Listener {
         UUID target = player.getUniqueId(), sender = actor.getUniqueId();
         IslandData d = sky.commands.require(actor, "invite");
         if (sky.member(target) != null || d.bans.contains(target)) throw new SkyProblem("errors.invite-blocked");
-        var inbox = invitations.get(target, ignored -> new ConcurrentHashMap<>());
-        inbox.put(d.id, new Invitation(sender, System.currentTimeMillis() + 300_000));
-        sky.plugin.scheduler().runAsyncDelayed(300_001, () -> sky.presence.refresh(d.id));
+        long ttlMs = sky.config.limits().inviteSeconds() * 1000L;
+        invitations.get(target, ignored -> new ConcurrentHashMap<>()).put(d.id, new Invitation(sender, System.currentTimeMillis() + ttlMs));
+        sky.plugin.scheduler().runAsyncDelayed(ttlMs + 500, () -> sky.presence.refresh(d.id));
         String id = d.id.toString();
-        player.sendMessage(Component.text(sky.text(player, "invite", actor.getName(), d.name))
-                .append(sky.commands.link(player, sky.text(player, "accept"), "accept", id)).append(sky.commands.link(player, sky.text(player, "deny"), "deny", id))
+        player.sendMessage(sky.message(player, "invite", actor.getName(), d.name)
+                .append(sky.commands.link(player, sky.text(player, "accept"), "accept", id))
+                .append(sky.commands.link(player, sky.text(player, "deny"), "deny", id))
                 .append(sky.commands.link(player, sky.text(player, "tour"), "visit", id)));
-        actor.sendMessage(sky.text(actor, "sent"));
+        actor.sendMessage(sky.message(actor, "sent"));
     }
 
     boolean invited(IslandData data, UUID target) {
         var inbox = invitations.getIfPresent(target);
         var invite = inbox == null ? null : inbox.get(data.id);
-        return invite != null && invite.until > System.currentTimeMillis() && data.members.containsKey(invite.sender)
-                && sky.flags.allowed(data, invite.sender, "invite");
+        return invite != null && invite.until > System.currentTimeMillis()
+                && data.members.containsKey(invite.sender) && sky.flags.allowed(data, invite.sender, "invite");
     }
 
     List<UUID> inbox(UUID id) {
@@ -95,14 +112,19 @@ final class SkyTeams implements Listener {
             sky.menus.open(player, "inbox");
             return;
         }
-        UUID id = key.isBlank() ? options.getFirst() : UUID.fromString(key);
+        UUID id;
+        try {
+            id = key.isBlank() ? options.getFirst() : UUID.fromString(key);
+        } catch (IllegalArgumentException ex) {
+            throw new SkyProblem("errors.invalid");
+        }
         var inbox = invitations.getIfPresent(actor);
         var invite = inbox == null ? null : inbox.get(id);
         if (invite == null || invite.until < System.currentTimeMillis()) throw new SkyProblem("errors.expired");
         if (!accept) {
             inbox.remove(id, invite);
             sky.presence.refresh(id);
-            player.sendMessage(sky.text(player, "declined"));
+            player.sendMessage(sky.message(player, "declined"));
             return;
         }
         join(player, id);
@@ -111,10 +133,8 @@ final class SkyTeams implements Listener {
     private void join(Player player, UUID id) {
         UUID actor = player.getUniqueId();
         sky.commands.done(player, sky.repo.players.run(actor, () -> sky.repo.edit(id, actor, Kind.TEAM, d -> {
-            if (sky.member(actor) != null || d.bans.contains(actor) || !invited(d, actor)) {
-                throw new SkyProblem("errors.join");
-            }
-            if (d.members.size() >= sky.cap(d.view(), "members", 4)) throw new SkyProblem("errors.full");
+            if (sky.member(actor) != null || d.bans.contains(actor) || !invited(d, actor)) throw new SkyProblem("errors.join");
+            if (d.members.size() >= sky.cap(d.view(), "members", sky.config.limits().defaultMembers())) throw new SkyProblem("errors.full");
             d.coops.remove(actor);
             d.members.put(actor, new IslandData.Member("member", TriStateBitSet.EMPTY));
         })).thenAccept(data -> {
@@ -135,22 +155,28 @@ final class SkyTeams implements Listener {
             return sky.repo.load(island.id());
         }).thenCompose(data -> sky.lifecycle.home(player, data, "", true)).whenComplete((ok, ex) -> {
             if (ex != null) sky.commands.failure(player, ex);
-            else if (!ok) player.sendMessage(sky.text(player, "cancelled"));
+            else if (!ok) player.sendMessage(sky.message(player, "cancelled"));
         });
     }
 
     private void leave(Player player, String arg) {
-        if (!sky.commands.confirm(player, "leave", arg, sky.text(player, "leave"))) return;
-        var id = player.getUniqueId();
-        Island island = sky.commands.island(player);
-        sky.commands.done(player, sky.repo.edit(island.id(), id, Kind.TEAM, d -> {
-            if (id.equals(d.owner)) throw new SkyProblem("errors.leave");
-            d.members.remove(id);
-        }).thenCompose(d -> sky.presence.evict(player, island.id())));
+        UUID id = player.getUniqueId();
+        IslandData data = sky.commands.require(player, "");
+        if (id.equals(data.owner)) throw new SkyProblem("errors.leave");
+        sky.commands.confirm(player, sky.text(player, "leave"), data.name, () ->
+                sky.commands.done(player, sky.repo.edit(data.id, id, Kind.TEAM, d -> {
+                    if (id.equals(d.owner)) throw new SkyProblem("errors.leave");
+                    d.members.remove(id);
+                }).thenCompose(d -> sky.presence.evict(player, data.id))));
     }
 
+    private static final java.util.regex.Pattern UUID_TEXT =
+            java.util.regex.Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+
     CompletableFuture<UUID> resolve(String name) {
-        if (name.length() == 36) return CompletableFuture.completedFuture(UUID.fromString(name));
+        if (UUID_TEXT.matcher(name).matches()) {
+            return CompletableFuture.completedFuture(UUID.fromString(name));
+        }
         Player online = Bukkit.getPlayerExact(name);
         if (online != null) return CompletableFuture.completedFuture(online.getUniqueId());
         return sky.players.byName(name).thenApply(id -> {
@@ -163,30 +189,28 @@ final class SkyTeams implements Listener {
         String key = requiredFlag(action);
         var data = sky.commands.require(p, key);
         if (arg.isBlank()) {
-            if (action.equals("coop")) sky.menus.open(p, "coop", java.util.Map.of("target", ""));
+            if ("coop".equals(action)) sky.menus.open(p, "coop", Map.of("target", ""));
             else sky.menus.pick(p, action, data);
             return;
         }
         String[] parts = arg.split(" +");
-        if (action.equals("role") && parts.length > 2) throw new SkyProblem("errors.invalid");
-        if (action.equals("role") && parts.length == 1) {
-            var resolved = resolve(parts[0]);
-            UUID known = resolved.getNow(null);
-            if (known != null) {
-                sky.menus.roles(p, known, data);
-                return;
-            }
-            resolved.thenCompose(target -> sky.plugin.scheduler().supplyOnEntity(p, () -> {
+        if ("role".equals(action) && parts.length > 2) throw new SkyProblem("errors.invalid");
+        if ("role".equals(action) && parts.length == 1) {
+            var guard = sky.menus.beginAsyncTransition(p.getUniqueId());
+            resolve(parts[0]).thenCompose(target -> sky.plugin.scheduler().supplyOnEntity(p, () -> {
                 sky.menus.roles(p, target, sky.commands.require(p, key));
                 return (Void) null;
-            })).exceptionally(ex -> sky.commands.failure(p, ex));
+            })).whenComplete((v, ex) -> {
+                guard.close();
+                if (ex != null) sky.commands.failure(p, ex);
+            });
             return;
         }
-        applyChange(p, action, arg, parts, key, data);
+        applyChange(p, action, parts, key, data);
     }
 
     private static String requiredFlag(String action) {
-        return switch (Action.valueOf(action.toUpperCase(java.util.Locale.ROOT))) {
+        return switch (Action.valueOf(action.toUpperCase(Locale.ROOT))) {
             case TRANSFER, ROLE -> "role";
             case UNBAN -> "ban";
             case UNCOOP -> "coop";
@@ -194,39 +218,71 @@ final class SkyTeams implements Listener {
         };
     }
 
-    private void applyChange(Player p, String action, String arg, String[] parts, String key, IslandData data) {
-        if ((action.equals("transfer") || action.equals("kick")) &&
-                !sky.commands.confirm(p, action + " " + parts[0], arg, sky.text(p, action))) return;
+    private void applyChange(Player p, String action, String[] parts, String key, IslandData data) {
         UUID actor = p.getUniqueId();
-        sky.commands.done(p, resolve(parts[0]).thenCompose(id -> {
+        resolve(parts[0]).thenAccept(id -> sky.plugin.scheduler().runOnEntity(p, () -> {
             if (id.equals(actor)) throw new SkyProblem("errors.self");
-            Kind kind = action.equals("transfer") ? Kind.TRANSFER : Kind.TEAM;
-            return sky.repo.edit(data.id, actor, kind, d -> {
-                if (!d.members.containsKey(actor) || !sky.flags.allowed(d, actor, key)) throw new SkyProblem("errors.access");
-                change(action, parts, actor, id, d);
-            }).thenCompose(d -> finishChange(action, id, d));
-        }));
+            if ("expel".equals(action)) {
+                expelOnly(p, actor, id, data);
+                return;
+            }
+            validatePreview(action, parts, actor, id, data);
+            Runnable commit = () -> executeChange(p, action, parts, key, actor, id, data.id);
+            if ("transfer".equals(action) || "kick".equals(action) || "ban".equals(action)) {
+                sky.commands.confirm(p, sky.text(p, action), playerName(id), commit);
+            } else {
+                commit.run();
+            }
+        }, null)).exceptionally(ex -> sky.commands.failure(p, ex));
+    }
+
+    private void expelOnly(Player p, UUID actor, UUID id, IslandData data) {
+        if (data.members.containsKey(id)) throw new SkyProblem("errors.visitor");
+        PermissionActions.checkLadder(RoleLadder.checkSuperior(data.priority(actor), data.priority(id)));
+        Player target = Bukkit.getPlayer(id);
+        if (target == null) throw new SkyProblem("errors.online");
+        sky.commands.done(p, sky.presence.evict(target, data.id));
+    }
+
+    private static void validatePreview(String action, String[] parts, UUID actor, UUID id, IslandData d) {
+        Action op = Action.valueOf(action.toUpperCase(Locale.ROOT));
+        if (op == Action.KICK && !d.members.containsKey(id)) throw new SkyProblem("errors.outsider");
+        if (op == Action.TRANSFER && (!d.owner.equals(actor) || !d.members.containsKey(id))) throw new SkyProblem("errors.transfer");
+        if (op != Action.ROLE && op != Action.COOP) {
+            PermissionActions.checkLadder(RoleLadder.checkSuperior(d.priority(actor), d.priority(id)));
+        }
+    }
+
+    private void executeChange(Player p, String action, String[] parts, String key, UUID actor, UUID id, UUID islandId) {
+        Kind kind = "transfer".equals(action) ? Kind.TRANSFER : Kind.TEAM;
+        sky.commands.done(p, sky.repo.edit(islandId, actor, kind, d -> {
+            if (!d.members.containsKey(actor) || !sky.flags.allowed(d, actor, key)) throw new SkyProblem("errors.access");
+            change(action, parts, actor, id, d, sky.config.limits().maxCoopDays());
+        }).thenCompose(d -> finishChange(action, id, d)));
     }
 
     private CompletableFuture<Void> finishChange(String action, UUID target, IslandData d) {
         sky.notifyPlayer(target, "updated", d.name, action);
         Player player = Bukkit.getPlayer(target);
-        if (action.equals("expel") || action.equals("kick") || action.equals("ban") || !d.mayEnter(target)) {
+        if ("kick".equals(action) || "ban".equals(action) || !d.mayEnter(target)) {
             var inbox = invitations.getIfPresent(target);
             if (inbox != null) inbox.remove(d.id);
             if (player != null) return sky.presence.evict(player, d.id);
-            return sky.players.store.mutateAsync(target, "", data -> data.removed(d.id.toString(), action.equals("kick"))).thenApply(v -> null);
+            String fallback = sky.players.cachedName(target);
+            return sky.players.store.mutateAsync(target, fallback == null ? "" : fallback,
+                            data -> data.removed(d.id.toString(), "kick".equals(action)))
+                    .thenApply(v -> null);
         }
         return CompletableFuture.completedFuture(null);
     }
 
-    private static void change(String action, String[] args, UUID actor, UUID id, IslandData d) {
-        Action operation = Action.valueOf(action.toUpperCase(java.util.Locale.ROOT));
-        if (operation != Action.ROLE && operation != Action.COOP) RoleLadder.requireSuperior(d.priority(actor), d.priority(id), 0);
+    private static void change(String action, String[] args, UUID actor, UUID id, IslandData d, int maxCoopDays) {
+        Action operation = Action.valueOf(action.toUpperCase(Locale.ROOT));
+        if (operation != Action.ROLE && operation != Action.COOP) {
+            PermissionActions.checkLadder(RoleLadder.checkSuperior(d.priority(actor), d.priority(id)));
+        }
         switch (operation) {
-            case KICK -> {
-                if (d.members.remove(id) == null) throw new SkyProblem("errors.outsider");
-            }
+            case KICK -> { if (d.members.remove(id) == null) throw new SkyProblem("errors.outsider"); }
             case BAN -> {
                 d.coops.remove(id);
                 d.members.remove(id);
@@ -234,10 +290,8 @@ final class SkyTeams implements Listener {
             }
             case UNBAN -> d.bans.remove(id);
             case UNCOOP -> d.coops.remove(id);
-            case COOP -> grant(args, actor, id, d);
-            case EXPEL -> {
-                if (d.members.containsKey(id)) throw new SkyProblem("errors.visitor");
-            }
+            case COOP -> grant(args, actor, id, d, maxCoopDays);
+            case EXPEL -> { if (d.members.containsKey(id)) throw new SkyProblem("errors.visitor"); }
             case TRANSFER -> {
                 if (!d.owner.equals(actor) || !d.members.containsKey(id)) throw new SkyProblem("errors.transfer");
                 d.owner = id;
@@ -248,22 +302,20 @@ final class SkyTeams implements Listener {
         }
     }
 
-    private enum Action { KICK, BAN, UNBAN, UNCOOP, COOP, EXPEL, TRANSFER, ROLE }
-
     private static void assign(String role, UUID actor, UUID id, IslandData d) {
         var member = d.members.get(id);
         if (member == null || !d.roles.containsKey(role)) throw new SkyProblem("errors.role-member");
-        RoleLadder.requireSuperior(d.priority(actor), d.priority(id), d.roles.get(role).priority());
+        PermissionActions.checkLadder(RoleLadder.checkSuperior(d.priority(actor), d.priority(id), d.roles.get(role).priority()));
         d.members.put(id, new IslandData.Member(role, member.bits()));
     }
 
-    private static void grant(String[] args, UUID actor, UUID id, IslandData d) {
+    private static void grant(String[] args, UUID actor, UUID id, IslandData d, int maxCoopDays) {
         if (d.members.containsKey(id) || d.bans.contains(id)) throw new SkyProblem("errors.coop");
         long ms = UnitParser.parseDuration(args.length > 1 ? args[1] : "30m").toMillis();
-        if (ms < 1000 || ms > 30L * 86_400_000) throw new SkyProblem("errors.duration");
+        if (ms < 1000L || ms > maxCoopDays * 86_400_000L) throw new SkyProblem("errors.duration");
         String role = args.length > 3 ? args[3] : "coop";
         if (!d.roles.containsKey(role)) throw new SkyProblem("errors.role");
-        RoleLadder.requireSuperior(d.priority(actor), d.priority(id), d.roles.get(role).priority());
+        PermissionActions.checkLadder(RoleLadder.checkSuperior(d.priority(actor), d.priority(id), d.roles.get(role).priority()));
         d.coops.put(id, new IslandData.Coop(System.currentTimeMillis() + ms, args.length > 2 && Boolean.parseBoolean(args[2]), role));
     }
 
@@ -272,25 +324,31 @@ final class SkyTeams implements Listener {
         for (Grant grant : sky.repo.expires.expiring(now, 60_000)) {
             Island island = sky.island(grant.island());
             if (island == null) continue;
-            var owner = Bukkit.getPlayer(island.owner());
-            if (owner == null) continue;
-            var message = Component.text(sky.text(owner, "expiring", playerName(grant.player())))
-                    .append(sky.commands.link(owner, sky.text(owner, "renew"), "coop", grant.player() + " 30m"));
+            Player owner = Bukkit.getPlayer(island.owner());
+            IslandData data = sky.repo.cached(island.id());
+            if (owner == null || data == null) continue;
+            IslandData.Coop current = data.coops.get(grant.player());
+            String renewArgs = grant.player() + " 30m " + (current != null && current.logout()) + " "
+                    + (current == null ? "coop" : current.role());
+            Component message = sky.message(owner, "expiring", playerName(grant.player()))
+                    .append(sky.commands.link(owner, sky.text(owner, "renew"), "coop", renewArgs));
             Player target = Bukkit.getPlayer(grant.player());
             if (target != null) message = message.append(sky.commands.link(owner, sky.text(owner, "permanent"), "invite", target.getName()));
             owner.sendMessage(message);
         }
-        for (Grant grant : sky.repo.expires.due(now)) revoke(grant);
+        for (Grant grant : sky.repo.expires.due(now)) revoke(grant, 0);
     }
 
-    private void revoke(Grant grant) {
-        if (sky.island(grant.island()) == null) return;
+    private void revoke(Grant grant, int attempt) {
+        if (sky.island(grant.island()) == null || attempt > 5) return;
         sky.repo.edit(grant.island(), null, Kind.TEAM, data -> {
             var current = data.coops.get(grant.player());
             if (current != null && current.expires() == grant.expiresAt()) data.coops.remove(grant.player());
         }).whenComplete((data, error) -> {
-            if (error != null) sky.plugin.scheduler().runAsyncDelayed(1000, () -> revoke(grant));
-            else if (!data.coops.containsKey(grant.player())) {
+            if (error != null) {
+                long delayMs = 1000L << Math.min(attempt, 4);
+                sky.plugin.scheduler().runAsyncDelayed(delayMs, () -> revoke(grant, attempt + 1));
+            } else if (!data.coops.containsKey(grant.player())) {
                 sky.notifyPlayer(grant.player(), "expired", data.name);
                 sky.presence.refresh(data.id);
             }
@@ -298,9 +356,10 @@ final class SkyTeams implements Listener {
     }
 
     String playerName(UUID id) {
-        var player = Bukkit.getPlayer(id);
-        var cached = sky.players.store.getCached(id);
-        return player != null ? player.getName() : cached != null ? cached.name() : id.toString();
+        Player player = Bukkit.getPlayer(id);
+        if (player != null) return player.getName();
+        String cached = sky.players.cachedName(id);
+        return cached != null ? cached : id.toString().substring(0, 8);
     }
 
     private void chat(Player player, String text) {
@@ -308,23 +367,26 @@ final class SkyTeams implements Listener {
         sky.commands.island(player);
         if (text.isBlank()) {
             if (!chatting.add(player.getUniqueId())) chatting.remove(player.getUniqueId());
-            player.sendMessage(sky.text(player, "team-chat", sky.text(player, chatting.contains(player.getUniqueId()) ? "yes" : "no")));
+            player.sendMessage(sky.message(player, "team-chat", sky.text(player, chatting.contains(player.getUniqueId()) ? "yes" : "no")));
         } else send(player, Component.text(text));
     }
 
     private void send(Player player, Component message) {
-        var island = sky.member(player.getUniqueId());
+        Island island = sky.member(player.getUniqueId());
         if (island == null) return;
-        Set<UUID> recipients = new java.util.HashSet<>(sky.members(island.id()));
+        Set<UUID> recipients = new HashSet<>(sky.members(island.id()));
         for (UUID id : spying) {
             Player observer = Bukkit.getPlayer(id);
-            if (observer != null && observer.hasPermission("aethersky.spy") && observer.hasPermission("aethersky.admin")) recipients.add(id);
+            if (observer != null && permissions.hasPermission(observer, "aethersky.spy")
+                    && permissions.hasPermission(observer, "aethersky.admin")) {
+                recipients.add(id);
+            }
         }
         for (UUID id : recipients) {
             Player receiver = Bukkit.getPlayer(id);
             if (receiver == null) continue;
             String label = sky.text(receiver, "team");
-            receiver.sendMessage(Component.text(sky.text(receiver, "chat", label, island.name(), player.getName())).append(message));
+            receiver.sendMessage(sky.message(receiver, "chat", label, island.name(), player.getName()).append(message));
         }
     }
 
@@ -337,9 +399,9 @@ final class SkyTeams implements Listener {
 
     @EventHandler
     public void quit(PlayerQuitEvent event) {
-        var id = event.getPlayer().getUniqueId();
+        UUID id = event.getPlayer().getUniqueId();
         chatting.remove(id);
         spying.remove(id);
-        if (sky.ready()) sky.repo.expires.logout(id).forEach(this::revoke);
+        if (sky.ready()) sky.repo.expires.logout(id).forEach(g -> revoke(g, 0));
     }
 }

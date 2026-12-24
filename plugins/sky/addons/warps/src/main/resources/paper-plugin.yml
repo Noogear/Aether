@@ -1,5 +1,7 @@
 name: AetherSky-Warps
 version: '${version}'
+description: Island warp plaza, forms, favorites, and verified signs
+authors: [Aether]
 main: com.aether.sky.addon.warps.WarpsPlugin
 api-version: '26.3'
 folia-supported: true

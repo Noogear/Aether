@@ -10,30 +10,63 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ChunkTemplateImportersTest {
     @TempDir Path directory;
 
-    @Test void spongeCacheAndInvalidPalette() throws IOException {
+    @Test void spongeOriginNonContiguousPaletteAndPureRead() throws IOException {
         CompoundTag data = new CompoundTag();
         data.putInt("Version", 2);
-        for (String key : new String[]{"Width", "Height", "Length"}) data.putShort(key, (short) 1);
+        data.putShort("Width", (short) 3);
+        data.putShort("Height", (short) 2);
+        data.putShort("Length", (short) 3);
+        data.putIntArray("Offset", new int[]{9999, 64, -8888});
         CompoundTag palette = new CompoundTag();
-        palette.putInt("minecraft:bedrock", 0);
+        palette.putInt("minecraft:air", 0);
+        palette.putInt("minecraft:bedrock", 7);
         data.put("Palette", palette);
-        data.putByteArray("BlockData", new byte[]{0});
+        byte[] blocks = new byte[18];
+        blocks[4] = 7;
+        data.putByteArray("BlockData", blocks);
         Path file = directory.resolve("island.schem");
         NbtIo.writeCompressed(data, file);
-        assertEquals("minecraft:bedrock", ChunkTemplateImporters.read(file).stateAt(0, 0, 0));
-        assertTrue(Files.isRegularFile(directory.resolve("island.schem.aeth")));
-        assertEquals("minecraft:bedrock", ChunkTemplateImporters.read(file).stateAt(0, 0, 0));
+        var loaded = ChunkTemplateImporters.read(file);
+        assertEquals("minecraft:bedrock", loaded.stateAt(1, 0, 1));
+        assertEquals(1, loaded.originX());
+        assertEquals(0, loaded.originY());
+        assertEquals(1, loaded.originZ());
+        assertFalse(Files.exists(directory.resolve("island.schem.aeth")));
+
+        CompoundTag meta = new CompoundTag();
+        meta.putInt("WEOffsetX", -2);
+        meta.putInt("WEOffsetY", -1);
+        meta.putInt("WEOffsetZ", 0);
+        data.put("Metadata", meta);
+        NbtIo.writeCompressed(data, file);
+        var withMeta = ChunkTemplateImporters.read(file);
+        assertEquals(2, withMeta.originX());
+        assertEquals(1, withMeta.originY());
+        assertEquals(0, withMeta.originZ());
+
         data.putByteArray("BlockData", new byte[]{1});
         Path invalid = directory.resolve("bad.schem");
         NbtIo.writeCompressed(data, invalid);
         assertThrows(IOException.class, () -> ChunkTemplateImporters.read(invalid));
-        assertFalse(Files.exists(directory.resolve("bad.schem.aeth")));
+    }
+
+    @Test void chestEncodesExplicitSlotsAndCounts() {
+        byte[] encoded = ChunkTemplateImporters.chest(List.of(
+                new ChunkTemplateImporters.SlotItem(0, "minecraft:ice", 2),
+                new ChunkTemplateImporters.SlotItem(4, "minecraft:lava_bucket", 1)
+        ));
+        assertTrue(encoded.length > 0);
+        assertThrows(IllegalArgumentException.class, () -> ChunkTemplateImporters.chest(List.of(
+                new ChunkTemplateImporters.SlotItem(0, "minecraft:ice", 1),
+                new ChunkTemplateImporters.SlotItem(0, "minecraft:sand", 1)
+        )));
     }
 
     @Test void vanillaStructureRetainsChestData() throws IOException {

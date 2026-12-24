@@ -33,10 +33,16 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
+    private static final long ASYNC_TRANSITION_TTL_NANOS = 5_000_000_000L;
+
     private static final class PlayerNav {
         final Deque<NavFrame> stack = new ArrayDeque<>();
         int transitionDepth;
+        int asyncTransitionDepth;
+        long asyncTransitionExpiresNanos;
         long epoch;
+        volatile int cachedDepth;
+        volatile long cachedEpoch;
     }
 
     private final ConcurrentHashMap<UUID, PlayerNav> byPlayer = new ConcurrentHashMap<>();
@@ -48,10 +54,12 @@ public final class ViewNavHub implements AutoCloseable {
         Objects.requireNonNull(frame, "frame");
         PlayerNav nav = byPlayer.computeIfAbsent(playerId, ignored -> new PlayerNav());
         synchronized (nav) {
-            nav.epoch++;
+            nav.cachedEpoch = ++nav.epoch;
             while (nav.stack.size() >= MAX_DEPTH) nav.stack.removeLast();
             nav.stack.push(frame);
-            return nav.stack.size();
+            int size = nav.stack.size();
+            nav.cachedDepth = size;
+            return size;
         }
     }
 
@@ -93,21 +101,40 @@ public final class ViewNavHub implements AutoCloseable {
 
     public int depth(UUID playerId) {
         PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
-        if (nav == null) return 0;
-        synchronized (nav) { return nav.stack.size(); }
+        return nav == null ? 0 : nav.cachedDepth;
     }
 
     public boolean canGoBack(UUID playerId) { return depth(playerId) > 1; }
 
     public long epoch(UUID playerId) {
         PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
-        if (nav == null) return 0L;
-        synchronized (nav) { return nav.epoch; }
+        return nav == null ? 0L : nav.cachedEpoch;
     }
 
     public long bumpEpoch(UUID playerId) {
         PlayerNav nav = byPlayer.computeIfAbsent(Objects.requireNonNull(playerId, "playerId"), ignored -> new PlayerNav());
-        synchronized (nav) { return ++nav.epoch; }
+        synchronized (nav) {
+            long next = ++nav.epoch;
+            nav.cachedEpoch = next;
+            return next;
+        }
+    }
+
+    /** Removes the top frame only when it matches {@code expected}, preserving parent frames. */
+    public boolean popTop(UUID playerId, NavFrame expected) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(expected, "expected");
+        PlayerNav nav = byPlayer.get(playerId);
+        if (nav == null) return false;
+        synchronized (nav) {
+            if (nav.stack.peek() != expected) return false;
+            nav.stack.pop();
+            nav.cachedEpoch = ++nav.epoch;
+            int size = nav.stack.size();
+            nav.cachedDepth = size;
+            if (size == 0) byPlayer.remove(playerId, nav);
+            return true;
+        }
     }
 
     /** Pops the active frame and reopens the parent frame inside a transition guard. */
@@ -119,12 +146,14 @@ public final class ViewNavHub implements AutoCloseable {
         synchronized (nav) {
             if (nav.stack.size() <= 1) {
                 nav.stack.clear();
-                nav.epoch++;
+                nav.cachedDepth = 0;
+                nav.cachedEpoch = ++nav.epoch;
                 return false;
             }
             nav.stack.pop();
             parent = nav.stack.peek();
-            nav.epoch++;
+            nav.cachedDepth = nav.stack.size();
+            nav.cachedEpoch = ++nav.epoch;
         }
         if (parent == null) return false;
         runInTransition(playerId, parent.reopen());
@@ -144,10 +173,40 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
+    /** Begins a bounded async view transition guard (auto-expiring after 5s if leaked). */
+    public Registration beginAsyncTransition(UUID playerId) {
+        Objects.requireNonNull(playerId, "playerId");
+        PlayerNav nav = byPlayer.computeIfAbsent(playerId, ignored -> new PlayerNav());
+        synchronized (nav) {
+            nav.asyncTransitionDepth++;
+            nav.asyncTransitionExpiresNanos = System.nanoTime() + ASYNC_TRANSITION_TTL_NANOS;
+        }
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        return () -> {
+            if (!closed.compareAndSet(false, true)) return;
+            byPlayer.computeIfPresent(playerId, (k, existing) -> {
+                if (existing != nav) return existing;
+                synchronized (nav) {
+                    nav.asyncTransitionDepth = Math.max(0, nav.asyncTransitionDepth - 1);
+                    if (nav.asyncTransitionDepth == 0) nav.asyncTransitionExpiresNanos = 0L;
+                    return nav.stack.isEmpty() && nav.transitionDepth == 0 && nav.asyncTransitionDepth == 0 ? null : nav;
+                }
+            });
+        };
+    }
+
     public boolean isInTransition(UUID playerId) {
         PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
         if (nav == null) return false;
-        synchronized (nav) { return nav.transitionDepth > 0; }
+        synchronized (nav) {
+            if (nav.transitionDepth > 0) return true;
+            if (nav.asyncTransitionDepth > 0) {
+                if ((nav.asyncTransitionExpiresNanos - System.nanoTime()) > 0L) return true;
+                nav.asyncTransitionDepth = 0;
+                nav.asyncTransitionExpiresNanos = 0L;
+            }
+            return false;
+        }
     }
 
     /** Clears all navigation frames for {@code playerId}. */
@@ -156,7 +215,8 @@ public final class ViewNavHub implements AutoCloseable {
         if (nav != null) {
             synchronized (nav) {
                 nav.stack.clear();
-                nav.epoch++;
+                nav.cachedDepth = 0;
+                nav.cachedEpoch = ++nav.epoch;
             }
         }
     }

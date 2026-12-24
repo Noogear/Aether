@@ -11,34 +11,52 @@ inputs:
     display:
       label: '${ornament-text}'
       initial: '{arg.label}'
-      max-length: 96
+      max-length: 256
   skin:
     type: text
-    display:
-      label: '${ornament-skin}'
-      initial: '{arg.skin}'
-      max-length: 16
+    inputs:
+      - condition: '{arg.show_skin}'
+        display:
+          label: '${ornament-skin}'
+          initial: '{arg.skin}'
+          max-length: 16
+  target:
+    type: text
+    inputs:
+      - condition: '{arg.show_target}'
+        display:
+          label: '${ornament-target}'
+          initial: '{arg.target}'
+          max-length: 64
 buttons:
   holo:
-    display:
-      label: '${ornament-btn-holo}'
-    actions:
-      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=text skin={input.skin}'
+    buttons:
+      - condition: '{arg.allow_text}'
+        display:
+          label: '${ornament-btn-holo}'
+        actions:
+          - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=text skin={input.skin} target={input.target}'
   guide:
-    display:
-      label: '${ornament-btn-guide}'
-    actions:
-      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=intro skin={input.skin}'
+    buttons:
+      - condition: '{arg.allow_intro}'
+        display:
+          label: '${ornament-btn-guide}'
+        actions:
+          - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=intro skin={input.skin} target={input.target}'
   menu:
-    display:
-      label: '${ornament-btn-menu}'
-    actions:
-      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=menu skin={input.skin}'
+    buttons:
+      - condition: '{arg.allow_menu}'
+        display:
+          label: '${ornament-btn-menu}'
+        actions:
+          - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=menu skin={input.skin} target={input.target}'
   go:
-    display:
-      label: '${ornament-btn-go}'
-    actions:
-      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=travel skin={input.skin}'
+    buttons:
+      - condition: '{arg.allow_travel}'
+        display:
+          label: '${ornament-btn-go}'
+        actions:
+          - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=travel skin={input.skin} target={input.target}'
   move:
     buttons:
       - condition: '{arg.existing}'
@@ -47,11 +65,13 @@ buttons:
         actions:
           - 'player: is decor move {arg.id} {arg.version}'
   remove:
-    display:
-      label: '${ornament-btn-remove}'
-    actions:
-      - 'player: is decor delete {arg.id} {arg.version}'
+    buttons:
+      - condition: '{arg.existing}'
+        display:
+          label: '${ornament-btn-remove}'
+        actions:
+          - 'player: is decor delete {arg.id} {arg.version}'
 exit-action:
   display:
     label: '${ornament-cancel}'
-  actions: ['close']
+  actions: ['back']

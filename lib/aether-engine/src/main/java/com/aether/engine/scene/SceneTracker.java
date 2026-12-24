@@ -33,10 +33,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @ThreadSafe
 final class SceneTracker implements PlayerPacketObserver {
 
+    private static final double LONG_RANGE_THRESHOLD_BLOCKS = 64.0D;
+
     private final SceneDelivery delivery;
     private final SpatialTrackAccess spatial;
     private final ShardedEventLoopGroup loops;
     private final ChunkBucketGrid<ManagedScene> grid = new ChunkBucketGrid<>();
+    private final Map<UUID, Set<ManagedScene>> longRangeScenes = new ConcurrentHashMap<>();
     private final Map<UUID, SceneRadiusHistogram> worldRadii = new ConcurrentHashMap<>();
     private final Map<UUID, ViewerVisibility> viewerStates = new ConcurrentHashMap<>();
 
@@ -47,15 +50,29 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     void addScene(ManagedScene scene) {
-        worldRadii.computeIfAbsent(scene.worldId(), ignored -> new SceneRadiusHistogram())
-                .increment(SceneRadiusHistogram.chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
+        double radius = scene.viewers().viewRadiusBlocks();
+        if (radius > LONG_RANGE_THRESHOLD_BLOCKS) {
+            longRangeScenes.computeIfAbsent(scene.worldId(), ignored -> ConcurrentHashMap.newKeySet()).add(scene);
+        } else {
+            worldRadii.computeIfAbsent(scene.worldId(), ignored -> new SceneRadiusHistogram())
+                    .increment(SceneRadiusHistogram.chunkRadiusOf(radius));
+        }
         grid.add(scene.worldId(), scene.chunkKey(), scene);
     }
 
     void removeScene(ManagedScene scene) {
         grid.remove(scene.worldId(), scene.chunkKey(), scene);
+        double radius = scene.viewers().viewRadiusBlocks();
+        if (radius > LONG_RANGE_THRESHOLD_BLOCKS) {
+            Set<ManagedScene> set = longRangeScenes.get(scene.worldId());
+            if (set != null) {
+                set.remove(scene);
+                if (set.isEmpty()) longRangeScenes.remove(scene.worldId(), set);
+            }
+            return;
+        }
         SceneRadiusHistogram hist = worldRadii.get(scene.worldId());
-        if (hist != null) hist.decrement(SceneRadiusHistogram.chunkRadiusOf(scene.viewers().viewRadiusBlocks()));
+        if (hist != null) hist.decrement(SceneRadiusHistogram.chunkRadiusOf(radius));
     }
 
     void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) {
@@ -64,6 +81,7 @@ final class SceneTracker implements PlayerPacketObserver {
 
     void removeWorld(UUID worldId) {
         grid.removeWorld(worldId);
+        longRangeScenes.remove(worldId);
         worldRadii.remove(worldId);
     }
 
@@ -87,6 +105,7 @@ final class SceneTracker implements PlayerPacketObserver {
         for (ViewerVisibility state : viewerStates.values()) state.visibleScenes.clear();
         viewerStates.clear();
         grid.clear();
+        longRangeScenes.clear();
         worldRadii.clear();
     }
 
@@ -214,7 +233,31 @@ final class SceneTracker implements PlayerPacketObserver {
                 }
             }
         }
+        batch = collectLongRangeOutliers(worldId, playerId, state, player, conn, px, pz, batch);
         if (batch != null) flushClaimedBatch(playerId, state, player, conn, batch);
+    }
+
+    private SceneViewerState.@Nullable ClaimBatch collectLongRangeOutliers(
+            UUID worldId, UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
+            double px, double pz, SceneViewerState.@Nullable ClaimBatch batch
+    ) {
+        Set<ManagedScene> outliers = longRangeScenes.get(worldId);
+        if (outliers == null || outliers.isEmpty()) return batch;
+        for (ManagedScene scene : outliers) {
+            if (!isClaimableOutlier(scene, worldId, playerId, player, px, pz)) continue;
+            if (dispatchCrossShard(scene, playerId, state, false)) continue;
+            if (batch == null) batch = new SceneViewerState.ClaimBatch();
+            batch.claimLocal(scene, playerId, state.visibleScenes, player, conn);
+        }
+        return batch;
+    }
+
+    private boolean isClaimableOutlier(
+            ManagedScene scene, UUID worldId, UUID playerId, Player player, double px, double pz
+    ) {
+        return spatial.hasSentChunk(playerId, player, worldId, scene.chunkKey())
+                && !scene.viewers().contains(playerId)
+                && scene.canSeeAt(player, px, pz);
     }
 
     private SceneViewerState.@Nullable ClaimBatch collectFromBucket(

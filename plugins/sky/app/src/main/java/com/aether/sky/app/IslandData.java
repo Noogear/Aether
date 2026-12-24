@@ -3,8 +3,8 @@ package com.aether.sky.app;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.Island;
 import com.aether.sky.domain.IslandStatus;
-import com.aether.sky.domain.RoleLadder;
 import com.aether.sky.domain.TriStateBitSet;
+import com.aether.sky.domain.RoleLadder;
 import org.jspecify.annotations.Nullable;
 
 import java.util.HashMap;
@@ -38,6 +38,7 @@ final class IslandData {
     String preset = "private";
     TriStateBitSet visitors = TriStateBitSet.EMPTY;
     TriStateBitSet rules = TriStateBitSet.EMPTY;
+    private volatile @Nullable Island cachedView;
 
     IslandData(Island island, IslandStatus status, long slot, String mode, long created) {
         id = island.id();
@@ -67,7 +68,17 @@ final class IslandData {
         return next;
     }
 
-    Island view() { return new Island(id, owner, name, area, blueprint, locked, version); }
+    Island view() {
+        Island cached = cachedView;
+        if (cached != null && cached.version() == version && cached.locked() == locked
+                && cached.owner().equals(owner) && cached.name().equals(name)
+                && cached.area().equals(area) && cached.blueprint().equals(blueprint)) {
+            return cached;
+        }
+        Island built = new Island(id, owner, name, area, blueprint, locked, version);
+        cachedView = built;
+        return built;
+    }
 
     void transition(IslandStatus next) { status = status.transition(next); }
 

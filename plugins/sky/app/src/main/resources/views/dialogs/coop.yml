@@ -39,7 +39,7 @@ buttons:
     display:
       label: '${coop-grant-access}'
     actions:
-      - 'player: is coop {input.target} {input.minutes}m {input.logout} {input.role}'
+      - 'open: submit_coop target={input.target} minutes={input.minutes} logout={input.logout} role={input.role}'
   choose:
     display:
       label: '${invite-find-player}'
@@ -48,4 +48,4 @@ buttons:
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

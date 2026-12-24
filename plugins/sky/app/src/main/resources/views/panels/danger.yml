@@ -13,6 +13,10 @@ icons:
       name: ' '
       hide-tooltip: true
   'T':
+    icons:
+      - condition: '!{arg.is_owner}'
+        display: { material: AIR }
+        actions: {}
     display:
       material: GOLDEN_HELMET
       name: '${danger-transfer-ownership}'
@@ -20,6 +24,10 @@ icons:
       all:
         - 'player: is transfer'
   'R':
+    icons:
+      - condition: '!{arg.is_owner}'
+        display: { material: AIR }
+        actions: {}
     display:
       material: TNT
       name: '${danger-reset-island}'
@@ -27,6 +35,10 @@ icons:
       all:
         - 'player: is reset'
   'L':
+    icons:
+      - condition: '{arg.is_owner}'
+        display: { material: AIR }
+        actions: {}
     display:
       material: OAK_SIGN
       name: '${danger-leave-team}'
@@ -34,6 +46,10 @@ icons:
       all:
         - 'player: is leave'
   'D':
+    icons:
+      - condition: '!{arg.is_owner}'
+        display: { material: AIR }
+        actions: {}
     display:
       material: BARRIER
       name: '${danger-delete-island}'

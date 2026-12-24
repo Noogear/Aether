@@ -199,6 +199,9 @@ final class ProtectionAndQuotaTest {
                     case "getUniqueId" -> uid;
                     case "getWorld" -> world;
                     case "getLocation" -> new Location(world, 1, 64, 1);
+                    case "getX" -> 1.0;
+                    case "getY" -> 64.0;
+                    case "getZ" -> 1.0;
                     case "getGameMode" -> mode;
                     case "isValid" -> !invulnerable;
                     case "isDead" -> false;

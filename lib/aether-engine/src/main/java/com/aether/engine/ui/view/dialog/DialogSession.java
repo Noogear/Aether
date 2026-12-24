@@ -89,7 +89,11 @@ public final class DialogSession {
     boolean start() {
         ViewNavHub hub = config.services().navHub();
         if (hub != null) {
-            hub.push(viewer.getUniqueId(), new ViewNavHub.NavFrame(state.captureSnapshot(), this::reopenFromNav));
+            ViewNavHub.NavFrame frame = new ViewNavHub.NavFrame(state.captureSnapshot(), this::reopenFromNav);
+            hub.push(viewer.getUniqueId(), frame);
+            hub.runInTransition(viewer.getUniqueId(), () -> present(true, true));
+            if (closed) hub.popTop(viewer.getUniqueId(), frame);
+            return !closed;
         }
         present(true, true);
         return !closed;

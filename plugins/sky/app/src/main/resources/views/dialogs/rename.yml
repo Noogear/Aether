@@ -17,8 +17,8 @@ buttons:
     display:
       label: '${rename-save}'
     actions:
-      - 'player: is rename {input.name}'
+      - 'open: submit_rename name={input.name}'
 exit-action:
   display:
     label: '${addhome-cancel}'
-  actions: ['close']
+  actions: ['back']

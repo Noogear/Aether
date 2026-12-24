@@ -3,6 +3,7 @@ package com.aether.gameplay.common;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.core.spatial.PackedPos;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.NamespacedKey;
 import org.bukkit.block.Block;
 import org.bukkit.block.Sign;
@@ -22,22 +23,29 @@ public final class SignBinding {
     }
 
     public void bind(Block block, Side side, List<Component> expected, NamespacedKey key, UUID id) {
+        bind(block, side, expected, key, id, () -> {});
+    }
+
+    public void bind(Block block, Side side, List<Component> expected, NamespacedKey key, UUID id, Runnable onBound) {
         var type = block.getType();
-        var lines = List.copyOf(expected);
+        var plainExpected = expected.stream().map(PlainTextComponentSerializer.plainText()::serialize).toList();
         scheduler.runAtChunkDelayed(block.getWorld(), block.getX() >> 4, block.getZ() >> 4, 1, () -> {
             if (block.getType() != type || !(block.getState() instanceof Sign sign) || sign.isWaxed()) return;
-            if (!sign.getSide(side).lines().equals(lines)) return;
+            var actual = sign.getSide(side).lines().stream().map(PlainTextComponentSerializer.plainText()::serialize).toList();
+            if (!actual.equals(plainExpected)) return;
             sign.setWaxed(true);
             sign.getPersistentDataContainer().set(key, PersistentDataType.STRING, position(block) + id);
             sign.update(false, false);
+            onBound.run();
         });
     }
 
     public @Nullable UUID read(Block block, NamespacedKey key) {
-        if (!(block.getState() instanceof Sign sign) || !sign.isWaxed()) return null;
+        if (!(block.getState(false) instanceof Sign sign) || !sign.isWaxed()) return null;
         String value = sign.getPersistentDataContainer().get(key, PersistentDataType.STRING);
+        if (value == null) return null;
         String prefix = position(block);
-        if (value == null || !value.startsWith(prefix)) return null;
+        if (!value.startsWith(prefix)) return null;
         try {
             return UUID.fromString(value.substring(prefix.length()));
         } catch (IllegalArgumentException invalid) {

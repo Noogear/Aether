@@ -15,6 +15,9 @@ final class PasswordHashTest {
             assertTrue(service.verify("test", hash).join());
             assertFalse(service.verify("other", hash).join());
             assertFalse(service.verify("test", hash.substring(2)).join());
+            assertFalse(service.verify("", hash).join());
+            assertFalse(service.verify("a".repeat(200), hash).join());
+            assertTrue(hash.startsWith("pbkdf2-sha256:100000:"));
         }
     }
 }

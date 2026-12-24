@@ -17,5 +17,13 @@ final class SceneOverlayKitTest {
         assertEquals(26, face.length);
         assertFalse(Arrays.stream(face).anyMatch(i -> i == 13));
         assertEquals(6, SceneOverlayKit.surface(template, 6).length);
+        var large = ChunkTemplate.builder(5, 5, 5, 0, 0, 0);
+        for (int y = 0; y < 5; y++) {
+            for (int z = 0; z < 5; z++) {
+                for (int x = 0; x < 5; x++) large.set(x, y, z, "minecraft:stone");
+            }
+        }
+        int[] bounded = SceneOverlayKit.surface(large.build(), 10);
+        assertTrue(bounded.length > 0 && bounded.length <= 10);
     }
 }

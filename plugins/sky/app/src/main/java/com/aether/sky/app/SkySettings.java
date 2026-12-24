@@ -1,12 +1,18 @@
 package com.aether.sky.app;
 
+import com.aether.engine.text.SafeMiniMessage;
+import com.aether.gameplay.teleport.SafeTeleportService;
 import com.aether.sky.api.IslandSpot;
-import com.aether.sky.app.player.SkyPlayerData;
+import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
-import com.aether.sky.api.SkyChangeEvent.Kind;
+import com.aether.sky.app.player.SkyPlayerData;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -36,7 +42,10 @@ final class SkySettings {
         commands.player("mainhome", this::mainHome);
         commands.player("renamehome", this::renameHome);
         new PermissionActions(sky).install();
-        commands.player("clearvisitors", (p, arg) -> clearVisitors(cmd.require(p, "expel")));
+        commands.player("clearvisitors", (p, arg) -> {
+            int evicted = clearVisitors(cmd.require(p, "expel"));
+            p.sendMessage(sky.message(p, "done").append(net.kyori.adventure.text.Component.text(" (" + evicted + ")")));
+        });
         commands.player("inbox", (p, arg) -> sky.menus.open(p, "inbox"));
         commands.player("search", (p, arg) -> sky.menus.open(p, "invite", Map.of("filter", arg)));
         commands.player("coopselect", (p, arg) -> sky.menus.open(p, "invite", Map.of("branch", "coopselect", "filter", arg)));
@@ -81,8 +90,12 @@ final class SkySettings {
     }
 
     private static String checked(String value, int length) {
-        if (value.length() > length || value.chars().anyMatch(Character::isISOControl)) throw new SkyProblem("errors.text");
-        return value.strip();
+        String trimmed = value.strip();
+        if (SafeMiniMessage.parseAndValidate(SafeMiniMessage.SafeProfile.PLAIN, trimmed, 0, length, length)
+                instanceof SafeMiniMessage.ParseResult.Rejected) {
+            throw new SkyProblem("errors.text");
+        }
+        return trimmed;
     }
 
     private static String plain(String value, int length) {
@@ -94,26 +107,27 @@ final class SkySettings {
 
     private void preference(Player p, String key, String value) {
         var old = sky.players.current(p).prefs();
-        var border = old.border();
-        var mode = old.mode();
-        var language = old.language();
+        String border = old.border();
+        String mode = old.mode();
+        String language = old.language();
         boolean flying = old.flight();
-        switch (Preference.valueOf(key.toUpperCase(java.util.Locale.ROOT))) {
+        switch (Preference.valueOf(key.toUpperCase(Locale.ROOT))) {
             case FLY -> {
-                var data = cmd.require(p, "fly");
-                if (!flying && (!sky.presence.canFly(p, data) || !data.view().equals(sky.at(p.getLocation())))) {
-                    throw new SkyProblem("errors.flight");
+                if (!flying) {
+                    var at = sky.at(p.getLocation());
+                    var data = at == null ? null : sky.repo.cached(at.id());
+                    if (data == null || !sky.presence.canFly(p, data)) throw new SkyProblem("errors.flight");
                 }
                 flying = !flying;
             }
             case BORDER -> border = option(value, border, List.of("blue", "green", "red", "off"));
             case MODE -> mode = option(value, mode, List.of("smart", "go", "menu"));
-            case LANGUAGE -> language = option(value, language, List.of("zh_cn", "en_us"));
+            case LANGUAGE -> language = option(value, language, new ArrayList<>(sky.messages.locales()));
         }
         var next = new SkyPlayerData.Preferences(language, mode, border, flying);
         sky.players.preferences(p, ignored -> next);
         sky.presence.update(p, true);
-        p.sendMessage(sky.text(p, "prefs", sky.text(p, "actions." + mode), sky.text(p, "actions." + border),
+        p.sendMessage(sky.message(p, "prefs", sky.text(p, "actions." + mode), sky.text(p, "actions." + border),
                 sky.text(p, "actions." + language), sky.text(p, flying ? "yes" : "no")));
     }
 
@@ -125,7 +139,7 @@ final class SkySettings {
 
     private void climate(Player p, String key, String value) {
         if (!sky.config.weather()) throw new SkyProblem("errors.climate");
-        var options = key.equals("time") ? List.of("auto", "day", "night") : List.of("auto", "clear", "rain");
+        var options = "time".equals(key) ? List.of("auto", "day", "night") : List.of("auto", "clear", "rain");
         edit(p, "settings", Kind.SETTINGS, d -> d.meta.put(key, option(value, d.meta.getOrDefault(key, "auto"), options)));
     }
 
@@ -143,23 +157,45 @@ final class SkySettings {
         });
     }
 
-    private void clearVisitors(IslandData d) {
+    private int clearVisitors(IslandData d) {
+        int count = 0;
         for (UUID id : sky.repo.directory.onlinePlayersOnIsland(d.id)) {
             if (d.members.containsKey(id) || d.coop(id)) continue;
-            var player = org.bukkit.Bukkit.getPlayer(id);
-            if (player != null) sky.presence.evict(player, d.id).exceptionally(sky::log);
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) {
+                sky.presence.evict(player, d.id).exceptionally(sky::log);
+                count++;
+            }
         }
+        return count;
     }
 
     private void setHome(Player p, String key) {
+        saveHome(p, key, false);
+    }
+
+    void addHome(Player p, String key) {
+        saveHome(p, key, true);
+    }
+
+    private void saveHome(Player p, String key, boolean rejectExisting) {
         String name = key.isBlank() ? "main" : homeName(key);
-        var pos = p.getLocation();
-        edit(p, "sethome", Kind.SETTINGS, d -> {
-            var island = sky.at(pos);
-            if (island == null || !island.id().equals(d.id)) throw new SkyProblem("errors.home-location");
-            if (!d.homes.containsKey(name) && d.homes.size() >= sky.cap(d.view(), "homes", 3)) throw new SkyProblem("errors.homes");
-            d.homes.put(name, IslandSpot.at(pos));
-        });
+        Location pos = p.getLocation();
+        var data = cmd.require(p, "sethome");
+        if (rejectExisting && data.homes.containsKey(name)) throw new SkyProblem("errors.duplicate-home");
+        var island = sky.at(pos);
+        if (island == null || !island.id().equals(data.id)) throw new SkyProblem("errors.home-location");
+        sky.teleports.find(pos, new SafeTeleportService.Options(0, 0, false), loc -> Math.abs(loc.getY() - pos.getY()) <= 1.5)
+                .thenAccept(safe -> {
+                    if (safe == null) throw new SkyProblem("errors.stand");
+                    sky.plugin.scheduler().runOnEntity(p, () -> edit(p, "sethome", Kind.SETTINGS, d -> {
+                        if (rejectExisting && d.homes.containsKey(name)) throw new SkyProblem("errors.duplicate-home");
+                        if (!d.homes.containsKey(name) && d.homes.size() >= sky.cap(d.view(), "homes", 3)) {
+                            throw new SkyProblem("errors.homes");
+                        }
+                        d.homes.put(name, IslandSpot.at(pos));
+                    }), null);
+                }).exceptionally(ex -> sky.commands.failure(p, ex));
     }
 
     private static String homeName(String name) {
@@ -168,12 +204,17 @@ final class SkySettings {
     }
 
     private void deleteHome(Player p, String args) {
+        var data = cmd.require(p, "sethome");
         String name = homeName(args.split(" ")[0]);
-        if (!cmd.confirm(p, "delhome " + name, args, sky.text(p, "delhome", name))) return;
-        edit(p, "sethome", Kind.SETTINGS, d -> {
-            if (name.equals(d.meta.getOrDefault("primary", "main")) || name.equals("main")) throw new SkyProblem("errors.primary");
-            d.homes.remove(name);
-        });
+        if ("main".equals(name) || name.equals(data.meta.getOrDefault("primary", "main"))) throw new SkyProblem("errors.primary");
+        if (!data.homes.containsKey(name)) throw new SkyProblem("errors.home");
+        cmd.confirm(p, sky.text(p, "delhome", name), name, () ->
+                edit(p, "sethome", Kind.SETTINGS, d -> {
+                    if ("main".equals(name) || name.equals(d.meta.getOrDefault("primary", "main"))) {
+                        throw new SkyProblem("errors.primary");
+                    }
+                    d.homes.remove(name);
+                }));
     }
 
     private void mainHome(Player p, String name) {
@@ -188,7 +229,9 @@ final class SkySettings {
         if (pair.length != 2) throw new SkyProblem("errors.rename");
         edit(p, "sethome", Kind.SETTINGS, d -> {
             String old = pair[0], name = homeName(pair[1]);
-            if (!d.homes.containsKey(old) || d.homes.containsKey(name) || old.equals("main")) throw new SkyProblem("errors.invalid-home");
+            if (!d.homes.containsKey(old) || d.homes.containsKey(name) || "main".equals(old)) {
+                throw new SkyProblem("errors.invalid-home");
+            }
             d.homes.put(name, d.homes.remove(old));
             if (old.equals(d.meta.get("primary"))) d.meta.put("primary", name);
         });

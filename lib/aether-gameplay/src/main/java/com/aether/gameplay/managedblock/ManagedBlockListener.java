@@ -30,44 +30,44 @@ final class ManagedBlockListener implements Listener {
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
-        if (!service.allowPlayerBreak(event.getPlayer(), event.getBlock())) {
+        if (!service.isEmpty() && !service.allowPlayerBreak(event.getPlayer(), event.getBlock())) {
             event.setCancelled(true);
         }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockExplode(BlockExplodeEvent event) {
-        event.blockList().removeIf(service::isProtectedBlock);
+        if (!service.isEmpty()) event.blockList().removeIf(service::isProtectedBlock);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onEntityExplode(EntityExplodeEvent event) {
-        event.blockList().removeIf(service::isProtectedBlock);
+        if (!service.isEmpty()) event.blockList().removeIf(service::isProtectedBlock);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPistonExtend(BlockPistonExtendEvent event) {
-        if (containsProtected(event.getBlocks())) event.setCancelled(true);
+        if (!service.isEmpty() && containsProtected(event.getBlocks())) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPistonRetract(BlockPistonRetractEvent event) {
-        if (containsProtected(event.getBlocks())) event.setCancelled(true);
+        if (!service.isEmpty() && containsProtected(event.getBlocks())) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockBurn(BlockBurnEvent event) {
-        if (service.isProtectedBlock(event.getBlock())) event.setCancelled(true);
+        if (!service.isEmpty() && service.isProtectedBlock(event.getBlock())) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockFade(BlockFadeEvent event) {
-        if (service.isProtectedBlock(event.getBlock())) event.setCancelled(true);
+        if (!service.isEmpty() && service.isProtectedBlock(event.getBlock())) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockFromTo(BlockFromToEvent event) {
-        if (service.isProtectedBlock(event.getToBlock())) event.setCancelled(true);
+        if (!service.isEmpty() && service.isProtectedBlock(event.getToBlock())) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

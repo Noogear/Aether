@@ -37,11 +37,9 @@ include(
     ":plugins:sky:domain",
     ":plugins:sky:app",
     ":plugins:sky:addons:skyblock",
-    ":plugins:sky:addons:scanner",
+    ":plugins:sky:addons:growth",
     ":plugins:sky:addons:bank",
     ":plugins:sky:addons:warps",
     ":plugins:sky:addons:biomes",
     ":plugins:sky:addons:decor",
-    ":plugins:sky:addons:maps",
-    ":plugins:sky:addons:quests",
 )

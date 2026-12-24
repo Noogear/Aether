@@ -3,16 +3,24 @@ package com.aether.engine.spatial;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState;
+import ca.spottedleaf.moonrise.patches.collisions.shape.CollisionVoxelShape;
 import ca.spottedleaf.moonrise.patches.getblock.GetBlockChunk;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
 import com.aether.engine.runtime.AetherScheduler;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.craftbukkit.block.CraftBlockType;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -55,19 +63,41 @@ public final class SpatialProbe {
         int z0 = request.z() - reach >> 4, z1 = request.z() + reach >> 4;
         int count = (x1 - x0 + 1) * (z1 - z0 + 1);
         var result = new FlightSpace(request, count);
-        var left = new AtomicInteger(count);
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        int missing = 0;
         int index = 0;
         for (int x = x0; x <= x1; x++) {
             for (int z = z0; z <= z1; z++) {
-                int cx = x, cz = z;
                 var slice = result.slice(index++);
+                if (TickThread.isTickThreadFor(level, x, z)) {
+                    collectSafe(level, request, slice, x, z, reach);
+                } else {
+                    missing++;
+                }
+            }
+        }
+        if (missing == 0) {
+            ready.accept(result.seal());
+            return;
+        }
+        dispatchMissingFlightChunks(scheduler, world, level, request, result, x0, x1, z0, z1, reach, missing, ready);
+    }
+
+    private static void dispatchMissingFlightChunks(
+            AetherScheduler scheduler, World world, ServerLevel level, FlightSpace.Request request,
+            FlightSpace result, int x0, int x1, int z0, int z1, int reach, int missing,
+            java.util.function.Consumer<FlightSpace> ready
+    ) {
+        var left = new AtomicInteger(missing);
+        int index = 0;
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                var slice = result.slice(index++);
+                if (TickThread.isTickThreadFor(level, x, z)) continue;
+                int cx = x, cz = z;
                 try {
                     scheduler.runAtChunk(world, cx, cz, () -> {
-                        try {
-                            collect(((CraftWorld) world).getHandle(), request, slice, cx, cz, reach);
-                        } catch (RuntimeException failure) {
-                            blockChunk(request, slice, cx, cz);
-                        }
+                        collectSafe(level, request, slice, cx, cz, reach);
                         if (left.decrementAndGet() == 0) ready.accept(result.seal());
                     });
                 } catch (RuntimeException rejected) {
@@ -75,6 +105,15 @@ public final class SpatialProbe {
                     if (left.decrementAndGet() == 0) ready.accept(result.seal());
                 }
             }
+        }
+    }
+
+    private static void collectSafe(ServerLevel level, FlightSpace.Request request,
+                                    FlightSpace.Slice slice, int cx, int cz, int reach) {
+        try {
+            collect(level, request, slice, cx, cz, reach);
+        } catch (RuntimeException failure) {
+            blockChunk(request, slice, cx, cz);
         }
     }
 
@@ -86,44 +125,72 @@ public final class SpatialProbe {
 
     private static void collect(ServerLevel level, FlightSpace.Request r, FlightSpace.Slice slice,
                                 int cx, int cz, int reach) {
-        LevelChunk chunk = TickThread.isTickThreadFor(level, cx, cz)
-                ? ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz) : null;
+        LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
         if (chunk == null) {
             blockChunk(r, slice, cx, cz);
             return;
         }
-        int minX = Math.max(cx * 16, r.x() - reach), maxX = Math.min(cx * 16 + 15, r.x() + reach);
-        int minZ = Math.max(cz * 16, r.z() - reach), maxZ = Math.min(cz * 16 + 15, r.z() + reach);
+        int baseX = cx << 4, baseZ = cz << 4;
+        int minX = Math.max(baseX, r.x() - reach), maxX = Math.min(baseX + 15, r.x() + reach);
+        int minZ = Math.max(baseZ, r.z() - reach), maxZ = Math.min(baseZ + 15, r.z() + reach);
+        int reqMinY = r.y() - r.radius() - 1;
         int top = r.y() + r.radius() + (int) Math.ceil(r.height());
-        net.minecraft.core.BlockPos.MutableBlockPos cursor = new net.minecraft.core.BlockPos.MutableBlockPos();
-        for (int y = r.y() - r.radius() - 1; y <= top; y++) {
-            int section = chunk.getSectionIndexFromSectionY(y >> 4);
-            if (section < 0) {
-                slice.add(minX, y - r.height(), minZ, maxX + 1, y + 1, maxZ + 1);
-                continue;
-            }
-            if (section >= chunk.getSections().length) {
-                continue;
-            }
-            var layer = chunk.getSections()[section];
-            if (layer.hasOnlyAir()) continue;
-            for (int x = minX; x <= maxX; x++) {
+        int levelMinY = level.getMinY();
+        if (reqMinY < levelMinY) {
+            slice.add(minX, reqMinY - r.height(), minZ, maxX + 1, levelMinY, maxZ + 1);
+            reqMinY = levelMinY;
+        }
+        collectSections(level, chunk, r, slice, minX, maxX, minZ, maxZ, reqMinY, top);
+    }
+
+    private static void collectSections(
+            ServerLevel level, LevelChunk chunk, FlightSpace.Request r, FlightSpace.Slice slice,
+            int minX, int maxX, int minZ, int maxZ, int startY, int top
+    ) {
+        LevelChunkSection[] sections = chunk.getSections();
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        double w = r.width() * 0.5, h = r.height();
+        int[] origin = {0, 0, 0};
+        Shapes.DoubleLineConsumer boxSink = (a, b, c, d, e, f) ->
+                slice.add(origin[0] + a - w, origin[1] + b - h, origin[2] + c - w,
+                        origin[0] + d + w, origin[1] + e, origin[2] + f + w);
+        int startSec = Math.max(0, chunk.getSectionIndex(startY));
+        int endSec = Math.min(sections.length - 1, chunk.getSectionIndex(top));
+        for (int secIdx = startSec; secIdx <= endSec; secIdx++) {
+            LevelChunkSection layer = sections[secIdx];
+            if (layer == null || layer.hasOnlyAir()) continue;
+            int secBaseY = chunk.getSectionYFromSectionIndex(secIdx) << 4;
+            int ly0 = Math.max(0, startY - secBaseY), ly1 = Math.min(15, top - secBaseY);
+            for (int ly = ly0; ly <= ly1; ly++) {
+                int wy = secBaseY + ly;
                 for (int z = minZ; z <= maxZ; z++) {
-                    var state = layer.getBlockState(x & 15, y & 15, z & 15);
-                    if (!((CollisionBlockState) state).moonrise$emptyCollisionShape()) {
-                        addShape(level, state, r, slice, cursor.set(x, y, z), x, y, z);
+                    int lz = z & 15;
+                    for (int x = minX; x <= maxX; x++) {
+                        addFastShape(level, layer.getBlockState(x & 15, ly, lz), slice, cursor, origin, boxSink, x, wy, z, w, h);
                     }
                 }
             }
         }
     }
 
-    private static void addShape(ServerLevel level, BlockState state, FlightSpace.Request r,
-                                 FlightSpace.Slice slice, net.minecraft.core.BlockPos pos, int x, int y, int z) {
-        double w = r.width() * 0.5;
-        state.getCollisionShape(level, pos).forAllBoxes(
-                (a, b, c, d, e, f) -> slice.add(x + a - w, y + b - r.height(), z + c - w,
-                        x + d + w, y + e, z + f + w));
+    private static void addFastShape(
+            ServerLevel level, BlockState state, FlightSpace.Slice slice, BlockPos.MutableBlockPos cursor,
+            int[] origin, Shapes.DoubleLineConsumer boxSink, int x, int y, int z, double w, double h
+    ) {
+        CollisionBlockState cbs = (CollisionBlockState) state;
+        if (cbs.moonrise$emptyCollisionShape()) return;
+        VoxelShape shape = cbs.moonrise$getConstantContextCollisionShape();
+        if (shape == null) shape = state.getCollisionShape(level, cursor.set(x, y, z));
+        AABB single = ((CollisionVoxelShape) shape).moonrise$getSingleAABBRepresentation();
+        if (single != null) {
+            slice.add(x + single.minX - w, y + single.minY - h, z + single.minZ - w,
+                    x + single.maxX + w, y + single.maxY, z + single.maxZ + w);
+            return;
+        }
+        origin[0] = x;
+        origin[1] = y;
+        origin[2] = z;
+        shape.forAllBoxes(boxSink);
     }
 
     /** O(1) primitive bit lookup against a 27-bit passability mask; out-of-range coordinates return {@code true}. */
@@ -154,6 +221,44 @@ public final class SpatialProbe {
         return state != null && ((CollisionBlockState) state).moonrise$occludesFullBlock();
     }
 
+    /** Checks whether the chunk section is missing, unloaded, or contains only air without allocating snapshots. */
+    @ZeroAlloc
+    public static boolean isSectionOnlyAir(World world, int cx, int cz, int sectionY) {
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        if (!TickThread.isTickThreadFor(level, cx, cz)) return true;
+        LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
+        if (chunk == null) return true;
+        LevelChunkSection[] sections = chunk.getSections();
+        int idx = chunk.getSectionIndexFromSectionY(sectionY);
+        if (idx < 0 || idx >= sections.length) return true;
+        LevelChunkSection section = sections[idx];
+        return section == null || section.hasOnlyAir();
+    }
+
+    /** Returns {@code true} when the loaded block at {@code (x, y, z)} owns a {@code BlockEntity}. */
+    @ZeroAlloc
+    public static boolean hasBlockEntityIfLoaded(World world, int x, int y, int z) {
+        BlockState state = blockStateIfLoaded(((CraftWorld) world).getHandle(), x, y, z);
+        return state != null && state.hasBlockEntity();
+    }
+
+    /** Returns the Bukkit {@link Material} at {@code (x, y, z)} without allocating a {@code CraftBlock}. */
+    @ZeroAlloc
+    public static @Nullable Material blockTypeIfLoaded(World world, int x, int y, int z) {
+        BlockState state = blockStateIfLoaded(((CraftWorld) world).getHandle(), x, y, z);
+        return state == null ? null : CraftBlockType.minecraftToBukkit(state.getBlock());
+    }
+
+    /** Returns the top collision Y of a loaded solid block, or {@code Double.NaN} if empty or unloaded. */
+    public static double blockMaxYIfLoaded(World world, int x, int y, int z) {
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        BlockState state = blockStateIfLoaded(level, x, y, z);
+        if (state == null || ((CollisionBlockState) state).moonrise$emptyCollisionShape()) return Double.NaN;
+        if (((CollisionBlockState) state).moonrise$occludesFullBlock()) return y + 1.0;
+        double localMax = state.getCollisionShape(level, new BlockPos(x, y, z)).max(Direction.Axis.Y);
+        return Double.isFinite(localMax) && localMax > 0.0 ? y + localMax : Double.NaN;
+    }
+
     @ZeroAlloc
     public static boolean areChunksLoaded(
             World world, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ
@@ -161,11 +266,7 @@ public final class SpatialProbe {
         ServerLevel level = ((CraftWorld) world).getHandle();
         int x0 = Math.min(minChunkX, maxChunkX), x1 = Math.max(minChunkX, maxChunkX);
         int z0 = Math.min(minChunkZ, maxChunkZ), z1 = Math.max(minChunkZ, maxChunkZ);
-        for (int cx = x0; cx <= x1; cx++) {
-            for (int cz = z0; cz <= z1; cz++) {
-                if (!TickThread.isTickThreadFor(level, cx, cz)) return false;
-            }
-        }
+        if (!TickThread.isTickThreadFor(level, x0, z0, x1, z1)) return false;
         return ((ChunkSystemLevel) level).moonrise$areChunksLoaded(x0, z0, x1, z1);
     }
 

@@ -10,11 +10,14 @@ class WarpTest {
     @Test void oldEditsAreRejectedButVisitsDoNotInvalidateTheForm() {
         var spot = new IslandSpot("world", 0, 0, 0, 0, 0);
         var warp = new Warp(UUID.randomUUID(), UUID.randomUUID(), spot, new Warp.Listing("a", "b", 1),
-                new Warp.Access("", java.util.Set.of(), 0), 0, 7, 0);
+                new Warp.Access("", java.util.Set.of(), 0), 0, 7, 0, 12345L);
         assertThrows(IllegalStateException.class, () -> warp.move(spot).checkRevision("7"));
         assertThrows(IllegalStateException.class, () -> warp.promote(100).checkRevision("7"));
         assertThrows(IllegalStateException.class, () -> warp.checkRevision(null));
         warp.visited().checkRevision("7");
+        assertEquals(12345L, warp.move(spot).createdAtMs());
+        assertEquals(12345L, warp.promote(100).createdAtMs());
+        assertEquals(12345L, warp.visited().createdAtMs());
     }
 
     @Test void accessTimeAndLiteralSearch() {

@@ -41,6 +41,7 @@ public final class ViewSourceStore {
         boolean loading;
         long fetchEpoch;
         PageResult result = PageResult.EMPTY;
+        @Nullable SourceSnapshot cachedSnapshot;
     }
 
     private final Map<String, ViewDataSource> sources;
@@ -102,10 +103,14 @@ public final class ViewSourceStore {
     public @Nullable SourceSnapshot snapshot(@Nullable String sourceId) {
         SourceState st = sourceId != null ? states.get(sourceId) : null;
         if (st == null) return null;
-        return new SourceSnapshot(
+        SourceSnapshot cached = st.cachedSnapshot;
+        if (cached != null) return cached;
+        SourceSnapshot created = new SourceSnapshot(
                 sourceId, st.result.filteredCount(), st.result.totalCount(),
                 st.result.entries().size(), st.loading, st.offset, st.windowSize, st.scrollStep, st.filter
         );
+        st.cachedSnapshot = created;
+        return created;
     }
 
     public boolean navigatePage(@Nullable String sourceId, ViewAction.PageOp op, int exactPage) {
@@ -124,6 +129,7 @@ public final class ViewSourceStore {
         st.scrollMode = false;
         if (nextOffset == st.offset) return false;
         st.offset = nextOffset;
+        st.cachedSnapshot = null;
         return true;
     }
 
@@ -142,6 +148,7 @@ public final class ViewSourceStore {
         st.scrollMode = true;
         if (next == st.offset) return false;
         st.offset = next;
+        st.cachedSnapshot = null;
         return true;
     }
 
@@ -150,6 +157,7 @@ public final class ViewSourceStore {
         if (st == null) return false;
         st.filter = mutateFilter(st.filter, op, key, val);
         st.offset = 0;
+        st.cachedSnapshot = null;
         return true;
     }
 
@@ -186,6 +194,7 @@ public final class ViewSourceStore {
         }
         st.loading = false;
         st.result = res;
+        st.cachedSnapshot = null;
     }
 
     private static int maxValidOffset(int filteredCount, int windowSize, boolean scrollMode) {
@@ -201,6 +210,7 @@ public final class ViewSourceStore {
     private void loadAsync(ViewDataSource.Async async, Context ctx, SourceState st, boolean retried) {
         long reqEpoch = ++st.fetchEpoch;
         st.loading = true;
+        st.cachedSnapshot = null;
         CompletableFuture<PageResult> future = async.loader().load(ctx, st.offset, st.windowSize);
         future.whenComplete((res, err) -> bridge.runOnEntity(viewer, () -> {
             if (isClosed.getAsBoolean() || st.fetchEpoch != reqEpoch) return;
@@ -216,6 +226,7 @@ public final class ViewSourceStore {
             } else {
                 st.loading = false;
                 st.result = PageResult.EMPTY;
+                st.cachedSnapshot = null;
             }
             onAsyncReady.run();
         }));

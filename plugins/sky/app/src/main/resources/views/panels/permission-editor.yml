@@ -4,12 +4,12 @@ title: '<dark_aqua>{arg.title}'
 options:
   min-click-delay: 150
 layout:
-  - 'GGGGGGGGG'
+  - 'GGGGGGGGR'
   - '.........'
   - '.........'
   - '.........'
   - '.........'
-  - '<SFXRAAB>'
+  - '<SFXAAAB>'
 icons:
   'G':
     source: groups

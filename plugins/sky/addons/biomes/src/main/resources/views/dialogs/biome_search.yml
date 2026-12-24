@@ -1,0 +1,24 @@
+id: biome_search
+mode: dialog
+title: '${biome-search-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 1
+inputs:
+  query:
+    type: text
+    display:
+      label: '${biome-search-query}'
+      initial: ''
+      max-length: 32
+buttons:
+  apply:
+    display:
+      label: '${biome-search-btn}'
+    actions:
+      - 'open: search_biome query={input.query}'
+exit-action:
+  display:
+    label: '${biome-cancel}'
+  actions: ['back']

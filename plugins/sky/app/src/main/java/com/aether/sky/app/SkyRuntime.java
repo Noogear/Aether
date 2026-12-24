@@ -1,63 +1,62 @@
 package com.aether.sky.app;
 
-import com.aether.sky.app.storage.SkySchema;
-import com.aether.sky.app.config.SkyConfig;
-import com.aether.sky.app.economy.Modifiers;
-import com.aether.sky.app.economy.SkyPayments;
-import com.aether.sky.app.player.SkyPlayers;
-import com.aether.sky.app.player.SkyPlayerData;
-import com.aether.sky.api.SkyProblem;
+import com.aether.core.config.ConfigHandle;
 import com.aether.core.db.DatabasePool;
-import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.kernel.ComponentContext;
+import com.aether.core.kernel.ReloadReport;
+import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.engine.text.CompiledNamespace;
-import com.aether.engine.text.PlaceholderService;
-import com.aether.engine.world.VoidWorldGenerator;
-import com.aether.gameplay.protection.CombatProtectionService;
-import com.aether.gameplay.protection.ProtectionService;
+import com.aether.core.registry.TypeRegistry;
+import com.aether.core.spatial.PackedPos;
+import com.aether.engine.ui.menu.MenuRefreshBus;
+import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.protection.RegionQuotaService;
 import com.aether.gameplay.teleport.SafeTeleportService;
 import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.Island;
-import com.aether.sky.api.IslandGeometryService;
 import com.aether.sky.api.IslandModifierService;
-import com.aether.sky.api.SkyChangeEvent;
 import com.aether.sky.api.SkyCommandRegistry;
-import com.aether.sky.api.SkyReadyEvent;
+import com.aether.sky.api.SkyEvents;
+import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
-import org.bukkit.Bukkit;
+import com.aether.sky.api.SkyViews;
+import com.aether.sky.app.config.SkyConfig;
+import com.aether.sky.app.economy.SkyPayments;
+import com.aether.sky.app.i18n.SkyMessages;
+import com.aether.sky.app.player.SkyPlayers;
+import com.aether.sky.app.storage.SkyArchive;
+import com.aether.sky.app.storage.SkySchema;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
-import org.bukkit.NamespacedKey;
 import org.bukkit.World;
-import org.bukkit.WorldCreator;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 final class SkyRuntime implements SkyService {
-    private final IslandGeometry geometry = new IslandGeometry(this);
+    private static final Set<String> BUILTIN_ROLES = Set.of("owner", "manager", "member", "visitor", "coop", "rule");
+
     final AetherSkyPlugin plugin;
-    final SkyConfig config;
-    final com.aether.sky.app.i18n.SkyMessages messages;
-    final SkySchema tables;
-    final com.aether.sky.app.storage.SkyArchive archive;
+    private final ConfigHandle<SkyConfig> configHandle;
+    volatile SkyConfig config;
+    final SkyMessages messages;
     final IslandPermissions flags = new IslandPermissions();
-    final SkyPlayers players;
     final SkyPayments payments;
-    final ChunkJournal journal;
     final IslandSnapshots snapshots;
     final SkyCommands commands;
+    final SkyAdminCommands adminCommands;
     final SafeTeleportService teleports;
     final SkyBlueprints blueprints;
     final SkyLifecycle lifecycle;
@@ -65,116 +64,57 @@ final class SkyRuntime implements SkyService {
     final SkyPresence presence;
     final SkyTeams team;
     final ProtectionGate gate;
-    private final com.aether.core.registry.TypeRegistry<com.aether.core.db.SqlSession.SqlVoidWork> loaders =
-            new com.aether.core.registry.TypeRegistry<>();
-    private final Modifiers modifiers = new Modifiers();
+    final ProtectionBridge bridge;
+    final SkyWorlds skyWorlds;
+    final SkyBootstrap bootstrap;
+    private final TypeRegistry<Supplier<List<MapPoi>>> mapPoiSources = new TypeRegistry<>();
     private final AtomicReference<@Nullable GameModeProfile> active = new AtomicReference<>();
-    private volatile Map<UUID, World> worlds = Map.of();
+    private final Set<Runnable> readyCallbacks = ConcurrentHashMap.newKeySet();
+    volatile @Nullable SkySchema tables;
+    volatile @Nullable SkyArchive archive;
+    volatile @Nullable SkyPlayers players;
+    volatile @Nullable ChunkJournal journal;
+    volatile boolean installed;
+    volatile boolean storageReady;
     private volatile boolean ready;
-    IslandRepository repo;
-    volatile Location spawn;
+    volatile @Nullable IslandRepository repo;
+    volatile @Nullable Location spawn;
 
-    SkyRuntime(AetherSkyPlugin plugin, com.aether.core.kernel.ComponentContext context) {
-        ResourceScope scope = context.scope();
-        messages = new com.aether.sky.app.i18n.SkyMessages(plugin, context);
+    SkyRuntime(AetherSkyPlugin plugin, ComponentContext context) {
         this.plugin = plugin;
-        config = SkyConfig.load(plugin);
-        var pool = scope.own(new DatabasePool(config.database(), plugin.io(BackgroundIoExecutor.IoDomain.DATABASE)));
-        tables = new SkySchema(pool);
-        tables.migrate();
-        archive = new com.aether.sky.app.storage.SkyArchive(tables, plugin.getDataPath());
-        players = new SkyPlayers(plugin, tables, scope, messages);
-        payments = new SkyPayments(plugin);
+        configHandle = SkyConfig.createHandle(plugin, context, next -> config = next);
+        config = configHandle.get();
+        messages = new SkyMessages(plugin, context, () -> config.defaultLocale());
+        payments = new SkyPayments(plugin, () -> config.currency());
         teleports = plugin.get(SafeTeleportService.class);
-        journal = new ChunkJournal(this);
-        scope.onClose(journal::shutdown);
         snapshots = new IslandSnapshots(this);
         commands = new SkyCommands(this);
+        adminCommands = new SkyAdminCommands(this);
         blueprints = new SkyBlueprints(this);
         lifecycle = new SkyLifecycle(this);
         menus = new SkyMenus(this);
         presence = new SkyPresence(this);
         team = new SkyTeams(this);
         gate = new ProtectionGate(this);
+        bridge = new ProtectionBridge(this, gate);
+        skyWorlds = new SkyWorlds(this);
+        bootstrap = new SkyBootstrap(this);
     }
 
     void install(ResourceScope scope) {
-        commands.install();
-        menus.install(scope);
-        presence.install(scope);
-        plugin.registerListener(gate);
-        scope.own(com.aether.gameplay.integration.CraftEngineHook.protect(plugin, gate::custom));
-        plugin.registerListener(new WorldRules(this));
-        plugin.registerListener(blueprints);
-        plugin.registerListener(team);
-        scope.own(plugin.get(ProtectionService.class).registerProvider(gate));
-        scope.own(plugin.get(CombatProtectionService.class).registerTeamProvider(gate));
-        scope.own(plugin.get(RegionQuotaService.class).registerProvider(gate));
-        scope.own(plugin.get(PlaceholderService.class).registerNamespace(CompiledNamespace.builder("aethersky")
-                .exact("name", p -> p == null || member(p.getUniqueId()) == null ? "" : member(p.getUniqueId()).name())
-                .exact("size", p -> p == null || member(p.getUniqueId()) == null ? "0" : String.valueOf(member(p.getUniqueId()).area().sizeChunks()))
-                .exact("id", p -> p == null || member(p.getUniqueId()) == null ? "" : member(p.getUniqueId()).id().toString())
-                .build(), true));
-        plugin.scheduler().runGlobalDelayed(1, this::start);
-        scope.onClose(() -> ready = false);
+        blueprints.install(scope);
+        bootstrap.install(scope);
     }
 
-    private void start() {
-        if (profile() == null) {
-            plugin.getSLF4JLogger().warn(text(null, "standby-log"));
-            return;
-        }
-        try {
-            spawn = Bukkit.getWorlds().getFirst().getSpawnLocation();
-            repo = new IslandRepository(this, new IslandStore(tables, mode()), config.preload());
-            bindWorlds();
-            blueprints.load().thenCompose(v -> storage().writeVoidAsync(s -> {
-                archive.restoreRequested(s);
-                presence.readSpawn(s);
-                repo.start(s, config.preload());
-                for (var loader : loaders.values()) loader.execute(s);
-            }))
-                    .thenRun(archive::clearRequest).thenCompose(v -> lifecycle.recover()).thenRun(() -> plugin.scheduler().runGlobal(this::online))
-                    .exceptionally(this::log);
-        } catch (RuntimeException ex) {
-            log(ex);
-        }
+    void setReady(boolean value) { ready = value; }
+    DatabasePool db() { return Objects.requireNonNull(tables, "Storage not initialized").db; }
+
+    void fireReadyCallbacks() {
+        for (Runnable callback : readyCallbacks) callback.run();
+        readyCallbacks.clear();
     }
 
-    private void bindWorlds() {
-        Map<UUID, World> result = new HashMap<>();
-        for (var spec : mode().dimensions()) {
-            if (!spec.name().matches("[a-z0-9_-]{1,48}")) throw new IllegalArgumentException(spec.name());
-            var key = new NamespacedKey(plugin, spec.name());
-            World world = Bukkit.getWorld(key);
-            if (world == null) {
-                world = WorldCreator.ofKey(key).environment(spec.environment())
-                        .generateStructures(false).generator(new VoidWorldGenerator(spec.biome())).createWorld();
-            }
-            if (world == null || !world.key().equals(key) || !VoidWorldGenerator.isEmptyGenerator(world)) {
-                throw new IllegalStateException(text(null, "generator-log", spec.name()));
-            }
-            if (world.equals(spawn.getWorld())) throw new IllegalStateException(text(null, "spawn-log"));
-            VoidWorldGenerator.applyDefaults(world);
-            result.put(world.getUID(), world);
-            worlds = Map.copyOf(result);
-        }
-        if (result.size() != mode().dimensions().size()) throw new IllegalStateException("Duplicate dimensions");
-        world(World.Environment.NORMAL);
-    }
-
-    private void online() {
-        presence.applySpawn();
-        ready = true;
-        presence.players().forEach(p -> plugin.scheduler().runOnEntity(p, () -> presence.arrived(p), null));
-        plugin.scheduler().runAsyncRepeating(1000, 1000, team::expire);
-        plugin.scheduler().runAsyncRepeating(1000, 15000, () -> journal.drain().exceptionally(this::log));
-        plugin.scheduler().runAsyncRepeating(1000, 86_400_000, () -> storage().writeVoidAsync(s ->
-                s.update("DELETE FROM " + tables.audit + " WHERE created_at<?",
-                        p -> p.setLong(1, System.currentTimeMillis() - 90L * 86_400_000))).exceptionally(this::log));
-        new SkyReadyEvent(this).callEvent();
-        plugin.getSLF4JLogger().info("Sky ready: mode={}, worlds={}, islands={}", mode().id(), worlds.size(), islands().size());
-    }
+    ReloadReport reload() { return plugin.container().reloadAll(); }
 
     @Override
     public Registration bind(GameModeProfile profile) {
@@ -183,78 +123,137 @@ final class SkyRuntime implements SkyService {
             plugin.getSLF4JLogger().warn(text(null, "profile-log", mode().id(), profile.id()));
             throw new IllegalStateException("Only one game mode may be active");
         }
+        if (installed && storageReady) plugin.scheduler().runGlobalDelayed(1, bootstrap::tryStart);
         return () -> {
-            if (active.compareAndSet(profile, null)) ready = false;
+            if (active.compareAndSet(profile, null)) {
+                ready = false;
+                bootstrap.resetStarted();
+            }
         };
+    }
+
+    @Override
+    public Registration onReady(Runnable action) {
+        Objects.requireNonNull(action);
+        if (ready) {
+            plugin.scheduler().runGlobal(action);
+            return () -> {};
+        }
+        readyCallbacks.add(action);
+        return () -> readyCallbacks.remove(action);
+    }
+
+    @Override public void refreshMapPois() { bootstrap.refreshMapPois(); }
+    @Override public Registration registerReloadable(Reloadable reloadable) {
+        return plugin.container().registerReloadable(reloadable);
+    }
+
+    List<MapPoi> collectMapPois() {
+        List<MapPoi> out = new ArrayList<>();
+        for (Supplier<List<MapPoi>> src : mapPoiSources.values()) out.addAll(src.get());
+        return out;
     }
 
     GameModeProfile mode() { return Objects.requireNonNull(active.get(), () -> text(null, "no-profile-log")); }
     @Override public @Nullable GameModeProfile profile() { return active.get(); }
     @Override public boolean ready() { return ready; }
-    @Override
-    public Registration initialize(String name, com.aether.core.db.SqlSession.SqlVoidWork loader) {
-        if (ready) throw new IllegalStateException("Sky already started");
-        return loaders.register(name, loader);
-    }
-
-    @Override public boolean welcomeEnabled() { return config.welcome(); }
-    @Override public String table(String name) { return tables.extension(name); }
-    @Override public DatabasePool storage() { return tables.db; }
     @Override public SkyCommandRegistry commands() { return commands; }
-    @Override public com.aether.sky.api.SkyViews views() { return menus; }
-    @Override public IslandGeometryService geometry() { return geometry; }
-    @Override public IslandModifierService modifiers() { return modifiers; }
+    @Override public SkyViews views() { return menus; }
+    @Override public IslandModifierService modifiers() { return payments; }
     @Override public Collection<Island> islands() { return ready ? repo.directory.all() : List.of(); }
-    @Override public Collection<World> worlds() { return worlds.values(); }
+    @Override public Collection<World> worlds() { return skyWorlds.all(); }
     @Override public @Nullable Island island(UUID id) { return ready ? repo.directory.get(id) : null; }
     @Override public @Nullable Island member(UUID player) { return ready ? repo.directory.member(player) : null; }
-    @Override public void notifyPlayer(UUID player, String key, Object... args) {
-        players.notify(player, locale -> messages.text(locale, key, args));
+    @Override public CurrencyId currency() { return payments.currency(); }
+    @Override
+    public Registration registerMapPoiSource(String id, Supplier<List<MapPoi>> source) {
+        return mapPoiSources.register(id, source);
+    }
+
+    @Override public String formatMoney(long minor) { return payments.format(minor); }
+    @Override public String formatMoney(long minor, @Nullable CurrencyId cur) { return payments.format(minor, cur); }
+    @Override public String formatPlainMoney(long minor) { return payments.formatPlain(minor, null); }
+    @Override public String formatPlainMoney(long minor, @Nullable CurrencyId cur) { return payments.formatPlain(minor, cur); }
+    @Override public long parseMoney(String input) { return payments.parse(input); }
+    @Override public long parseMoney(String input, @Nullable CurrencyId cur) { return payments.parse(input, cur); }
+    @Override public CompletableFuture<@Nullable UUID> findPlayerByName(String name) {
+        SkyPlayers p = players;
+        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.byName(name);
+    }
+    @Override public @Nullable String playerName(UUID player) { return players == null ? null : players.cachedName(player); }
+    @Override public CompletableFuture<Integer> playerStat(UUID player, String key) {
+        SkyPlayers p = players;
+        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.stat(player, key);
+    }
+    @Override public CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta) {
+        SkyPlayers p = players;
+        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.incrementStat(player, key, delta);
+    }
+    @Override public CompletableFuture<Void> clearPlayerStat(UUID player, String key) {
+        SkyPlayers p = players;
+        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.clearStat(player, key);
+    }
+
+    @Override
+    public CompletableFuture<Island> requireAsync(Player player, String permission) {
+        IslandRepository r = repo;
+        if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
+        UUID id = player.getUniqueId();
+        Island m = member(id);
+        if (m == null) return CompletableFuture.failedFuture(new SkyProblem("errors.membership"));
+        return r.load(m.id()).thenApply(data -> {
+            if (!permission.isEmpty() && !flags.allowed(data, id, permission)) throw new SkyProblem("errors.denied", permission);
+            return data.view();
+        });
+    }
+
+    @Override
+    public CompletableFuture<Island> resize(UUID islandId, int newSizeChunks, @Nullable UUID actor) {
+        return skyWorlds.resize(islandId, newSizeChunks, actor);
+    }
+
+    @Override
+    public void previewExpansion(Player viewer, Island island, int nextSizeChunks) {
+        skyWorlds.previewExpansion(viewer, island, nextSizeChunks);
+    }
+
+    @Override
+    public void notifyPlayer(UUID player, String key, Object... args) {
+        SkyPlayers p = players;
+        if (p != null) {
+            p.notify(player, locale -> messages.rich(locale, key, args), locale -> messages.text(locale, key, args));
+        }
     }
 
     String roleName(Player p, String role) {
         return BUILTIN_ROLES.contains(role) ? text(p, "permissions." + role) : role;
     }
 
-    private static final Set<String> BUILTIN_ROLES = Set.of("owner", "manager", "member", "visitor", "coop", "rule");
+    @Override
+    public Component message(@Nullable Player viewer, String key, Object... args) {
+        return messages.rich(viewer == null ? config.defaultLocale() : language(viewer.getUniqueId()), key, args);
+    }
 
     @Override
     public String text(@Nullable Player viewer, String key, Object... args) {
-        return messages.text(viewer == null ? "zh_cn" : language(viewer.getUniqueId()), key, args);
-    }
-    @Override public CompletableFuture<List<String>> snapshots(UUID island) { return snapshots.list(island); }
-
-    @Override public int resets(UUID player) {
-        var data = players.store.getCached(player);
-        return data == null ? 0 : data.progress().resets();
-    }
-
-    @Override public CompletableFuture<Void> clearResets(UUID player) {
-        return players.store.mutateAsync(player, "", data -> data.progress(new SkyPlayerData.Progress(
-                data.progress().createUntil(), 0, 0, data.progress().uses()))).thenApply(data -> null);
+        return messages.text(viewer == null ? config.defaultLocale() : language(viewer.getUniqueId()), key, args);
     }
 
     @Override
     public String language(UUID player) {
+        if (players == null) return config.defaultLocale();
         var data = players.store.getCached(player);
-        return data == null ? "zh_cn" : data.prefs().language();
+        return data == null ? config.defaultLocale() : data.prefs().language();
     }
 
-    boolean belowVoid(UUID id, double y) { return y < worlds.get(id).getMinHeight() - 2; }
-    boolean managed(UUID id) { return worlds.containsKey(id); }
-    World world(String name) {
-        for (World world : worlds.values()) if (world.getName().equals(name)) return world;
-        throw new IllegalArgumentException(text(null, "world-log", name));
-    }
+    boolean belowVoid(UUID id, double y) { return skyWorlds.belowVoid(id, y); }
+    boolean managed(UUID id) { return skyWorlds.managed(id); }
+    World world(String name) { return skyWorlds.byName(name); }
+    World world(World.Environment env) { return skyWorlds.byEnvironment(env); }
 
-    World world(World.Environment env) {
-        for (World world : worlds.values()) if (dimension(world).environment() == env) return world;
-        throw new IllegalStateException(text(null, "dimension-log", env));
-    }
-
-    @Override public GameModeProfile.Dimension dimension(World world) {
-        for (var spec : mode().dimensions()) if (spec.name().equals(world.key().value())) return spec;
-        throw new IllegalArgumentException(world.getName());
+    @Override
+    public GameModeProfile.@Nullable Dimension dimension(World world) {
+        return skyWorlds.dimension(world);
     }
 
     @Override
@@ -262,15 +261,26 @@ final class SkyRuntime implements SkyService {
         return ready && managed(world) ? repo.directory.at(x, z) : null;
     }
 
-    @Nullable Island at(Location pos) { return at(pos.getWorld().getUID(), pos.getBlockX(), pos.getBlockZ()); }
+    @Nullable Island at(Location pos) {
+        return pos.getWorld() == null ? null : at(pos.getWorld().getUID(), pos.getBlockX(), pos.getBlockZ());
+    }
 
-    @Override
-    public CompletableFuture<Island> load(UUID id) { return repo.load(id).thenApply(IslandData::view); }
+    @Override public CompletableFuture<Island> load(UUID id) {
+        IslandRepository r = repo;
+        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : r.load(id).thenApply(IslandData::view);
+    }
 
     @Override
     public Set<UUID> members(UUID id) {
         var data = ready ? repo.cached(id) : null;
         return data == null ? Set.of() : Set.copyOf(data.members.keySet());
+    }
+
+    @Override
+    public CompletableFuture<Set<UUID>> membersAsync(UUID id) {
+        IslandRepository r = repo;
+        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading"))
+                : r.load(id).thenApply(data -> Set.copyOf(data.members.keySet()));
     }
 
     @Override
@@ -280,9 +290,23 @@ final class SkyRuntime implements SkyService {
     }
 
     @Override
+    public CompletableFuture<String> roleAsync(UUID id, UUID player) {
+        IslandRepository r = repo;
+        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading"))
+                : r.load(id).thenApply(data -> data.role(player));
+    }
+
+    @Override
     public boolean allowed(UUID id, UUID player, String permission) {
         var data = ready ? repo.cached(id) : null;
         return data != null && !lifecycle.frozen.contains(id) && flags.allowed(data, player, permission);
+    }
+
+    @Override
+    public CompletableFuture<Boolean> allowedAsync(UUID id, UUID player, String permission) {
+        IslandRepository r = repo;
+        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading"))
+                : r.load(id).thenApply(data -> !lifecycle.frozen.contains(id) && flags.allowed(data, player, permission));
     }
 
     @Override
@@ -298,7 +322,9 @@ final class SkyRuntime implements SkyService {
     }
 
     private void persistFlags() {
-        if (ready) storage().writeVoidAsync(s -> flags.persist(tables, s)).exceptionally(this::log);
+        if (ready && tables != null) {
+            db().writeVoidAsync(s -> flags.persist(tables, s, config.autoMigratePermissionParents())).exceptionally(this::log);
+        }
     }
 
     @Override
@@ -306,30 +332,30 @@ final class SkyRuntime implements SkyService {
         return plugin.get(RegionQuotaService.class).resolveCap(island.region(), key, fallback, RegionQuotaService.CapMergeMode.MAX);
     }
 
-    @Override public boolean banned(UUID island, UUID player) {
-        return ready && repo.directory.banned(island, player);
-    }
+    @Override public boolean banned(UUID island, UUID player) { return ready && repo.directory.banned(island, player); }
 
     boolean enter(IslandData data, UUID player) {
         return data.mayEnter(player) || (!data.bans.contains(player) && team.invited(data, player));
     }
 
     @Override
-    public CompletableFuture<Boolean> visit(Player player, Island island, Location target, java.util.function.BooleanSupplier eligible) {
-        return repo.load(island.id()).thenCompose(data -> {
-            if (!island.equals(data.view())) throw new SkyProblem("errors.stale");
+    public CompletableFuture<Boolean> visit(Player player, Island island, Location target, BooleanSupplier eligible) {
+        IslandRepository r = repo;
+        if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
+        return r.load(island.id()).thenCompose(data -> {
+            if (!island.sameIsland(data.view())) throw new SkyProblem("errors.stale");
             return travel(player, data, target, true, eligible);
         });
     }
 
-    CompletableFuture<Boolean> travel(Player player, IslandData data, Location target, boolean warmup,
-                                      java.util.function.BooleanSupplier eligible) {
+    CompletableFuture<Boolean> travel(Player player, IslandData data, Location target, boolean warmup, BooleanSupplier eligible) {
         UUID actor = player.getUniqueId();
         if (!enter(data, actor)) throw new SkyProblem("errors.locked");
-        var options = warmup ? new SafeTeleportService.Options(16, config.warmupTicks(), true) : SafeTeleportService.Options.IMMEDIATE;
+        var options = warmup ? new SafeTeleportService.Options(16, config.warmupTicks(), config.teleport().platform())
+                : SafeTeleportService.Options.IMMEDIATE;
         return teleports.teleport(player, target, options, pos -> {
             var latest = repo.cached(data.id);
-            if (latest == null || latest.version != data.version || lifecycle.frozen.contains(data.id)) throw new SkyProblem("errors.stale");
+            if (latest == null || lifecycle.frozen.contains(data.id)) throw new SkyProblem("errors.stale");
             if (!enter(latest, actor)) throw new SkyProblem("errors.locked");
             return data.area.contains(pos.getBlockX(), pos.getBlockZ()) && managed(pos.getWorld().getUID()) && eligible.getAsBoolean();
         });
@@ -337,8 +363,10 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public <T> CompletableFuture<T> exclusive(Island expected, UUID actor, String permission, Supplier<CompletableFuture<T>> task) {
+        IslandRepository r = repo;
+        if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
         UUID id = expected.id();
-        return repo.locked(id, () -> repo.load(id).thenCompose(data -> {
+        return r.locked(id, () -> r.load(id).thenCompose(data -> {
             if (!expected.equals(data.view()) || !data.members.containsKey(actor)) throw new SkyProblem("errors.stale");
             if (!flags.allowed(data, actor, permission)) throw new SkyProblem("errors.denied", permission);
             return task.get();
@@ -347,26 +375,39 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public CompletableFuture<Void> dirty(UUID id, World world, long[] keys, boolean biomes) {
-        Island island = Objects.requireNonNull(island(id));
+        ChunkJournal j = journal;
+        if (j == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
+        Island island = island(id);
+        if (island == null) throw new SkyProblem("errors.stale");
         if (!managed(world.getUID())) throw new SkyProblem("errors.world");
         for (long key : keys) {
-            if (!island.area().contains(com.aether.core.spatial.PackedPos.chunkX(key) << 4,
-                    com.aether.core.spatial.PackedPos.chunkZ(key) << 4)) throw new SkyProblem("errors.outside");
+            if (!island.area().contains(PackedPos.chunkX(key) << 4, PackedPos.chunkZ(key) << 4)) {
+                throw new SkyProblem("errors.outside");
+            }
         }
-        return journal.record(id, world, keys, biomes);
+        return j.record(id, world, keys, biomes);
     }
 
     @Override
-    public <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amount, String reason,
+    public <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID islandId, long amount, String reason,
                                           Supplier<CompletableFuture<T>> work) {
-        return payments.spend(payer, island, amount, reason, work);
+        return payments.spend(payer, islandId == null ? null : island(islandId), amount, reason, work);
     }
 
     @Override
-    public void changed(Island island, SkyChangeEvent.Kind kind) {
+    public <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID islandId, long amount,
+                                          @Nullable CurrencyId cur, String reason,
+                                          Supplier<CompletableFuture<T>> work) {
+        return payments.spend(payer, islandId == null ? null : island(islandId), amount, cur, reason, work);
+    }
+
+    @Override
+    public void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor) {
         plugin.scheduler().runGlobal(() -> {
-            new SkyChangeEvent(island, kind).callEvent();
-            plugin.get(com.aether.engine.ui.menu.MenuRefreshBus.class).publish(SkyMenus.HUB);
+            new SkyEvents.Changed(before, island, kind, actor).callEvent();
+            MenuRefreshBus bus = plugin.get(MenuRefreshBus.class);
+            bus.publish(SkyMenus.islandTopic(island.id()));
+            bus.publish(SkyMenus.HUB);
             presence.refresh(island.id());
         });
     }

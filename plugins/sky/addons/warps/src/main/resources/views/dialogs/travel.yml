@@ -14,10 +14,12 @@ body:
 inputs:
   secret:
     type: text
-    display:
-      label: '${travel-secret}'
-      initial: ''
-      max-length: 64
+    inputs:
+      - condition: '{arg.has_password}'
+        display:
+          label: '${travel-secret}'
+          initial: ''
+          max-length: 64
 buttons:
   visit:
     display:
@@ -26,10 +28,10 @@ buttons:
       - 'open: enter_warp id={arg.id} version={arg.version} password={input.secret}'
   star:
     display:
-      label: '${travel-btn-star}'
+      label: '{arg.fav_state}'
     actions:
       - 'player: is warp star {arg.id}'
 exit-action:
   display:
     label: '${travel-cancel}'
-  actions: ['close']
+  actions: ['back']

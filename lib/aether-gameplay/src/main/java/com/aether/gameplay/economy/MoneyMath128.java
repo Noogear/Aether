@@ -3,6 +3,7 @@ package com.aether.gameplay.economy;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
 
+import java.math.BigInteger;
 import java.util.Objects;
 
 /**
@@ -23,12 +24,30 @@ public final class MoneyMath128 {
 
     private MoneyMath128() {}
 
+    private static final long MILLIS_PER_DAY = 86_400_000L;
+
     @ZeroAlloc
     public static long pow10(int scale) {
         if (scale < 0 || scale >= POW10.length) {
             throw new IllegalArgumentException("Unsupported currency scale: " + scale);
         }
         return POW10[scale];
+    }
+
+    /** Branchless-style saturating signed {@code long} addition clamped to {@link Long#MIN_VALUE}/{@link Long#MAX_VALUE}. */
+    @ZeroAlloc
+    public static long saturatingAdd(long a, long b) {
+        long r = a + b;
+        if (((a ^ r) & (b ^ r)) < 0L) {
+            return r < 0L ? Long.MAX_VALUE : Long.MIN_VALUE;
+        }
+        return r;
+    }
+
+    /** Computes the UTC epoch day for {@code epochMillis} without allocating {@code LocalDate}. */
+    @ZeroAlloc
+    public static long utcEpochDay(long epochMillis) {
+        return Math.floorDiv(epochMillis, MILLIS_PER_DAY);
     }
 
     @ZeroAlloc
@@ -105,6 +124,31 @@ public final class MoneyMath128 {
             throw new IllegalArgumentException("Amount must be positive: " + input);
         }
         return parseUnsignedDecimal(text, scale, suffixDigits);
+    }
+
+    /** Cold-path proportional split of {@code totalMinor} across non-negative {@code weights} using exact {@link BigInteger} cumulative rounding. */
+    public static long[] splitProportional(long totalMinor, long[] weights) {
+        Objects.requireNonNull(weights, "weights");
+        if (totalMinor < 0L) throw new IllegalArgumentException("totalMinor must be >= 0: " + totalMinor);
+        BigInteger totalWeight = BigInteger.ZERO;
+        for (long w : weights) {
+            if (w < 0L) throw new IllegalArgumentException("weight must be >= 0: " + w);
+            if (w > 0L) totalWeight = totalWeight.add(BigInteger.valueOf(w));
+        }
+        if (totalWeight.signum() == 0) throw new IllegalArgumentException("Total weight must be > 0");
+        long[] out = new long[weights.length];
+        if (totalMinor == 0L) return out;
+        BigInteger total = BigInteger.valueOf(totalMinor);
+        BigInteger prefix = BigInteger.ZERO;
+        long distributed = 0L;
+        for (int i = 0; i < weights.length; i++) {
+            if (weights[i] == 0L) continue;
+            prefix = prefix.add(BigInteger.valueOf(weights[i]));
+            long target = prefix.multiply(total).divide(totalWeight).longValueExact();
+            out[i] = target - distributed;
+            distributed = target;
+        }
+        return out;
     }
 
     /** Fixed-scale primitive string formatting without {@code BigDecimal} (e.g. 12345, scale 2 -> "123.45"). */

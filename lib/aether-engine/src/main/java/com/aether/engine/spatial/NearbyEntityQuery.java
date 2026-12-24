@@ -21,7 +21,6 @@ import org.bukkit.util.BoundingBox;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -209,13 +208,17 @@ public final class NearbyEntityQuery {
         if (slices == null || slices.isEmpty()) return 0;
         net.minecraft.world.entity.EntityType<?> nmsType = type == null ? null : EngineInternals.nmsEntityType(type);
         if (type != null && nmsType == null) return 0;
-        List<net.minecraft.world.entity.Entity> all = slices.getAllEntities();
-        int count = 0;
-        for (int i = 0, n = all.size(); i < n; i++) {
-            net.minecraft.world.entity.Entity entity = all.get(i);
-            if (!entity.isRemoved() && (nmsType == null || entity.getType() == nmsType)) count++;
+        int minX = (chunkX << 4) - 2, minZ = (chunkZ << 4) - 2;
+        AABB chunkBounds = new AABB(minX, level.getMinY() - 64, minZ, minX + 20, level.getMaxY() + 64, minZ + 20);
+        Scratch pool = SCRATCH.get();
+        ScratchFrame frame = pool.acquire();
+        try {
+            if (nmsType != null) slices.getEntities(nmsType, chunkBounds, frame.list, NOT_REMOVED, Integer.MAX_VALUE);
+            else slices.getEntities((net.minecraft.world.entity.Entity) null, chunkBounds, frame.list, NOT_REMOVED, Integer.MAX_VALUE);
+            return frame.list.size();
+        } finally {
+            pool.release(frame);
         }
-        return count;
     }
 
     private static @Nullable LivingEntity pickNearestLiving(

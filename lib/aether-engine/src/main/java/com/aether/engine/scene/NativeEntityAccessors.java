@@ -6,7 +6,8 @@ import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.PooledByteBufAllocator;
+import io.netty.buffer.Unpooled;
+import io.netty.util.concurrent.FastThreadLocal;
 import io.papermc.paper.adventure.PaperAdventure;
 import net.kyori.adventure.sound.Sound;
 import net.minecraft.core.Holder;
@@ -136,18 +137,31 @@ abstract class NativeEntityAccessors extends Mannequin {
         return new ClientboundSwingAnimationPacket(entityId, hand, anim);
     }
 
+    private static final int MAX_RETAINED_SCRATCH = 1024;
+    private static final FastThreadLocal<FriendlyByteBuf> SCRATCH_BUF = new FastThreadLocal<>() {
+        @Override protected FriendlyByteBuf initialValue() {
+            return new FriendlyByteBuf(Unpooled.buffer(64));
+        }
+    };
+
     static <T> T decodeViaPooledBuf(
             int initialCapacity,
             Consumer<FriendlyByteBuf> writer,
             StreamCodec<? super FriendlyByteBuf, T> codec
     ) {
-        ByteBuf raw = PooledByteBufAllocator.DEFAULT.buffer(initialCapacity);
+        FriendlyByteBuf buf = SCRATCH_BUF.get();
+        ByteBuf raw = buf.unwrap();
+        if (raw.capacity() < initialCapacity) raw.capacity(initialCapacity);
+        raw.clear();
         try {
-            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
             writer.accept(buf);
             return codec.decode(buf);
         } finally {
-            raw.release();
+            if (raw.capacity() > MAX_RETAINED_SCRATCH) {
+                SCRATCH_BUF.set(new FriendlyByteBuf(Unpooled.buffer(64)));
+            } else {
+                raw.clear();
+            }
         }
     }
 

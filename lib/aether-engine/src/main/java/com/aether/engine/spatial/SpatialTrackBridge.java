@@ -76,12 +76,11 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
             UUID worldId, double cx, double cy, double cz, double radius, TrackedViewerVisitor visitor
     ) {
         double maxDistSq = radius * radius;
-        chunkIndex.forEachInRadius(worldId, cx, cz, radius, pid -> {
-            PlayerSpatialRecord rec = records.get(pid);
-            if (rec == null || rec.disconnected) return;
+        chunkIndex.forEachRecordInRadius(worldId, cx, cz, radius, rec -> {
+            if (rec.disconnected) return;
             double distSq = rec.distanceSquared3D(cx, cy, cz);
             if (distSq <= maxDistSq) {
-                visitor.visit(pid, rec.player, rec.connection, distSq);
+                visitor.visit(rec.playerId, rec.player, rec.connection, distSq);
             }
         });
     }

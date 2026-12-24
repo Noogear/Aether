@@ -46,6 +46,9 @@ final class SceneAnchorState {
     private byte packedYaw;
     private byte packedPitch;
     private byte packedHeadYaw;
+    private long baseQx;
+    private long baseQy;
+    private long baseQz;
     private volatile long chunkKey;
 
     SceneAnchorState(double x, double y, double z, float yaw, float pitch) {
@@ -59,6 +62,9 @@ final class SceneAnchorState {
         this.packedPitch = Mth.packDegrees(pitch);
         this.packedHeadYaw = this.packedYaw;
         this.codec.setBase(new Vec3(x, y, z));
+        this.baseQx = Mth.lfloor(x * 4096.0);
+        this.baseQy = Mth.lfloor(y * 4096.0);
+        this.baseQz = Mth.lfloor(z * 4096.0);
         this.chunkKey = PackedPos.packChunkFromBlock((int) Math.floor(x), (int) Math.floor(z));
     }
 
@@ -135,14 +141,24 @@ final class SceneAnchorState {
 
     private @Nullable VecDelta advancePosition(double nextX, double nextY, double nextZ) {
         if (nextX == this.x && nextY == this.y && nextZ == this.z) return VecDelta.ZERO;
+        long qx = Mth.lfloor(nextX * 4096.0), qy = Mth.lfloor(nextY * 4096.0), qz = Mth.lfloor(nextZ * 4096.0);
+        if (qx == baseQx && qy == baseQy && qz == baseQz) return VecDelta.ZERO;
         Vec3 target = new Vec3(nextX, nextY, nextZ);
         long qdx = codec.encodeX(target);
         long qdy = codec.encodeY(target);
         long qdz = codec.encodeZ(target);
-        if (qdx == 0L && qdy == 0L && qdz == 0L) return VecDelta.ZERO;
+        if (qdx == 0L && qdy == 0L && qdz == 0L) {
+            baseQx = qx;
+            baseQy = qy;
+            baseQz = qz;
+            return VecDelta.ZERO;
+        }
         VecDelta delta = codec.tryEncode(target);
         Vec3 base = delta != null ? codec.decode(qdx, qdy, qdz) : target;
         codec.setBase(base);
+        this.baseQx = Mth.lfloor(base.x * 4096.0);
+        this.baseQy = Mth.lfloor(base.y * 4096.0);
+        this.baseQz = Mth.lfloor(base.z * 4096.0);
         this.x = base.x;
         this.y = base.y;
         this.z = base.z;

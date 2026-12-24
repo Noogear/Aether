@@ -28,13 +28,13 @@ inputs:
     type: text
     display:
       label: '${biome-maxx}'
-      initial: '{arg.x}'
+      initial: '{arg.x2}'
       max-length: 10
   maxz:
     type: text
     display:
       label: '${biome-maxz}'
-      initial: '{arg.z}'
+      initial: '{arg.z2}'
       max-length: 10
 buttons:
   island:
@@ -55,4 +55,4 @@ buttons:
 exit-action:
   display:
     label: '${biome-cancel}'
-  actions: ['close']
+  actions: ['back']

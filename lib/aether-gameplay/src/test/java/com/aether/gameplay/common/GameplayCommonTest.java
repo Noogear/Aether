@@ -1,5 +1,6 @@
 package com.aether.gameplay.common;
 
+import com.aether.gameplay.economy.MoneyMath128;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,16 @@ final class GameplayCommonTest {
         // Advance remaining 2 seconds -> regains 1 charge
         clock.addAndGet(2_000_000_000L);
         assertEquals(1, store.availableCharges(player, "dash", 3, period));
+    }
+
+    @Test
+    void moneyMathSaturatingAddAndUtcEpochDayStayExact() {
+        assertEquals(Long.MAX_VALUE, MoneyMath128.saturatingAdd(Long.MAX_VALUE - 5, 10));
+        assertEquals(Long.MIN_VALUE, MoneyMath128.saturatingAdd(Long.MIN_VALUE + 5, -10));
+        assertEquals(42L, MoneyMath128.saturatingAdd(12L, 30L));
+        assertEquals(0L, MoneyMath128.utcEpochDay(0L));
+        assertEquals(1L, MoneyMath128.utcEpochDay(86_400_000L));
+        assertEquals(-1L, MoneyMath128.utcEpochDay(-1L));
     }
 
     @Test

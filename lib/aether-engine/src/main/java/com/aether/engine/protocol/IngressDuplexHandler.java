@@ -62,6 +62,7 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
     private final @Nullable Player fixedPlayer;
     private final ContainerClickRing clickRing = new ContainerClickRing();
     private final IngressPoseState pose = new IngressPoseState();
+    private @Nullable ArrayList<ClientboundSetPassengersPacket> mountFollowUps;
     private volatile @Nullable UUID cachedPlayerId;
     private volatile @Nullable Player cachedPlayer;
     private volatile @Nullable UUID lastWorldId;
@@ -126,13 +127,20 @@ final class IngressDuplexHandler extends ChannelDuplexHandler {
             if (tag == OUT_SET_PASSENGERS) {
                 outgoing = externalMounts.rewriteOutboundSetPassengers(resolvePlayerId(), (ClientboundSetPassengersPacket) msg);
             } else if (tag == OUT_BUNDLE) {
-                followUps = new ArrayList<>(2);
-                outgoing = externalMounts.rewriteOutboundBundle(resolvePlayerId(), (ClientboundBundlePacket) msg, followUps);
+                ArrayList<ClientboundSetPassengersPacket> buf = mountFollowUps;
+                if (buf == null) mountFollowUps = buf = new ArrayList<>(2);
+                else buf.clear();
+                followUps = buf;
+                outgoing = externalMounts.rewriteOutboundBundle(resolvePlayerId(), (ClientboundBundlePacket) msg, buf);
             }
         }
         super.write(ctx, outgoing, promise);
         if (externalMounts.hasBindings()) {
-            writeMountFollowUps(ctx, tag, msg, followUps);
+            try {
+                writeMountFollowUps(ctx, tag, msg, followUps);
+            } finally {
+                if (followUps != null) followUps.clear();
+            }
         }
         observeOutbound(tag, msg);
     }

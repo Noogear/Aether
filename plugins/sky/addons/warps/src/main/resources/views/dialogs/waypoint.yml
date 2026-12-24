@@ -55,6 +55,13 @@ buttons:
           label: '${waypoint-btn-move}'
         actions:
           - 'player: is warp move {arg.id} {arg.version}'
+  allow_picker:
+    buttons:
+      - condition: '{arg.existing}'
+        display:
+          label: '${waypoint-btn-allow}'
+        actions:
+          - 'player: is warp allow {arg.id}'
   ad:
     buttons:
       - condition: '{arg.existing}'
@@ -72,4 +79,4 @@ buttons:
 exit-action:
   display:
     label: '${waypoint-cancel}'
-  actions: ['close']
+  actions: ['back']

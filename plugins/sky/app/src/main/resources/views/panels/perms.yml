@@ -14,6 +14,9 @@ icons:
       name: ' '
       hide-tooltip: true
   'P':
+    icons:
+      - condition: '{arg.is_preset_private}'
+        display: { glint: true }
     display:
       material: IRON_DOOR
       name: '${perms-private-fortress}'
@@ -22,6 +25,9 @@ icons:
       all:
         - 'player: is preset private'
   'T':
+    icons:
+      - condition: '{arg.is_preset_tour}'
+        display: { glint: true }
     display:
       material: OAK_DOOR
       name: '${perms-open-house}'
@@ -30,6 +36,9 @@ icons:
       all:
         - 'player: is preset tour'
   'M':
+    icons:
+      - condition: '{arg.is_preset_market}'
+        display: { glint: true }
     display:
       material: EMERALD
       name: '${perms-market}'
@@ -38,6 +47,9 @@ icons:
       all:
         - 'player: is preset market'
   'F':
+    icons:
+      - condition: '{arg.is_preset_friends}'
+        display: { glint: true }
     display:
       material: BRICKS
       name: '${perms-shared-building}'
@@ -63,7 +75,7 @@ icons:
     display:
       material: TRIPWIRE_HOOK
       name: '${perms-visitor-lock}'
-      lore: ['${perms-left-lock-right-open}']
+      lore: ['<aqua>{arg.access}', '<gold>{arg.preset_id}', '${perms-left-lock-right-open}']
     actions:
       left:
         - 'player: is lock'

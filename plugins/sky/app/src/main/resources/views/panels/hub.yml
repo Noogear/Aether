@@ -56,7 +56,7 @@ icons:
       all:
         - 'player: is settings'
   'G':
-    source: '@ext:sky_scanner:growth'
+    source: '@ext:sky_growth:growth'
     display: {}
     icons:
       - condition: '!{slot.has_item}'
@@ -99,6 +99,7 @@ icons:
     display:
       material: COMPARATOR
       name: '${hub-change-is-mode}'
+      lore: ['<aqua>{arg.mode_state}']
     actions:
       all:
         - 'player: is mode'

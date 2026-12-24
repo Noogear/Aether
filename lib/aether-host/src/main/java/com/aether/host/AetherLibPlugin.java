@@ -1,5 +1,6 @@
 package com.aether.host;
 
+import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ComponentContext;
@@ -97,6 +98,7 @@ public final class AetherLibPlugin extends AetherPlugin {
                     "aether-io", BackgroundIoExecutor.IoDomain.GENERAL.defaultConcurrency()
             ));
             ctx.register(BackgroundIoExecutor.class, io);
+            ctx.register(SharedDatabaseRegistry.class, new SharedDatabaseRegistry());
 
             ShardedEventLoopGroup loops = ctx.scope().own(new ShardedEventLoopGroup(
                     "aether-engine", 0, null, ex -> getSLF4JLogger().error("Engine shard error", ex)
@@ -134,7 +136,7 @@ public final class AetherLibPlugin extends AetherPlugin {
             SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, ingress, spatial));
             ctx.scope().own(scenes.registerEvents(AetherLibPlugin.this));
             ctx.register(SceneEngine.class, scenes);
-            ctx.register(SceneOverlayKit.class, new SceneOverlayKit(scenes, loops));
+            ctx.register(SceneOverlayKit.class, new SceneOverlayKit(scenes, loops, spatial));
             ctx.register(ParticleFx.class, new ParticleFx(transport, spatial));
 
             WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler(), transport));
@@ -186,7 +188,7 @@ public final class AetherLibPlugin extends AetherPlugin {
             ));
             managedBlocks.recoverFromDisk();
             ctx.register(ManagedBlockService.class, managedBlocks);
-            SafeTeleportService teleports = new SafeTeleportService(scheduler(), managedBlocks);
+            SafeTeleportService teleports = new SafeTeleportService(scheduler(), managedBlocks, ctx.get(HudArbitrator.class));
             ctx.scope().own(teleports.registerEvents(AetherLibPlugin.this, ctx.get(PlayerSpatialService.class)));
             ctx.register(SafeTeleportService.class, teleports);
             ctx.register(PasswordHash.class, new PasswordHash(io));

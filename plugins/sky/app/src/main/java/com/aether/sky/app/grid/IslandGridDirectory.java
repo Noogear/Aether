@@ -7,26 +7,46 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Tracks aligned island bounds, membership and current visitors. */
+/** Tracks aligned island bounds, membership, bans and atomic visitor presence. */
 public final class IslandGridDirectory {
+    /** Single-indirection cell record collapsing island, hot cache, and freeze lookups into one map probe. */
+    public static final class Entry {
+        public final UUID id;
+        public volatile Island island;
+        public volatile @Nullable Object hot;
+        public volatile boolean frozen;
+
+        Entry(Island island) {
+            this.id = island.id();
+            this.island = island;
+        }
+    }
+
     private static final class Shard {
-        private volatile Long2ObjectOpenHashMap<UUID> cells = new Long2ObjectOpenHashMap<>();
-        synchronized void write(long key, UUID id, boolean remove, boolean live) {
+        private volatile Long2ObjectOpenHashMap<Entry> cells = new Long2ObjectOpenHashMap<>();
+        synchronized void write(long key, Entry entry, boolean remove, boolean live) {
+            if (!remove && cells.get(key) == entry) return;
             var next = live ? cells.clone() : cells;
-            if (remove) next.remove(key, id);
-            else next.put(key, id);
+            if (remove) next.remove(key, entry);
+            else next.put(key, entry);
             cells = next;
         }
     }
 
     private final SpiralGrid grid;
+    private final int halfSpacing;
+    private final int pow2Shift;
     private final Shard[] shards = new Shard[256];
+    private final Map<UUID, Entry> entries = new ConcurrentHashMap<>();
     private final Map<UUID, Island> islands = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> members = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> bans = new ConcurrentHashMap<>();
@@ -36,6 +56,9 @@ public final class IslandGridDirectory {
 
     public IslandGridDirectory(SpiralGrid grid) {
         this.grid = grid;
+        int spacing = grid.spacing();
+        this.halfSpacing = spacing >>> 1;
+        this.pow2Shift = (spacing > 0 && (spacing & (spacing - 1)) == 0) ? Integer.numberOfTrailingZeros(spacing) : -1;
         java.util.Arrays.setAll(shards, ignored -> new Shard());
     }
 
@@ -45,20 +68,44 @@ public final class IslandGridDirectory {
         return shards[(int) it.unimi.dsi.fastutil.HashCommon.mix(key) & (shards.length - 1)];
     }
 
-    public void put(Island island) {
-        var previous = islands.put(island.id(), island);
-        if (previous != null) return;
+    private long cellOf(int chunkX, int chunkZ) {
+        if (pow2Shift >= 0) {
+            int gx = (chunkX + halfSpacing) >> pow2Shift;
+            int gz = (chunkZ + halfSpacing) >> pow2Shift;
+            return PackedPos.packChunk(gx, gz);
+        }
+        return grid.cell(chunkX, chunkZ);
+    }
+
+    public Entry put(Island island) {
+        UUID id = island.id();
+        Entry entry = entries.compute(id, (k, existing) -> {
+            if (existing != null) {
+                existing.island = island;
+                return existing;
+            }
+            return new Entry(island);
+        });
+        islands.put(id, island);
         long key = PackedPos.packChunk(island.area().gridX(), island.area().gridZ());
-        shard(key).write(key, island.id(), false, live);
+        shard(key).write(key, entry, false, live);
+        return entry;
+    }
+
+    public @Nullable Entry entry(UUID id) { return entries.get(id); }
+
+    public void setFrozen(UUID id, boolean frozen) {
+        Entry entry = entries.get(id);
+        if (entry != null) entry.frozen = frozen;
     }
 
     public void member(UUID player, UUID island) {
-        if (islands.containsKey(island)) members.put(player, island);
+        if (entries.containsKey(island)) members.put(player, island);
     }
 
     public void indexBan(UUID island, UUID player) {
         if (live) throw new IllegalStateException("Directory already published");
-        if (islands.containsKey(island)) bans.computeIfAbsent(island, ignored -> new java.util.HashSet<>()).add(player);
+        if (entries.containsKey(island)) bans.computeIfAbsent(island, ignored -> new HashSet<>()).add(player);
     }
 
     public boolean banned(UUID island, UUID player) {
@@ -68,7 +115,7 @@ public final class IslandGridDirectory {
 
     public void update(Island island, Set<UUID> previous, Set<UUID> current, Set<UUID> blocked, boolean active) {
         UUID id = island.id();
-        for (var player : previous) {
+        for (UUID player : previous) {
             if (!active || !current.contains(player)) members.remove(player, id);
         }
         if (active) {
@@ -77,48 +124,73 @@ public final class IslandGridDirectory {
             put(island);
             current.forEach(player -> member(player, id));
         } else {
+            Entry removed = entries.remove(id);
             islands.remove(id);
             bans.remove(id);
-            long key = PackedPos.packChunk(island.area().gridX(), island.area().gridZ());
-            shard(key).write(key, id, true, live);
-            var visitors = online.remove(id);
-            if (visitors != null) visitors.forEach(player -> positions.remove(player, id));
+            if (removed != null) {
+                removed.hot = null;
+                long key = PackedPos.packChunk(island.area().gridX(), island.area().gridZ());
+                shard(key).write(key, removed, true, live);
+            }
+            Set<UUID> visitors = online.remove(id);
+            if (visitors != null) {
+                for (UUID player : visitors) {
+                    positions.computeIfPresent(player, (p, currentIsland) -> id.equals(currentIsland) ? null : currentIsland);
+                }
+            }
         }
     }
 
-    public @Nullable Island at(int x, int z) {
-        long key = grid.cell(x >> 4, z >> 4);
-        UUID id = shard(key).cells.get(key);
-        Island island = id == null ? null : islands.get(id);
-        return island != null && island.area().contains(x, z) ? island : null;
+    public @Nullable Entry atEntry(int x, int z) {
+        long key = cellOf(x >> 4, z >> 4);
+        Entry entry = shard(key).cells.get(key);
+        return entry != null && entry.island.area().contains(x, z) ? entry : null;
     }
 
-    public @Nullable Island get(UUID id) { return islands.get(id); }
+    public @Nullable Island at(int x, int z) {
+        Entry entry = atEntry(x, z);
+        return entry != null ? entry.island : null;
+    }
+
+    public @Nullable Island get(UUID id) {
+        Entry entry = entries.get(id);
+        return entry != null ? entry.island : null;
+    }
 
     public @Nullable Island member(UUID player) {
         UUID id = members.get(player);
         return id == null ? null : get(id);
     }
 
-    public Collection<Island> all() { return java.util.Collections.unmodifiableCollection(islands.values()); }
+    public Collection<Island> all() { return Collections.unmodifiableCollection(islands.values()); }
 
     public @Nullable UUID position(UUID player) { return positions.get(player); }
 
+    /** Atomically updates both {@code positions} and {@code online} under the per-player bin lock. */
     public void track(UUID player, @Nullable UUID next) {
-        UUID old = next == null ? positions.remove(player) : positions.put(player, next);
-        if (old != null && !old.equals(next)) {
-            online.computeIfPresent(old, (key, set) -> {
-                set.remove(player);
-                return set.isEmpty() ? null : set;
-            });
-        }
-        if (next != null && !next.equals(old)) {
-            online.compute(next, (key, set) -> {
-                Set<UUID> players = set == null ? ConcurrentHashMap.newKeySet() : set;
-                players.add(player);
-                return players;
-            });
-        }
+        if (Objects.equals(positions.get(player), next)) return;
+        positions.compute(player, (key, old) -> {
+            if (old != null && !old.equals(next)) removeOnline(old, player);
+            if (next == null) return null;
+            if (!entries.containsKey(next)) return null;
+            if (!next.equals(old)) addOnline(next, player);
+            return next;
+        });
+    }
+
+    private void removeOnline(UUID island, UUID player) {
+        online.computeIfPresent(island, (k, set) -> {
+            set.remove(player);
+            return set.isEmpty() ? null : set;
+        });
+    }
+
+    private void addOnline(UUID island, UUID player) {
+        online.compute(island, (k, set) -> {
+            Set<UUID> players = set == null ? ConcurrentHashMap.newKeySet() : set;
+            players.add(player);
+            return players;
+        });
     }
 
     public List<UUID> onlinePlayersOnIsland(UUID island) {

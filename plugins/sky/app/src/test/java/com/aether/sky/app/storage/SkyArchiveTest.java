@@ -30,7 +30,7 @@ class SkyArchiveTest {
                 s.execute("CREATE TABLE " + extra + "(a VARCHAR(128),b DOUBLE PRECISION,c BIGINT)");
                 s.execute("INSERT INTO " + extra + " VALUES('test',-12.25,9000000000)");
             });
-            var file = db.writeTransaction(archive::capture);
+            var file = db.writeTransaction(s -> archive.capture(s, 10));
             Path directory = folder.resolve("backups");
             Path request = directory.resolve("restore.request");
             db.writeTransactionVoid(s -> {
@@ -38,15 +38,15 @@ class SkyArchiveTest {
                 s.execute("DELETE FROM " + t.templates);
                 s.execute("DELETE FROM " + extra);
             });
-            Files.writeString(request, file);
-            db.writeTransactionVoid(archive::restoreRequested);
+            Files.writeString(request, file + "|" + UUID.randomUUID());
+            db.writeTransactionVoid(s -> archive.restoreRequested(s, 10));
             byte[] bits = db.read(s -> s.queryOne("SELECT entries_bits FROM " + t.templates, SqlSession.ParamBinder.NONE, row -> row.getBytes(1)));
             assertArrayEquals(new byte[]{0, 1, -1}, bits);
             String bad = UUID.randomUUID() + ".sky.gz";
             var data = Files.readAllBytes(directory.resolve(file));
             Files.write(directory.resolve(bad), Arrays.copyOf(data, data.length - 6));
-            Files.writeString(request, bad);
-            assertThrows(UncheckedIOException.class, () -> db.writeTransactionVoid(archive::restoreRequested));
+            Files.writeString(request, bad + "|" + UUID.randomUUID());
+            assertThrows(UncheckedIOException.class, () -> db.writeTransactionVoid(s -> archive.restoreRequested(s, 10)));
             Long number = db.read(s -> s.queryOne("SELECT c FROM " + extra + " WHERE b=-12.25", SqlSession.ParamBinder.NONE, row -> row.getLong(1)));
             assertEquals(9000000000L, number);
             Integer id = db.read(s -> s.queryOne("SELECT id FROM " + t.permissions, SqlSession.ParamBinder.NONE, row -> row.getInt(1)));

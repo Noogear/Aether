@@ -4,28 +4,41 @@ main: com.aether.sky.app.AetherSkyPlugin
 api-version: '26.3'
 folia-supported: true
 load: STARTUP
+description: 'High-performance Folia-native skyblock platform for Aether V3.'
+authors:
+  - Aether
 dependencies:
   server:
     AetherLib:
       load: BEFORE
       required: true
       join-classpath: true
-    AetherEconomy:
-      load: OMIT
-      required: false
-      join-classpath: true
 permissions:
   aethersky.use:
+    description: 'Use player island commands and menus.'
     default: true
   aethersky.admin:
+    description: 'Access all AetherSky administration commands.'
     default: op
+    children:
+      aethersky.use: true
+      aethersky.fly: true
+      aethersky.bypass: true
+      aethersky.spy: true
+      aethersky.rollback: true
+      aethersky.snapshot: true
   aethersky.fly:
+    description: 'Allow island flight when unlocked and permitted on an island.'
     default: op
   aethersky.bypass:
+    description: 'Bypass island access locks, void rescue, and physical protection.'
     default: op
   aethersky.spy:
+    description: 'Monitor team chat channels.'
     default: op
   aethersky.rollback:
+    description: 'Restore island snapshots.'
     default: op
   aethersky.snapshot:
+    description: 'Create manual island snapshots.'
     default: true

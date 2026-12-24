@@ -1,8 +1,11 @@
 package com.aether.sky.app;
 
+import com.aether.core.db.SqlSession;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.app.PermissionActions.Scope;
 import com.aether.sky.domain.TriStateBitSet;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -10,9 +13,92 @@ import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 final class TemplateLibrary {
+    private static final Set<String> BUILTIN_ROLES = Set.of("member", "manager", "coop");
+
+    record Change(String action, String role, String id, UUID island, long version) {
+        static Change parse(IslandData d, String[] args) {
+            String action = args[0];
+            int count = switch (action) {
+                case "delete", "unlink" -> 2;
+                case "save", "link", "copy" -> 3;
+                default -> throw new SkyProblem("errors.invalid");
+            };
+            if (args.length != count) throw new SkyProblem("errors.invalid");
+            if ("delete".equals(action)) {
+                return new Change(action, "", d.id + "/" + PermissionActions.name(args[1]), d.id, d.version);
+            }
+            var role = d.roles.get(args[1]);
+            if (role == null) throw new SkyProblem("errors.unknown-role");
+            String id = "unlink".equals(action) ? role.template() : d.id + "/" + PermissionActions.name(args[2]);
+            if (id == null) throw new SkyProblem("errors.template");
+            return new Change(action, args[1], id, d.id, d.version);
+        }
+
+        String name() { return id.substring(id.indexOf('/') + 1); }
+
+        List<String> linked(IslandData d) {
+            return d.roles.keySet().stream().filter(key -> id.equals(d.roles.get(key).template())).sorted().toList();
+        }
+
+        boolean changesLibrary() { return "save".equals(action) || "delete".equals(action); }
+
+        TriStateBitSet contents(IslandPermissions flags, IslandData d) {
+            if ("save".equals(action)) return flags.materialize(d.roles.get(role));
+            if (!flags.hasTemplate(id)) throw new SkyProblem("errors.template");
+            return flags.template(id);
+        }
+
+        void apply(IslandPermissions flags, IslandData next, TriStateBitSet bits) {
+            switch (action) {
+                case "save" -> { }
+                case "delete" -> linked(next).forEach(key -> detach(flags, next, key));
+                case "unlink" -> detach(flags, next, role);
+                case "link" -> next.roles.put(role, new IslandData.Role(next.roles.get(role).priority(), TriStateBitSet.EMPTY, id));
+                case "copy" -> next.roles.put(role, new IslandData.Role(next.roles.get(role).priority(), bits, null));
+                default -> throw new SkyProblem("errors.invalid");
+            }
+        }
+
+        private static void detach(IslandPermissions flags, IslandData next, String role) {
+            var source = next.roles.get(role);
+            next.roles.put(role, new IslandData.Role(source.priority(), flags.materialize(source), null));
+        }
+
+        CompletableFuture<IslandData> commit(SkyRuntime sky, UUID actor) {
+            return sky.repo.locked(island, () -> sky.repo.load(island).thenCompose(old -> {
+                PermissionActions.validate(old, actor, -1L);
+                if ("save".equals(action) && !sky.flags.hasTemplate(id)
+                        && sky.flags.templates(island).size() >= sky.config.limits().maxTemplates()) {
+                    throw new SkyProblem("errors.limit");
+                }
+                TriStateBitSet bits = contents(sky.flags, old);
+                IslandData next = old.copy();
+                apply(sky.flags, next, bits);
+                if (!changesLibrary()) return sky.repo.save(old, next, actor, Kind.SETTINGS);
+                return sky.repo.save(old, next, actor, Kind.SETTINGS, s -> persist(sky, s, bits),
+                        () -> sky.flags.templateChanged(id, "delete".equals(action) ? null : bits));
+            }));
+        }
+
+        private void persist(SkyRuntime sky, SqlSession s, TriStateBitSet bits) {
+            String table = sky.tables.templates;
+            if ("delete".equals(action)) {
+                s.update("DELETE FROM " + table + " WHERE id=?", p -> p.setString(1, id));
+            } else if (sky.flags.hasTemplate(id)) {
+                s.update("UPDATE " + table + " SET entries_bits=? WHERE id=?", p -> p.setBytes(1, bits.encode()).setString(2, id));
+            } else {
+                s.update("INSERT INTO " + table + "(id,scope,source,entries_bits) VALUES(?,?,?,?)",
+                        p -> p.setString(1, id).setString(2, "ROLE").setString(3, island.toString()).setBytes(4, bits.encode()));
+            }
+        }
+    }
+
     private final SkyRuntime sky;
     private final PermissionActions actions;
 
@@ -27,23 +113,29 @@ final class TemplateLibrary {
             library(p, data, "");
             return;
         }
-        String[] parts = args.split(" ");
-        int required = switch (parts[0]) {
-            case "for", "show", "name" -> 2;
-            case "use" -> 3;
-            case "choose" -> parts.length == 1 ? 1 : 2;
-            default -> 0;
-        };
-        if (required > 0 && parts.length != required) throw new SkyProblem("errors.invalid");
+        String[] parts = args.split(" +");
         switch (parts[0]) {
-            case "for" -> library(p, data, role(data, parts[1]));
-            case "show" -> show(p, data, PermissionActions.name(parts[1]));
+            case "for" -> {
+                if (parts.length < 2) throw new SkyProblem("errors.invalid");
+                library(p, data, role(data, parts[1]));
+            }
+            case "show" -> {
+                if (parts.length < 2) throw new SkyProblem("errors.invalid");
+                show(p, data, PermissionActions.name(parts[1]));
+            }
             case "choose" -> choose(p, data, parts.length > 1 ? PermissionActions.name(parts[1]) : "");
-            case "use" -> use(p, data, role(data, parts[1]), PermissionActions.name(parts[2]));
+            case "use" -> {
+                if (parts.length < 3) throw new SkyProblem("errors.invalid");
+                use(p, data, role(data, parts[1]), PermissionActions.name(parts[2]));
+            }
             default -> {
                 PermissionActions.requireOwner(data, p.getUniqueId());
-                if (parts[0].equals("name")) sky.menus.open(p, "template-name", Map.of("role", role(data, parts[1])));
-                else review(p, data, TemplateChange.parse(data, parts));
+                if ("name".equals(parts[0])) {
+                    if (parts.length < 2) throw new SkyProblem("errors.invalid");
+                    sky.menus.open(p, "template-name", Map.of("role", role(data, parts[1])));
+                } else {
+                    review(p, data, Change.parse(data, parts));
+                }
             }
         }
     }
@@ -59,19 +151,22 @@ final class TemplateLibrary {
             if (current == null || !current.members.containsKey(p.getUniqueId())
                     || !sky.flags.allowed(current, p.getUniqueId(), permission)) return List.of();
             return content.apply(current);
-        });
+        }, data.id);
     }
 
     void roles(Player p, IslandData data) {
         list(p, data, sky.text(p, "menus.role"), "permissions", d -> {
             var entries = new ArrayList<Entry>();
             boolean owner = d.owner.equals(p.getUniqueId());
-            if (owner) entries.add(Entry.extension(SkyMenus.icon(Material.WRITABLE_BOOK, sky.text(p, "access.new-role"),
-                    sky.text(p, "access.name-limit")), c -> sky.commands.run(p, "newrole", "")));
+            if (owner) {
+                entries.add(Entry.extension(SkyMenus.icon(Material.WRITABLE_BOOK, sky.text(p, "access.new-role"),
+                        sky.text(p, "access.name-limit")), c -> sky.commands.run(p, "newrole", "")));
+            }
             for (String key : d.roles.keySet().stream().sorted().toList()) {
                 String lore = sky.text(p, owner ? "access.role-tools" : "access.view-role", binding(p, d, key));
                 entries.add(Entry.extension(SkyMenus.icon(Material.BOOK, sky.roleName(p, key), lore), c -> {
-                    if (owner && c.action() == MenuClick.Action.RIGHT) sky.commands.run(p, "template", "for " + key);
+                    if (owner && c.isShiftClick() && !BUILTIN_ROLES.contains(key)) sky.commands.run(p, "delrole", key);
+                    else if (owner && c.action() == MenuClick.Action.RIGHT) sky.commands.run(p, "template", "for " + key);
                     else sky.commands.run(p, "expert", key);
                 }));
             }
@@ -135,13 +230,32 @@ final class TemplateLibrary {
             var bits = sky.flags.template(id);
             for (String key : sky.flags.keys()) {
                 var value = bits.value(sky.flags.id(key));
-                if (value == TriStateBitSet.Value.INHERIT) continue;
-                var icon = value == TriStateBitSet.Value.ALLOW ? Material.LIME_DYE : Material.RED_DYE;
-                entries.add(Entry.extension(SkyMenus.icon(icon, PermissionScope.label(sky, p, key),
-                        sky.text(p, "permissions." + value.name())), c -> {}));
+                if (value == TriStateBitSet.Value.INHERIT && !d.owner.equals(p.getUniqueId())) continue;
+                if (!sky.flags.editable("member", key)) continue;
+                var icon = value == TriStateBitSet.Value.ALLOW ? Material.LIME_DYE
+                        : value == TriStateBitSet.Value.DENY ? Material.RED_DYE : Material.GRAY_DYE;
+                entries.add(Entry.extension(SkyMenus.icon(icon, Scope.label(sky, p, key),
+                        sky.text(p, "permissions." + value.name())), c -> {
+                    if (d.owner.equals(p.getUniqueId())) toggleTemplateFlag(p, d, id, key, value);
+                }));
             }
             return entries;
         });
+    }
+
+    private void toggleTemplateFlag(Player p, IslandData d, String id, String key, TriStateBitSet.Value current) {
+        TriStateBitSet.Value nextVal = switch (current) {
+            case INHERIT -> TriStateBitSet.Value.ALLOW;
+            case ALLOW -> TriStateBitSet.Value.DENY;
+            case DENY -> TriStateBitSet.Value.INHERIT;
+        };
+        TriStateBitSet nextBits = sky.flags.template(id).with(sky.flags.id(key), nextVal);
+        sky.db().writeVoidAsync(s -> s.update("UPDATE " + sky.tables.templates + " SET entries_bits=? WHERE id=?",
+                ps -> ps.setBytes(1, nextBits.encode()).setString(2, id)))
+                .thenRun(() -> {
+                    sky.flags.templateChanged(id, nextBits);
+                    sky.changed(d.view(), Kind.SETTINGS, p.getUniqueId());
+                }).exceptionally(ex -> sky.commands.failure(p, ex));
     }
 
     private void use(Player p, IslandData data, String role, String name) {
@@ -156,10 +270,10 @@ final class TemplateLibrary {
                 entry(p, Material.BOOK, name, references(p, data, data.id + "/" + name), "show " + name)));
     }
 
-    private void review(Player p, IslandData d, TemplateChange plan) {
+    private void review(Player p, IslandData d, Change plan) {
         var bits = plan.contents(sky.flags, d);
         String action = plan.action();
-        if (action.equals("save") && !sky.flags.hasTemplate(plan.id())) {
+        if ("save".equals(action) && !sky.flags.hasTemplate(plan.id())) {
             sky.commands.done(p, plan.commit(sky, p.getUniqueId()));
             return;
         }
@@ -170,22 +284,22 @@ final class TemplateLibrary {
         sky.commands.review(p, d.id, title, info, actor -> sky.commands.done(actor, plan.commit(sky, actor.getUniqueId())));
     }
 
-    private String diff(Player p, IslandData d, TemplateChange plan, TriStateBitSet bits) {
+    private String diff(Player p, IslandData d, Change plan, TriStateBitSet bits) {
         var next = d.copy();
         plan.apply(sky.flags, next, bits);
         List<String> lines = new ArrayList<>();
-        if (plan.action().equals("save")) {
-            var old = new PermissionScope(sky.flags, plan.role(), false, TriStateBitSet.EMPTY,
+        if ("save".equals(plan.action())) {
+            var old = new Scope(sky.flags, plan.role(), false, TriStateBitSet.EMPTY,
                     sky.flags.template(plan.id()), TriStateBitSet.EMPTY, null, "");
             lines.add(actions.difference(p, old, old.with(bits)));
             for (String key : plan.linked(d)) {
-                var before = PermissionScope.of(sky.flags, d, key);
-                var after = new PermissionScope(sky.flags, key, false, before.personal(), before.role(), bits, null, plan.name());
+                var before = Scope.of(sky.flags, d, key);
+                var after = new Scope(sky.flags, key, false, before.personal(), before.role(), bits, null, plan.name());
                 lines.add(sky.text(p, "access.role-impact", sky.roleName(p, key), actions.difference(p, before, after)));
             }
-        } else if (!plan.action().equals("delete")) {
-            var before = PermissionScope.of(sky.flags, d, plan.role());
-            var after = PermissionScope.of(sky.flags, next, plan.role());
+        } else if (!"delete".equals(plan.action())) {
+            var before = Scope.of(sky.flags, d, plan.role());
+            var after = Scope.of(sky.flags, next, plan.role());
             lines.add(actions.difference(p, before, after));
         }
         return actions.join(p, lines);
