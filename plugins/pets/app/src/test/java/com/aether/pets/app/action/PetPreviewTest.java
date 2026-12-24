@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import com.aether.engine.scene.SceneSpec;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PetPreviewTest {
@@ -20,7 +22,8 @@ final class PetPreviewTest {
                 new ActionMotion.Params(0.3, 6.28, 1, 0, 0, 0), ActionMotion.Extra.NONE);
         var label = new SceneSpec.TextNode(net.kyori.adventure.text.Component.text("pet"),
                 SceneSpec.DisplayTransform.DEFAULT_CENTER, SceneSpec.TextStyle.DEFAULT);
-        var frames = motion.displayFrames(label, 2f);
+        var frames = motion.displayFrames(label, new org.joml.Vector3f(2.0F, 2.0F, 2.0F));
+        assertNotNull(frames);
         var out = new ActionMotion.MotionOutput();
         var scratch = new org.joml.Vector3f();
         assertEquals(20, frames.length);
@@ -37,5 +40,14 @@ final class PetPreviewTest {
             assertEquals(out.dispRotW, node.transform().rotation().w());
             assertEquals(4, node.transform().interpolationTicks());
         }
+    }
+
+    @Test
+    void unboundedDisplayGyroSkipsPrebaking() {
+        var motion = new ActionMotion(ActionMotion.Kind.DISPLAY_GYRO, new ActionMotion.Window(0, Integer.MAX_VALUE, 0, 0),
+                new ActionMotion.Params(0.2, 6.28, 1, 0, 0, 0), ActionMotion.Extra.NONE);
+        var label = new SceneSpec.TextNode(net.kyori.adventure.text.Component.text("pet"),
+                SceneSpec.DisplayTransform.DEFAULT_CENTER, SceneSpec.TextStyle.DEFAULT);
+        assertNull(motion.displayFrames(label, new org.joml.Vector3f(1.0F, 1.0F, 1.0F)));
     }
 }

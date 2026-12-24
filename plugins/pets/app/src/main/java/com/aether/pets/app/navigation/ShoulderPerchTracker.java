@@ -71,17 +71,19 @@ public final class ShoulderPerchTracker {
         double moveZ = ownerZ - lastOwnerZ;
         lastOwnerX = ownerX;
         lastOwnerZ = ownerZ;
+        double leadX = Math.clamp(moveX, -1.5D, 1.5D);
+        double leadZ = Math.clamp(moveZ, -1.5D, 1.5D);
         detached = (detachOnSprint && sprinting) || (detachOnGlide && gliding);
         updateBodyYaw(moveX, moveZ, ownerHeadYaw);
         double side = mode == PetMode.PERCH_LEFT ? -1.0D : 1.0D;
         double bodyRad = Math.toRadians(emulatedBodyYaw);
-        double rightX = -FastTrig.cos(bodyRad);
-        double rightZ = -FastTrig.sin(bodyRad);
+        double sin = FastTrig.sin(bodyRad);
+        double cos = FastTrig.cos(bodyRad);
         double scaledX = mobOffsetX * ownerScale;
         double scaledY = mobOffsetY * ownerScale;
-        outXyz[0] = ownerX + rightX * (side * scaledX) + moveX;
+        outXyz[0] = ownerX + FastTrig.localToWorldX(sin, cos, side * scaledX, 0.0D) + leadX;
         outXyz[1] = ownerY + ownerEyeHeight + scaledY;
-        outXyz[2] = ownerZ + rightZ * (side * scaledX) + moveZ;
+        outXyz[2] = ownerZ + FastTrig.localToWorldZ(sin, cos, side * scaledX, 0.0D) + leadZ;
         return !detached;
     }
 

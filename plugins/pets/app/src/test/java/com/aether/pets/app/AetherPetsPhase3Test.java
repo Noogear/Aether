@@ -7,8 +7,8 @@ import com.aether.pets.app.appearance.PetAppearanceCompiler;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import org.jspecify.annotations.Nullable;
-import com.aether.pets.app.config.WeightedPool;
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.WeightedPool;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.scene.SceneHandle;
@@ -349,5 +349,50 @@ final class AetherPetsPhase3Test {
         nav.step(3, 1, 512, 64, 0, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
         assertTrue(out.teleported);
         assertTrue(out.physicsX > 508);
+    }
+
+    @Test
+    void triggersAcceptPriorityKeySustainedDisplayGyroDoesNotOverflowAndRejectedBacksOff() {
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        var cat = ActionDslCompiler.compilePack(Map.of(
+                "triggers.yml", YamlLoader.parseString("""
+                        reactions:
+                          enabled: true
+                          sustained:
+                            sleep: { enabled: true, hold-ticks: 1, actions: 'gyro_loop' }
+                          impulses:
+                            jump: { enabled: true, priority: 55, cooldown-ticks: 10, actions: 'gyro_loop' }
+                        """),
+                "gyro.yml", YamlLoader.parseString("""
+                        actions:
+                          gyro_loop:
+                            duration: 0
+                            motion:
+                              - { type: display_gyro, pulse-amp: 0.2, turns: 1 }
+                        """)
+        ), 1L, diag);
+        assertEquals(0, diag.errorCount(), diag::formatReport);
+        assertEquals(0, diag.warningCount(), diag::formatReport);
+        assertEquals(55, cat.triggers().reactions().impulses().jump().priority());
+
+        // Rejected sustained signal backs off instead of retrying every tick
+        OwnerGestureDetector detector = new OwnerGestureDetector();
+        var sig = new OwnerGestureDetector.TriggerSignal();
+        detector.step(cat.triggers(), 0, 64, 0, 0, 0, 0, false, false, false, false, false, false, false, sig);
+        detector.step(cat.triggers(), 0, 64, 0, 0, 0, 0, false, false, false, false, true, false, false, sig);
+        assertEquals("gyro_loop", sig.startActionId);
+        detector.rejected(sig);
+        detector.step(cat.triggers(), 0, 64, 0, 0, 0, 0, false, false, false, false, true, false, false, sig);
+        assertNull(sig.startActionId);
+
+        // Moving owner within radius=3 snapshot still teleports immediately
+        var nav = new PetNavigator(0, 64, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
+                PetsRuntimeConfig.PerchConfig.DEFAULT, PetMode.COMFORT_HOVER, false, new BoundedAStar3D());
+        nav.snapTo(0, 64, 0, 0, 0);
+        var world = UUID.randomUUID();
+        var out = new PetNavigator.NavStepResult();
+        nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 100, 65, 100, 3, 0.5, 1, 5)), 5);
+        nav.step(6, 0, 101.2, 64.0, 99.4, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        assertTrue(out.teleported);
     }
 }

@@ -74,7 +74,7 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         } finally {
             readLock.unlock();
         }
-        if (count >= triggerThreshold && (retryAfter == 0 || System.nanoTime() >= retryAfter)) {
+        if (count >= triggerThreshold && isRetryDue()) {
             scheduleAsyncDrain();
         }
     }
@@ -86,7 +86,12 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
     /** Coalesces non-blocking housekeeping. Explicit flushes always await their commit. */
     public void flushIfPending() {
         if (pendingCount.get() == 0 || closed.get()) return;
-        if (retryAfter == 0 || System.nanoTime() >= retryAfter) scheduleAsyncDrain();
+        if (isRetryDue()) scheduleAsyncDrain();
+    }
+
+    private boolean isRetryDue() {
+        long deadline = retryAfter;
+        return deadline == 0L || System.nanoTime() - deadline >= 0L;
     }
 
     /** Requests an asynchronous ordered drain on the virtual-thread IO executor. */
@@ -127,11 +132,19 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
     }
 
     private void retryLater() {
-        retryAfter = System.nanoTime() + 1_000_000_000L;
+        long deadline = System.nanoTime() + 1_000_000_000L;
+        final long scheduledDeadline = deadline == 0L ? 1L : deadline;
+        retryAfter = scheduledDeadline;
         if (closed.get() || ++failures > RETRIES) return;
-        long deadline = retryAfter;
-        CompletableFuture.delayedExecutor(1, java.util.concurrent.TimeUnit.SECONDS, io).execute(() -> {
-            if (deadline == retryAfter && !closed.get() && drainScheduled.compareAndSet(false, true)) runDrain();
+        CompletableFuture.delayedExecutor(1, java.util.concurrent.TimeUnit.SECONDS, task -> {
+            if (closed.get()) return;
+            try {
+                io.execute(task);
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                if (!closed.get()) errorHandler.accept(rejected);
+            }
+        }).execute(() -> {
+            if (scheduledDeadline == retryAfter && !closed.get() && drainScheduled.compareAndSet(false, true)) runDrain();
         });
     }
 

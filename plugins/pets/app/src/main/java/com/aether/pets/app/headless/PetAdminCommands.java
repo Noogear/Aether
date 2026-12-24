@@ -104,6 +104,7 @@ public final class PetAdminCommands {
                                         StringArgumentType.getString(ctx, "mode"), silent)))));
         admin.then(Commands.literal("equip")
                 .then(Commands.literal("recover").then(Commands.argument("player", StringArgumentType.word())
+                        .suggests(AetherBrigadier.suggestOnlinePlayers())
                         .then(Commands.argument("pet", StringArgumentType.greedyString())
                                 .executes(ctx -> support.onTarget(ctx.getSource().getSender(),
                                         StringArgumentType.getString(ctx, "player"), silent, target ->
@@ -248,8 +249,13 @@ public final class PetAdminCommands {
         support.send(sender, silent, "info.line", TextTags.of("key", "entity", "value", def.appearance().entityType().name()));
         support.send(sender, silent, "info.line", TextTags.of("key", "permission", "value", def.permission()));
         support.send(sender, silent, "info.line", TextTags.of("key", "scale", "value", Double.toString(def.visual().scale())));
-        if (!silent) sender.sendMessage(def.appearance().type() + " " + def.appearance().properties()
-                + " " + support.manager().actionCoordinator().actionsForEntity(def.appearance().entityType()));
+        support.send(sender, silent, "info.line", TextTags.of("key", "type", "value", def.appearance().type()));
+        if (!def.appearance().properties().isEmpty()) {
+            support.send(sender, silent, "info.line", TextTags.of("key", "properties", "value", def.appearance().properties().toString()));
+        }
+        var lists = support.manager().actionCoordinator().actionsForEntity(def.appearance().entityType());
+        support.send(sender, silent, "info.line", TextTags.of("key", "actions",
+                "value", "species=" + lists.speciesActions().size() + ", general=" + lists.generalActions().size()));
         support.send(sender, silent, "info.footer");
         return 1;
     }
@@ -263,13 +269,16 @@ public final class PetAdminCommands {
 
     private int reloadAll(CommandSender sender, boolean silent) {
         support.manager().plugin().reloadComponentsAsync().whenComplete((report, error) -> {
+            if (error != null) {
+                support.manager().plugin().getSLF4JLogger().error("Pet reload failed", error);
+            }
             if (silent) return;
             PetCommandSupport.feedback(support.manager(), sender, () -> {
                 if (report instanceof com.aether.core.kernel.ReloadReport.Failure failure) {
                     support.messages().send(sender, "info.line", TextTags.of("key", failure.phase(),
                             "value", String.join(" | ", failure.errors())));
                 }
-                boolean ok = report instanceof com.aether.core.kernel.ReloadReport.Success;
+                boolean ok = error == null && report instanceof com.aether.core.kernel.ReloadReport.Success;
                 support.messages().send(sender, ok ? "common.reload-success" : "common.reload-partial-failure",
                         TextTags.of("count", Integer.toString(support.manager().definitions().size())));
             });
@@ -299,14 +308,14 @@ public final class PetAdminCommands {
         String arch = com.aether.pets.app.appearance.EntityCapabilityTable.archetype(type).name();
         support.send(sender, silent, "action.list-header", TextTags.of("entity", type.name(), "archetype", arch));
         if (!silent) {
-            actionRows(sender, type, "action.species", lists.speciesActions());
-            actionRows(sender, type, "action.general", lists.generalActions());
+            actionRows(sender, "action.species", lists.speciesActions());
+            actionRows(sender, "action.general", lists.generalActions());
         }
         support.send(sender, silent, "action.list-footer");
         return 1;
     }
 
-    private void actionRows(CommandSender sender, EntityType type, String key, List<String> ids) {
+    private void actionRows(CommandSender sender, String key, List<String> ids) {
         if (ids.isEmpty()) return;
         var manager = support.manager();
         String root = "/" + manager.configHandle().get().core().commands().primary() + " action ";

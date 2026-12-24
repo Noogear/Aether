@@ -39,4 +39,34 @@ public final class FastTrig {
     public static double cos(double radians) {
         return SIN_TABLE[(((int) Math.round(radians * RAD_TO_INDEX)) + QUARTER_TURN) & TABLE_MASK];
     }
+
+    /** Normalizes {@code degrees} into {@code [-180, 180)}. */
+    @ZeroAlloc
+    public static float normalizeAngle(float degrees) {
+        float mod = degrees % 360.0F;
+        if (mod >= 180.0F) {
+            mod -= 360.0F;
+        } else if (mod < -180.0F) {
+            mod += 360.0F;
+        }
+        return mod;
+    }
+
+    /** Returns the shortest signed angular delta in {@code [-180, 180)} from {@code fromDeg} to {@code toDeg}. */
+    @ZeroAlloc
+    public static float angleDelta(float fromDeg, float toDeg) {
+        return normalizeAngle(toDeg - fromDeg);
+    }
+
+    /** Projects a horizontal local {@code (right, forward)} offset to world X given {@code sin(yaw)} and {@code cos(yaw)}. */
+    @ZeroAlloc
+    public static double localToWorldX(double sinYaw, double cosYaw, double right, double forward) {
+        return -cosYaw * right - sinYaw * forward;
+    }
+
+    /** Projects a horizontal local {@code (right, forward)} offset to world Z given {@code sin(yaw)} and {@code cos(yaw)}. */
+    @ZeroAlloc
+    public static double localToWorldZ(double sinYaw, double cosYaw, double right, double forward) {
+        return -sinYaw * right + cosYaw * forward;
+    }
 }

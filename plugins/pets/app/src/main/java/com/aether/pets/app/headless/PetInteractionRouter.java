@@ -36,23 +36,23 @@ public final class PetInteractionRouter {
         this.manager = manager;
         this.equipActions = equipActions;
         this.menus = menus;
-        manager.registerInteraction(new Builtin("pets:click", 500, this::routeClick));
-        manager.registerInteraction(new Builtin("pets:equip", 400, c -> c.isOwner() && right(c)
+        manager.registerInteraction(new Builtin("pets:click", -100, this::routeClick));
+        manager.registerInteraction(new Builtin("pets:equip", -200, c -> c.isOwner() && right(c)
                 && tryHandleEquip(c.actor(), c.type() == PetInteractionHandler.Type.SNEAK_RIGHT_CLICK)));
-        manager.registerInteraction(new Builtin("pets:menu", 300, c -> c.isOwner()
+        manager.registerInteraction(new Builtin("pets:menu", -300, c -> c.isOwner()
                 && c.type() == PetInteractionHandler.Type.SNEAK_RIGHT_CLICK
                 && manager.configHandle().get().visual().interaction().sneakRightClickMenu()
                 && menus.isEnabled() && menus.openDefault(c.actor())));
-        manager.registerInteraction(new Builtin("pets:feed", 200, c -> c.isOwner() && right(c)
+        manager.registerInteraction(new Builtin("pets:feed", -400, c -> c.isOwner() && right(c)
                 && tryHandleFeed(c.actor(), (ActivePetImpl) c.pet(), triggers().feed())));
-        manager.registerInteraction(new Builtin("pets:petting", 0, c -> c.isOwner() && right(c)
+        manager.registerInteraction(new Builtin("pets:petting", -500, c -> c.isOwner() && right(c)
                 && triggerClickRule(c.actor(), (ActivePetImpl) c.pet(), "petting", triggers().petting())));
     }
 
     /** Builds a direct, main-hand-only actor route once per interactable pet. */
     public VirtualInteraction.EntityRoute route(UUID ownerId) {
         return new VirtualInteraction.EntityRoute(manager.plugin().scheduler(), org.bukkit.inventory.EquipmentSlot.HAND,
-                ownerId, (actor, event) -> handleOnActorThread(ownerId, actor, event));
+                (actor, event) -> handleOnActorThread(ownerId, actor, event));
     }
 
     /** Evaluates the interaction chain directly on {@code actor}'s owning entity thread. */
@@ -84,7 +84,6 @@ public final class PetInteractionRouter {
                 if (handler.handle(ctx)) return true;
             } catch (RuntimeException failure) {
                 manager.plugin().getSLF4JLogger().error("Interaction {} failed", handler.id(), failure);
-                return false;
             }
         }
         return false;
@@ -125,7 +124,9 @@ public final class PetInteractionRouter {
         if (EntityCapabilityTable.isAir(hand.getType())) {
             return false;
         }
-        return equipActions.handleClickEquip(actor, hand, false);
+        boolean hasFallback = (sneaking && interCfg.sneakRightClickMenu() && menus.isEnabled())
+                || (triggers().feed().enabled() && triggers().feed().matcher() != null && triggers().feed().matcher().matches(hand));
+        return equipActions.handleClickEquip(actor, hand, hasFallback);
     }
 
     private boolean tryHandleFeed(Player actor, ActivePetImpl pet, ActionTriggers.FeedTrigger feed) {
@@ -179,9 +180,19 @@ public final class PetInteractionRouter {
         return attack ? PetInteractionHandler.Type.LEFT_CLICK : PetInteractionHandler.Type.RIGHT_CLICK;
     }
 
+    private static final double MAX_INTERACT_REACH_SQ = 42.25D;
+
     private static boolean accepts(Player actor, ActivePetImpl pet, VirtualInteraction event, PetsVisualConfig.HitboxMode mode) {
-        return mode != PetsVisualConfig.HitboxMode.NONE && pet.definition().behavior().interactable()
-                && actor.hasPermission("aetherpets.use")
-                && pet.scene().acceptsInteraction(actor.getUniqueId(), event.entityId());
+        if (mode == PetsVisualConfig.HitboxMode.NONE || !pet.definition().behavior().interactable()
+                || !actor.hasPermission("aetherpets.use")
+                || !pet.scene().acceptsInteraction(actor.getUniqueId(), event.entityId())
+                || !actor.getWorld().getUID().equals(pet.worldId())) {
+            return false;
+        }
+        var eye = actor.getEyeLocation();
+        double dx = eye.getX() - pet.x();
+        double dy = eye.getY() - pet.y();
+        double dz = eye.getZ() - pet.z();
+        return dx * dx + dy * dy + dz * dz <= MAX_INTERACT_REACH_SQ;
     }
 }

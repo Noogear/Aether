@@ -7,6 +7,7 @@ import com.aether.engine.scene.SceneInterpolation;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.FlightSpace;
 import com.aether.engine.spatial.ObstacleAvoidance;
+import com.aether.engine.spatial.SpringMover;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.app.config.PetsRuntimeConfig;
 import org.jspecify.annotations.Nullable;
@@ -34,6 +35,8 @@ public final class PetNavigator {
     private int idleTicks;
     private double probeX, probeY, probeZ;
     private boolean wide;
+    private boolean resampleNeeded;
+    private int teleportFails;
     private long expires;
 
     public void publish(FlightSpace sample, long tick) {
@@ -45,11 +48,14 @@ public final class PetNavigator {
 
     public FlightSpace.@Nullable Request sample(long tick, java.util.UUID world, double width, double height) {
         int x = (int) Math.floor(probeX), y = (int) Math.floor(probeY), z = (int) Math.floor(probeZ);
-        if (voxels != null && tick < expires) {
+        boolean needWide = wide || spring.velocityLengthSq() > 4.0D || moveCfg.spring().maxSpeed() > 12.0D;
+        if (!resampleNeeded && voxels != null) {
             var s = voxels.request();
-            if (x == s.x() && y == s.y() && z == s.z() && (!wide || s.radius() == 3) && s.world().equals(world)) return null;
+            boolean same = x == s.x() && y == s.y() && z == s.z() && (!needWide || s.radius() == 3) && s.world().equals(world);
+            if (same && (tick < expires || (isIdle() && tick < expires + 180L))) return null;
         }
-        return new FlightSpace.Request(world, x, y, z, wide ? 3 : 1, width, height, tick);
+        resampleNeeded = false;
+        return new FlightSpace.Request(world, x, y, z, needWide ? 3 : 1, width, height, tick);
     }
 
     private final PetsRuntimeConfig.MovementConfig moveCfg;
@@ -143,13 +149,13 @@ public final class PetNavigator {
             snapTo(ownerX, ownerY + ownerEyeHeight + heightOffset, ownerZ, ownerYaw, 0.0F);
         }
         updateLockedYaw(ownerX, ownerZ, ownerYaw);
+        if (mode == PetMode.HEAD_MOUNT || (mode.isPerched() && displayMountable)) {
+            stepExternalMount(ownerX, ownerY + ownerEyeHeight + heightOffset, ownerZ, ownerYaw, ownerPitch, out);
+            return;
+        }
         if (mode.isPerched() && perchTracker.update(mode, ownerX, ownerY, ownerZ, ownerEyeHeight + heightOffset,
                 ownerYaw, sprinting, gliding, targetScratch)) {
-            if (mode == PetMode.HEAD_MOUNT || displayMountable) {
-                stepExternalMount(ownerX, ownerY + ownerEyeHeight + heightOffset, ownerZ, ownerYaw, ownerPitch, out);
-            } else {
-                stepMobPerch(ownerPitch, offX, offY, offZ, out);
-            }
+            stepMobPerch(ownerPitch, offX, offY, offZ, out);
             return;
         }
         stepFlight(tick, phaseSeed, ownerX, ownerY + ownerEyeHeight + heightOffset, ownerZ,
@@ -205,6 +211,7 @@ public final class PetNavigator {
         double dz = ownerZ - spring.z();
         double distSq = dx * dx + dy * dy + dz * dz;
         double tpDist = moveCfg.teleportDistance();
+        if (voxels != null && tick >= expires && !isIdle()) voxels = null;
         if (distSq > tpDist * tpDist) {
             if (tick >= expires) voxels = null;
             teleportNearOwner(ownerX, anchorY, ownerZ, ownerYaw, out);
@@ -225,18 +232,26 @@ public final class PetNavigator {
         wide = true;
         if (voxels == null || voxels.request().radius() != 3) return;
         var sample = voxels.request();
-        if (sample.x() != (int) Math.floor(ownerX) || sample.y() != (int) Math.floor(anchorY)
-                || sample.z() != (int) Math.floor(ownerZ)) return;
-        if (!ObstacleAvoidance.findSafeSpiralPoint(voxels, ownerX, anchorY, ownerZ, targetScratch)) return;
+        int ox = (int) Math.floor(ownerX), oy = (int) Math.floor(anchorY), oz = (int) Math.floor(ownerZ);
+        if (Math.abs(sample.x() - ox) > 1 || Math.abs(sample.y() - oy) > 1 || Math.abs(sample.z() - oz) > 1) return;
+        if (!ObstacleAvoidance.findSafeSpiralPoint(voxels, ownerX, anchorY, ownerZ, targetScratch)) {
+            if (++teleportFails < 6) return;
+            targetScratch[0] = ownerX;
+            targetScratch[1] = anchorY;
+            targetScratch[2] = ownerZ;
+        }
         wide = false;
+        teleportFails = 0;
         spring.snapTo(targetScratch[0], targetScratch[1], targetScratch[2], ownerYaw, 0.0F);
         pathCount = 0;
+        pathIndex = 0;
         stallTicks = 0;
         out.teleported = true;
     }
 
     private void stepSteering(double ownerX, double anchorY, double ownerZ, double distSq) {
         computeFlightTarget(ownerX, anchorY, ownerZ, distSq);
+        invalidatePathIfShifted(distSq);
         double tx = targetScratch[0];
         double ty = targetScratch[1];
         double tz = targetScratch[2];
@@ -255,14 +270,28 @@ public final class PetNavigator {
         ObstacleAvoidance.computeAvoidanceForce(
                 voxels, spring.x(), spring.y(), spring.z(), 0.55D, moveCfg.avoidanceStrength(), steerScratch
         );
-        float desiredYaw = SpringMover.computeYawTo(spring.x(), spring.z(), ownerX, ownerZ);
+        float desiredYaw = SpringMover.computeYawTo(spring.x(), spring.z(), ownerX, ownerZ, spring.yaw());
         float desiredPitch = SpringMover.computePitchTo(spring.x(), spring.y(), spring.z(), ownerX, anchorY, ownerZ);
         spring.step(tx, ty, tz, steerScratch[0], steerScratch[1], steerScratch[2], desiredYaw, desiredPitch);
-        if (!voxels.clear(probeX, probeY, probeZ, spring.x(), spring.y(), spring.z())) {
+        if (!voxels.contains(spring.x(), spring.y(), spring.z())) {
+            resampleNeeded = true;
+        } else if (!voxels.clear(probeX, probeY, probeZ, spring.x(), spring.y(), spring.z())) {
             spring.snapTo(probeX, probeY, probeZ, desiredYaw, desiredPitch);
         }
         idleTicks = spring.velocityLengthSq() < 1.0e-4D ? idleTicks + 1 : 0;
         updateStallPathing(targetScratch[0], targetScratch[1], targetScratch[2]);
+    }
+
+    private void invalidatePathIfShifted(double distSq) {
+        if (pathCount <= pathIndex) return;
+        int end = (pathCount - 1) * 3;
+        double dx = pathScratch[end] - targetScratch[0];
+        double dy = pathScratch[end + 1] - targetScratch[1];
+        double dz = pathScratch[end + 2] - targetScratch[2];
+        if (distSq <= 2.25D || dx * dx + dy * dy + dz * dz > 16.0D) {
+            pathCount = 0;
+            pathIndex = 0;
+        }
     }
 
     private void writeResult(NavStepResult out) {
@@ -283,9 +312,9 @@ public final class PetNavigator {
             double sin = FastTrig.sin(rad);
             double cos = FastTrig.cos(rad);
             var off = moveCfg.shoulderOffset();
-            targetScratch[0] = ownerX - cos * off.x() - sin * off.z();
+            targetScratch[0] = ownerX + FastTrig.localToWorldX(sin, cos, off.x(), off.z());
             targetScratch[1] = anchorY + off.y();
-            targetScratch[2] = ownerZ - sin * off.x() + cos * off.z();
+            targetScratch[2] = ownerZ + FastTrig.localToWorldZ(sin, cos, off.x(), off.z());
             return;
         }
         double comfort = moveCfg.radii().comfortRadius();

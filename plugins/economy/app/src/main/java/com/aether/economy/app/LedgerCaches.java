@@ -41,7 +41,10 @@ final class LedgerCaches {
     private final Cache<UUID, TransferResult> idempotency = Caffeine.newBuilder()
             .maximumSize(IDEMPOTENCY_PRELOAD_LIMIT).expireAfterWrite(Duration.ofHours(6))
             .evictionListener((key, value, cause) -> {
-                if (cause == com.github.benmanes.caffeine.cache.RemovalCause.SIZE) idempotencyWindowComplete = false;
+                if (cause == com.github.benmanes.caffeine.cache.RemovalCause.SIZE
+                        || cause == com.github.benmanes.caffeine.cache.RemovalCause.EXPIRED) {
+                    idempotencyWindowComplete = false;
+                }
             }).build();
     private final Cache<BoardKey, List<EconomyReportService.BalanceRow>> leaderboards = Caffeine.newBuilder().maximumSize(256).expireAfterWrite(Duration.ofSeconds(3)).build();
     private final Cache<CurrencyId, Long> supplies = Caffeine.newBuilder().maximumSize(64).expireAfterWrite(Duration.ofSeconds(3)).build();

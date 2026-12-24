@@ -1,7 +1,5 @@
 package com.aether.pets.app.appearance;
 
-import java.util.HashMap;
-import org.bukkit.entity.Display;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.registry.RegistryKey;
 import io.papermc.paper.registry.TypedKey;
@@ -45,6 +43,7 @@ public final class EntityCapabilityTable {
     public static final int FLAG_FULL_HUMANOID = 1 << 9;
     public static final int FLAG_BODY_WEARER = 1 << 10;
     public static final int FLAG_BABY_AGEABLE = 1 << 11;
+    public static final int FLAG_SADDLE_WEARER = 1 << 12;
 
     private static final Profile DEFAULT_QUADRUPED = new Profile(Archetype.QUADRUPED, FLAG_LIVING);
     private static final Profile NON_LIVING = new Profile(Archetype.STATIC_SHELL, 0);
@@ -112,7 +111,7 @@ public final class EntityCapabilityTable {
         registerAll(map, Archetype.FLYING, FLAG_LIVING,
                 EntityType.BAT, EntityType.PHANTOM, EntityType.BLAZE, EntityType.GHAST, EntityType.BREEZE);
         map.put(EntityType.DOLPHIN, new Profile(Archetype.AQUATIC, FLAG_LIVING | FLAG_HAND_ITEM));
-        registerAll(map, Archetype.AQUATIC, FLAG_LIVING | FLAG_BODY_WEARER | FLAG_BABY_AGEABLE,
+        registerAll(map, Archetype.AQUATIC, FLAG_LIVING | FLAG_BODY_WEARER | FLAG_SADDLE_WEARER | FLAG_BABY_AGEABLE,
                 EntityType.NAUTILUS, EntityType.ZOMBIE_NAUTILUS);
         registerAll(map, Archetype.AQUATIC, FLAG_LIVING | FLAG_BABY_AGEABLE, EntityType.AXOLOTL, EntityType.TURTLE);
         registerAll(map, Archetype.AQUATIC, FLAG_LIVING,
@@ -123,14 +122,17 @@ public final class EntityCapabilityTable {
         map.put(EntityType.WARDEN, new Profile(Archetype.BOSS, FLAG_LIVING | FLAG_ARM_SWING));
         registerAll(map, Archetype.BOSS, FLAG_LIVING, EntityType.ENDER_DRAGON, EntityType.WITHER);
         registerAll(map, Archetype.QUADRUPED, FLAG_LIVING | FLAG_HAND_ITEM | FLAG_BABY_AGEABLE, EntityType.FOX, EntityType.PANDA);
+        map.put(EntityType.HORSE, new Profile(Archetype.QUADRUPED, FLAG_LIVING | FLAG_BODY_WEARER | FLAG_SADDLE_WEARER | FLAG_BABY_AGEABLE));
         registerAll(map, Archetype.QUADRUPED, FLAG_LIVING | FLAG_BODY_WEARER | FLAG_BABY_AGEABLE,
-                EntityType.HORSE, EntityType.LLAMA, EntityType.TRADER_LLAMA);
-        registerAll(map, Archetype.QUADRUPED, FLAG_LIVING | FLAG_SITTING_POSE | FLAG_BABY_AGEABLE,
+                EntityType.LLAMA, EntityType.TRADER_LLAMA);
+        registerAll(map, Archetype.QUADRUPED, FLAG_LIVING | FLAG_SITTING_POSE | FLAG_SADDLE_WEARER | FLAG_BABY_AGEABLE,
                 EntityType.CAMEL, EntityType.CAMEL_HUSK);
+        registerAll(map, Archetype.QUADRUPED, FLAG_LIVING | FLAG_SADDLE_WEARER | FLAG_BABY_AGEABLE,
+                EntityType.PIG, EntityType.DONKEY, EntityType.MULE,
+                EntityType.SKELETON_HORSE, EntityType.ZOMBIE_HORSE, EntityType.STRIDER);
         registerAll(map, Archetype.QUADRUPED, FLAG_LIVING | FLAG_BABY_AGEABLE,
-                EntityType.COW, EntityType.PIG, EntityType.SHEEP, EntityType.DONKEY, EntityType.MULE,
-                EntityType.SKELETON_HORSE, EntityType.ZOMBIE_HORSE, EntityType.SNIFFER, EntityType.ARMADILLO,
-                EntityType.POLAR_BEAR, EntityType.GOAT, EntityType.HOGLIN, EntityType.STRIDER,
+                EntityType.COW, EntityType.SHEEP, EntityType.SNIFFER, EntityType.ARMADILLO,
+                EntityType.POLAR_BEAR, EntityType.GOAT, EntityType.HOGLIN,
                 EntityType.OCELOT, EntityType.RABBIT, EntityType.MOOSHROOM, EntityType.ZOGLIN, EntityType.FROG);
     }
 
@@ -172,7 +174,7 @@ public final class EntityCapabilityTable {
     public static boolean supportsBaby(@Nullable EntityType type) { return (flags(type) & FLAG_BABY_AGEABLE) != 0; }
 
     public static boolean supportsAnyEquipment(@Nullable EntityType type) {
-        return (flags(type) & (FLAG_FULL_HUMANOID | FLAG_HAND_ITEM | FLAG_BODY_WEARER | FLAG_ITEM_DISPLAY_SWAP)) != 0;
+        return (flags(type) & (FLAG_FULL_HUMANOID | FLAG_HAND_ITEM | FLAG_BODY_WEARER | FLAG_SADDLE_WEARER | FLAG_ITEM_DISPLAY_SWAP)) != 0;
     }
 
     /** Returns whether {@code pose} is visually meaningful for {@code type} on MC 26.3+. */
@@ -210,7 +212,7 @@ public final class EntityCapabilityTable {
             return Optional.of(EquipmentSlot.HAND);
         }
         var equippable = item.getData(DataComponentTypes.EQUIPPABLE);
-        if (!isEntityAllowed(entityType, f, equippable)) {
+        if (!isEntityAllowed(entityType, equippable)) {
             return Optional.empty();
         }
         boolean customHat = isCustomHat(item, f, equippable != null, allowCustomHats);
@@ -218,9 +220,9 @@ public final class EntityCapabilityTable {
     }
 
     private static boolean isEntityAllowed(
-            EntityType entityType, int f, io.papermc.paper.datacomponent.item.@Nullable Equippable equippable
+            EntityType entityType, io.papermc.paper.datacomponent.item.@Nullable Equippable equippable
     ) {
-        if (equippable == null || (f & FLAG_BODY_WEARER) == 0 || equippable.allowedEntities() == null) {
+        if (equippable == null || equippable.allowedEntities() == null) {
             return true;
         }
         return equippable.allowedEntities().contains(TypedKey.create(RegistryKey.ENTITY_TYPE, entityType.key()));
@@ -242,37 +244,12 @@ public final class EntityCapabilityTable {
                 default -> EquipmentSlot.HAND;
             });
         }
-        if ((f & FLAG_BODY_WEARER) != 0
-                && (declared == EquipmentSlot.BODY || declared == EquipmentSlot.SADDLE)) {
+        if ((f & FLAG_BODY_WEARER) != 0 && declared == EquipmentSlot.BODY) {
+            return Optional.of(declared);
+        }
+        if ((f & (FLAG_BODY_WEARER | FLAG_SADDLE_WEARER)) != 0 && declared == EquipmentSlot.SADDLE) {
             return Optional.of(declared);
         }
         return (f & FLAG_HAND_ITEM) != 0 ? Optional.of(EquipmentSlot.HAND) : Optional.empty();
-    }
-
-    private static final Display.Billboard[] BILLBOARDS = Display.Billboard.values();
-
-    static Display.Billboard parseBillboard(@Nullable Object raw) {
-        if (raw instanceof Number n) {
-            int idx = n.intValue();
-            if (idx >= 0 && idx < BILLBOARDS.length) {
-                return BILLBOARDS[idx];
-            }
-        }
-        if (raw instanceof String s) {
-            try {
-                return Display.Billboard.valueOf(s.trim().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                throw new IllegalArgumentException("Unknown billboard " + s);
-            }
-        }
-        return Display.Billboard.FIXED;
-    }
-
-    static Map<String, EntityType> buildEntityIndex() {
-        Map<String, EntityType> map = new HashMap<>(EntityType.values().length * 2);
-        for (EntityType type : EntityType.values()) {
-            map.put(type.name().toLowerCase(Locale.ROOT), type);
-        }
-        return Map.copyOf(map);
     }
 }

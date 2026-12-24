@@ -20,7 +20,6 @@ import com.aether.pets.app.appearance.PetAppearanceCompiler;
 import com.aether.pets.app.appearance.PetTemplateLoader.PetCatalog;
 import com.aether.pets.app.appearance.PetTemplateLoader;
 import com.aether.pets.app.config.PetsConfig;
-import org.bukkit.Bukkit;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -60,9 +59,7 @@ public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, 
         Consumer<String> fail = message -> { throw new IllegalArgumentException(message); };
         var traits = actions.prepare(requests, fail);
         var models = PetAppearanceCompiler.prepareCatalog(requests, catalog, fail);
-        var worlds = Bukkit.getWorlds();
-        var world = worlds.isEmpty() ? null : worlds.getFirst();
-        var ready = awaitCompilation(owner, EntityStatePatch.compileBatchAsync(owner.scheduler(), world, requests));
+        var ready = awaitCompilation(owner, EntityStatePatch.compileBatchAsync(owner.scheduler(), null, requests));
         traits.accept(ready);
         return models.apply(ready);
     }

@@ -55,7 +55,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private final boolean displayMountable;
 
     private volatile PetMode mode;
-    private PetMode requestedMode;
+    private volatile PetMode requestedMode;
     private @Nullable ResolvedSkin currentSkin;
     private volatile @Nullable ResolvedSkin desiredSkin;
     private volatile PetEquipmentController.ResolvedEquipment desiredEquipment;
@@ -102,6 +102,13 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         });
     }
 
+    void seedOwnerFlags(boolean isGliding, boolean isSwimming, boolean isSleeping, boolean isRiding) {
+        this.gliding = isGliding;
+        this.swimming = isSwimming;
+        this.sleeping = isSleeping;
+        this.riding = isRiding;
+    }
+
     void updateOwnerMotionFlags(boolean isGliding) {
         this.gliding = isGliding;
     }
@@ -141,6 +148,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private void applyMode(PetMode nextMode) {
         if (!active.get() || mode == nextMode) return;
         this.mode = nextMode;
+        motion.resetUnmounted();
         navigator.setMode(nextMode, displayMountable);
         applyExternalMountForMode(nextMode);
         motion.firstMove = true;
@@ -263,10 +271,22 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     }
 
     private void pushPrimaryNode() {
+        var modeForNode = lastPerchedVisual ? mode : PetMode.COMFORT_HOVER;
+        if (displayMountable) {
+            var baseNode = PetSceneFactory.buildLivePrimarySpec(
+                    ctx, deps, initVisuals, modeForNode, lastPerchedVisual, true,
+                    motion.ownerScale, currentSkin, currentEquipment, null);
+            actionMachine.prepareDisplay(baseNode);
+            var publishNode = (activeVisual != null && activeVisual.hasDisplayOverride)
+                    ? PetSceneFactory.buildLivePrimarySpec(ctx, deps, initVisuals, modeForNode, lastPerchedVisual, true,
+                            motion.ownerScale, currentSkin, currentEquipment, activeVisual)
+                    : baseNode;
+            ctx.scene().updateNode(0, publishNode);
+            return;
+        }
         var node = PetSceneFactory.buildLivePrimarySpec(
-                ctx, deps, initVisuals, lastPerchedVisual ? mode : PetMode.COMFORT_HOVER, lastPerchedVisual, displayMountable,
-                motion.ownerScale, currentSkin, currentEquipment, displayMountable ? null : activeVisual);
-        if (displayMountable) actionMachine.prepareDisplay(node);
+                ctx, deps, initVisuals, modeForNode, lastPerchedVisual, false,
+                motion.ownerScale, currentSkin, currentEquipment, activeVisual);
         ctx.scene().updateNode(0, node);
     }
 
@@ -299,8 +319,11 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
             actionMachine.stopIfMatches(triggerSignal.stopActionId, PetAction.StopReason.CANCELLED);
         }
         if (triggerSignal.startActionId != null) {
-            if (playActionOnShard(triggerSignal.startActionId, triggerSignal.priority) == PetAction.Result.STARTED) {
+            var res = playActionOnShard(triggerSignal.startActionId, triggerSignal.priority);
+            if (res == PetAction.Result.STARTED) {
                 gestureDetector.started(triggerSignal, actionMachine.currentActionId(), actionMachine.sequence(), triggers);
+            } else if (res == PetAction.Result.BLOCKED) {
+                gestureDetector.rejected(triggerSignal);
             }
         } else if (triggerSignal.idleTriggered) {
             pickAndPlayIdle(triggers.idle());
@@ -343,24 +366,27 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
 
     @Override
     public void applyVisualOverrides(ActionVisualState state) {
+        this.activeVisual = state;
         if (displayMountable) {
             ctx.scene().updateNode(0, PetSceneFactory.buildLivePrimarySpec(ctx, deps, initVisuals,
                     lastPerchedVisual ? mode : PetMode.COMFORT_HOVER, lastPerchedVisual, true,
                     motion.ownerScale, currentSkin, currentEquipment, state));
             return;
         }
-        this.activeVisual = state;
         pushPrimaryNode();
     }
 
     @Override
     public boolean fireActionStart(String actionId, PetAction.Category category) {
-        return Bukkit.getServer() == null || new PetEvents.ActionStart(this, actionId, category).callEvent();
+        if (Bukkit.getServer() == null || PetEvents.ActionStart.getHandlerList().getRegisteredListeners().length == 0) {
+            return true;
+        }
+        return new PetEvents.ActionStart(this, actionId, category).callEvent();
     }
 
     @Override
     public void fireActionEnd(String actionId, PetAction.StopReason reason) {
-        if (Bukkit.getServer() != null) {
+        if (Bukkit.getServer() != null && PetEvents.ActionEnd.getHandlerList().getRegisteredListeners().length > 0) {
             new PetEvents.ActionEnd(this, actionId, reason).callEvent();
         }
     }

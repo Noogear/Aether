@@ -31,4 +31,6 @@ dependencies {
     testImplementation(libs.luckperms.api)
     testImplementation(libs.bluemap.api)
     testImplementation(libs.skinsrestorer.api)
+    testRuntimeOnly(libs.hikaricp)
+    testRuntimeOnly(libs.sqlite.jdbc)
 }

@@ -4,9 +4,9 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
+import com.aether.core.config.WeightedPool;
 import com.aether.engine.item.ItemMatcher;
 import com.aether.pets.app.appearance.PetTemplateLoader;
-import com.aether.pets.app.config.WeightedPool;
 import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
@@ -143,7 +143,7 @@ public record ActionTriggers(
         IdleTriggers idle = decodeIdle(r.optMapping("idle"), r.diagnostics());
         InteractionTriggers interact = decodeInteractions(r.optMapping("interaction"), r.diagnostics());
         ReactionsConfig reactions = decodeReactions(r.optMapping("reactions"), r.diagnostics());
-        Map<String, Map<EntityType, WeightedPool>> routes = decodeSpeciesRoutes(r.optMapping("species-routes"));
+        Map<String, Map<EntityType, WeightedPool>> routes = decodeSpeciesRoutes(r.optMapping("species-routes"), r.diagnostics());
         r.warnUnknownKeys();
         return new ActionTriggers(global, idle, interact, reactions, routes);
     }
@@ -169,7 +169,7 @@ public record ActionTriggers(
                 r.opt("delay-ticks", YamlCodec.intRange(1, 12_000), 100),
                 r.opt("attempt-interval-ticks", YamlCodec.intRange(1, 12_000), 120),
                 r.opt("chance", YamlCodec.doubleRange(0.0D, 1.0D), 1.0D),
-                WeightedPool.parseNode(r.node("default-actions"))
+                WeightedPool.parseNode(r.node("default-actions"), diag)
         );
         r.warnUnknownKeys();
         return out;
@@ -195,7 +195,7 @@ public record ActionTriggers(
         ClickTrigger out = new ClickTrigger(
                 r.opt("enabled", YamlCodec.BOOL, false),
                 r.opt("cooldown-ms", YamlCodec.longRange(0L, 60_000L), 1_000L),
-                WeightedPool.parseNode(r.node("actions"))
+                WeightedPool.parseNode(r.node("actions"), diag)
         );
         r.warnUnknownKeys();
         return out;
@@ -207,7 +207,7 @@ public record ActionTriggers(
         boolean enabled = r.opt("enabled", YamlCodec.BOOL, false);
         long cd = r.opt("cooldown-ms", YamlCodec.longRange(0L, 60_000L), 1_000L);
         boolean consume = r.opt("consume-item", YamlCodec.BOOL, false);
-        WeightedPool pool = WeightedPool.parseNode(r.node("actions"));
+        WeightedPool pool = WeightedPool.parseNode(r.node("actions"), diag);
         List<String> rawItems = r.opt("items", YamlCodec.STRING_LIST, List.of());
         r.warnUnknownKeys();
         return new FeedTrigger(enabled, cd, consume, pool, ItemMatcher.fromTokens(rawItems.isEmpty() ? DEFAULT_FOODS : rawItems, null));
@@ -236,7 +236,7 @@ public record ActionTriggers(
                         r.opt("hold-ticks", YamlCodec.intRange(1, 200), 10),
                         r.opt("cooldown-ticks", YamlCodec.intRange(0, 1200), 0),
                         r.opt("priority", YamlCodec.intRange(0, 1000), -1),
-                        WeightedPool.parseNode(r.node("actions"))
+                        WeightedPool.parseNode(r.node("actions"), diag)
                 ));
                 r.warnUnknownKeys();
             }
@@ -271,12 +271,15 @@ public record ActionTriggers(
         boolean flag = flagKey != null && r.opt(flagKey, YamlCodec.BOOL, false);
         int window = r.opt("window-ticks", YamlCodec.intRange(4, 200), 18);
         int cd = r.opt("cooldown-ticks", YamlCodec.intRange(0, 1_200), defaultCd);
-        WeightedPool actions = WeightedPool.parseNode(r.node("actions"));
+        WeightedPool actions = WeightedPool.parseNode(r.node("actions"), diag);
+        int priority = r.opt("priority", YamlCodec.intRange(0, 1_000), -1);
         r.warnUnknownKeys();
-        return new ImpulseRule(enabled, threshold, window, cd, flag, r.opt("priority", YamlCodec.intRange(0, 1000), -1), actions);
+        return new ImpulseRule(enabled, threshold, window, cd, flag, priority, actions);
     }
 
-    private static Map<String, Map<EntityType, WeightedPool>> decodeSpeciesRoutes(YamlNode.@Nullable Mapping node) {
+    private static Map<String, Map<EntityType, WeightedPool>> decodeSpeciesRoutes(
+            YamlNode.@Nullable Mapping node, ConfigDiagnostics diag
+    ) {
         if (node == null || node.isEmpty()) {
             return Map.of();
         }
@@ -288,7 +291,7 @@ public record ActionTriggers(
             EnumMap<EntityType, WeightedPool> routes = new EnumMap<>(EntityType.class);
             for (var sp : speciesMap.entries().entrySet()) {
                 EntityType type = PetTemplateLoader.resolveEntityType(sp.getKey());
-                WeightedPool pool = WeightedPool.parseNode(sp.getValue());
+                WeightedPool pool = WeightedPool.parseNode(sp.getValue(), diag);
                 if (type != null && !pool.isEmpty()) {
                     routes.put(type, pool);
                 }

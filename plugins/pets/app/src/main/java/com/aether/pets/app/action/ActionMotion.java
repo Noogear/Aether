@@ -9,7 +9,9 @@ import com.aether.core.math.CompiledFormula;
 import com.aether.core.math.FastTrig;
 import com.aether.engine.scene.SceneInterpolation;
 import com.aether.engine.scene.SceneInterpolation.Keyframe3f;
+import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.joml.Vector3fc;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -315,13 +317,23 @@ public final class ActionMotion {
         }
     }
 
-    SceneSpec[] displayFrames(SceneSpec base, float scale) {
+    static final int MAX_PREBAKED_TICKS = 2_400;
+
+    SceneSpec @Nullable [] displayFrames(SceneSpec base, Vector3fc baseScale) {
+        int span = window.toTick() - window.fromTick();
+        if (window.toTick() == Integer.MAX_VALUE || span <= 0 || span > MAX_PREBAKED_TICKS) {
+            return null;
+        }
         var out = new MotionOutput();
-        var frames = new SceneSpec[(window.toTick() - window.fromTick() + 3) / 4];
+        var frames = new SceneSpec[(span + 3) / 4];
+        Vector3f scaled = new Vector3f();
+        Quaternionf rot = new Quaternionf();
         for (int i = 0; i < frames.length; i++) {
             int local = i * 4;
-            applyDisplayGyro(local, local * invSpan, scale, true, out);
-            frames[i] = base.animatedDisplay(out.dispScale, out.dispRotY, out.dispRotW, out.dispInterp);
+            applyDisplayGyro(local, local * invSpan, 1.0F, true, out);
+            scaled.set(baseScale).mul(out.dispScale);
+            rot.set(0.0F, out.dispRotY, 0.0F, out.dispRotW);
+            frames[i] = base.withDisplayTransform(scaled, rot, out.dispInterp);
         }
         return frames;
     }

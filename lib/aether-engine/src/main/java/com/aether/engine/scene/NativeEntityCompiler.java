@@ -100,7 +100,8 @@ final class NativeEntityCompiler {
         Objects.requireNonNull(requests, "requests");
         if (requests.isEmpty()) return CompletableFuture.completedFuture(List.of());
         List<EntityStatePatch.CompileRequest> snapshot = List.copyOf(requests);
-        if (TickThread.isTickThread()) {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (TickThread.isTickThread() || (server != null && server.getRunningThread() == Thread.currentThread())) {
             return CompletableFuture.completedFuture(compileBatchSync(templateWorld, snapshot));
         }
         CompletableFuture<List<EntityStatePatch>> future = new CompletableFuture<>();

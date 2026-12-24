@@ -15,6 +15,7 @@ pet:
   empty: "<gray>No pets unlocked yet."
   transfer-busy: '<yellow>Item transfer in progress.'
   claimed: '<green>Claimed <count> items. Retry with empty slots if necessary.'
+  claim-pending: '<yellow><count> item(s) still pending. Run /pet equip claim once you have inventory space.'
   not-found: '<red>Pet template not found: <white><pet></white>.'
   no-permission: '<red>You have not unlocked pet <white><pet></white>.'
   switched: '<green>Summoned pet <aqua><pet_name></aqua> <dark_gray>(<gray><pet></gray>)</dark_gray>.'

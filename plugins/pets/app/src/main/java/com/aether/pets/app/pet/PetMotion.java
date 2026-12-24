@@ -37,6 +37,8 @@ final class PetMotion {
     private volatile @Nullable FlightSpace sampled;
     private final Consumer<FlightSpace> receive = space -> sampled = space;
     private final UUID worldId;
+    private static final long SAMPLE_TIMEOUT_TICKS = 40L;
+    private long sampleRequestedTick;
     private boolean sampling;
     private final AtomicBoolean readingSize = new AtomicBoolean();
     private double sampledEye, sampledScale;
@@ -72,10 +74,20 @@ final class PetMotion {
                 + ctx.config().core().settings().scale().defaultHeightOffset();
         this.unperchOnSwim = ctx.config().runtime().perch().autoUnperchOnSwim();
         this.perf = ctx.config().runtime().performance();
+        lastSentX = ctx.scene().x();
+        lastSentY = ctx.scene().y();
+        lastSentZ = ctx.scene().z();
+        lastSentBodyYaw = ctx.scene().yaw();
+        lastSentHeadYaw = ctx.scene().yaw();
+    }
+
+    void resetUnmounted() {
+        unmounted = false;
     }
 
     void advance(long tick, PlayerPose poseScratch, ActionStateMachine.FrameOutput actionFrame,
             boolean gliding, boolean swimming, PetMode mode, boolean display) {
+        if (sampling) acceptSample(tick);
         boolean swim = unperchOnSwim && swimming && mode.isPerched();
         if (swim != unmounted) {
             unmounted = swim;
@@ -87,14 +99,13 @@ final class PetMotion {
             double rad = Math.toRadians(lastSentBodyYaw);
             double sin = FastTrig.sin(rad);
             double cos = FastTrig.cos(rad);
-            worldOffX = -cos * smoother.x() - sin * smoother.z();
-            worldOffZ = -sin * smoother.x() + cos * smoother.z();
+            worldOffX = FastTrig.localToWorldX(sin, cos, smoother.x(), smoother.z());
+            worldOffZ = FastTrig.localToWorldZ(sin, cos, smoother.x(), smoother.z());
         }
         if (actionFrame.blockingMovement) {
             navigator.stepFrozen(worldOffX, worldOffY, worldOffZ, navOut);
             return;
         }
-        if (sampling) acceptSample(tick);
         navigator.step(tick, phaseSeed, poseScratch.x(), poseScratch.y(), poseScratch.z(),
                 eyeHeight, poseScratch.yaw(), poseScratch.pitch(),
                 poseScratch.sprinting(), gliding, actionFrame.suppressBobbing,
@@ -104,7 +115,12 @@ final class PetMotion {
 
     private void acceptSample(long tick) {
         FlightSpace ready = sampled;
-        if (ready == null) return;
+        if (ready == null) {
+            if (tick - sampleRequestedTick >= SAMPLE_TIMEOUT_TICKS) {
+                sampling = false;
+            }
+            return;
+        }
         sampled = null;
         sampling = false;
         if (worldId.equals(ready.request().world())) navigator.publish(ready, tick);
@@ -113,6 +129,7 @@ final class PetMotion {
     private void requestSample(long tick) {
         var request = navigator.sample(tick, worldId, width, height);
         if (request == null) return;
+        sampleRequestedTick = tick;
         sampling = true;
         try {
             SpatialProbe.sampleFlight(deps.scheduler(), ctx.scene().world(), request, receive);

@@ -38,7 +38,6 @@ import com.aether.pets.app.headless.PetPlayerCommands;
 import com.aether.pets.app.pet.PetManagerImpl;
 import com.aether.pets.app.pet.PetPack;
 import com.aether.pets.app.storage.PetDatabaseCodec;
-import com.aether.pets.app.storage.PetTransfers;
 import net.kyori.adventure.key.Key;
 import org.bukkit.Bukkit;
 import org.jspecify.annotations.Nullable;
@@ -46,6 +45,7 @@ import org.jspecify.annotations.Nullable;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Entry point for {@code AetherPets}, assembling declarative config, localization,
@@ -61,20 +61,24 @@ public final class AetherPetsPlugin extends AetherPlugin {
 
     private final class PetsRuntimeComponent implements ComponentLifecycle {
 
-        private PetTransfers transfers;
+        private PetDatabaseCodec storage;
         private PetManagerImpl manager;
         private PetMenuCoordinator menus;
+        private final AtomicReference<ConfigHandle<PetsConfig>> activeConfig = new AtomicReference<>();
         private com.aether.core.kernel.ResourceScope.@Nullable Registration revisionResources;
         private final java.util.concurrent.atomic.AtomicLong revisions = new java.util.concurrent.atomic.AtomicLong();
 
         @Override
         public void onStart(ComponentContext ctx) {
             var config = configuration();
+            activeConfig.set(config);
             var store = startUserStore(ctx, config);
             manager = ctx.scope().own(new PetManagerImpl(AetherPetsPlugin.this, store, resolveServices()));
             menus = new PetMenuCoordinator(manager, AetherServiceHub.find(ViewNavHub.class));
             publish(ctx, prepare(config));
             wireHeadless(ctx);
+            ctx.scope().own(store.registerEvents(AetherPetsPlugin.this));
+            manager.start();
             ctx.registerReloadable(new com.aether.core.kernel.Reloadable() {
                 @Override public String reloadName() { return "pets"; }
 
@@ -128,6 +132,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
                 pack.messages().registerGlobalTranslations(Key.key("aether", "pets/" + pack.catalog().revision()),
                         "aether.pets", locale, resources);
                 manager.placeholders().setExported("aetherpets", cfg.core().hooks().placeholderApiEnabled());
+                activeConfig.set(pack.config());
                 manager.publish(pack);
             } catch (RuntimeException | Error failure) {
                 registration.close();
@@ -138,10 +143,10 @@ public final class AetherPetsPlugin extends AetherPlugin {
         }
 
         private void wireHeadless(ComponentContext ctx) {
-            PetEquipmentActions equipment = new PetEquipmentActions(manager, transfers);
+            PetEquipmentActions equipment = new PetEquipmentActions(manager, storage);
             PetInteractionRouter router = new PetInteractionRouter(manager, equipment, menus);
             manager.setInteractionSink(router::route);
-            new PetPlaceholders(manager, manager.placeholders(), manager.messages()).register(ctx.scope());
+            new PetPlaceholders(manager, manager.placeholders()).register(ctx.scope());
             PetCommandSupport support = new PetCommandSupport(manager, menus, equipment);
             PetPlayerCommands commands = new PetPlayerCommands(support, new PetAdminCommands(support));
             AetherBrigadier.register(AetherPetsPlugin.this, commands::register);
@@ -171,15 +176,12 @@ public final class AetherPetsPlugin extends AetherPlugin {
             DatabaseConfig dbConfig = config.get().database();
             BackgroundIoExecutor io = createIoBulkhead("pets-db", Math.max(4, dbConfig.readPoolSize() + 2));
             DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, io));
-            PetDatabaseCodec codec = new PetDatabaseCodec(pool, () -> manager.configHandle().get().core().settings());
-            codec.migrate();
-            transfers = codec.transfers();
-            PlayerDataStore<PetUserData> store = ctx.scope().own(new PlayerDataStore<>(
-                    codec, io, PlayerDataStore.Options.DEFAULT,
+            storage = new PetDatabaseCodec(pool, () -> activeConfig.get().get().core().settings());
+            storage.migrate();
+            return ctx.scope().own(new PlayerDataStore<>(
+                    storage, io, PlayerDataStore.Options.DEFAULT,
                     ex -> getSLF4JLogger().error("Pet player-data persistence error", ex)
             ));
-            ctx.scope().own(store.registerEvents(AetherPetsPlugin.this));
-            return store;
         }
 
     }

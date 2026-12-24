@@ -12,19 +12,7 @@ import java.util.UUID;
 /**
  * Immutable persisted per-player pet state supporting copy-on-write updates and scoped equipment entries.
  */
-public record PetUserData(
-        UUID uuid,
-        String username,
-        String selectedPetId,
-        Preferences preferences,
-        Map<Slot, Equipment> customEquipment,
-        Map<String, Equipment> selectedEquipment,
-        String equippedCount
-) {
-    public PetUserData(UUID uuid, String username, String selectedPetId, Preferences preferences,
-                       Map<Slot, Equipment> customEquipment) {
-        this(uuid, username, selectedPetId, preferences, customEquipment, Map.of(), "0");
-    }
+public final class PetUserData {
 
     /** Toggleable display, mode, nickname, and visibility preferences for one player. */
     public record Preferences(
@@ -45,16 +33,35 @@ public record PetUserData(
         }
     }
 
-    public PetUserData {
-        Objects.requireNonNull(uuid, "uuid");
-        Objects.requireNonNull(username, "username");
-        Objects.requireNonNull(selectedPetId, "selectedPetId");
-        Objects.requireNonNull(preferences, "preferences");
-        customEquipment = Map.copyOf(customEquipment);
-        if (selectedPetId.isBlank() || selectedPetId.length() > 128) throw new IllegalArgumentException("Invalid pet ID");
-        selectedEquipment = selectedItems(selectedPetId, customEquipment);
-        equippedCount = Integer.toString(selectedEquipment.size());
+    private final UUID uuid;
+    private final String username;
+    private final String selectedPetId;
+    private final Preferences preferences;
+    private final Map<Slot, Equipment> customEquipment;
+    private final Map<String, Equipment> selectedEquipment;
+    private final String equippedCount;
+
+    public PetUserData(UUID uuid, String username, String selectedPetId, Preferences preferences,
+                       Map<Slot, Equipment> customEquipment) {
+        this.uuid = Objects.requireNonNull(uuid, "uuid");
+        this.username = Objects.requireNonNull(username, "username");
+        this.selectedPetId = Objects.requireNonNull(selectedPetId, "selectedPetId");
+        this.preferences = Objects.requireNonNull(preferences, "preferences");
+        if (selectedPetId.isBlank() || selectedPetId.length() > 128) {
+            throw new IllegalArgumentException("Invalid pet ID");
+        }
+        this.customEquipment = Map.copyOf(customEquipment);
+        this.selectedEquipment = selectedItems(selectedPetId, this.customEquipment);
+        this.equippedCount = Integer.toString(this.selectedEquipment.size());
     }
+
+    public UUID uuid() { return uuid; }
+    public String username() { return username; }
+    public String selectedPetId() { return selectedPetId; }
+    public Preferences preferences() { return preferences; }
+    public Map<Slot, Equipment> customEquipment() { return customEquipment; }
+    public Map<String, Equipment> selectedEquipment() { return selectedEquipment; }
+    public String equippedCount() { return equippedCount; }
 
     public boolean enabled() { return preferences.enabled(); }
     public @Nullable String nickname() { return preferences.nickname(); }
@@ -176,5 +183,27 @@ public record PetUserData(
             if (key.pet().equalsIgnoreCase(id)) items.put(key.name(), value);
         });
         return Map.copyOf(items);
+    }
+
+    @Override
+    public boolean equals(@Nullable Object other) {
+        if (this == other) return true;
+        if (!(other instanceof PetUserData that)) return false;
+        return uuid.equals(that.uuid)
+                && username.equals(that.username)
+                && selectedPetId.equals(that.selectedPetId)
+                && preferences.equals(that.preferences)
+                && customEquipment.equals(that.customEquipment);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(uuid, username, selectedPetId, preferences, customEquipment);
+    }
+
+    @Override
+    public String toString() {
+        return "PetUserData[uuid=" + uuid + ", username=" + username + ", selectedPetId=" + selectedPetId
+                + ", preferences=" + preferences + ", customEquipment=" + customEquipment + "]";
     }
 }

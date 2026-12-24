@@ -60,6 +60,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     private final BackgroundIoExecutor io;
     private final WriteBehindBatcher<DirtyEntry<T>> batcher;
     private final AtomicLong generationSeq = new AtomicLong();
+    private final AtomicLong committedVersion = new AtomicLong();
     private final ReentrantLock[] stripes = new ReentrantLock[STRIPE_MASK + 1];
     private final ConcurrentHashMap<UUID, SessionSlot> sessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DirtyEntry<T>> uncommitted = new ConcurrentHashMap<>();
@@ -196,6 +197,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
 
     private T finishSession(UUID playerId, String playerName, long gen) {
         var lock = stripeFor(playerId);
+        long beforeLoad = committedVersion.get();
         T loaded = loadAndCacheCold(playerId, playerName);
         lock.lock();
         try {
@@ -205,7 +207,14 @@ public final class PlayerDataStore<T> implements AutoCloseable {
                 return loaded;
             }
             var pending = uncommitted.get(playerId);
-            if (pending != null) loaded = pending.data();
+            if (pending != null) {
+                loaded = pending.data();
+            } else if (committedVersion.get() != beforeLoad) {
+                T fresh = cold.getIfPresent(playerId);
+                if (fresh != null) {
+                    loaded = fresh;
+                }
+            }
             T existing = online.putIfAbsent(playerId, loaded);
             return existing != null ? existing : loaded;
         } finally {
@@ -306,6 +315,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             if (pending != null) uncommitted.put(playerId, new DirtyEntry<>(playerId, next, pending.sequence()));
             if (online.containsKey(playerId)) online.put(playerId, next);
             else cold.put(playerId, next);
+            committedVersion.incrementAndGet();
         } finally {
             lock.unlock();
         }

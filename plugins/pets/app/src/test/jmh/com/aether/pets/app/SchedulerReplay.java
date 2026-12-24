@@ -1,8 +1,8 @@
 package com.aether.pets.app;
 
+import com.aether.core.config.WeightedPool;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.pets.app.action.ActionTriggers.ImpulseRule;
-import com.aether.pets.app.config.WeightedPool;
 
 import java.util.Arrays;
 import java.util.Locale;

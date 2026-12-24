@@ -8,6 +8,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 
 /**
@@ -35,12 +36,20 @@ public record VirtualInteraction(
 
     /** Immutable input policy. Only the scheduler invokes the callback, on the actor's region. */
     public record EntityRoute(
-            AetherScheduler scheduler, @Nullable EquipmentSlot requiredHand, @Nullable UUID allowedAttacker,
+            AetherScheduler scheduler, @Nullable EquipmentSlot requiredHand,
+            @Nullable BiPredicate<UUID, Kind> filter,
             BiConsumer<Player, VirtualInteraction> handler
     ) implements Consumer<VirtualInteraction> {
+        public EntityRoute(
+                AetherScheduler scheduler, @Nullable EquipmentSlot requiredHand,
+                BiConsumer<Player, VirtualInteraction> handler
+        ) {
+            this(scheduler, requiredHand, null, handler);
+        }
+
         public boolean accepts(UUID id, Kind kind, EquipmentSlot hand) {
             return (requiredHand == null || hand == requiredHand)
-                    && (kind != Kind.ATTACK || allowedAttacker == null || allowedAttacker.equals(id));
+                    && (filter == null || filter.test(id, kind));
         }
 
         void dispatch(Player actor, VirtualInteraction event) {

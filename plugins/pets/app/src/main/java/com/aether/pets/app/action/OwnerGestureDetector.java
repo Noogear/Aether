@@ -16,6 +16,12 @@ import java.util.concurrent.ThreadLocalRandom;
 @HotPath
 public final class OwnerGestureDetector {
 
+    private static final int PENDING_NONE = 0;
+    private static final int PENDING_SUSTAINED = 1;
+    private static final int PENDING_JUMP = 2;
+    private static final int PENDING_GESTURE = 3;
+    private static final int REJECT_BACKOFF_TICKS = 20;
+
     /** Output commands emitted by {@link #step} to start or stop reactions/idle actions. */
     public static final class TriggerSignal {
         public @org.jspecify.annotations.Nullable String startActionId;
@@ -24,6 +30,8 @@ public final class OwnerGestureDetector {
         public int priority;
         public long stopInstance;
         private @org.jspecify.annotations.Nullable SustainedKind requested;
+        private int pendingKind;
+        private int pendingCooldown;
 
         void reset() {
             startActionId = null;
@@ -32,6 +40,8 @@ public final class OwnerGestureDetector {
             priority = -1;
             requested = null;
             stopInstance = 0;
+            pendingKind = PENDING_NONE;
+            pendingCooldown = 0;
         }
     }
 
@@ -83,12 +93,13 @@ public final class OwnerGestureDetector {
         lastZ = z;
         if (triggers.reactions().enabled()) {
             stepSustained(triggers.reactions(), sleeping, gliding, swimming, sprinting, sneaking, riding, out);
-            if (out.startActionId == null) {
-                stepJump(triggers.reactions().impulses().jump(), jumpSeq, sneaking, out);
-            }
+            stepJump(triggers.reactions().impulses().jump(), jumpSeq, sneaking, out.startActionId == null, out);
             if (out.startActionId == null) {
                 stepHeadGestures(triggers.reactions().impulses(), yaw, pitch, out);
             }
+        } else {
+            stopActiveSustained(out);
+            lastJumpSeq = jumpSeq;
         }
         stepIdle(triggers.idle(), moved, actionBusy || out.startActionId != null, out);
     }
@@ -132,12 +143,36 @@ public final class OwnerGestureDetector {
     }
 
     public void started(TriggerSignal signal, String routedId, long sequence, ActionTriggers triggers) {
+        if (signal.pendingKind == PENDING_JUMP) {
+            jumpCooldown = Math.max(0, signal.pendingCooldown);
+            return;
+        }
+        if (signal.pendingKind == PENDING_GESTURE) {
+            gestureCooldown = Math.max(0, signal.pendingCooldown);
+            return;
+        }
         if (signal.requested == null) return;
         activeSustainedKind = signal.requested;
         int i = activeSustainedKind.ordinal();
         activeSustained[i] = routedId;
         instance = sequence;
         cooldown[i] = triggers.reactions().sustained(activeSustainedKind).cooldownTicks();
+    }
+
+    public void rejected(TriggerSignal signal) {
+        if (signal.requested != null) {
+            int i = signal.requested.ordinal();
+            cooldown[i] = Math.max(cooldown[i], REJECT_BACKOFF_TICKS);
+        }
+    }
+
+    private void stopActiveSustained(TriggerSignal out) {
+        if (activeSustainedKind == null) return;
+        int idx = activeSustainedKind.ordinal();
+        out.stopInstance = instance;
+        out.stopActionId = activeSustained[idx];
+        activeSustained[idx] = null;
+        activeSustainedKind = null;
     }
 
     public void ended(long sequence) {
@@ -159,11 +194,7 @@ public final class OwnerGestureDetector {
             if (cooldown[i] > 0) cooldown[i]--;
         }
         if (activeSustainedKind != null && activeSustainedKind != desired) {
-            int idx = activeSustainedKind.ordinal();
-            out.stopInstance = instance;
-            out.stopActionId = activeSustained[idx];
-            activeSustained[idx] = null;
-            activeSustainedKind = null;
+            stopActiveSustained(out);
         }
         if (desired == null) return;
         int idx = desired.ordinal();
@@ -173,6 +204,7 @@ public final class OwnerGestureDetector {
             String picked = rule.actions().pick(ThreadLocalRandom.current());
             if (picked != null) {
                 out.requested = desired;
+                out.pendingKind = PENDING_SUSTAINED;
                 out.priority = rule.priority();
                 out.startActionId = picked;
             }
@@ -193,16 +225,17 @@ public final class OwnerGestureDetector {
         return null;
     }
 
-    private void stepJump(ImpulseRule rule, long jumpSeq, boolean sneaking, TriggerSignal out) {
+    private void stepJump(ImpulseRule rule, long jumpSeq, boolean sneaking, boolean canEmit, TriggerSignal out) {
         boolean rising = jumpSeq > lastJumpSeq;
         lastJumpSeq = jumpSeq;
-        if (!rising || !rule.enabled() || jumpCooldown > 0 || (rule.flag() && sneaking)) {
+        if (!canEmit || !rising || !rule.enabled() || jumpCooldown > 0 || (rule.flag() && sneaking)) {
             return;
         }
         String picked = rule.actions().pick(ThreadLocalRandom.current());
         if (picked != null) {
             out.priority = rule.priority();
-            jumpCooldown = rule.cooldownTicks();
+            out.pendingKind = PENDING_JUMP;
+            out.pendingCooldown = rule.cooldownTicks();
             out.startActionId = picked;
         }
     }
@@ -213,39 +246,38 @@ public final class OwnerGestureDetector {
             anchorPitch = pitch;
             return;
         }
-        if (detectOscillation(impulses.nod(), pitch - anchorPitch, true, yaw, pitch, out)) {
+        if (impulses.nod().enabled() && stepPitchOscillation(impulses.nod(), yaw, pitch, out)) {
             return;
         }
-        detectOscillation(impulses.shake(), SceneInterpolation.angleDelta(anchorYaw, yaw), false, yaw, pitch, out);
-    }
-
-    private boolean detectOscillation(
-            ImpulseRule rule, float delta, boolean isNod, float yaw, float pitch, TriggerSignal out
-    ) {
-        if (!rule.enabled()) {
-            return false;
+        if (impulses.shake().enabled()) {
+            stepYawOscillation(impulses.shake(), yaw, pitch, out);
         }
-        return isNod
-                ? stepPitchOscillation(rule, delta, yaw, pitch, out)
-                : stepYawOscillation(rule, delta, yaw, pitch, out);
     }
 
-    private boolean stepPitchOscillation(ImpulseRule rule, float delta, float yaw, float pitch, TriggerSignal out) {
+    private boolean stepPitchOscillation(ImpulseRule rule, float yaw, float pitch, TriggerSignal out) {
         if (++pitchAge > rule.windowTicks()) {
             pitchReversals = 0;
             pitchDir = 0;
             anchorPitch = pitch;
             pitchAge = 0;
+            return false;
         }
+        float delta = pitch - anchorPitch;
         if (Math.abs(delta) < rule.threshold()) {
             return false;
         }
         int dir = delta > 0.0F ? 1 : -1;
         if (pitchDir != 0 && dir != pitchDir && ++pitchReversals >= 2) {
-            resetGestures(yaw, pitch, rule.cooldownTicks());
-            out.priority = rule.priority();
-            out.startActionId = rule.actions().pick(ThreadLocalRandom.current());
-            return true;
+            String picked = rule.actions().pick(ThreadLocalRandom.current());
+            resetGestures(yaw, pitch, 0);
+            if (picked != null) {
+                out.priority = rule.priority();
+                out.pendingKind = PENDING_GESTURE;
+                out.pendingCooldown = rule.cooldownTicks();
+                out.startActionId = picked;
+                return true;
+            }
+            return false;
         }
         pitchDir = dir;
         anchorPitch = pitch;
@@ -253,22 +285,30 @@ public final class OwnerGestureDetector {
         return false;
     }
 
-    private boolean stepYawOscillation(ImpulseRule rule, float delta, float yaw, float pitch, TriggerSignal out) {
+    private boolean stepYawOscillation(ImpulseRule rule, float yaw, float pitch, TriggerSignal out) {
         if (++yawAge > rule.windowTicks()) {
             yawReversals = 0;
             yawDir = 0;
             anchorYaw = yaw;
             yawAge = 0;
+            return false;
         }
+        float delta = SceneInterpolation.angleDelta(anchorYaw, yaw);
         if (Math.abs(delta) < rule.threshold()) {
             return false;
         }
         int dir = delta > 0.0F ? 1 : -1;
         if (yawDir != 0 && dir != yawDir && ++yawReversals >= 2) {
-            resetGestures(yaw, pitch, rule.cooldownTicks());
-            out.priority = rule.priority();
-            out.startActionId = rule.actions().pick(ThreadLocalRandom.current());
-            return true;
+            String picked = rule.actions().pick(ThreadLocalRandom.current());
+            resetGestures(yaw, pitch, 0);
+            if (picked != null) {
+                out.priority = rule.priority();
+                out.pendingKind = PENDING_GESTURE;
+                out.pendingCooldown = rule.cooldownTicks();
+                out.startActionId = picked;
+                return true;
+            }
+            return false;
         }
         yawDir = dir;
         anchorYaw = yaw;

@@ -19,9 +19,9 @@ import com.aether.pets.app.config.PetsRuntimeConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.ObstacleAvoidance;
+import com.aether.engine.spatial.SpringMover;
 import com.aether.pets.app.navigation.PetNavigator;
 import com.aether.pets.app.navigation.ShoulderPerchTracker;
-import com.aether.pets.app.navigation.SpringMover;
 import com.aether.pets.app.pet.PetEquipmentController;
 import com.aether.pets.app.pet.PetNametagController;
 import net.kyori.adventure.text.Component;
@@ -297,5 +297,15 @@ final class AetherPetsPhase2Test {
         ItemMatcher.AnyOf anyOf = assertInstanceOf(ItemMatcher.AnyOf.class, multi.materialMatcher());
         assertEquals(2, anyOf.children().size());
         assertEquals(new ItemMatcher.ByMaterial(Material.SHEARS), multi.unequipMatcher());
+    }
+
+    @Test
+    void speciesTraitsIgnoreFalseFlagsAndValidateEntityVariants() {
+        var allay = EntityStatePatch.builder(EntityType.ALLAY);
+        SpeciesTraitCatalog.applyProperties(allay, EntityType.ALLAY, Map.of("allay_dancing", false));
+        assertTrue(allay.toRequest().nbt().isEmpty());
+        var wolf = EntityStatePatch.builder(EntityType.WOLF);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> SpeciesTraitCatalog.applyProperties(wolf, EntityType.WOLF, Map.of("fox-type", "SNOW")));
     }
 }

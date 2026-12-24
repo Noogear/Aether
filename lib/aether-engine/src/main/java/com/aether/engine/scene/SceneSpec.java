@@ -291,16 +291,24 @@ public sealed interface SceneSpec permits
         return source.isEmpty() ? Map.of() : Map.copyOf(source);
     }
 
-    /** Prepares an immutable frame, preserving the payload, anchor and display styling. */
-    default SceneSpec animatedDisplay(float scale, float y, float w, int ticks) {
-        DisplayTransform base = switch (this) {
+    /** Returns the {@link DisplayTransform} for display-backed scene nodes. */
+    default DisplayTransform displayTransformOf() {
+        return switch (this) {
             case ItemNode item -> item.transform();
             case BlockNode block -> block.transform();
             case TextNode text -> text.transform();
             default -> throw new IllegalArgumentException("Expected display node");
         };
+    }
+
+    /** Returns an immutable display node copy with updated scale, rotation, and interpolation ticks. */
+    default SceneSpec withDisplayTransform(Vector3fc scale, Quaternionfc rotation, int interpolationTicks) {
+        Objects.requireNonNull(scale, "scale");
+        Objects.requireNonNull(rotation, "rotation");
+        DisplayTransform base = displayTransformOf();
         var pose = new DisplayTransform(base.localOffset(), base.translation(), new Vector3f(scale),
-                new Quaternionf(0, y, 0, w), base.billboard(), base.viewRange(), ticks, base.posRotInterpolationTicks());
+                new Quaternionf(rotation), base.billboard(), base.viewRange(), interpolationTicks,
+                base.posRotInterpolationTicks());
         return switch (this) {
             case ItemNode item -> new ItemNode(item.item(), item.displayTransform(), pose, item.displayStyle());
             case BlockNode block -> new BlockNode(block.blockData(), pose, block.displayStyle());

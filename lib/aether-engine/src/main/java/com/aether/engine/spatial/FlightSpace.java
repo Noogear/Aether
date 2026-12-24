@@ -73,7 +73,8 @@ public final class FlightSpace implements ObstacleAvoidance.PassabilityGrid {
         return true;
     }
 
-    private boolean contains(double x, double y, double z) {
+    /** Returns {@code true} if {@code (x, y, z)} lies inside this snapshot's sampled bounds. */
+    public boolean contains(double x, double y, double z) {
         int r = request.radius();
         return x >= request.x() - r && x < request.x() + r + 1
                 && y >= request.y() - r && y < request.y() + r + 1

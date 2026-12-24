@@ -238,7 +238,7 @@ public record PetsRuntimeConfig(
 
     private static void validateRadiiOverride(
             YamlNode.Mapping node,
-            com.aether.pets.app.config.PetsRuntimeConfig.HoverRadii base,
+            HoverRadii base,
             PetDefinition.MovementOverride ov,
             ConfigDiagnostics diag
     ) {

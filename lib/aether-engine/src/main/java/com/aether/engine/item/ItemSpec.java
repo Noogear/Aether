@@ -97,8 +97,6 @@ public final class ItemSpec {
     private final Map<String, Object> rawComponents;
     private final List<String> removeComponents;
     private volatile NativeItemComponents.@Nullable CompiledPatch compiledPatch;
-    private static final com.github.benmanes.caffeine.cache.Cache<ItemSpec, CachedPrototype> PROTOTYPES =
-            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().weakKeys().maximumSize(8192).build();
     private volatile @Nullable CachedPrototype staticPrototype;
 
     public ItemSpec(
@@ -199,13 +197,10 @@ public final class ItemSpec {
             return NativeItemComponents.copyFromNmsPrototype(cached.nms(), amount);
         }
         if (Bukkit.getServer() == null) return buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
-        CachedPrototype loaded = PROTOTYPES.asMap().compute(this, (spec, old) -> {
-            if (old != null && old.epoch() == currentEpoch) return old;
-            var built = buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
-            return new CachedPrototype(currentEpoch, NativeItemComponents.snapshotNmsPrototype(built));
-        });
-        staticPrototype = loaded;
-        return NativeItemComponents.copyFromNmsPrototype(loaded.nms(), amount);
+        ItemStack built = buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
+        CachedPrototype fresh = new CachedPrototype(currentEpoch, NativeItemComponents.snapshotNmsPrototype(built));
+        staticPrototype = fresh;
+        return NativeItemComponents.copyFromNmsPrototype(fresh.nms(), amount);
     }
 
     private ItemStack buildDirect(

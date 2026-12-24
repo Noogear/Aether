@@ -45,7 +45,7 @@ public final class PetEquipmentController {
     private final Cache<String, ItemStack> decodeCache = Caffeine.newBuilder()
             .maximumSize(MAX_DECODE_CACHE)
             .build();
-    private @Nullable CompiledEquipFilter compiled;
+    private volatile @Nullable CompiledEquipFilter compiled;
 
     /** Serializes a Bukkit {@link ItemStack} via native Paper 26.3 byte encoding into Base64. */
     public String encodeItem(ItemStack item) {
@@ -63,7 +63,7 @@ public final class PetEquipmentController {
                 return EntityCapabilityTable.isAir(item.getType()) ? null : item;
             });
             return cached == null ? null : cached.clone();
-        } catch (IllegalArgumentException invalid) {
+        } catch (RuntimeException invalid) {
             return null;
         }
     }
@@ -161,12 +161,16 @@ public final class PetEquipmentController {
         return items != null && items.identify(item) != null;
     }
 
-    private @Nullable Sound equipSound;
-    private @Nullable Sound unequipSound;
+    private volatile @Nullable Sound equipSound;
+    private volatile @Nullable Sound unequipSound;
 
     public void prepare(PetsVisualConfig.InteractionConfig interaction, ItemRegistry items, float scale) {
-        if (interaction.equip().enabled()) compiled = compileFilter(interaction.filter(), items);
-        if (scale <= 0) return;
+        compiled = interaction.equip().enabled() ? compileFilter(interaction.filter(), items) : null;
+        if (scale <= 0) {
+            equipSound = null;
+            unequipSound = null;
+            return;
+        }
         equipSound = feedback(interaction.equipSound(), scale);
         unequipSound = feedback(interaction.unequipSound(), scale);
     }

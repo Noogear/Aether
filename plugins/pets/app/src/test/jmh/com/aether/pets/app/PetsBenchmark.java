@@ -1,6 +1,7 @@
 package com.aether.pets.app;
 
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.WeightedPool;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.item.ItemMatcher;
@@ -16,7 +17,6 @@ import com.aether.pets.app.action.ActionMotion;
 import com.aether.pets.app.action.ActionStateMachine;
 import com.aether.pets.app.action.ActionTriggers.ImpulseRule;
 import com.aether.pets.app.config.PetsRuntimeConfig;
-import com.aether.pets.app.config.WeightedPool;
 import com.aether.pets.app.headless.PetPlaceholders;
 import com.aether.pets.app.navigation.PetNavigator;
 import org.bukkit.Material;

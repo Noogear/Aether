@@ -100,7 +100,8 @@ public final class PetCommandSupport {
             return true;
         }
         var nickCfg = manager.configHandle().get().core().nickname();
-        if (rawName.indexOf('<') >= 0 && (!nickCfg.allowMiniMessage() || !target.hasPermission("aetherpets.rename.color"))) {
+        if (!adminBypass && rawName.indexOf('<') >= 0
+                && (!nickCfg.allowMiniMessage() || !target.hasPermission("aetherpets.rename.color"))) {
             send(feedback, silent, "common.no-permission");
             return false;
         }

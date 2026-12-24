@@ -114,10 +114,15 @@ public final class ActionStateMachine {
 
     /** Attempts to start a custom plugin-registered {@link PetAction}. */
     public PetAction.Result startSpi(PetAction action) {
+        return startSpi(action, -1);
+    }
+
+    /** Attempts to start a custom plugin-registered {@link PetAction} with an optional priority override. */
+    public PetAction.Result startSpi(PetAction action, int priorityOverride) {
         if (!action.supports(effects.entityType)) {
             return PetAction.Result.UNSUPPORTED;
         }
-        int priority = action.category().priority();
+        int priority = priorityOverride >= 0 ? priorityOverride : action.category().priority();
         if (!canPreempt(priority)) {
             return PetAction.Result.BLOCKED;
         }
@@ -202,6 +207,7 @@ public final class ActionStateMachine {
             return;
         }
         out.active = true;
+        spiMotion.reset();
         try {
             spi.onTick(spiCtx);
         } catch (RuntimeException problem) {
@@ -315,8 +321,12 @@ public final class ActionStateMachine {
             visual.pose = pose;
             visual.dirty = true;
         }
-        @Override public void equip(org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.ItemStack stack) {
-            visual.tempEquipment.put(slot, stack.clone());
+        @Override public void equip(org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.@Nullable ItemStack stack) {
+            if (stack == null) {
+                visual.tempEquipment.remove(slot);
+            } else {
+                visual.tempEquipment.put(slot, stack.clone());
+            }
             visual.dirty = true;
         }
         @Override public void sound(net.kyori.adventure.sound.Sound sound) { host.scene().emitSound(sound); }

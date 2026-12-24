@@ -1,5 +1,6 @@
 package com.aether.pets.app.action;
 
+import com.aether.core.config.WeightedPool;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.math.FastTrig;
@@ -18,6 +19,7 @@ import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetAppearanceCompiler;
+import com.aether.pets.app.appearance.PetTemplateLoader;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.config.PetsConfig;
@@ -27,6 +29,7 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.ItemDisplay;
 import org.bukkit.entity.Player;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
@@ -34,6 +37,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -75,7 +79,7 @@ public final class PetPreviewController implements AutoCloseable {
     }
 
     private int createPreview(Player viewer, EntityType entityType, boolean baby, UUID uid, List<String> queue) {
-        CompiledPetTemplate tpl = PetAppearanceCompiler.previewTemplate(entityType, baby);
+        CompiledPetTemplate tpl = previewTemplate(entityType, baby);
         PetsVisualConfig vis = deps.configSupplier().get().visual();
         EntityStatePatch basePatch = (baby && tpl.kind() == AppearanceKind.MOB && EntityCapabilityTable.supportsBaby(entityType))
                 ? PetAppearanceCompiler.buildBaseBuilder(tpl).compile(viewer.getWorld())
@@ -87,7 +91,7 @@ public final class PetPreviewController implements AutoCloseable {
                 vis, null
         );
         Component label = messages.render(baby ? "preview.nametag-baby" : "preview.nametag",
-                TextTags.of("entity", entityType.name().toLowerCase()));
+                TextTags.of("entity", entityType.name().toLowerCase(Locale.ROOT)));
         SceneSpec.TextNode tag = new SceneSpec.TextNode(label,
                 new SceneSpec.DisplayTransform(new Vector3f(0.0F, 0.9F, 0.0F), SceneSpec.ZERO_VEC,
                         new Vector3f(0.8F, 0.8F, 0.8F), SceneSpec.IDENTITY_QUAT, Display.Billboard.VERTICAL, 1.0F, 2, 2),
@@ -175,6 +179,7 @@ public final class PetPreviewController implements AutoCloseable {
         private volatile @Nullable String currentActionId;
         private int queueIdx = -1;
         private int ticks;
+        private int currentLimitTicks;
         private boolean manual;
         private int gapTicks;
         private final AtomicBoolean closed = new AtomicBoolean();
@@ -203,15 +208,15 @@ public final class PetPreviewController implements AutoCloseable {
         }
 
         private void onTick() {
-            if (closed.get() || !handle.isAlive()) {
+            if (closed.get()) return;
+            if (!handle.isAlive()) {
+                finishOnShard(PetAction.StopReason.DESPAWNED);
                 return;
             }
-            if (machine.isRunning() && limitReached(++ticks)) machine.stop(PetAction.StopReason.COMPLETED);
-            if (manual && !machine.isRunning()) {
-                finishOnShard(PetAction.StopReason.COMPLETED);
-                return;
+            if (machine.isRunning() && currentLimitTicks > 0 && ++ticks >= currentLimitTicks) {
+                machine.stop(PetAction.StopReason.COMPLETED);
             }
-            if (!machine.isRunning()) {
+            if (!manual && !machine.isRunning()) {
                 if (gapTicks > 0) {
                     gapTicks--;
                 } else {
@@ -229,9 +234,9 @@ public final class PetPreviewController implements AutoCloseable {
             machine.tick(frame);
             frame.interpolate(smoother);
             double sin = anchor.sin(), cos = anchor.cos();
-            double wx = anchor.x() - cos * smoother.x() - sin * smoother.z();
+            double wx = anchor.x() + FastTrig.localToWorldX(sin, cos, smoother.x(), smoother.z());
             double wy = anchor.y() + smoother.y();
-            double wz = anchor.z() - sin * smoother.x() + cos * smoother.z();
+            double wz = anchor.z() + FastTrig.localToWorldZ(sin, cos, smoother.x(), smoother.z());
             handle.move(wx, wy, wz, anchor.yaw() + smoother.bodyYaw(), smoother.pitch(), anchor.yaw() + smoother.headYaw());
         }
 
@@ -343,11 +348,19 @@ public final class PetPreviewController implements AutoCloseable {
         }
 
         private PetAction.Result start(String actionId) {
+            var compiled = deps.actions().catalog().find(actionId);
+            currentLimitTicks = compiled == null ? 0 : (compiled.durationTicks() > 0 ? 0 : 45);
             return deps.actions().start(machine, actionId, definition().appearance().entityType(), -1);
         }
 
         @Override public CompletableFuture<Boolean> stopAction(PetAction.StopReason reason) {
-            return deps.loops().shardFor(ownerUuid()).submit(() -> finishOnShard(reason), 5, TimeUnit.SECONDS);
+            return deps.loops().shardFor(ownerUuid()).submit(() -> {
+                if (reason != PetAction.StopReason.DESPAWNED && machine.isRunning()) {
+                    machine.stop(reason);
+                    return true;
+                }
+                return finishOnShard(reason);
+            }, 5, TimeUnit.SECONDS);
         }
         @Override public void refreshNametag() {}
         @Override public void refreshEquipment() {}
@@ -365,6 +378,25 @@ public final class PetPreviewController implements AutoCloseable {
         double pz = eye.getZ() + dir.getZ() * 2.2D;
         float facingYaw = eye.getYaw() + 180.0F;
         return new Anchor(uid, px, py, pz, facingYaw);
+    }
+
+    static CompiledPetTemplate previewTemplate(EntityType type, boolean baby) {
+        AppearanceKind kind = PetTemplateLoader.resolveKind("auto", type);
+        String name = type.name().toLowerCase(Locale.ROOT);
+        double scale = Math.min(0.9D, 1.7D / Math.max(0.1D, EntityStatePatch.defaultDimensions(type, baby).height()));
+        PetDefinition def = new PetDefinition(
+                "preview:" + name, type.name(), type.name(), "",
+                new PetDefinition.AppearanceSpec(kind.name().toLowerCase(Locale.ROOT), type, baby, Map.of()),
+                new PetDefinition.VisualSpec(scale, 0.0D, 0.0D, 0.0D, 0.0D, null),
+                new PetDefinition.BehaviorSpec(false, 0.8F, 0.9F, List.of(), null),
+                PetDefinition.MovementOverride.NONE
+        );
+        var display = new PetTemplateLoader.DisplayOptions(Display.Billboard.FIXED,
+                ItemDisplay.ItemDisplayTransform.FIXED, 2, null, true, false, null);
+        return new CompiledPetTemplate(def, kind, null, null, null, Map.of(), new PetTemplateLoader.RenderOptions(display,
+                new PetTemplateLoader.ArmorStandOptions(true, true, null), PetAppearanceCompiler.prepare(kind, null, display)),
+                WeightedPool.EMPTY
+        );
     }
 
     static boolean limitReached(int ticks) { return ticks >= 45; }

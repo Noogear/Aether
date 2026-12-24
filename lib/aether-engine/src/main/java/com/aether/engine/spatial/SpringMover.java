@@ -1,13 +1,12 @@
-package com.aether.pets.app.navigation;
+package com.aether.engine.spatial;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
 import com.aether.core.math.FastTrig;
-import com.aether.engine.scene.SceneInterpolation;
 
 /**
- * Primitive critically damped spring solver keeping render-layer sinusoidal bobbing
- * strictly separated from physical coordinates used by hitboxes and steering.
+ * Primitive damped spring solver separating physical coordinates from optional sinusoidal render
+ * bobbing, using semi-implicit damping for stability across high damping coefficients.
  */
 @HotPath
 public final class SpringMover {
@@ -64,7 +63,7 @@ public final class SpringMover {
         this.vx = 0.0D;
         this.vy = 0.0D;
         this.vz = 0.0D;
-        this.yaw = SceneInterpolation.normalizeAngle(yaw);
+        this.yaw = FastTrig.normalizeAngle(yaw);
         this.pitch = clampPitch(pitch);
     }
 
@@ -88,12 +87,12 @@ public final class SpringMover {
         } else {
             integrate(dx, dy, dz, steerX, steerY, steerZ);
         }
-        float yawDiff = SceneInterpolation.angleDelta(this.yaw, desiredYaw);
-        this.yaw = SceneInterpolation.normalizeAngle(this.yaw + yawDiff * 0.35F);
+        float yawDiff = FastTrig.angleDelta(this.yaw, desiredYaw);
+        this.yaw = FastTrig.normalizeAngle(this.yaw + yawDiff * 0.35F);
         this.pitch = clampPitch(this.pitch + (clampPitch(desiredPitch) - this.pitch) * 0.35F);
     }
 
-    /** Writes the visual render coordinates (physics + smoothed breathing bobbing + action offset). */
+    /** Writes visual render coordinates combining physics position, breathing bobbing, and offsets. */
     @ZeroAlloc
     public void computeRenderPosition(
             long tick, int phaseSeed, double offX, double offY, double offZ,
@@ -111,10 +110,16 @@ public final class SpringMover {
     /** Computes Minecraft yaw degrees pointing horizontally from source toward target. */
     @ZeroAlloc
     public static float computeYawTo(double fromX, double fromZ, double toX, double toZ) {
+        return computeYawTo(fromX, fromZ, toX, toZ, 0.0F);
+    }
+
+    /** Computes Minecraft yaw degrees pointing toward target, preserving {@code fallbackYaw} when aligned. */
+    @ZeroAlloc
+    public static float computeYawTo(double fromX, double fromZ, double toX, double toZ, float fallbackYaw) {
         double dx = toX - fromX;
         double dz = toZ - fromZ;
         if (dx * dx + dz * dz < 1.0e-6D) {
-            return 0.0F;
+            return fallbackYaw;
         }
         return (float) -Math.toDegrees(Math.atan2(dx, dz));
     }
@@ -139,24 +144,22 @@ public final class SpringMover {
     }
 
     private void integrate(double dx, double dy, double dz, double steerX, double steerY, double steerZ) {
-        double ax = dx * stiffness + steerX - vx * damping;
-            double ay = dy * stiffness + steerY - vy * damping;
-            double az = dz * stiffness + steerZ - vz * damping;
-            double nvx = vx + ax * DT;
-            double nvy = vy + ay * DT;
-            double nvz = vz + az * DT;
-            double newVelSq = nvx * nvx + nvy * nvy + nvz * nvz;
-            if (newVelSq > maxSpeedSq && newVelSq > 1.0e-12D) {
-                double scale = maxSpeed / Math.sqrt(newVelSq);
-                nvx *= scale;
-                nvy *= scale;
-                nvz *= scale;
-            }
-            vx = nvx;
-            vy = nvy;
-            vz = nvz;
-            px += nvx * DT;
-            py += nvy * DT;
-            pz += nvz * DT;
+        double invDamp = 1.0D / (1.0D + Math.max(0.0D, damping) * DT);
+        double nvx = (vx + (dx * stiffness + steerX) * DT) * invDamp;
+        double nvy = (vy + (dy * stiffness + steerY) * DT) * invDamp;
+        double nvz = (vz + (dz * stiffness + steerZ) * DT) * invDamp;
+        double newVelSq = nvx * nvx + nvy * nvy + nvz * nvz;
+        if (newVelSq > maxSpeedSq && newVelSq > 1.0e-12D) {
+            double scale = maxSpeed / Math.sqrt(newVelSq);
+            nvx *= scale;
+            nvy *= scale;
+            nvz *= scale;
+        }
+        vx = nvx;
+        vy = nvy;
+        vz = nvz;
+        px += nvx * DT;
+        py += nvy * DT;
+        pz += nvz * DT;
     }
 }

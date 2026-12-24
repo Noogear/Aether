@@ -95,10 +95,14 @@ public final class SpatialProbe {
         int minX = Math.max(cx * 16, r.x() - reach), maxX = Math.min(cx * 16 + 15, r.x() + reach);
         int minZ = Math.max(cz * 16, r.z() - reach), maxZ = Math.min(cz * 16 + 15, r.z() + reach);
         int top = r.y() + r.radius() + (int) Math.ceil(r.height());
+        net.minecraft.core.BlockPos.MutableBlockPos cursor = new net.minecraft.core.BlockPos.MutableBlockPos();
         for (int y = r.y() - r.radius() - 1; y <= top; y++) {
             int section = chunk.getSectionIndexFromSectionY(y >> 4);
-            if (section < 0 || section >= chunk.getSections().length) {
+            if (section < 0) {
                 slice.add(minX, y - r.height(), minZ, maxX + 1, y + 1, maxZ + 1);
+                continue;
+            }
+            if (section >= chunk.getSections().length) {
                 continue;
             }
             var layer = chunk.getSections()[section];
@@ -107,7 +111,7 @@ public final class SpatialProbe {
                 for (int z = minZ; z <= maxZ; z++) {
                     var state = layer.getBlockState(x & 15, y & 15, z & 15);
                     if (!((CollisionBlockState) state).moonrise$emptyCollisionShape()) {
-                        addShape(level, state, r, slice, x, y, z);
+                        addShape(level, state, r, slice, cursor.set(x, y, z), x, y, z);
                     }
                 }
             }
@@ -115,9 +119,9 @@ public final class SpatialProbe {
     }
 
     private static void addShape(ServerLevel level, BlockState state, FlightSpace.Request r,
-                                 FlightSpace.Slice slice, int x, int y, int z) {
+                                 FlightSpace.Slice slice, net.minecraft.core.BlockPos pos, int x, int y, int z) {
         double w = r.width() * 0.5;
-        state.getCollisionShape(level, new net.minecraft.core.BlockPos(x, y, z)).forAllBoxes(
+        state.getCollisionShape(level, pos).forAllBoxes(
                 (a, b, c, d, e, f) -> slice.add(x + a - w, y + b - r.height(), z + c - w,
                         x + d + w, y + e, z + f + w));
     }

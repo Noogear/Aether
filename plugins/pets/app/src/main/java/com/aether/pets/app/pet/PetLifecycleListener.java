@@ -63,7 +63,7 @@ final class PetLifecycleListener implements Listener {
         Player p = event.getPlayer();
         manager.previewController().clearPreview(p.getUniqueId());
         if (respawning.get(p.getUniqueId()) == p) return;
-        PetUserData data = manager.userStore().getCached(p.getUniqueId());
+        PetUserData data = manager.userStore().getOnline(p.getUniqueId());
         if (data != null) {
             manager.spawnForPlayerIfAllowed(p, data);
         }
@@ -87,7 +87,7 @@ final class PetLifecycleListener implements Listener {
     }
 
     private void restoreAfterRespawn(Player p) {
-        PetUserData data = manager.userStore().getCached(p.getUniqueId());
+        PetUserData data = manager.userStore().getOnline(p.getUniqueId());
         if (data == null || !data.enabled()) {
             return;
         }
@@ -246,7 +246,7 @@ final class PetLifecycleListener implements Listener {
     private boolean authorize(Player player, PetUserData data, @Nullable ActivePetImpl current, CompiledPetTemplate target) {
         UUID uid = data.uuid();
         return new PetEvents.PreSpawn(player, target.definition()).callEvent() && !manager.closed()
-                && data == manager.userStore().getCached(uid) && current == manager.livePet(uid)
+                && data == manager.userStore().getOnline(uid) && current == manager.livePet(uid)
                 && target == manager.catalog().find(target.definition().id()) && allowed(player, target.definition());
     }
 
@@ -272,9 +272,18 @@ final class PetLifecycleListener implements Listener {
     private void finishJoin(Player player, UUID uid) {
         PetUserData data = manager.userStore().getOnline(uid);
         if (manager.closed() || !player.isOnline() || Bukkit.getPlayer(uid) != player || data == null) return;
+        if (!player.getName().equals(data.username())) {
+            data = manager.userStore().mutateLoaded(uid, cur -> cur.withUsername(player.getName()));
+        }
         manager.visibilityPolicy().setHideOthers(uid, data.hideOthers());
         if (!data.hideOthers()) manager.refreshViewer(uid);
         manager.spawnForPlayerIfAllowed(player, data);
+    }
+
+    void clearState() {
+        combatChecks.clear();
+        checkingPermissions.clear();
+        respawning.clear();
     }
 
     void handleQuit(UUID uid) {

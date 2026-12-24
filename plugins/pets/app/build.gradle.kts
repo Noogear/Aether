@@ -56,3 +56,7 @@ tasks.register<JavaExec>("petsReplay") {
     classpath = jmh.runtimeClasspath
     mainClass.set("com.aether.pets.app.SchedulerReplay")
 }
+
+tasks.named("check") {
+    dependsOn(tasks.named("compileJmhJava"))
+}

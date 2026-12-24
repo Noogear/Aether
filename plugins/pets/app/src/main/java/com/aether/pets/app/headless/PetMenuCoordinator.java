@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Optional declarative YAML view host gated strictly by {@code menus.enabled}. Uses pure
@@ -128,7 +129,18 @@ public final class PetMenuCoordinator {
                         ? tpl.menuItem().build(manager.items(), null, viewer, null)
                         : ItemStack.of(Material.AMETHYST_SHARD);
                 if (tpl != null && tpl.menuSkullSource() != null) {
-                    manager.skins().resolveSync(tpl.menuSkullSource(), viewer).ifPresent(skin -> skin.applyTo(icon));
+                    var skinSrc = tpl.menuSkullSource();
+                    var resolved = manager.skins().resolveSync(skinSrc, viewer);
+                    if (resolved.isPresent()) {
+                        resolved.get().applyTo(icon);
+                    } else {
+                        UUID viewerId = viewer.getUniqueId();
+                        manager.skins().resolveAsync(skinSrc, viewer).thenAccept(opt -> {
+                            if (opt.isPresent()) {
+                                manager.refreshBus().publish(PetManagerImpl.playerRefreshTopic(viewerId));
+                            }
+                        });
+                    }
                 }
                 Map<String, String> params = new HashMap<>(8);
                 params.put("pet.id", def.id());

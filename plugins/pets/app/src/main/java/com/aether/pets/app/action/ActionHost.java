@@ -47,15 +47,23 @@ public interface ActionHost {
         private @Nullable SceneSpec base;
 
         void prepareDisplay(ActionHost host, SceneSpec node) {
-            if (!(node instanceof SceneSpec.ItemNode || node instanceof SceneSpec.BlockNode)) return;
+            if (!(node instanceof SceneSpec.ItemNode || node instanceof SceneSpec.BlockNode)) {
+                base = null;
+                frame = null;
+                if (frames != null) frames.clear();
+                return;
+            }
+            if (node.equals(base) && frames != null) return;
             base = node;
             frame = null;
-            float scale = (float) host.template().definition().visual().scale();
+            var baseScale = node.displayTransformOf().scale();
             if (frames == null) frames = new java.util.IdentityHashMap<>();
+            else frames.clear();
             for (var action : host.actions().catalog().byId().values()) {
                 for (var motion : action.timeline().motions()) {
                     if (motion.kind() == ActionMotion.Kind.DISPLAY_GYRO) {
-                        frames.put(motion, motion.displayFrames(node, scale));
+                        SceneSpec[] built = motion.displayFrames(node, baseScale);
+                        if (built != null) frames.put(motion, built);
                     }
                 }
             }
@@ -63,9 +71,11 @@ public interface ActionHost {
 
         boolean advanceDisplay(ActionMotion motion, int tick) {
             if (frames == null || motion.kind() != ActionMotion.Kind.DISPLAY_GYRO) return false;
+            SceneSpec[] arr = frames.get(motion);
+            if (arr == null) return false;
             int index = motion.frameIndex(tick);
-            if (index >= 0) {
-                frame = frames.get(motion)[index];
+            if (index >= 0 && index < arr.length) {
+                frame = arr[index];
                 hasDisplayOverride = true;
                 dirty = true;
             }
@@ -73,7 +83,9 @@ public interface ActionHost {
         }
 
         void publish(ActionHost host) {
-            if (frame != null) host.scene().updateNode(0, frame);
+            SceneSpec pending = frame;
+            frame = null;
+            if (pending != null) host.scene().updateNode(0, pending);
             else host.applyVisualOverrides(this);
             dirty = false;
         }
@@ -162,6 +174,7 @@ public interface ActionHost {
         }
 
         void applyDisplayGyro(float scale, float rotY, float rotW, int interp) {
+            frame = null;
             hasDisplayOverride = true;
             displayScale.set(scale, scale, scale);
             displayRotation.set(0.0F, rotY, 0.0F, rotW);

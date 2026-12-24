@@ -87,6 +87,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     private final ConcurrentHashMap<UUID, ActivePetImpl> activePets = new ConcurrentHashMap<>();
     private final PetLifecycleListener listener = new PetLifecycleListener(this);
     private final ResourceScope subscriptions;
+    private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
 
     private volatile @Nullable Function<UUID, VirtualInteraction.EntityRoute> interactionSink;
     private volatile boolean closed;
@@ -102,6 +103,11 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         this.visibilityPolicy = new PetVisibilityPolicy(gameplay.visibility(), gameplay.cooldowns());
         this.unlockedCache = gameplay.permissions().createCatalogCache();
         subscriptions = new ResourceScope(t -> owner.getSLF4JLogger().error("Pets cleanup", t));
+    }
+
+    /** Activates platform listeners and event subscriptions once initial pack and handlers are ready. */
+    public void start() {
+        if (closed || !started.compareAndSet(false, true)) return;
         subscriptions.own(gameplay.visibility().onVisibilityChanged(this::refreshActiveVisibility));
         subscriptions.own(engine.skins().addChangeListener(this::onSkinChanged));
         subscriptions.own(engine.spatial().onScaleChanged(listener::dimensionsChanged));
@@ -122,7 +128,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         unlockedCache.invalidateAll();
         if (previous != null) {
             previous.previews().close();
-            listener.refreshOnline();
+            owner.scheduler().runGlobal(listener::refreshOnline);
         }
     }
 
@@ -134,6 +140,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     public MessageCatalog messages() { return pack.messages(); }
     public com.aether.engine.ui.view.core.ViewCatalog views() { return pack.views(); }
     public CooldownStore cooldowns() { return gameplay.cooldowns(); }
+    public PermissionService permissions() { return gameplay.permissions(); }
     public ItemRegistry items() { return engine.items(); }
     public SkinService skins() { return engine.skins(); }
     public PlaceholderService placeholders() { return engine.placeholders(); }
@@ -190,7 +197,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         UUID uid = player.getUniqueId();
         PetCatalog expected = catalog();
         return owner.scheduler().supplyOnEntity(player, () -> {
-            PetUserData data = userStore.getCached(uid);
+            PetUserData data = userStore.getOnline(uid);
             if (closed || expected != catalog() || !player.isOnline() || data == null) return false;
             if (enabled) return listener.summon(player, data, id, false);
             userStore.mutateLoaded(uid, cur -> cur.withEnabled(false));
@@ -262,11 +269,16 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     }
 
     public void restoreFromPreview(Player player) {
-        previewController().clearPreview(player.getUniqueId());
-        PetUserData data = userStore.getCached(player.getUniqueId());
-        if (data != null && data.enabled()) {
-            spawnForPlayerIfAllowed(player, data);
-        }
+        UUID uid = player.getUniqueId();
+        boolean hadPreview = previewController().hasPreview(uid);
+        previewController().clearPreview(uid);
+        if (!hadPreview && activePets.containsKey(uid)) return;
+        owner.scheduler().runOnEntity(player, () -> {
+            PetUserData data = userStore.getOnline(uid);
+            if (!closed && player.isOnline() && data != null && data.enabled()) {
+                spawnForPlayerIfAllowed(player, data);
+            }
+        }, null);
     }
 
     @Override
@@ -295,6 +307,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     public void close() {
         this.closed = true;
         HandlerList.unregisterAll(listener);
+        listener.clearState();
         if (pack != null) previewController().close();
         subscriptions.close();
         unlockedCache.close();
@@ -342,25 +355,34 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     }
 
     void spawnForPlayerIfAllowed(Player player, PetUserData data) {
-        if (!closed && data == userStore.getCached(player.getUniqueId())) listener.summon(player, data, null, true);
+        if (!closed && data == userStore.getOnline(player.getUniqueId())) listener.summon(player, data, null, true);
     }
 
     void spawnPetNow(Player player, CompiledPetTemplate tpl, PetUserData data) {
         UUID uid = player.getUniqueId();
         PetPack snapshot = pack;
-        if (snapshot.catalog().find(tpl.definition().id()) != tpl) throw new IllegalStateException("Stale template");
+        if (closed || snapshot.catalog().find(tpl.definition().id()) != tpl) throw new IllegalStateException("Stale template");
         ActivePetImpl pet = PetSceneFactory.spawnActive(
                 player, tpl, data, snapshot, engine, owner.scheduler(), interactionSink
         );
         try {
             pet.prepareMount();
-            if (userStore.getCached(uid) != data) userStore.mutateLoaded(uid, current -> current.withSelectedPet(data.selectedPetId()));
+            if (closed) {
+                pet.close();
+                return;
+            }
+            if (userStore.getOnline(uid) != data) userStore.mutateLoaded(uid, current -> current.withSelectedPet(data.selectedPetId()));
         } catch (RuntimeException | Error failure) {
             pet.close();
             throw failure;
         }
         despawnPet(uid);
         activePets.put(uid, pet);
+        if (closed) {
+            activePets.remove(uid, pet);
+            pet.close();
+            return;
+        }
         var filter = visibilityPolicy.buildFilter(uid, pet::mode, () -> configHandle().get());
         if (!pet.bindTick(filter)) {
             activePets.remove(uid, pet);

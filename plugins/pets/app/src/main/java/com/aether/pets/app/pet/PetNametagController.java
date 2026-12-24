@@ -97,12 +97,13 @@ public final class PetNametagController {
         }
         if (displayName == null) displayName = CompiledRichText.compile(definition.displayName()).staticComponent();
         Component displayComp = displayName;
-        boolean hasCustomNick = nickname != null && !nickname.isBlank();
+        String localNick = this.nickname;
+        boolean hasCustomNick = localNick != null && !localNick.isBlank();
         if (!hasCustomNick && !config.applyWithoutNickname()) {
             cachedComponent = displayComp;
             return displayComp;
         }
-        if (params == null) params = buildParams(definition, ownerName, displayComp, hasCustomNick);
+        if (params == null) params = buildParams(definition, ownerName, displayComp, hasCustomNick ? localNick : null);
         if (lastPapiValues == null && owner != null) sampleOnOwnerThread(owner, placeholders);
         Component rendered = format.renderSampled(lastPapiValues, params);
         cachedComponent = rendered;
@@ -159,7 +160,7 @@ public final class PetNametagController {
         return Math.max(scaleCfg.minScale(), (float) petScale + scaleCfg.scaleBonus());
     }
 
-    /** Parses background color syntax ({@code transparent}, {@code default}, {@code #RRGGBB}, {@code #AARRGGBB}). */
+    /** Parses background color syntax ({@code transparent}, {@code #RRGGBB}, {@code #AARRGGBB}). */
     public static int parseBackgroundArgb(String raw) {
         if (raw == null || raw.isBlank() || "transparent".equalsIgnoreCase(raw.trim())) {
             return 0;
@@ -182,9 +183,8 @@ public final class PetNametagController {
     }
 
     private TextParams buildParams(
-            PetDefinition definition, String ownerName, Component displayComp, boolean hasCustomNick
+            PetDefinition definition, String ownerName, Component displayComp, @Nullable String customNick
     ) {
-        String customNick = hasCustomNick ? Objects.requireNonNull(nickname) : null;
         Map<String, String> untrustedValues = (customNick != null && !allowMiniMessage)
                 ? Map.of("pet.nickname", customNick, "pet.owner", ownerName)
                 : Map.of("pet.owner", ownerName);

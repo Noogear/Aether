@@ -37,7 +37,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * Catalog of all 34 semantic species traits, pet-template property mappings, and species-adaptive
+ * Catalog of all 37 semantic species traits, pet-template property mappings, and species-adaptive
  * sitting overlays built purely on Paper 26.3 entity APIs and {@link EntityStatePatch} native helpers.
  */
 public final class SpeciesTraitCatalog {
@@ -96,8 +96,6 @@ public final class SpeciesTraitCatalog {
     private static final Map<String, PetTrait> BY_KEY = buildTraitIndex();
     private static final Map<PetTrait, Set<EntityType>> ALLOWED_ENTITIES = buildAllowedEntities();
     private static final Map<String, String> NBT_ALIASES = Map.ofEntries(
-            Map.entry("collar-color", "CollarColor"),
-            Map.entry("collar_color", "CollarColor"),
             Map.entry("sheep-color", "Color"),
             Map.entry("sheep_color", "Color"),
             Map.entry("slime-size", "Size"),
@@ -105,8 +103,6 @@ public final class SpeciesTraitCatalog {
             Map.entry("tamed", "Tamed"),
             Map.entry("sitting", "Sitting"),
             Map.entry("variant", "variant"),
-            Map.entry("fox-type", "Type"),
-            Map.entry("fox_type", "Type"),
             Map.entry("axolotl-variant", "Variant"),
             Map.entry("axolotl_variant", "Variant"),
             Map.entry("parrot-variant", "Variant"),
@@ -117,8 +113,6 @@ public final class SpeciesTraitCatalog {
             Map.entry("wolf_variant", "variant"),
             Map.entry("frog-variant", "variant"),
             Map.entry("frog_variant", "variant"),
-            Map.entry("rabbit-type", "RabbitType"),
-            Map.entry("rabbit_type", "RabbitType"),
             Map.entry("mooshroom-variant", "Type"),
             Map.entry("mooshroom_variant", "Type")
     );
@@ -136,27 +130,32 @@ public final class SpeciesTraitCatalog {
     }
 
     private static void registerTraitAliases(Map<String, PetTrait> index) {
-        index.put("armadillo_state=idle", PetTrait.ARMADILLO_IDLE);
-        index.put("armadillo_state=rolling", PetTrait.ARMADILLO_ROLLING);
-        index.put("armadillo_state=scared", PetTrait.ARMADILLO_SCARED);
-        index.put("armadillo_state=unrolling", PetTrait.ARMADILLO_UNROLLING);
-        index.put("fox_flags=sitting", PetTrait.FOX_SITTING);
-        index.put("fox_flags=crouching", PetTrait.FOX_CROUCHING);
-        index.put("fox_flags=interested", PetTrait.FOX_INTERESTED);
-        index.put("fox_flags=pouncing", PetTrait.FOX_POUNCING);
-        index.put("fox_flags=sleeping", PetTrait.FOX_SLEEPING);
-        index.put("panda_flags=sitting", PetTrait.PANDA_SITTING);
-        index.put("panda_flags=sneeze", PetTrait.PANDA_SNEEZING);
-        index.put("panda_flags=rolling", PetTrait.PANDA_ROLLING);
-        index.put("panda_flags=on_back", PetTrait.PANDA_ON_BACK);
-        index.put("creeper_charged", PetTrait.CREEPER_POWERED);
-        index.put("sniffer_state=sniffing", PetTrait.SNIFFER_SNIFFING);
-        index.put("pufferfish_state=2", PetTrait.PUFFERFISH_PUFF);
-        index.put("shulker_peek=open", PetTrait.SHULKER_PEEK);
-        index.put("shulker_peek=55", PetTrait.SHULKER_PEEK);
-        index.put("shulker_peek=0", PetTrait.SHULKER_CLOSED);
-        index.put("blaze_on_fire", PetTrait.BLAZE_CHARGED);
-        index.put("bat_resting", PetTrait.BAT_HANGING);
+        putAlias(index, "armadillo_state=idle", PetTrait.ARMADILLO_IDLE);
+        putAlias(index, "armadillo_state=rolling", PetTrait.ARMADILLO_ROLLING);
+        putAlias(index, "armadillo_state=scared", PetTrait.ARMADILLO_SCARED);
+        putAlias(index, "armadillo_state=unrolling", PetTrait.ARMADILLO_UNROLLING);
+        putAlias(index, "fox_flags=sitting", PetTrait.FOX_SITTING);
+        putAlias(index, "fox_flags=crouching", PetTrait.FOX_CROUCHING);
+        putAlias(index, "fox_flags=interested", PetTrait.FOX_INTERESTED);
+        putAlias(index, "fox_flags=pouncing", PetTrait.FOX_POUNCING);
+        putAlias(index, "fox_flags=sleeping", PetTrait.FOX_SLEEPING);
+        putAlias(index, "panda_flags=sitting", PetTrait.PANDA_SITTING);
+        putAlias(index, "panda_flags=sneeze", PetTrait.PANDA_SNEEZING);
+        putAlias(index, "panda_flags=rolling", PetTrait.PANDA_ROLLING);
+        putAlias(index, "panda_flags=on_back", PetTrait.PANDA_ON_BACK);
+        putAlias(index, "creeper_charged", PetTrait.CREEPER_POWERED);
+        putAlias(index, "sniffer_state=sniffing", PetTrait.SNIFFER_SNIFFING);
+        putAlias(index, "pufferfish_state=2", PetTrait.PUFFERFISH_PUFF);
+        putAlias(index, "shulker_peek=open", PetTrait.SHULKER_PEEK);
+        putAlias(index, "shulker_peek=55", PetTrait.SHULKER_PEEK);
+        putAlias(index, "shulker_peek=0", PetTrait.SHULKER_CLOSED);
+        putAlias(index, "blaze_on_fire", PetTrait.BLAZE_CHARGED);
+        putAlias(index, "bat_resting", PetTrait.BAT_HANGING);
+    }
+
+    private static void putAlias(Map<String, PetTrait> index, String key, PetTrait trait) {
+        index.put(key, trait);
+        index.put(key.replace('_', '-'), trait);
     }
 
     private static Map<PetTrait, Set<EntityType>> buildAllowedEntities() {
@@ -264,6 +263,7 @@ public final class SpeciesTraitCatalog {
             case STRIDER_SHAKING -> builder.configure(Strider.class, s -> s.setShivering(true));
             case VEX_CHARGING -> builder.configure(Vex.class, v -> v.setCharging(true));
             case WOLF_BEGGING -> builder.configure(Wolf.class, w -> w.setInterested(true));
+            default -> throw new IllegalStateException("Unhandled trait: " + trait);
         }
     }
 
@@ -282,10 +282,12 @@ public final class SpeciesTraitCatalog {
             }
             String lower = rawKey.trim().toLowerCase(Locale.ROOT);
             PetTrait trait = BY_KEY.get(lower);
-            if (trait != null && Boolean.TRUE.equals(value)) {
-                var allowed = allowedEntities(trait);
-                if (allowed != null && !allowed.contains(entityType)) throw new IllegalArgumentException(rawKey);
-                applyTrait(builder, trait);
+            if (trait != null) {
+                if (Boolean.TRUE.equals(value)) {
+                    var allowed = allowedEntities(trait);
+                    if (allowed != null && !allowed.contains(entityType)) throw new IllegalArgumentException(rawKey);
+                    applyTrait(builder, trait);
+                }
                 continue;
             }
             if ("billboard".equals(lower) && EntityCapabilityTable.supportsDisplayTransform(entityType)) {
@@ -324,18 +326,24 @@ public final class SpeciesTraitCatalog {
                 else throw new IllegalArgumentException(type + " cannot wear a collar");
             }
             case "fox-type" -> {
+                if (type != EntityType.FOX) throw new IllegalArgumentException(type + " does not support fox-type");
                 var variant = Fox.Type.valueOf(value);
                 b.configure(Fox.class, fox -> fox.setFoxType(variant));
             }
             case "rabbit-type" -> {
+                if (type != EntityType.RABBIT) throw new IllegalArgumentException(type + " does not support rabbit-type");
                 var variant = Rabbit.Type.valueOf(value);
                 b.configure(Rabbit.class, rabbit -> rabbit.setRabbitType(variant));
             }
             case "llama-color" -> {
+                if (type != EntityType.LLAMA && type != EntityType.TRADER_LLAMA) {
+                    throw new IllegalArgumentException(type + " does not support llama-color");
+                }
                 var color = Llama.Color.valueOf(value);
                 b.configure(Llama.class, llama -> llama.setColor(color));
             }
             case "horse-style" -> {
+                if (type != EntityType.HORSE) throw new IllegalArgumentException(type + " does not support horse-style");
                 var style = Horse.Style.valueOf(value);
                 b.configure(Horse.class, horse -> horse.setStyle(style));
             }

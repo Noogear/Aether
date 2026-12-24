@@ -1,5 +1,6 @@
 package com.aether.engine.scene;
 
+import com.aether.core.math.FastTrig;
 import org.joml.Quaternionf;
 import org.joml.Quaternionfc;
 import org.joml.Vector3f;
@@ -54,15 +55,12 @@ public final class SceneInterpolation {
 
     /** Normalizes {@code degrees} into {@code [-180, 180)}. */
     public static float normalizeAngle(float degrees) {
-        float mod = degrees % 360.0F;
-        if (mod >= 180.0F) mod -= 360.0F;
-        else if (mod < -180.0F) mod += 360.0F;
-        return mod;
+        return FastTrig.normalizeAngle(degrees);
     }
 
     /** Shortest signed angular delta in {@code [-180, 180]} from {@code fromDeg} to {@code toDeg}. */
     public static float angleDelta(float fromDeg, float toDeg) {
-        return normalizeAngle(toDeg - fromDeg);
+        return FastTrig.angleDelta(fromDeg, toDeg);
     }
 
     /** Shortest-arc angular interpolation avoiding +/-180-degree wrap-around flips. */

@@ -44,5 +44,18 @@ final class FlightSpaceTest {
             double a = x + .5, b = y + .5, c = z + .5;
             assertTrue(dense.clear(a, b, c, a, b, c) == dense.isPassable(x, y, z));
         }
+        assertTrue(dense.contains(0.5, 0.5, 0.5));
+        assertFalse(dense.contains(10.0, 0.5, 0.5));
+    }
+
+    @Test
+    void springMoverRemainsStableUnderHighDampingAndPreservesFallbackYaw() {
+        SpringMover spring = new SpringMover(0.0, 64.0, 0.0, 200.0, 50.0, 20.0, 0.1, 0.1);
+        for (int i = 0; i < 80; i++) {
+            spring.step(5.0, 64.0, -3.0, 0.0, 0.0, 0.0, 90.0F, 0.0F);
+            assertTrue(Double.isFinite(spring.x()) && Double.isFinite(spring.y()) && Double.isFinite(spring.z()));
+        }
+        assertTrue(Math.abs(spring.x() - 5.0) < 0.25 && Math.abs(spring.z() + 3.0) < 0.25);
+        assertTrue(Float.compare(SpringMover.computeYawTo(1.0, 2.0, 1.0, 2.0, 135.0F), 135.0F) == 0);
     }
 }

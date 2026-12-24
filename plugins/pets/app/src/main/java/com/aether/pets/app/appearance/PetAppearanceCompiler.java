@@ -12,7 +12,6 @@ import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.appearance.PetTemplateLoader.PetCatalog;
 import com.aether.pets.app.config.PetsVisualConfig;
-import com.aether.pets.app.config.WeightedPool;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.block.data.BlockData;
@@ -28,7 +27,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +41,7 @@ public final class PetAppearanceCompiler {
     /** Compiled immutable patch bundle tied to a {@link PetCatalog} revision. */
     public record CompiledPatchSet(
             Map<String, EntityStatePatch> basePatches,
-            Map<EntityType, EntityStatePatch> sittingPatches
+            Map<String, EntityStatePatch> sittingPatches
     ) {
         public static final CompiledPatchSet EMPTY = new CompiledPatchSet(Map.of(), Map.of());
 
@@ -51,8 +49,8 @@ public final class PetAppearanceCompiler {
             return basePatches.get(petId);
         }
 
-        public @Nullable EntityStatePatch sittingFor(EntityType type) {
-            return sittingPatches.get(type);
+        public @Nullable EntityStatePatch sittingFor(String petId) {
+            return sittingPatches.get(petId);
         }
     }
 
@@ -127,7 +125,7 @@ public final class PetAppearanceCompiler {
         return builder;
     }
 
-    private record PatchSlot(@Nullable String basePetId, @Nullable EntityType sittingType) {}
+    private record PatchSlot(@Nullable String basePetId, @Nullable String sittingPetId) {}
 
     /** Appends model patches and maps their contiguous slice after compilation. */
     public static java.util.function.Function<List<EntityStatePatch>, CompiledPatchSet> prepareCatalog(
@@ -135,25 +133,22 @@ public final class PetAppearanceCompiler {
     ) {
         int offset = requests.size();
         List<PatchSlot> slots = new ArrayList<>();
-        EnumSet<EntityType> queuedSitting = EnumSet.noneOf(EntityType.class);
         for (var entry : catalog.byId().entrySet()) {
             CompiledPetTemplate tpl = entry.getValue();
             if (tpl.kind() != AppearanceKind.MOB) {
                 continue;
             }
+            String petId = entry.getKey();
             EntityType type = tpl.definition().appearance().entityType();
             EntityStatePatch.Builder base = buildBaseBuilder(tpl).onWarning(warningSink);
             requests.add(base.toRequest());
-            slots.add(new PatchSlot(entry.getKey(), null));
-            if (!queuedSitting.contains(type)) {
-                var sitFn = SpeciesTraitCatalog.sittingOverlay(type);
-                if (sitFn != null) {
-                    EntityStatePatch.Builder overlay = EntityStatePatch.builder(type).onWarning(warningSink);
-                    sitFn.accept(overlay);
-                    requests.add(overlay.toOverlayRequest(base));
-                    slots.add(new PatchSlot(null, type));
-                    queuedSitting.add(type);
-                }
+            slots.add(new PatchSlot(petId, null));
+            var sitFn = SpeciesTraitCatalog.sittingOverlay(type);
+            if (sitFn != null) {
+                EntityStatePatch.Builder overlay = EntityStatePatch.builder(type).onWarning(warningSink);
+                sitFn.accept(overlay);
+                requests.add(overlay.toOverlayRequest(base));
+                slots.add(new PatchSlot(null, petId));
             }
         }
         return patches -> indexCompiledPatches(patches.subList(offset, offset + slots.size()), slots);
@@ -189,15 +184,15 @@ public final class PetAppearanceCompiler {
 
     private static CompiledPatchSet indexCompiledPatches(List<EntityStatePatch> patches, List<PatchSlot> slots) {
         Map<String, EntityStatePatch> baseMap = new LinkedHashMap<>(slots.size());
-        Map<EntityType, EntityStatePatch> sitMap = new EnumMap<>(EntityType.class);
+        Map<String, EntityStatePatch> sitMap = new LinkedHashMap<>(slots.size());
         int count = Math.min(patches.size(), slots.size());
         for (int i = 0; i < count; i++) {
             PatchSlot slot = slots.get(i);
             EntityStatePatch patch = patches.get(i);
             if (slot.basePetId() != null) {
                 baseMap.put(slot.basePetId(), patch);
-            } else if (slot.sittingType() != null) {
-                sitMap.put(slot.sittingType(), patch);
+            } else if (slot.sittingPetId() != null) {
+                sitMap.put(slot.sittingPetId(), patch);
             }
         }
         return new CompiledPatchSet(Map.copyOf(baseMap), Map.copyOf(sitMap));
@@ -350,21 +345,5 @@ public final class PetAppearanceCompiler {
                     ? Material.AMETHYST_BLOCK.createBlockData() : Bukkit.createBlockData(display.blockStateSpec()));
             default -> DisplayAssets.NONE;
         };
-    }
-
-    public static CompiledPetTemplate previewTemplate(EntityType type, boolean baby) {
-        AppearanceKind kind = PetTemplateLoader.resolveKind("auto", type);
-        PetDefinition def = new PetDefinition(
-                "preview:" + type.name().toLowerCase(), type.name(), type.name(), "",
-                new PetDefinition.AppearanceSpec(kind.name().toLowerCase(), type, baby, Map.of()),
-                new PetDefinition.VisualSpec(Math.min(0.9D, 1.7D / Math.max(0.1D, EntityStatePatch.defaultDimensions(type, baby).height())), 0.0D, 0.0D, 0.0D, 0.0D, null),
-                new PetDefinition.BehaviorSpec(false, 0.8F, 0.9F, List.of(), null),
-                PetDefinition.MovementOverride.NONE
-        );
-        var display = new PetTemplateLoader.DisplayOptions(Display.Billboard.FIXED,
-                        org.bukkit.entity.ItemDisplay.ItemDisplayTransform.FIXED, 2, null, true, false, null);
-        return new CompiledPetTemplate(def, kind, null, null, null, Map.of(), new PetTemplateLoader.RenderOptions(display,
-                new PetTemplateLoader.ArmorStandOptions(true, true, null), PetAppearanceCompiler.prepare(kind, null, display)), WeightedPool.EMPTY
-        );
     }
 }

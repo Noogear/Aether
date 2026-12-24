@@ -148,7 +148,7 @@ final class AetherPetsPhase1Test {
                 assertTrue(initial.customEquipment().isEmpty());
                 assertEquals(Map.of("helmet", "BASE64_HELM"), updated.equipmentForPet("wolf"));
 
-                codec.transfers().commit(initial, updated, null).get(5, TimeUnit.SECONDS);
+                codec.commitEquipment(initial, updated, null, null).get(5, TimeUnit.SECONDS);
                 store.releasePlayer(playerId);
                 store.flushAsync().get(5, TimeUnit.SECONDS);
             }

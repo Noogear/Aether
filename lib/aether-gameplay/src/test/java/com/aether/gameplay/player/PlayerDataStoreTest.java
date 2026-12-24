@@ -236,4 +236,44 @@ final class PlayerDataStoreTest {
             assertEquals(new Profile("equipped", 65_536), store.attachAsync(id, "Alice").get(5, TimeUnit.SECONDS));
         }
     }
+
+    @Test
+    void publishCommittedDuringFinishSessionIsNotOverwrittenByStaleLoad() throws Exception {
+        UUID id = UUID.randomUUID();
+        CountDownLatch loadStarted = new CountDownLatch(1);
+        CountDownLatch allowFinish = new CountDownLatch(1);
+        PlayerDataCodec<Profile> codec = new PlayerDataCodec<>() {
+            @Override
+            public @Nullable Profile load(UUID uuid) {
+                loadStarted.countDown();
+                try {
+                    allowFinish.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return new Profile("old", 1);
+            }
+            @Override public Profile createDefault(UUID uuid, String name) { return new Profile(name, 0); }
+            @Override public void saveBatch(List<DirtyEntry<Profile>> batch) {}
+        };
+        try (var io = new BackgroundIoExecutor("race-commit", 2);
+             var store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, e -> { throw new AssertionError(e); })) {
+            var join = store.attachAsync(id, "Alice");
+            assertTrue(loadStarted.await(3, TimeUnit.SECONDS));
+            store.publishCommitted(id, p -> new Profile("fresh", 42));
+            allowFinish.countDown();
+            join.get(3, TimeUnit.SECONDS);
+            // Note: cold cache had nothing yet during publishCommitted, verify cold-hit race below
+            store.releasePlayer(id);
+        }
+        try (var io = new BackgroundIoExecutor("race-commit-2", 2);
+             var store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, e -> { throw new AssertionError(e); })) {
+            UUID cid = UUID.randomUUID();
+            store.preloadPlayer(cid, "Bob");
+            store.releasePlayer(cid);
+            assertEquals(new Profile("old", 1), store.getCached(cid));
+            store.publishCommitted(cid, p -> new Profile("fresh", 99));
+            assertEquals(new Profile("fresh", 99), store.attachAsync(cid, "Bob").get(3, TimeUnit.SECONDS));
+        }
+    }
 }

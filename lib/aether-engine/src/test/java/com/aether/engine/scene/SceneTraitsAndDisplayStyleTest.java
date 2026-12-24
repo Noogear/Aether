@@ -143,7 +143,9 @@ final class SceneTraitsAndDisplayStyleTest {
             AetherScheduler scheduler = new AetherScheduler(stubPlugin, scope);
             var owner = UUID.randomUUID();
             var guest = UUID.randomUUID();
-            var route = new VirtualInteraction.EntityRoute(scheduler, EquipmentSlot.HAND, owner, (player, event) -> {});
+            var route = new VirtualInteraction.EntityRoute(scheduler, EquipmentSlot.HAND,
+                    (id, kind) -> kind != VirtualInteraction.Kind.ATTACK || owner.equals(id),
+                    (player, event) -> {});
             assertTrue(route.accepts(owner, VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND));
             assertTrue(route.accepts(guest, VirtualInteraction.Kind.INTERACT, EquipmentSlot.HAND));
             org.junit.jupiter.api.Assertions.assertFalse(route.accepts(guest, VirtualInteraction.Kind.ATTACK, EquipmentSlot.HAND));

@@ -8,6 +8,8 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.api.PetUserData;
 import com.aether.pets.app.config.PetsConfig;
+import com.aether.gameplay.player.ItemTransferLedger;
+import com.aether.gameplay.player.ItemTransferLedger.State;
 import com.aether.pets.app.storage.PetDatabaseCodec;
 import java.nio.file.Path;
 import java.util.List;
@@ -99,44 +101,50 @@ final class PetsRecoveryTest {
             pool.writeTransactionVoid(s -> s.execute("CREATE TABLE aetherpets_users (sentinel INTEGER)"));
             var codec = new PetDatabaseCodec(pool, () -> cfg.core().settings());
             codec.migrate();
-            var ledger = codec.transfers();
+            var ledger = codec.ledger();
             var worn = initial.replace(key, new Equipment("gold", true, "gold"))
                     .withEquipmentForPet("wolf", "helmet", "cosmetic");
-            var receipt = ledger.reserve(uid, key, "gold").get();
-            ledger.commit(initial, worn, receipt).get();
-            assertThrows(java.util.concurrent.ExecutionException.class, () -> ledger.commit(initial, worn, receipt).get());
+            var receipt = ledger.reserve(uid, key.pet(), key.name(), "gold").get();
+            codec.commitEquipment(initial, worn, key, receipt).get();
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> codec.commitEquipment(initial, worn, key, receipt).get());
             assertEquals(worn.customEquipment(), codec.load(uid).customEquipment());
             var fewer = worn.withoutEquipmentForPet("wolf");
-            assertTrue(ledger.commit(worn, fewer, null).get().isEmpty());
+            assertTrue(codec.commitEquipment(worn, fewer, null, null).get().isEmpty());
             assertEquals("gold", fewer.equipmentForPet("wolf:red", "helmet"));
             assertTrue(ledger.pending(uid, null).get().isEmpty());
-            var rights = ledger.commit(fewer, initial, null).get();
+            // Same-slot replacement with identical bytes must refund old item and consume new withdrawal
+            var replacement = ledger.reserve(uid, key.pet(), key.name(), "gold").get();
+            var replacedRights = codec.commitEquipment(fewer, fewer, key, replacement).get();
+            assertEquals(1, replacedRights.size());
+            assertTrue(ledger.transition(replacedRights.getFirst().id(), State.READY, State.GIVING, "alice").get());
+            assertTrue(ledger.transition(replacedRights.getFirst().id(), State.GIVING, State.DONE, "alice").get());
+            var rights = codec.commitEquipment(fewer, initial, null, null).get();
             assertEquals(rights, ledger.pending(uid, null).get());
             assertEquals(1, rights.size());
             returning = rights.getFirst().id();
-            assertTrue(ledger.transition(returning, "READY", "GIVING", "alice").get());
-            assertFalse(ledger.transition(returning, "READY", "GIVING", "alice").get());
-            assertTrue(ledger.transition(returning, "GIVING", "READY", "full").get());
-            assertTrue(ledger.transition(returning, "READY", "GIVING", "alice").get());
-            var feed = ledger.reserve(uid, new Slot("wolf", "feed"), "apple").get();
-            assertTrue(ledger.transition(feed, "TAKING", "READY", "reject").get());
-            assertFalse(ledger.transition(feed, "TAKING", "READY", "timeout").get());
-            assertTrue(ledger.transition(feed, "READY", "GIVING", "Alice").get());
-            assertTrue(ledger.transition(feed, "GIVING", "DONE", "Alice").get());
-            interrupted = ledger.reserve(uid, new Slot("wolf", "feed"), "apple").get();
+            assertTrue(ledger.transition(returning, State.READY, State.GIVING, "alice").get());
+            assertFalse(ledger.transition(returning, State.READY, State.GIVING, "alice").get());
+            assertTrue(ledger.transition(returning, State.GIVING, State.READY, "full").get());
+            assertTrue(ledger.transition(returning, State.READY, State.GIVING, "alice").get());
+            var feed = ledger.reserve(uid, "wolf", "feed", "apple").get();
+            assertTrue(ledger.transition(feed, State.TAKING, State.READY, "reject").get());
+            assertFalse(ledger.transition(feed, State.TAKING, State.READY, "timeout").get());
+            assertTrue(ledger.transition(feed, State.READY, State.GIVING, "Alice").get());
+            assertTrue(ledger.transition(feed, State.GIVING, State.DONE, "Alice").get());
+            interrupted = ledger.reserve(uid, "wolf", "feed", "apple").get();
         }
         try (var io = new BackgroundIoExecutor("restart", 3); var pool = new DatabasePool(db, io)) {
             var codec = new PetDatabaseCodec(pool, () -> cfg.core().settings());
             codec.migrate();
-            var ledger = codec.transfers();
+            var ledger = codec.ledger();
             assertTrue(ledger.pending(uid, null).get().isEmpty());
             assertEquals(2, ledger.pending(null, null).get().size());
-            assertTrue(ledger.transition(returning, "FROZEN", "DONE", "Bob").get());
-            assertTrue(ledger.transition(interrupted, "FROZEN", "READY", "Alice").get());
-            assertFalse(ledger.transition(interrupted, "FROZEN", "READY", "Bob").get());
+            assertTrue(ledger.transition(returning, State.FROZEN, State.DONE, "Bob").get());
+            assertTrue(ledger.transition(interrupted, State.FROZEN, State.READY, "Alice").get());
+            assertFalse(ledger.transition(interrupted, State.FROZEN, State.READY, "Bob").get());
             assertEquals(1, ledger.pending(uid, null).get().size());
-            assertTrue(ledger.transition(interrupted, "READY", "GIVING", "Steve").get());
-            assertTrue(ledger.transition(interrupted, "GIVING", "DONE", "Steve").get());
+            assertTrue(ledger.transition(interrupted, State.READY, State.GIVING, "Steve").get());
+            assertTrue(ledger.transition(interrupted, State.GIVING, State.DONE, "Steve").get());
             assertTrue(ledger.pending(null, interrupted).get().getFirst().review().contains("Alice"));
             assertTrue(ledger.pending(uid, null).get().isEmpty());
         }
@@ -161,7 +169,7 @@ final class PetsRecoveryTest {
         try (var io = new BackgroundIoExecutor("tenant", 2); var pool = new DatabasePool(other, io)) {
             var codec = new PetDatabaseCodec(pool, () -> cfg.core().settings());
             codec.migrate();
-            var transfers = codec.transfers();
+            var transfers = codec.ledger();
             assertTrue(transfers.pending(null, known).get().isEmpty());
             org.junit.jupiter.api.Assertions.assertNull(codec.load(owner));
             var slot = new Slot("wolf", "helmet");
@@ -169,21 +177,21 @@ final class PetsRecoveryTest {
             codec.saveBatch(List.of(new com.aether.gameplay.player.PlayerDataCodec.DirtyEntry<>(owner, user)));
             String large = "b".repeat(100_000);
             var wearing = user.replace(slot, new Equipment(large, false, "diamond_helmet"));
-            transfers.commit(user, wearing, null).get();
+            codec.commitEquipment(user, wearing, slot, null).get();
             assertEquals(wearing, codec.load(owner));
-            var id = transfers.reserve(owner, slot, "gold").get();
+            var id = transfers.reserve(owner, slot.pet(), slot.name(), "gold").get();
             var cancelled = new java.util.concurrent.CompletableFuture<Boolean>();
             cancelled.cancel(false);
-            var guarded = transfers.guard(id, transfers.inventory(id, "TAKING", owner, cancelled));
+            var guarded = transfers.guard(id, transfers.inventory(id, State.TAKING, owner, cancelled));
             assertThrows(java.util.concurrent.ExecutionException.class, guarded::get);
-            assertEquals("VOID", transfers.pending(null, id).get().getFirst().state());
-            for (int i = 0; i < 51; i++) transfers.reserve(owner, slot, "gold").get();
+            assertEquals(State.VOID, transfers.pending(null, id).get().getFirst().state());
+            for (int i = 0; i < 51; i++) transfers.reserve(owner, slot.pet(), slot.name(), "gold").get();
             var first = transfers.page(1).get();
             var second = transfers.page(2).get();
             assertEquals(50, first.size());
             assertEquals(1, second.size());
             assertFalse(first.contains(second.getFirst()));
-            assertTrue(first.getFirst().bytes().isEmpty());
+            assertTrue(first.getFirst().payload().isEmpty());
             assertTrue(transfers.page(3).get().isEmpty());
         }
     }

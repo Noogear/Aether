@@ -194,6 +194,9 @@ final class PetSceneFactory {
         }
         boolean perched = targetMode.isPerched();
         if (ctx.hitboxNodeIndex() >= 0) {
+            if (!perched) {
+                ctx.scene().moveNode(ctx.hitboxNodeIndex(), ctx.scene().x(), ctx.scene().y(), ctx.scene().z());
+            }
             ctx.scene().setNodeVisible(ctx.hitboxNodeIndex(), !perched);
         }
         return perched;
@@ -275,7 +278,7 @@ final class PetSceneFactory {
         var cfg = pack.config().get();
         PetMode mode = pack.mode(data);
         var basePatch = pack.patches().baseFor(tpl.definition().id().toLowerCase(java.util.Locale.ROOT));
-        var sitPatch = pack.patches().sittingFor(tpl.definition().appearance().entityType());
+        var sitPatch = pack.patches().sittingFor(tpl.definition().id().toLowerCase(java.util.Locale.ROOT));
         var resolvedEquip = pack.equipment().resolve(tpl, data, player, engine.items());
         ResolvedSkin initialSkin = resolveInitialSkin(engine.skins(), tpl, player);
         float eyeHeight = PetAppearanceCompiler.eyeHeightOf(tpl, basePatch);
@@ -293,7 +296,9 @@ final class PetSceneFactory {
                 hitbox == PetsVisualConfig.HitboxMode.NATIVE ? click : null);
         SceneHandle handle = spawnScene(engine.scenes(), player, nodes, cfg);
         var context = new SpawnContext(ownerInfo, tpl, cfg, handle, nodes.size() > 2 ? 2 : -1, nametag);
-        return initializeScene(context, deps, visuals, data.nicknameVisible(), mode);
+        ActivePetImpl pet = initializeScene(context, deps, visuals, data.nicknameVisible(), mode);
+        pet.seedOwnerFlags(player.isGliding(), player.isSwimming(), player.isSleeping(), player.isInsideVehicle());
+        return pet;
     }
 
     private static ActivePetImpl initializeScene(SpawnContext context, RuntimeDeps deps,

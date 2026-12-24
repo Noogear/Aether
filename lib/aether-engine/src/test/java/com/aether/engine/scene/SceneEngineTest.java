@@ -513,7 +513,11 @@ final class SceneEngineTest {
              var engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet())) {
             loops.startAll();
             var node = SceneSpec.TextNode.simple(Component.text("pet"));
-            var frame = node.animatedDisplay(1.5f, 1f, 0f, 4);
+            var frame = node.withDisplayTransform(
+                    new Vector3f(1.5F, 1.5F, 1.5F),
+                    new org.joml.Quaternionf(0.0F, 1.0F, 0.0F, 0.0F),
+                    4
+            );
             var scene = engine.spawnGroup(world, 8, 64, 8, 0, 0, List.of(node), 32);
             var obs = EngineInternals.spatialOf(spatial).packetObserver();
             for (var id : List.of(a, b)) {

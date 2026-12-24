@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Exports all 34 {@code aetherpets} placeholder routes via {@link PlaceholderService} and
@@ -51,16 +52,20 @@ public final class PetPlaceholders {
 
     private final Source source;
     private final PlaceholderService service;
-    private final MessageCatalog messages;
+    private final Supplier<MessageCatalog> messagesSupplier;
 
-    public PetPlaceholders(PetManagerImpl manager, PlaceholderService service, MessageCatalog messages) {
-        this(new ManagerSource(manager), service, messages);
+    public PetPlaceholders(PetManagerImpl manager, PlaceholderService service) {
+        this(new ManagerSource(manager), service, manager::messages);
     }
 
     public PetPlaceholders(Source source, PlaceholderService service, MessageCatalog messages) {
+        this(source, service, () -> messages);
+    }
+
+    private PetPlaceholders(Source source, PlaceholderService service, Supplier<MessageCatalog> messagesSupplier) {
         this.source = source;
         this.service = service;
-        this.messages = messages;
+        this.messagesSupplier = messagesSupplier;
     }
 
     /** Registers the {@code aetherpets} namespace for internal views and optionally for external expansion and binds it to {@code scope}. */
@@ -128,8 +133,7 @@ public final class PetPlaceholders {
     }
 
     private String plainLang(String key) {
-        var current = source instanceof ManagerSource m ? m.manager().messages() : messages;
-        return current.plain(key);
+        return messagesSupplier.get().plain(key);
     }
 
     private boolean isFlag(@Nullable OfflinePlayer player, Predicate<PetUserData> pred) {
@@ -268,7 +272,7 @@ public final class PetPlaceholders {
             return p instanceof Player online ? manager.unlockedDefinitions(online).size() : 0;
         }
         @Override public boolean hasPermission(@Nullable OfflinePlayer p, String perm) {
-            return p instanceof Player online && online.hasPermission(perm);
+            return p instanceof Player online && manager.permissions().hasPermission(online, perm);
         }
         @Override public @Nullable ActivePet activePet(UUID id) { return manager.livePet(id); }
         @Override public @Nullable String actionDescription(String id) {

@@ -83,7 +83,7 @@ public final class ActionCoordinator {
         if (action != null) return machine.startCompiled(action, priority);
         var factory = spiRegistry.find(routed);
         if (factory == null) return PetAction.Result.NOT_FOUND;
-        return factory.supports(type) ? machine.startSpi(factory.create(type)) : PetAction.Result.UNSUPPORTED;
+        return factory.supports(type) ? machine.startSpi(factory.create(type), priority) : PetAction.Result.UNSUPPORTED;
     }
 
     public boolean canExecute(String id, EntityType type) {

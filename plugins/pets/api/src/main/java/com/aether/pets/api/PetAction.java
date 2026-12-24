@@ -1,6 +1,7 @@
 package com.aether.pets.api;
 
 import org.bukkit.entity.EntityType;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Extension contract for scripted or native pet choreography actions.
@@ -57,7 +58,7 @@ public interface PetAction {
         double ownerZ();
         void offset(double right, double up, double forward);
         void pose(org.bukkit.entity.Pose pose);
-        void equip(org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.ItemStack stack);
+        void equip(org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.@Nullable ItemStack stack);
         void sound(net.kyori.adventure.sound.Sound sound);
         void particle(org.bukkit.Particle type);
     }

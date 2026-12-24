@@ -1,6 +1,8 @@
 """Run after building AetherLib, Pets and Economy. Uses a new SpectraMC sandbox per server."""
 import json
+import os
 from pathlib import Path
+import shutil
 import socket
 import sqlite3
 from contextlib import closing
@@ -156,22 +158,42 @@ def run(core, build, plugins):
             call('server/stop', serverId=srv)
 
 
+def resolve_plugin_jar(module_dir, prefix, version):
+    if version:
+        return (module_dir / f'{prefix}-{version}.jar').resolve(strict=True)
+    matches = sorted(module_dir.glob(f'{prefix}-*.jar'))
+    if not matches:
+        raise FileNotFoundError(f'No {prefix}-*.jar found in {module_dir}')
+    return matches[-1].resolve(strict=True)
+
+
 if __name__ == '__main__':
-    version = '26.12.1-dev.0'
-    jars = [AETHER / 'lib/aether-host/build/libs' / f'AetherLib-{version}.jar',
-            AETHER / 'plugins/economy/app/build/libs' / f'AetherEconomy-{version}.jar',
-            AETHER / 'plugins/pets/app/build/libs' / f'AetherPets-{version}.jar']
+    version = os.environ.get('AETHER_VERSION', '').strip()
+    jars = [
+        resolve_plugin_jar(AETHER / 'lib/aether-host/build/libs', 'AetherLib', version),
+        resolve_plugin_jar(AETHER / 'plugins/economy/app/build/libs', 'AetherEconomy', version),
+        resolve_plugin_jar(AETHER / 'plugins/pets/app/build/libs', 'AetherPets', version),
+    ]
+    spectra_env = os.environ.get('SPECTRA_BIN', '').strip()
+    spectra_bin = Path(spectra_env) if spectra_env else (
+        Path(shutil.which('spectra')) if shutil.which('spectra')
+        else SPECTRA / ('target/release/spectra.exe' if os.name == 'nt' else 'target/release/spectra')
+    )
+    paper_build = int(os.environ.get('AETHER_PAPER_BUILD', '277'))
+    folia_build = int(os.environ.get('AETHER_FOLIA_BUILD', '31'))
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
-    daemon = subprocess.Popen([SPECTRA / 'target/release/spectra.exe', '--root', SPECTRA,
-                               'daemon', '--port', str(port)], creationflags=subprocess.CREATE_NO_WINDOW,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    popen_kwargs = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
+    if os.name == 'nt':
+        popen_kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+    daemon = subprocess.Popen([str(spectra_bin), '--root', str(SPECTRA),
+                               'daemon', '--port', str(port)], **popen_kwargs)
     try:
         time.sleep(1)
-        for target, number in [('paper', 277), ('folia', 31)]:
+        for target, number in [('paper', paper_build), ('folia', folia_build)]:
             if len(sys.argv) == 1 or target in sys.argv[1:]:
-                run(target, number, [str(jar.resolve(strict=True)) for jar in jars])
+                run(target, number, [str(jar) for jar in jars])
     finally:
         daemon.terminate()
         daemon.wait()

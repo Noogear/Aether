@@ -418,6 +418,28 @@ final class ConfigFrameworkTest {
         }
     }
 
+    @Test
+    void weightedPoolParsesScalarsListsMappingsNamespacedIdsAndWarnsOnInvalidWeights() {
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        YamlSection doc = YamlLoader.parseString("pool.yml", """
+                entries:
+                  - "minecraft:stone"
+                  - "idle_orbit:2.5"
+                  - id: "ns:action_1"
+                    weight: 3.0
+                  - "bad_zero:0"
+                  - id: "missing_weight"
+                    weight: -1.0
+                """, YamlLoadOptions.DEFAULT, diag);
+        WeightedPool pool = WeightedPool.parseNode(doc.asNode().child("entries"), diag);
+        assertEquals(List.of("minecraft:stone", "idle_orbit", "ns:action_1"), pool.ids());
+        assertEquals(3, pool.size());
+        assertTrue(diag.warningCount() >= 2, diag::formatReport);
+        assertEquals(0, diag.errorCount(), diag::formatReport);
+        assertEquals("single", WeightedPool.ofSingle(" Single ").pick(java.util.concurrent.ThreadLocalRandom.current()));
+        assertTrue(WeightedPool.EMPTY.isEmpty());
+    }
+
     private static Supplier<InputStream> utf8(String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         return () -> new ByteArrayInputStream(bytes);

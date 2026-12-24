@@ -1,12 +1,7 @@
 package com.aether.pets.app.appearance;
 
-import com.aether.engine.text.SafeMiniMessage;
-import com.aether.pets.api.PetService;
-import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
-import com.aether.pets.app.appearance.PetTemplateLoader.PetCatalog;
-import org.bukkit.Bukkit;
-import com.aether.pets.app.config.WeightedPool;
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.WeightedPool;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlInheritance;
@@ -15,8 +10,11 @@ import com.aether.core.config.YamlSection;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.YamlItemParser;
 import com.aether.engine.skin.SkinSource;
+import com.aether.engine.text.SafeMiniMessage;
 import com.aether.pets.api.PetDefinition;
+import com.aether.pets.api.PetService;
 import com.aether.pets.app.config.PetsConfig;
+import com.aether.pets.app.config.PetsRuntimeConfig;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.ItemDisplay;
@@ -24,15 +22,16 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.function.Function;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Parses YAML pet template packs into immutable {@link CompiledPetTemplate} entries and {@link PetCatalog} snapshots.
@@ -84,7 +83,8 @@ public final class PetTemplateLoader {
 
     private static final YamlItemParser.ParseOptions MENU_ITEM_OPTIONS =
             new YamlItemParser.ParseOptions(null, Set.of("skull-source"), false, false);
-    private static final Map<String, EntityType> ENTITY_TYPES = EntityCapabilityTable.buildEntityIndex();
+    private static final Display.Billboard[] BILLBOARDS = Display.Billboard.values();
+    private static final Map<String, EntityType> ENTITY_TYPES = buildEntityIndex();
     private static final YamlCodec<ItemDisplay.ItemDisplayTransform> ITEM_TRANSFORM_CODEC =
             YamlCodec.enumOf(ItemDisplay.ItemDisplayTransform.class);
     private static final Map<String, AppearanceKind> APPEARANCE_KINDS = Map.of(
@@ -180,7 +180,7 @@ public final class PetTemplateLoader {
         YamlNode.Mapping menuMap = r.optMapping("menu-item");
         ItemSpec menuItem = menuMap != null ? YamlItemParser.parse(menuMap.section(), diag, MENU_ITEM_OPTIONS) : null;
         SkinSource menuSkull = menuMap != null ? parseMenuSkull(menuMap) : null;
-        var move = com.aether.pets.app.config.PetsRuntimeConfig.parseMovementOverride(r.optMapping("movement"), config, diag);
+        var move = PetsRuntimeConfig.parseMovementOverride(r.optMapping("movement"), config, diag);
         Float tagOffset = parseNametagOverride(r.optMapping("nametag"), diag);
         PetDefinition.BehaviorSpec behavior = parseBehavior(
                 r.optMapping("interaction"), r.optMapping("actions"), config, diag
@@ -194,7 +194,7 @@ public final class PetTemplateLoader {
         r.warnUnknownKeys();
         return new CompiledPetTemplate(def, app.kind, menuItem, menuSkull, app.skin, app.equipment,
                 new RenderOptions(app.display, app.stand, PetAppearanceCompiler.prepare(app.kind, menuItem, app.display)),
-                WeightedPool.parseList(def.behavior().idleActions()));
+                WeightedPool.parseList(def.behavior().idleActions(), diag));
     }
 
     private record ParsedAppearance(
@@ -243,7 +243,7 @@ public final class PetTemplateLoader {
                 "item-display-transform", ITEM_TRANSFORM_CODEC, config.visual().visual().itemDisplayTransform()
         );
         int interp = r.opt("interpolation-duration", YamlCodec.intRange(0, 40), config.visual().visual().displayInterpolationDuration());
-        Display.Billboard billboard = EntityCapabilityTable.parseBillboard(props.get("billboard"));
+        Display.Billboard billboard = parseBillboard(props.get("billboard"));
         Object blockVal = props.get("block");
         String blockSpec = blockVal != null ? blockVal.toString() : null;
         return new DisplayOptions(billboard, transform, interp, blockSpec, visible, glowing,
@@ -371,5 +371,26 @@ public final class PetTemplateLoader {
 
     private static String plainName(String name) {
         return SafeMiniMessage.plainText(SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, name));
+    }
+
+    private static Display.Billboard parseBillboard(@Nullable Object raw) {
+        if (raw instanceof Number n) {
+            int idx = n.intValue();
+            if (idx >= 0 && idx < BILLBOARDS.length) return BILLBOARDS[idx];
+        }
+        if (raw instanceof String s) {
+            try {
+                return Display.Billboard.valueOf(s.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                throw new IllegalArgumentException("Unknown billboard " + s);
+            }
+        }
+        return Display.Billboard.FIXED;
+    }
+
+    private static Map<String, EntityType> buildEntityIndex() {
+        Map<String, EntityType> map = new HashMap<>(EntityType.values().length * 2);
+        for (EntityType type : EntityType.values()) map.put(type.name().toLowerCase(Locale.ROOT), type);
+        return Map.copyOf(map);
     }
 }

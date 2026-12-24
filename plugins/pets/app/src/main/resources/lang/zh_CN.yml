@@ -15,6 +15,7 @@ pet:
   empty: "<gray>你还没有解锁宠物。"
   transfer-busy: '<yellow>上一笔物品操作尚未结束。'
   claimed: '<green>已领取 <count> 件，背包空间不足时可再次领取。'
+  claim-pending: '<yellow>仍有 <count> 件物品待领取，清理背包后请执行 /pet equip claim。'
   not-found: '<red>未找到名为 <white><pet></white> 的宠物模板。'
   no-permission: '<red>你尚未解锁宠物 <white><pet></white>。'
   switched: '<green>已召唤宠物 <aqua><pet_name></aqua> <dark_gray>(<gray><pet></gray>)</dark_gray>。'

@@ -79,7 +79,7 @@ final class NativePlayback {
             out.forward += Math.min(dash.lungeAhead(), dash.lungeDistance()) * 0.15 * recovery;
         }
         if (phase < strike) {
-            if (phase == 2) {
+            if (phase == Math.min(2, strike - 1)) {
                 host.scene().triggerAction(0, SceneAction.swingMainHand());
                 if (dash.strikeSound() != null) {
                     host.scene().emitSound(dash.strikeSound());
@@ -130,9 +130,9 @@ final class NativePlayback {
         double rad = Math.toRadians(host.baseBodyYaw());
         double sin = FastTrig.sin(rad);
         double cos = FastTrig.cos(rad);
-        double wx = host.renderX() - cos * right - sin * forward;
+        double wx = host.renderX() + FastTrig.localToWorldX(sin, cos, right, forward);
         double wy = host.renderY() + up;
-        double wz = host.renderZ() - sin * right + cos * forward;
+        double wz = host.renderZ() + FastTrig.localToWorldZ(sin, cos, right, forward);
         host.scene().emitParticle(wx, wy, wz, spec, style);
     }
 
