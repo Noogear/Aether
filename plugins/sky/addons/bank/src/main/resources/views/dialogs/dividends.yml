@@ -1,0 +1,29 @@
+id: dividends
+mode: dialog
+title: '${dividends-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  amount:
+    type: text
+    display:
+      label: '${dividends-amount}'
+      initial: '100'
+      max-length: 18
+buttons:
+  equal:
+    display:
+      label: '${dividends-btn-equal}'
+    actions:
+      - 'player: is bank divide {input.amount}'
+  weight:
+    display:
+      label: '${dividends-btn-weight}'
+    actions:
+      - 'player: is bank weighted {input.amount}'
+exit-action:
+  display:
+    label: '${dividends-cancel}'
+  actions: ['close']

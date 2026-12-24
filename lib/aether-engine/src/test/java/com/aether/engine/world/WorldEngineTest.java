@@ -37,6 +37,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link StructureRotation} block-state rotation, and non-blocking {@link AsyncChunkLease} serialization.
  */
 final class WorldEngineTest {
+    @Test
+    void sparseKeysArePackedAndCannotMutateAnEditResult() {
+        long[] keys = WorldEditEngine.rectangle(0, 3, -1, 2);
+        assertArrayEquals(new long[]{PackedPos.packChunk(-1, 2), PackedPos.packChunk(0, 2),
+                PackedPos.packChunk(-1, 3), PackedPos.packChunk(0, 3)}, keys);
+        var result = new WorldEditEngine.EditResult(4, 0, 0, 0, keys);
+        keys[0] = 0;
+        result.affectedChunkKeys()[0] = 0;
+        assertEquals(PackedPos.packChunk(-1, 2), result.affectedChunkKeys()[0]);
+        assertThrows(IllegalArgumentException.class, () -> WorldEditEngine.rectangle(Integer.MIN_VALUE, 0, 100, 0));
+    }
 
     @Test
     void sectionLocalPackingMatchesMojangSectionPosBitForBit() {
@@ -73,6 +84,7 @@ final class WorldEngineTest {
         builder.set(15, 64, 15, stone);
         chestNbt[0] = 'X';
         assertEquals(4 * 3 * 4, batch.blockCount());
+        assertEquals(batch.chunkCount(), batch.chunkKeys().length);
         assertEquals(1, batch.blockEntityCount());
         assertEquals(4, batch.chunkCount());
         assertFalse(batch.rawChunks().containsKey(PackedPos.packChunk(2, 2)));

@@ -1,0 +1,35 @@
+id: travel
+mode: dialog
+title: '${travel-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  summary:
+    type: plain_message
+    display:
+      contents: ['${travel-summary}']
+      width: 310
+inputs:
+  secret:
+    type: text
+    display:
+      label: '${travel-secret}'
+      initial: ''
+      max-length: 64
+buttons:
+  visit:
+    display:
+      label: '${travel-btn-visit}'
+    actions:
+      - 'open: enter_warp id={arg.id} version={arg.version} password={input.secret}'
+  star:
+    display:
+      label: '${travel-btn-star}'
+    actions:
+      - 'player: is warp star {arg.id}'
+exit-action:
+  display:
+    label: '${travel-cancel}'
+  actions: ['close']

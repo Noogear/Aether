@@ -1,0 +1,6 @@
+cost-per-chunk: 100
+# Associate custom data pack keys with dimensions here. Unlisted custom biomes are available everywhere.
+dimensions:
+  nether: [minecraft:nether_wastes, minecraft:soul_sand_valley, minecraft:crimson_forest, minecraft:warped_forest, minecraft:basalt_deltas]
+  end: [minecraft:the_end, minecraft:small_end_islands, minecraft:end_midlands, minecraft:end_highlands, minecraft:end_barrens]
+  normal: []

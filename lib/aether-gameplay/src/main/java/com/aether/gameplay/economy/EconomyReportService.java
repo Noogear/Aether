@@ -26,7 +26,11 @@ public interface EconomyReportService {
 
     CompletableFuture<List<BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize);
 
-    CompletableFuture<List<LedgerRecord>> playerHistory(UUID playerId, int page, int pageSize);
+    default CompletableFuture<List<LedgerRecord>> playerHistory(UUID playerId, int page, int pageSize) {
+        return accountHistory(AccountId.player(playerId), page, pageSize);
+    }
+
+    CompletableFuture<List<LedgerRecord>> accountHistory(AccountId account, int page, int pageSize);
 
     CompletableFuture<Long> totalSupply(CurrencyId currency);
 }

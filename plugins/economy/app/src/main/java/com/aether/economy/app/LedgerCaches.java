@@ -26,7 +26,6 @@ import java.util.concurrent.CompletableFuture;
 final class LedgerCaches {
 
     private static final int IDEMPOTENCY_PRELOAD_LIMIT = 100_000;
-    private static final long IDEMPOTENCY_WINDOW_MS = Duration.ofHours(6).toMillis();
 
     private record BoardKey(CurrencyId currency, int page, int pageSize) {}
 
@@ -39,10 +38,9 @@ final class LedgerCaches {
     private final Cache<String, UUID> uuidsByLowerName = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
     private final Cache<UUID, Boolean> payBlocked = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
     private final Cache<UUID, TransferResult> idempotency = Caffeine.newBuilder()
-            .maximumSize(IDEMPOTENCY_PRELOAD_LIMIT).expireAfterWrite(Duration.ofHours(6))
+            .maximumSize(IDEMPOTENCY_PRELOAD_LIMIT)
             .evictionListener((key, value, cause) -> {
-                if (cause == com.github.benmanes.caffeine.cache.RemovalCause.SIZE
-                        || cause == com.github.benmanes.caffeine.cache.RemovalCause.EXPIRED) {
+                if (cause.wasEvicted()) {
                     idempotencyWindowComplete = false;
                 }
             }).build();
@@ -141,8 +139,8 @@ final class LedgerCaches {
     }
 
     private boolean preloadRecentIdempotency() {
-        long sinceMs = System.currentTimeMillis() - IDEMPOTENCY_WINDOW_MS;
-        Map<UUID, Map<AccountId, Long>> recent = persistence.loadRecentIdempotency(sinceMs, IDEMPOTENCY_PRELOAD_LIMIT);
+        // A cache miss proves absence only if the startup query covered every durable receipt.
+        Map<UUID, Map<AccountId, Long>> recent = persistence.loadRecentIdempotency(IDEMPOTENCY_PRELOAD_LIMIT);
         for (var entry : recent.entrySet()) {
             idempotency.put(entry.getKey(), new TransferResult.Committed(entry.getKey(), entry.getValue(), false));
         }

@@ -1,0 +1,75 @@
+id: waypoint
+mode: dialog
+title: '${waypoint-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  title:
+    type: text
+    display:
+      label: '${waypoint-title}'
+      initial: '{arg.label}'
+      max-length: 32
+  category:
+    type: text
+    display:
+      label: '${waypoint-category}'
+      initial: '{arg.category}'
+      max-length: 16
+  price:
+    type: text
+    display:
+      label: '${waypoint-price}'
+      initial: '{arg.price}'
+      max-length: 14
+  password:
+    type: text
+    display:
+      label: '${waypoint-password}'
+      initial: ''
+      max-length: 64
+  allow:
+    type: text
+    display:
+      label: '${waypoint-allow}'
+      initial: '{arg.allow}'
+      max-length: 1024
+  minutes:
+    type: text
+    display:
+      label: '${waypoint-minutes}'
+      initial: '{arg.minutes}'
+      max-length: 6
+buttons:
+  save:
+    display:
+      label: '${waypoint-btn-save}'
+    actions:
+      - 'open: save_warp id={arg.id} version={arg.version} name={input.title} category={input.category} price={input.price} password={input.password} allow={input.allow} lock={input.minutes}'
+  move:
+    buttons:
+      - condition: '{arg.existing}'
+        display:
+          label: '${waypoint-btn-move}'
+        actions:
+          - 'player: is warp move {arg.id} {arg.version}'
+  ad:
+    buttons:
+      - condition: '{arg.existing}'
+        display:
+          label: '${waypoint-btn-ad}'
+        actions:
+          - 'player: is warp promote {arg.id} {arg.version}'
+  delete:
+    buttons:
+      - condition: '{arg.existing}'
+        display:
+          label: '${waypoint-btn-delete}'
+        actions:
+          - 'player: is warp delete {arg.id} {arg.version}'
+exit-action:
+  display:
+    label: '${waypoint-cancel}'
+  actions: ['close']

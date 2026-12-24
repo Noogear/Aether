@@ -1,0 +1,17 @@
+name: AetherSky-Skyblock
+version: '${version}'
+bootstrapper: com.aether.sky.addon.skyblock.bootstrap.SkyblockWorlds
+main: com.aether.sky.addon.skyblock.SkyblockPlugin
+api-version: '26.3'
+folia-supported: true
+load: STARTUP
+dependencies:
+  server:
+    AetherLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    AetherSky:
+      load: BEFORE
+      required: true
+      join-classpath: true

@@ -99,6 +99,30 @@ public final class SqlSession {
         }
     }
 
+    /** Streams rows without retaining the mapper's result or the borrowed row wrapper. */
+    public void forEachRow(String sql, ParamBinder binder, java.util.function.Consumer<SqlRow> reader) {
+        try (var ps = connection.prepareStatement(sql)) {
+            binder.bind(new SqlParams(ps));
+            ps.setFetchSize(256);
+            try (var rows = ps.executeQuery()) {
+                var row = new SqlRow(rows);
+                while (rows.next()) reader.accept(row);
+            }
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException("SQL row iteration failed", ex);
+        }
+    }
+
+    /** Exports tables in the supplied parent-first order. The caller owns the stream. */
+    public void exportTables(List<String> tables, java.io.OutputStream output) {
+        TableArchive.write(connection, List.copyOf(tables), output);
+    }
+
+    /** Replaces a matching schema inside a write transaction using caller-supplied table names only. */
+    public void restoreTables(List<String> tables, java.io.InputStream input) {
+        TableArchive.restore(connection, List.copyOf(tables), input);
+    }
+
     public <T> List<T> queryList(String sql, ParamBinder binder, RowMapper<T> mapper) {
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             binder.bind(new SqlParams(ps));

@@ -106,11 +106,11 @@ final class LedgerPersistence {
         return encoded != null ? decodePostBalances(encoded) : null;
     }
 
-    Map<UUID, Map<AccountId, Long>> loadRecentIdempotency(long sinceMs, int limit) {
-        String sql = "SELECT tx_id, post_balances FROM aethereco_tx_idempotency WHERE ts_ms >= ? ORDER BY ts_ms DESC LIMIT ?";
+    Map<UUID, Map<AccountId, Long>> loadRecentIdempotency(int limit) {
+        String sql = "SELECT tx_id, post_balances FROM aethereco_tx_idempotency ORDER BY ts_ms DESC LIMIT ?";
         List<Map.Entry<UUID, Map<AccountId, Long>>> rows = pool.read(session -> session.queryList(
                 sql,
-                p -> p.setLong(1, sinceMs).setInt(2, limit),
+                p -> p.setInt(1, limit),
                 row -> Map.entry(UUID.fromString(row.getString(1)), decodePostBalances(row.getString(2)))
         ));
         Map<UUID, Map<AccountId, Long>> map = new LinkedHashMap<>(rows.size());
@@ -157,9 +157,9 @@ final class LedgerPersistence {
         ));
     }
 
-    CompletableFuture<List<EconomyReportService.LedgerRecord>> queryHistory(UUID playerId, int page, int pageSize) {
+    CompletableFuture<List<EconomyReportService.LedgerRecord>> queryHistory(AccountId account, int page, int pageSize) {
         int safeSize = Math.max(1, Math.min(pageSize, 50));
-        int offset = Math.max(0, page - 1) * safeSize;
+        long offset = Math.max(0L, (long) page - 1) * safeSize;
         String sql = """
                 SELECT seq_id, tx_id, ts_ms, channel, account_type, owner_key, currency_key,
                        delta_minor, balance_after, actor_uuid, note
@@ -170,7 +170,7 @@ final class LedgerPersistence {
                 """;
         return pool.readAsync(session -> session.queryList(
                 sql,
-                p -> p.setInt(1, AccountId.Type.PLAYER.code()).setString(2, playerId.toString()).setInt(3, safeSize).setInt(4, offset),
+                p -> p.setInt(1, account.type().code()).setString(2, account.ownerKey()).setInt(3, safeSize).setLong(4, offset),
                 row -> {
                     String rawActor = row.nullableString(10);
                     EconomyReportService.TxMeta meta = new EconomyReportService.TxMeta(

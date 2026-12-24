@@ -55,17 +55,17 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    /** Updates the current top frame snapshot without altering navigation depth. */
+    /** Updates the active view without letting a background refresh replace an overlaid dialog. */
     public void updateTop(UUID playerId, NavFrame frame) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(frame, "frame");
         PlayerNav nav = byPlayer.get(playerId);
         if (nav == null) return;
         synchronized (nav) {
-            if (!nav.stack.isEmpty()) {
-                nav.stack.pop();
-                nav.stack.push(frame);
-            }
+            NavFrame active = nav.stack.peek();
+            if (active == null || !active.snapshot().menuId().equals(frame.snapshot().menuId())) return;
+            nav.stack.pop();
+            nav.stack.push(frame);
         }
     }
 

@@ -7,6 +7,9 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -19,6 +22,27 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @ThreadSafe
 public final class KeyedCoalescer<K> implements AutoCloseable {
+
+    /** Rejects overlapping operations until the underlying future completes, including after client cancellation. */
+    public static final class SingleFlight<K> {
+        private final Set<K> active = ConcurrentHashMap.newKeySet();
+
+        public boolean busy(K key) {
+            return active.contains(key);
+        }
+
+        public <T> CompletableFuture<T> run(K key, Supplier<CompletableFuture<T>> operation) {
+            if (!active.add(key)) return CompletableFuture.failedFuture(new IllegalStateException("Operation in progress"));
+            try {
+                CompletableFuture<T> result = operation.get();
+                return result.whenComplete((value, error) -> active.remove(key)).copy();
+            } catch (RuntimeException | Error ex) {
+                active.remove(key);
+                if (ex instanceof Error fatal) throw fatal;
+                return CompletableFuture.failedFuture(ex);
+            }
+        }
+    }
 
     /** Scheduling strategy determining whether bursts coalesce on leading or trailing edges. */
     public enum Mode {

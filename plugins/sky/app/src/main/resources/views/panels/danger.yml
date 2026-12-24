@@ -1,0 +1,49 @@
+id: danger
+mode: container
+title: '${danger-danger-zone}'
+options:
+  min-click-delay: 150
+layout:
+  - '#T#R#L#D#'
+  - '####B####'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'T':
+    display:
+      material: GOLDEN_HELMET
+      name: '${danger-transfer-ownership}'
+    actions:
+      all:
+        - 'player: is transfer'
+  'R':
+    display:
+      material: TNT
+      name: '${danger-reset-island}'
+    actions:
+      all:
+        - 'player: is reset'
+  'L':
+    display:
+      material: OAK_SIGN
+      name: '${danger-leave-team}'
+    actions:
+      all:
+        - 'player: is leave'
+  'D':
+    display:
+      material: BARRIER
+      name: '${danger-delete-island}'
+    actions:
+      all:
+        - 'player: is delete'
+  'B':
+    display:
+      material: OAK_DOOR
+      name: '${advanced-back}'
+    actions:
+      all:
+        - 'back'

@@ -1,0 +1,58 @@
+id: biome
+mode: dialog
+title: '${biome-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  summary:
+    type: plain_message
+    display:
+      contents: ['${biome-summary}']
+      width: 310
+inputs:
+  minx:
+    type: text
+    display:
+      label: '${biome-minx}'
+      initial: '{arg.x}'
+      max-length: 10
+  minz:
+    type: text
+    display:
+      label: '${biome-minz}'
+      initial: '{arg.z}'
+      max-length: 10
+  maxx:
+    type: text
+    display:
+      label: '${biome-maxx}'
+      initial: '{arg.x}'
+      max-length: 10
+  maxz:
+    type: text
+    display:
+      label: '${biome-maxz}'
+      initial: '{arg.z}'
+      max-length: 10
+buttons:
+  island:
+    display:
+      label: '${biome-btn-island}'
+    actions:
+      - 'player: is biome {arg.biome} island'
+  chunk:
+    display:
+      label: '${biome-btn-chunk}'
+    actions:
+      - 'player: is biome {arg.biome} chunk'
+  custom:
+    display:
+      label: '${biome-btn-custom}'
+    actions:
+      - 'player: is biome {arg.biome} area {input.minx} {input.minz} {input.maxx} {input.maxz}'
+exit-action:
+  display:
+    label: '${biome-cancel}'
+  actions: ['close']

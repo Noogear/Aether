@@ -15,6 +15,7 @@ import com.aether.engine.protocol.ProtocolIngress;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.scene.SceneEngine;
+import com.aether.engine.scene.SceneOverlayKit;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.PlaceholderService;
@@ -23,6 +24,11 @@ import com.aether.engine.ui.menu.MenuExtensionRegistry;
 import com.aether.engine.ui.menu.MenuRefreshBus;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.world.WorldEditEngine;
+import com.aether.engine.world.BorderService;
+import com.aether.engine.world.ChunkTemplateImporters;
+import com.aether.gameplay.common.PasswordHash;
+import com.aether.gameplay.common.SignBinding;
+import com.aether.gameplay.teleport.SafeTeleportService;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.integration.CraftEngineHook;
@@ -128,11 +134,16 @@ public final class AetherLibPlugin extends AetherPlugin {
             SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, ingress, spatial));
             ctx.scope().own(scenes.registerEvents(AetherLibPlugin.this));
             ctx.register(SceneEngine.class, scenes);
+            ctx.register(SceneOverlayKit.class, new SceneOverlayKit(scenes, loops));
             ctx.register(ParticleFx.class, new ParticleFx(transport, spatial));
 
             WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler(), transport));
             ctx.scope().own(worldEdit.registerEvents(AetherLibPlugin.this));
             ctx.register(WorldEditEngine.class, worldEdit);
+            BorderService borders = new BorderService(transport);
+            ctx.scope().own(borders.registerEvents(AetherLibPlugin.this));
+            ctx.register(BorderService.class, borders);
+            ctx.register(ChunkTemplateImporters.class, new ChunkTemplateImporters(ctx.get(BackgroundIoExecutor.class)));
         }
 
         private void registerUiAndItemServices(ComponentContext ctx) {
@@ -175,6 +186,11 @@ public final class AetherLibPlugin extends AetherPlugin {
             ));
             managedBlocks.recoverFromDisk();
             ctx.register(ManagedBlockService.class, managedBlocks);
+            SafeTeleportService teleports = new SafeTeleportService(scheduler(), managedBlocks);
+            ctx.scope().own(teleports.registerEvents(AetherLibPlugin.this, ctx.get(PlayerSpatialService.class)));
+            ctx.register(SafeTeleportService.class, teleports);
+            ctx.register(PasswordHash.class, new PasswordHash(io));
+            ctx.register(SignBinding.class, new SignBinding(scheduler()));
         }
 
         private void registerExternalHooks(ComponentContext ctx, BackgroundIoExecutor io) {

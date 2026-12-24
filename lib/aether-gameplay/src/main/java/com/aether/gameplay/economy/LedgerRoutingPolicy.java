@@ -40,7 +40,10 @@ public interface LedgerRoutingPolicy {
     }
 
     sealed interface Decision permits Decision.Allow, Decision.Deny {
-        record Allow(List<LedgerTransfer.Leg> legs, @Nullable Runnable onCommitted) implements Decision {
+        record Allow(List<LedgerTransfer.Leg> legs, @Nullable Runnable onCommitted, @Nullable Runnable onRejected) implements Decision {
+            public Allow(List<LedgerTransfer.Leg> legs, @Nullable Runnable onCommitted) {
+                this(legs, onCommitted, null);
+            }
             public Allow {
                 legs = List.copyOf(Objects.requireNonNull(legs, "legs"));
             }

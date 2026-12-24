@@ -1,0 +1,30 @@
+id: create-role
+mode: dialog
+title: '${newrole-create-role}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  role:
+    type: text
+    display:
+      label: '${policy-name-role}'
+      initial: ''
+      max-length: 24
+  priority:
+    type: text
+    display:
+      label: '${newrole-priority}'
+      initial: '50'
+      max-length: 3
+buttons:
+  action_0:
+    display:
+      label: '${newrole-create}'
+    actions:
+      - 'player: is newrole {input.role} {input.priority}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

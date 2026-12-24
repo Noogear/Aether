@@ -1,0 +1,24 @@
+id: filter
+mode: dialog
+title: '${filter-find-an-online-player}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  name:
+    type: text
+    display:
+      label: '${filter-name-contains}'
+      initial: ''
+      max-length: 32
+buttons:
+  action_0:
+    display:
+      label: '${filter-search}'
+    actions:
+      - 'player: is {arg.branch} {input.name}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

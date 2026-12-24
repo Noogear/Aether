@@ -1,0 +1,24 @@
+id: addhome
+mode: dialog
+title: '${addhome-add-home}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  name:
+    type: text
+    display:
+      label: '${addhome-home-name}'
+      initial: 'home'
+      max-length: 24
+buttons:
+  action_0:
+    display:
+      label: '${addhome-use-this-location}'
+    actions:
+      - 'player: is sethome {input.name}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

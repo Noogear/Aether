@@ -1,0 +1,65 @@
+id: economy
+mode: container
+title: '${economy-treasury-and-discovery}'
+options:
+  min-click-delay: 150
+layout:
+  - '#K#W#R#C#'
+  - '####B####'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'K':
+    icons:
+      - condition: '!{arg.has_bank}'
+        display: { material: AIR }
+        actions: {}
+    display:
+      material: GOLD_BLOCK
+      name: '${economy-island-treasury}'
+    actions:
+      all:
+        - 'player: is bank'
+  'W':
+    icons:
+      - condition: '!{arg.has_warp}'
+        display: { material: AIR }
+        actions: {}
+    display:
+      material: ENDER_EYE
+      name: '${economy-warp-plaza}'
+    actions:
+      all:
+        - 'player: is warp'
+  'R':
+    icons:
+      - condition: '!{arg.has_warp}'
+        display: { material: AIR }
+        actions: {}
+    display:
+      material: CHORUS_FRUIT
+      name: '${economy-random-island}'
+    actions:
+      all:
+        - 'player: is warp random'
+  'C':
+    icons:
+      - condition: '!{arg.has_chat}'
+        display: { material: AIR }
+        actions: {}
+    display:
+      material: PAPER
+      name: '${economy-toggle-team-chat}'
+    actions:
+      all:
+        - 'player: is chat'
+  'B':
+    display:
+      material: OAK_DOOR
+      name: '${advanced-back}'
+    actions:
+      all:
+        - 'back'

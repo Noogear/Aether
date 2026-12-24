@@ -35,11 +35,14 @@ final class AsyncChunkLease {
 
         CompletableFuture<Void> myDone = new CompletableFuture<>();
         List<CompletableFuture<Void>> predecessors = null;
-        for (long key : uniqueSorted) {
-            CompletableFuture<Void> prev = tails.put(key, myDone);
-            if (prev != null && !prev.isDone()) {
-                if (predecessors == null) predecessors = new ArrayList<>(uniqueSorted.length);
-                predecessors.add(prev);
+        // Two concurrent reservations must see the same predecessor order on every shared chunk.
+        synchronized (tails) {
+            for (long key : uniqueSorted) {
+                CompletableFuture<Void> prev = tails.put(key, myDone);
+                if (prev != null && !prev.isDone()) {
+                    if (predecessors == null) predecessors = new ArrayList<>(uniqueSorted.length);
+                    predecessors.add(prev);
+                }
             }
         }
         CompletableFuture<Void> ready = (predecessors == null)

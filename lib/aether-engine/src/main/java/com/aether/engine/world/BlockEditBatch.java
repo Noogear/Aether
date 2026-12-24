@@ -103,6 +103,7 @@ public final class BlockEditBatch {
     public int blockCount() { return totalBlocks; }
     public int blockEntityCount() { return totalBlockEntities; }
     public int chunkCount() { return chunks.size(); }
+    public long[] chunkKeys() { return chunks.keySet().toLongArray(); }
     public boolean isEmpty() { return totalBlocks == 0; }
 
     Long2ObjectOpenHashMap<ChunkEdits> rawChunks() { return chunks; }

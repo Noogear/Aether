@@ -1,0 +1,111 @@
+id: hub
+mode: container
+title: '${hub-island}'
+options:
+  min-click-delay: 150
+layout:
+  - '####P####'
+  - '##H#T#S##'
+  - '##C#G#E##'
+  - '#########'
+  - '<XXXXXXX>'
+  - '##K#M#D##'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'P':
+    display:
+      material: NETHER_STAR
+      name: '<aqua>{arg.name}'
+      lore: ['<gray>{arg.description}', '${hub-owner-players}', '${hub-chunks}', '<green>{arg.growth}', '<gold>{arg.bank}', '${hub-edit-profile}']
+    actions:
+      all:
+        - 'player: is profile'
+  'H':
+    display:
+      material: ENDER_PEARL
+      name: '${hub-homes-and-travel}'
+      lore: ['${hub-left-go-home-right-manage-homes}']
+    actions:
+      left:
+        - 'player: is go'
+      right:
+        - 'player: is homes'
+  'T':
+    display:
+      material: PLAYER_HEAD
+      name: '${hub-members-and-visitors}'
+    actions:
+      all:
+        - 'player: is team'
+  'S':
+    display:
+      material: SHIELD
+      name: '${hub-security-and-permissions}'
+    actions:
+      all:
+        - 'player: is perms'
+  'C':
+    display:
+      material: FEATHER
+      name: '${hub-preferences-and-style}'
+    actions:
+      all:
+        - 'player: is settings'
+  'G':
+    source: '@ext:sky_scanner:growth'
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+  'E':
+    display:
+      material: GOLD_INGOT
+      name: '${hub-treasury-and-discovery}'
+    actions:
+      all:
+        - 'player: is economy'
+  '<':
+    display:
+      material: ARROW
+      name: '${gallery-previous}'
+    actions:
+      all:
+        - 'page: prev'
+  'X':
+    source: '@extensions'
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+  '>':
+    display:
+      material: ARROW
+      name: '${gallery-next}'
+    actions:
+      all:
+        - 'page: next'
+  'K':
+    display:
+      material: RECOVERY_COMPASS
+      name: '${hub-snapshots-and-recovery}'
+    actions:
+      all:
+        - 'player: is snapshots'
+  'M':
+    display:
+      material: COMPARATOR
+      name: '${hub-change-is-mode}'
+    actions:
+      all:
+        - 'player: is mode'
+  'D':
+    display:
+      material: TNT
+      name: '${hub-danger-zone}'
+    actions:
+      all:
+        - 'player: is danger'

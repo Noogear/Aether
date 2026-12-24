@@ -1,0 +1,57 @@
+id: ornament
+mode: dialog
+title: '${ornament-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  text:
+    type: text
+    display:
+      label: '${ornament-text}'
+      initial: '{arg.label}'
+      max-length: 96
+  skin:
+    type: text
+    display:
+      label: '${ornament-skin}'
+      initial: '{arg.skin}'
+      max-length: 16
+buttons:
+  holo:
+    display:
+      label: '${ornament-btn-holo}'
+    actions:
+      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=text skin={input.skin}'
+  guide:
+    display:
+      label: '${ornament-btn-guide}'
+    actions:
+      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=intro skin={input.skin}'
+  menu:
+    display:
+      label: '${ornament-btn-menu}'
+    actions:
+      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=menu skin={input.skin}'
+  go:
+    display:
+      label: '${ornament-btn-go}'
+    actions:
+      - 'open: apply_decor id={arg.id} version={arg.version} text={input.text} kind=travel skin={input.skin}'
+  move:
+    buttons:
+      - condition: '{arg.existing}'
+        display:
+          label: '${ornament-btn-move}'
+        actions:
+          - 'player: is decor move {arg.id} {arg.version}'
+  remove:
+    display:
+      label: '${ornament-btn-remove}'
+    actions:
+      - 'player: is decor delete {arg.id} {arg.version}'
+exit-action:
+  display:
+    label: '${ornament-cancel}'
+  actions: ['close']

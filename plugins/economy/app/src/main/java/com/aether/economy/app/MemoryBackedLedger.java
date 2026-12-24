@@ -79,7 +79,9 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     @Override public void recordPlayerName(UUID playerId, String playerName) { caches.recordPlayerName(playerId, playerName); }
     @Override public @Nullable UUID findPlayerByName(String playerName) { return caches.findPlayerByName(playerName); }
     @Override public CompletableFuture<List<BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) { return caches.leaderboard(currency, page, pageSize); }
-    @Override public CompletableFuture<List<LedgerRecord>> playerHistory(UUID playerId, int page, int pageSize) { return persistence.queryHistory(playerId, page, pageSize); }
+    @Override public CompletableFuture<List<LedgerRecord>> accountHistory(AccountId account, int page, int pageSize) {
+        return persistence.queryHistory(account, page, pageSize);
+    }
     @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) { return caches.totalSupply(currency); }
     @Override public void close() { batcher.close(); }
     void flushPending() { batcher.flushNow(); }
@@ -190,7 +192,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     private long loadBalance(BalanceKey key) {
         Long value = persistence.loadAccountBalance(key.account(), key.currency());
         if (value != null) return value;
-        CurrencySpec spec = key.account().isSystem() ? null : currencies().find(key.currency());
+        CurrencySpec spec = key.account().type() == AccountId.Type.PLAYER ? currencies().find(key.currency()) : null;
         return spec == null ? 0L : spec.rules().defaultBalanceMinor();
     }
 

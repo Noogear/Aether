@@ -1,0 +1,192 @@
+package com.aether.sky.app;
+
+import com.aether.sky.app.storage.SkySchema;
+import com.aether.sky.app.grid.IslandGridDirectory;
+import com.aether.core.db.DatabaseConfig;
+import com.aether.core.db.DatabasePool;
+import com.aether.core.db.SqlSession;
+import com.aether.core.db.UncheckedSqlException;
+import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.engine.world.ChunkTemplate;
+import com.aether.sky.api.GameModeProfile;
+import com.aether.sky.domain.IslandStatus;
+import com.aether.sky.domain.TriStateBitSet;
+import org.bukkit.World;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class IslandStoreTest {
+    @TempDir Path folder;
+
+    private static final GameModeProfile PROFILE = new GameModeProfile() {
+        public String id() { return "test"; }
+        public Grid grid() { return new Grid(32, 3, 31, 80); }
+        public List<Dimension> dimensions() { return List.of(); }
+        public List<Blueprint> blueprints() { return List.of(); }
+        public CompletableFuture<ChunkTemplate> template(String id, World.Environment env) { throw new AssertionError(); }
+    };
+
+    @Test
+    void activeUniquenessRecoveryVersioningAndCascades() {
+        try (var io = new BackgroundIoExecutor("sky-test", 4);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "sky"), io)) {
+            var t = new SkySchema(db);
+            t.migrate();
+            t.migrate();
+            assertEquals(13, t.all().size());
+            var store = new IslandStore(t, PROFILE);
+            var flags = new IslandPermissions();
+            db.writeTransactionVoid(s -> {
+                store.init(s);
+                flags.persist(t, s);
+            });
+            UUID owner = UUID.randomUUID();
+            UUID a = db.writeTransaction(s -> store.reserve(s, owner, "A", "classic", flags));
+            assertThrows(UncheckedSqlException.class, () -> db.writeTransaction(s -> store.reserve(s, owner, "B", "classic", flags)));
+            var creating = db.read(s -> store.load(s, a));
+            var active = transition(store, creating, IslandStatus.ACTIVE);
+            assertThrows(IllegalStateException.class, () -> transition(store, creating, IslandStatus.ACTIVE));
+            var removed = transition(store, active, IslandStatus.SOFT_DELETED);
+            UUID b = db.writeTransaction(s -> store.reserve(s, owner, "B", "classic", flags));
+            assertThrows(UncheckedSqlException.class, () -> transition(store, removed, IslandStatus.ACTIVE));
+            var retiring = transition(store, db.read(s -> store.load(s, b)), IslandStatus.DELETING);
+            db.writeTransactionVoid(s -> store.recycle(s, retiring));
+            for (String table : List.of(t.roles, t.members, t.coops, t.meta, t.bans)) {
+                Integer count = db.read(s -> s.queryOne("SELECT COUNT(*) FROM " + table + " WHERE island_id=?",
+                        p -> p.setString(1, b.toString()), r -> r.getInt(1)));
+                assertEquals(0, count);
+            }
+            var restored = transition(store, removed, IslandStatus.ACTIVE);
+            assertTrue(restored.members.containsKey(owner));
+            UUID c = db.writeTransaction(s -> store.reserve(s, UUID.randomUUID(), "C", "classic", flags));
+            assertEquals(retiring.slot, db.read(s -> store.load(s, c)).slot);
+            var blocked = UUID.randomUUID();
+            db.writeTransactionVoid(s -> s.update("INSERT INTO " + t.bans + "(island_id,player_uuid) VALUES(?,?)",
+                    p -> p.setString(1, a.toString()).setString(2, blocked.toString())));
+            var directory = new IslandGridDirectory(store.grid);
+            db.read(s -> {
+                store.index(s, directory);
+                return null;
+            });
+            directory.publish();
+            assertTrue(directory.banned(a, blocked));
+            assertFalse(directory.banned(a, owner));
+            var members = restored.members.keySet();
+            directory.update(restored.view(), members, members, java.util.Set.of(), true);
+            assertFalse(directory.banned(a, blocked));
+            assertEquals(restored.view(), directory.member(owner));
+            assertNull(directory.at(retiring.area.anchorX(), retiring.area.anchorZ()));
+            assertEquals(restored.view(), directory.at(restored.area.minX(), restored.area.maxZ()));
+            assertNull(directory.at(restored.area.minX() - 1, restored.area.maxZ()));
+            assertEquals(1, db.<Integer>read(s -> s.queryOne("SELECT COUNT(*) FROM sky_grid_state", SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
+        }
+    }
+
+    private static IslandData transition(IslandStore store, IslandData data, IslandStatus status) {
+        var next = data.copy();
+        next.transition(status);
+        store.t.db.writeTransactionVoid(s -> store.update(s, data, next));
+        return next;
+    }
+
+    @Test
+    void obsoletePermissionTableIsRejectedWithoutChangingItsRows() {
+        try (var io = new BackgroundIoExecutor("sky-schema", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("obsolete.db"), "sky"), io)) {
+            var tables = new SkySchema(db);
+            db.writeTransactionVoid(s -> {
+                s.execute("CREATE TABLE " + tables.permissions + " (kind TEXT, key_str TEXT, id INT)");
+                s.execute("INSERT INTO " + tables.permissions + " VALUES('permission','sky_bank:spend',42)");
+            });
+            var flags = new IslandPermissions();
+            var error = assertThrows(UncheckedSqlException.class, () -> db.writeTransactionVoid(s -> flags.persist(tables, s)));
+            assertTrue(error.getCause().getMessage().contains("parent_key"));
+            assertEquals(List.of(42), db.read(s -> s.queryList("SELECT id FROM " + tables.permissions,
+                    SqlSession.ParamBinder.NONE, row -> row.getInt(1))));
+        }
+    }
+
+    @Test
+    void storesBindingModeFromTheTemplateReference() {
+        try (var io = new BackgroundIoExecutor("sky-role", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("roles.db"), "sky"), io)) {
+            var t = new SkySchema(db);
+            t.migrate();
+            var store = new IslandStore(t, PROFILE);
+            var flags = new IslandPermissions();
+            UUID id = db.writeTransaction(s -> {
+                store.init(s);
+                flags.persist(t, s);
+                return store.reserve(s, UUID.randomUUID(), "A", "classic", flags);
+            });
+            var bits = flags.allow("container");
+            var key = id + "/base";
+            db.writeTransactionVoid(s -> s.update("INSERT INTO " + t.templates + " VALUES(?,'ROLE',?,?)",
+                    p -> p.setString(1, key).setString(2, id.toString()).setBytes(3, bits.encode())));
+            flags.templateChanged(key, bits);
+            for (String action : List.of("link member base", "unlink member")) {
+                var before = db.read(s -> store.load(s, id));
+                var next = before.copy();
+                var op = TemplateChange.parse(before, action.split(" "));
+                op.apply(flags, next, op.contents(flags, before));
+                db.writeTransactionVoid(s -> store.update(s, before, next));
+                var role = db.read(s -> store.load(s, id)).roles.get("member");
+                assertEquals(op.action().equals("link") ? key : null, role.template());
+                assertArrayEquals(bits.encode(), flags.materialize(role).encode());
+                String stored = db.read(s -> s.queryOne("SELECT binding_mode FROM " + t.roles + " WHERE role_id='member'",
+                        SqlSession.ParamBinder.NONE, row -> row.getString(1)));
+                assertEquals(role.template() == null ? "SNAPSHOT" : "LINKED", stored);
+            }
+        }
+    }
+
+    @Test
+    void presetsAndIndividualOverrides() {
+        try (var io = new BackgroundIoExecutor("sky-perms", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("flags.db"), "sky"), io)) {
+            var t = new SkySchema(db);
+            t.migrate();
+            var store = new IslandStore(t, PROFILE);
+            var flags = new IslandPermissions();
+            UUID id = db.writeTransaction(s -> {
+                store.init(s);
+                flags.persist(t, s);
+                return store.reserve(s, UUID.randomUUID(), "A", "classic", flags);
+            });
+            var data = db.read(s -> store.load(s, id));
+            var guest = UUID.randomUUID();
+            assertFalse(data.mayEnter(guest));
+            flags.preset(data, "market");
+            assertTrue(data.mayEnter(guest));
+            assertTrue(flags.allowed(data, guest, "trade"));
+            assertFalse(flags.allowed(data, guest, "container"));
+            assertFalse(flags.allowed(data, guest, "egg"));
+            flags.preset(data, "PRIVATE");
+            assertFalse(data.mayEnter(guest));
+            assertEquals("private", data.preset);
+            data.members.put(guest, new IslandData.Member("member", TriStateBitSet.EMPTY));
+            assertFalse(flags.allowed(data, guest, "spawner"));
+            assertTrue(flags.allowed(data, guest, "break"));
+            data.members.put(guest, new IslandData.Member("member", flags.allow("spawner")));
+            assertTrue(flags.allowed(data, guest, "spawner"));
+            assertFalse(flags.allowed(data, guest, "upgrade"));
+            assertEquals("lock", PermissionScope.of(flags, data, "visitor").explain("break").conflict());
+            var denied = flags.allow("spawner").with(flags.id("build"), TriStateBitSet.Value.DENY);
+            data.roles.put("builder", new IslandData.Role(101, denied, null));
+            data.members.put(guest, new IslandData.Member("builder", TriStateBitSet.EMPTY));
+            assertEquals("build", PermissionScope.of(flags, data, "builder").explain("spawner").conflict());
+            assertEquals("build", PermissionScope.of(flags, data, guest.toString()).explain("spawner").conflict());
+            assertFalse(flags.allowed(data, guest, "spawner"));
+            data.members.put(guest, new IslandData.Member("builder", flags.allow("build")));
+            assertEquals("", PermissionScope.of(flags, data, guest.toString()).explain("spawner").conflict());
+            assertTrue(flags.allowed(data, guest, "spawner"));
+        }
+    }
+}

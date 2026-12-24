@@ -81,14 +81,19 @@ public interface EconomyLedgerService {
         return switch (decision) {
             case LedgerRoutingPolicy.Decision.Deny deny -> new TransferResult.Rejected(ctx.txId(), deny.error(), deny.detail());
             case LedgerRoutingPolicy.Decision.Allow allow -> {
-                TransferResult result = executeAtomic(new LedgerTransfer(
-                        ctx.txId(), ctx.channel(), ctx.sourcePlugin(),
-                        request.actorId() != null ? request.actorId() : request.ownerId(),
-                        allow.legs(), ctx.note()
-                ));
-                if (result.isCommitted() && allow.onCommitted() != null) {
+                TransferResult result;
+                try {
+                    result = executeAtomic(new LedgerTransfer(ctx.txId(), ctx.channel(), ctx.sourcePlugin(),
+                            request.actorId() != null ? request.actorId() : request.ownerId(), allow.legs(), ctx.note()));
+                } catch (RuntimeException | Error ex) {
+                    if (allow.onRejected() != null) allow.onRejected().run();
+                    throw ex;
+                }
+                var callback = result instanceof TransferResult.Committed c && !c.idempotentReplay()
+                        ? allow.onCommitted() : allow.onRejected();
+                if (callback != null) {
                     try {
-                        allow.onCommitted().run();
+                        callback.run();
                     } catch (Throwable callbackEx) {
                         LoggerFactory.getLogger(EconomyLedgerService.class)
                                 .error("Post-commit routing hook failed for tx {}", ctx.txId(), callbackEx);

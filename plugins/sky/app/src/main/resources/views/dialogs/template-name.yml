@@ -1,0 +1,24 @@
+id: template-name
+mode: dialog
+title: '${policy-create}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 1
+inputs:
+  name:
+    type: text
+    display:
+      label: '${policy-name}'
+      initial: ''
+      max-length: 24
+buttons:
+  save:
+    display:
+      label: '${rename-save}'
+    actions:
+      - 'player: is template save {arg.role} {input.name}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

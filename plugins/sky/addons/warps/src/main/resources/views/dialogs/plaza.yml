@@ -1,0 +1,54 @@
+id: plaza
+mode: dialog
+title: '${plaza-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  query:
+    type: text
+    display:
+      label: '${plaza-query}'
+      initial: ''
+      max-length: 32
+buttons:
+  recent:
+    display:
+      label: '${plaza-btn-recent}'
+    actions:
+      - 'player: is warp list {input.query}'
+  category:
+    display:
+      label: '${plaza-btn-category}'
+    actions:
+      - 'player: is warp category {input.query}'
+  popular:
+    display:
+      label: '${plaza-btn-popular}'
+    actions:
+      - 'player: is warp popular {input.query}'
+  cheap:
+    display:
+      label: '${plaza-btn-cheap}'
+    actions:
+      - 'player: is warp price {input.query}'
+  fav:
+    display:
+      label: '${plaza-btn-fav}'
+    actions:
+      - 'player: is warp favorites {input.query}'
+  rand:
+    display:
+      label: '${plaza-btn-rand}'
+    actions:
+      - 'player: is warp random'
+  edit:
+    display:
+      label: '${plaza-btn-edit}'
+    actions:
+      - 'player: is warp manage'
+exit-action:
+  display:
+    label: '${plaza-cancel}'
+  actions: ['close']

@@ -1,0 +1,34 @@
+id: homeedit
+mode: dialog
+title: '${homeedit-manage-home}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  name:
+    type: text
+    display:
+      label: '${homeedit-new-name}'
+      initial: '{arg.home}'
+      max-length: 24
+buttons:
+  action_0:
+    display:
+      label: '${homeedit-rename}'
+    actions:
+      - 'player: is renamehome {arg.home} {input.name}'
+  action_1:
+    display:
+      label: '${homeedit-make-primary}'
+    actions:
+      - 'player: is mainhome {arg.home}'
+  action_2:
+    display:
+      label: '${homeedit-delete}'
+    actions:
+      - 'player: is delhome {arg.home}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

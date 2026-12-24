@@ -1,0 +1,82 @@
+id: settings
+mode: container
+title: '${settings-preferences-and-style}'
+options:
+  min-click-delay: 150
+layout:
+  - '#F#C#T#W#'
+  - '##Y#L#D##'
+  - '####B####'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'F':
+    display:
+      material: FEATHER
+      name: '${settings-toggle-flight}'
+    actions:
+      all:
+        - 'player: is fly'
+  'C':
+    display:
+      material: BLUE_STAINED_GLASS
+      name: '${settings-border-color}'
+      lore: ['${settings-blue-green-red-off}']
+    actions:
+      all:
+        - 'player: is border'
+  'T':
+    display:
+      material: CLOCK
+      name: '${settings-time-lock}'
+      lore: ['${settings-auto-day-night}']
+    actions:
+      all:
+        - 'player: is time'
+  'W':
+    display:
+      material: WATER_BUCKET
+      name: '${settings-weather-lock}'
+      lore: ['${settings-auto-clear-rain}']
+    actions:
+      all:
+        - 'player: is weather'
+  'Y':
+    icons:
+      - condition: '!{arg.has_biome}'
+        display: { material: AIR }
+        actions: {}
+    display:
+      material: GRASS_BLOCK
+      name: '${settings-biomes}'
+    actions:
+      all:
+        - 'player: is biome'
+  'L':
+    display:
+      material: NAME_TAG
+      name: '${settings-language}'
+    actions:
+      all:
+        - 'player: is language'
+  'D':
+    icons:
+      - condition: '!{arg.has_decor}'
+        display: { material: AIR }
+        actions: {}
+    display:
+      material: ARMOR_STAND
+      name: '${settings-holograms-and-guides}'
+    actions:
+      all:
+        - 'player: is decor'
+  'B':
+    display:
+      material: OAK_DOOR
+      name: '${advanced-back}'
+    actions:
+      all:
+        - 'back'

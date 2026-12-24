@@ -14,6 +14,7 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundChunksBiomesPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.server.level.ServerLevel;
@@ -99,6 +100,50 @@ final class ChunkSectionWriter {
             chunk.markUnsaved();
         }
         return clearedSections * 4096;
+    }
+
+    static void restoreBiomes(ServerLevel level, LevelChunk chunk, org.bukkit.block.Biome[] cells,
+                              @Nullable NativePacketAccess packets) {
+        int y = level.getMinY() >> 2;
+        for (int i = 0; i < cells.length; i++) {
+            chunk.setNoiseBiome(i & 3, y + (i >> 4), (i >> 2) & 3,
+                    org.bukkit.craftbukkit.block.CraftBiome.bukkitToMinecraftHolder(cells[i]));
+        }
+        chunk.markUnsaved();
+        if (packets != null) broadcastBiomes(level, chunk, packets);
+    }
+
+    static void fillBiomes(ServerLevel level, LevelChunk chunk, org.bukkit.block.Biome biome,
+                           ChunkRegionScanner.@Nullable RegionBox box, @Nullable NativePacketAccess packets) {
+        int x0 = chunk.getPos().x() << 2, z0 = chunk.getPos().z() << 2;
+        int y0 = level.getMinY() >> 2, y1 = level.getMaxY() >> 2;
+        int x1 = x0 + 3, z1 = z0 + 3;
+        if (box != null) {
+            x0 = Math.max(x0, box.minX() >> 2);
+            z0 = Math.max(z0, box.minZ() >> 2);
+            y0 = Math.max(y0, box.minY() >> 2);
+            x1 = Math.min(x1, box.maxX() >> 2);
+            z1 = Math.min(z1, box.maxZ() >> 2);
+            y1 = Math.min(y1, box.maxY() >> 2);
+        }
+        var holder = org.bukkit.craftbukkit.block.CraftBiome.bukkitToMinecraftHolder(biome);
+        for (int y = y0; y <= y1; y++) {
+            for (int z = z0; z <= z1; z++) {
+                for (int x = x0; x <= x1; x++) chunk.setNoiseBiome(x, y, z, holder);
+            }
+        }
+        chunk.markUnsaved();
+        if (packets != null) broadcastBiomes(level, chunk, packets);
+    }
+
+    static void broadcastBiomes(ServerLevel level, LevelChunk chunk, NativePacketAccess packets) {
+        List<Connection> targets = packets.borrowConnectionScratch();
+        try {
+            fillChunkViewers(level.getWorld(), chunk.getPos().x(), chunk.getPos().z(), packets, targets);
+            if (!targets.isEmpty()) packets.broadcastPacket(targets, ClientboundChunksBiomesPacket.forChunks(List.of(chunk)));
+        } finally {
+            packets.releaseConnectionScratch(targets);
+        }
     }
 
     static void broadcastFullChunk(ServerLevel level, LevelChunk chunk, NativePacketAccess packets) {

@@ -1,0 +1,20 @@
+name: AetherSky-Warps
+version: '${version}'
+main: com.aether.sky.addon.warps.WarpsPlugin
+api-version: '26.3'
+folia-supported: true
+load: POSTWORLD
+dependencies:
+  server:
+    AetherLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    AetherSky:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    AetherEconomy:
+      load: BEFORE
+      required: false
+      join-classpath: true

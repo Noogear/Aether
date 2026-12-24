@@ -156,10 +156,16 @@ final class AetherEconomyTest {
                 List<EconomyReportService.LedgerRecord> history = ledger.playerHistory(alice, 1, 10).get(5, TimeUnit.SECONDS);
                 assertEquals(1, history.size());
                 assertEquals(-5_000L, history.get(0).deltaMinor());
+                assertEquals(history, ledger.accountHistory(aliceAcc, 1, 10).get(5, TimeUnit.SECONDS));
+                assertEquals(0L, ledger.balanceMinor(AccountId.island(alice), CurrencyId.COINS));
+                assertTrue(ledger.accountHistory(AccountId.island(alice), 1, 10).get(5, TimeUnit.SECONDS).isEmpty());
+                assertTrue(ledger.accountHistory(aliceAcc, Integer.MAX_VALUE, 50).get(5, TimeUnit.SECONDS).isEmpty());
 
                 long supply = ledger.totalSupply(CurrencyId.COINS).get(5, TimeUnit.SECONDS);
                 assertEquals(19_950L, supply);
             }
+            // Daily island settlement IDs can be replayed after a long shutdown.
+            pool.writeTransactionVoid(s -> s.execute("UPDATE aethereco_tx_idempotency SET ts_ms=1"));
         }
 
         // Cold restart verifies lazy LRU loading + durable cross-restart idempotency replay

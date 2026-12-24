@@ -1,0 +1,16 @@
+# All balances use the smallest currency unit. Daily boundaries use UTC.
+capacity: 10000000
+vip-bonus: 5000000
+notify-above: 100000
+daily:
+  owner: 9223372036854775807
+  manager: 200000
+  member: 10000
+  default: 0
+machine-tax-ppm: 50000
+tenant-rent-ppm: 100000
+interest:
+  threshold: 1000000
+  base-ppm: 500
+  excess-ppm: 100
+maintenance: 100

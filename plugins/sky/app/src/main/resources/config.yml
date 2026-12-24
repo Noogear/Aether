@@ -1,0 +1,16 @@
+database:
+  type: sqlite
+  file: sky.db
+  tables: {}
+preload-all: false
+snapshots: 5
+warmup-ticks: 0
+team-chat: true
+time-weather: true
+welcome: true
+costs:
+  reset-minor: 0
+  rescue-minor: 0
+cooldowns:
+  create-seconds: 15
+  reset-seconds: 300

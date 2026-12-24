@@ -34,6 +34,23 @@ public final class CraftEngineHook {
 
     private CraftEngineHook() {}
 
+    /** Actions submitted by CraftEngine to registered land protection providers. */
+    public enum Action { CUSTOM_PLACE, CUSTOM_BREAK, CUSTOM_USE, FURNITURE_PLACE, FURNITURE_BREAK, FURNITURE_USE }
+
+    /** Region-local authorization for custom blocks and furniture. */
+    @FunctionalInterface
+    public interface Guard {
+        boolean allow(Player actor, Location target, Action action);
+    }
+
+    public static Registration protect(Plugin owner, Guard guard) {
+        return SoftPluginBinder.bind(owner, SoftPluginBinder.CRAFT_ENGINE, () -> {
+            Listener listener = new CraftEngineGuardBridge(guard);
+            owner.getServer().getPluginManager().registerEvents(listener, owner);
+            return () -> HandlerList.unregisterAll(listener);
+        }, null);
+    }
+
     /** Registers CraftEngine item/block providers and reload invalidation bound to {@code scope}. */
     public static Registration install(
             Plugin hostPlugin, ItemRegistry items, BlockRegistry blocks, ResourceScope scope

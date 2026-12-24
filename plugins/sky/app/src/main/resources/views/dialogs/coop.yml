@@ -1,0 +1,51 @@
+id: coop
+mode: dialog
+title: '${coop-temporary-access}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  target:
+    type: text
+    display:
+      label: '${coop-online-player}'
+      initial: '{arg.target}'
+      max-length: 32
+  minutes:
+    type: number_range
+    display:
+      label: '${coop-minutes}'
+      initial: '30'
+      start: '5'
+      end: '1440'
+      step: '5'
+  logout:
+    type: boolean
+    display:
+      label: '${coop-revoke-on-logout}'
+      initial: 'true'
+      on-true: 'true'
+      on-false: 'false'
+  role:
+    type: single_option
+    display:
+      label: '${coop-role}'
+      options:
+        - { id: 'coop', display: '${coop-cooperator}', initial: true }
+        - { id: 'member', display: '${coop-member-permissions}' }
+buttons:
+  action_0:
+    display:
+      label: '${coop-grant-access}'
+    actions:
+      - 'player: is coop {input.target} {input.minutes}m {input.logout} {input.role}'
+  choose:
+    display:
+      label: '${invite-find-player}'
+    actions:
+      - 'player: is coopselect'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

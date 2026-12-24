@@ -1,0 +1,50 @@
+id: invite
+mode: container
+title: '${invite-invite-a-player}'
+options:
+  min-click-delay: 150
+layout:
+  - '.........'
+  - '.........'
+  - '.........'
+  - '<##B#S##>'
+icons:
+  '.':
+    source: 'sky:online'
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+  '<':
+    display:
+      material: ARROW
+      name: '${gallery-previous}'
+    actions:
+      all:
+        - 'page: prev'
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'B':
+    display:
+      material: OAK_DOOR
+      name: '${advanced-back}'
+    actions:
+      all:
+        - 'back'
+  'S':
+    display:
+      material: SPYGLASS
+      name: '${invite-find-player}'
+    actions:
+      all:
+        - 'open: filter branch={arg.branch}'
+  '>':
+    display:
+      material: ARROW
+      name: '${gallery-next}'
+    actions:
+      all:
+        - 'page: next'

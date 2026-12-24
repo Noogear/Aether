@@ -1,0 +1,23 @@
+id: confirm
+mode: dialog
+title: '<red>{arg.title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  intro:
+    type: plain_message
+    display:
+      contents: ['{arg.info}']
+      width: 308
+buttons:
+  action_0:
+    display:
+      label: '${confirm-confirm}'
+    actions:
+      - 'player: {arg.action}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

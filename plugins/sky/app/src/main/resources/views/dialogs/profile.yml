@@ -1,0 +1,43 @@
+id: profile
+mode: dialog
+title: '${profile-edit-island-profile}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  name:
+    type: text
+    display:
+      label: '${profile-island-name}'
+      initial: '{arg.name}'
+      max-length: 32
+  description:
+    type: text
+    display:
+      label: '${profile-description}'
+      initial: '{arg.description}'
+      max-length: 100
+  welcome:
+    type: text
+    display:
+      label: '${profile-welcome-message}'
+      initial: '{arg.welcome}'
+      max-length: 80
+  visible:
+    type: boolean
+    display:
+      label: '${perms-open-house}'
+      initial: '{arg.public}'
+      on-true: 'true'
+      on-false: 'false'
+buttons:
+  action_0:
+    display:
+      label: '${profile-save-profile}'
+    actions:
+      - 'player: is profile {input.name}|{input.description}|{input.welcome}|{input.visible}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['close']

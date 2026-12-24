@@ -1,0 +1,21 @@
+package com.aether.engine.scene;
+
+import com.aether.engine.world.ChunkTemplate;
+import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class SceneOverlayKitTest {
+    @Test
+    void enclosedBlocksAreNotRenderedAndLargePreviewsAreBounded() {
+        var builder = ChunkTemplate.builder(3, 3, 3, 0, 0, 0);
+        for (int i = 0; i < 27; i++) builder.set(i % 3, i / 9, (i / 3) % 3, "minecraft:stone");
+        var template = builder.build();
+        int[] face = SceneOverlayKit.surface(template, 100);
+        assertEquals(26, face.length);
+        assertFalse(Arrays.stream(face).anyMatch(i -> i == 13));
+        assertEquals(6, SceneOverlayKit.surface(template, 6).length);
+    }
+}

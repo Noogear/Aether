@@ -1,0 +1,63 @@
+id: permission-editor
+mode: container
+title: '<dark_aqua>{arg.title}'
+options:
+  min-click-delay: 150
+layout:
+  - 'GGGGGGGGG'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '.........'
+  - '<SFXRAAB>'
+icons:
+  'G':
+    source: groups
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+    actions:
+      all: ['filter@flags: category {permission.group}']
+  '.':
+    source: flags
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+  '<':
+    display: { material: ARROW, name: '${gallery-previous}' }
+    actions:
+      all: ['page@flags: prev']
+  'S':
+    display: { material: SPYGLASS, name: '${policy-query}' }
+    actions:
+      all:
+        - 'prompt: query;${policy-query};${policy-input};;32'
+        - 'filter@flags: query {var.query}'
+  'F':
+    display: { material: WRITABLE_BOOK, name: '${policy-overrides}' }
+    actions:
+      all: ['filter@flags: tag mode changed']
+  'X':
+    display: { material: YELLOW_DYE, name: '${policy-conflict}' }
+    actions:
+      all: ['filter@flags: tag mode conflict']
+  'R':
+    display: { material: WATER_BUCKET, name: '${policy-clear}' }
+    actions:
+      all: ['filter@flags: clear']
+  'A':
+    source: tools
+    display: {}
+    icons:
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
+  'B':
+    display: { material: OAK_DOOR, name: '${policy-exit}' }
+    actions:
+      all: ['back']
+  '>':
+    display: { material: ARROW, name: '${gallery-next}' }
+    actions:
+      all: ['page@flags: next']

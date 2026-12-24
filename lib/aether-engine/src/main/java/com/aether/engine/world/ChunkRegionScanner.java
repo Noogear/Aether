@@ -99,6 +99,19 @@ public final class ChunkRegionScanner {
         return total;
     }
 
+    /** Reads raw quart cells in Y, Z, X order on the chunk's owning thread. */
+    public static org.bukkit.block.Biome[] captureBiomes(World world, int chunkX, int chunkZ) {
+        LevelChunk chunk = requireLoadedChunk(world, chunkX, chunkZ);
+        if (chunk == null) throw new IllegalStateException("Chunk unloaded during biome capture");
+        int start = world.getMinHeight() >> 2;
+        var cells = new org.bukkit.block.Biome[(world.getMaxHeight() - world.getMinHeight()) * 4];
+        for (int i = 0; i < cells.length; i++) {
+            var holder = chunk.getNoiseBiome(i & 3, start + (i >> 4), (i >> 2) & 3);
+            cells[i] = org.bukkit.craftbukkit.block.CraftBiome.minecraftHolderToBukkit(holder);
+        }
+        return cells;
+    }
+
     /** Captures a live 3D region (both block states and BlockEntity NBT such as chests/signs) into a {@link ChunkTemplate}. */
     public static ChunkTemplate captureRegion(World world, RegionBox box, int originX, int originY, int originZ) {
         Objects.requireNonNull(world, "world");

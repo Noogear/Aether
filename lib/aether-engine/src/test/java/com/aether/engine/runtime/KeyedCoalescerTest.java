@@ -7,9 +7,22 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class KeyedCoalescerTest {
+    @Test
+    void asyncFlightHoldsKeyThroughCancellationAndReleasesOnFailure() {
+        var gate = new KeyedCoalescer.SingleFlight<String>();
+        var source = new java.util.concurrent.CompletableFuture<Integer>();
+        gate.run("a", () -> source).cancel(false);
+        assertTrue(gate.busy("a"));
+        assertTrue(gate.run("a", () -> source).isCompletedExceptionally());
+        source.completeExceptionally(new IllegalStateException());
+        assertFalse(gate.busy("a"));
+        assertTrue(gate.run("a", () -> { throw new IllegalArgumentException(); }).isCompletedExceptionally());
+        assertFalse(gate.busy("a"));
+    }
 
     @Test
     void leadingModeCoalescesBurstIntoSingleExecutionWithLatestAction() {

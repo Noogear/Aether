@@ -1,0 +1,70 @@
+id: advanced
+mode: container
+title: '${advanced-advanced-permissions}'
+options:
+  min-click-delay: 150
+layout:
+  - '#R#V#E#M#'
+  - '#AN#B#T##'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'A':
+    display:
+      material: NAME_TAG
+      name: '${advanced-assign-role}'
+    actions:
+      all:
+        - 'player: is role'
+  'R':
+    display:
+      material: BOOK
+      name: '${advanced-role-permissions}'
+    actions:
+      all:
+        - 'player: is expert'
+  'V':
+    display:
+      material: SPYGLASS
+      name: '${advanced-visitor-permissions}'
+    actions:
+      all:
+        - 'player: is expert visitor'
+  'E':
+    display:
+      material: GRASS_BLOCK
+      name: '${advanced-environment-rules}'
+    actions:
+      all:
+        - 'player: is expert rule'
+  'M':
+    display:
+      material: PLAYER_HEAD
+      name: '${advanced-member-overrides-right-click-a-head}'
+    actions:
+      all:
+        - 'player: is members team'
+  'N':
+    display:
+      material: WRITABLE_BOOK
+      name: '${advanced-add-role}'
+    actions:
+      all:
+        - 'player: is newrole'
+  'B':
+    display:
+      material: OAK_DOOR
+      name: '${advanced-back}'
+    actions:
+      all:
+        - 'back'
+  'T':
+    display:
+      material: BOOKSHELF
+      name: '${advanced-role-templates}'
+    actions:
+      all:
+        - 'player: is template'

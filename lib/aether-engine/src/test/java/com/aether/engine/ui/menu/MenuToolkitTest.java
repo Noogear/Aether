@@ -37,6 +37,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class MenuToolkitTest {
 
     @Test
+    void backgroundRefreshCannotReplaceConfirmation() {
+        var hub = new ViewNavHub();
+        var viewer = UUID.randomUUID();
+        var editor = new ViewDataSource.PrevSnapshot("sky:editor", "", 1, Map.of(), Map.of());
+        var confirm = new ViewDataSource.PrevSnapshot("sky:confirm", "", 1, Map.of("action", "apply"), Map.of());
+        hub.push(viewer, new ViewNavHub.NavFrame(editor, () -> {}));
+        hub.push(viewer, new ViewNavHub.NavFrame(confirm, () -> {}));
+        hub.updateTop(viewer, new ViewNavHub.NavFrame(editor, () -> {}));
+        assertSame(confirm, hub.topSnapshot(viewer));
+        assertSame(editor, hub.previousSnapshot(viewer));
+        assertTrue(hub.back(viewer));
+        var next = new ViewDataSource.PrevSnapshot("sky:editor", "", 2, Map.of(), Map.of());
+        hub.updateTop(viewer, new ViewNavHub.NavFrame(next, () -> {}));
+        assertSame(next, hub.topSnapshot(viewer));
+    }
+
+    @Test
     void menuNavHubHandlesStackSnapshotsTransitionsDepthCapAndEpoch() {
         ViewNavHub hub = new ViewNavHub();
         UUID pid = UUID.randomUUID();

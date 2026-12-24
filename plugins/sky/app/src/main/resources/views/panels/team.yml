@@ -1,0 +1,81 @@
+id: team
+mode: container
+title: '${people-members-and-visitors}'
+options:
+  min-click-delay: 150
+layout:
+  - '#M#C#V#L#'
+  - '#I#A#K#X#'
+  - '####B####'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'M':
+    display:
+      material: PLAYER_HEAD
+      name: '${people-members}'
+    actions:
+      all:
+        - 'player: is members team'
+  'C':
+    display:
+      material: CLOCK
+      name: '${coop-temporary-access}'
+    actions:
+      all:
+        - 'player: is members coop'
+  'V':
+    display:
+      material: SPYGLASS
+      name: '${people-visitors}'
+    actions:
+      all:
+        - 'player: is members visitors'
+  'L':
+    display:
+      material: BARRIER
+      name: '${people-banned-players}'
+    actions:
+      all:
+        - 'player: is members bans'
+  'I':
+    display:
+      material: PAPER
+      name: '${people-invite}'
+    actions:
+      all:
+        - 'player: is invite'
+  'A':
+    display:
+      material: WRITABLE_BOOK
+      name: '${people-grant-access}'
+    actions:
+      all:
+        - 'player: is coop'
+  'K':
+    display:
+      material: IRON_DOOR
+      name: '${people-visitor-access}'
+      lore: ['${people-left-lock-right-open}']
+    actions:
+      left:
+        - 'player: is lock'
+      right:
+        - 'player: is open'
+  'X':
+    display:
+      material: BELL
+      name: '${people-evacuate-visitors}'
+    actions:
+      all:
+        - 'player: is clearvisitors'
+  'B':
+    display:
+      material: OAK_DOOR
+      name: '${advanced-back}'
+    actions:
+      all:
+        - 'back'

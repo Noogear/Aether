@@ -1,0 +1,31 @@
+name: AetherSky
+version: '${version}'
+main: com.aether.sky.app.AetherSkyPlugin
+api-version: '26.3'
+folia-supported: true
+load: STARTUP
+dependencies:
+  server:
+    AetherLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    AetherEconomy:
+      load: OMIT
+      required: false
+      join-classpath: true
+permissions:
+  aethersky.use:
+    default: true
+  aethersky.admin:
+    default: op
+  aethersky.fly:
+    default: op
+  aethersky.bypass:
+    default: op
+  aethersky.spy:
+    default: op
+  aethersky.rollback:
+    default: op
+  aethersky.snapshot:
+    default: true

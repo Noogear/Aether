@@ -1,0 +1,55 @@
+id: treasury
+mode: dialog
+title: '${treasury-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  summary:
+    type: plain_message
+    display:
+      contents: ['${treasury-summary}']
+      width: 310
+inputs:
+  amount:
+    type: text
+    display:
+      label: '${treasury-amount}'
+      initial: '100'
+      max-length: 18
+buttons:
+  deposit:
+    display:
+      label: '${treasury-btn-deposit}'
+    actions:
+      - 'player: is bank deposit {input.amount}'
+  withdraw:
+    display:
+      label: '${treasury-btn-withdraw}'
+    actions:
+      - 'player: is bank withdraw {input.amount}'
+  half:
+    display:
+      label: '${treasury-btn-half}'
+    actions:
+      - 'player: is bank deposit half'
+  all:
+    display:
+      label: '${treasury-btn-all}'
+    actions:
+      - 'player: is bank withdraw half'
+  history:
+    display:
+      label: '${treasury-btn-history}'
+    actions:
+      - 'player: is bank history'
+  share:
+    display:
+      label: '${treasury-btn-share}'
+    actions:
+      - 'player: is bank share'
+exit-action:
+  display:
+    label: '${treasury-cancel}'
+  actions: ['close']

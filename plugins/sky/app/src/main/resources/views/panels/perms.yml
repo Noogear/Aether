@@ -1,0 +1,71 @@
+id: perms
+mode: container
+title: '${perms-security-presets}'
+options:
+  min-click-delay: 150
+layout:
+  - '#########'
+  - '#P#T#M#F#'
+  - '##A#B#O##'
+icons:
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+  'P':
+    display:
+      material: IRON_DOOR
+      name: '${perms-private-fortress}'
+      lore: ['${perms-members-and-invited-collaborators-only}']
+    actions:
+      all:
+        - 'player: is preset private'
+  'T':
+    display:
+      material: OAK_DOOR
+      name: '${perms-open-house}'
+      lore: ['${perms-visitors-may-open-doors-no-breaking-bl}']
+    actions:
+      all:
+        - 'player: is preset tour'
+  'M':
+    display:
+      material: EMERALD
+      name: '${perms-market}'
+      lore: ['${perms-allow-trade-and-warp-signs-protect-bui}']
+    actions:
+      all:
+        - 'player: is preset market'
+  'F':
+    display:
+      material: BRICKS
+      name: '${perms-shared-building}'
+      lore: ['${perms-visitors-can-build-no-explosions-or-tr}']
+    actions:
+      all:
+        - 'player: is preset friends'
+  'A':
+    display:
+      material: COMPARATOR
+      name: '${perms-advanced-settings}'
+    actions:
+      all:
+        - 'player: is advanced'
+  'B':
+    display:
+      material: OAK_DOOR
+      name: '${advanced-back}'
+    actions:
+      all:
+        - 'back'
+  'O':
+    display:
+      material: TRIPWIRE_HOOK
+      name: '${perms-visitor-lock}'
+      lore: ['${perms-left-lock-right-open}']
+    actions:
+      left:
+        - 'player: is lock'
+      right:
+        - 'player: is open'

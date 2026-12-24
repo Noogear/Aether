@@ -81,6 +81,9 @@ final class EconomyMigrations {
             )),
             new SchemaMigration(2, "ledger_flush_receipt", List.of(
                     "CREATE TABLE aethereco_flush (slot INTEGER PRIMARY KEY, token TEXT NOT NULL)"
+            )),
+            new SchemaMigration(3, "receipt_preload_order", List.of(
+                    "CREATE INDEX IF NOT EXISTS idx_eco_receipts_ts ON aethereco_tx_idempotency (ts_ms DESC)"
             ))
     );
 
