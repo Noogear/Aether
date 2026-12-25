@@ -1,10 +1,11 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
+import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.particle.ParticleFx;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.protocol.ProtocolPipeline;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
@@ -116,11 +117,11 @@ final class SceneMountAndEffectsTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("mount-fx-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             // 3-node pet composition: [0]=Mob, [1]=Mounted Nametag, [2]=Detached Hitbox
             SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.FOX, null);

@@ -1,9 +1,10 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.protocol.ProtocolPipeline;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.scene.ActorAppearance.ArmorStandRig;
 import com.aether.engine.scene.ActorAppearance.MannequinStyle;
 import com.aether.engine.scene.ActorAppearance.MobProfile;
@@ -338,11 +339,11 @@ final class SceneActorAndActionTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("head-yaw-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             SceneSpec.MannequinNode npc = new SceneSpec.MannequinNode(
                     SceneSpec.ZERO_VEC, null, MannequinStyle.DEFAULT, Map.of(), null
             );
@@ -465,11 +466,11 @@ final class SceneActorAndActionTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("actor-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             ItemStack sword = CraftItemStack.asBukkitMirror(
                     new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND_SWORD), 1, DataComponentPatch.EMPTY)
             );

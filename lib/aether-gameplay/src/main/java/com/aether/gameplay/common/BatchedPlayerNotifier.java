@@ -3,6 +3,9 @@ package com.aether.gameplay.common;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -109,6 +112,18 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
         if (prev != null) {
             prev.close();
         }
+    }
+
+    /** Subscribes quit cleanup onto {@link SessionRegistry}. */
+    public Registration bindSessions(SessionRegistry sessions, com.aether.core.kernel.ResourceScope scope, boolean deliverPending) {
+        Objects.requireNonNull(sessions, "sessions");
+        Objects.requireNonNull(scope, "scope");
+        return sessions.addListener(new SessionListener() {
+            @Override
+            public void onQuit(AetherSession session) {
+                onPlayerQuit(session.playerId(), deliverPending);
+            }
+        }, scope);
     }
 
     /** Drains all currently pending player summaries and delivers non-null formatted messages. */

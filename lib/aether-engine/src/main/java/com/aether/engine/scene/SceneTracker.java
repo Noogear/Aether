@@ -8,6 +8,9 @@ import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.ChunkBucketGrid;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -37,16 +40,24 @@ final class SceneTracker implements PlayerPacketObserver {
 
     private final SceneDelivery delivery;
     private final SpatialTrackAccess spatial;
+    private final SessionRegistry sessions;
+    private final SessionKey<ViewerVisibility> viewerKey;
     private final ShardedEventLoopGroup loops;
     private final ChunkBucketGrid<ManagedScene> grid = new ChunkBucketGrid<>();
     private final Map<UUID, Set<ManagedScene>> longRangeScenes = new ConcurrentHashMap<>();
     private final Map<UUID, SceneRadiusHistogram> worldRadii = new ConcurrentHashMap<>();
-    private final Map<UUID, ViewerVisibility> viewerStates = new ConcurrentHashMap<>();
 
-    SceneTracker(SceneDelivery delivery, SpatialTrackAccess spatial) {
+    SceneTracker(SceneDelivery delivery, SpatialTrackAccess spatial, SessionRegistry sessions) {
         this.delivery = delivery;
         this.spatial = spatial;
+        this.sessions = sessions;
         this.loops = spatial.eventLoops();
+        this.viewerKey = sessions.keys().register(
+                "aether:scene_viewer",
+                _ -> new ViewerVisibility(),
+                this::detachVisibilityState,
+                false
+        );
     }
 
     void addScene(ManagedScene scene) {
@@ -89,21 +100,24 @@ final class SceneTracker implements PlayerPacketObserver {
         UUID id = entry.playerId();
         ViewerVisibility state = viewerState(id);
         state.visibleScenes.put(scene, entry);
-        if (viewerStates.get(id) == state && spatial.playerOf(id) == entry.player()) return true;
+        if (currentViewerState(id) == state && spatial.playerOf(id) == entry.player()) return true;
         state.visibleScenes.remove(scene, entry);
         scene.viewers().remove(id, entry);
-        if (!spatial.isTracked(id)) viewerStates.remove(id, state);
+        if (!spatial.isTracked(id)) removeViewerState(id, state);
         return false;
     }
 
     void unrecordVisibleScene(ManagedScene.ViewerEntry entry, ManagedScene scene) {
-        ViewerVisibility state = viewerStates.get(entry.playerId());
+        ViewerVisibility state = currentViewerState(entry.playerId());
         if (state != null) state.visibleScenes.remove(scene, entry);
     }
 
     void clear() {
-        for (ViewerVisibility state : viewerStates.values()) state.visibleScenes.clear();
-        viewerStates.clear();
+        for (AetherSession session : sessions.onlineSnapshot()) {
+            ViewerVisibility state = session.remove(viewerKey);
+            if (state != null) state.visibleScenes.clear();
+        }
+        sessions.keys().unregister(viewerKey);
         grid.clear();
         longRangeScenes.clear();
         worldRadii.clear();
@@ -118,16 +132,16 @@ final class SceneTracker implements PlayerPacketObserver {
         if (scenes == null || scenes.isEmpty()) return;
         ViewerVisibility state = viewerState(playerId);
         loops.executeFor(playerId, () -> {
-            if (viewerStates.get(playerId) == state) handleChunkSent(playerId, state, wid, scenes);
+            if (currentViewerState(playerId) == state) handleChunkSent(playerId, state, wid, scenes);
         });
     }
     @Override public void onPlayerChunkForgotten(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {
         long key = PackedPos.packChunk(cx, cz);
         Set<ManagedScene> scenes = grid.bucketSet(wid, key);
         if (scenes == null || scenes.isEmpty()) return;
-        ViewerVisibility state = viewerStates.get(playerId);
+        ViewerVisibility state = currentViewerState(playerId);
         if (state != null) loops.executeFor(playerId, () -> {
-            if (viewerStates.get(playerId) == state) handleChunkForgotten(playerId, state, wid, scenes);
+            if (currentViewerState(playerId) == state) handleChunkForgotten(playerId, state, wid, scenes);
         });
     }
     @Override public void onPlayerPosition(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
@@ -144,8 +158,16 @@ final class SceneTracker implements PlayerPacketObserver {
         }
     }
     @Override public void onPlayerDisconnected(UUID playerId) {
-        ViewerVisibility removed = viewerStates.remove(playerId);
-        if (removed != null) loops.executeFor(playerId, () -> detachAllVisible(playerId, removed));
+        AetherSession session = sessions.find(playerId);
+        ViewerVisibility removed = session != null ? session.remove(viewerKey) : null;
+        if (removed != null) detachVisibilityState(removed);
+    }
+
+    private void detachVisibilityState(ViewerVisibility state) {
+        UUID ownerId = state.ownerId;
+        if (ownerId != null && !state.visibleScenes.isEmpty()) {
+            loops.executeFor(ownerId, () -> detachAllVisible(ownerId, state));
+        }
     }
 
     private void detachAllVisible(UUID playerId, ViewerVisibility state) {
@@ -181,7 +203,7 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     private void reconcilePlayerPosition(UUID playerId, ViewerVisibility state) {
-        if (viewerStates.get(playerId) != state) return;
+        if (currentViewerState(playerId) != state) return;
         UUID worldId = spatial.worldIdOf(playerId);
         Player player = spatial.playerOf(playerId);
         if (worldId == null || player == null) return;
@@ -296,7 +318,7 @@ final class SceneTracker implements PlayerPacketObserver {
         synchronized (state.pending) {
             batch = state.pending.remove(shard);
         }
-        if (viewerStates.get(id) != state) return;
+        if (currentViewerState(id) != state) return;
         Player player = spatial.playerOf(id);
         UUID world = spatial.worldIdOf(id);
         if (player == null || world == null) return;
@@ -317,7 +339,7 @@ final class SceneTracker implements PlayerPacketObserver {
 
     private void finishBatch(UUID id, ViewerVisibility state, Map<ManagedScene, Boolean> batch,
                              Player player, @Nullable Connection conn, @Nullable IntArrayList removed) {
-        if (viewerStates.get(id) != state) return;
+        if (currentViewerState(id) != state) return;
         if (removed != null) delivery.sendSingle(player, conn, new ClientboundRemoveEntitiesPacket(removed));
         for (var scene : batch.keySet()) claimOnOwnerShard(scene, id, state);
     }
@@ -330,7 +352,7 @@ final class SceneTracker implements PlayerPacketObserver {
         var added = scene.tryAddViewer(playerId, player, conn, true);
         if (added == null) return;
         state.visibleScenes.put(scene, added);
-        if (viewerStates.get(playerId) != state || !spatial.isTracked(playerId)) {
+        if (currentViewerState(playerId) != state || !spatial.isTracked(playerId)) {
             scene.viewers().remove(playerId, added);
             state.visibleScenes.remove(scene, added);
             return;
@@ -359,7 +381,27 @@ final class SceneTracker implements PlayerPacketObserver {
         }
     }
 
-    private ViewerVisibility viewerState(UUID playerId) { return viewerStates.computeIfAbsent(playerId, ignored -> new ViewerVisibility()); }
+    private @Nullable ViewerVisibility currentViewerState(UUID playerId) {
+        AetherSession session = sessions.find(playerId);
+        return session != null ? session.get(viewerKey) : null;
+    }
+
+    private void removeViewerState(UUID playerId, ViewerVisibility expected) {
+        AetherSession session = sessions.find(playerId);
+        if (session != null) {
+            session.update(viewerKey, cur -> cur == expected ? null : cur);
+        }
+    }
+
+    private ViewerVisibility viewerState(UUID playerId) {
+        AetherSession session = sessions.find(playerId);
+        if (session == null) {
+            session = sessions.attachSynthetic(playerId, spatial.worldIdOf(playerId));
+        }
+        ViewerVisibility state = session.getOrCreate(viewerKey);
+        state.ownerId = playerId;
+        return state;
+    }
 
     private int scanChunkRadiusFor(UUID worldId) {
         SceneRadiusHistogram h = worldRadii.get(worldId);
@@ -367,6 +409,7 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     private static final class ViewerVisibility {
+        volatile @Nullable UUID ownerId;
         final Map<ManagedScene, ManagedScene.ViewerEntry> visibleScenes = new ConcurrentHashMap<>();
         final Map<ShardedEventLoop, Map<ManagedScene, Boolean>> pending = new IdentityHashMap<>(2);
         final AtomicBoolean reconcilePending = new AtomicBoolean(false);

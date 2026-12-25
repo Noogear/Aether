@@ -7,7 +7,11 @@ import com.aether.core.db.DatabasePool;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.MessageCatalog;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.EconomyLedgerService;
@@ -15,12 +19,11 @@ import com.aether.gameplay.economy.EconomyReportService;
 import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
 import net.kyori.adventure.key.Key;
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
@@ -71,11 +74,33 @@ public final class AetherEconomyPlugin extends AetherPlugin {
 
             scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPendingAsync);
             registerCommands(config, ledger, messages);
+            attachSessionLifecycle(ctx.scope());
 
             getSLF4JLogger().info("AetherEconomy {} enabled ({} currencies, primary={})",
                     getPluginMeta().getVersion(),
                     config.get().currencies().all().size(),
                     config.get().currencies().primaryVault().id().code());
+        }
+
+        private void attachSessionLifecycle(ResourceScope scope) {
+            get(SessionRegistry.class).addListener(new SessionListener() {
+                @Override
+                public void onJoin(AetherSession session, Player player) {
+                    MemoryBackedLedger active = ledger;
+                    BackgroundIoExecutor lane = dbIo;
+                    if (active != null && lane != null && !active.isOnlineLoaded(session.playerId())) {
+                        active.attachIfAbsent(session.playerId(), player.getName(), lane);
+                    }
+                }
+
+                @Override
+                public void onQuit(AetherSession session) {
+                    MemoryBackedLedger active = ledger;
+                    if (active != null) {
+                        active.onPlayerQuit(session.playerId());
+                    }
+                }
+            }, scope);
         }
 
         private void registerCommands(
@@ -111,25 +136,6 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             MemoryBackedLedger active = this.ledger;
             if (active != null && event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
                 active.onPlayerJoin(event.getUniqueId(), event.getName());
-            }
-        }
-
-        @EventHandler(priority = EventPriority.MONITOR)
-        public void onPlayerJoin(PlayerJoinEvent event) {
-            MemoryBackedLedger active = this.ledger;
-            BackgroundIoExecutor lane = this.dbIo;
-            if (active != null && lane != null && !active.isOnlineLoaded(event.getPlayer().getUniqueId())) {
-                UUID id = event.getPlayer().getUniqueId();
-                String name = event.getPlayer().getName();
-                active.attachIfAbsent(id, name, lane);
-            }
-        }
-
-        @EventHandler(priority = EventPriority.MONITOR)
-        public void onPlayerQuit(PlayerQuitEvent event) {
-            MemoryBackedLedger active = this.ledger;
-            if (active != null) {
-                active.onPlayerQuit(event.getPlayer().getUniqueId());
             }
         }
 

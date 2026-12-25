@@ -2,10 +2,13 @@ package com.aether.sky.app;
 
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.KeyedCoalescer;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialListener;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.spatial.PlayerSpatialSnapshot;
-import com.aether.engine.spatial.SpatialProbe;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.world.BorderService;
 import com.aether.gameplay.common.CooldownStore;
@@ -13,12 +16,9 @@ import com.aether.gameplay.permission.PermissionService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
-import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.title.Title;
-import org.bukkit.GameMode;
 import org.bukkit.Location;
-import org.bukkit.WeatherType;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.util.NumberConversions;
@@ -26,52 +26,33 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageEvent;
-import org.bukkit.event.player.PlayerChangedWorldEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
-import org.bukkit.potion.PotionEffect;
-import org.bukkit.potion.PotionEffectType;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 final class SkyPresence implements Listener, PlayerSpatialListener {
-    private static final class PresenceState {
-        @Nullable UUID borderIsland;
-        int borderSize;
-        @Nullable String borderColor;
-        boolean flight;
-        boolean climate;
-        @Nullable String timeMode;
-        @Nullable String weatherMode;
-    }
-
-    private static final Key FLIGHT_HUD = Key.key("aethersky", "flight");
     private final SkyRuntime sky;
+    private final SessionRegistry sessions;
     private final BorderService borders;
     private final PermissionService permissions;
     private final CooldownStore cooldowns;
     private final HudArbitrator hud;
-    private final Map<UUID, Player> online = new ConcurrentHashMap<>();
-    private final Map<UUID, PresenceState> states = new ConcurrentHashMap<>();
-    private final Set<UUID> loadingPos = ConcurrentHashMap.newKeySet();
+    private SessionKey<SkyPresenceState> stateKey;
     private final KeyedCoalescer.SingleFlight<UUID> rescuing = new KeyedCoalescer.SingleFlight<>();
     private final KeyedCoalescer.SingleFlight<UUID> portaling = new KeyedCoalescer.SingleFlight<>();
 
     SkyPresence(SkyRuntime sky) {
         this.sky = sky;
+        this.sessions = sky.plugin.get(SessionRegistry.class);
         borders = sky.plugin.get(BorderService.class);
         permissions = sky.plugin.get(PermissionService.class);
         cooldowns = sky.plugin.get(CooldownStore.class);
@@ -79,24 +60,51 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
     }
 
     void install(ResourceScope scope) {
+        stateKey = sessions.keys().register("aethersky:presence", ignored -> new SkyPresenceState(), this::detachState, false, scope);
+        sessions.addListener(new SessionListener() {
+            @Override
+            public void onJoin(AetherSession session, Player player) {
+                session.getOrCreate(stateKey).player = player;
+                if (sky.players != null) sky.players.joined(player);
+                sky.plugin.scheduler().deferOnEntity(player, () -> arrived(player), null);
+            }
+
+            @Override
+            public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID previousWorldId, UUID newWorldId) {
+                SkyPresenceState st = session.get(stateKey);
+                if (st != null) st.borderIsland = null;
+                sky.plugin.scheduler().deferOnEntity(player, () -> update(player, true), null);
+            }
+
+            @Override
+            public void onQuit(AetherSession session) {
+                if (sky.ready()) sky.repo.directory.track(session.playerId(), null);
+            }
+        }, scope);
         sky.plugin.registerListener(this);
         scope.own(sky.plugin.get(PlayerSpatialService.class).addListener(this));
         scope.own(permissions.onUserChanged(this::refreshPlayer));
-        scope.onClose(() -> {
-            online.values().forEach(p -> sky.plugin.scheduler().runOnEntity(p, () -> leave(p), null));
-            online.clear();
-            states.clear();
-        });
     }
 
-    Collection<Player> players() { return Collections.unmodifiableCollection(online.values()); }
+    private void detachState(SkyPresenceState st) {
+        Player player = st.player;
+        st.player = null;
+        st.loadingPos.set(false);
+        if (player == null) return;
+        if (org.bukkit.Bukkit.isOwnedByCurrentRegion(player)) {
+            st.leave(sky, borders, hud, player);
+        } else {
+            sky.plugin.scheduler().runOnEntity(player, () -> st.leave(sky, borders, hud, player), null);
+        }
+    }
 
-    @EventHandler
-    public void join(PlayerJoinEvent e) {
-        Player player = e.getPlayer();
-        online.put(player.getUniqueId(), player);
-        if (sky.players != null) sky.players.joined(player);
-        sky.plugin.scheduler().deferOnEntity(player, () -> arrived(player), null);
+    Collection<Player> players() {
+        List<Player> out = new ArrayList<>();
+        for (AetherSession s : sessions.onlineSnapshot()) {
+            Player p = s.bukkitPlayer();
+            if (p != null) out.add(p);
+        }
+        return Collections.unmodifiableList(out);
     }
 
     void arrived(Player player) {
@@ -116,25 +124,6 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         update(player, true);
     }
 
-    @EventHandler(priority = EventPriority.LOW)
-    public void quit(PlayerQuitEvent event) {
-        Player player = event.getPlayer();
-        UUID id = player.getUniqueId();
-        leave(player);
-        online.remove(id);
-        states.remove(id);
-        loadingPos.remove(id);
-        if (sky.ready()) sky.repo.directory.track(id, null);
-    }
-
-    @EventHandler
-    public void world(PlayerChangedWorldEvent event) {
-        Player player = event.getPlayer();
-        PresenceState st = states.get(player.getUniqueId());
-        if (st != null) st.borderIsland = null;
-        sky.plugin.scheduler().deferOnEntity(player, () -> update(player, true), null);
-    }
-
     @Override
     public void onPositionChanged(PlayerSpatialSnapshot snapshot) {
         if (!sky.ready()) return;
@@ -151,7 +140,8 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
     }
 
     private void refreshPlayer(UUID id) {
-        Player player = online.get(id);
+        AetherSession s = sessions.find(id);
+        Player player = s == null ? null : s.bukkitPlayer();
         if (player != null) sky.plugin.scheduler().runOnEntity(player, () -> update(player, true), null);
     }
 
@@ -180,9 +170,10 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         }
         IslandData data = (IslandData) entry.hot;
         if (data == null) {
-            if (loadingPos.add(id)) {
+            SkyPresenceState st = state(id);
+            if (st != null && st.loadingPos.compareAndSet(false, true)) {
                 sky.repo.load(entry.id).whenComplete((d, ex) -> {
-                    loadingPos.remove(id);
+                    st.loadingPos.set(false);
                     if (ex == null) refreshPlayer(id);
                 });
             }
@@ -206,57 +197,26 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         }
     }
 
-    private PresenceState state(UUID id) {
-        return states.computeIfAbsent(id, ignored -> new PresenceState());
+    private @Nullable SkyPresenceState state(UUID id) {
+        AetherSession s = sessions.find(id);
+        return s == null ? null : s.getOrCreate(stateKey);
     }
 
     private void apply(Player player, IslandData d) {
         var prefs = sky.players.current(player).prefs();
-        PresenceState st = state(player.getUniqueId());
-        var a = d.area;
-        String border = prefs.border();
-        if ("off".equals(border)) {
-            if (st.borderIsland != null) {
-                st.borderIsland = null;
-                borders.clear(player);
-            }
-        } else if (!d.id.equals(st.borderIsland) || st.borderSize != a.sizeChunks() || !border.equals(st.borderColor)) {
-            st.borderIsland = d.id;
-            st.borderSize = a.sizeChunks();
-            st.borderColor = border;
-            borders.show(player, a.centerX(), a.centerZ(), a.diameter(),
-                    BorderService.Color.valueOf(border.toUpperCase(Locale.ROOT)), 2, 5);
-        }
+        SkyPresenceState st = state(player.getUniqueId());
+        if (st == null) return;
+        st.applyBorder(borders, player, d, prefs.border());
         if (prefs.flight() && canFly(player, d)) {
             if (!player.getAllowFlight()) {
                 st.flight = true;
                 player.setAllowFlight(true);
-                if (isAirborne(player)) player.setFlying(true);
+                if (SkyPresenceState.isAirborne(player)) player.setFlying(true);
             }
-        } else stopFlight(player);
-        if (sky.config.weather()) climate(player, st, d);
-    }
-
-    private void climate(Player player, PresenceState st, IslandData data) {
-        st.climate = true;
-        String timeMode = data.meta.getOrDefault("time", "auto");
-        if (!timeMode.equals(st.timeMode)) {
-            st.timeMode = timeMode;
-            switch (timeMode) {
-                case "day" -> player.setPlayerTime(6000, false);
-                case "night" -> player.setPlayerTime(18000, false);
-                default -> player.resetPlayerTime();
-            }
+        } else {
+            st.stopFlight(sky, hud, player);
         }
-        String weatherMode = data.meta.getOrDefault("weather", "auto");
-        if (!weatherMode.equals(st.weatherMode)) {
-            st.weatherMode = weatherMode;
-            switch (weatherMode) {
-                case "clear" -> player.setPlayerWeather(WeatherType.CLEAR);
-                case "rain" -> player.setPlayerWeather(WeatherType.DOWNFALL);
-                default -> player.resetPlayerWeather();
-            }
-        }
+        if (sky.config.weather()) st.applyClimate(player, d);
     }
 
     boolean canFly(Player player, IslandData data) {
@@ -265,42 +225,10 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         return permitted && sky.cap(data.view(), "island_fly", 1) > 0;
     }
 
-    private static boolean isAirborne(Player player) {
-        return SpatialProbe.probePassability(player.getWorld(), NumberConversions.floor(player.getX()),
-                NumberConversions.floor(player.getY() - 0.25), NumberConversions.floor(player.getZ()))
-                == SpatialProbe.BlockPassability.PASSABLE;
-    }
-
     private void leave(Player player) {
-        PresenceState st = states.get(player.getUniqueId());
-        if (st == null) return;
-        stopFlight(player);
-        if (st.borderIsland != null) {
-            st.borderIsland = null;
-            borders.clear(player);
-        }
-        if (st.climate) {
-            st.climate = false;
-            st.timeMode = null;
-            st.weatherMode = null;
-            player.resetPlayerTime();
-            player.resetPlayerWeather();
-        }
-    }
-
-    private void stopFlight(Player player) {
-        PresenceState st = states.get(player.getUniqueId());
-        if (st == null || !st.flight) return;
-        st.flight = false;
-        if (player.getGameMode() == GameMode.CREATIVE || player.getGameMode() == GameMode.SPECTATOR) return;
-        boolean airborne = player.isFlying() || isAirborne(player);
-        player.setFlying(false);
-        player.setAllowFlight(false);
-        if (airborne) {
-            player.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 80, 0, true, false));
-            sky.teleports.protectFall(player);
-            hud.setActionBar(player.getUniqueId(), FLIGHT_HUD, 65, sky.message(player, "flight"), 3000L);
-        }
+        AetherSession s = sessions.find(player.getUniqueId());
+        SkyPresenceState st = s == null ? null : s.get(stateKey);
+        if (st != null) st.leave(sky, borders, hud, player);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -338,7 +266,8 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
     CompletableFuture<Void> evictAll(UUID island) {
         var futures = new ArrayList<CompletableFuture<Void>>();
         for (UUID id : sky.repo.directory.onlinePlayersOnIsland(island)) {
-            Player player = online.get(id);
+            AetherSession s = sessions.find(id);
+            Player player = s == null ? null : s.bukkitPlayer();
             if (player != null) futures.add(evict(player, island));
         }
         return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));

@@ -9,12 +9,11 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerHideEntityEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerShowEntityEvent;
 
 /**
  * Package-private Bukkit event adapter updating {@link PlayerVisibilityService} snapshots.
+ * Join and quit lifecycle events are handled exclusively via {@code SessionRegistry}.
  */
 final class PlayerVisibilityListener implements Listener {
 
@@ -24,13 +23,6 @@ final class PlayerVisibilityListener implements Listener {
 
     PlayerVisibilityListener(PlayerVisibilityService service) {
         this.service = service;
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerJoin(PlayerJoinEvent event) {
-        Player joiner = event.getPlayer();
-        service.syncFromEntityThread(joiner);
-        service.reconcileViewerAgainstVanished(joiner);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -60,10 +52,5 @@ final class PlayerVisibilityListener implements Listener {
                 && INVISIBILITY_EFFECT_KEY.equals(event.getModifiedType().key())) {
             service.setInvisible(player.getUniqueId(), event.getNewEffect() != null);
         }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerQuit(PlayerQuitEvent event) {
-        service.forgetPlayer(event.getPlayer().getUniqueId());
     }
 }

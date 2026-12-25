@@ -1,11 +1,10 @@
 package com.aether.gameplay.player;
 
+import com.aether.engine.session.SessionRegistry;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerHideEntityEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerShowEntityEvent;
 import org.junit.jupiter.api.Test;
 
@@ -44,7 +43,8 @@ final class PlayerVisibilityServiceTest {
 
         List<UUID> notifications = new ArrayList<>();
 
-        try (PlayerVisibilityService service = new PlayerVisibilityService()) {
+        SessionRegistry sessions = SessionRegistry.forStandalone();
+        try (PlayerVisibilityService service = new PlayerVisibilityService(null, sessions)) {
             PlayerVisibilityListener listener = new PlayerVisibilityListener(service);
             var reg = service.onVisibilityChanged(notifications::add);
 
@@ -78,7 +78,7 @@ final class PlayerVisibilityServiceTest {
             // 3. New player joining while owner is already vanished gets auto-reconciled against vanishedPlayers
             UUID lateJoinerId = UUID.randomUUID();
             Player lateJoiner = stubPlayer(lateJoinerId, new AtomicBoolean(false), new AtomicBoolean(false), new AtomicReference<>(GameMode.SURVIVAL), Set.of(ownerId));
-            listener.onPlayerJoin(new PlayerJoinEvent(lateJoiner, net.kyori.adventure.text.Component.empty()));
+            sessions.attachPlayer(lateJoiner);
             assertFalse(service.canSeeAsync(lateJoinerId, ownerId));
 
             // 4. Owner leaves vanish -> PlayerShowEntityEvent restores visibility and clears vanished flag
@@ -111,13 +111,13 @@ final class PlayerVisibilityServiceTest {
             assertTrue(invisAwareFilter.test(owner));
 
             // 6. Reverse-indexed quit cleanup removes owner from lateJoiner's hiddenTargets in O(k)
-            listener.onPlayerQuit(new PlayerQuitEvent(owner, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
+            sessions.detachPlayer(ownerId);
             assertFalse(service.isVanishedAsync(ownerId));
             assertFalse(service.isSpectatorAsync(ownerId));
             assertTrue(service.canSeeAsync(lateJoinerId, ownerId));
 
             // 7. After all hides clear, activeHiddenPairs fast-path reports full visibility
-            listener.onPlayerQuit(new PlayerQuitEvent(normalViewer, net.kyori.adventure.text.Component.empty(), PlayerQuitEvent.QuitReason.DISCONNECTED));
+            sessions.detachPlayer(normalViewerId);
             assertTrue(service.canSeeAsync(normalViewerId, staffViewerId));
 
             int beforeUnreg = notifications.size();

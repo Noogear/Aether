@@ -2,9 +2,10 @@ package com.aether.engine.scene;
 
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.protocol.ProtocolPipeline;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.spatial.SpatialProbe;
 import net.kyori.adventure.text.Component;
@@ -71,11 +72,11 @@ final class SceneAsyncAndVisibilityTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("async-scene-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null)) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             long topo0 = spatial.topologyVersion();
             obs.onPlayerChunkSent(ownerId, owner, null, worldId, 0, 0);
@@ -152,11 +153,11 @@ final class SceneAsyncAndVisibilityTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("node-vis-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(viewerAId, viewerA, null, worldId, 0, 0);
             obs.onPlayerPosition(viewerAId, viewerA, null, worldId, 8.0, 64.0, 8.0);
 
@@ -286,7 +287,7 @@ final class SceneAsyncAndVisibilityTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("cross-shard-test", 4, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
@@ -296,7 +297,7 @@ final class SceneAsyncAndVisibilityTest {
             UUID viewerId = UUID.randomUUID();
             while (loops.shardFor(viewerId) == ownerShard) viewerId = UUID.randomUUID();
             Player viewer = stubPlayer(viewerId, world);
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             // Spawn scene on ownerShard -> automatically pinned to ownerShard
             AtomicReference<SceneHandle> handleRef = new AtomicReference<>();

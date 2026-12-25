@@ -2,12 +2,13 @@ package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.ExternalMountAccess;
+import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.PacketTransport;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.protocol.ProtocolPipeline;
 import com.aether.engine.protocol.VirtualInteraction;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -50,7 +51,8 @@ public final class SceneEngine implements AutoCloseable {
     private static final int VIRTUAL_ID_MASK = 0x1FFF_FFFF;
 
     private final SceneDelivery delivery;
-    private final ProtocolIngress ingress;
+    private final ProtocolPipeline ingress;
+    private final SessionRegistry sessions;
     private final ExternalMountAccess externalMounts;
     private final SpatialTrackAccess spatial;
     /** Defers the first viewer scan until the caller installs the final visibility filter. */
@@ -62,13 +64,13 @@ public final class SceneEngine implements AutoCloseable {
     private final Set<ManagedScene> activeScenes = ConcurrentHashMap.newKeySet();
     private final LifecycleListener lifecycleListener = new LifecycleListener();
 
-    public SceneEngine(PacketTransport transport, ProtocolIngress ingress, PlayerSpatialService spatialService) {
+    public SceneEngine(PacketTransport transport, ProtocolPipeline pipeline, PlayerSpatialService spatialService) {
         this(
                 new SceneDelivery.Native(
                         Objects.requireNonNull(transport, "transport"),
-                        EngineInternals.packetsOf(transport)
+                        transport.sessions().requireCapability(NativePacketAccess.class)
                 ),
-                ingress,
+                pipeline,
                 spatialService,
                 null
         );
@@ -76,15 +78,16 @@ public final class SceneEngine implements AutoCloseable {
 
     SceneEngine(
             SceneDelivery delivery,
-            ProtocolIngress ingress,
+            ProtocolPipeline pipeline,
             PlayerSpatialService spatialService,
             @Nullable ToIntFunction<World> entityIdAllocator
     ) {
         this.delivery = Objects.requireNonNull(delivery, "delivery");
-        this.ingress = Objects.requireNonNull(ingress, "ingress");
-        this.externalMounts = EngineInternals.externalMountsOf(ingress);
-        this.spatial = EngineInternals.spatialOf(Objects.requireNonNull(spatialService, "spatialService"));
-        this.tracker = new SceneTracker(this.delivery, this.spatial);
+        this.ingress = Objects.requireNonNull(pipeline, "pipeline");
+        this.sessions = pipeline.sessions();
+        this.externalMounts = this.sessions.requireCapability(ExternalMountAccess.class);
+        this.spatial = this.sessions.requireCapability(SpatialTrackAccess.class);
+        this.tracker = new SceneTracker(this.delivery, this.spatial, this.sessions);
         this.entityIdAllocator = entityIdAllocator != null ? entityIdAllocator : this::allocateLockFreeEntityId;
         this.spatial.addInternalObserver(this.tracker);
     }
@@ -185,7 +188,7 @@ public final class SceneEngine implements AutoCloseable {
     }
 
     SceneDelivery delivery() { return delivery; }
-    ProtocolIngress ingress() { return ingress; }
+    ProtocolPipeline ingress() { return ingress; }
     ExternalMountAccess externalMounts() { return externalMounts; }
 
     void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) {

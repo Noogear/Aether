@@ -11,6 +11,9 @@ import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.runtime.AetherServiceHub;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
@@ -33,7 +36,6 @@ import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
@@ -75,6 +77,13 @@ public final class BankPlugin extends AetherPlugin {
         scope.own(sky.registerReloadable(configHandle));
         lane = io(BackgroundIoExecutor.IoDomain.DATABASE);
         registerListener(new PurgeListener());
+        get(SessionRegistry.class).addListener(new SessionListener() {
+            @Override
+            public void onJoin(AetherSession session, Player player) {
+                Treasury active = bank;
+                if (active != null) active.refreshVip(session.playerId());
+            }
+        }, scope);
         publishService(IslandBankService.class, new BankFacade());
         scope.own(SoftPluginBinder.bind(this, "AetherEconomy", this::attachEconomy, null));
         scope.own(get(SharedDatabaseRegistry.class).onPublish("aether-sky", db -> attachDatabase(ctx, db)));
@@ -125,12 +134,6 @@ public final class BankPlugin extends AetherPlugin {
     }
 
     private final class PurgeListener implements Listener {
-        @EventHandler
-        public void onJoin(PlayerJoinEvent event) {
-            Treasury active = bank;
-            if (active != null) active.refreshVip(event.getPlayer().getUniqueId());
-        }
-
         @EventHandler
         public void onChanged(SkyEvents.Changed event) {
             BankBooks b = books;

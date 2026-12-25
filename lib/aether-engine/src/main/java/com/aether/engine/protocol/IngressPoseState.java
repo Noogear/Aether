@@ -19,7 +19,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Netty-thread-confined dual-channel position &amp; pose tracker owned by {@link IngressDuplexHandler}.
+ * Netty-thread-confined dual-channel position &amp; pose tracker owned by {@link ProtocolDuplexHandler}.
  * Emits unfiltered 20Hz pose samples ({@code onPlayerPose}) while preserving the 2-block deadband
  * and chunk-crossing filter for coarse visibility callbacks ({@code onPlayerPosition}).
  */

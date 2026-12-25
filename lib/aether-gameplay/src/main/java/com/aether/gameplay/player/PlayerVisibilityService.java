@@ -4,6 +4,10 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.command.CommandSender;
@@ -23,10 +27,8 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * Folia-safe, lock-free player visibility, vanish, and spectator snapshot service installed on
- * {@code AetherServiceHub}. Updated exclusively on entity/event threads and read via lock-free
- * lookups from async engine shards (e.g. {@code SceneHandle#setVisibilityFilter}) with reverse-indexed
- * O(k) quit cleanup and zero global online-player scans.
+ * Folia-safe player visibility, vanish, and spectator snapshot service storing per-player state
+ * directly inside {@link SessionRegistry} with reverse-indexed cleanup on disconnect.
  */
 @ThreadSafe
 public final class PlayerVisibilityService implements AutoCloseable {
@@ -37,10 +39,15 @@ public final class PlayerVisibilityService implements AutoCloseable {
     private static final int FLAG_INVISIBLE = 1 << 2;
 
     private static final class VisibilityState {
+        final UUID playerId;
         volatile @Nullable Player player;
         final AtomicInteger flags = new AtomicInteger();
         final AtomicReference<@Nullable Set<UUID>> hiddenTargets = new AtomicReference<>();
         final AtomicReference<@Nullable Set<UUID>> hiddenByViewers = new AtomicReference<>();
+
+        VisibilityState(UUID playerId) {
+            this.playerId = playerId;
+        }
 
         boolean has(int bit) { return (flags.get() & bit) != 0; }
 
@@ -60,7 +67,9 @@ public final class PlayerVisibilityService implements AutoCloseable {
     }
 
     private final @Nullable AetherScheduler scheduler;
-    private final ConcurrentHashMap<UUID, VisibilityState> states = new ConcurrentHashMap<>();
+    private final SessionRegistry sessions;
+    private final SessionKey<VisibilityState> stateKey;
+    private final ResourceScope.Registration sessionListenerReg;
     private final Set<UUID> vanishedPlayers = ConcurrentHashMap.newKeySet();
     private final AtomicInteger activeHiddenPairs = new AtomicInteger();
     private final ConcurrentHashMap<Object, Consumer<UUID>> changeListeners = new ConcurrentHashMap<>();
@@ -68,60 +77,72 @@ public final class PlayerVisibilityService implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public PlayerVisibilityService() {
-        this(null);
+        this(null, SessionRegistry.forStandalone());
     }
 
     public PlayerVisibilityService(@Nullable AetherScheduler scheduler) {
-        this.scheduler = scheduler;
+        this(scheduler, SessionRegistry.forStandalone());
     }
 
-    /** Registers Bukkit visibility/vanish/spectator event hooks; close handle to unregister. */
+    public PlayerVisibilityService(@Nullable AetherScheduler scheduler, SessionRegistry sessions) {
+        this.scheduler = scheduler;
+        this.sessions = Objects.requireNonNull(sessions, "sessions");
+        this.stateKey = sessions.keys().register("aether:visibility_state", null, this::cleanupState, false);
+        this.sessionListenerReg = sessions.addListener(new SessionListener() {
+            @Override
+            public void onJoin(AetherSession session, Player player) {
+                syncFromEntityThread(player);
+                reconcileViewerAgainstVanished(player);
+            }
+
+            @Override
+            public void onQuit(AetherSession session) {
+                forgetPlayer(session.playerId());
+            }
+        });
+    }
+
+    /** Registers Bukkit vanish/spectator/invisibility mutation event hooks. */
     public ResourceScope.Registration registerEvents(Plugin owner) {
         Objects.requireNonNull(owner, "owner");
         owner.getServer().getPluginManager().registerEvents(listener, owner);
         return () -> HandlerList.unregisterAll(listener);
     }
 
-    /** Lock-free O(1) async check whether {@code playerId} is currently marked vanished. */
     @HotPath
     public boolean isVanishedAsync(UUID playerId) {
-        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        VisibilityState s = findState(Objects.requireNonNull(playerId, "playerId"));
         return s != null && s.has(FLAG_VANISHED);
     }
 
-    /** Lock-free O(1) async check whether {@code playerId} is currently in {@link GameMode#SPECTATOR}. */
     @HotPath
     public boolean isSpectatorAsync(UUID playerId) {
-        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        VisibilityState s = findState(Objects.requireNonNull(playerId, "playerId"));
         return s != null && s.has(FLAG_SPECTATOR);
     }
 
-    /** Lock-free O(1) async check whether {@code playerId} currently has the {@code INVISIBILITY} potion effect. */
     @HotPath
     public boolean isInvisibleAsync(UUID playerId) {
-        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        VisibilityState s = findState(Objects.requireNonNull(playerId, "playerId"));
         return s != null && s.has(FLAG_INVISIBLE);
     }
 
-    /** Lock-free O(1) async check whether {@code playerId} is neither spectator nor vanished. */
     @HotPath
     public boolean isPubliclyVisibleAsync(UUID playerId) {
-        VisibilityState s = states.get(Objects.requireNonNull(playerId, "playerId"));
+        VisibilityState s = findState(Objects.requireNonNull(playerId, "playerId"));
         return s == null || (s.flags.get() & (FLAG_SPECTATOR | FLAG_VANISHED)) == 0;
     }
 
-    /** Lock-free O(1) async check whether {@code viewerId} can currently see {@code targetId}. */
     @HotPath
     public boolean canSeeAsync(UUID viewerId, UUID targetId) {
         Objects.requireNonNull(viewerId, "viewerId");
         Objects.requireNonNull(targetId, "targetId");
         if (activeHiddenPairs.get() == 0 || viewerId.equals(targetId)) return true;
-        VisibilityState viewerState = states.get(viewerId);
+        VisibilityState viewerState = findState(viewerId);
         Set<UUID> hidden = viewerState != null ? viewerState.hiddenTargets.get() : null;
         return hidden == null || !hidden.contains(targetId);
     }
 
-    /** Synchronous command/UI visibility check with safe region-thread {@link Player#canSee(Player)} fallback. */
     public boolean canSee(@Nullable CommandSender viewer, @Nullable Player target) {
         if (target == null) return false;
         if (!(viewer instanceof Player vp)) return true;
@@ -132,14 +153,12 @@ public final class PlayerVisibilityService implements AutoCloseable {
         return !(Bukkit.getServer() != null && Bukkit.isOwnedByCurrentRegion(vp)) || vp.canSee(target);
     }
 
-    /** Returns a thread-safe {@link Predicate} ready for {@code SceneHandle#setVisibilityFilter}. */
     public Predicate<Player> viewerFilterForOwner(
             UUID ownerId, boolean hideAllWhenVanished, boolean hideWhenSpectator
     ) {
         return viewerFilterForOwner(ownerId, hideAllWhenVanished, hideWhenSpectator, false);
     }
 
-    /** Returns a thread-safe {@link Predicate} respecting vanish, spectator, potion invisibility, and per-viewer rules. */
     public Predicate<Player> viewerFilterForOwner(
             UUID ownerId, boolean hideAllWhenVanished, boolean hideWhenSpectator, boolean hideWhenInvisible
     ) {
@@ -149,14 +168,13 @@ public final class PlayerVisibilityService implements AutoCloseable {
                 | (hideWhenInvisible ? FLAG_INVISIBLE : 0);
         return viewer -> {
             if (blockMask != 0) {
-                VisibilityState st = states.get(ownerId);
+                VisibilityState st = findState(ownerId);
                 if (st != null && (st.flags.get() & blockMask) != 0) return false;
             }
             return canSeeAsync(viewer.getUniqueId(), ownerId);
         };
     }
 
-    /** Subscribes to per-player visibility/vanish/spectator changes (fires outside locks). */
     public ResourceScope.Registration onVisibilityChanged(Consumer<UUID> callback) {
         Objects.requireNonNull(callback, "callback");
         Object token = new Object();
@@ -164,7 +182,6 @@ public final class PlayerVisibilityService implements AutoCloseable {
         return () -> changeListeners.remove(token);
     }
 
-    /** Seeds already-online players during host startup/reload on the server thread. */
     public void attachOnlinePlayers(Iterable<? extends Player> players) {
         Objects.requireNonNull(players, "players");
         for (Player player : players) syncFromEntityThread(player);
@@ -172,12 +189,12 @@ public final class PlayerVisibilityService implements AutoCloseable {
         for (Player viewer : players) reconcileViewerAgainstVanished(viewer);
     }
 
-    /** Synchronizes a player's vanished metadata, spectator mode, and potion invisibility on their entity thread. */
     public void syncFromEntityThread(Player player) {
         Objects.requireNonNull(player, "player");
         if (closed.get()) return;
         UUID id = player.getUniqueId();
         VisibilityState state = stateOf(id);
+        if (state == null) return;
         state.player = player;
         int next = packFlags(readVanishedMetadata(player), player.getGameMode() == GameMode.SPECTATOR, player.isInvisible());
         if (state.flags.getAndSet(next) != next) {
@@ -194,9 +211,12 @@ public final class PlayerVisibilityService implements AutoCloseable {
         Objects.requireNonNull(viewerId, "viewerId");
         Objects.requireNonNull(targetId, "targetId");
         if (closed.get() || viewerId.equals(targetId)) return;
-        if (stateOf(viewerId).ensureHiddenTargets().add(targetId)) {
+        VisibilityState viewer = stateOf(viewerId);
+        VisibilityState target = stateOf(targetId);
+        if (viewer == null || target == null) return;
+        if (viewer.ensureHiddenTargets().add(targetId)) {
             activeHiddenPairs.incrementAndGet();
-            stateOf(targetId).ensureHiddenByViewers().add(viewerId);
+            target.ensureHiddenByViewers().add(viewerId);
             fireChanged(targetId);
         }
     }
@@ -204,35 +224,38 @@ public final class PlayerVisibilityService implements AutoCloseable {
     public void recordShown(UUID viewerId, UUID targetId) {
         Objects.requireNonNull(viewerId, "viewerId");
         Objects.requireNonNull(targetId, "targetId");
-        VisibilityState viewerState = states.get(viewerId);
+        VisibilityState viewerState = findState(viewerId);
         Set<UUID> hidden = viewerState != null ? viewerState.hiddenTargets.get() : null;
         if (hidden != null && hidden.remove(targetId)) {
             activeHiddenPairs.decrementAndGet();
-            VisibilityState targetState = states.get(targetId);
+            VisibilityState targetState = findState(targetId);
             Set<UUID> reverse = targetState != null ? targetState.hiddenByViewers.get() : null;
             if (reverse != null) reverse.remove(viewerId);
             fireChanged(targetId);
         }
     }
 
-    /** O(k) reverse-indexed cleanup removing all visibility relations touching {@code playerId}. */
     public void forgetPlayer(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
         vanishedPlayers.remove(playerId);
-        VisibilityState removed = states.remove(playerId);
-        if (removed == null) return;
-        clearPeerReferences(removed.hiddenTargets.get(), playerId, true);
-        clearPeerReferences(removed.hiddenByViewers.get(), playerId, false);
+        AetherSession session = sessions.find(playerId);
+        VisibilityState removed = session != null ? session.remove(stateKey) : null;
+        if (removed != null) cleanupState(removed);
     }
 
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        sessionListenerReg.close();
         HandlerList.unregisterAll(listener);
+        for (AetherSession session : sessions.onlineSnapshot()) {
+            VisibilityState removed = session.remove(stateKey);
+            if (removed != null) cleanupState(removed);
+        }
+        sessions.keys().unregister(stateKey);
         changeListeners.clear();
         vanishedPlayers.clear();
         activeHiddenPairs.set(0);
-        states.clear();
     }
 
     void syncVanishedMetadataIfOwned(Player target) {
@@ -248,6 +271,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
         if (closed.get()) return;
         UUID id = target.getUniqueId();
         VisibilityState state = stateOf(id);
+        if (state == null) return;
         state.player = target;
         toggleFlag(id, state, FLAG_VANISHED, readVanishedMetadata(target));
     }
@@ -257,7 +281,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
         UUID viewerId = viewer.getUniqueId();
         for (UUID vanishedId : vanishedPlayers) {
             if (viewerId.equals(vanishedId)) continue;
-            VisibilityState targetState = states.get(vanishedId);
+            VisibilityState targetState = findState(vanishedId);
             Player target = targetState != null ? targetState.player : null;
             if (target != null && target.isOnline() && !viewer.canSee(target)) {
                 recordHidden(viewerId, vanishedId);
@@ -265,12 +289,30 @@ public final class PlayerVisibilityService implements AutoCloseable {
         }
     }
 
-    private VisibilityState stateOf(UUID playerId) { return states.computeIfAbsent(playerId, ignored -> new VisibilityState()); }
+    private @Nullable VisibilityState findState(UUID playerId) {
+        AetherSession session = sessions.find(playerId);
+        return session != null ? session.get(stateKey) : null;
+    }
+
+    private @Nullable VisibilityState stateOf(UUID playerId) {
+        AetherSession session = sessions.findOrAttachSynthetic(playerId);
+        if (session == null) return null;
+        VisibilityState existing = session.get(stateKey);
+        if (existing != null) return existing;
+        VisibilityState created = new VisibilityState(playerId);
+        return session.update(stateKey, cur -> cur != null ? cur : created);
+    }
+
+    private void cleanupState(VisibilityState removed) {
+        vanishedPlayers.remove(removed.playerId);
+        clearPeerReferences(removed.hiddenTargets.get(), removed.playerId, true);
+        clearPeerReferences(removed.hiddenByViewers.get(), removed.playerId, false);
+    }
 
     private void clearPeerReferences(@Nullable Set<UUID> peers, UUID selfId, boolean removingViewer) {
         if (peers == null) return;
         for (UUID peerId : peers) {
-            VisibilityState peer = states.get(peerId);
+            VisibilityState peer = findState(peerId);
             if (peer == null) continue;
             Set<UUID> back = removingViewer ? peer.hiddenByViewers.get() : peer.hiddenTargets.get();
             if (back != null && back.remove(selfId)) activeHiddenPairs.decrementAndGet();
@@ -280,7 +322,9 @@ public final class PlayerVisibilityService implements AutoCloseable {
 
     private void toggleFlag(UUID playerId, int bit, boolean enabled) {
         Objects.requireNonNull(playerId, "playerId");
-        if (!closed.get()) toggleFlag(playerId, stateOf(playerId), bit, enabled);
+        if (closed.get()) return;
+        VisibilityState state = stateOf(playerId);
+        if (state != null) toggleFlag(playerId, state, bit, enabled);
     }
 
     private void toggleFlag(UUID playerId, VisibilityState state, int bit, boolean enabled) {
@@ -310,7 +354,7 @@ public final class PlayerVisibilityService implements AutoCloseable {
         }
     }
 
-    @SuppressWarnings("deprecation") // SuperVanish/PremiumVanish/EssentialsX/CMI standard Bukkit metadata interop
+    @SuppressWarnings("deprecation")
     private static boolean readVanishedMetadata(Player player) {
         if (!player.hasMetadata(VANISHED_METADATA_KEY)) return false;
         var values = player.getMetadata(VANISHED_METADATA_KEY);

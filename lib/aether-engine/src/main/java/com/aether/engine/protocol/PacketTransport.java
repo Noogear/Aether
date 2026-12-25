@@ -4,8 +4,8 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.CompiledPacketFrame;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
+import com.aether.engine.session.SessionRegistry;
 import io.netty.util.concurrent.FastThreadLocal;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -35,7 +35,8 @@ public final class PacketTransport {
     private static final int MAX_RETAINED_SCRATCH_CAPACITY = 256;
 
     private final ShardedEventLoopGroup loops;
-    private final ProtocolIngress ingress;
+    private final ProtocolPipeline pipeline;
+    private final SessionRegistry sessions;
     private final PreEncodedPacket preEncoder = new PreEncodedPacket();
 
     private static final class ManualFrameState {
@@ -56,11 +57,16 @@ public final class PacketTransport {
     private final ThreadLocal<ConnectionScratch> connectionScratch = ThreadLocal.withInitial(ConnectionScratch::new);
     private final NativePacketAccess nativeAccess = new NativeAccessBridge();
 
-    public PacketTransport(ShardedEventLoopGroup loops, ProtocolIngress ingress) {
+    public PacketTransport(ShardedEventLoopGroup loops, ProtocolPipeline pipeline) {
         this.loops = Objects.requireNonNull(loops, "loops");
-        this.ingress = Objects.requireNonNull(ingress, "ingress");
+        this.pipeline = Objects.requireNonNull(pipeline, "pipeline");
+        this.sessions = pipeline.sessions();
         this.loops.setFrameEndHook(this::flushCurrentShardFrame);
-        EngineInternals.registerPackets(this, this.nativeAccess);
+        this.sessions.bindCapability(NativePacketAccess.class, this.nativeAccess);
+    }
+
+    public SessionRegistry sessions() {
+        return sessions;
     }
 
     /** Flushes coalesced writes queued on the current owned engine shard thread. */
@@ -240,7 +246,7 @@ public final class PacketTransport {
     }
 
     @Nullable Connection resolveConnection(Player player) {
-        Connection cached = ingress.connectionOf(player.getUniqueId());
+        Connection cached = pipeline.connectionOf(player.getUniqueId());
         if (cached != null) return cached;
         return player instanceof CraftPlayer craft ? craft.getHandle().connection.connection : null;
     }

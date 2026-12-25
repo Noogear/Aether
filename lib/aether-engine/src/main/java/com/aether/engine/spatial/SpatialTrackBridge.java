@@ -3,11 +3,13 @@ package com.aether.engine.spatial;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import net.minecraft.network.Connection;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -19,7 +21,8 @@ import java.util.function.Consumer;
 final class SpatialTrackBridge implements SpatialTrackAccess {
 
     private final PlayerSpatialService service;
-    private final Map<UUID, PlayerSpatialRecord> records;
+    private final SessionRegistry sessions;
+    private final SessionKey<PlayerSpatialRecord> spatialKey;
     private final PlayerChunkIndex chunkIndex;
     private final Set<PlayerPacketObserver> internalObservers;
     private final PlayerPacketObserver nettyObserver;
@@ -27,14 +30,16 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
 
     SpatialTrackBridge(
             PlayerSpatialService service,
-            Map<UUID, PlayerSpatialRecord> records,
+            SessionRegistry sessions,
+            SessionKey<PlayerSpatialRecord> spatialKey,
             PlayerChunkIndex chunkIndex,
             Set<PlayerPacketObserver> internalObservers,
             PlayerPacketObserver nettyObserver,
             ShardedEventLoopGroup loops
     ) {
         this.service = service;
-        this.records = records;
+        this.sessions = sessions;
+        this.spatialKey = spatialKey;
         this.chunkIndex = chunkIndex;
         this.internalObservers = internalObservers;
         this.nettyObserver = nettyObserver;
@@ -87,12 +92,12 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
 
     @Override
     public double resolveX(UUID playerId, @Nullable Player fallback) {
-        return PlayerSpatialRecord.resolveX(records.get(playerId), fallback);
+        return PlayerSpatialRecord.resolveX(recordOf(playerId), fallback);
     }
 
     @Override
     public double resolveZ(UUID playerId, @Nullable Player fallback) {
-        return PlayerSpatialRecord.resolveZ(records.get(playerId), fallback);
+        return PlayerSpatialRecord.resolveZ(recordOf(playerId), fallback);
     }
 
     @Override
@@ -102,7 +107,7 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
 
     @Override
     public boolean hasSentChunk(UUID playerId, @Nullable Player player, UUID worldId, long chunkKey) {
-        PlayerSpatialRecord rec = records.get(playerId);
+        PlayerSpatialRecord rec = recordOf(playerId);
         return rec != null && !rec.disconnected
                 ? rec.hasSentChunk(worldId, chunkKey)
                 : PlayerSpatialRecord.moonriseHasSentChunk(player, worldId, chunkKey);
@@ -110,19 +115,24 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
 
     @Override
     public @Nullable UUID worldIdOf(UUID playerId) {
-        PlayerSpatialRecord rec = records.get(playerId);
+        PlayerSpatialRecord rec = recordOf(playerId);
         return rec != null && !rec.disconnected ? rec.worldId : null;
     }
 
     @Override
     public @Nullable Player playerOf(UUID playerId) {
-        PlayerSpatialRecord rec = records.get(playerId);
+        PlayerSpatialRecord rec = recordOf(playerId);
         return rec != null && !rec.disconnected ? rec.player : null;
     }
 
     @Override
     public @Nullable Connection connectionOf(UUID playerId) {
-        PlayerSpatialRecord rec = records.get(playerId);
+        PlayerSpatialRecord rec = recordOf(playerId);
         return rec != null && !rec.disconnected ? rec.connection : null;
+    }
+
+    private @Nullable PlayerSpatialRecord recordOf(UUID playerId) {
+        AetherSession session = sessions.find(playerId);
+        return session != null ? session.get(spatialKey) : null;
     }
 }

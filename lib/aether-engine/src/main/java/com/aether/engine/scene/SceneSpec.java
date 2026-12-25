@@ -118,7 +118,7 @@ public sealed interface SceneSpec permits
     /** Relative local offset from the owning scene's anchor position. */
     Vector3fc localOffset();
 
-    /** Optional virtual click/attack handler automatically routed through {@code ProtocolIngress}. */
+    /** Optional virtual click/attack handler automatically routed through {@code ProtocolPipeline}. */
     default @Nullable Consumer<VirtualInteraction> interactionHandler() {
         return null;
     }
@@ -181,7 +181,7 @@ public sealed interface SceneSpec permits
         public BlockNode withDisplayStyle(DisplayStyle next) { return new BlockNode(blockData, transform, next); }
     }
 
-    /** Native MC 26.3 {@code INTERACTION} invisible click hitbox wired directly into {@code ProtocolIngress}. */
+    /** Native MC 26.3 {@code INTERACTION} invisible click hitbox wired directly into {@code ProtocolPipeline}. */
     record HitboxNode(
             Vector3fc localOffset,
             float width,

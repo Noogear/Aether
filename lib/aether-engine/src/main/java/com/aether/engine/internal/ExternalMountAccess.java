@@ -8,7 +8,7 @@ import java.util.UUID;
 
 /**
  * Engine-internal bridge registering virtual scene passengers mounted onto external world entities
- * (such as real players) so {@code ProtocolIngress} merges outbound {@code SetPassengers} packets
+ * (such as real players) so {@code ProtocolPipeline} merges outbound {@code SetPassengers} packets
  * and replays mounts when external vehicles spawn or re-enter viewer tracking range.
  */
 public interface ExternalMountAccess {

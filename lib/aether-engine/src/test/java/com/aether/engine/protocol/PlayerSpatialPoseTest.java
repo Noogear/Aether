@@ -1,8 +1,9 @@
 package com.aether.engine.protocol;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
+import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerPose;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.spatial.PlayerSpatialSnapshot;
@@ -51,12 +52,13 @@ final class PlayerSpatialPoseTest {
         UUID worldId = UUID.randomUUID();
         AtomicInteger coarseMoves = new AtomicInteger();
 
+        SessionRegistry sessions = SessionRegistry.forStandalone();
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pose-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            EngineInternals.spatialOf(spatial).addInternalObserver(new PlayerPacketObserver() {
+            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(new PlayerPacketObserver() {
                 @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
                 @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
                 @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
@@ -148,12 +150,13 @@ final class PlayerSpatialPoseTest {
         int virtualEntityId = 777_001;
         AtomicInteger coarseMoves = new AtomicInteger();
 
+        SessionRegistry sessions = SessionRegistry.forStandalone();
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("input-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            EngineInternals.spatialOf(spatial).addInternalObserver(new PlayerPacketObserver() {
+            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(new PlayerPacketObserver() {
                 @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
                 @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
                 @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}

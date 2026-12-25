@@ -12,6 +12,7 @@ import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.scene.SceneEngine;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.PlayerSpatialService;
@@ -163,7 +164,8 @@ public final class AetherPetsPlugin extends AetherPlugin {
                     AetherServiceHub.require(PlaceholderService.class),
                     AetherServiceHub.require(ItemRegistry.class),
                     java.util.stream.IntStream.range(0, loops.workerCount()).mapToObj(i -> new BoundedAStar3D()).toList(),
-                    AetherServiceHub.require(MenuRefreshBus.class)
+                    AetherServiceHub.require(MenuRefreshBus.class),
+                    AetherServiceHub.require(SessionRegistry.class)
             );
             var gameplay = new PetManagerImpl.GameplayServices(
                     AetherServiceHub.require(PlayerVisibilityService.class),

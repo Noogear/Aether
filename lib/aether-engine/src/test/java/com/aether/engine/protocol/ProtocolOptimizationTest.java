@@ -1,8 +1,8 @@
 package com.aether.engine.protocol;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
+import com.aether.engine.session.SessionRegistry;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
@@ -261,12 +261,13 @@ final class ProtocolOptimizationTest {
 
     @Test
     void connectionScratchIsReusedSequentiallyIsolatedWhenNestedAndShardOffloadWorks() throws Exception {
+        SessionRegistry sessions = SessionRegistry.forStandalone();
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("opt-proto", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions)) {
             loops.startAll();
             PacketTransport transport = new PacketTransport(loops, ingress);
-            NativePacketAccess access = EngineInternals.packetsOf(transport);
+            NativePacketAccess access = sessions.requireCapability(NativePacketAccess.class);
 
             List<Connection> first = access.borrowConnectionScratch();
             List<Connection> nested = access.borrowConnectionScratch();

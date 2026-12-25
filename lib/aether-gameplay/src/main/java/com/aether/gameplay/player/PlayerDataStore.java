@@ -6,6 +6,10 @@ import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.player.PlayerDataCodec.DirtyEntry;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -67,6 +71,8 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     private final ConcurrentHashMap<UUID, T> online = new ConcurrentHashMap<>();
     private final Cache<UUID, T> cold;
     private final PlayerDataStoreListener<T> listener = new PlayerDataStoreListener<>(this);
+    private volatile @Nullable SessionRegistry sessionRegistry;
+    private volatile @Nullable SessionKey<T> sessionDataKey;
 
     public PlayerDataStore(
             PlayerDataCodec<T> codec, BackgroundIoExecutor io, Options options, Consumer<Throwable> errorHandler
@@ -83,6 +89,35 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         this.batcher = new WriteBehindBatcher<>(
                 io, options.batchSize(), options.flushBatchLimit(), this::flushDeduplicatedBatch, errorHandler
         );
+    }
+
+    /** Binds hot online state and automatic quit flushing onto {@link SessionRegistry}. */
+    public ResourceScope.Registration attachSessions(SessionRegistry sessions, ResourceScope scope) {
+        Objects.requireNonNull(sessions, "sessions");
+        Objects.requireNonNull(scope, "scope");
+        String slotId = "aether:data_store/" + UUID.randomUUID().toString().substring(0, 12);
+        SessionKey<T> key = sessions.keys().register(slotId, null, null, false, scope);
+        this.sessionRegistry = sessions;
+        this.sessionDataKey = key;
+        ResourceScope.Registration reg = sessions.addListener(new SessionListener() {
+            @Override
+            public void onJoin(AetherSession session, org.bukkit.entity.Player player) {
+                T current = online.get(session.playerId());
+                if (current != null) session.set(key, current);
+            }
+
+            @Override
+            public void onQuit(AetherSession session) {
+                releasePlayer(session.playerId());
+            }
+        }, scope);
+        return () -> {
+            reg.close();
+            if (this.sessionDataKey == key) {
+                this.sessionDataKey = null;
+                this.sessionRegistry = null;
+            }
+        };
     }
 
     /** Binds a periodic background flush onto {@link AetherScheduler} (auto-cancelled on plugin unload). */
@@ -158,6 +193,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         uncommitted.put(playerId, entry);
         if (slot != null) {
             online.put(playerId, next);
+            mirrorSession(playerId, next);
             slot.dirty = true;
         } else {
             cold.put(playerId, next);
@@ -216,7 +252,9 @@ public final class PlayerDataStore<T> implements AutoCloseable {
                 }
             }
             T existing = online.putIfAbsent(playerId, loaded);
-            return existing != null ? existing : loaded;
+            T active = existing != null ? existing : loaded;
+            mirrorSession(playerId, active);
+            return active;
         } finally {
             lock.unlock();
         }
@@ -233,6 +271,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             if (removedSlot != null) shouldFlush = removedSlot.dirty;
             T removed = online.remove(playerId);
             if (removed != null) cold.put(playerId, removed);
+            mirrorSession(playerId, null);
         } finally {
             lock.unlock();
         }
@@ -313,11 +352,21 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             T next = Objects.requireNonNull(update.apply(current));
             var pending = uncommitted.get(playerId);
             if (pending != null) uncommitted.put(playerId, new DirtyEntry<>(playerId, next, pending.sequence()));
-            if (online.containsKey(playerId)) online.put(playerId, next);
-            else cold.put(playerId, next);
+            if (online.containsKey(playerId)) {
+                online.put(playerId, next);
+                mirrorSession(playerId, next);
+            } else cold.put(playerId, next);
             committedVersion.incrementAndGet();
         } finally {
             lock.unlock();
         }
+    }
+
+    private void mirrorSession(UUID playerId, @Nullable T value) {
+        SessionRegistry reg = this.sessionRegistry;
+        SessionKey<T> key = this.sessionDataKey;
+        if (reg == null || key == null) return;
+        AetherSession session = reg.find(playerId);
+        if (session != null) session.set(key, value);
     }
 }

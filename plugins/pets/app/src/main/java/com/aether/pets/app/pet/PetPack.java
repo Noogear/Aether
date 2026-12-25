@@ -34,7 +34,8 @@ public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, 
 
     static PetPack load(AetherPlugin owner, ConfigHandle<PetsConfig> config, PetManagerImpl.Services services,
                         MessageCatalog messages, ViewCatalog views, AetherRegistry<PetAction.Factory> registry,
-                        AetherRegistry<PetService.AppearanceFactory> appearances, long rev) {
+                        AetherRegistry<PetService.AppearanceFactory> appearances, long rev,
+                        com.aether.engine.session.SessionKey<AutoCloseable> previewSlot) {
         var path = owner.getDataPath();
         var cfg = config.get();
         var engine = services.engine();
@@ -48,7 +49,7 @@ public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, 
         equipment.prepare(cfg.visual().interaction(), engine.items(), global.soundEnabled() ? global.soundVolumeScale() : 0);
         var patches = compileModels(owner, catalog, actions);
         var preview = new PetPreviewController(new PetPreviewController.Deps(engine.scenes(), engine.spatial(),
-                engine.loops(), actions, services.hud(), config::get), messages);
+                engine.loops(), actions, services.hud(), config::get, engine.sessions(), previewSlot), messages);
         return new PetPack(config, messages, views, catalog, patches, actions, preview, equipment);
     }
 

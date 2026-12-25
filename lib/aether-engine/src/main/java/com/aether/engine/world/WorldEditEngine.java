@@ -7,7 +7,6 @@ import ca.spottedleaf.moonrise.patches.starlight.light.StarLightLightingProvider
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.spatial.PackedPos;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.runtime.AetherScheduler;
@@ -143,7 +142,7 @@ public final class WorldEditEngine implements AutoCloseable {
 
     public WorldEditEngine(AetherScheduler scheduler, PacketTransport transport) {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
-        this.packets = EngineInternals.packetsOf(Objects.requireNonNull(transport, "transport"));
+        this.packets = Objects.requireNonNull(transport, "transport").sessions().requireCapability(NativePacketAccess.class);
     }
 
     public CompletableFuture<EditResult> pasteTemplate(

@@ -4,7 +4,8 @@ import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.PacketTransport;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.protocol.ProtocolPipeline;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.runtime.AetherScheduler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -187,7 +188,7 @@ final class WorldEngineTest {
         try (ResourceScope scope = new ResourceScope(ex -> { throw new AssertionError(ex); });
              ShardedEventLoopGroup loops = new ShardedEventLoopGroup("world-test", 2, null, ex -> {
                  throw new AssertionError(ex);
-             }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
+             }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             PacketTransport transport = new PacketTransport(loops, ingress);
             WorldEditEngine engine = new WorldEditEngine(new AetherScheduler(plugin, scope), transport);
 

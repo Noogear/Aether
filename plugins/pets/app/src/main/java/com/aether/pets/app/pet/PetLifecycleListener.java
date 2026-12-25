@@ -20,49 +20,31 @@ import org.bukkit.event.entity.EntityToggleSwimEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerBedEnterEvent;
 import org.bukkit.event.player.PlayerBedLeaveEvent;
-import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Package-private Bukkit event adapter translating owner lifecycle, combat, swim, and glide
- * events onto {@link PetManagerImpl} without exposing {@code Listener} in public APIs.
+ * Package-private Bukkit event adapter translating owner combat, swim, and glide
+ * events onto {@link PetManagerImpl}. Join, quit, and world-switch flow through {@code SessionRegistry}.
  */
 final class PetLifecycleListener implements Listener {
 
     private final PetManagerImpl manager;
-    private final ConcurrentHashMap<UUID, Object> combatChecks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, Player> respawning = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, Player> checkingPermissions = new ConcurrentHashMap<>();
 
     PetLifecycleListener(PetManagerImpl manager) {
         this.manager = manager;
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onJoin(PlayerJoinEvent event) {
-        handleJoin(event.getPlayer());
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onQuit(PlayerQuitEvent event) {
-        handleQuit(event.getPlayer().getUniqueId());
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onWorldChange(PlayerChangedWorldEvent event) {
-        Player p = event.getPlayer();
+    void handleWorldChange(Player p) {
         manager.previewController().clearPreview(p.getUniqueId());
-        if (respawning.get(p.getUniqueId()) == p) return;
+        PetSessionState st = manager.findSessionState(p.getUniqueId());
+        if (st != null && st.respawning.get() == p) return;
         PetUserData data = manager.userStore().getOnline(p.getUniqueId());
         if (data != null) {
             manager.spawnForPlayerIfAllowed(p, data);
@@ -80,10 +62,11 @@ final class PetLifecycleListener implements Listener {
     public void onRespawn(PlayerRespawnEvent event) {
         Player p = event.getPlayer();
         UUID id = p.getUniqueId();
-        if (respawning.put(id, p) == p) return;
+        PetSessionState st = manager.sessionState(id);
+        if (st == null || st.respawning.getAndSet(p) == p) return;
         manager.plugin().scheduler().deferOnEntity(p, () -> {
-            if (respawning.remove(id, p) && !manager.closed()) restoreAfterRespawn(p);
-        }, () -> respawning.remove(id, p));
+            if (st.respawning.compareAndSet(p, null) && !manager.closed()) restoreAfterRespawn(p);
+        }, () -> st.respawning.compareAndSet(p, null));
     }
 
     private void restoreAfterRespawn(Player p) {
@@ -201,25 +184,25 @@ final class PetLifecycleListener implements Listener {
     private void markCombatHidden(Player player, int seconds) {
         UUID uid = player.getUniqueId();
         manager.visibilityPolicy().markCombatHidden(uid, seconds);
-        if (combatChecks.containsKey(uid)) return;
+        PetSessionState st = manager.sessionState(uid);
+        if (st == null || st.combatCheck.get() != null) return;
         Object token = new Object();
-        if (combatChecks.putIfAbsent(uid, token) != null) return;
+        if (!st.combatCheck.compareAndSet(null, token)) return;
         manager.refreshActiveVisibility(uid);
-        checkCombat(token, uid, seconds * 1000L);
+        checkCombat(st, token, uid, seconds * 1000L);
     }
 
-    private void checkCombat(Object token, UUID uid, long millis) {
+    private void checkCombat(PetSessionState st, Object token, UUID uid, long millis) {
         manager.plugin().scheduler().runAsyncDelayed(millis, () -> {
-            if (manager.closed() || combatChecks.get(uid) != token) return;
+            if (manager.closed() || st.combatCheck.get() != token) return;
             long remaining = manager.visibilityPolicy().combatRemaining(uid);
             if (remaining <= 0) {
-                if (!combatChecks.remove(uid, token)) return;
+                if (!st.combatCheck.compareAndSet(token, null)) return;
                 manager.refreshActiveVisibility(uid);
-                // A hit can extend the deadline between the first read and removal.
                 remaining = manager.visibilityPolicy().combatRemaining(uid);
-                if (remaining <= 0 || combatChecks.putIfAbsent(uid, token) != null) return;
+                if (remaining <= 0 || !st.combatCheck.compareAndSet(null, token)) return;
             }
-            checkCombat(token, uid, 1 + remaining / 1_000_000L);
+            checkCombat(st, token, uid, 1 + remaining / 1_000_000L);
         });
     }
 
@@ -280,17 +263,16 @@ final class PetLifecycleListener implements Listener {
         manager.spawnForPlayerIfAllowed(player, data);
     }
 
-    void clearState() {
-        combatChecks.clear();
-        checkingPermissions.clear();
-        respawning.clear();
-    }
+    void clearState() {}
 
     void handleQuit(UUID uid) {
         manager.previewController().clearPreview(uid);
-        combatChecks.remove(uid);
-        checkingPermissions.remove(uid);
-        respawning.remove(uid);
+        PetSessionState st = manager.findSessionState(uid);
+        if (st != null) {
+            st.combatCheck.set(null);
+            st.checkingPermissions.set(null);
+            st.respawning.set(null);
+        }
         manager.visibilityPolicy().forgetPlayer(uid);
         manager.despawnPet(uid);
     }
@@ -367,16 +349,30 @@ final class PetLifecycleListener implements Listener {
 
     void permissionsChanged(UUID id) {
         var player = Bukkit.getPlayer(id);
-        if (player == null || manager.closed() || checkingPermissions.put(id, player) == player) return;
-        manager.plugin().scheduler().runOnEntity(player, () -> {
-            if (!checkingPermissions.remove(id, player) || manager.closed() || !player.isOnline()) return;
-            var data = manager.userStore().getOnline(id);
-            var pet = manager.livePet(id);
-            if (data != null && !manager.previewController().hasPreview(id)
-                    && (pet == null || !allowed(player, pet.definition()) || pet.needsColorRefresh(player))) {
-                manager.spawnForPlayerIfAllowed(player, data);
-            }
-            manager.publishRefresh(id);
-        }, () -> checkingPermissions.remove(id, player));
+        PetSessionState st = manager.findSessionState(id);
+        if (player == null || st == null || manager.closed() || st.checkingPermissions.getAndSet(player) == player) {
+            return;
+        }
+        manager.plugin().scheduler().runOnEntity(
+                player,
+                () -> reconcilePermissionsOnEntity(player, id, st),
+                () -> st.checkingPermissions.compareAndSet(player, null)
+        );
+    }
+
+    private void reconcilePermissionsOnEntity(Player player, UUID id, PetSessionState st) {
+        if (!st.checkingPermissions.compareAndSet(player, null) || manager.closed() || !player.isOnline()) {
+            return;
+        }
+        var data = manager.userStore().getOnline(id);
+        var pet = manager.livePet(id);
+        if (data != null && !manager.previewController().hasPreview(id) && needsPermissionRespawn(player, pet)) {
+            manager.spawnForPlayerIfAllowed(player, data);
+        }
+        manager.publishRefresh(id);
+    }
+
+    private boolean needsPermissionRespawn(Player player, @Nullable ActivePetImpl pet) {
+        return pet == null || !allowed(player, pet.definition()) || pet.needsColorRefresh(player);
     }
 }

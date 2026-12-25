@@ -2,8 +2,8 @@ package com.aether.engine.protocol;
 
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.ExternalMountAccess;
+import com.aether.engine.session.SessionRegistry;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Verifies {@link ExternalMountRegistry} and {@link IngressDuplexHandler} outbound
+ * Verifies {@link ExternalMountRegistry} and {@link ProtocolDuplexHandler} outbound
  * {@code SetPassengers} merging, {@code AddEntity} / {@code Bundle} mount replay,
  * viewer-scoped filtering, and clean unmount restoration.
  */
@@ -48,10 +48,11 @@ final class ExternalMountIngressTest {
         int realBoatPax = 202;
         int virtualPetId = 0x2000_0500;
 
+        SessionRegistry sessions = SessionRegistry.forStandalone();
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ext-mount-net", 1, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
-            ExternalMountAccess access = EngineInternals.externalMountsOf(ingress);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions)) {
+            ExternalMountAccess access = sessions.requireCapability(ExternalMountAccess.class);
             assertFalse(access.hasBindings());
 
             // Virtual pet visible to viewerA only (viewerB cannot see it)

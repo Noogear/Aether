@@ -4,16 +4,13 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.exec.BackgroundIoExecutor.IoDomain;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.HandlerList;
-import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,7 +52,7 @@ public final class SkinService implements AutoCloseable {
     }
 
     private final SkinCacheStore cache;
-    private final @Nullable Listener joinListener;
+    private final @Nullable Registration sessionListenerReg;
     private final Set<ChangeListener> changeListeners = ConcurrentHashMap.newKeySet();
     private final Set<SnapshotLookup> snapshotLookups = ConcurrentHashMap.newKeySet();
     private final AtomicReference<@Nullable SkinProvider> externalProvider = new AtomicReference<>();
@@ -65,14 +62,18 @@ public final class SkinService implements AutoCloseable {
         this(null, io);
     }
 
-    public SkinService(@Nullable Plugin hostPlugin, BackgroundIoExecutor io) {
+    public SkinService(@Nullable SessionRegistry sessions, BackgroundIoExecutor io) {
         Objects.requireNonNull(io, "io");
         this.cache = new SkinCacheStore(io.lane(IoDomain.NETWORK), closed::get);
-        if (hostPlugin != null && Bukkit.getServer() != null) {
-            this.joinListener = new JoinListener();
-            hostPlugin.getServer().getPluginManager().registerEvents(this.joinListener, hostPlugin);
+        if (sessions != null) {
+            this.sessionListenerReg = sessions.addListener(new SessionListener() {
+                @Override
+                public void onJoin(AetherSession session, Player player) {
+                    if (!closed.get()) cacheLivePlayer(player);
+                }
+            });
         } else {
-            this.joinListener = null;
+            this.sessionListenerReg = null;
         }
     }
 
@@ -218,7 +219,7 @@ public final class SkinService implements AutoCloseable {
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
-        if (joinListener != null) HandlerList.unregisterAll(joinListener);
+        if (sessionListenerReg != null) sessionListenerReg.close();
         externalProvider.set(null);
         changeListeners.clear();
         snapshotLookups.clear();
@@ -307,12 +308,5 @@ public final class SkinService implements AutoCloseable {
 
     private static Optional<ResolvedSkin> unwrap(SkinCacheStore.@Nullable Entry entry) {
         return entry != null ? Optional.ofNullable(entry.skin()) : Optional.empty();
-    }
-
-    private final class JoinListener implements Listener {
-        @EventHandler(priority = EventPriority.MONITOR)
-        public void onPlayerJoin(PlayerJoinEvent event) {
-            if (!closed.get()) cacheLivePlayer(event.getPlayer());
-        }
     }
 }

@@ -113,8 +113,8 @@ public final class ParticleFx {
 
     public ParticleFx(PacketTransport transport, PlayerSpatialService spatialService) {
         this.transport = Objects.requireNonNull(transport, "transport");
-        this.packets = EngineInternals.packetsOf(transport);
-        this.spatial = EngineInternals.spatialOf(Objects.requireNonNull(spatialService, "spatialService"));
+        this.packets = transport.sessions().requireCapability(NativePacketAccess.class);
+        this.spatial = Objects.requireNonNull(spatialService, "spatialService").sessions().requireCapability(SpatialTrackAccess.class);
     }
 
     /** Coalesces multiple particle emissions within {@code work} into at most 1 Netty flush per viewer. */

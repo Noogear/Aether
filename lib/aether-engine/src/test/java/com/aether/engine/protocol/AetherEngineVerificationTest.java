@@ -5,8 +5,9 @@ import com.aether.core.arch.BytecodeArchGuard;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.ContainerClickRing;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
+import com.aether.engine.internal.ProtocolObserverAccess;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuScreen;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
@@ -188,7 +189,7 @@ final class AetherEngineVerificationTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("proto-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             loops.startAll();
             ingress.registerEntities(new int[]{9001, 9002}, interaction -> {
                 synchronized (received) {
@@ -230,7 +231,7 @@ final class AetherEngineVerificationTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("tx-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             PacketTransport transport = new PacketTransport(loops, ingress);
 
             int flushed = transport.runInFrame(() -> {
@@ -262,7 +263,7 @@ final class AetherEngineVerificationTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ftl-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             PacketTransport transport = new PacketTransport(loops, ingress);
 
             FastThreadLocalThread foreignNettyThread = new FastThreadLocalThread(() -> {
@@ -286,7 +287,7 @@ final class AetherEngineVerificationTest {
     void protocolIngressBatchDiffAndPlayReadyGuardWorkDeterministically() {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("diff-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             assertFalse(PreEncodedPacket.isPlayReady(null));
             ingress.applyRouteDiff(
                     new int[]{101, 102, 103},
@@ -356,8 +357,8 @@ final class AetherEngineVerificationTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("duplex-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops)) {
-            EngineInternals.attachPacketObserver(ingress, new PlayerPacketObserver() {
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
+            ingress.sessions().requireCapability(ProtocolObserverAccess.class).setPacketObserver(new PlayerPacketObserver() {
                 @Override
                 public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {
                     events.add("reset:" + wid);

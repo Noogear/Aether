@@ -1,10 +1,11 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.internal.PlayerPacketObserver;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.protocol.ProtocolPipeline;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import net.kyori.adventure.text.Component;
 import net.minecraft.SharedConstants;
@@ -68,11 +69,11 @@ final class SceneExternalMountTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("init-vis-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             // Both players already stand inside chunk (0, 0) BEFORE scene spawns
             obs.onPlayerChunkSent(allowedId, allowed, null, worldId, 0, 0);
@@ -108,12 +109,12 @@ final class SceneExternalMountTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ext-scene-test", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
-            ExternalMountAccess extAccess = EngineInternals.externalMountsOf(ingress);
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            ExternalMountAccess extAccess = ingress.sessions().requireCapability(ExternalMountAccess.class);
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(ownerId, owner, null, worldId, 0, 0);
             obs.onPlayerPosition(ownerId, owner, null, worldId, 8.0, 64.0, 8.0);
 

@@ -13,6 +13,7 @@ import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.SafeMiniMessage;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
@@ -84,6 +85,7 @@ public final class DecorPlugin extends AetherPlugin {
         sceneManager = new DecorScenes(this, sky, elements, configHandle::get);
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
+        sceneManager.installSessions(get(SessionRegistry.class), scope);
         registerListener(sceneManager);
         scope.own(get(PlayerSpatialService.class).addListener(sceneManager));
         scope.own(get(SharedDatabaseRegistry.class).onPublish("aether-sky", handle -> attachDatabase(ctx, handle)));

@@ -10,6 +10,10 @@ import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneSpec;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.world.ChunkTemplate;
@@ -37,8 +41,6 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
@@ -51,6 +53,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Supplies the classic three-dimensional island profile and survival mechanics. */
 public final class SkyblockPlugin extends AetherPlugin implements GameModeProfile {
@@ -139,9 +142,10 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         return List.copyOf(out);
     }
 
-    private final Map<UUID, Integer> resetCache = new ConcurrentHashMap<>();
     private final Map<UUID, List<Registration>> welcomes = new ConcurrentHashMap<>();
     private final Starter starter = new Starter();
+    private SessionRegistry sessions;
+    private SessionKey<AtomicInteger> resetKey;
     private ConfigHandle<Config> configHandle;
     private SkyService sky;
 
@@ -157,8 +161,22 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         ctx.registerReloadable(configHandle);
         ctx.scope().own(sky.registerReloadable(configHandle));
         ctx.scope().own(sky.bind(this));
+        sessions = get(SessionRegistry.class);
+        resetKey = sessions.keys().register("aethersky_skyblock:resets", ignored -> new AtomicInteger(), null, false, ctx.scope());
+        sessions.addListener(new SessionListener() {
+            @Override
+            public void onJoin(AetherSession session, Player player) {
+                UUID id = session.playerId();
+                sky.playerStat(id, STAT_RESETS).thenAccept(v -> setCachedResets(id, v)).exceptionally(ex -> null);
+            }
+        }, ctx.scope());
         ctx.scope().own(get(PlaceholderService.class).registerNamespace(CompiledNamespace.builder("skyblock")
-                .exact("resets", p -> p == null ? "0" : String.valueOf(resetCache.getOrDefault(p.getUniqueId(), 0)))
+                .exact("resets", p -> {
+                    if (p == null) return "0";
+                    AetherSession s = sessions.find(p.getUniqueId());
+                    AtomicInteger c = s == null ? null : s.get(resetKey);
+                    return c == null ? "0" : String.valueOf(c.get());
+                })
                 .build(), true));
         ctx.scope().own(sky.commands().admin("resets", this::resetsCommand,
                 sender -> Bukkit.getOnlinePlayers().stream().map(Player::getName).toList()));
@@ -167,6 +185,11 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             welcomes.values().forEach(list -> list.forEach(Registration::close));
             welcomes.clear();
         });
+    }
+
+    private void setCachedResets(UUID uid, int value) {
+        AetherSession session = sessions.find(uid);
+        if (session != null) session.getOrCreate(resetKey).set(value);
     }
 
     private void resetsCommand(CommandSender sender, String args) {
@@ -185,12 +208,12 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             }
             if (clear) {
                 return sky.clearPlayerStat(uid, STAT_RESETS).thenRun(() -> {
-                    if (Bukkit.getPlayer(uid) != null) resetCache.put(uid, 0);
+                    setCachedResets(uid, 0);
                     sender.sendMessage(sky.text(viewer, "done"));
                 });
             }
             return sky.playerStat(uid, STAT_RESETS).thenAccept(count -> {
-                if (Bukkit.getPlayer(uid) != null) resetCache.put(uid, count);
+                setCachedResets(uid, count);
                 sender.sendMessage(sky.text(viewer, "addons.resets", count));
             });
         }).exceptionally(ex -> {
@@ -237,20 +260,6 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
     }
 
     private final class Mechanics implements Listener {
-        @EventHandler
-        public void join(PlayerJoinEvent event) {
-            Player player = event.getPlayer();
-            UUID id = player.getUniqueId();
-            sky.playerStat(id, STAT_RESETS).thenAccept(v -> {
-                if (player.isOnline()) resetCache.put(id, v);
-            }).exceptionally(ex -> null);
-        }
-
-        @EventHandler
-        public void quit(PlayerQuitEvent event) {
-            resetCache.remove(event.getPlayer().getUniqueId());
-        }
-
         @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
         public void reclaim(PlayerInteractEvent event) {
             if (!canReclaimObsidian(event)) return;
@@ -315,9 +324,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         }
 
         private void recordReset(UUID owner) {
-            sky.incrementPlayerStat(owner, STAT_RESETS, 1).thenAccept(v -> {
-                if (Bukkit.getPlayer(owner) != null) resetCache.put(owner, v);
-            }).exceptionally(ex -> {
+            sky.incrementPlayerStat(owner, STAT_RESETS, 1).thenAccept(v -> setCachedResets(owner, v)).exceptionally(ex -> {
                 getSLF4JLogger().warn("Failed to increment resets stat for {}", owner, ex);
                 return null;
             });

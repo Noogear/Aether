@@ -1,11 +1,16 @@
 package com.aether.sky.addon.decor;
 
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.scene.ActorAppearance.MannequinStyle;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.scene.SceneSpec;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.spatial.PlayerSpatialListener;
@@ -19,9 +24,6 @@ import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerChangedWorldEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.util.NumberConversions;
 import org.joml.Vector3f;
@@ -55,8 +57,9 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
     private final Supplier<DecorPlugin.Config> configSupplier;
     private final Map<UUID, SceneHandle> scenes = new ConcurrentHashMap<>();
     private final Set<UUID> spawnedIslands = ConcurrentHashMap.newKeySet();
-    private final Map<UUID, LastCell> lastCells = new ConcurrentHashMap<>();
     private final Object2IntOpenHashMap<UUID> emptySweeps = new Object2IntOpenHashMap<>();
+    private @Nullable SessionRegistry sessions;
+    private @Nullable SessionKey<LastCell> lastCellKey;
     private volatile boolean closed;
 
     DecorScenes(
@@ -70,13 +73,29 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
         this.configSupplier = configSupplier;
     }
 
+    void installSessions(SessionRegistry registry, ResourceScope scope) {
+        this.sessions = registry;
+        this.lastCellKey = registry.keys().register("aethersky_decor:last_cell", null, null, false, scope);
+        registry.addListener(new SessionListener() {
+            @Override public void onJoin(AetherSession session, Player player) { ensureIsland(player); }
+            @Override public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID prev, UUID next) {
+                ensureIsland(player);
+            }
+        }, scope);
+    }
+
     void ensureIsland(Player p) {
         if (!sky.ready()) return;
         int bx = NumberConversions.floor(p.getX()), bz = NumberConversions.floor(p.getZ());
         UUID wid = p.getWorld().getUID();
         Island island = sky.at(wid, bx, bz);
         UUID islandId = island == null ? null : island.id();
-        lastCells.put(p.getUniqueId(), new LastCell(wid, PackedPos.packChunkFromBlock(bx, bz), islandId));
+        SessionRegistry reg = sessions;
+        SessionKey<LastCell> key = lastCellKey;
+        AetherSession session = reg == null ? null : reg.find(p.getUniqueId());
+        if (session != null && key != null) {
+            session.set(key, new LastCell(wid, PackedPos.packChunkFromBlock(bx, bz), islandId));
+        }
         if (islandId != null) spawnForIsland(islandId);
     }
 
@@ -99,8 +118,13 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
     void sweepIdle() {
         if (spawnedIslands.isEmpty()) return;
         Set<UUID> occupied = new HashSet<>();
-        for (LastCell cell : lastCells.values()) {
-            if (cell.islandId != null) occupied.add(cell.islandId);
+        SessionRegistry reg = sessions;
+        SessionKey<LastCell> key = lastCellKey;
+        if (reg != null && key != null) {
+            for (AetherSession s : reg.onlineSnapshot()) {
+                LastCell cell = s.get(key);
+                if (cell != null && cell.islandId != null) occupied.add(cell.islandId);
+            }
         }
         synchronized (emptySweeps) {
             for (UUID id : List.copyOf(spawnedIslands)) {
@@ -198,12 +222,7 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
         scenes.values().forEach(SceneHandle::close);
         scenes.clear();
         spawnedIslands.clear();
-        lastCells.clear();
     }
-
-    @EventHandler public void join(PlayerJoinEvent e) { ensureIsland(e.getPlayer()); }
-    @EventHandler public void world(PlayerChangedWorldEvent e) { ensureIsland(e.getPlayer()); }
-    @EventHandler public void quit(PlayerQuitEvent e) { lastCells.remove(e.getPlayer().getUniqueId()); }
 
     @Override
     public void onPositionChanged(PlayerSpatialSnapshot snapshot) {
@@ -211,11 +230,15 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
         int bx = NumberConversions.floor(snapshot.x()), bz = NumberConversions.floor(snapshot.z());
         long chunkKey = PackedPos.packChunkFromBlock(bx, bz);
         UUID uid = snapshot.playerId(), wid = snapshot.worldId();
-        LastCell prev = lastCells.get(uid);
+        SessionRegistry reg = sessions;
+        SessionKey<LastCell> key = lastCellKey;
+        AetherSession session = reg == null ? null : reg.find(uid);
+        if (session == null || key == null) return;
+        LastCell prev = session.get(key);
         if (prev != null && prev.chunkKey == chunkKey && prev.worldId.equals(wid)) return;
         Island island = sky.at(wid, bx, bz);
         UUID islandId = island == null ? null : island.id();
-        lastCells.put(uid, new LastCell(wid, chunkKey, islandId));
+        session.set(key, new LastCell(wid, chunkKey, islandId));
         if (islandId != null) spawnForIsland(islandId);
     }
 

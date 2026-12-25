@@ -2,30 +2,28 @@ package com.aether.engine.ui.view.core;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.HandlerList;
-import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.plugin.Plugin;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Managed per-player cross-plugin and cross-view navigation stack storing view-agnostic
- * {@link NavFrame} entries with command-transition guards, bounded depth ({@value #MAX_DEPTH}),
- * monotonic epochs, and automatic disconnect cleanup.
+ * Managed per-player cross-plugin and cross-view navigation stack stored inside
+ * {@link SessionRegistry}, with bounded depth ({@value #MAX_DEPTH}) and automatic disconnect cleanup.
  */
 @ThreadSafe
 public final class ViewNavHub implements AutoCloseable {
 
     public static final int MAX_DEPTH = 16;
 
-    /** View-agnostic navigation frame compatible with both container menus, Paper Dialogs, and extensible view types. */
+    /** View-agnostic navigation frame compatible with container menus, Paper Dialogs, and custom views. */
     public record NavFrame(PrevSnapshot snapshot, Runnable reopen) {
         public NavFrame {
             Objects.requireNonNull(snapshot, "snapshot");
@@ -45,14 +43,23 @@ public final class ViewNavHub implements AutoCloseable {
         volatile long cachedEpoch;
     }
 
-    private final ConcurrentHashMap<UUID, PlayerNav> byPlayer = new ConcurrentHashMap<>();
-    private final LifecycleListener lifecycleListener = new LifecycleListener();
+    private final SessionRegistry sessions;
+    private final SessionKey<PlayerNav> navKey;
 
-    /** Pushes {@code frame} onto {@code playerId}'s stack (trimming oldest root beyond {@value #MAX_DEPTH}). */
+    public ViewNavHub() {
+        this(SessionRegistry.forStandalone());
+    }
+
+    public ViewNavHub(SessionRegistry sessions) {
+        this.sessions = Objects.requireNonNull(sessions, "sessions");
+        this.navKey = sessions.keys().register("aether:view_nav_stack", _ -> new PlayerNav(), ViewNavHub::clearNav, false);
+    }
+
     public int push(UUID playerId, NavFrame frame) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(frame, "frame");
-        PlayerNav nav = byPlayer.computeIfAbsent(playerId, ignored -> new PlayerNav());
+        PlayerNav nav = getOrCreateNav(playerId);
+        if (nav == null) return 0;
         synchronized (nav) {
             nav.cachedEpoch = ++nav.epoch;
             while (nav.stack.size() >= MAX_DEPTH) nav.stack.removeLast();
@@ -63,11 +70,10 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    /** Updates the active view without letting a background refresh replace an overlaid dialog. */
     public void updateTop(UUID playerId, NavFrame frame) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(frame, "frame");
-        PlayerNav nav = byPlayer.get(playerId);
+        PlayerNav nav = findNav(playerId);
         if (nav == null) return;
         synchronized (nav) {
             NavFrame active = nav.stack.peek();
@@ -77,9 +83,8 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    /** Returns the snapshot directly beneath the active top frame, or {@link PrevSnapshot#EMPTY}. */
     public PrevSnapshot previousSnapshot(UUID playerId) {
-        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        PlayerNav nav = findNav(Objects.requireNonNull(playerId, "playerId"));
         if (nav == null) return PrevSnapshot.EMPTY;
         synchronized (nav) {
             if (nav.stack.size() <= 1) return PrevSnapshot.EMPTY;
@@ -89,9 +94,8 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    /** Returns the snapshot of the current top frame (used before pushing a child view). */
     public PrevSnapshot topSnapshot(UUID playerId) {
-        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        PlayerNav nav = findNav(Objects.requireNonNull(playerId, "playerId"));
         if (nav == null) return PrevSnapshot.EMPTY;
         synchronized (nav) {
             NavFrame top = nav.stack.peek();
@@ -100,19 +104,20 @@ public final class ViewNavHub implements AutoCloseable {
     }
 
     public int depth(UUID playerId) {
-        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        PlayerNav nav = findNav(Objects.requireNonNull(playerId, "playerId"));
         return nav == null ? 0 : nav.cachedDepth;
     }
 
     public boolean canGoBack(UUID playerId) { return depth(playerId) > 1; }
 
     public long epoch(UUID playerId) {
-        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        PlayerNav nav = findNav(Objects.requireNonNull(playerId, "playerId"));
         return nav == null ? 0L : nav.cachedEpoch;
     }
 
     public long bumpEpoch(UUID playerId) {
-        PlayerNav nav = byPlayer.computeIfAbsent(Objects.requireNonNull(playerId, "playerId"), ignored -> new PlayerNav());
+        PlayerNav nav = getOrCreateNav(Objects.requireNonNull(playerId, "playerId"));
+        if (nav == null) return 0L;
         synchronized (nav) {
             long next = ++nav.epoch;
             nav.cachedEpoch = next;
@@ -120,11 +125,11 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    /** Removes the top frame only when it matches {@code expected}, preserving parent frames. */
     public boolean popTop(UUID playerId, NavFrame expected) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(expected, "expected");
-        PlayerNav nav = byPlayer.get(playerId);
+        AetherSession session = sessions.find(playerId);
+        PlayerNav nav = session != null ? session.get(navKey) : null;
         if (nav == null) return false;
         synchronized (nav) {
             if (nav.stack.peek() != expected) return false;
@@ -132,15 +137,16 @@ public final class ViewNavHub implements AutoCloseable {
             nav.cachedEpoch = ++nav.epoch;
             int size = nav.stack.size();
             nav.cachedDepth = size;
-            if (size == 0) byPlayer.remove(playerId, nav);
+            if (size == 0 && nav.transitionDepth == 0 && nav.asyncTransitionDepth == 0) {
+                session.update(navKey, cur -> cur == nav ? null : cur);
+            }
             return true;
         }
     }
 
-    /** Pops the active frame and reopens the parent frame inside a transition guard. */
     public boolean back(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
-        PlayerNav nav = byPlayer.get(playerId);
+        PlayerNav nav = findNav(playerId);
         if (nav == null) return false;
         NavFrame parent;
         synchronized (nav) {
@@ -160,11 +166,14 @@ public final class ViewNavHub implements AutoCloseable {
         return true;
     }
 
-    /** Executes {@code action} with the command/view transition guard active for {@code playerId}. */
     public void runInTransition(UUID playerId, Runnable action) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(action, "action");
-        PlayerNav nav = byPlayer.computeIfAbsent(playerId, ignored -> new PlayerNav());
+        PlayerNav nav = getOrCreateNav(playerId);
+        if (nav == null) {
+            action.run();
+            return;
+        }
         synchronized (nav) { nav.transitionDepth++; }
         try {
             action.run();
@@ -173,30 +182,30 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    /** Begins a bounded async view transition guard (auto-expiring after 5s if leaked). */
     public Registration beginAsyncTransition(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
-        PlayerNav nav = byPlayer.computeIfAbsent(playerId, ignored -> new PlayerNav());
+        AetherSession session = sessions.findOrAttachSynthetic(playerId);
+        if (session == null) return () -> {};
+        PlayerNav nav = session.getOrCreate(navKey);
         synchronized (nav) {
             nav.asyncTransitionDepth++;
             nav.asyncTransitionExpiresNanos = System.nanoTime() + ASYNC_TRANSITION_TTL_NANOS;
         }
-        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicBoolean closed = new AtomicBoolean();
         return () -> {
             if (!closed.compareAndSet(false, true)) return;
-            byPlayer.computeIfPresent(playerId, (k, existing) -> {
-                if (existing != nav) return existing;
-                synchronized (nav) {
-                    nav.asyncTransitionDepth = Math.max(0, nav.asyncTransitionDepth - 1);
-                    if (nav.asyncTransitionDepth == 0) nav.asyncTransitionExpiresNanos = 0L;
-                    return nav.stack.isEmpty() && nav.transitionDepth == 0 && nav.asyncTransitionDepth == 0 ? null : nav;
+            synchronized (nav) {
+                nav.asyncTransitionDepth = Math.max(0, nav.asyncTransitionDepth - 1);
+                if (nav.asyncTransitionDepth == 0) nav.asyncTransitionExpiresNanos = 0L;
+                if (nav.stack.isEmpty() && nav.transitionDepth == 0 && nav.asyncTransitionDepth == 0) {
+                    session.update(navKey, cur -> cur == nav ? null : cur);
                 }
-            });
+            }
         };
     }
 
     public boolean isInTransition(UUID playerId) {
-        PlayerNav nav = byPlayer.get(Objects.requireNonNull(playerId, "playerId"));
+        PlayerNav nav = findNav(Objects.requireNonNull(playerId, "playerId"));
         if (nav == null) return false;
         synchronized (nav) {
             if (nav.transitionDepth > 0) return true;
@@ -209,33 +218,36 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    /** Clears all navigation frames for {@code playerId}. */
     public void clear(UUID playerId) {
-        PlayerNav nav = byPlayer.remove(Objects.requireNonNull(playerId, "playerId"));
-        if (nav != null) {
-            synchronized (nav) {
-                nav.stack.clear();
-                nav.cachedDepth = 0;
-                nav.cachedEpoch = ++nav.epoch;
-            }
-        }
-    }
-
-    /** Registers Bukkit quit cleanup hooks for navigation stacks; close handle to unregister. */
-    public Registration registerEvents(Plugin owner) {
-        Objects.requireNonNull(owner, "owner");
-        owner.getServer().getPluginManager().registerEvents(lifecycleListener, owner);
-        return () -> HandlerList.unregisterAll(lifecycleListener);
+        AetherSession session = sessions.find(Objects.requireNonNull(playerId, "playerId"));
+        PlayerNav nav = session != null ? session.remove(navKey) : null;
+        if (nav != null) clearNav(nav);
     }
 
     @Override
     public void close() {
-        HandlerList.unregisterAll(lifecycleListener);
-        byPlayer.clear();
+        for (AetherSession session : sessions.onlineSnapshot()) {
+            PlayerNav nav = session.remove(navKey);
+            if (nav != null) clearNav(nav);
+        }
+        sessions.keys().unregister(navKey);
     }
 
-    private final class LifecycleListener implements Listener {
-        @EventHandler
-        public void onPlayerQuit(PlayerQuitEvent event) { clear(event.getPlayer().getUniqueId()); }
+    private @Nullable PlayerNav findNav(UUID playerId) {
+        AetherSession session = sessions.find(playerId);
+        return session != null ? session.get(navKey) : null;
+    }
+
+    private @Nullable PlayerNav getOrCreateNav(UUID playerId) {
+        AetherSession session = sessions.findOrAttachSynthetic(playerId);
+        return session != null ? session.getOrCreate(navKey) : null;
+    }
+
+    private static void clearNav(PlayerNav nav) {
+        synchronized (nav) {
+            nav.stack.clear();
+            nav.cachedDepth = 0;
+            nav.cachedEpoch = ++nav.epoch;
+        }
     }
 }

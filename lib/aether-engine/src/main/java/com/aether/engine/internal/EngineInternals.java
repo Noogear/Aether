@@ -16,26 +16,15 @@ import org.bukkit.craftbukkit.CraftParticle;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReferenceArray;
-import java.util.function.Consumer;
 
 /**
- * Engine-internal capability registry and shared Bukkit/NMS lookup helpers preventing
- * {@code com.aether.engine.internal.*} types from ever appearing in public {@code aether-engine}
- * API signatures, while eliminating duplicated NMS conversion caches across sibling packages.
+ * Stateless Bukkit/NMS lookup and conversion helpers shared across sibling
+ * {@code lib:aether-engine} packages so internal native types never appear in public signatures.
  */
 @ThreadSafe
 public final class EngineInternals {
 
-    private static final Cache<Object, NativePacketAccess> PACKET_BRIDGES =
-            Caffeine.newBuilder().weakKeys().build();
-    private static final Cache<Object, SpatialTrackAccess> SPATIAL_BRIDGES =
-            Caffeine.newBuilder().weakKeys().build();
-    private static final Cache<Object, Consumer<@Nullable PlayerPacketObserver>> INGRESS_BINDERS =
-            Caffeine.newBuilder().weakKeys().build();
-    private static final Cache<Object, ExternalMountAccess> EXTERNAL_MOUNTS =
-            Caffeine.newBuilder().weakKeys().build();
     private static final AtomicReferenceArray<@Nullable EntityType<?>> ENTITY_TYPE_CACHE =
             new AtomicReferenceArray<>(org.bukkit.entity.EntityType.values().length);
     private static final AtomicReferenceArray<@Nullable ParticleOptions> SIMPLE_PARTICLE_CACHE =
@@ -45,47 +34,7 @@ public final class EngineInternals {
 
     private EngineInternals() {}
 
-    public static void registerPackets(Object transport, NativePacketAccess access) {
-        PACKET_BRIDGES.put(Objects.requireNonNull(transport, "transport"), Objects.requireNonNull(access, "access"));
-    }
-
-    public static NativePacketAccess packetsOf(Object transport) {
-        NativePacketAccess access = PACKET_BRIDGES.getIfPresent(Objects.requireNonNull(transport, "transport"));
-        if (access == null) throw new IllegalStateException("PacketTransport internal bridge not registered");
-        return access;
-    }
-
-    public static void registerSpatial(Object spatialService, SpatialTrackAccess access) {
-        SPATIAL_BRIDGES.put(Objects.requireNonNull(spatialService, "spatialService"), Objects.requireNonNull(access, "access"));
-    }
-
-    public static SpatialTrackAccess spatialOf(Object spatialService) {
-        SpatialTrackAccess access = SPATIAL_BRIDGES.getIfPresent(Objects.requireNonNull(spatialService, "spatialService"));
-        if (access == null) throw new IllegalStateException("PlayerSpatialService internal bridge not registered");
-        return access;
-    }
-
-    public static void registerIngressBinder(Object ingress, Consumer<@Nullable PlayerPacketObserver> binder) {
-        INGRESS_BINDERS.put(Objects.requireNonNull(ingress, "ingress"), Objects.requireNonNull(binder, "binder"));
-    }
-
-    public static void attachPacketObserver(Object ingress, @Nullable PlayerPacketObserver observer) {
-        Consumer<@Nullable PlayerPacketObserver> binder = INGRESS_BINDERS.getIfPresent(Objects.requireNonNull(ingress, "ingress"));
-        if (binder == null) throw new IllegalStateException("ProtocolIngress observer binder not registered");
-        binder.accept(observer);
-    }
-
-    public static void registerExternalMounts(Object ingress, ExternalMountAccess access) {
-        EXTERNAL_MOUNTS.put(Objects.requireNonNull(ingress, "ingress"), Objects.requireNonNull(access, "access"));
-    }
-
-    public static ExternalMountAccess externalMountsOf(Object ingress) {
-        ExternalMountAccess access = EXTERNAL_MOUNTS.getIfPresent(Objects.requireNonNull(ingress, "ingress"));
-        if (access == null) throw new IllegalStateException("ProtocolIngress external mount bridge not registered");
-        return access;
-    }
-
-    /** Shared O(1) ordinal-indexed Bukkit-to-NMS {@link EntityType} resolver. */
+    /** Shared ordinal-indexed Bukkit-to-NMS {@link EntityType} resolver. */
     public static @Nullable EntityType<?> nmsEntityType(org.bukkit.entity.EntityType bukkitType) {
         int ord = bukkitType.ordinal();
         EntityType<?> cached = ENTITY_TYPE_CACHE.get(ord);

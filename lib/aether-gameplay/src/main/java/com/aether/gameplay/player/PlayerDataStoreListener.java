@@ -6,12 +6,12 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.util.UUID;
 
 /**
- * Package-private Bukkit login/quit event adapter for {@link PlayerDataStore}.
+ * Package-private Bukkit pre-login/connection-close bridge for {@link PlayerDataStore}.
+ * Active play-phase quit cleanup is driven through {@code SessionRegistry}.
  */
 final class PlayerDataStoreListener<T> implements Listener {
 
@@ -34,10 +34,5 @@ final class PlayerDataStoreListener<T> implements Listener {
         if (Bukkit.getServer() == null || Bukkit.getPlayer(id) == null) {
             store.releasePlayer(id);
         }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerQuit(PlayerQuitEvent event) {
-        store.releasePlayer(event.getPlayer().getUniqueId());
     }
 }

@@ -1,9 +1,10 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.protocol.ProtocolPipeline;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialListener;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.spatial.PlayerSpatialSnapshot;
@@ -186,10 +187,10 @@ final class SceneEngineTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("scene-flow", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             List<PlayerSpatialSnapshot> publicSnapshots = new CopyOnWriteArrayList<>();
             var listenerReg = spatial.addListener(new PlayerSpatialListener() {
                 @Override
@@ -329,10 +330,10 @@ final class SceneEngineTest {
         AtomicReference<Throwable> failure = new AtomicReference<>();
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("folia-stress", 4, null, ex -> failure.compareAndSet(null, ex));
-             ProtocolIngress ingress = new ProtocolIngress(loops);
+             ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet());
                  ExecutorService pool = Executors.newFixedThreadPool(8)) {
 
@@ -508,7 +509,7 @@ final class SceneEngineTest {
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
         try (var loops = new ShardedEventLoopGroup("frames", 2, null, e -> { throw new AssertionError(e); });
-             var ingress = new ProtocolIngress(loops);
+             var ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              var spatial = new PlayerSpatialService(ingress);
              var engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet())) {
             loops.startAll();
@@ -519,7 +520,7 @@ final class SceneEngineTest {
                     4
             );
             var scene = engine.spawnGroup(world, 8, 64, 8, 0, 0, List.of(node), 32);
-            var obs = EngineInternals.spatialOf(spatial).packetObserver();
+            var obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             for (var id : List.of(a, b)) {
                 var player = stubPlayer(id, world);
                 obs.onPlayerPosition(id, player, null, worldId, 8, 64, 8);

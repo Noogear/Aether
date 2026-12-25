@@ -1,6 +1,10 @@
 package com.aether.sky.app;
 
 import com.aether.core.math.UnitParser;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.Island;
@@ -17,7 +21,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.time.Duration;
 import java.util.HashSet;
@@ -31,21 +34,34 @@ import java.util.concurrent.ConcurrentHashMap;
 
 final class SkyTeams implements Listener {
     private record Invitation(UUID sender, long until) {}
+    private static final class TeamFlags {
+        volatile boolean chatting;
+        volatile boolean spying;
+    }
     private enum Action { KICK, BAN, UNBAN, UNCOOP, COOP, EXPEL, TRANSFER, ROLE }
 
     private final Cache<UUID, ConcurrentHashMap<UUID, Invitation>> invitations =
             Caffeine.newBuilder().maximumSize(10_000).expireAfterAccess(Duration.ofMinutes(5)).build();
-    private final Set<UUID> chatting = ConcurrentHashMap.newKeySet();
-    private final Set<UUID> spying = ConcurrentHashMap.newKeySet();
     private final SkyRuntime sky;
+    private final SessionRegistry sessions;
     private final PermissionService permissions;
+    private SessionKey<TeamFlags> flagsKey;
 
     SkyTeams(SkyRuntime sky) {
         this.sky = sky;
+        this.sessions = sky.plugin.get(SessionRegistry.class);
         permissions = sky.plugin.get(PermissionService.class);
     }
 
     void install(SkyCommands cmd) {
+        var scope = sky.plugin.container().scope();
+        flagsKey = sessions.keys().register("aethersky:team_flags", ignored -> new TeamFlags(), null, false, scope);
+        sessions.addListener(new SessionListener() {
+            @Override
+            public void onQuit(AetherSession session) {
+                if (sky.ready()) sky.repo.expires.logout(session.playerId()).forEach(g -> revoke(g, 0));
+            }
+        }, scope);
         cmd.player("invite", this::invite, p -> onlineNames(p));
         cmd.player("accept", (p, arg) -> answer(p, arg, true));
         cmd.player("deny", (p, arg) -> answer(p, arg, false));
@@ -54,8 +70,9 @@ final class SkyTeams implements Listener {
         cmd.player("chat", this::chat);
         cmd.admin("spy", (sender, arg) -> {
             if (!(sender instanceof Player p) || !p.hasPermission("aethersky.spy")) throw new SkyProblem("errors.command");
-            if (!spying.add(p.getUniqueId())) spying.remove(p.getUniqueId());
-            p.sendMessage(sky.message(p, "spy", sky.text(p, spying.contains(p.getUniqueId()) ? "yes" : "no")));
+            TeamFlags flags = sessions.require(p.getUniqueId()).getOrCreate(flagsKey);
+            flags.spying = !flags.spying;
+            p.sendMessage(sky.message(p, "spy", sky.text(p, flags.spying ? "yes" : "no")));
         });
         for (String action : List.of("kick", "ban", "unban", "coop", "uncoop", "expel", "transfer", "role")) {
             cmd.player(action, (p, arg) -> target(p, action, arg), p -> onlineNames(p));
@@ -366,8 +383,9 @@ final class SkyTeams implements Listener {
         if (!sky.config.chat()) throw new SkyProblem("errors.chat");
         sky.commands.island(player);
         if (text.isBlank()) {
-            if (!chatting.add(player.getUniqueId())) chatting.remove(player.getUniqueId());
-            player.sendMessage(sky.message(player, "team-chat", sky.text(player, chatting.contains(player.getUniqueId()) ? "yes" : "no")));
+            TeamFlags flags = sessions.require(player.getUniqueId()).getOrCreate(flagsKey);
+            flags.chatting = !flags.chatting;
+            player.sendMessage(sky.message(player, "team-chat", sky.text(player, flags.chatting ? "yes" : "no")));
         } else send(player, Component.text(text));
     }
 
@@ -375,11 +393,13 @@ final class SkyTeams implements Listener {
         Island island = sky.member(player.getUniqueId());
         if (island == null) return;
         Set<UUID> recipients = new HashSet<>(sky.members(island.id()));
-        for (UUID id : spying) {
-            Player observer = Bukkit.getPlayer(id);
+        for (AetherSession s : sessions.onlineSnapshot()) {
+            TeamFlags f = s.get(flagsKey);
+            if (f == null || !f.spying) continue;
+            Player observer = s.bukkitPlayer();
             if (observer != null && permissions.hasPermission(observer, "aethersky.spy")
                     && permissions.hasPermission(observer, "aethersky.admin")) {
-                recipients.add(id);
+                recipients.add(s.playerId());
             }
         }
         for (UUID id : recipients) {
@@ -392,16 +412,10 @@ final class SkyTeams implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void teamChat(AsyncChatEvent event) {
-        if (!chatting.contains(event.getPlayer().getUniqueId())) return;
+        AetherSession s = sessions.find(event.getPlayer().getUniqueId());
+        TeamFlags f = s == null ? null : s.get(flagsKey);
+        if (f == null || !f.chatting) return;
         event.setCancelled(true);
         send(event.getPlayer(), event.message());
-    }
-
-    @EventHandler
-    public void quit(PlayerQuitEvent event) {
-        UUID id = event.getPlayer().getUniqueId();
-        chatting.remove(id);
-        spying.remove(id);
-        if (sky.ready()) sky.repo.expires.logout(id).forEach(g -> revoke(g, 0));
     }
 }

@@ -1,5 +1,8 @@
 package com.aether.pets.app.pet;
 
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.pets.api.PetMode;
@@ -12,7 +15,6 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -27,28 +29,41 @@ final class PetVisibilityPolicy {
 
     private final PlayerVisibilityService visibility;
     private final CooldownStore cooldowns;
-    private final ConcurrentHashMap<UUID, GameMode> ownerGameModes = new ConcurrentHashMap<>();
-    private final Set<UUID> showOthersSet = ConcurrentHashMap.newKeySet();
+    private final SessionRegistry sessions;
+    private final SessionKey<PetSessionState> sessionKey;
 
     PetVisibilityPolicy(PlayerVisibilityService visibility, CooldownStore cooldowns) {
+        this(visibility, cooldowns, SessionRegistry.forStandalone());
+    }
+
+    private PetVisibilityPolicy(PlayerVisibilityService visibility, CooldownStore cooldowns, SessionRegistry sessions) {
+        this(visibility, cooldowns, sessions,
+                sessions.keys().register("aetherpets:pet_session", null, null, false));
+    }
+
+    PetVisibilityPolicy(
+            PlayerVisibilityService visibility, CooldownStore cooldowns,
+            SessionRegistry sessions, SessionKey<PetSessionState> sessionKey
+    ) {
         this.visibility = Objects.requireNonNull(visibility, "visibility");
         this.cooldowns = Objects.requireNonNull(cooldowns, "cooldowns");
+        this.sessions = Objects.requireNonNull(sessions, "sessions");
+        this.sessionKey = Objects.requireNonNull(sessionKey, "sessionKey");
     }
 
     void setHideOthers(UUID playerId, boolean hideOthers) {
-        if (!hideOthers) {
-            showOthersSet.add(playerId);
-        } else {
-            showOthersSet.remove(playerId);
-        }
+        PetSessionState st = getOrCreate(playerId);
+        if (st != null) st.showOthers = !hideOthers;
     }
 
     boolean isHidingOthers(UUID viewerId) {
-        return !showOthersSet.contains(viewerId);
+        PetSessionState st = find(viewerId);
+        return st == null || !st.showOthers;
     }
 
     void updateGameMode(UUID playerId, GameMode gameMode) {
-        ownerGameModes.put(playerId, Objects.requireNonNull(gameMode, "gameMode"));
+        PetSessionState st = getOrCreate(playerId);
+        if (st != null) st.gameMode.set(Objects.requireNonNull(gameMode, "gameMode"));
     }
 
     void markCombatHidden(UUID playerId, int seconds) {
@@ -65,26 +80,32 @@ final class PetVisibilityPolicy {
         return combatRemaining(playerId) > 0L;
     }
 
-    /** Clears only pet-owned state for {@code playerId} without disturbing other plugins' cooldowns. */
     void forgetPlayer(UUID playerId) {
-        showOthersSet.remove(playerId);
-        ownerGameModes.remove(playerId);
+        PetSessionState st = find(playerId);
+        if (st != null) {
+            st.showOthers = false;
+            st.gameMode.set(null);
+        }
         cooldowns.reset(playerId, COMBAT_HIDE_KEY);
     }
 
     void clearLocalState() {
-        showOthersSet.clear();
-        ownerGameModes.clear();
+        for (AetherSession s : sessions.onlineSnapshot()) {
+            PetSessionState st = s.get(sessionKey);
+            if (st != null) {
+                st.showOthers = false;
+                st.gameMode.set(null);
+            }
+        }
     }
 
-    /** Evaluates whether {@code viewerId} may currently see the pet belonging to {@code ownerId}. */
     boolean canSee(UUID ownerId, UUID viewerId, @Nullable PetMode liveMode, PetsConfig cfg) {
         if (viewerId.equals(ownerId)
                 && liveMode == PetMode.HEAD_MOUNT
                 && cfg.runtime().perch().hideFromOwner()) {
             return false;
         }
-        if (!viewerId.equals(ownerId) && !showOthersSet.contains(viewerId)) {
+        if (!viewerId.equals(ownerId) && isHidingOthers(viewerId)) {
             return false;
         }
         if (isOwnerHidden(ownerId, cfg.core().visibility())) {
@@ -115,7 +136,22 @@ final class PetVisibilityPolicy {
         if (hiddenModes.contains(GameMode.SPECTATOR) && visibility.isSpectatorAsync(ownerId)) {
             return true;
         }
-        GameMode cached = ownerGameModes.get(ownerId);
+        PetSessionState st = find(ownerId);
+        GameMode cached = st != null ? st.gameMode.get() : null;
         return cached != null && hiddenModes.contains(cached);
+    }
+
+    private @Nullable PetSessionState find(UUID playerId) {
+        AetherSession s = sessions.find(playerId);
+        return s != null ? s.get(sessionKey) : null;
+    }
+
+    private @Nullable PetSessionState getOrCreate(UUID playerId) {
+        AetherSession s = sessions.findOrAttachSynthetic(playerId);
+        if (s == null) return null;
+        PetSessionState existing = s.get(sessionKey);
+        if (existing != null) return existing;
+        PetSessionState created = new PetSessionState(playerId);
+        return s.update(sessionKey, cur -> cur != null ? cur : created);
     }
 }

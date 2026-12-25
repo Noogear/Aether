@@ -4,6 +4,9 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemCustomData;
 import com.aether.engine.scene.SceneOverlayKit;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.world.BlockEditBatch;
 import com.aether.engine.world.ChunkRegionScanner;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
@@ -25,11 +28,10 @@ import org.bukkit.block.structure.StructureRotation;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -48,25 +50,53 @@ import java.util.concurrent.atomic.AtomicLong;
 final class SkyBlueprints implements Listener {
     private record Selection(UUID worldId, RegionBox box) {}
 
+    private static final class BlueprintSessionState {
+        final AtomicLong previewGen = new AtomicLong();
+        volatile @Nullable Registration overlay;
+        volatile @Nullable Location start;
+        volatile @Nullable Selection box;
+
+        @Nullable Registration swapOverlay(@Nullable Registration next) {
+            synchronized (this) {
+                Registration prev = overlay;
+                overlay = next;
+                return prev;
+            }
+        }
+
+        boolean clearOverlay(Registration expected) {
+            synchronized (this) {
+                if (overlay != expected) return false;
+                overlay = null;
+                return true;
+            }
+        }
+
+        void closeOverlay() {
+            Registration prev = swapOverlay(null);
+            if (prev != null) prev.close();
+        }
+    }
+
     private final SkyRuntime sky;
+    private final SessionRegistry sessions;
     private final Path folder;
     private final BackgroundIoExecutor disk;
     private final Map<String, Path> custom = new ConcurrentHashMap<>();
     private final Cache<String, ChunkTemplate> cache = Caffeine.newBuilder()
             .maximumSize(32).expireAfterAccess(Duration.ofMinutes(30)).build();
-    private final Map<UUID, Registration> overlays = new ConcurrentHashMap<>();
-    private final Map<UUID, AtomicLong> previewGen = new ConcurrentHashMap<>();
-    private final Map<UUID, Location> starts = new ConcurrentHashMap<>();
-    private final Map<UUID, Selection> boxes = new ConcurrentHashMap<>();
+    private SessionKey<BlueprintSessionState> stateKey;
 
     SkyBlueprints(SkyRuntime sky) {
         this.sky = sky;
+        this.sessions = sky.plugin.get(SessionRegistry.class);
         folder = sky.plugin.getDataPath().resolve("blueprints");
         disk = sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK);
     }
 
     void install(com.aether.core.kernel.ResourceScope scope) {
-        scope.onClose(() -> overlays.values().forEach(Registration::close));
+        stateKey = sessions.keys().register("aethersky:blueprint_state",
+                ignored -> new BlueprintSessionState(), BlueprintSessionState::closeOverlay, true, scope);
     }
 
     CompletableFuture<Void> load() {
@@ -182,17 +212,25 @@ final class SkyBlueprints implements Listener {
     }
 
     void showOverlay(Player player, Registration handle, int ticks) {
-        UUID id = player.getUniqueId();
-        stop(player);
-        overlays.put(id, handle);
+        AetherSession session = sessions.find(player.getUniqueId());
+        if (session == null) {
+            handle.close();
+            return;
+        }
+        BlueprintSessionState state = session.getOrCreate(stateKey);
+        Registration prev = state.swapOverlay(handle);
+        if (prev != null) prev.close();
         sky.plugin.scheduler().runAsyncDelayed(ticks * 50L, () -> {
-            if (overlays.remove(id, handle)) handle.close();
+            if (state.clearOverlay(handle)) handle.close();
         });
     }
 
     void preview(Player player, String id) {
         UUID uid = player.getUniqueId();
-        long gen = previewGen.computeIfAbsent(uid, ignored -> new AtomicLong()).incrementAndGet();
+        AetherSession session = sessions.find(uid);
+        if (session == null) return;
+        BlueprintSessionState state = session.getOrCreate(stateKey);
+        long gen = state.previewGen.incrementAndGet();
         stop(player);
         if ("exit".equals(id)) return;
         Blueprint option = blueprint(id);
@@ -204,8 +242,9 @@ final class SkyBlueprints implements Listener {
         template(option.id(), World.Environment.NORMAL)
                 .thenApplyAsync(t -> sky.plugin.get(SceneOverlayKit.class).preview(uid, anchor, t), disk)
                 .thenAccept(scene -> sky.plugin.scheduler().runOnEntity(player, () -> {
-                    AtomicLong cur = previewGen.get(uid);
-                    if (cur == null || cur.get() != gen || !player.getWorld().equals(anchor.getWorld())) {
+                    AetherSession cur = sessions.find(uid);
+                    BlueprintSessionState curState = cur == null ? null : cur.get(stateKey);
+                    if (curState != state || curState.previewGen.get() != gen || !player.getWorld().equals(anchor.getWorld())) {
                         scene.close();
                         return;
                     }
@@ -218,8 +257,9 @@ final class SkyBlueprints implements Listener {
     }
 
     void stop(Player player) {
-        Registration previous = overlays.remove(player.getUniqueId());
-        if (previous != null) previous.close();
+        AetherSession session = sessions.find(player.getUniqueId());
+        BlueprintSessionState state = session == null ? null : session.get(stateKey);
+        if (state != null) state.closeOverlay();
     }
 
     void wand(Player player) {
@@ -237,28 +277,33 @@ final class SkyBlueprints implements Listener {
         if (!ItemCustomData.readBoolean(event.getItem(), "sky_wand", false)) return;
         event.setCancelled(true);
         UUID id = player.getUniqueId();
+        AetherSession session = sessions.find(id);
+        if (session == null) return;
+        BlueprintSessionState state = session.getOrCreate(stateKey);
         Location pos = event.getClickedBlock().getLocation();
         if (event.getAction().isLeftClick()) {
-            starts.put(id, pos);
-            boxes.remove(id);
+            state.start = pos;
+            state.box = null;
             player.sendMessage(sky.text(player, "start"));
             return;
         }
-        Location start = starts.get(id);
+        Location start = state.start;
         if (start == null || !start.getWorld().getUID().equals(pos.getWorld().getUID())) {
             player.sendMessage(sky.text(player, "start"));
             return;
         }
         var box = new RegionBox(start.getBlockX(), start.getBlockY(), start.getBlockZ(),
                 pos.getBlockX(), pos.getBlockY(), pos.getBlockZ());
-        boxes.put(id, new Selection(pos.getWorld().getUID(), box));
+        state.box = new Selection(pos.getWorld().getUID(), box);
         var scene = sky.plugin.get(SceneOverlayKit.class).selection(id, pos.getWorld(), box);
         showOverlay(player, scene::close, 300);
     }
 
     void save(Player player, String id) {
         if (!id.matches("[a-z0-9_-]{1,40}") || reserved(id)) throw new SkyProblem("errors.blueprint-name");
-        Selection selection = boxes.get(player.getUniqueId());
+        AetherSession session = sessions.find(player.getUniqueId());
+        BlueprintSessionState state = session == null ? null : session.get(stateKey);
+        Selection selection = state == null ? null : state.box;
         if (selection == null) throw new SkyProblem("errors.selection");
         World world = Bukkit.getWorld(selection.worldId());
         if (world == null) throw new SkyProblem("errors.world");
@@ -317,16 +362,5 @@ final class SkyBlueprints implements Listener {
                 }))
                 .thenRun(() -> player.sendMessage(sky.text(player, "imported", id)))
                 .exceptionally(ex -> sky.commands.failure(player, ex));
-    }
-
-    @EventHandler public void quit(PlayerQuitEvent event) { clear(event.getPlayer()); }
-    @EventHandler public void world(PlayerChangedWorldEvent event) { clear(event.getPlayer()); }
-
-    private void clear(Player player) {
-        UUID uid = player.getUniqueId();
-        previewGen.remove(uid);
-        starts.remove(uid);
-        boxes.remove(uid);
-        stop(player);
     }
 }

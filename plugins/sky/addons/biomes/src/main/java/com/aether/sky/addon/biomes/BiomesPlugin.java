@@ -9,6 +9,9 @@ import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemCustomData;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.SceneOverlayKit;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
 import com.aether.engine.world.WorldEditEngine;
@@ -32,7 +35,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.NumberConversions;
@@ -45,7 +47,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -106,9 +107,35 @@ public final class BiomesPlugin extends AetherPlugin {
     private record StartPos(UUID worldId, int x, int z) {}
     private record BiomeMeta(NamespacedKey key, String keyStr, String value, Material icon) {}
 
-    private final Map<UUID, StartPos> starts = new ConcurrentHashMap<>();
-    private final Map<UUID, Selection> selections = new ConcurrentHashMap<>();
-    private final Map<UUID, Registration> overlays = new ConcurrentHashMap<>();
+    private static final class BiomeWandState {
+        volatile @Nullable StartPos start;
+        volatile @Nullable Selection selection;
+        volatile @Nullable Registration overlay;
+
+        @Nullable Registration swapOverlay(@Nullable Registration next) {
+            synchronized (this) {
+                Registration prev = overlay;
+                overlay = next;
+                return prev;
+            }
+        }
+
+        boolean clearOverlay(Registration expected) {
+            synchronized (this) {
+                if (overlay != expected) return false;
+                overlay = null;
+                return true;
+            }
+        }
+
+        void closeOverlay() {
+            Registration prev = swapOverlay(null);
+            if (prev != null) prev.close();
+        }
+    }
+
+    private SessionRegistry sessions;
+    private SessionKey<BiomeWandState> wandKey;
     private volatile @Nullable List<BiomeMeta> cachedBiomes;
     private ConfigHandle<Config> configHandle;
     private SkyService sky;
@@ -132,8 +159,10 @@ public final class BiomesPlugin extends AetherPlugin {
             sky.commands().run(p, "biome", q.isEmpty() ? "" : "cat:" + q);
         }));
         ctx.scope().own(sky.views().extension(this, CHANGE, Material.GRASS_BLOCK, "addons.biomes", "biome"));
+        sessions = get(SessionRegistry.class);
+        wandKey = sessions.keys().register("aethersky_biomes:wand_state",
+                ignored -> new BiomeWandState(), BiomeWandState::closeOverlay, false, ctx.scope());
         registerListener(new WandListener());
-        ctx.scope().onClose(() -> overlays.values().forEach(Registration::close));
     }
 
     private boolean matches(NamespacedKey key, World.Environment env) {
@@ -267,7 +296,9 @@ public final class BiomesPlugin extends AetherPlugin {
     }
 
     private void openBiomeDialog(Player p, World world, NamespacedKey key, int x, int z) {
-        Selection sel = selections.get(p.getUniqueId());
+        AetherSession session = sessions.find(p.getUniqueId());
+        BiomeWandState state = session == null ? null : session.get(wandKey);
+        Selection sel = state == null ? null : state.selection;
         boolean same = sel != null && sel.worldId.equals(world.getUID());
         sky.views().open(p, "biome", Map.of("biome", key.toString(),
                 "x", String.valueOf(same ? sel.area.x() : x),
@@ -305,14 +336,16 @@ public final class BiomesPlugin extends AetherPlugin {
             int bx = block.getX(), bz = block.getZ();
             if (!canEditWandAt(p, world, bx, bz)) return;
             e.setCancelled(true);
-            UUID uid = p.getUniqueId();
+            AetherSession session = sessions.find(p.getUniqueId());
+            if (session == null) return;
+            BiomeWandState state = session.getOrCreate(wandKey);
             if (e.getAction().isLeftClick()) {
-                starts.put(uid, new StartPos(world.getUID(), bx, bz));
-                selections.remove(uid);
+                state.start = new StartPos(world.getUID(), bx, bz);
+                state.selection = null;
                 p.sendMessage(sky.text(p, "start"));
                 return;
             }
-            finishWandSelection(p, uid, world, bx, bz);
+            finishWandSelection(p, session.playerId(), state, world, bx, bz);
         }
 
         private static boolean isWandClick(PlayerInteractEvent e) {
@@ -328,32 +361,22 @@ public final class BiomesPlugin extends AetherPlugin {
             return island != null && sky.allowed(island.id(), p.getUniqueId(), CHANGE);
         }
 
-        private void finishWandSelection(Player p, UUID uid, World world, int bx, int bz) {
-            StartPos start = starts.get(uid);
+        private void finishWandSelection(Player p, UUID uid, BiomeWandState state, World world, int bx, int bz) {
+            StartPos start = state.start;
             if (start == null || !start.worldId().equals(world.getUID())) return;
             BiomeArea area = new BiomeArea(
                     Math.min(start.x(), bx) & ~3, Math.min(start.z(), bz) & ~3,
                     Math.max(start.x(), bx) | 3, Math.max(start.z(), bz) | 3
             );
-            selections.put(uid, new Selection(world.getUID(), area));
+            state.selection = new Selection(world.getUID(), area);
             int y = NumberConversions.floor(p.getY());
             var box = new RegionBox(area.x(), y - 1, area.z(), area.endX(), y + 4, area.endZ());
-            Registration prev = overlays.remove(uid);
-            if (prev != null) prev.close();
             Registration reg = get(SceneOverlayKit.class).selection(uid, world, box)::close;
-            overlays.put(uid, reg);
-            scheduler().runAsyncDelayed(10_000L, () -> {
-                if (overlays.remove(uid, reg)) reg.close();
-            });
-        }
-
-        @EventHandler
-        public void quit(PlayerQuitEvent e) {
-            UUID uid = e.getPlayer().getUniqueId();
-            starts.remove(uid);
-            selections.remove(uid);
-            Registration prev = overlays.remove(uid);
+            Registration prev = state.swapOverlay(reg);
             if (prev != null) prev.close();
+            scheduler().runAsyncDelayed(10_000L, () -> {
+                if (state.clearOverlay(reg)) reg.close();
+            });
         }
     }
 }

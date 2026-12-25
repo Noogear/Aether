@@ -8,6 +8,10 @@ import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.SceneEngine;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionListener;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
@@ -41,13 +45,13 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -62,7 +66,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     public record EngineServices(
             SceneEngine scenes, PlayerSpatialService spatial, SkinService skins,
             ShardedEventLoopGroup loops, PlaceholderService placeholders, ItemRegistry items,
-            List<BoundedAStar3D> searches, MenuRefreshBus refreshBus
+            List<BoundedAStar3D> searches, MenuRefreshBus refreshBus, SessionRegistry sessions
     ) {}
 
     /** Gameplay-layer services resolved from {@code AetherServiceHub}. */
@@ -84,7 +88,9 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     private final AetherRegistry<AppearanceFactory> appearances = AetherRegistry.create("pet_appearances");
     private final AetherRegistry<PetAction.Factory> actions = AetherRegistry.create("pet_actions");
     private final AetherRegistry<PetInteractionHandler> interactions = AetherRegistry.create("pet_interactions");
-    private final ConcurrentHashMap<UUID, ActivePetImpl> activePets = new ConcurrentHashMap<>();
+    private final SessionRegistry sessions;
+    private final SessionKey<PetSessionState> sessionKey;
+    private final SessionKey<AutoCloseable> previewSlot;
     private final PetLifecycleListener listener = new PetLifecycleListener(this);
     private final ResourceScope subscriptions;
     private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
@@ -100,14 +106,25 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         this.userStore = Objects.requireNonNull(userStore, "userStore");
         this.engine = Objects.requireNonNull(services, "services").engine();
         this.gameplay = services.gameplay();
-        this.visibilityPolicy = new PetVisibilityPolicy(gameplay.visibility(), gameplay.cooldowns());
+        this.sessions = Objects.requireNonNull(engine.sessions(), "sessions");
+        this.subscriptions = new ResourceScope(t -> owner.getSLF4JLogger().error("Pets cleanup", t));
+        this.sessionKey = sessions.keys().register("aetherpets:pet_session", null, this::onSessionDetached, false, subscriptions);
+        this.previewSlot = sessions.keys().register("aetherpets:preview_session", null, PetSessionState::closeQuietly, false, subscriptions);
+        this.visibilityPolicy = new PetVisibilityPolicy(gameplay.visibility(), gameplay.cooldowns(), sessions, sessionKey);
         this.unlockedCache = gameplay.permissions().createCatalogCache();
-        subscriptions = new ResourceScope(t -> owner.getSLF4JLogger().error("Pets cleanup", t));
     }
 
     /** Activates platform listeners and event subscriptions once initial pack and handlers are ready. */
     public void start() {
         if (closed || !started.compareAndSet(false, true)) return;
+        userStore.attachSessions(sessions, subscriptions);
+        subscriptions.own(sessions.addListener(new SessionListener() {
+            @Override public void onJoin(AetherSession session, Player player) { listener.handleJoin(player); }
+            @Override public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID prev, UUID next) {
+                listener.handleWorldChange(player);
+            }
+            @Override public void onQuit(AetherSession session) { listener.handleQuit(session.playerId()); }
+        }));
         subscriptions.own(gameplay.visibility().onVisibilityChanged(this::refreshActiveVisibility));
         subscriptions.own(engine.skins().addChangeListener(this::onSkinChanged));
         subscriptions.own(engine.spatial().onScaleChanged(listener::dimensionsChanged));
@@ -118,7 +135,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     public PetPack prepare(ConfigHandle<PetsConfig> config, MessageCatalog messages,
                            com.aether.engine.ui.view.core.ViewCatalog views, long revision) {
-        return PetPack.load(owner, config, services, messages, views, actions, appearances, revision);
+        return PetPack.load(owner, config, services, messages, views, actions, appearances, revision, previewSlot);
     }
 
     public void publish(PetPack next) {
@@ -177,10 +194,13 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         return unlockedCache.getOrFilter(player, snap.revision(), snap.definitions(), PetDefinition::permission);
     }
 
-    @Override public Optional<ActivePet> activePet(UUID ownerUuid) { return Optional.ofNullable(activePets.get(ownerUuid)); }
-    public int activeCount() { return activePets.size(); }
-    Iterable<ActivePetImpl> liveInstances() { return activePets.values(); }
-    @Override public Collection<ActivePet> activePets() { return List.copyOf(activePets.values()); }
+    @Override public Optional<ActivePet> activePet(UUID ownerUuid) { return Optional.ofNullable(livePet(ownerUuid)); }
+
+    public int activeCount() { return PetSessionState.activeCount(sessions, sessionKey); }
+
+    List<ActivePetImpl> liveInstances() { return PetSessionState.liveInstances(sessions, sessionKey); }
+
+    @Override public Collection<ActivePet> activePets() { return List.copyOf(liveInstances()); }
     @Override public Optional<PetUserData> userData(UUID ownerUuid) { return Optional.ofNullable(userStore.getCached(ownerUuid)); }
 
     @Override
@@ -234,7 +254,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     }
 
     private void publishName(Player player, UUID uid, PetUserData data) {
-        ActivePetImpl active = activePets.get(uid);
+        ActivePetImpl active = livePet(uid);
         if (active != null) active.updateNametagState(data.nickname(), data.nicknameVisible(), player);
     }
 
@@ -261,7 +281,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     void refreshModel(Player player, String petId) {
         UUID uid = player.getUniqueId();
-        ActivePetImpl active = activePets.get(uid);
+        ActivePetImpl active = livePet(uid);
         if (active != null && active.definition().id().equalsIgnoreCase(petId)) {
             var resolved = equipmentController().resolve(active.templateRef(), userStore.getCached(uid), player, engine.items());
             active.requestEquipment(resolved);
@@ -272,7 +292,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         UUID uid = player.getUniqueId();
         boolean hadPreview = previewController().hasPreview(uid);
         previewController().clearPreview(uid);
-        if (!hadPreview && activePets.containsKey(uid)) return;
+        if (!hadPreview && livePet(uid) != null) return;
         owner.scheduler().runOnEntity(player, () -> {
             PetUserData data = userStore.getOnline(uid);
             if (!closed && player.isOnline() && data != null && data.enabled()) {
@@ -283,7 +303,8 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     @Override
     public void despawnPet(UUID ownerUuid) {
-        ActivePetImpl removed = activePets.remove(ownerUuid);
+        PetSessionState st = findSessionState(ownerUuid);
+        ActivePetImpl removed = st != null ? st.activePet.getAndSet(null) : null;
         if (removed == null) return;
         removed.close();
         if (!closed && Bukkit.getServer() != null) listener.notifyDespawn(removed);
@@ -311,14 +332,26 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         if (pack != null) previewController().close();
         subscriptions.close();
         unlockedCache.close();
-        for (UUID uid : List.copyOf(activePets.keySet())) {
-            despawnPet(uid);
+        for (AetherSession s : sessions.onlineSnapshot()) {
+            despawnPet(s.playerId());
         }
         visibilityPolicy.clearLocalState();
     }
 
     /** Exposes the live internal pet handle for package/headless coordinators. */
-    public @Nullable ActivePetImpl livePet(UUID ownerUuid) { return activePets.get(ownerUuid); }
+    public @Nullable ActivePetImpl livePet(UUID ownerUuid) { return PetSessionState.livePet(sessions, sessionKey, ownerUuid); }
+
+    @Nullable PetSessionState findSessionState(UUID ownerUuid) { return PetSessionState.findState(sessions, sessionKey, ownerUuid); }
+
+    @Nullable PetSessionState sessionState(UUID ownerUuid) { return PetSessionState.getOrCreateState(sessions, sessionKey, ownerUuid); }
+
+    private void onSessionDetached(PetSessionState state) {
+        ActivePetImpl pet = PetSessionState.detachState(state, gameplay.cooldowns());
+        if (pet != null) {
+            pet.close();
+            if (!closed && Bukkit.getServer() != null) listener.notifyDespawn(pet);
+        }
+    }
 
     void publishRefresh(UUID uid) {
         engine.refreshBus().publish(playerRefreshTopic(uid));
@@ -341,14 +374,14 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     PetVisibilityPolicy visibilityPolicy() { return visibilityPolicy; }
 
     void refreshActiveVisibility(UUID uid) {
-        ActivePetImpl p = activePets.get(uid);
+        ActivePetImpl p = livePet(uid);
         if (p != null) {
             p.refreshVisibility();
         }
     }
 
     void withLive(UUID uid, Consumer<ActivePetImpl> action) {
-        ActivePetImpl p = activePets.get(uid);
+        ActivePetImpl p = livePet(uid);
         if (p != null) {
             action.accept(p);
         }
@@ -377,15 +410,20 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
             throw failure;
         }
         despawnPet(uid);
-        activePets.put(uid, pet);
+        PetSessionState st = sessionState(uid);
+        if (closed || st == null) {
+            pet.close();
+            return;
+        }
+        st.activePet.set(pet);
         if (closed) {
-            activePets.remove(uid, pet);
+            st.activePet.compareAndSet(pet, null);
             pet.close();
             return;
         }
         var filter = visibilityPolicy.buildFilter(uid, pet::mode, () -> configHandle().get());
         if (!pet.bindTick(filter)) {
-            activePets.remove(uid, pet);
+            st.activePet.compareAndSet(pet, null);
             pet.close();
             throw new IllegalStateException("Pet shard stopped");
         }
@@ -395,7 +433,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     private void onSkinChanged(UUID playerId, ResolvedSkin skin) {
         publishRefresh(playerId);
-        ActivePetImpl pet = activePets.get(playerId);
+        ActivePetImpl pet = livePet(playerId);
         if (pet != null && pet.templateRef().skinSource() instanceof SkinSource.Mirror) {
             pet.requestSkin(skin);
         }
@@ -410,7 +448,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     }
 
     public CompletableFuture<java.util.Map<ActivePet, ActivePet.State>> sampleDiagnostics() {
-        return PetMotion.sample(activePets.values(), engine.loops());
+        return PetMotion.sample(liveInstances(), engine.loops());
     }
 
     public String diagnostics() {

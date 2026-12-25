@@ -4,10 +4,11 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.math.FastTrig;
-import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
+import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.PacketTransport;
-import com.aether.engine.protocol.ProtocolIngress;
+import com.aether.engine.protocol.ProtocolPipeline;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.particles.ParticleOptions;
@@ -158,7 +159,7 @@ final class ParticleFxOptimizationTest {
     void bakedParticleShapesPreserveGeometryMetadataAndCloseIdempotently() throws Exception {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-bake", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
             PacketTransport transport = new PacketTransport(loops, ingress);
@@ -176,12 +177,12 @@ final class ParticleFxOptimizationTest {
             UUID highId = UUID.randomUUID();
             Player nearPlayer = stubPlayer(nearId);
             Player highPlayer = stubPlayer(highId);
-            PlayerPacketObserver obs = EngineInternals.spatialOf(spatial).packetObserver();
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerPose(nearId, nearPlayer, null, worldId, 10.0, 70.0, -5.0, 0.0F, 0.0F, true);
             obs.onPlayerPose(highId, highPlayer, null, worldId, 10.0, 120.0, -5.0, 0.0F, 0.0F, true);
 
             List<UUID> discovered = new ArrayList<>();
-            EngineInternals.spatialOf(spatial).forEachTrackedIn3DRadius(
+            spatial.sessions().requireCapability(SpatialTrackAccess.class).forEachTrackedIn3DRadius(
                     worldId, 10.0, 70.0, -5.0, 20.0D, (pid, p, conn, distSq) -> discovered.add(pid)
             );
             assertEquals(List.of(nearId), discovered);
@@ -266,14 +267,14 @@ final class ParticleFxOptimizationTest {
 
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-param", 2, null, ex -> {
             throw new AssertionError(ex);
-        }); ProtocolIngress ingress = new ProtocolIngress(loops);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
             ParticleFx fx = new ParticleFx(new PacketTransport(loops, ingress), spatial);
             ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
             UUID worldId = UUID.randomUUID();
             UUID viewerId = UUID.randomUUID();
-            EngineInternals.spatialOf(spatial).packetObserver()
+            spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver()
                     .onPlayerPose(viewerId, stubPlayer(viewerId), null, worldId, 10.0, 64.0, -5.0, 0.0F, 0.0F, true);
 
             CountDownLatch asyncLatch = new CountDownLatch(2);

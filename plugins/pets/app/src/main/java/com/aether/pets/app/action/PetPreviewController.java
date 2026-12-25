@@ -9,6 +9,9 @@ import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.scene.SceneInterpolation;
 import com.aether.engine.scene.SceneSpec;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.TextTags;
@@ -41,7 +44,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -57,13 +59,13 @@ public final class PetPreviewController implements AutoCloseable {
     public record Deps(
             SceneEngine scenes, PlayerSpatialService spatial,
             ShardedEventLoopGroup loops, ActionCoordinator actions,
-            HudArbitrator hud, Supplier<PetsConfig> configSupplier
+            HudArbitrator hud, Supplier<PetsConfig> configSupplier,
+            SessionRegistry sessions, SessionKey<AutoCloseable> previewSlot
     ) {}
 
     private final Deps deps;
     private final MessageCatalog messages;
     private volatile boolean retired;
-    private final ConcurrentHashMap<UUID, PreviewSession> sessions = new ConcurrentHashMap<>();
 
     public PetPreviewController(Deps deps, MessageCatalog messages) {
         this.deps = deps;
@@ -109,41 +111,77 @@ public final class PetPreviewController implements AutoCloseable {
             if (retired) return 0;
             handle.mountNodes(0, 1);
             session.machine.prepareDisplay(primary);
-            var displaced = sessions.put(uid, session);
-            if (displaced != null) displaced.close();
-            if (retired || sessions.get(uid) != session) return 0;
+            AetherSession playerSession = deps.sessions().findOrAttachSynthetic(uid);
+            if (playerSession == null || retired) return 0;
+            AutoCloseable[] displaced = new AutoCloseable[1];
+            AutoCloseable installed = playerSession.update(deps.previewSlot(), prev -> {
+                displaced[0] = prev;
+                return session;
+            });
+            if (displaced[0] != null) closeSlot(displaced[0]);
+            if (retired || installed != session) return 0;
             if (!session.bind()) return 0;
             published = true;
             return count;
         } finally {
             if (!published) {
-                sessions.remove(uid, session);
+                removeIfSame(uid, session);
                 session.close();
             }
         }
     }
 
-    public @Nullable ActivePet target(UUID viewer) { return sessions.get(viewer); }
+    public @Nullable ActivePet target(UUID viewer) {
+        return findPreview(viewer);
+    }
 
-    public boolean hasPreview(UUID playerId) { return sessions.containsKey(playerId); }
+    public boolean hasPreview(UUID playerId) { return findPreview(playerId) != null; }
 
     public @Nullable EntityType previewEntityType(UUID playerId) {
-        PreviewSession s = sessions.get(playerId);
+        PreviewSession s = findPreview(playerId);
         return s != null ? s.tpl.definition().appearance().entityType() : null;
     }
 
     public void clearPreview(UUID playerId) {
-        PreviewSession removed = sessions.remove(playerId);
-        if (removed != null) {
-            removed.close();
-        }
+        AetherSession playerSession = deps.sessions().find(playerId);
+        AutoCloseable removed = playerSession != null ? playerSession.remove(deps.previewSlot()) : null;
+        if (removed != null) closeSlot(removed);
     }
 
     @Override
     public void close() {
         retired = true;
-        for (UUID uid : List.copyOf(sessions.keySet())) {
-            clearPreview(uid);
+        for (AetherSession playerSession : deps.sessions().onlineSnapshot()) {
+            AutoCloseable removed = playerSession.remove(deps.previewSlot());
+            if (removed != null) closeSlot(removed);
+        }
+    }
+
+    private @Nullable PreviewSession findPreview(UUID playerId) {
+        AetherSession s = deps.sessions().find(playerId);
+        AutoCloseable value = s != null ? s.get(deps.previewSlot()) : null;
+        return value instanceof PreviewSession p ? p : null;
+    }
+
+    private boolean removeIfSame(UUID playerId, PreviewSession expected) {
+        AetherSession s = deps.sessions().find(playerId);
+        if (s == null) return false;
+        boolean[] removed = new boolean[1];
+        s.update(deps.previewSlot(), cur -> {
+            if (cur == expected) {
+                removed[0] = true;
+                return null;
+            }
+            return cur;
+        });
+        return removed[0];
+    }
+
+    private static void closeSlot(AutoCloseable closeable) {
+        try {
+            closeable.close();
+        } catch (Exception ex) {
+            System.getLogger(PetPreviewController.class.getName()).log(System.Logger.Level.WARNING, "Preview close failed", ex);
         }
     }
 
@@ -261,7 +299,7 @@ public final class PetPreviewController implements AutoCloseable {
         }
 
         private boolean finishOnShard(PetAction.StopReason reason) {
-            if (!sessions.remove(ownerUuid(), this) || !closed.compareAndSet(false, true)) return false;
+            if (!removeIfSame(ownerUuid(), this) || !closed.compareAndSet(false, true)) return false;
             dispose(reason);
             return true;
         }
@@ -337,7 +375,7 @@ public final class PetPreviewController implements AutoCloseable {
         @Override
         public CompletableFuture<PetAction.Result> playAction(String id) {
             return deps.loops().shardFor(ownerUuid()).submit(() -> {
-                if (!isActive() || sessions.get(ownerUuid()) != this) return PetAction.Result.EXPIRED;
+                if (!isActive() || findPreview(ownerUuid()) != this) return PetAction.Result.EXPIRED;
                 var status = start(id);
                 if (status == PetAction.Result.STARTED) {
                     manual = true;
