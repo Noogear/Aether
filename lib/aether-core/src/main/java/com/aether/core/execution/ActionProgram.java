@@ -39,10 +39,12 @@ public final class ActionProgram {
     }
 
     private final List<ActionNode> nodes;
+    private final ActionNode[] nodeArray;
     private final boolean maySuspend;
 
     private ActionProgram(List<ActionNode> nodes) {
         this.nodes = nodes;
+        this.nodeArray = nodes.toArray(ActionNode[]::new);
         this.maySuspend = containsSuspendable(nodes);
     }
 
@@ -108,7 +110,7 @@ public final class ActionProgram {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(runtime, "runtime");
         if (!maySuspend) {
-            ActionOutcome result = runSync(nodes, ctx, runtime);
+            ActionOutcome result = runSync(nodeArray, ctx, runtime);
             runtime.onComplete(ctx, result);
             return result;
         }
@@ -124,12 +126,12 @@ public final class ActionProgram {
         return result;
     }
 
-    private static ActionOutcome runSync(List<ActionNode> list, ExecutionContext ctx, ActionRuntime runtime) {
-        for (int i = 0, n = list.size(); i < n; i++) {
+    private static ActionOutcome runSync(ActionNode[] array, ExecutionContext ctx, ActionRuntime runtime) {
+        for (int i = 0, n = array.length; i < n; i++) {
             if (ctx.isCancelled()) {
                 return ActionOutcome.CANCELLED;
             }
-            ActionOutcome step = dispatchSync(list.get(i), ctx, runtime);
+            ActionOutcome step = dispatchSync(array[i], ctx, runtime);
             if (step != null) {
                 return step;
             }
@@ -146,7 +148,8 @@ public final class ActionProgram {
         }
         if (node instanceof ActionNode.Switch sw) {
             ActionProgram chosen = sw.cases().get(ctx.eval(sw.source()));
-            return runSyncChild(chosen != null ? chosen : sw.fallback(), ctx, runtime);
+            ActionProgram target = chosen != null ? chosen : sw.fallback();
+            return runSyncChild(target, ctx, runtime);
         }
         executeLeaf(node, ctx, runtime);
         return null;
@@ -155,10 +158,13 @@ public final class ActionProgram {
     private static @Nullable ActionOutcome runSyncChild(
             @Nullable ActionProgram child, ExecutionContext ctx, ActionRuntime runtime
     ) {
-        if (child == null || child.isEmpty()) {
+        if (child == null || child.nodeArray.length == 0) {
             return null;
         }
-        ActionOutcome out = runSync(child.nodes, ctx, runtime);
+        if (child.nodeArray.length == 1 && child.nodeArray[0] instanceof ActionNode.Return) {
+            return ActionOutcome.RETURNED;
+        }
+        ActionOutcome out = runSync(child.nodeArray, ctx, runtime);
         return out == ActionOutcome.COMPLETED ? null : out;
     }
 

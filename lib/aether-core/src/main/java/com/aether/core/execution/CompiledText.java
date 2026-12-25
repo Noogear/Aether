@@ -22,13 +22,42 @@ public final class CompiledText {
 
     record LiteralPart(String text) implements Part {}
 
-    record ParamPart(
-            String key,
-            @Nullable String defaultValue,
-            @Nullable String namespace,
-            @Nullable String qualifier,
-            @Nullable String suffix
-    ) implements Part {}
+    static final class ParamPart implements Part {
+        private record SchemaCache(ContextSchema schema, ContextSchema.@Nullable NamespaceBinding binding) {}
+
+        final String key;
+        final @Nullable String defaultValue;
+        final @Nullable String namespace;
+        final @Nullable String qualifier;
+        final @Nullable String suffix;
+        final boolean isVar;
+        private volatile @Nullable SchemaCache schemaCache;
+
+        ParamPart(
+                String key,
+                @Nullable String defaultValue,
+                @Nullable String namespace,
+                @Nullable String qualifier,
+                @Nullable String suffix
+        ) {
+            this.key = key;
+            this.defaultValue = defaultValue;
+            this.namespace = namespace;
+            this.qualifier = qualifier;
+            this.suffix = suffix;
+            this.isVar = "var".equals(namespace);
+        }
+
+        ContextSchema.@Nullable NamespaceBinding resolveBinding(ContextSchema schema) {
+            SchemaCache cached = this.schemaCache;
+            if (cached != null && cached.schema == schema) {
+                return cached.binding;
+            }
+            ContextSchema.NamespaceBinding binding = namespace != null ? schema.binding(namespace) : null;
+            this.schemaCache = new SchemaCache(schema, binding);
+            return binding;
+        }
+    }
 
     record PlaceholderPart(PlaceholderToken token) implements Part {}
 
@@ -181,16 +210,14 @@ public final class CompiledText {
         return switch (part) {
             case LiteralPart lit -> lit.text();
             case ParamPart param -> {
-                String resolved = ctx.resolveParam(
-                        param.key(), param.namespace(), param.qualifier(), param.suffix()
-                );
+                String resolved = ctx.resolveParam(param);
                 if (resolved != null) {
                     yield resolved;
                 }
-                if (param.defaultValue() != null) {
-                    yield param.defaultValue();
+                if (param.defaultValue != null) {
+                    yield param.defaultValue;
                 }
-                yield param.namespace() != null ? "" : "{" + param.key() + "}";
+                yield param.namespace != null ? "" : "{" + param.key + "}";
             }
             case PlaceholderPart ph -> ctx.resolvePlaceholder(ph.token());
         };

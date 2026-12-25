@@ -84,9 +84,6 @@ public final class BorderService {
         return () -> {
             sessionReg.close();
             HandlerList.unregisterAll(respawnListener);
-            for (AetherSession session : sessions.onlineSnapshot()) {
-                session.remove(visibleWorldKey);
-            }
             sessions.keys().unregister(visibleWorldKey);
         };
     }

@@ -37,8 +37,7 @@ public final class EngineAssembly {
     public record Bundle(
             SessionRegistry sessions,
             AetherWorldManager worlds,
-            HudArbitrator hud,
-            PlayerSpatialService spatial
+            HudArbitrator hud
     ) {}
 
     private EngineAssembly() {}
@@ -64,7 +63,7 @@ public final class EngineAssembly {
         installTextAndSkins(ctx, sessions, io);
         sessions.attachOnlinePlayers(Bukkit.getOnlinePlayers());
         spatial.attachPlayers(Bukkit.getOnlinePlayers());
-        return new Bundle(sessions, worlds, hud, spatial);
+        return new Bundle(sessions, worlds, hud);
     }
 
     private static SessionRegistry installSessions(Plugin hostPlugin, ComponentContext ctx) {

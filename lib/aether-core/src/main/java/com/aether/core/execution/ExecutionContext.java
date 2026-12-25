@@ -143,18 +143,23 @@ public final class ExecutionContext {
         return parent != null ? parent.resolveParam(key) : null;
     }
 
-    @Nullable String resolveParam(
-            String key, @Nullable String ns, @Nullable String qualifier, @Nullable String suffix
-    ) {
-        if (ns != null && suffix != null) {
-            String resolved = resolveSplitParam(ns, qualifier, suffix);
-            if (resolved != null) return resolved;
+    @Nullable String resolveParam(CompiledText.ParamPart param) {
+        if (param.namespace != null && param.suffix != null) {
+            if (param.isVar) {
+                String local = getVarString(param.suffix);
+                if (local != null) return local;
+            }
+            ContextSchema.NamespaceBinding binding = param.resolveBinding(schema);
+            if (binding != null) {
+                String resolved = resolveBinding(binding, param.suffix, param.qualifier);
+                if (resolved != null) return resolved;
+            }
         }
         if (fallbackParams != null) {
-            String resolved = fallbackParams.resolve(key);
+            String resolved = fallbackParams.resolve(param.key);
             if (resolved != null) return resolved;
         }
-        return parent != null ? parent.resolveParam(key, ns, qualifier, suffix) : null;
+        return parent != null ? parent.resolveParam(param) : null;
     }
 
     private @Nullable String resolveNamespacedParam(String key, int dot) {
@@ -218,7 +223,9 @@ public final class ExecutionContext {
     ) {
         ChainResolver<Object> resolver = (ChainResolver<Object>) binding.resolver();
         if (resolver == null) return null;
-        Object target = readSlot(binding.slot());
+        int idx = binding.slot();
+        Object target = idx < slots.length ? slots[idx] : null;
+        if (target == null && parent != null) target = parent.readSlot(idx);
         return target != null ? resolver.resolve(target, suffix, qualifier) : null;
     }
 
