@@ -26,7 +26,7 @@ final class ProtectionAndQuotaTest {
 
     @Test
     void protectionServiceEvaluatesSpiLiveCachesProbeFallbackAndFiltersPreMonitorListeners() {
-        World world = stubWorld(UUID.randomUUID(), "sky", true);
+        World world = stubWorld(UUID.randomUUID(), "sky");
         UUID playerId = UUID.randomUUID();
         Player onlinePlayer = stubPlayer(playerId, world, GameMode.SURVIVAL, false);
         AtomicInteger spiEvalCount = new AtomicInteger();
@@ -99,8 +99,8 @@ final class ProtectionAndQuotaTest {
 
     @Test
     void combatServiceHandlesPvpGameRulePetsProjectilesTeamsAndFallback() {
-        World pvpOn = stubWorld(UUID.randomUUID(), "arena", true);
-        World pvpOff = stubWorld(UUID.randomUUID(), "hub", false);
+        World pvpOn = stubWorld(UUID.randomUUID(), "arena");
+        World pvpOff = stubWorld(UUID.randomUUID(), "hub");
         UUID aliceId = UUID.randomUUID();
         UUID bobId = UUID.randomUUID();
 
@@ -148,7 +148,7 @@ final class ProtectionAndQuotaTest {
 
     @Test
     void regionQuotaServiceAggregatesCapsAcrossModesAndHandlesOverflow() {
-        World world = stubWorld(UUID.randomUUID(), "islands", true);
+        World world = stubWorld(UUID.randomUUID(), "islands");
         UUID owner = UUID.randomUUID();
         RegionIdentity island = new RegionIdentity("island", "is-42", owner);
 
@@ -178,7 +178,7 @@ final class ProtectionAndQuotaTest {
         }
     }
 
-    private static World stubWorld(UUID uid, String name, boolean pvp) {
+    private static World stubWorld(UUID uid, String name) {
         return (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getUID" -> uid;
@@ -192,7 +192,7 @@ final class ProtectionAndQuotaTest {
     private static Player stubPlayer(UUID uid, World world, GameMode mode, boolean invulnerable) {
         Scoreboard emptyBoard = (Scoreboard) Proxy.newProxyInstance(
                 Scoreboard.class.getClassLoader(), new Class<?>[]{Scoreboard.class},
-                (p, m, a) -> "getEntityTeam".equals(m.getName()) ? null : null
+                (p, m, a) -> null
         );
         return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
                 (proxy, method, args) -> switch (method.getName()) {

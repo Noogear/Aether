@@ -216,7 +216,7 @@ final class WorldEngineTest {
             assertFalse(overlap.ready().isDone());
 
             r1.release().run();
-            assertNotNull(overlap.ready().get(2, TimeUnit.SECONDS) == null ? Boolean.TRUE : Boolean.TRUE);
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> overlap.ready().get(2, TimeUnit.SECONDS));
             assertTrue(overlap.ready().isDone());
             overlap.release().run();
 

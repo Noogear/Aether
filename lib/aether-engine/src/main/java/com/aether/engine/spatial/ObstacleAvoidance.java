@@ -76,29 +76,40 @@ public final class ObstacleAvoidance {
             outXyz[2] = baseZ;
             return true;
         }
+        int bx = (int) Math.floor(baseX);
+        int bz = (int) Math.floor(baseZ);
         for (int dy = 0; dy <= 2; dy++) {
             for (int r = 1; r <= 2; r++) {
-                for (int dx = -r; dx <= r; dx++) {
-                    for (int dz = -r; dz <= r; dz++) {
-                        if (Math.abs(dx) != r && Math.abs(dz) != r) {
-                            continue;
-                        }
-                        int tx = (int) Math.floor(baseX) + dx;
-                        int ty = by + dy;
-                        int tz = (int) Math.floor(baseZ) + dz;
-                        if (grid.clear(tx + 0.5, ty + 0.2, tz + 0.5, tx + 0.5, ty + 0.2, tz + 0.5)) {
-                            outXyz[0] = tx + 0.5D;
-                            outXyz[1] = ty + 0.2D;
-                            outXyz[2] = tz + 0.5D;
-                            return true;
-                        }
-                    }
+                if (scanRing(grid, bx, by + dy, bz, r, outXyz)) {
+                    return true;
                 }
             }
         }
         outXyz[0] = baseX;
         outXyz[1] = baseY;
         outXyz[2] = baseZ;
+        return false;
+    }
+
+    @ZeroAlloc
+    private static boolean scanRing(
+            FlightSpace grid, int bx, int ty, int bz, int r, double[] outXyz
+    ) {
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dz = -r; dz <= r; dz++) {
+                if (Math.abs(dx) != r && Math.abs(dz) != r) {
+                    continue;
+                }
+                int tx = bx + dx;
+                int tz = bz + dz;
+                if (grid.clear(tx + 0.5, ty + 0.2, tz + 0.5, tx + 0.5, ty + 0.2, tz + 0.5)) {
+                    outXyz[0] = tx + 0.5D;
+                    outXyz[1] = ty + 0.2D;
+                    outXyz[2] = tz + 0.5D;
+                    return true;
+                }
+            }
+        }
         return false;
     }
 }

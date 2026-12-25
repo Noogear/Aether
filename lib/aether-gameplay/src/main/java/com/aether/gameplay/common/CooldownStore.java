@@ -99,14 +99,17 @@ public final class CooldownStore {
                 if ((cur - now) > 0L) return false;
                 if ((existing.retainUntilNanos.get() - target) >= 0L
                         && !existing.evicted
-                        && slot.compareAndSet(cur, target)) {
-                    if (!existing.evicted && owners.policy().getIfPresentQuietly(owner) == existing) {
-                        return true;
-                    }
+                        && slot.compareAndSet(cur, target)
+                        && isStillLive(existing, owner)) {
+                    return true;
                 }
             }
         }
         return tryAcquireSlow(owner, key, now, target);
+    }
+
+    private boolean isStillLive(OwnerBuckets existing, UUID owner) {
+        return !existing.evicted && owners.policy().getIfPresentQuietly(owner) == existing;
     }
 
     private boolean tryAcquireSlow(UUID owner, String key, long now, long target) {

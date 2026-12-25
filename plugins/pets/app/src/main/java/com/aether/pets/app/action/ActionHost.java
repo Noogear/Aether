@@ -142,17 +142,17 @@ public interface ActionHost {
             if (host.template().definition().appearance().entityType() != EntityType.ARMOR_STAND) {
                 return;
             }
-            ActorAppearance.ArmorStandRig base = rigOverride != null
+            ActorAppearance.ArmorStandRig currentRig = rigOverride != null
                     ? rigOverride
                     : PetAppearanceCompiler.buildArmorStandRig(host.template().render().armorStandOptions(), host.visualConfig(), pose);
             Vector3f vec = new Vector3f(x, y, z);
             rigOverride = switch (part) {
-                case HEAD -> base.withHead(vec);
-                case BODY -> base.withBody(vec);
-                case LEFT_ARM -> base.withLeftArm(vec);
-                case RIGHT_ARM -> base.withRightArm(vec);
-                case LEFT_LEG -> base.withLeftLeg(vec);
-                case RIGHT_LEG -> base.withRightLeg(vec);
+                case HEAD -> currentRig.withHead(vec);
+                case BODY -> currentRig.withBody(vec);
+                case LEFT_ARM -> currentRig.withLeftArm(vec);
+                case RIGHT_ARM -> currentRig.withRightArm(vec);
+                case LEFT_LEG -> currentRig.withLeftLeg(vec);
+                case RIGHT_LEG -> currentRig.withRightLeg(vec);
             };
             hasRigOverride = true;
             dirty = true;

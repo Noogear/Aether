@@ -13,6 +13,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Predicate;
 
@@ -29,9 +30,9 @@ final class SceneNodeLayout {
     private final SceneExternalMount externalMount;
     private final boolean[] nodeLocalized;
     private volatile boolean anyLocalized;
-    private volatile long detachedMask;
+    private final AtomicLong detachedMask = new AtomicLong();
     private volatile @Nullable boolean[] extraDetached;
-    private volatile long hiddenMask;
+    private final AtomicLong hiddenMask = new AtomicLong();
     private volatile @Nullable boolean[] extraHidden;
     private volatile @Nullable Vec3 @Nullable [] detachedPositions;
     private @Nullable VecDeltaCodec @Nullable [] nodeCodecs;
@@ -86,13 +87,13 @@ final class SceneNodeLayout {
     }
 
     boolean isDetached(int index) {
-        if (index < 64) return (detachedMask & (1L << index)) != 0L;
+        if (index < 64) return (detachedMask.get() & (1L << index)) != 0L;
         boolean[] extra = this.extraDetached;
         return extra != null && index < extra.length && extra[index];
     }
 
     boolean isHidden(int index) {
-        if (index < 64) return (hiddenMask & (1L << index)) != 0L;
+        if (index < 64) return (hiddenMask.get() & (1L << index)) != 0L;
         boolean[] extra = this.extraHidden;
         return extra != null && index < extra.length && extra[index];
     }
@@ -100,7 +101,7 @@ final class SceneNodeLayout {
     /** O(1) hot-path check skipping mounted, independently anchored, or hidden nodes during anchor moves. */
     boolean isSkippedByAnchorMove(int index) {
         if (index < 64) {
-            long skip = detachedMask | hiddenMask | mounts.mountedMask() | externalMount.mountedMask();
+            long skip = detachedMask.get() | hiddenMask.get() | mounts.mountedMask() | externalMount.mountedMask();
             return (skip & (1L << index)) != 0L;
         }
         return isDetached(index) || isHidden(index) || mounts.isMounted(index) || externalMount.isMounted(index);
@@ -207,8 +208,8 @@ final class SceneNodeLayout {
     boolean setHidden(int index, boolean hidden, int[] entityIds) {
         if (isHidden(index) == hidden) return false;
         if (index < 64) {
-            if (hidden) this.hiddenMask |= (1L << index);
-            else this.hiddenMask &= ~(1L << index);
+            if (hidden) setBit(hiddenMask, index);
+            else clearBit(hiddenMask, index);
         } else {
             boolean[] extra = this.extraHidden;
             if (extra == null) extra = new boolean[nodeCount];
@@ -322,7 +323,7 @@ final class SceneNodeLayout {
         }
         arr[index] = pos;
         if (index < 64) {
-            this.detachedMask |= (1L << index);
+            setBit(detachedMask, index);
         } else {
             boolean[] extra = this.extraDetached;
             if (extra == null) extra = new boolean[nodeCount];
@@ -341,10 +342,26 @@ final class SceneNodeLayout {
 
     private void clearDetachedBit(int index) {
         if (index < 64) {
-            this.detachedMask &= ~(1L << index);
+            clearBit(detachedMask, index);
         } else if (extraDetached != null && index < extraDetached.length) {
             extraDetached[index] = false;
         }
+    }
+
+    private static void setBit(AtomicLong mask, int index) {
+        long bit = 1L << index;
+        long cur;
+        do {
+            cur = mask.get();
+        } while ((cur & bit) == 0L && !mask.compareAndSet(cur, cur | bit));
+    }
+
+    private static void clearBit(AtomicLong mask, int index) {
+        long bit = 1L << index;
+        long cur;
+        do {
+            cur = mask.get();
+        } while ((cur & bit) != 0L && !mask.compareAndSet(cur, cur & ~bit));
     }
 
     boolean isVisibleEntity(int[] ids, int entityId) {

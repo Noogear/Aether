@@ -37,6 +37,7 @@ import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -72,6 +73,29 @@ public final class WorldEditEngine implements AutoCloseable {
         }
 
         @Override public long[] affectedChunkKeys() { return affectedChunkKeys.clone(); }
+
+        @Override
+        public boolean equals(@Nullable Object obj) {
+            return obj instanceof EditResult o
+                    && chunksTouched == o.chunksTouched
+                    && blocksWritten == o.blocksWritten
+                    && relitChunks == o.relitChunks
+                    && elapsedNanos == o.elapsedNanos
+                    && Arrays.equals(affectedChunkKeys, o.affectedChunkKeys);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hash(chunksTouched, blocksWritten, relitChunks, elapsedNanos)
+                    + Arrays.hashCode(affectedChunkKeys);
+        }
+
+        @Override
+        public String toString() {
+            return "EditResult[chunksTouched=" + chunksTouched + ", blocksWritten=" + blocksWritten
+                    + ", relitChunks=" + relitChunks + ", elapsedNanos=" + elapsedNanos
+                    + ", affectedChunkKeys=" + Arrays.toString(affectedChunkKeys) + "]";
+        }
     }
 
     /** Optional entity removal and replacement biome for cleared chunks. */
@@ -90,6 +114,23 @@ public final class WorldEditEngine implements AutoCloseable {
     public record ColumnBiome(long chunkKey, Biome[] cells) {
         public ColumnBiome {
             Objects.requireNonNull(cells, "cells");
+        }
+
+        @Override
+        public boolean equals(@Nullable Object obj) {
+            return obj instanceof ColumnBiome o
+                    && chunkKey == o.chunkKey
+                    && Arrays.equals(cells, o.cells);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Long.hashCode(chunkKey) + Arrays.hashCode(cells);
+        }
+
+        @Override
+        public String toString() {
+            return "ColumnBiome[chunkKey=" + chunkKey + ", cells=" + Arrays.toString(cells) + "]";
         }
     }
 

@@ -305,7 +305,9 @@ public final class PlayerVisibilityService implements AutoCloseable {
     }
 
     private void fireChanged(UUID playerId) {
-        for (Consumer<UUID> listener : changeListeners.values()) listener.accept(playerId);
+        for (Consumer<UUID> changeListener : changeListeners.values()) {
+            changeListener.accept(playerId);
+        }
     }
 
     @SuppressWarnings("deprecation") // SuperVanish/PremiumVanish/EssentialsX/CMI standard Bukkit metadata interop

@@ -86,26 +86,31 @@ public final class FlightSpace implements ObstacleAvoidance.PassabilityGrid {
         int r = request.radius(), side = 2 * r + 1;
         int ox = request.x() - r, oy = request.y() - r, oz = request.z() - r;
         for (Slice slice : slices) {
-            double[] box = slice.boxes;
             for (int i = 0; i < slice.end; i += 6) {
-                int x0 = Math.max(0, (int) Math.floor(box[i] - ox + 0.5));
-                int y0 = Math.max(0, (int) Math.floor(box[i + 1] - oy + 0.5));
-                int z0 = Math.max(0, (int) Math.floor(box[i + 2] - oz + 0.5));
-                int x1 = Math.min(side, (int) Math.ceil(box[i + 3] - ox - 0.5));
-                int y1 = Math.min(side, (int) Math.ceil(box[i + 4] - oy - 0.5));
-                int z1 = Math.min(side, (int) Math.ceil(box[i + 5] - oz - 0.5));
-                if (blocked.length == 0) blocked = new long[(side * side * side + 63) >>> 6];
-                for (int z = z0; z < z1; z++) {
-                    for (int y = y0; y < y1; y++) {
-                        for (int x = x0; x < x1; x++) {
-                            int bit = x + side * (y + side * z);
-                            blocked[bit >>> 6] |= 1L << bit;
-                        }
-                    }
-                }
+                markBoxBlocked(slice.boxes, i, ox, oy, oz, side);
             }
         }
         return this;
+    }
+
+    private void markBoxBlocked(double[] box, int i, int ox, int oy, int oz, int side) {
+        int x0 = Math.max(0, (int) Math.floor(box[i] - ox + 0.5));
+        int y0 = Math.max(0, (int) Math.floor(box[i + 1] - oy + 0.5));
+        int z0 = Math.max(0, (int) Math.floor(box[i + 2] - oz + 0.5));
+        int x1 = Math.min(side, (int) Math.ceil(box[i + 3] - ox - 0.5));
+        int y1 = Math.min(side, (int) Math.ceil(box[i + 4] - oy - 0.5));
+        int z1 = Math.min(side, (int) Math.ceil(box[i + 5] - oz - 0.5));
+        if (blocked.length == 0) {
+            blocked = new long[(side * side * side + 63) >>> 6];
+        }
+        for (int z = z0; z < z1; z++) {
+            for (int y = y0; y < y1; y++) {
+                for (int x = x0; x < x1; x++) {
+                    int bit = x + side * (y + side * z);
+                    blocked[bit >>> 6] |= 1L << bit;
+                }
+            }
+        }
     }
 
     // Broad phase already verified stationary axes. Keep edge contacts blocked to avoid cutting through diagonal corners.

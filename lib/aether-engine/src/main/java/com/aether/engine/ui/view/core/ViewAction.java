@@ -7,6 +7,7 @@ import net.kyori.adventure.key.Key;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -178,6 +179,21 @@ public sealed interface ViewAction permits
         public static final Refresh FULL = new Refresh(new char[0]);
         public Refresh { symbols = Objects.requireNonNull(symbols, "symbols").clone(); }
         public boolean isFull() { return symbols.length == 0; }
+
+        @Override
+        public boolean equals(@Nullable Object obj) {
+            return obj instanceof Refresh o && Arrays.equals(symbols, o.symbols);
+        }
+
+        @Override
+        public int hashCode() {
+            return Arrays.hashCode(symbols);
+        }
+
+        @Override
+        public String toString() {
+            return "Refresh[symbols=" + Arrays.toString(symbols) + "]";
+        }
     }
 
     record Back(boolean silent) implements ViewAction {}

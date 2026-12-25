@@ -2,6 +2,7 @@ package com.aether.gameplay.map;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -69,6 +70,31 @@ public sealed interface MapMarkerSpec permits
                     y, style
             );
         }
+
+        @Override
+        public boolean equals(@Nullable Object obj) {
+            return obj instanceof ShapeMarkerSpec o
+                    && id.equals(o.id)
+                    && label.equals(o.label)
+                    && Objects.equals(detail, o.detail)
+                    && Arrays.equals(xs, o.xs)
+                    && Arrays.equals(zs, o.zs)
+                    && Float.compare(y, o.y) == 0
+                    && style.equals(o.style);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Objects.hash(id, label, detail, y, style);
+            return 31 * (31 * h + Arrays.hashCode(xs)) + Arrays.hashCode(zs);
+        }
+
+        @Override
+        public String toString() {
+            return "ShapeMarkerSpec[id=" + id + ", label=" + label + ", detail=" + detail
+                    + ", xs=" + Arrays.toString(xs) + ", zs=" + Arrays.toString(zs)
+                    + ", y=" + y + ", style=" + style + "]";
+        }
     }
 
     /** 3D extruded prism marker spanning {@code [minY, maxY]}. */
@@ -100,6 +126,32 @@ public sealed interface MapMarkerSpec permits
                     new double[]{minZ, minZ, maxZ, maxZ},
                     minY, maxY, style
             );
+        }
+
+        @Override
+        public boolean equals(@Nullable Object obj) {
+            return obj instanceof ExtrudeMarkerSpec o
+                    && id.equals(o.id)
+                    && label.equals(o.label)
+                    && Objects.equals(detail, o.detail)
+                    && Arrays.equals(xs, o.xs)
+                    && Arrays.equals(zs, o.zs)
+                    && Float.compare(minY, o.minY) == 0
+                    && Float.compare(maxY, o.maxY) == 0
+                    && style.equals(o.style);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Objects.hash(id, label, detail, minY, maxY, style);
+            return 31 * (31 * h + Arrays.hashCode(xs)) + Arrays.hashCode(zs);
+        }
+
+        @Override
+        public String toString() {
+            return "ExtrudeMarkerSpec[id=" + id + ", label=" + label + ", detail=" + detail
+                    + ", xs=" + Arrays.toString(xs) + ", zs=" + Arrays.toString(zs)
+                    + ", minY=" + minY + ", maxY=" + maxY + ", style=" + style + "]";
         }
     }
 

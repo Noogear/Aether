@@ -20,15 +20,12 @@ public final class PlaceholderApiHook {
             PlaceholderService service,
             ResourceScope scope
     ) {
-        Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(service, "service");
-        Objects.requireNonNull(scope, "scope");
-        ResourceScope.Registration reg = SoftPluginBinder.bind(
+        return SoftPluginBinder.bindScoped(
                 owner,
                 SoftPluginBinder.PLACEHOLDER_API,
                 () -> PlaceholderApiBridge.attach(owner, service),
-                null
+                scope
         );
-        return scope.register(reg::close);
     }
 }

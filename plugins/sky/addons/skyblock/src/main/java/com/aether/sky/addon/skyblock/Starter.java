@@ -95,14 +95,20 @@ final class Starter {
 
     private static void tree(ChunkTemplate.Builder template) {
         for (int y = 6; y <= 9; y++) {
-            for (int x = 0; x < 5; x++) {
-                for (int z = 0; z < 5; z++) {
-                    if (Math.abs(x - 2) + Math.abs(z - 2) <= (y == 9 ? 1 : 3)) {
-                        template.set(x, y, z, "minecraft:oak_leaves[persistent=false,distance=1]");
-                    }
+            placeLeafLayer(template, y, y == 9 ? 1 : 3);
+        }
+        for (int y = 3; y <= 7; y++) {
+            template.set(2, y, 2, "minecraft:oak_log");
+        }
+    }
+
+    private static void placeLeafLayer(ChunkTemplate.Builder template, int y, int radius) {
+        for (int x = 0; x < 5; x++) {
+            for (int z = 0; z < 5; z++) {
+                if (Math.abs(x - 2) + Math.abs(z - 2) <= radius) {
+                    template.set(x, y, z, "minecraft:oak_leaves[persistent=false,distance=1]");
                 }
             }
         }
-        for (int y = 3; y <= 7; y++) template.set(2, y, 2, "minecraft:oak_log");
     }
 }

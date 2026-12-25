@@ -46,7 +46,8 @@ public final class ConfigDiagnostics {
 
     /** Structured exception raised when one or more configuration {@link Severity#ERROR} entries exist. */
     public static final class ValidationException extends IllegalArgumentException {
-        private final List<Entry> entries;
+        private static final long serialVersionUID = 1L;
+        private final transient List<Entry> entries;
         private final int suppressedCount;
 
         public ValidationException(String context, List<Entry> entries, int suppressedCount) {

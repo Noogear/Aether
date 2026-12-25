@@ -152,8 +152,9 @@ public final class KeyedCoalescer<K> implements AutoCloseable {
         ResourceScope.Registration reg = delayScheduler.scheduleDelayed(delayMs, () -> fireSlot(key, slot, expectedGen));
         ResourceScope.Registration prev = slot.handle.getAndSet(reg);
         if (prev != null) prev.close();
-        if (closed || slot.generation != expectedGen || pending.get(key) != slot) {
-            if (slot.handle.compareAndSet(reg, null)) reg.close();
+        if ((closed || slot.generation != expectedGen || pending.get(key) != slot)
+                && slot.handle.compareAndSet(reg, null)) {
+            reg.close();
         }
     }
 

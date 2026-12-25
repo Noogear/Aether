@@ -7,7 +7,7 @@ plugins {
 
 tasks.register("verifyAll") {
     group = "verification"
-    description = "Runs Aether V3 strict architecture/performance guard + build-logic & all subproject checks."
+    description = "Runs Aether strict architecture/performance guard + build-logic & all subproject checks."
     dependsOn("verifyAetherConstitution")
     dependsOn(gradle.includedBuild("build-logic").task(":check"))
     dependsOn(subprojects

@@ -20,15 +20,12 @@ public final class VaultHook {
             EconomyLedgerService ledger,
             ResourceScope scope
     ) {
-        Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(ledger, "ledger");
-        Objects.requireNonNull(scope, "scope");
-        ResourceScope.Registration reg = SoftPluginBinder.bind(
+        return SoftPluginBinder.bindScoped(
                 owner,
                 SoftPluginBinder.VAULT,
                 () -> VaultEconomyBridge.attach(owner, ledger),
-                null
+                scope
         );
-        return scope.register(reg::close);
     }
 }

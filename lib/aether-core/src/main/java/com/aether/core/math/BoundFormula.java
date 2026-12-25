@@ -97,7 +97,7 @@ public sealed interface BoundFormula<S> permits
             return constant(n.doubleValue());
         }
         if (raw instanceof Boolean b) {
-            return b ? one() : zero();
+            return b.booleanValue() ? one() : zero();
         }
         String text = raw.toString().trim();
         return text.isEmpty()

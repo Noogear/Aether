@@ -220,27 +220,36 @@ final class TemplateLibrary {
     private void show(Player p, IslandData data, String name) {
         String id = data.id + "/" + name;
         if (!sky.flags.hasTemplate(id)) throw new SkyProblem("errors.template");
-        list(p, data, name, "templates", d -> {
-            List<Entry> entries = new ArrayList<>();
-            if (!sky.flags.hasTemplate(id)) return entries;
-            if (d.owner.equals(p.getUniqueId())) {
-                entries.add(entry(p, Material.BOOKSHELF, sky.text(p, "access.choose"), references(p, d, id), "choose " + name));
-                entries.add(entry(p, Material.LAVA_BUCKET, sky.text(p, "access.delete"), sky.text(p, "access.delete-hint"), "delete " + name));
-            }
-            var bits = sky.flags.template(id);
-            for (String key : sky.flags.keys()) {
-                var value = bits.value(sky.flags.id(key));
-                if (value == TriStateBitSet.Value.INHERIT && !d.owner.equals(p.getUniqueId())) continue;
-                if (!sky.flags.editable("member", key)) continue;
-                var icon = value == TriStateBitSet.Value.ALLOW ? Material.LIME_DYE
-                        : value == TriStateBitSet.Value.DENY ? Material.RED_DYE : Material.GRAY_DYE;
-                entries.add(Entry.extension(SkyMenus.icon(icon, Scope.label(sky, p, key),
-                        sky.text(p, "permissions." + value.name())), c -> {
-                    if (d.owner.equals(p.getUniqueId())) toggleTemplateFlag(p, d, id, key, value);
-                }));
-            }
-            return entries;
-        });
+        list(p, data, name, "templates", d -> templateEntries(p, d, name, id));
+    }
+
+    private List<Entry> templateEntries(Player p, IslandData d, String name, String id) {
+        List<Entry> entries = new ArrayList<>();
+        if (!sky.flags.hasTemplate(id)) return entries;
+        boolean isOwner = d.owner.equals(p.getUniqueId());
+        if (isOwner) {
+            entries.add(entry(p, Material.BOOKSHELF, sky.text(p, "access.choose"), references(p, d, id), "choose " + name));
+            entries.add(entry(p, Material.LAVA_BUCKET, sky.text(p, "access.delete"), sky.text(p, "access.delete-hint"), "delete " + name));
+        }
+        var bits = sky.flags.template(id);
+        for (String key : sky.flags.keys()) {
+            var value = bits.value(sky.flags.id(key));
+            if (value == TriStateBitSet.Value.INHERIT && !isOwner) continue;
+            if (!sky.flags.editable("member", key)) continue;
+            entries.add(Entry.extension(SkyMenus.icon(flagIcon(value), Scope.label(sky, p, key),
+                    sky.text(p, "permissions." + value.name())), c -> {
+                if (isOwner) toggleTemplateFlag(p, d, id, key, value);
+            }));
+        }
+        return entries;
+    }
+
+    private static Material flagIcon(TriStateBitSet.Value value) {
+        return switch (value) {
+            case ALLOW -> Material.LIME_DYE;
+            case DENY -> Material.RED_DYE;
+            case INHERIT -> Material.GRAY_DYE;
+        };
     }
 
     private void toggleTemplateFlag(Player p, IslandData d, String id, String key, TriStateBitSet.Value current) {

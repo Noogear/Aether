@@ -146,6 +146,9 @@ final class AetherEngineVerificationTest {
         GUARD.assertNoMethodCall("org.bukkit.Bukkit", "getOfflinePlayer");
         GUARD.assertNoMethodCall("org.bukkit.Server", "getOfflinePlayer");
         GUARD.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
+        GUARD.assertNoMethodCall("org.bukkit.Material", "isAir");
+        GUARD.assertNoMethodCall("net.minecraft.world.level.chunk.PalettedContainer", "recreate");
+        GUARD.assertNoMethodCall("net.minecraft.world.level.chunk.PalettedContainerRO", "recreate");
         GUARD.assertNoMethodCall("net.minecraft.world.item.component.CustomData", "copyTag");
     }
 

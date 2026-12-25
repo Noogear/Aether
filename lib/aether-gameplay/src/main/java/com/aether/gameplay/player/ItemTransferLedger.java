@@ -121,8 +121,8 @@ public final class ItemTransferLedger {
         String idxOwner = quote(dialect, tableName + "_owner_state");
         String idxState = quote(dialect, tableName + "_state");
         if (dialect == SqlDialect.MARIADB) {
-            String tail = ",\n    INDEX %s (owner_uuid, state, updated_ms, op_id),\n    INDEX %s (state, updated_ms, op_id)\n)"
-                    .formatted(idxOwner, idxState);
+            String tail = ",\n    INDEX " + idxOwner + " (owner_uuid, state, updated_ms, op_id),\n    INDEX "
+                    + idxState + " (state, updated_ms, op_id)\n)";
             return List.of(createTableSql(tbl, "LONGTEXT", tail));
         }
         String idx1 = "CREATE INDEX IF NOT EXISTS " + idxOwner

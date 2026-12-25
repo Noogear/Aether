@@ -75,9 +75,12 @@ public final class BoundedAStar3D {
         int length = cost[node] - 1;
         if (out.length < length * 3) return 0;
         for (int i = length * 3 - 3; i >= 0; i -= 3) {
-            out[i] = sx + node % 7 - 2.5;
-            out[i + 1] = sy + node / 7 % 7 - 2.5;
-            out[i + 2] = sz + node / 49 - 2.5;
+            int wx = sx + (node % 7);
+            int wy = sy + ((node / 7) % 7);
+            int wz = sz + (node / 49);
+            out[i] = wx - 2.5;
+            out[i + 1] = wy - 2.5;
+            out[i + 2] = wz - 2.5;
             node = parent[node];
         }
         return length;

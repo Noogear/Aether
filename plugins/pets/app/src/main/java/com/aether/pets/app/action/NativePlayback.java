@@ -98,7 +98,6 @@ final class NativePlayback {
 
     void acquireNearestPlayerTarget(double radius) {
         double rx = host.renderX();
-        double ry = host.renderY();
         double rz = host.renderZ();
         bestDistSq = radius * radius;
         host.spatial().forEachTrackedInRadius(host.worldId(), rx, rz, radius, candidate);

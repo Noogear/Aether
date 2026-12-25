@@ -146,17 +146,24 @@ public final class ChunkTemplate {
                 resolved[i] = sharedCache.computeIfAbsent(state, resolver);
             }
         }
-        int idx = 0;
         for (int y = 0; y < bounds.sizeY(); y++) {
-            for (int z = 0; z < bounds.sizeZ(); z++) {
-                for (int x = 0; x < bounds.sizeX(); x++) {
-                    BlockData data = resolved[indices[idx]];
-                    if (data != null) {
-                        byte[] nbt = blockEntities != null ? blockEntities.get(idx) : null;
-                        batch.set(baseX + x, baseY + y, baseZ + z, data, nbt);
-                    }
-                    idx++;
+            appendLayer(batch, resolved, y, baseX, baseY, baseZ);
+        }
+    }
+
+    private void appendLayer(
+            BlockEditBatch.Builder batch, BlockData[] resolved, int y, int baseX, int baseY, int baseZ
+    ) {
+        int sx = bounds.sizeX(), sz = bounds.sizeZ();
+        int idx = y * sz * sx;
+        for (int z = 0; z < sz; z++) {
+            for (int x = 0; x < sx; x++) {
+                BlockData data = resolved[indices[idx]];
+                if (data != null) {
+                    byte[] nbt = blockEntities != null ? blockEntities.get(idx) : null;
+                    batch.set(baseX + x, baseY + y, baseZ + z, data, nbt);
                 }
+                idx++;
             }
         }
     }
@@ -179,22 +186,30 @@ public final class ChunkTemplate {
         int ox = rotX(rotation, bounds.originX(), bounds.originZ(), sx, sz);
         int oz = rotZ(rotation, bounds.originX(), bounds.originZ(), sx, sz);
         int baseX = anchorX - ox, baseY = anchorY - bounds.originY(), baseZ = anchorZ - oz;
-        int idx = 0;
         for (int y = 0; y < sy; y++) {
-            for (int z = 0; z < sz; z++) {
-                for (int x = 0; x < sx; x++) {
-                    BlockData data = resolved[indices[idx]];
-                    if (data != null) {
-                        int wx = baseX + rotX(rotation, x, z, sx, sz);
-                        int wz = baseZ + rotZ(rotation, x, z, sx, sz);
-                        byte[] nbt = blockEntities != null ? blockEntities.get(idx) : null;
-                        batch.set(wx, baseY + y, wz, data, nbt);
-                    }
-                    idx++;
-                }
-            }
+            appendRotatedLayer(batch, resolved, rotation, y, baseX, baseY, baseZ);
         }
         return batch.buildOnce();
+    }
+
+    private void appendRotatedLayer(
+            BlockEditBatch.Builder batch, BlockData[] resolved, StructureRotation rotation,
+            int y, int baseX, int baseY, int baseZ
+    ) {
+        int sx = bounds.sizeX(), sz = bounds.sizeZ();
+        int idx = y * sz * sx;
+        for (int z = 0; z < sz; z++) {
+            for (int x = 0; x < sx; x++) {
+                BlockData data = resolved[indices[idx]];
+                if (data != null) {
+                    int wx = baseX + rotX(rotation, x, z, sx, sz);
+                    int wz = baseZ + rotZ(rotation, x, z, sx, sz);
+                    byte[] nbt = blockEntities != null ? blockEntities.get(idx) : null;
+                    batch.set(wx, baseY + y, wz, data, nbt);
+                }
+                idx++;
+            }
+        }
     }
 
     private BlockData[] resolveCachedOrFresh(
@@ -259,18 +274,7 @@ public final class ChunkTemplate {
         int[] rotated = new int[indices.length];
         Int2ObjectOpenHashMap<byte[]> rotatedBe = blockEntities != null ? new Int2ObjectOpenHashMap<>(blockEntities.size()) : null;
         for (int y = 0; y < sy; y++) {
-            for (int z = 0; z < sz; z++) {
-                for (int x = 0; x < sx; x++) {
-                    int nx = rotX(rotation, x, z, sx, sz), nz = rotZ(rotation, x, z, sx, sz);
-                    int oldIdx = flatIndex(x, y, z, sx, sz);
-                    int newIdx = flatIndex(nx, y, nz, nextSizeX, nextSizeZ);
-                    rotated[newIdx] = indices[oldIdx];
-                    if (rotatedBe != null && blockEntities != null) {
-                        byte[] be = blockEntities.get(oldIdx);
-                        if (be != null) rotatedBe.put(newIdx, be);
-                    }
-                }
-            }
+            rotateLayer(rotation, y, nextSizeX, nextSizeZ, rotated, rotatedBe);
         }
         Bounds nextBounds = new Bounds(
                 nextSizeX, sy, nextSizeZ,
@@ -278,6 +282,25 @@ public final class ChunkTemplate {
                 rotZ(rotation, bounds.originX(), bounds.originZ(), sx, sz)
         );
         return new ChunkTemplate(nextBounds, palette, rotated, rotatedBe);
+    }
+
+    private void rotateLayer(
+            StructureRotation rotation, int y, int nextSizeX, int nextSizeZ,
+            int[] rotated, @Nullable Int2ObjectOpenHashMap<byte[]> rotatedBe
+    ) {
+        int sx = bounds.sizeX(), sz = bounds.sizeZ();
+        for (int z = 0; z < sz; z++) {
+            for (int x = 0; x < sx; x++) {
+                int nx = rotX(rotation, x, z, sx, sz), nz = rotZ(rotation, x, z, sx, sz);
+                int oldIdx = flatIndex(x, y, z, sx, sz);
+                int newIdx = flatIndex(nx, y, nz, nextSizeX, nextSizeZ);
+                rotated[newIdx] = indices[oldIdx];
+                if (rotatedBe != null && blockEntities != null) {
+                    byte[] be = blockEntities.get(oldIdx);
+                    if (be != null) rotatedBe.put(newIdx, be);
+                }
+            }
+        }
     }
 
     private static int rotX(StructureRotation r, int x, int z, int sx, int sz) {

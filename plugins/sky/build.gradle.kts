@@ -1,7 +1,7 @@
 tasks.register<Zip>("distribution") {
     group = "distribution"
     description = "Packages the Sky runtime, selected platform plugins, and all 6 official Sky addons."
-    archiveBaseName.set("AetherSky-V3")
+    archiveBaseName.set("AetherSky")
     archiveVersion.set(project(":plugins:sky:app").version.toString())
     destinationDirectory.set(rootProject.layout.buildDirectory.dir("distributions"))
     isPreserveFileTimestamps = false

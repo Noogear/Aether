@@ -8,7 +8,7 @@ import org.gradle.api.tasks.Exec;
 import java.io.File;
 
 /**
- * Wires {@code scripts/aether-guard.mjs --profile v3-strict} directly into the root Gradle verification lifecycle.
+ * Wires {@code scripts/aether-guard.mjs --profile strict} directly into the root Gradle verification lifecycle.
  */
 public final class GuardConvention implements Plugin<Project> {
 
@@ -19,7 +19,7 @@ public final class GuardConvention implements Plugin<Project> {
 
         var verifyConstitution = root.getTasks().register("verifyAetherConstitution", Exec.class, task -> {
             task.setGroup("verification");
-            task.setDescription("Runs Aether V3 zero-tolerance architecture, sinking, NMS, performance & concurrency guard.");
+            task.setDescription("Runs Aether zero-tolerance architecture, sinking, NMS, performance & concurrency guard.");
             task.doFirst(ignored -> {
                 if (!guardScript.isFile()) {
                     throw new GradleException("Missing Aether guard script: " + guardScript.getAbsolutePath());
@@ -29,7 +29,7 @@ public final class GuardConvention implements Plugin<Project> {
             task.commandLine(
                     "node",
                     guardScript.getAbsolutePath(),
-                    "--profile", "v3-strict",
+                    "--profile", "strict",
                     "--root", root.getProjectDir().getAbsolutePath(),
                     "--fail-on", "warn"
             );

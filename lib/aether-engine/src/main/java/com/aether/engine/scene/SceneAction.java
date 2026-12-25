@@ -82,6 +82,11 @@ public sealed interface SceneAction permits
         public int hashCode() {
             return Arrays.hashCode(passengerEntityIds);
         }
+
+        @Override
+        public String toString() {
+            return "Passengers[passengerEntityIds=" + Arrays.toString(passengerEntityIds) + "]";
+        }
     }
 
     // Standard Swing factories

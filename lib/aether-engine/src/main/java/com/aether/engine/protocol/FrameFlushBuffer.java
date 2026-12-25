@@ -25,10 +25,10 @@ final class FrameFlushBuffer implements PreEncodedPacket.FrameBatch {
             return 0;
         }
         for (Object entry : dirty) {
-            if (entry instanceof Connection conn) {
-                if (conn.isConnected()) conn.flushChannel();
-            } else if (entry instanceof PacketTransport.TestSink sink) {
-                if (sink.isConnected()) sink.flush();
+            if (entry instanceof Connection conn && conn.isConnected()) {
+                conn.flushChannel();
+            } else if (entry instanceof PacketTransport.TestSink sink && sink.isConnected()) {
+                sink.flush();
             }
         }
         dirty.clear();

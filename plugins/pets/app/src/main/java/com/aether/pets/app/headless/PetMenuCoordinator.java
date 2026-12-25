@@ -124,34 +124,45 @@ public final class PetMenuCoordinator {
             List<PetDefinition> unlocked = manager.unlockedDefinitions(viewer);
             List<ViewDataSource.Entry> entries = new ArrayList<>(unlocked.size());
             for (PetDefinition def : unlocked) {
-                CompiledPetTemplate tpl = manager.catalog().find(def.id());
-                ItemStack icon = tpl != null && tpl.menuItem() != null
-                        ? tpl.menuItem().build(manager.items(), null, viewer, null)
-                        : ItemStack.of(Material.AMETHYST_SHARD);
-                if (tpl != null && tpl.menuSkullSource() != null) {
-                    var skinSrc = tpl.menuSkullSource();
-                    var resolved = manager.skins().resolveSync(skinSrc, viewer);
-                    if (resolved.isPresent()) {
-                        resolved.get().applyTo(icon);
-                    } else {
-                        UUID viewerId = viewer.getUniqueId();
-                        manager.skins().resolveAsync(skinSrc, viewer).thenAccept(opt -> {
-                            if (opt.isPresent()) {
-                                manager.refreshBus().publish(PetManagerImpl.playerRefreshTopic(viewerId));
-                            }
-                        });
-                    }
-                }
-                Map<String, String> params = new HashMap<>(8);
-                params.put("pet.id", def.id());
-                params.put("pet.name", def.displayName());
-                params.put("pet.plain_name", def.plainName());
-                params.put("pet.selected", Boolean.toString(def.id().equalsIgnoreCase(selected)));
-                params.put("pet.entity", def.appearance().entityType().name().toLowerCase(Locale.ROOT));
-                params.put("pet.archetype", EntityCapabilityTable.archetype(def.appearance().entityType()).name().toLowerCase(Locale.ROOT));
-                entries.add(ViewDataSource.Entry.of(icon, TextParams.ofMap(params)));
+                entries.add(buildPetEntry(viewer, def, selected));
             }
             return entries;
+        });
+    }
+
+    private ViewDataSource.Entry buildPetEntry(Player viewer, PetDefinition def, String selected) {
+        CompiledPetTemplate tpl = manager.catalog().find(def.id());
+        ItemStack icon = tpl != null && tpl.menuItem() != null
+                ? tpl.menuItem().build(manager.items(), null, viewer, null)
+                : ItemStack.of(Material.AMETHYST_SHARD);
+        if (tpl != null) {
+            applyMenuSkull(tpl, viewer, icon);
+        }
+        Map<String, String> params = new HashMap<>(8);
+        params.put("pet.id", def.id());
+        params.put("pet.name", def.displayName());
+        params.put("pet.plain_name", def.plainName());
+        params.put("pet.selected", Boolean.toString(def.id().equalsIgnoreCase(selected)));
+        params.put("pet.entity", def.appearance().entityType().name().toLowerCase(Locale.ROOT));
+        params.put("pet.archetype", EntityCapabilityTable.archetype(def.appearance().entityType()).name().toLowerCase(Locale.ROOT));
+        return ViewDataSource.Entry.of(icon, TextParams.ofMap(params));
+    }
+
+    private void applyMenuSkull(CompiledPetTemplate tpl, Player viewer, ItemStack icon) {
+        var skinSrc = tpl.menuSkullSource();
+        if (skinSrc == null) {
+            return;
+        }
+        var resolved = manager.skins().resolveSync(skinSrc, viewer);
+        if (resolved.isPresent()) {
+            resolved.get().applyTo(icon);
+            return;
+        }
+        UUID viewerId = viewer.getUniqueId();
+        manager.skins().resolveAsync(skinSrc, viewer).thenAccept(opt -> {
+            if (opt.isPresent()) {
+                manager.refreshBus().publish(PetManagerImpl.playerRefreshTopic(viewerId));
+            }
         });
     }
 }

@@ -147,6 +147,7 @@ final class AetherGameplayTest {
         guard.assertNoMethodCall("org.bukkit.Bukkit", "getOfflinePlayer");
         guard.assertNoMethodCall("org.bukkit.Server", "getOfflinePlayer");
         guard.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
+        guard.assertNoMethodCall("org.bukkit.Material", "isAir");
     }
 
     @Test

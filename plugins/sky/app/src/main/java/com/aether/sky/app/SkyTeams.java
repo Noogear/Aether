@@ -226,7 +226,7 @@ final class SkyTeams implements Listener {
                 expelOnly(p, actor, id, data);
                 return;
             }
-            validatePreview(action, parts, actor, id, data);
+            validatePreview(action, actor, id, data);
             Runnable commit = () -> executeChange(p, action, parts, key, actor, id, data.id);
             if ("transfer".equals(action) || "kick".equals(action) || "ban".equals(action)) {
                 sky.commands.confirm(p, sky.text(p, action), playerName(id), commit);
@@ -244,7 +244,7 @@ final class SkyTeams implements Listener {
         sky.commands.done(p, sky.presence.evict(target, data.id));
     }
 
-    private static void validatePreview(String action, String[] parts, UUID actor, UUID id, IslandData d) {
+    private static void validatePreview(String action, UUID actor, UUID id, IslandData d) {
         Action op = Action.valueOf(action.toUpperCase(Locale.ROOT));
         if (op == Action.KICK && !d.members.containsKey(id)) throw new SkyProblem("errors.outsider");
         if (op == Action.TRANSFER && (!d.owner.equals(actor) || !d.members.containsKey(id))) throw new SkyProblem("errors.transfer");

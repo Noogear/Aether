@@ -237,27 +237,14 @@ final class PlayerSpatialRecord {
     }
 
     double resolveX(@Nullable Player fallback) {
-        for (int attempt = 0; attempt < 4; attempt++) {
-            long v1 = poseVersion.getAcquire();
-            if (v1 == 0L) break;
-            if ((v1 & 1L) != 0L) {
-                Thread.onSpinWait();
-                continue;
-            }
-            double rx = this.x;
-            VarHandle.loadLoadFence();
-            if (poseVersion.getAcquire() == v1) return rx;
-        }
-        PlayerSpatialSnapshot snap = this.cachedSnapshot;
-        if (snap != null) return snap.x();
-        if (fallback instanceof CraftPlayer craft) {
-            ServerPlayer sp = craft.getHandle();
-            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getX();
-        }
-        return Double.NaN;
+        return resolveAxis(true, fallback);
     }
 
     double resolveZ(@Nullable Player fallback) {
+        return resolveAxis(false, fallback);
+    }
+
+    private double resolveAxis(boolean axisX, @Nullable Player fallback) {
         for (int attempt = 0; attempt < 4; attempt++) {
             long v1 = poseVersion.getAcquire();
             if (v1 == 0L) break;
@@ -265,15 +252,17 @@ final class PlayerSpatialRecord {
                 Thread.onSpinWait();
                 continue;
             }
-            double rz = this.z;
+            double val = axisX ? this.x : this.z;
             VarHandle.loadLoadFence();
-            if (poseVersion.getAcquire() == v1) return rz;
+            if (poseVersion.getAcquire() == v1) return val;
         }
         PlayerSpatialSnapshot snap = this.cachedSnapshot;
-        if (snap != null) return snap.z();
+        if (snap != null) return axisX ? snap.x() : snap.z();
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
-            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getZ();
+            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) {
+                return axisX ? sp.getX() : sp.getZ();
+            }
         }
         return Double.NaN;
     }

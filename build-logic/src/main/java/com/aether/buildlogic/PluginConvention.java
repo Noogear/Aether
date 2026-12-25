@@ -184,22 +184,31 @@ public final class PluginConvention implements Plugin<Project> {
             }
             var match = AETHER_LIB_HEADER.matcher(clean);
             if (!match.matches() || match.group(1).length() <= serverIndent) continue;
-            String rest = match.group(2).trim();
-            if (rest.startsWith("{")) {
-                if (matchesFlowJoinTrue(lines, i, rest)) return true;
-                continue;
+            if (matchesAetherLibEntry(lines, i, match.group(2).trim(), match.group(1).length())) {
+                return true;
             }
-            if (!rest.isEmpty()) {
-                if (INLINE_JOIN_TRUE.matcher(rest).find()) return true;
-                continue;
-            }
-            int baseIndent = match.group(1).length();
-            for (int j = i + 1; j < lines.length; j++) {
-                String child = stripComment(lines[j]);
-                if (child.isBlank()) continue;
-                if (leadingSpaces(child) <= baseIndent) break;
-                if (child.trim().matches("join-classpath\\s*:\\s*true")) return true;
-            }
+        }
+        return false;
+    }
+
+    private static boolean matchesAetherLibEntry(
+            String[] lines, int headerIndex, String rest, int baseIndent
+    ) {
+        if (rest.startsWith("{")) {
+            return matchesFlowJoinTrue(lines, headerIndex, rest);
+        }
+        if (!rest.isEmpty()) {
+            return INLINE_JOIN_TRUE.matcher(rest).find();
+        }
+        return hasChildJoinTrue(lines, headerIndex, baseIndent);
+    }
+
+    private static boolean hasChildJoinTrue(String[] lines, int headerIndex, int baseIndent) {
+        for (int j = headerIndex + 1; j < lines.length; j++) {
+            String child = stripComment(lines[j]);
+            if (child.isBlank()) continue;
+            if (leadingSpaces(child) <= baseIndent) break;
+            if (child.trim().matches("join-classpath\\s*:\\s*true")) return true;
         }
         return false;
     }

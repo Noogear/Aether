@@ -185,8 +185,9 @@ final class WorldRules implements Listener {
         World w = block.getWorld();
         if (!sky.skyWorlds.managed(w)) return;
         Player actor = player(e.getEntity());
-        if (actor != null && !gate.allow(actor, w, block.getX(), block.getZ(), "place", true)) e.setCancelled(true);
-        else if (!gate.mark(block)) e.setCancelled(true);
+        if ((actor != null && !gate.allow(actor, w, block.getX(), block.getZ(), "place", true)) || !gate.mark(block)) {
+            e.setCancelled(true);
+        }
     }
 
     @EventHandler(ignoreCancelled = true)

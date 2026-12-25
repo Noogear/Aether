@@ -1,6 +1,7 @@
 package com.aether.gameplay.integration;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
@@ -73,6 +74,20 @@ public final class SoftPluginBinder {
         Binding binding = new Binding(owner, targetPluginName, attachFactory, onStateChange);
         binding.install();
         return binding::close;
+    }
+
+    /**
+     * Binds a soft integration to {@code targetPluginName} and owns its teardown in {@code scope}.
+     */
+    public static Registration bindScoped(
+            Plugin owner,
+            String targetPluginName,
+            Supplier<@Nullable Registration> attachFactory,
+            ResourceScope scope
+    ) {
+        Objects.requireNonNull(scope, "scope");
+        Registration reg = bind(owner, targetPluginName, attachFactory, null);
+        return scope.register(reg::close);
     }
 
     private static final class Binding implements Listener, AutoCloseable {

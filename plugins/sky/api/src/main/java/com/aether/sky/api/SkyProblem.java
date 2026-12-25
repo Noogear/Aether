@@ -18,7 +18,7 @@ public final class SkyProblem extends IllegalStateException {
     }
 
     @Override
-    public Throwable fillInStackTrace() { return this; }
+    public synchronized Throwable fillInStackTrace() { return this; }
 
     public String key() { return getMessage(); }
     public Object[] values() { return values.clone(); }

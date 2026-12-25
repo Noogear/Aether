@@ -71,12 +71,10 @@ public final class LocalizedViews {
     }
 
     private final OwnerBundle bundle;
-    private final String name;
     private final AtomicReference<Map<String, ViewTemplate>> templates;
 
     private LocalizedViews(OwnerBundle bundle, String name) {
         this.bundle = bundle;
-        this.name = name;
         this.templates = new AtomicReference<>(compileAll(bundle.owner, bundle.resolvers.get(), name));
     }
 

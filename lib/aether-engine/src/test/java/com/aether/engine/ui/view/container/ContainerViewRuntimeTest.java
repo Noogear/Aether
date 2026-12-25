@@ -659,7 +659,14 @@ final class ContainerViewRuntimeTest {
         void advanceMillis(long ms) { nowNanos += ms * 1_000_000L; }
         void flushDeferred() { List<Runnable> copy = List.copyOf(deferred); deferred.clear(); copy.forEach(Runnable::run); }
         void runNextDelayed() { if (!delayed.isEmpty()) delayed.removeFirst().run(); }
-        void simulateEscClose() { if (activeSession != null) activeSession.closed = true; if (activeOnClose != null) activeOnClose.run(); }
+        void simulateEscClose() {
+            if (activeSession != null) {
+                activeSession.closed = true;
+            }
+            if (activeOnClose != null) {
+                activeOnClose.run();
+            }
+        }
         String currentTitle() { return activeSession != null ? activeSession.title : ""; }
         int renderCount(char sym) { return renderCounts.getOrDefault(sym, 0); }
         @Nullable String slotName(int slot) {

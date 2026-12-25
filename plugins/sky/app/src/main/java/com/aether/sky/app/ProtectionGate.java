@@ -270,13 +270,17 @@ final class ProtectionGate implements Listener {
             return true;
         }
         if ("sign".equals(key) && isBoundSign(block)) return true;
-        if ("interact".equals(key) && material.isBlock() && !material.isAir()) {
+        if ("interact".equals(key) && material.isBlock() && !isAir(material)) {
             if (!allow(player, block.getWorld(), block.getX(), block.getZ(), "interact", null, false, false)) {
                 event.setUseInteractedBlock(Event.Result.DENY);
             }
             return true;
         }
         return false;
+    }
+
+    private static boolean isAir(Material m) {
+        return m == Material.AIR || m == Material.CAVE_AIR || m == Material.VOID_AIR;
     }
 
     private static boolean isBoundSign(Block block) {
