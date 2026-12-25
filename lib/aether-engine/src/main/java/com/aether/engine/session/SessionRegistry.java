@@ -10,6 +10,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -25,6 +27,7 @@ import java.util.function.Consumer;
 @ThreadSafe
 public final class SessionRegistry implements AutoCloseable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(SessionRegistry.class);
     private static final AetherSession[] EMPTY_SESSIONS = new AetherSession[0];
 
     private final ConcurrentHashMap<UUID, AetherSessionImpl> sessions = new ConcurrentHashMap<>();
@@ -257,7 +260,7 @@ public final class SessionRegistry implements AutoCloseable {
     }
 
     private static void logError(Throwable failure) {
-        System.getLogger(SessionRegistry.class.getName()).log(System.Logger.Level.ERROR, "Session callback error", failure);
+        LOG.error("Session callback error", failure);
     }
 
     private final class InternalAccessBridge implements SessionInternalAccess {

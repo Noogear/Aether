@@ -38,6 +38,8 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -53,6 +55,7 @@ import java.util.function.Consumer;
 @NettyThreadSafe
 final class ProtocolDuplexHandler extends ChannelDuplexHandler {
 
+    private static final Logger LOG = LoggerFactory.getLogger(ProtocolPipeline.class);
     private static final String[] EXTERNAL_HANDLER_MARKERS = {
             "packetevents", "pe_encoder", "pe_decoder", "viaversion", "protocol_lib"
     };
@@ -351,11 +354,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             for (String marker : EXTERNAL_HANDLER_MARKERS) {
                 if (lower.contains(marker)) {
                     if (orderWarningFlag.compareAndSet(false, true)) {
-                        System.getLogger(ProtocolPipeline.class.getName()).log(
-                                System.Logger.Level.WARNING,
-                                "Aether protocol handler placed after external handler ''{0}''",
-                                names.get(i)
-                        );
+                        LOG.warn("Aether protocol handler placed after external handler '{}'", names.get(i));
                     }
                     return;
                 }

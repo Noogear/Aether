@@ -44,6 +44,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -61,6 +63,8 @@ import java.util.function.UnaryOperator;
  * shared visibility filtering, mirror-skin sync, refresh topics, and persistence via {@code AetherLib}.
  */
 public final class PetManagerImpl implements PetService, AutoCloseable {
+
+    private static final Logger LOG = LoggerFactory.getLogger(PetManagerImpl.class);
 
     /** Engine-layer services resolved from AetherLib. */
     public record EngineServices(
@@ -346,7 +350,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         try {
             closeable.close();
         } catch (Exception ex) {
-            System.getLogger(PetManagerImpl.class.getName()).log(System.Logger.Level.WARNING, "Pet slot close failed", ex);
+            LOG.warn("Pet slot close failed", ex);
         }
     }
 

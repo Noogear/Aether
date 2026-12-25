@@ -52,8 +52,10 @@ public final class Java25Convention implements Plugin<Project> {
 
         project.getDependencies().add("compileOnly", libs.findLibrary("jspecify").orElseThrow());
         project.getDependencies().add("compileOnly", libs.findLibrary("jetbrains-annotations").orElseThrow());
+        project.getDependencies().add("compileOnly", libs.findLibrary("slf4j-api").orElseThrow());
         project.getDependencies().add("testImplementation", libs.findLibrary("jspecify").orElseThrow());
         project.getDependencies().add("testImplementation", libs.findLibrary("jetbrains-annotations").orElseThrow());
+        project.getDependencies().add("testImplementation", libs.findLibrary("slf4j-api").orElseThrow());
         project.getDependencies().add("testImplementation", libs.findLibrary("junit-jupiter").orElseThrow());
         project.getDependencies().add("testRuntimeOnly", libs.findLibrary("junit-platform-launcher").orElseThrow());
 

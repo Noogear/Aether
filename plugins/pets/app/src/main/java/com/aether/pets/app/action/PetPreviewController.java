@@ -37,6 +37,8 @@ import org.bukkit.entity.Player;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -54,6 +56,7 @@ import java.util.function.Supplier;
  */
 public final class PetPreviewController implements AutoCloseable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(PetPreviewController.class);
 
     /** Grouped runtime dependencies shared by {@link PetPreviewController} and its sessions. */
     public record Deps(
@@ -168,7 +171,7 @@ public final class PetPreviewController implements AutoCloseable {
         try {
             closeable.close();
         } catch (Exception ex) {
-            System.getLogger(PetPreviewController.class.getName()).log(System.Logger.Level.WARNING, "Preview close failed", ex);
+            LOG.warn("Preview close failed", ex);
         }
     }
 

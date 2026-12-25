@@ -6,6 +6,8 @@ import com.aether.core.spatial.PackedPos;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -33,7 +35,7 @@ final class TempBlockJournal {
 
     private static final int MAGIC = 0x4154_424A; // "ATBJ"
     private static final int MIN_FILE_BYTES = 12; // 4B magic + 4B count + 4B CRC32
-    private static final System.Logger LOGGER = System.getLogger(TempBlockJournal.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(TempBlockJournal.class);
 
     record SavedBlock(UUID worldId, long packedPos, String blockData) {
         SavedBlock {
@@ -173,7 +175,7 @@ final class TempBlockJournal {
             framed[payload.length + 3] = (byte) sum;
             AtomicFiles.writeAtomicUnchecked(target, framed);
         } catch (IOException ex) {
-            LOGGER.log(System.Logger.Level.WARNING, "Failed serializing temp-block journal " + target, ex);
+            LOGGER.warn("Failed serializing temp-block journal {}", target, ex);
         }
     }
 
@@ -185,11 +187,11 @@ final class TempBlockJournal {
         try {
             framed = Files.readAllBytes(source);
         } catch (IOException ex) {
-            LOGGER.log(System.Logger.Level.WARNING, "Failed reading temp-block journal " + source, ex);
+            LOGGER.warn("Failed reading temp-block journal {}", source, ex);
             return List.of();
         }
         if (framed.length < MIN_FILE_BYTES || !verifyChecksum(framed)) {
-            LOGGER.log(System.Logger.Level.WARNING, "Discarding corrupt temp-block journal " + source);
+            LOGGER.warn("Discarding corrupt temp-block journal {}", source);
             return List.of();
         }
         return decodePayload(source, framed);
@@ -256,7 +258,7 @@ final class TempBlockJournal {
     private static List<SavedBlock> decodePayload(Path source, byte[] framed) {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(framed, 0, framed.length - 4))) {
             if (in.readInt() != MAGIC) {
-                LOGGER.log(System.Logger.Level.WARNING, "Invalid temp-block journal header in " + source);
+                LOGGER.warn("Invalid temp-block journal header in {}", source);
                 return List.of();
             }
             int count = in.readInt();
@@ -273,7 +275,7 @@ final class TempBlockJournal {
             }
             return out;
         } catch (IOException ex) {
-            LOGGER.log(System.Logger.Level.WARNING, "Truncated temp-block journal " + source, ex);
+            LOGGER.warn("Truncated temp-block journal {}", source, ex);
             return List.of();
         }
     }

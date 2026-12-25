@@ -15,6 +15,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -40,6 +42,7 @@ public final class ItemRegistry implements AutoCloseable {
             RegistryKey.of("aether:item_provider", CustomItemProvider.class);
     public static final RegistryKey<ItemSpec> SPEC_KEY =
             RegistryKey.of("aether:item_spec", ItemSpec.class);
+    private static final Logger LOG = LoggerFactory.getLogger(ItemRegistry.class);
     private static final int MAX_SPEC_CHAIN_DEPTH = 8;
 
     private record PlainScanFlag(long epoch, boolean anyPlainMatcher) {}
@@ -214,7 +217,7 @@ public final class ItemRegistry implements AutoCloseable {
             try {
                 watcher.run();
             } catch (RuntimeException ex) {
-                System.getLogger(ItemRegistry.class.getName()).log(System.Logger.Level.WARNING, "Item refresh failed", ex);
+                LOG.warn("Item refresh failed", ex);
             }
         }
     }

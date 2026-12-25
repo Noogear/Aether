@@ -36,7 +36,6 @@ final class AetherCoreArchTest {
                 "io.papermc.",
                 "net.kyori.",
                 "org.joml.",
-                "org.slf4j.",
                 "net.minecraft.",
                 "ca.spottedleaf.moonrise.",
                 "ca.spottedleaf.concurrentutil.",

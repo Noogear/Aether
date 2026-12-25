@@ -8,6 +8,8 @@ import org.bukkit.World;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Objects;
@@ -22,6 +24,7 @@ import java.util.function.Consumer;
 @ThreadSafe
 public final class AetherWorldManager implements AutoCloseable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(AetherWorldManager.class);
     private final ConcurrentHashMap<UUID, AetherWorld> worlds = new ConcurrentHashMap<>();
     private final ChunkKeyRegistry keys;
     private final Consumer<Throwable> errorHandler;
@@ -113,6 +116,6 @@ public final class AetherWorldManager implements AutoCloseable {
     }
 
     private static void logError(Throwable failure) {
-        System.getLogger(AetherWorldManager.class.getName()).log(System.Logger.Level.ERROR, "Chunk callback error", failure);
+        LOG.error("Chunk callback error", failure);
     }
 }

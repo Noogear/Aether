@@ -19,6 +19,7 @@ dependencies {
         api(libs.snakeyaml)
         api(libs.joml)
         api(libs.adventure.key)
+        api(libs.slf4j.api)
         api(libs.jspecify)
         api(libs.jetbrains.annotations)
     }

@@ -3,9 +3,9 @@ package com.aether.core.db;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-import java.lang.System.Logger;
-import java.lang.System.Logger.Level;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -23,7 +23,7 @@ import java.util.function.Consumer;
  */
 @ThreadSafe
 public final class SharedDatabaseRegistry {
-    private static final Logger LOG = System.getLogger(SharedDatabaseRegistry.class.getName());
+    private static final Logger LOG = LoggerFactory.getLogger(SharedDatabaseRegistry.class);
 
     /** Scoped handle granting extensions access to a domain database pool and table ordering. */
     public interface Handle {
@@ -127,7 +127,7 @@ public final class SharedDatabaseRegistry {
         try {
             listener.accept(handle);
         } catch (RuntimeException ex) {
-            LOG.log(Level.ERROR, () -> "SharedDatabaseRegistry listener failed for domain " + domain, ex);
+            LOG.error("SharedDatabaseRegistry listener failed for domain {}", domain, ex);
         }
     }
 }
