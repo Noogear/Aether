@@ -57,7 +57,7 @@ public record PetDefinition(
         }
     }
 
-    /** Optional per-pet overrides applied over global movement and perch defaults. */
+    /** Optional per-pet overrides applied over global movement defaults. */
     public record MovementOverride(
             @Nullable PetMode mode,
             @Nullable Double comfortRadius,

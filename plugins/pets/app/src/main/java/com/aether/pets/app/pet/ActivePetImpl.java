@@ -2,6 +2,7 @@ package com.aether.pets.app.pet;
 
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.scene.SceneHandle;
+import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.spatial.PlayerPose;
 import com.aether.engine.spatial.PlayerSpatialService;
@@ -43,7 +44,6 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private final PetNavigator navigator;
     private final PetMotion motion;
     private long tickCounter;
-    private boolean lastPerchedVisual;
     private final PlayerPose poseScratch = new PlayerPose();
     private final ActionStateMachine actionMachine;
     private final ActionStateMachine.FrameOutput actionFrame = new ActionStateMachine.FrameOutput();
@@ -52,7 +52,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private final OwnerGestureDetector.TriggerSignal triggerSignal = new OwnerGestureDetector.TriggerSignal();
     private final @Nullable AtomicBoolean nametagSampleInFlight;
     private final AtomicBoolean active = new AtomicBoolean(true);
-    private final boolean displayMountable;
+    private final boolean isDisplay;
 
     private volatile PetMode mode;
     private volatile PetMode requestedMode;
@@ -68,7 +68,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private ActionHost.@Nullable ActionVisualState activeVisual;
     ActivePetImpl(
             PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps,
-            PetSceneFactory.InitialVisuals initVisuals, PetMode initialMode
+            PetSceneFactory.InitialVisuals initVisuals, SceneSpec initialPrimary, PetMode initialMode
     ) {
         this.ctx = ctx;
         nametagSampleInFlight = ctx.nametag().requiresPlaceholderSampling() ? new AtomicBoolean() : null;
@@ -79,19 +79,18 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         currentSkin = desiredSkin = initVisuals.skin();
         currentEquipment = desiredEquipment = initVisuals.equipment();
         AppearanceKind kind = ctx.template().kind();
-        this.displayMountable = kind == AppearanceKind.ITEM_DISPLAY || kind == AppearanceKind.BLOCK_DISPLAY;
+        this.isDisplay = kind == AppearanceKind.ITEM_DISPLAY || kind == AppearanceKind.BLOCK_DISPLAY;
         var def = ctx.template().definition();
         var effectiveMove = ctx.config().runtime().movement().withOverrides(def.visual(), def.movement());
         this.navigator = new PetNavigator(ctx.scene().x(), ctx.scene().y(), ctx.scene().z(),
-                effectiveMove, ctx.config().runtime().perch(), initialMode, displayMountable, deps.search());
-        this.motion = new PetMotion(ctx, deps, navigator);
-        this.navigator.setOwnerScale(ctx.owner().scale());
+                effectiveMove, initialMode == PetMode.SHOULDER_FOLLOW, deps.search());
+        this.motion = new PetMotion(ctx, deps, navigator, initialMode);
         this.navigator.snapTo(ctx.scene().x(), ctx.scene().y(), ctx.scene().z(), ctx.scene().yaw(), 0.0F);
-        this.lastPerchedVisual = initialMode.isPerched();
         this.actionMachine = new ActionStateMachine(this);
+        if (isDisplay) {
+            this.actionMachine.prepareDisplay(initialPrimary);
+        }
     }
-
-    void prepareMount() { applyExternalMountForMode(mode); }
 
     boolean bindTick(java.util.function.Predicate<Player> filter) {
         var loop = deps.loops().shardFor(ownerUuid());
@@ -147,11 +146,14 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
 
     private void applyMode(PetMode nextMode) {
         if (!active.get() || mode == nextMode) return;
+        boolean wasMounted = mode == PetMode.HEAD_MOUNT;
+        boolean nextMounted = nextMode == PetMode.HEAD_MOUNT;
         this.mode = nextMode;
-        motion.resetUnmounted();
-        navigator.setMode(nextMode, displayMountable);
-        applyExternalMountForMode(nextMode);
-        motion.firstMove = true;
+        motion.onModeChanged(nextMode);
+        if (wasMounted != nextMounted) {
+            PetSceneFactory.applyHeadMount(ctx, nextMounted);
+            pushPrimaryNode();
+        }
         refreshVisibility();
     }
 
@@ -265,28 +267,21 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         }
     }
 
-    private void applyExternalMountForMode(PetMode targetMode) {
-        this.lastPerchedVisual = PetSceneFactory.applyExternalMount(ctx, targetMode, displayMountable);
-        pushPrimaryNode();
-    }
-
     private void pushPrimaryNode() {
-        var modeForNode = lastPerchedVisual ? mode : PetMode.COMFORT_HOVER;
-        if (displayMountable) {
+        boolean mounted = mode == PetMode.HEAD_MOUNT;
+        if (isDisplay) {
             var baseNode = PetSceneFactory.buildLivePrimarySpec(
-                    ctx, deps, initVisuals, modeForNode, lastPerchedVisual, true,
-                    motion.ownerScale, currentSkin, currentEquipment, null);
+                    ctx, deps, initVisuals, mounted, currentSkin, currentEquipment, null);
             actionMachine.prepareDisplay(baseNode);
             var publishNode = (activeVisual != null && activeVisual.hasDisplayOverride)
-                    ? PetSceneFactory.buildLivePrimarySpec(ctx, deps, initVisuals, modeForNode, lastPerchedVisual, true,
-                            motion.ownerScale, currentSkin, currentEquipment, activeVisual)
+                    ? PetSceneFactory.buildLivePrimarySpec(
+                            ctx, deps, initVisuals, mounted, currentSkin, currentEquipment, activeVisual)
                     : baseNode;
             ctx.scene().updateNode(0, publishNode);
             return;
         }
         var node = PetSceneFactory.buildLivePrimarySpec(
-                ctx, deps, initVisuals, modeForNode, lastPerchedVisual, false,
-                motion.ownerScale, currentSkin, currentEquipment, activeVisual);
+                ctx, deps, initVisuals, mounted, currentSkin, currentEquipment, activeVisual);
         ctx.scene().updateNode(0, node);
     }
 
@@ -304,9 +299,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
             PetSceneFactory.refreshDynamicNametagAsync(ctx, deps, nametagSampleInFlight, active);
         }
         stepGesturesAndAction();
-        motion.advance(tick, poseScratch, actionFrame, gliding, swimming, mode, displayMountable);
-        syncPerchVisualTransition();
-        motion.dispatchMove(tick, actionFrame.active);
+        motion.tick(tick, poseScratch, actionFrame);
     }
 
     private void stepGesturesAndAction() {
@@ -337,11 +330,6 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         playIfPresent((custom.isEmpty() ? idle.defaultActions() : custom).pick(ThreadLocalRandom.current()), -1);
     }
 
-    private void syncPerchVisualTransition() {
-        if (motion.navOut.perchedActive == lastPerchedVisual) return;
-        applyExternalMountForMode(motion.navOut.perchedActive ? mode : PetMode.COMFORT_HOVER);
-    }
-
     @Override public ActivePet pet() { return this; }
     @Override public CompiledPetTemplate template() { return ctx.template(); }
     @Override public SceneHandle scene() { return ctx.scene(); }
@@ -367,10 +355,9 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     @Override
     public void applyVisualOverrides(ActionVisualState state) {
         this.activeVisual = state;
-        if (displayMountable) {
-            ctx.scene().updateNode(0, PetSceneFactory.buildLivePrimarySpec(ctx, deps, initVisuals,
-                    lastPerchedVisual ? mode : PetMode.COMFORT_HOVER, lastPerchedVisual, true,
-                    motion.ownerScale, currentSkin, currentEquipment, state));
+        if (isDisplay) {
+            ctx.scene().updateNode(0, PetSceneFactory.buildLivePrimarySpec(
+                    ctx, deps, initVisuals, mode == PetMode.HEAD_MOUNT, currentSkin, currentEquipment, state));
             return;
         }
         pushPrimaryNode();
@@ -391,12 +378,12 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         }
     }
 
-    void updateDimensions(Player owner) {
-        motion.requestDimensions(owner, this);
+    void updateEyeHeight(Player owner) {
+        motion.requestEyeHeight(owner, this);
     }
 
-    void applyDimensions(double eye, double scale) {
-        if (active.get() && motion.dimensions(eye, scale) && lastPerchedVisual) pushPrimaryNode();
+    void applyEyeHeight(double eye) {
+        if (active.get()) motion.applyEyeHeight(eye);
     }
 
     boolean needsColorRefresh(Player player) {

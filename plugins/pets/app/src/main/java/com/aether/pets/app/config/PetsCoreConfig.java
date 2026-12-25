@@ -227,7 +227,7 @@ public record PetsCoreConfig(
         PetMode parsed = PetMode.parse(scalar.asString());
         if (parsed == null) {
             diag.error(node.span(), node.path(),
-                    "Unknown pet mode '" + scalar.asString() + "'; expected hover, shoulder, head, perch_left, or perch_right");
+                    "Unknown pet mode '" + scalar.asString() + "'; expected hover, shoulder, or head");
             return null;
         }
         return parsed;

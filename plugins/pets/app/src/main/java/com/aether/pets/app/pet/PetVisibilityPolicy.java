@@ -95,7 +95,7 @@ final class PetVisibilityPolicy {
     boolean canSee(UUID ownerId, UUID viewerId, PetMode liveMode, PetsConfig cfg) {
         if (viewerId.equals(ownerId)
                 && liveMode == PetMode.HEAD_MOUNT
-                && cfg.runtime().perch().hideFromOwner()) {
+                && cfg.runtime().headMount().hideFromOwner()) {
             return false;
         }
         if (!viewerId.equals(ownerId) && isHidingOthers(viewerId)) {

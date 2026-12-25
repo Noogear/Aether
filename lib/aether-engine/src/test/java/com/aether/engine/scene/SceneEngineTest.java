@@ -211,7 +211,7 @@ final class SceneEngineTest {
                 assertEquals(1, ingress.registeredRouteCount());
 
                 // 1. Player A positions nearby BEFORE chunk (0, 0) is sent -> must NOT spawn yet
-                obs.onPlayerPosition(playerAId, playerA, null, worldId, 10.0, 64.0, 10.0);
+                obs.onPlayerPose(playerAId, playerA, null, worldId, 10.0, 64.0, 10.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, playerAId, playerBId);
                 assertEquals(0, handle.viewerCount());
                 assertNotNull(spatial.snapshot(playerAId));
@@ -242,7 +242,7 @@ final class SceneEngineTest {
 
                 // 5. Player B enters chunk (12, 0) at x=200 (far from scene at x=8) -> not visible yet
                 obs.onPlayerChunkSent(playerBId, playerB, null, worldId, 12, 0);
-                obs.onPlayerPosition(playerBId, playerB, null, worldId, 200.0, 64.0, 8.0);
+                obs.onPlayerPose(playerBId, playerB, null, worldId, 200.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, playerAId, playerBId);
                 assertEquals(1, handle.viewerCount());
 
@@ -268,17 +268,17 @@ final class SceneEngineTest {
                 assertTrue(delivery.hasEvent(playerBId, "broadcast-bundle", ClientboundRotateHeadPacket.class));
 
                 // 8. Custom 80-block radius + 6-block exit hysteresis prevents boundary thrashing
-                obs.onPlayerPosition(playerBId, playerB, null, worldId, 130.0, 64.0, 8.0);
+                obs.onPlayerPose(playerBId, playerB, null, worldId, 130.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, playerAId, playerBId);
                 handle.setVisibilityFilter(p -> true);
                 assertEquals(1, handle.viewerCount());
-                obs.onPlayerPosition(playerBId, playerB, null, worldId, 120.0, 64.0, 8.0);
+                obs.onPlayerPose(playerBId, playerB, null, worldId, 120.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, playerAId, playerBId);
                 assertEquals(0, handle.viewerCount());
-                obs.onPlayerPosition(playerBId, playerB, null, worldId, 130.0, 64.0, 8.0);
+                obs.onPlayerPose(playerBId, playerB, null, worldId, 130.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, playerAId, playerBId);
                 assertEquals(0, handle.viewerCount());
-                obs.onPlayerPosition(playerBId, playerB, null, worldId, 140.0, 64.0, 8.0);
+                obs.onPlayerPose(playerBId, playerB, null, worldId, 140.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, playerAId, playerBId);
                 assertEquals(1, handle.viewerCount());
 
@@ -372,7 +372,7 @@ final class SceneEngineTest {
                                 Player p = players.get(idx);
                                 int cx = round % 5;
                                 obs.onPlayerChunkSent(pid, p, null, worldId, cx, 0);
-                                obs.onPlayerPosition(pid, p, null, worldId, cx * 16.0 + 4.0, 64.0, 4.0);
+                                obs.onPlayerPose(pid, p, null, worldId, cx * 16.0 + 4.0, 64.0, 4.0, 0.0F, 0.0F, true, true, true);
                                 if (round % 3 == 0) {
                                     obs.onPlayerChunkForgotten(pid, p, null, worldId, cx, 0);
                                 }
@@ -524,7 +524,7 @@ final class SceneEngineTest {
             var obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             for (var id : List.of(a, b)) {
                 var player = stubPlayer(id, world);
-                obs.onPlayerPosition(id, player, null, worldId, 8, 64, 8);
+                obs.onPlayerPose(id, player, null, worldId, 8, 64, 8, 0.0F, 0.0F, true, true, true);
                 obs.onPlayerChunkSent(id, player, null, worldId, 0, 0);
             }
             drainShards(loops, a, b);

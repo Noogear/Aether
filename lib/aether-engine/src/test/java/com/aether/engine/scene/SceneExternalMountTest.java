@@ -76,9 +76,9 @@ final class SceneExternalMountTest {
 
             // Both players already stand inside chunk (0, 0) BEFORE scene spawns
             obs.onPlayerChunkSent(allowedId, allowed, null, worldId, 0, 0);
-            obs.onPlayerPosition(allowedId, allowed, null, worldId, 8.0, 64.0, 8.0);
+            obs.onPlayerPose(allowedId, allowed, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
             obs.onPlayerChunkSent(hiddenId, hidden, null, worldId, 0, 0);
-            obs.onPlayerPosition(hiddenId, hidden, null, worldId, 8.0, 64.0, 8.0);
+            obs.onPlayerPose(hiddenId, hidden, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
 
             SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.ALLAY, null);
             SceneHandle handle = engine.spawnGroup(
@@ -114,7 +114,7 @@ final class SceneExternalMountTest {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(ownerId, owner, null, worldId, 0, 0);
-            obs.onPlayerPosition(ownerId, owner, null, worldId, 8.0, 64.0, 8.0);
+            obs.onPlayerPose(ownerId, owner, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
 
             SceneSpec.MobNode pet = SceneSpec.MobNode.simple(EntityType.FOX, null);
             SceneSpec.TextNode tag = SceneSpec.TextNode.simple(Component.text("Perch"));
@@ -154,7 +154,7 @@ final class SceneExternalMountTest {
             // Late-joining viewer receives AddEntity(pet, tag) -> SetPassengers(pet->tag) -> SetPassengers(owner->pet)
             delivery.clear();
             obs.onPlayerChunkSent(lateId, late, null, worldId, 0, 0);
-            obs.onPlayerPosition(lateId, late, null, worldId, 11.0, 65.0, 11.0);
+            obs.onPlayerPose(lateId, late, null, worldId, 11.0, 65.0, 11.0, 0.0F, 0.0F, true, true, true);
             drainShards(loops, lateId);
             List<Packet<?>> lateSpawn = delivery.packetsFor(lateId);
             List<ClientboundSetPassengersPacket> lateMounts = lateSpawn.stream()

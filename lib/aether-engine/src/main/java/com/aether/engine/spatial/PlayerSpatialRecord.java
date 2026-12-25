@@ -72,10 +72,6 @@ final class PlayerSpatialRecord {
         poseVersion.setRelease(base + 2L);
     }
 
-    void updatePosition(UUID nextWorldId, double nextX, double nextY, double nextZ) {
-        updatePose(nextWorldId, nextX, nextY, nextZ, this.yaw, this.pitch, this.onGround);
-    }
-
     void updateInput(byte nextInputFlags, boolean jumpEdge) {
         long base = poseVersion.getPlain();
         poseVersion.setOpaque(base + 1L);

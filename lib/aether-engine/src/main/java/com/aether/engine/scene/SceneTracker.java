@@ -6,7 +6,6 @@ import com.aether.core.loop.ShardedEventLoop;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.ChunkBucketGrid;
-import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.scene.SceneViewerState.ViewerVisibility;
 import com.aether.engine.session.AetherSession;
@@ -33,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @HotPath
 @ThreadSafe
-final class SceneTracker implements PlayerPacketObserver {
+final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
 
     private static final double LONG_RANGE_THRESHOLD_BLOCKS = 64.0D;
 
@@ -126,10 +125,10 @@ final class SceneTracker implements PlayerPacketObserver {
         worldRadii.clear();
     }
 
-    @Override public void onPlayerWorldReset(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid) {
-        onPlayerDisconnected(playerId);
+    @Override public void onWorldReset(UUID playerId, UUID wid) {
+        onDisconnected(playerId);
     }
-    @Override public void onPlayerChunkSent(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {
+    @Override public void onChunkSent(UUID playerId, UUID wid, int cx, int cz) {
         long key = PackedPos.packChunk(cx, cz);
         Set<ManagedScene> scenes = grid.bucketSet(wid, key);
         if (scenes == null || scenes.isEmpty()) return;
@@ -139,7 +138,7 @@ final class SceneTracker implements PlayerPacketObserver {
             if (currentViewerState(playerId) == state) handleChunkSent(playerId, state, wid, scenes);
         });
     }
-    @Override public void onPlayerChunkForgotten(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {
+    @Override public void onChunkForgotten(UUID playerId, UUID wid, int cx, int cz) {
         long key = PackedPos.packChunk(cx, cz);
         Set<ManagedScene> scenes = grid.bucketSet(wid, key);
         if (scenes == null || scenes.isEmpty()) return;
@@ -148,7 +147,7 @@ final class SceneTracker implements PlayerPacketObserver {
             if (currentViewerState(playerId) == state) handleChunkForgotten(playerId, state, wid, scenes);
         });
     }
-    @Override public void onPlayerPosition(UUID playerId, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
+    @Override public void onPositionChanged(UUID playerId, UUID wid, double x, double y, double z) {
         refreshViewer(playerId);
     }
 
@@ -161,7 +160,7 @@ final class SceneTracker implements PlayerPacketObserver {
             });
         }
     }
-    @Override public void onPlayerDisconnected(UUID playerId) {
+    @Override public void onDisconnected(UUID playerId) {
         AetherSession session = sessions.find(playerId);
         ViewerVisibility removed = session != null ? session.remove(viewerKey) : null;
         if (removed != null) detachVisibilityState(removed);

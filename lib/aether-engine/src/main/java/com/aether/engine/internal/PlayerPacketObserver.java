@@ -29,16 +29,23 @@ public interface PlayerPacketObserver {
 
     void onPlayerChunkForgotten(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, int chunkX, int chunkZ);
 
-    void onPlayerPosition(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId, double x, double y, double z);
+    /**
+     * Returns {@code true} when at least one coarse position consumer is registered,
+     * allowing Netty ingress to skip deadband evaluation when no coarse listeners exist.
+     */
+    default boolean tracksCoarsePosition() {
+        return true;
+    }
 
     /**
-     * Unfiltered per-packet Netty pose update (position + yaw/pitch/onGround) for gesture,
-     * jump-impulse, and shoulder-follow consumers without triggering coarse chunk visibility scans.
+     * Unified Netty pose callback updating lock-free spatial pose state, chunk bucket membership
+     * when {@code hasPosition} is set, and coarse position listeners when {@code emitCoarse} is set.
      */
-    default void onPlayerPose(
+    void onPlayerPose(
             UUID playerId, @Nullable Player player, @Nullable Connection connection,
-            UUID worldId, double x, double y, double z, float yaw, float pitch, boolean onGround
-    ) {}
+            UUID worldId, double x, double y, double z, float yaw, float pitch, boolean onGround,
+            boolean hasPosition, boolean emitCoarse
+    );
 
     /**
      * Per-packet Netty client input update from MC 26.3 {@code ServerboundPlayerInputPacket}.
@@ -46,29 +53,6 @@ public interface PlayerPacketObserver {
      * strictly on rising edge ({@code jump && !prevJump}).
      */
     default void onPlayerInput(UUID playerId, byte inputFlags, boolean jumpEdge) {}
-
-    /**
-     * Returns {@code true} when at least one coarse position consumer is registered,
-     * allowing Netty ingress to skip deadband math when no coarse listeners exist.
-     */
-    default boolean hasPositionObservers() {
-        return true;
-    }
-
-    /**
-     * Combined Netty pose and optional coarse-position callback so the hot path performs
-     * a single SeqLock write and chunk-index check even when both channels fire together.
-     */
-    default void onPlayerPoseAndPosition(
-            UUID playerId, @Nullable Player player, @Nullable Connection connection,
-            UUID worldId, double x, double y, double z, float yaw, float pitch, boolean onGround,
-            boolean hasPosition, boolean emitCoarse
-    ) {
-        onPlayerPose(playerId, player, connection, worldId, x, y, z, yaw, pitch, onGround);
-        if (emitCoarse) {
-            onPlayerPosition(playerId, player, connection, worldId, x, y, z);
-        }
-    }
 
     void onPlayerDisconnected(UUID playerId);
 

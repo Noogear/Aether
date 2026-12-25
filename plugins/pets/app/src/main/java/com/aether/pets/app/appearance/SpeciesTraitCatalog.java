@@ -295,7 +295,7 @@ public final class SpeciesTraitCatalog {
         }
     }
 
-    /** Returns a species-adaptive sitting overlay modifier used during head mounts and shoulder perches. */
+    /** Returns a species-adaptive sitting overlay modifier used during head mounts and sitting actions. */
     public static @Nullable Consumer<EntityStatePatch.Builder> sittingOverlay(EntityType entityType) {
         if (EntityCapabilityTable.supportsTameableSit(entityType)) {
             return b -> b.sitting(true);

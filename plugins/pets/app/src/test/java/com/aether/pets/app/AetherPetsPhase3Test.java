@@ -16,7 +16,6 @@ import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
-import com.aether.pets.api.PetMode;
 import com.aether.pets.app.action.ActionDslCompiler;
 import com.aether.pets.app.action.ActionHost;
 import com.aether.pets.app.action.ActionMotion;
@@ -248,8 +247,8 @@ final class AetherPetsPhase3Test {
     @Test
     void navigatorStepFrozenHoldsPhysicsAnchorWhileApplyingOffset() {
         PetNavigator nav = new PetNavigator(10.0D, 64.0D, -5.0D,
-                PetsRuntimeConfig.MovementConfig.DEFAULT, PetsRuntimeConfig.PerchConfig.DEFAULT,
-                PetMode.COMFORT_HOVER, false, new BoundedAStar3D());
+                PetsRuntimeConfig.MovementConfig.DEFAULT,
+                false, new BoundedAStar3D());
         nav.snapTo(10.0D, 64.0D, -5.0D, 90.0F, 5.0F);
         PetNavigator.NavStepResult out = new PetNavigator.NavStepResult();
         nav.stepFrozen(0.25D, 0.5D, -0.75D, out);
@@ -259,9 +258,7 @@ final class AetherPetsPhase3Test {
         assertEquals(10.25D, out.renderX, 1.0e-6D);
         assertEquals(64.5D, out.renderY, 1.0e-6D);
         assertEquals(-5.75D, out.renderZ, 1.0e-6D);
-        assertTrue(out.suppressBobbing);
         assertFalse(out.teleported);
-        assertFalse(out.perchedActive);
     }
 
     static final class StubActionHost implements ActionHost {
@@ -332,12 +329,12 @@ final class AetherPetsPhase3Test {
     @Test
     void recoveryWaitsForRemoteSnapshotAndRejectsLateOrUnrelatedMasks() {
         var nav = new PetNavigator(0, 64, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
-                PetsRuntimeConfig.PerchConfig.DEFAULT, PetMode.COMFORT_HOVER, false, new BoundedAStar3D());
+                false, new BoundedAStar3D());
         nav.snapTo(0, 64, 0, 0, 0);
         var out = new PetNavigator.NavStepResult();
         var world = UUID.randomUUID();
         nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 0, 64, 0, 3, 0.5, 1, 1)), 2);
-        nav.step(2, 1, 512, 64, 0, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        nav.step(2, 1, 512, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
         assertFalse(out.teleported);
         var target = nav.sample(2, world, 0.5, 1);
         assertEquals(512, target.x());
@@ -346,7 +343,7 @@ final class AetherPetsPhase3Test {
         assertNotNull(nav.sample(3, world, 0.5, 1));
         nav.publish(FlightSpace.empty(target), 3);
         nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 0, 64, 0, 3, 0.5, 1, 1)), 2);
-        nav.step(3, 1, 512, 64, 0, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        nav.step(3, 1, 512, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
         assertTrue(out.teleported);
         assertTrue(out.physicsX > 508);
     }
@@ -387,12 +384,12 @@ final class AetherPetsPhase3Test {
 
         // Moving owner within radius=3 snapshot still teleports immediately
         var nav = new PetNavigator(0, 64, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
-                PetsRuntimeConfig.PerchConfig.DEFAULT, PetMode.COMFORT_HOVER, false, new BoundedAStar3D());
+                false, new BoundedAStar3D());
         nav.snapTo(0, 64, 0, 0, 0);
         var world = UUID.randomUUID();
         var out = new PetNavigator.NavStepResult();
         nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 100, 65, 100, 3, 0.5, 1, 5)), 5);
-        nav.step(6, 0, 101.2, 64.0, 99.4, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        nav.step(6, 0, 101.2, 64.0, 99.4, 1.6, 0, false, 0, 0, 0, 0, out);
         assertTrue(out.teleported);
     }
 }

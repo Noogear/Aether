@@ -324,7 +324,7 @@ public final class PetPreviewController implements AutoCloseable {
             byte extra = state.elytraFlying ? com.aether.engine.scene.ActorAppearance.ENTITY_FLAG_FALL_FLYING : (byte) 0;
             var po = new PetAppearanceCompiler.PoseOverride(state.pose, extra, state.rigOverride);
             var dOv = state.hasDisplayOverride
-                    ? new PetAppearanceCompiler.DisplayOverride(null, new Vector3f(state.displayScale), new Quaternionf(state.displayRotation), state.displayInterpTicks)
+                    ? new PetAppearanceCompiler.DisplayOverride(new Vector3f(state.displayScale), new Quaternionf(state.displayRotation), state.displayInterpTicks)
                     : PetAppearanceCompiler.DisplayOverride.NONE;
             handle.updateNode(0, PetAppearanceCompiler.buildPrimaryNode(tpl,
                     new PetAppearanceCompiler.AppearanceRenderInput(basePatch, overlay, null, state.tempEquipmentView(), null, 1.0D, po, dOv),

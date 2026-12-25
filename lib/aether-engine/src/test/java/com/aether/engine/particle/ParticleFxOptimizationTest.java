@@ -184,8 +184,8 @@ final class ParticleFxOptimizationTest {
             Player nearPlayer = stubPlayer(nearId);
             Player highPlayer = stubPlayer(highId);
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
-            obs.onPlayerPose(nearId, nearPlayer, null, worldId, 10.0, 70.0, -5.0, 0.0F, 0.0F, true);
-            obs.onPlayerPose(highId, highPlayer, null, worldId, 10.0, 120.0, -5.0, 0.0F, 0.0F, true);
+            obs.onPlayerPose(nearId, nearPlayer, null, worldId, 10.0, 70.0, -5.0, 0.0F, 0.0F, true, true, false);
+            obs.onPlayerPose(highId, highPlayer, null, worldId, 10.0, 120.0, -5.0, 0.0F, 0.0F, true, true, false);
 
             List<UUID> discovered = new ArrayList<>();
             spatial.sessions().requireCapability(SpatialTrackAccess.class).forEachTrackedIn3DRadius(
@@ -281,7 +281,7 @@ final class ParticleFxOptimizationTest {
             UUID worldId = UUID.randomUUID();
             UUID viewerId = UUID.randomUUID();
             spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver()
-                    .onPlayerPose(viewerId, stubPlayer(viewerId), null, worldId, 10.0, 64.0, -5.0, 0.0F, 0.0F, true);
+                    .onPlayerPose(viewerId, stubPlayer(viewerId), null, worldId, 10.0, 64.0, -5.0, 0.0F, 0.0F, true, true, false);
 
             CountDownLatch asyncLatch = new CountDownLatch(2);
             fx.parametricAsync(worldId, frame, 12, orbit, flame, p -> {

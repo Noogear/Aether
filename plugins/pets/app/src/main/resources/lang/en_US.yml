@@ -34,7 +34,7 @@ pet:
   random-enabled: '<aqua>Random pet on respawn <green>enabled</green>.'
   random-disabled: '<gray>Random pet on respawn <yellow>disabled</yellow>.'
   mode-changed: '<green>Pet mode switched to <aqua><mode></aqua>.'
-  mode-invalid: '<red>Unknown pet mode: <white><mode></white> (valid: hover, shoulder, head, perch_left, perch_right).'
+  mode-invalid: '<red>Unknown pet mode: <white><mode></white> (valid: hover, shoulder, head).'
   hide-others-enabled: '<yellow>Other players'' pets are now <gold>hidden</gold>.'
   hide-others-disabled: '<green>Other players'' pets are now <aqua>visible</aqua>.'
   no-active: '<red>You do not have an active pet.'
@@ -50,8 +50,6 @@ mode:
   hover: 'Comfort Hover'
   shoulder: 'Shoulder Follow'
   head: 'Head Mount'
-  perch_left: 'Left Shoulder'
-  perch_right: 'Right Shoulder'
 
 admin:
   target-updated: '<green>Updated pet state for <aqua><player></aqua>: <white><detail></white>.'

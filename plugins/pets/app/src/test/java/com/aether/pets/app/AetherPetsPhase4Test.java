@@ -101,7 +101,7 @@ final class AetherPetsPhase4Test {
                 new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),
                 PetDefinition.MovementOverride.NONE);
         PetUserData data = new PetUserData(ownerId, "Alex", "allay",
-                new PetUserData.Preferences(true, "Pebble", false, true, PetMode.PERCH_LEFT, true),
+                new PetUserData.Preferences(true, "Pebble", false, true, PetMode.HEAD_MOUNT, true),
                 Map.of(new PetUserData.Slot("allay", "helmet"), new PetUserData.Equipment("mock-b64", false, "diamond_helmet")));
         ActivePet active = fakeActivePet(ownerId, allay, "allay_dance");
         MessageCatalog messages = MessageCatalog.builder("pets-lang-test", tempDir.resolve("zh_CN.yml"))
@@ -133,8 +133,8 @@ final class AetherPetsPhase4Test {
             assertEquals("隐藏", svc.resolve(player, "aetherpets", "nametag_status"));
             assertEquals("true", svc.resolve(player, "aetherpets", "random"));
             assertEquals("已开启", svc.resolve(player, "aetherpets", "random_status"));
-            assertEquals("perch_left", svc.resolve(player, "aetherpets", "mode"));
-            assertEquals("左肩栖息", svc.resolve(player, "aetherpets", "mode_display"));
+            assertEquals("head", svc.resolve(player, "aetherpets", "mode"));
+            assertEquals("顶头挂载", svc.resolve(player, "aetherpets", "mode_display"));
             assertEquals("true", svc.resolve(player, "aetherpets", "hide_others"));
             assertEquals("true", svc.resolve(player, "aetherpets", "has_pet_allay"));
             assertEquals("false", svc.resolve(player, "aetherpets", "has_pet_warden"));
@@ -168,7 +168,7 @@ final class AetherPetsPhase4Test {
         assertEquals("helmet", PetEquipmentActions.canonicalSlotKey(EquipmentSlot.HEAD));
         assertEquals("main-hand", PetEquipmentActions.canonicalSlotKey(EquipmentSlot.HAND));
         assertEquals("chestplate", PetEquipmentActions.canonicalSlotKey(EquipmentSlot.CHEST));
-        assertEquals(PetMode.PERCH_LEFT, PetMode.parse("perch_left"));
+        assertEquals(PetMode.HEAD_MOUNT, PetMode.parse("head"));
 
         assertEquals(Boolean.TRUE, PetCommandSupport.parseToggle("on", false));
         assertEquals(Boolean.FALSE, PetCommandSupport.parseToggle("off", true));
@@ -211,7 +211,7 @@ final class AetherPetsPhase4Test {
                 (proxy, method, args) -> switch (method.getName()) {
                     case "ownerUuid" -> ownerId;
                     case "definition" -> def;
-                    case "mode" -> PetMode.PERCH_LEFT;
+                    case "mode" -> PetMode.HEAD_MOUNT;
                     case "isActive" -> true;
                     case "currentActionId" -> actionId;
                     case "playAction" -> PetAction.Result.STARTED;

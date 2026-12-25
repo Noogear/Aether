@@ -54,19 +54,14 @@ public final class PetAppearanceCompiler {
         }
     }
 
-    /** Optional display-entity matrix and interpolation override driven by perch offsets or actions. */
+    /** Optional display-entity matrix and interpolation override driven by actions. */
     public record DisplayOverride(
-            @Nullable Vector3fc translation,
             @Nullable Vector3fc scale,
             @Nullable Quaternionfc rotation,
             int interpolationTicks
     ) {
         /** Empty override preserving template display defaults. */
-        public static final DisplayOverride NONE = new DisplayOverride(null, null, null, -1);
-
-        public static DisplayOverride translationOnly(@Nullable Vector3fc translation) {
-            return translation == null ? NONE : new DisplayOverride(translation, null, null, -1);
-        }
+        public static final DisplayOverride NONE = new DisplayOverride(null, null, -1);
     }
 
     /** Optional posture, extra entity flag bits, and armor-stand rig override applied during actions. */
@@ -93,21 +88,7 @@ public final class PetAppearanceCompiler {
             double scaleMultiplier,
             PoseOverride poseOverride,
             DisplayOverride displayOverride
-    ) {
-        public AppearanceRenderInput(
-                @Nullable EntityStatePatch basePatch,
-                @Nullable EntityStatePatch overlayPatch,
-                @Nullable ResolvedSkin skin,
-                Map<EquipmentSlot, ItemStack> equipment,
-                @Nullable ItemStack displayItemOverride,
-                double scaleMultiplier,
-                @Nullable Pose poseOverride,
-                @Nullable Vector3fc translationOverride
-        ) {
-            this(basePatch, overlayPatch, skin, equipment, displayItemOverride, scaleMultiplier,
-                    PoseOverride.ofPose(poseOverride), DisplayOverride.translationOnly(translationOverride));
-        }
-    }
+    ) {}
 
     private PetAppearanceCompiler() {}
 
@@ -297,12 +278,11 @@ public final class PetAppearanceCompiler {
     private static SceneSpec.DisplayTransform buildDisplayTransform(
             PetTemplateLoader.DisplayOptions disp, DisplayOverride ov, double scale
     ) {
-        Vector3fc trans = ov.translation() != null ? ov.translation() : SceneSpec.ZERO_VEC;
         Vector3fc scaleVec = ov.scale() != null ? ov.scale() : new Vector3f((float) scale, (float) scale, (float) scale);
         Quaternionfc rot = ov.rotation() != null ? ov.rotation() : SceneSpec.IDENTITY_QUAT;
         int interp = ov.interpolationTicks() >= 0 ? ov.interpolationTicks() : disp.interpolationDuration();
         return new SceneSpec.DisplayTransform(
-                SceneSpec.ZERO_VEC, trans, scaleVec, rot, disp.billboard(), 1.0F, interp, disp.interpolationDuration()
+                SceneSpec.ZERO_VEC, SceneSpec.ZERO_VEC, scaleVec, rot, disp.billboard(), 1.0F, interp, disp.interpolationDuration()
         );
     }
 

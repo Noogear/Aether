@@ -77,7 +77,7 @@ public class PetsBenchmark {
         if (!def.id().equals(values[0]) || labelSample()) throw new IllegalStateException("Unexpected label " + values[0]);
         space = FlightSpace.empty(new FlightSpace.Request(id, 0, 64, 0, 3, 0.5, 0.9, 1));
         navigator = new PetNavigator(1, 65, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
-                PetsRuntimeConfig.PerchConfig.DEFAULT, PetMode.COMFORT_HOVER, false, new BoundedAStar3D());
+                false, new BoundedAStar3D());
         navigator.snapTo(1, 65, 0, 0, 0);
         navigator.publish(space, 2);
         var catalog = ActionDslCompiler.compilePack(Map.of("bench.yml", YamlLoader.parseString("""
@@ -123,7 +123,7 @@ public class PetsBenchmark {
     }
 
     private double step(double x) {
-        navigator.step(++ticks, 1, x, 64, 0, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        navigator.step(++ticks, 1, x, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
         return out.renderX + out.renderY + out.renderZ;
     }
 
@@ -141,7 +141,7 @@ public class PetsBenchmark {
             active = new PetNavigator[count];
             for (int i = 0; i < count; i++) {
                 var nav = new PetNavigator(1, 65, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
-                        PetsRuntimeConfig.PerchConfig.DEFAULT, PetMode.COMFORT_HOVER, false, search);
+                        false, search);
                 nav.snapTo(1, 65, 0, 0, 0);
                 nav.publish(space, 2);
                 active[i] = nav;
@@ -155,7 +155,7 @@ public class PetsBenchmark {
             p.frame++;
         }
         var nav = p.active[p.index++];
-        nav.step(p.frame, p.index, 0, 64, 0, 1.6, 0, 0, false, false, false, 0, 0, 0, 0, out);
+        nav.step(p.frame, p.index, 0, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
         return out.renderY;
     }
 

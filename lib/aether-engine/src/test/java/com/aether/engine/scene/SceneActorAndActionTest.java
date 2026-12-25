@@ -349,7 +349,7 @@ final class SceneActorAndActionTest {
             );
             SceneHandle handle = engine.spawn(world, 8.0, 64.0, 8.0, npc);
             obs.onPlayerChunkSent(playerId, viewer, null, worldId, 0, 0);
-            obs.onPlayerPosition(playerId, viewer, null, worldId, 10.0, 64.0, 10.0);
+            obs.onPlayerPose(playerId, viewer, null, worldId, 10.0, 64.0, 10.0, 0.0F, 0.0F, true, true, true);
             CountDownLatch drained = new CountDownLatch(1);
             loops.executeFor(playerId, drained::countDown);
             assertTrue(drained.await(3, TimeUnit.SECONDS));
@@ -480,7 +480,7 @@ final class SceneActorAndActionTest {
             SceneHandle handle = engine.spawn(world, 8.0, 64.0, 8.0, companion);
 
             obs.onPlayerChunkSent(playerId, viewer, null, worldId, 0, 0);
-            obs.onPlayerPosition(playerId, viewer, null, worldId, 10.0, 64.0, 10.0);
+            obs.onPlayerPose(playerId, viewer, null, worldId, 10.0, 64.0, 10.0, 0.0F, 0.0F, true, true, true);
             CountDownLatch drained = new CountDownLatch(1);
             loops.executeFor(playerId, drained::countDown);
             assertTrue(drained.await(3, TimeUnit.SECONDS));

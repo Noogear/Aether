@@ -68,7 +68,7 @@ def exercise(server, core):
     console('effect clear PetsTester minecraft:invisibility')
     assert status()[0] == [2, 2]
     cmd('hideothers on', 1)
-    cmd('mode left')
+    cmd('mode head')
     cmd('rename clear')
     cmd('hide')
     cmd('show')
@@ -77,7 +77,7 @@ def exercise(server, core):
     cmd('action test wolf')
     cmd('action stop')
     counts, lines = status()
-    assert counts == [1, 2] and any('/baby_wolf' in line and 'PERCHED' in line for line in lines), lines
+    assert counts == [1, 2] and any('/baby_wolf' in line and 'MOUNTED' in line for line in lines), lines
     folder = (SPECTRA / '.sandboxes' / server / 'plugins' / 'AetherPets').resolve()
     assert folder.is_relative_to((SPECTRA / '.sandboxes').resolve()) and server.startswith('srv-')
     config = folder / 'config.yml'

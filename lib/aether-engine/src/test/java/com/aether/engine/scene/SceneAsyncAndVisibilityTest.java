@@ -80,14 +80,14 @@ final class SceneAsyncAndVisibilityTest {
 
             long topo0 = spatial.topologyVersion();
             obs.onPlayerChunkSent(ownerId, owner, null, worldId, 0, 0);
-            obs.onPlayerPosition(ownerId, owner, null, worldId, 8.0, 64.0, 8.0);
+            obs.onPlayerPose(ownerId, owner, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
             obs.onPlayerChunkSent(farId, far, null, worldId, 10, 10);
-            obs.onPlayerPosition(farId, far, null, worldId, 168.0, 64.0, 168.0);
+            obs.onPlayerPose(farId, far, null, worldId, 168.0, 64.0, 168.0, 0.0F, 0.0F, true, true, true);
             long topo1 = spatial.topologyVersion();
             assertTrue(topo1 > topo0, "Entering chunks must bump topologyVersion");
 
             // Same-chunk pose updates keep topologyVersion unchanged
-            obs.onPlayerPose(ownerId, owner, null, worldId, 9.0, 64.0, 9.0, 45.0F, 10.0F, true);
+            obs.onPlayerPose(ownerId, owner, null, worldId, 9.0, 64.0, 9.0, 45.0F, 10.0F, true, true, false);
             assertEquals(topo1, spatial.topologyVersion());
 
             // Chunk radius index visits only nearby tracked player without scanning far chunks
@@ -130,7 +130,7 @@ final class SceneAsyncAndVisibilityTest {
             for (Packet<?> pkt : movePkts) assertInstanceOf(ClientboundMoveEntityPacket.Pos.class, pkt);
 
             // Moving far player across chunks bumps topologyVersion and makes them discoverable on radius query
-            obs.onPlayerPose(farId, far, null, worldId, 12.0, 64.0, 12.0, 0.0F, 0.0F, true);
+            obs.onPlayerPose(farId, far, null, worldId, 12.0, 64.0, 12.0, 0.0F, 0.0F, true, true, false);
             assertTrue(spatial.topologyVersion() > topo1);
             found.clear();
             spatial.forEachTrackedInRadius(worldId, 8.0, 8.0, 32.0D, found::add);
@@ -159,7 +159,7 @@ final class SceneAsyncAndVisibilityTest {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(viewerAId, viewerA, null, worldId, 0, 0);
-            obs.onPlayerPosition(viewerAId, viewerA, null, worldId, 8.0, 64.0, 8.0);
+            obs.onPlayerPose(viewerAId, viewerA, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
 
             SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.FOX, null);
             SceneSpec.TextNode tagV1 = SceneSpec.TextNode.simple(Component.text("Tag-v1"));
@@ -196,7 +196,7 @@ final class SceneAsyncAndVisibilityTest {
             // Late-joining viewer B receives ONLY visible node [0] and NO stale mount packets
             delivery.clear();
             obs.onPlayerChunkSent(viewerBId, viewerB, null, worldId, 0, 0);
-            obs.onPlayerPosition(viewerBId, viewerB, null, worldId, 10.0, 64.0, 10.0);
+            obs.onPlayerPose(viewerBId, viewerB, null, worldId, 10.0, 64.0, 10.0, 0.0F, 0.0F, true, true, true);
             drainShards(loops, viewerBId);
             List<Packet<?>> bSpawn = delivery.packetsFor(viewerBId);
             assertTrue(bSpawn.stream().anyMatch(p -> p instanceof ClientboundAddEntityPacket add && add.getId() == ids[0]));
@@ -320,7 +320,7 @@ final class SceneAsyncAndVisibilityTest {
             assertTrue(ownerShard.awaitTermination(3, TimeUnit.SECONDS));
             assertFalse(ownerShard.isRunning());
 
-            obs.onPlayerPosition(viewerId, viewer, null, worldId, 8.0, 64.0, 8.0);
+            obs.onPlayerPose(viewerId, viewer, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
             obs.onPlayerChunkSent(viewerId, viewer, null, worldId, 0, 0);
             drainShards(loops, viewerId);
 
@@ -377,7 +377,7 @@ final class SceneAsyncAndVisibilityTest {
                 doneMoves.countDown();
             });
             obs.onPlayerChunkSent(viewerId, viewer, null, worldId, 0, 0);
-            obs.onPlayerPosition(viewerId, viewer, null, worldId, 9.0, 64.0, 9.0);
+            obs.onPlayerPose(viewerId, viewer, null, worldId, 9.0, 64.0, 9.0, 0.0F, 0.0F, true, true, true);
             // Calling refreshVisibility from non-shard thread routes safely onto ownerShard
             handle.refreshVisibility();
 
@@ -394,9 +394,9 @@ final class SceneAsyncAndVisibilityTest {
             var release = new java.util.concurrent.CompletableFuture<Void>();
             ownerShard.execute(() -> release.orTimeout(5, TimeUnit.SECONDS).join());
             try {
-                obs.onPlayerPosition(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0);
+                obs.onPlayerPose(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, viewerId);
-                obs.onPlayerPosition(viewerId, viewer, null, worldId, 9.0, 64.0, 9.0);
+                obs.onPlayerPose(viewerId, viewer, null, worldId, 9.0, 64.0, 9.0, 0.0F, 0.0F, true, true, true);
                 drainShards(loops, viewerId);
             } finally {
                 release.complete(null);
@@ -405,7 +405,7 @@ final class SceneAsyncAndVisibilityTest {
             assertEquals(1, handle.viewerCount());
 
             // Viewer moves far out of range -> eviction routes cleanly to ownerShard and removes viewer
-            obs.onPlayerPosition(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0);
+            obs.onPlayerPose(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0, 0.0F, 0.0F, true, true, true);
             drainShards(loops, viewerId, ownerId);
             drainShards(loops, ownerId);
             assertEquals(0, handle.viewerCount());

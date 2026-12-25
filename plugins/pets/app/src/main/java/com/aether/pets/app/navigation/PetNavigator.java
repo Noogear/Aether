@@ -3,31 +3,26 @@ package com.aether.pets.app.navigation;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ZeroAlloc;
 import com.aether.core.math.FastTrig;
-import com.aether.engine.scene.SceneInterpolation;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.FlightSpace;
 import com.aether.engine.spatial.ObstacleAvoidance;
 import com.aether.engine.spatial.SpringMover;
-import com.aether.pets.api.PetMode;
 import com.aether.pets.app.config.PetsRuntimeConfig;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Per-pet hot-path navigator coordinating all 5 {@link PetMode}s with a region-sampled voxel
- * passability mask, comfort-hover hysteresis, yaw-deadzone shoulder flight, bounded 3D A*,
- * head mounts, and mob/display shoulder perches.
+ * Per-pet hot-path flight navigator coordinating comfort-hover hysteresis, yaw-deadzone shoulder
+ * following, voxel passability avoidance, and bounded 3D A* pathing.
  */
 @HotPath
 public final class PetNavigator {
 
-    /** Reusable primitive step output carrier filled on every simulation tick. */
+    /** Reusable primitive step output carrier filled on every flight simulation tick. */
     public static final class NavStepResult {
         public double renderX, renderY, renderZ;
         public double physicsX, physicsY, physicsZ;
         public float bodyYaw, pitch, headYaw;
         public boolean teleported;
-        public boolean perchedActive;
-        public boolean suppressBobbing;
     }
 
     private @Nullable FlightSpace voxels;
@@ -60,14 +55,12 @@ public final class PetNavigator {
 
     private final PetsRuntimeConfig.MovementConfig moveCfg;
     private final SpringMover spring;
-    private final ShoulderPerchTracker perchTracker;
     private final double[] steerScratch = new double[3];
     private final double[] targetScratch = new double[3];
     private final double[] renderScratch = new double[3];
     private final double[] pathScratch = new double[BoundedAStar3D.DEFAULT_MAX_NODES * 3];
 
-    private PetMode mode;
-    private boolean displayMountable;
+    private boolean shoulderFollow;
     private double lockedYaw;
     private double lastAnchorX;
     private double lastAnchorZ;
@@ -79,9 +72,8 @@ public final class PetNavigator {
     public PetNavigator(
             double startX, double startY, double startZ,
             PetsRuntimeConfig.MovementConfig moveCfg,
-            PetsRuntimeConfig.PerchConfig perchCfg,
-            PetMode initialMode,
-            boolean displayMountable, BoundedAStar3D search
+            boolean shoulderFollow,
+            BoundedAStar3D search
     ) {
         this.moveCfg = moveCfg;
         this.search = search;
@@ -90,20 +82,13 @@ public final class PetNavigator {
                 moveCfg.spring().stiffness(), moveCfg.spring().damping(), moveCfg.spring().maxSpeed(),
                 moveCfg.bobbing().amplitude(), moveCfg.bobbing().frequency()
         );
-        this.perchTracker = new ShoulderPerchTracker(perchCfg);
-        this.mode = initialMode;
-        this.displayMountable = displayMountable;
+        this.shoulderFollow = shoulderFollow;
     }
 
-    public PetMode mode() { return mode; }
+    public boolean isShoulderFollow() { return shoulderFollow; }
     public double physicsX() { return spring.x(); }
     public double physicsY() { return spring.y(); }
     public double physicsZ() { return spring.z(); }
-
-    /** Updates the owner's entity scale factor forwarded to shoulder perch tracking. */
-    public void setOwnerScale(double scale) {
-        perchTracker.setOwnerScale(scale);
-    }
 
     /** Returns {@code true} when the pet's spring velocity is effectively settled. */
     @ZeroAlloc
@@ -111,9 +96,8 @@ public final class PetNavigator {
         return idleTicks >= moveCfg.idleDelayTicks() && spring.velocityLengthSq() < 1.0e-4D;
     }
 
-    public void setMode(PetMode nextMode, boolean isDisplayMountable) {
-        this.mode = nextMode;
-        this.displayMountable = isDisplayMountable;
+    public void setShoulderFollow(boolean shoulderFollow) {
+        this.shoulderFollow = shoulderFollow;
         this.pathCount = 0;
         this.pathIndex = 0;
         this.stallTicks = 0;
@@ -130,36 +114,23 @@ public final class PetNavigator {
         pathCount = 0;
         pathIndex = 0;
         stallTicks = 0;
-        perchTracker.reset(x, z, yaw);
     }
 
-    /** Steps navigation for one 20Hz simulation tick writing output into {@code out}. */
+    /** Steps flight navigation for one 20Hz simulation tick writing output into {@code out}. */
     @ZeroAlloc
     public void step(
             long tick, int phaseSeed,
             double ownerX, double ownerY, double ownerZ, double ownerEyeHeight,
-            float ownerYaw, float ownerPitch, boolean sprinting, boolean gliding,
-            boolean suppressBobbing, double heightOffset,
+            float ownerYaw, boolean suppressBobbing, double heightOffset,
             double offX, double offY, double offZ, NavStepResult out
     ) {
         out.teleported = false;
-        out.perchedActive = false;
-        out.suppressBobbing = suppressBobbing;
+        double anchorY = ownerY + ownerEyeHeight + heightOffset;
         if (!anchorInit) {
-            snapTo(ownerX, ownerY + ownerEyeHeight + heightOffset, ownerZ, ownerYaw, 0.0F);
+            snapTo(ownerX, anchorY, ownerZ, ownerYaw, 0.0F);
         }
         updateLockedYaw(ownerX, ownerZ, ownerYaw);
-        if (mode == PetMode.HEAD_MOUNT || (mode.isPerched() && displayMountable)) {
-            stepExternalMount(ownerX, ownerY + ownerEyeHeight + heightOffset, ownerZ, ownerYaw, ownerPitch, out);
-            return;
-        }
-        if (mode.isPerched() && perchTracker.update(mode, ownerX, ownerY, ownerZ, ownerEyeHeight + heightOffset,
-                ownerYaw, sprinting, gliding, targetScratch)) {
-            stepMobPerch(ownerPitch, offX, offY, offZ, out);
-            return;
-        }
-        stepFlight(tick, phaseSeed, ownerX, ownerY + ownerEyeHeight + heightOffset, ownerZ,
-                ownerYaw, suppressBobbing, offX, offY, offZ, out);
+        stepFlight(tick, phaseSeed, ownerX, anchorY, ownerZ, ownerYaw, suppressBobbing, offX, offY, offZ, out);
     }
 
     /** Holds the physics anchor stationary while applying local action lunge/recoil offsets. */
@@ -170,36 +141,6 @@ public final class PetNavigator {
         renderScratch[2] = spring.z() + offZ;
         writeResult(out);
         out.teleported = false;
-        out.perchedActive = false;
-        out.suppressBobbing = true;
-    }
-
-    private void stepExternalMount(
-            double tx, double ty, double tz, float ownerYaw, float ownerPitch, NavStepResult out
-    ) {
-        spring.snapTo(tx, ty, tz, ownerYaw, ownerPitch);
-        writePerch(tx, ty, tz, 0, 0, 0, ownerYaw, ownerPitch, out);
-    }
-
-    private void stepMobPerch(float ownerPitch, double offX, double offY, double offZ, NavStepResult out) {
-        float yaw = perchTracker.emulatedBodyYaw();
-        spring.snapTo(targetScratch[0], targetScratch[1], targetScratch[2], yaw, ownerPitch);
-        writePerch(spring.x(), spring.y(), spring.z(), offX, offY, offZ, yaw, ownerPitch, out);
-    }
-
-    private static void writePerch(double x, double y, double z, double ox, double oy, double oz,
-                                   float yaw, float pitch, NavStepResult out) {
-        out.physicsX = x;
-        out.physicsY = y;
-        out.physicsZ = z;
-        out.renderX = x + ox;
-        out.renderY = y + oy;
-        out.renderZ = z + oz;
-        out.bodyYaw = SceneInterpolation.normalizeAngle(yaw);
-        out.headYaw = out.bodyYaw;
-        out.pitch = pitch;
-        out.perchedActive = true;
-        out.suppressBobbing = true;
     }
 
     private void stepFlight(
@@ -307,7 +248,7 @@ public final class PetNavigator {
     }
 
     private void computeFlightTarget(double ownerX, double anchorY, double ownerZ, double distSq) {
-        if (mode == PetMode.SHOULDER_FOLLOW || (mode == PetMode.PERCH_LEFT || mode == PetMode.PERCH_RIGHT)) {
+        if (shoulderFollow) {
             double rad = Math.toRadians(lockedYaw);
             double sin = FastTrig.sin(rad);
             double cos = FastTrig.cos(rad);

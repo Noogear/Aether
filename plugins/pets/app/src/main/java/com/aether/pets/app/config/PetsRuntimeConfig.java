@@ -9,11 +9,11 @@ import com.aether.pets.api.PetDefinition;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Navigation, head/shoulder perch, and performance tuning sections for {@code AetherPets}.
+ * Navigation, head-mount, and performance tuning sections for {@code AetherPets}.
  */
 public record PetsRuntimeConfig(
         MovementConfig movement,
-        PerchConfig perch,
+        HeadMountConfig headMount,
         PerformanceConfig performance
 ) {
     /** Double-precision 3D offset vector. */
@@ -88,24 +88,12 @@ public record PetsRuntimeConfig(
         }
     }
 
-    /** Local mount offsets for display and mob shoulder perches. */
-    public record ShoulderOffsets(double displayX, double displayY, double mobX, double mobY) {
-        public static final ShoulderOffsets DEFAULT = new ShoulderOffsets(0.42D, -0.32D, 0.46D, -0.22D);
-    }
-
-    /** Head-mount and shoulder-perch behavior tuning. */
-    public record PerchConfig(
-            double headScaleMultiplier,
-            boolean hideFromOwner,
-            ShoulderOffsets offsets,
-            double mobBodyYawDeadzoneDeg,
-            boolean detachOnSprint,
-            boolean detachOnGlide,
-            boolean autoUnperchOnSwim
+    /** Head-mount scaling and owner visibility tuning. */
+    public record HeadMountConfig(
+            double scaleMultiplier,
+            boolean hideFromOwner
     ) {
-        public static final PerchConfig DEFAULT = new PerchConfig(
-                0.85D, false, ShoulderOffsets.DEFAULT, 50.0D, true, true, true
-        );
+        public static final HeadMountConfig DEFAULT = new HeadMountConfig(0.85D, false);
     }
 
     /** Viewer radius, epsilon throttling, and periodic autosave interval. */
@@ -156,23 +144,10 @@ public record PetsRuntimeConfig(
             }
     );
 
-    private static final YamlCodec<ShoulderOffsets> SHOULDER_OFFSETS_CODEC = YamlCodec.record(
-            YamlCodec.doubleRange(-2.0D, 2.0D).optional("display-x", 0.42D),
-            YamlCodec.doubleRange(-2.0D, 2.0D).optional("display-y", -0.32D),
-            YamlCodec.doubleRange(-2.0D, 2.0D).optional("mob-x", 0.46D),
-            YamlCodec.doubleRange(-2.0D, 2.0D).optional("mob-y", -0.22D),
-            ShoulderOffsets::new
-    );
-
-    private static final YamlCodec<PerchConfig> PERCH_CODEC = YamlCodec.record(
-            YamlCodec.doubleRange(0.1D, 4.0D).optional("head-scale-multiplier", 0.85D),
+    private static final YamlCodec<HeadMountConfig> HEAD_MOUNT_CODEC = YamlCodec.record(
+            YamlCodec.doubleRange(0.1D, 4.0D).optional("scale-multiplier", 0.85D),
             YamlCodec.BOOL.optional("hide-from-owner", false),
-            SHOULDER_OFFSETS_CODEC.optional("shoulder-offsets", ShoulderOffsets.DEFAULT),
-            YamlCodec.doubleRange(0.0D, 120.0D).optional("mob-body-yaw-deadzone-deg", 50.0D),
-            YamlCodec.BOOL.optional("detach-on-sprint", true),
-            YamlCodec.BOOL.optional("detach-on-glide", true),
-            YamlCodec.BOOL.optional("auto-unperch-on-swim", true),
-            PerchConfig::new
+            HeadMountConfig::new
     );
 
     private static final YamlCodec<PerformanceConfig> PERFORMANCE_CODEC = YamlCodec.mapping(
@@ -191,7 +166,7 @@ public record PetsRuntimeConfig(
     static PetsRuntimeConfig decodeSections(YamlFieldReader root) {
         return new PetsRuntimeConfig(
                 root.opt("movement", MOVEMENT_CODEC, MovementConfig.DEFAULT),
-                root.opt("perch", PERCH_CODEC, PerchConfig.DEFAULT),
+                root.opt("head-mount", HEAD_MOUNT_CODEC, HeadMountConfig.DEFAULT),
                 root.opt("performance", PERFORMANCE_CODEC, PerformanceConfig.DEFAULT)
         );
     }

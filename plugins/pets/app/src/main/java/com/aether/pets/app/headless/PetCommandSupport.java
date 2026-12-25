@@ -41,7 +41,7 @@ public final class PetCommandSupport {
     public static final String PERM_MODE = "aetherpets.mode";
 
     private static final String RENAME_COOLDOWN_KEY = "aetherpets:rename";
-    private static final List<String> MODE_SUGGESTIONS = List.of("hover", "shoulder", "head", "perch_left", "perch_right", "cycle");
+    private static final List<String> MODE_SUGGESTIONS = List.of("hover", "shoulder", "head", "cycle");
     private static final List<String> TOGGLE_SUGGESTIONS = List.of("on", "off", "toggle");
     private static final List<String> SLOT_SUGGESTIONS = List.of(
             "main-hand", "off-hand", "helmet", "chestplate", "leggings", "boots", "body", "saddle"

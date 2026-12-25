@@ -375,8 +375,14 @@ final class AetherEngineVerificationTest {
                 }
 
                 @Override
-                public void onPlayerPosition(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
-                    events.add("pos:" + (int) x + "," + (int) y + "," + (int) z);
+                public void onPlayerPose(
+                        UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid,
+                        double x, double y, double z, float yaw, float pitch, boolean onGround,
+                        boolean hasPos, boolean emitCoarse
+                ) {
+                    if (emitCoarse) {
+                        events.add("pos:" + (int) x + "," + (int) y + "," + (int) z);
+                    }
                 }
 
                 @Override

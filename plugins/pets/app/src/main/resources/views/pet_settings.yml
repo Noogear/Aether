@@ -33,10 +33,6 @@ inputs:
           display: '<lang:aether.pets.mode.shoulder>'
         - id: head
           display: '<lang:aether.pets.mode.head>'
-        - id: perch_left
-          display: '<lang:aether.pets.mode.perch_left>'
-        - id: perch_right
-          display: '<lang:aether.pets.mode.perch_right>'
 buttons:
   apply:
     display:

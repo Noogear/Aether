@@ -1,7 +1,6 @@
 package com.aether.engine.protocol;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerPose;
@@ -11,7 +10,6 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.core.PositionAndRotation;
-import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
@@ -23,8 +21,6 @@ import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec3;
-import org.bukkit.entity.Player;
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
@@ -59,15 +55,7 @@ final class PlayerSpatialPoseTest {
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(new PlayerPacketObserver() {
-                @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
-                @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
-                @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
-                @Override public void onPlayerPosition(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
-                    coarseMoves.incrementAndGet();
-                }
-                @Override public void onPlayerDisconnected(UUID pid) {}
-            });
+            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
 
             EmbeddedChannel ch = new EmbeddedChannel();
             ch.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter() {
@@ -157,15 +145,7 @@ final class PlayerSpatialPoseTest {
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
-            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(new PlayerPacketObserver() {
-                @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
-                @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
-                @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
-                @Override public void onPlayerPosition(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
-                    coarseMoves.incrementAndGet();
-                }
-                @Override public void onPlayerDisconnected(UUID pid) {}
-            });
+            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
 
             AtomicReference<VirtualInteraction> lastAttack = new AtomicReference<>();
             AtomicReference<CountDownLatch> latchRef = new AtomicReference<>(new CountDownLatch(1));
@@ -378,15 +358,11 @@ final class PlayerSpatialPoseTest {
         return ch;
     }
 
-    private static PlayerPacketObserver countingObserver(AtomicInteger coarseMoves) {
-        return new PlayerPacketObserver() {
-            @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
-            @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
-            @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
-            @Override public void onPlayerPosition(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
+    private static SpatialTrackAccess.SpatialObserver countingObserver(AtomicInteger coarseMoves) {
+        return new SpatialTrackAccess.SpatialObserver() {
+            @Override public void onPositionChanged(UUID pid, UUID wid, double x, double y, double z) {
                 coarseMoves.incrementAndGet();
             }
-            @Override public void onPlayerDisconnected(UUID pid) {}
         };
     }
 }

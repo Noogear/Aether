@@ -105,7 +105,7 @@ final class PetLifecycleListener implements Listener {
 
     void dimensionsChanged(Player player) {
         var pet = manager.livePet(player.getUniqueId());
-        if (pet != null) pet.updateDimensions(player);
+        if (pet != null) pet.updateEyeHeight(player);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

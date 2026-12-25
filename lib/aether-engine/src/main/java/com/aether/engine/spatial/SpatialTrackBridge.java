@@ -24,7 +24,7 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
     private final SessionRegistry sessions;
     private final SessionKey<PlayerSpatialRecord> spatialKey;
     private final PlayerChunkIndex chunkIndex;
-    private final Set<PlayerPacketObserver> internalObservers;
+    private final Set<SpatialObserver> internalObservers;
     private final PlayerPacketObserver nettyObserver;
     private final ShardedEventLoopGroup loops;
 
@@ -33,7 +33,7 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
             SessionRegistry sessions,
             SessionKey<PlayerSpatialRecord> spatialKey,
             PlayerChunkIndex chunkIndex,
-            Set<PlayerPacketObserver> internalObservers,
+            Set<SpatialObserver> internalObservers,
             PlayerPacketObserver nettyObserver,
             ShardedEventLoopGroup loops
     ) {
@@ -52,12 +52,12 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
     }
 
     @Override
-    public void addInternalObserver(PlayerPacketObserver observer) {
+    public void addInternalObserver(SpatialObserver observer) {
         internalObservers.add(observer);
     }
 
     @Override
-    public void removeInternalObserver(PlayerPacketObserver observer) {
+    public void removeInternalObserver(SpatialObserver observer) {
         internalObservers.remove(observer);
     }
 

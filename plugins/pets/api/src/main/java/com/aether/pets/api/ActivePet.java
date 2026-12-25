@@ -46,7 +46,7 @@ public interface ActivePet {
     record Position(UUID world, double x, double y, double z) {}
 
     /** Current movement policy observed on the simulation shard. */
-    enum Navigation { PREVIEW, PERCHED, PATH, IDLE, FOLLOWING }
+    enum Navigation { PREVIEW, MOUNTED, PATH, IDLE, FOLLOWING }
 
     java.util.concurrent.CompletableFuture<State> snapshot();
 

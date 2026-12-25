@@ -103,7 +103,7 @@ final class SceneNodeMorpherTest {
             assertEquals(1, ingress.registeredRouteCount());
 
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
-            obs.onPlayerPosition(playerId, player, null, worldId, 8, 64, 8);
+            obs.onPlayerPose(playerId, player, null, worldId, 8, 64, 8, 0.0F, 0.0F, true, true, true);
             obs.onPlayerChunkSent(playerId, player, null, worldId, 0, 0);
             drain(loops, playerId);
             assertEquals(1, handle.viewerCount());

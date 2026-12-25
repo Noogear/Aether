@@ -396,7 +396,6 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
                 player, tpl, data, snapshot, engine, owner.scheduler(), interactionSink
         );
         try {
-            pet.prepareMount();
             if (closed) {
                 pet.close();
                 return;

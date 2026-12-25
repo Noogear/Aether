@@ -8,7 +8,6 @@ import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.text.SafeMiniMessage;
 import com.aether.pets.api.PetDefinition;
-import com.aether.pets.api.PetMode;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetAppearanceCompiler;
 import com.aether.pets.app.appearance.PetTemplateLoader;
@@ -21,7 +20,6 @@ import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.ObstacleAvoidance;
 import com.aether.engine.spatial.SpringMover;
 import com.aether.pets.app.navigation.PetNavigator;
-import com.aether.pets.app.navigation.ShoulderPerchTracker;
 import com.aether.pets.app.pet.PetEquipmentController;
 import com.aether.pets.app.pet.PetNametagController;
 import net.kyori.adventure.text.Component;
@@ -29,7 +27,6 @@ import org.bukkit.Material;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Pose;
 import org.bukkit.inventory.EquipmentSlot;
-import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -102,7 +99,7 @@ final class AetherPetsPhase2Test {
     }
 
     @Test
-    void navigationSpringAvoidanceAStarAndShoulderPerchWork() {
+    void navigationSpringAvoidanceAStarAndHeadMountWork() {
         // Spring convergence and bobbing suppression
         SpringMover spring = new SpringMover(0.0D, 64.0D, 0.0D, 26.0D, 9.8D, 11.0D, 0.14D, 0.12D);
         double[] render = new double[3];
@@ -127,44 +124,25 @@ final class AetherPetsPhase2Test {
         assertTrue(waypoints > 0);
         assertEquals(2.5D, path[(waypoints - 1) * 3], 0.01D);
 
-        // Shoulder perch deadzone, movement alignment, and sprint/glide detach
-        PetsRuntimeConfig.PerchConfig perchCfg = PetsRuntimeConfig.PerchConfig.DEFAULT;
-        ShoulderPerchTracker perch = new ShoulderPerchTracker(perchCfg);
-        double[] perchOut = new double[3];
-        assertTrue(perch.update(PetMode.PERCH_LEFT, 0.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, false, perchOut));
-        assertEquals(0.0F, perch.emulatedBodyYaw(), 0.01F);
-        // Rotating head 35 deg (within +/-50 deg deadzone) must NOT move body yaw
-        assertTrue(perch.update(PetMode.PERCH_LEFT, 0.0D, 64.0D, 0.0D, 1.62D, 35.0F, false, false, perchOut));
-        assertEquals(0.0F, perch.emulatedBodyYaw(), 0.01F);
-        // Rotating head 80 deg drags body yaw to 30 deg (80 - 50)
-        assertTrue(perch.update(PetMode.PERCH_LEFT, 0.0D, 64.0D, 0.0D, 1.62D, 80.0F, false, false, perchOut));
-        assertEquals(30.0F, perch.emulatedBodyYaw(), 0.01F);
-        // Sprinting detaches mob perch temporarily
-        assertFalse(perch.update(PetMode.PERCH_LEFT, 0.0D, 64.0D, 0.5D, 1.62D, 0.0F, true, false, perchOut));
-        assertTrue(perch.isDetached());
-        Vector3f dispTrans = ShoulderPerchTracker.displayShoulderTranslation(PetMode.PERCH_RIGHT, perchCfg.offsets(), 1.0D);
-        assertTrue(dispTrans.x() > 0.0F && dispTrans.y() < 0.0F);
-
-        // PetNavigator hysteresis, head mount, and long-distance teleport
+        // PetNavigator hysteresis, shoulder follow, and long-distance teleport
         PetNavigator nav = new PetNavigator(
-                1.5D, 65.62D, 0.0D, PetsRuntimeConfig.MovementConfig.DEFAULT, perchCfg, PetMode.COMFORT_HOVER, false, new BoundedAStar3D()
+                1.5D, 65.62D, 0.0D, PetsRuntimeConfig.MovementConfig.DEFAULT, false, new BoundedAStar3D()
         );
         PetNavigator.NavStepResult step = new PetNavigator.NavStepResult();
-        nav.step(1L, 0, 0.0D, 64.0D, 0.0D, 1.62D, 0.0F, 0.0F, false, false, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        nav.step(1L, 0, 0.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
         assertFalse(step.teleported);
-        assertFalse(step.perchedActive);
+        assertFalse(nav.isShoulderFollow());
 
-        nav.step(2L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, 0.0F, false, false, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        nav.step(2L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
         assertFalse(step.teleported, "Unknown destinations must be sampled before teleport");
         nav.publish(com.aether.engine.spatial.FlightSpace.empty(nav.sample(2, java.util.UUID.randomUUID(), 0.6, 0.8)), 2);
-        nav.step(3L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, 0.0F, false, false, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        nav.step(3L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
         assertTrue(step.teleported);
 
-        nav.setMode(PetMode.HEAD_MOUNT, false);
-        nav.step(3L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 45.0F, 10.0F, false, false, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
-        assertTrue(step.perchedActive);
-        assertTrue(step.suppressBobbing);
-        assertEquals(45.0F, step.headYaw, 0.01F);
+        nav.setShoulderFollow(true);
+        assertTrue(nav.isShoulderFollow());
+        nav.step(4L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 45.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        assertFalse(step.teleported);
     }
 
     @Test
@@ -182,7 +160,7 @@ final class AetherPetsPhase2Test {
     }
 
     @Test
-    void inheritanceMovementOverridesAndOwnerScaleWork(@TempDir Path tempDir) {
+    void inheritanceAndMovementOverridesWork(@TempDir Path tempDir) {
         PetsConfig cfg = PetsConfig.codec(tempDir).decodeOrThrow(
                 YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/config.yml"))
         );
@@ -234,16 +212,6 @@ final class AetherPetsPhase2Test {
                     appearance: { entity: allay }
                 """)), cfg, 3L, cycleDiag);
         assertTrue(cycleDiag.errorCount() >= 1);
-
-        // Shoulder perch scales mob offsets proportionally to owner scale
-        ShoulderPerchTracker normal = new ShoulderPerchTracker(PetsRuntimeConfig.PerchConfig.DEFAULT);
-        ShoulderPerchTracker giant = new ShoulderPerchTracker(PetsRuntimeConfig.PerchConfig.DEFAULT);
-        giant.setOwnerScale(2.0D);
-        double[] outNormal = new double[3];
-        double[] outGiant = new double[3];
-        normal.update(PetMode.PERCH_RIGHT, 0.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, false, outNormal);
-        giant.update(PetMode.PERCH_RIGHT, 0.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, false, outGiant);
-        assertEquals(outNormal[0] * 2.0D, outGiant[0], 1e-4D);
     }
 
     @Test

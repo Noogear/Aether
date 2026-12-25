@@ -61,7 +61,7 @@ final class AetherPetsPhase1Test {
         assertEquals(SqlDialect.SQLITE, cfg.database().dialect());
         assertTrue(cfg.core().menus().enabled());
         assertEquals(PetMode.COMFORT_HOVER, cfg.core().settings().defaultMode());
-        assertEquals(0.85D, cfg.runtime().perch().headScaleMultiplier(), 1e-9D);
+        assertEquals(0.85D, cfg.runtime().headMount().scaleMultiplier(), 1e-9D);
         assertEquals(60_000L, cfg.runtime().performance().autoSaveIntervalMs());
         assertTrue(cfg.core().settings().worldFilter().isWorldAllowed("world"));
         assertFalse(cfg.core().settings().worldFilter().isWorldAllowed("BLACKLISTED_WORLD"));
@@ -105,11 +105,15 @@ final class AetherPetsPhase1Test {
     @Test
     void sqlitePlayerDataStoreRoundTripsPreferencesModeAndScopedEquipment(@TempDir Path tempDir) throws Exception {
         assertEquals(PetMode.COMFORT_HOVER, PetMode.parse("hover"));
-        assertEquals(PetMode.PERCH_LEFT, PetMode.parse("left"));
-        assertEquals(PetMode.PERCH_RIGHT, PetMode.parse("RIGHT"));
+        assertEquals(PetMode.SHOULDER_FOLLOW, PetMode.parse("shoulder"));
         assertEquals(PetMode.HEAD_MOUNT, PetMode.parse("head-mount"));
+        assertNull(PetMode.parse("perch_left"));
+        assertNull(PetMode.parse("left"));
+        assertNull(PetMode.parse("right"));
         assertNull(PetMode.parse("invalid"));
         assertEquals(PetMode.SHOULDER_FOLLOW, PetMode.COMFORT_HOVER.cycle());
+        assertEquals(PetMode.HEAD_MOUNT, PetMode.SHOULDER_FOLLOW.cycle());
+        assertEquals(PetMode.COMFORT_HOVER, PetMode.HEAD_MOUNT.cycle());
 
         PetsConfig cfg = PetsConfig.codec(tempDir).decodeOrThrow(
                 YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/config.yml"))

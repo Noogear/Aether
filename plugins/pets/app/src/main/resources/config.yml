@@ -76,18 +76,9 @@ movement:
   teleport-distance: 24.0
   idle-delay-ticks: 20
 
-perch:
-  head-scale-multiplier: 0.85
+head-mount:
+  scale-multiplier: 0.85
   hide-from-owner: false
-  shoulder-offsets:
-    display-x: 0.42
-    display-y: -0.32
-    mob-x: 0.46
-    mob-y: -0.22
-  mob-body-yaw-deadzone-deg: 50.0
-  detach-on-sprint: true
-  detach-on-glide: true
-  auto-unperch-on-swim: true
 
 performance:
   view-distance: 36.0

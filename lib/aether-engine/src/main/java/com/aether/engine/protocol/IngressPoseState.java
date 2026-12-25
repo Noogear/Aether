@@ -186,14 +186,14 @@ final class IngressPoseState {
         if (playerId == null || worldId == null) return;
         this.lastPublishedWorldId = worldId;
         boolean emitCoarse = shouldEmitCoarse(observer, hasPos, forceCoarse);
-        observer.onPlayerPoseAndPosition(
+        observer.onPlayerPose(
                 playerId, player, conn, worldId, lastX, lastY, lastZ, lastYaw, lastPitch, lastOnGround,
                 hasPos, emitCoarse
         );
     }
 
     private boolean shouldEmitCoarse(PlayerPacketObserver observer, boolean hasPos, boolean forceCoarse) {
-        if (!hasPos || !observer.hasPositionObservers()) return false;
+        if (!hasPos || !observer.tracksCoarsePosition()) return false;
         int cx = ((int) Math.floor(lastX)) >> 4;
         int cz = ((int) Math.floor(lastZ)) >> 4;
         if (!forceCoarse && withinMoveDeadband(lastX, lastY, lastZ, cx, cz)) return false;
@@ -225,7 +225,7 @@ final class IngressPoseState {
             double x, double y, double z, float yaw, float pitch, boolean onGround
     ) {
         if (worldId == null || !worldId.equals(lastPublishedWorldId)) return false;
-        if (hasPos && Double.isNaN(lastNotifiedX) && observer.hasPositionObservers()) return false;
+        if (hasPos && Double.isNaN(lastNotifiedX) && observer.tracksCoarsePosition()) return false;
         return matchesLastPose(x, y, z, yaw, pitch, onGround);
     }
 

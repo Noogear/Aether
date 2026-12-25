@@ -44,28 +44,26 @@ final class PetMotion {
     private long sampleRequestedTick;
     private boolean sampling;
     private final AtomicBoolean readingSize = new AtomicBoolean();
-    private double sampledEye, sampledScale;
+    private double sampledEye;
     private final int phaseSeed;
     private final double heightOffset;
-    private final boolean unperchOnSwim;
     private final PetsRuntimeConfig.PerformanceConfig perf;
     private final double width, height;
     private final PetSceneFactory.RuntimeDeps deps;
     private long lastForceSyncTick;
-    private boolean unmounted;
     private double eyeHeight;
-    double ownerScale;
+    private boolean headMounted;
     volatile double lastSentX, lastSentY, lastSentZ;
     volatile float lastSentBodyYaw, lastSentPitch, lastSentHeadYaw;
-    boolean firstMove = true;
+    private boolean firstMove = true;
 
-    PetMotion(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, PetNavigator navigator) {
+    PetMotion(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, PetNavigator navigator, PetMode initialMode) {
         this.ctx = ctx;
         worldId = ctx.scene().world().getUID();
         this.eyeHeight = sampledEye = ctx.owner().eyeHeight();
-        ownerScale = sampledScale = ctx.owner().scale();
         this.deps = deps;
         this.navigator = navigator;
+        this.headMounted = initialMode == PetMode.HEAD_MOUNT;
         phaseSeed = ctx.owner().uuid().hashCode() & 0xFF;
         var def = ctx.template().definition();
         var app = def.appearance();
@@ -75,7 +73,6 @@ final class PetMotion {
         height = Math.clamp(dims.height() * scale, 0.1, 32.0);
         this.heightOffset = ctx.template().definition().visual().heightOffset()
                 + ctx.config().core().settings().scale().defaultHeightOffset();
-        this.unperchOnSwim = ctx.config().runtime().perch().autoUnperchOnSwim();
         this.perf = ctx.config().runtime().performance();
         lastSentX = ctx.scene().x();
         lastSentY = ctx.scene().y();
@@ -84,21 +81,56 @@ final class PetMotion {
         lastSentHeadYaw = ctx.scene().yaw();
     }
 
-    void resetUnmounted() {
-        unmounted = false;
+    void onModeChanged(PetMode nextMode) {
+        boolean nextMounted = nextMode == PetMode.HEAD_MOUNT;
+        navigator.setShoulderFollow(nextMode == PetMode.SHOULDER_FOLLOW);
+        if (headMounted != nextMounted) {
+            headMounted = nextMounted;
+            if (nextMounted) {
+                sampling = false;
+                sampled = null;
+            } else {
+                navigator.snapTo(lastSentX, lastSentY, lastSentZ, lastSentBodyYaw, lastSentPitch);
+            }
+        }
+        firstMove = true;
     }
 
-    void advance(long tick, PlayerPose poseScratch, ActionStateMachine.FrameOutput actionFrame,
-            boolean gliding, boolean swimming, PetMode mode, boolean display) {
-        if (sampling) acceptSample(tick);
-        boolean swim = unperchOnSwim && swimming && mode.isPerched();
-        if (swim != unmounted) {
-            unmounted = swim;
-            navigator.setMode(swim ? PetMode.COMFORT_HOVER : mode, display);
+    void tick(long tick, PlayerPose pose, ActionStateMachine.FrameOutput actionFrame) {
+        if (headMounted) {
+            tickHeadMount(pose);
+        } else {
+            tickFlight(tick, pose, actionFrame);
         }
-        double worldOffX = 0, worldOffZ = 0;
+    }
+
+    private void tickHeadMount(PlayerPose pose) {
+        double tx = pose.x();
+        double ty = pose.y() + eyeHeight + heightOffset;
+        double tz = pose.z();
+        float baseYaw = SceneInterpolation.normalizeAngle(pose.yaw());
+        float basePitch = pose.pitch();
+        navigator.snapTo(tx, ty, tz, baseYaw, basePitch);
+        navOut.bodyYaw = baseYaw;
+        navOut.headYaw = baseYaw;
+        navOut.pitch = basePitch;
+        float tb = baseYaw + smoother.bodyYaw();
+        float tp = basePitch + smoother.pitch();
+        float th = baseYaw + smoother.headYaw();
+        boolean moved = firstMove || exceedsMoveEpsilon(tx, ty, tz);
+        if (!moved && !hasTurned(tb, tp, th)) {
+            return;
+        }
+        ctx.scene().move(tx, ty, tz, tb, tp, th);
+        recordPose(tx, ty, tz, tb, tp, th);
+    }
+
+    private void tickFlight(long tick, PlayerPose pose, ActionStateMachine.FrameOutput actionFrame) {
+        if (sampling) acceptSample(tick);
+        double worldOffX = 0.0D;
+        double worldOffZ = 0.0D;
         double worldOffY = smoother.y();
-        if (smoother.x() != 0 || smoother.z() != 0) {
+        if (smoother.x() != 0.0D || smoother.z() != 0.0D) {
             double rad = Math.toRadians(lastSentBodyYaw);
             double sin = FastTrig.sin(rad);
             double cos = FastTrig.cos(rad);
@@ -107,13 +139,13 @@ final class PetMotion {
         }
         if (actionFrame.blockingMovement) {
             navigator.stepFrozen(worldOffX, worldOffY, worldOffZ, navOut);
-            return;
+        } else {
+            navigator.step(tick, phaseSeed, pose.x(), pose.y(), pose.z(),
+                    eyeHeight, pose.yaw(), actionFrame.suppressBobbing,
+                    heightOffset, worldOffX, worldOffY, worldOffZ, navOut);
+            if (!sampling) requestSample(tick);
         }
-        navigator.step(tick, phaseSeed, poseScratch.x(), poseScratch.y(), poseScratch.z(),
-                eyeHeight, poseScratch.yaw(), poseScratch.pitch(),
-                poseScratch.sprinting(), gliding, actionFrame.suppressBobbing,
-                heightOffset, worldOffX, worldOffY, worldOffZ, navOut);
-        if (!navOut.perchedActive && !sampling) requestSample(tick);
+        dispatchFlightMove(tick, actionFrame.active);
     }
 
     private void acceptSample(long tick) {
@@ -142,50 +174,52 @@ final class PetMotion {
         }
     }
 
-    void dispatchMove(long tick, boolean actionActive) {
+    private void dispatchFlightMove(long tick, boolean actionActive) {
         if (shouldThrottleIdle(tick, actionActive)) {
             return;
         }
         float tb = navOut.bodyYaw + smoother.bodyYaw();
         float tp = navOut.pitch + smoother.pitch();
         float th = navOut.headYaw + smoother.headYaw();
-        boolean moved = hasMoved(tick);
+        boolean moved = hasMovedFlight(tick);
         if (!moved && !hasTurned(tb, tp, th)) {
             return;
         }
         ctx.scene().move(navOut.renderX, navOut.renderY, navOut.renderZ, tb, tp, th);
-        if (ctx.scene().externalVehicleEntityId() < 0 && ctx.hitboxNodeIndex() >= 0 && !navOut.perchedActive) {
+        if (ctx.hitboxNodeIndex() >= 0) {
             ctx.scene().moveNode(ctx.hitboxNodeIndex(), navOut.physicsX, navOut.physicsY, navOut.physicsZ);
         }
-        recordPose(tick, moved, tb, tp, th);
-    }
-
-    private boolean shouldThrottleIdle(long tick, boolean actionActive) {
-        int lodIdle = perf.lodIdleIntervalTicks();
-        return lodIdle > 1 && !firstMove && !navOut.teleported && !navOut.perchedActive
-                && !actionActive && !smoother.isRecovering()
-                && navigator.isIdle() && (tick % lodIdle) != 0L;
-    }
-
-    private void recordPose(long tick, boolean moved, float tb, float tp, float th) {
-        lastSentX = navOut.renderX;
-        lastSentY = navOut.renderY;
-        lastSentZ = navOut.renderZ;
-        lastSentBodyYaw = tb;
-        lastSentPitch = tp;
-        lastSentHeadYaw = th;
-        firstMove = false;
+        recordPose(navOut.renderX, navOut.renderY, navOut.renderZ, tb, tp, th);
         if (moved) {
             lastForceSyncTick = tick;
         }
     }
 
-    private boolean hasMoved(long tick) {
-        double eps = perf.moveEpsilon();
-        return firstMove || navOut.teleported
-                || Math.abs(navOut.renderX - lastSentX) >= eps || Math.abs(navOut.renderY - lastSentY) >= eps
-                || Math.abs(navOut.renderZ - lastSentZ) >= eps
+    private boolean shouldThrottleIdle(long tick, boolean actionActive) {
+        int lodIdle = perf.lodIdleIntervalTicks();
+        return lodIdle > 1 && !firstMove && !navOut.teleported
+                && !actionActive && !smoother.isRecovering()
+                && navigator.isIdle() && (tick % lodIdle) != 0L;
+    }
+
+    private void recordPose(double x, double y, double z, float tb, float tp, float th) {
+        lastSentX = x;
+        lastSentY = y;
+        lastSentZ = z;
+        lastSentBodyYaw = tb;
+        lastSentPitch = tp;
+        lastSentHeadYaw = th;
+        firstMove = false;
+    }
+
+    private boolean hasMovedFlight(long tick) {
+        return firstMove || navOut.teleported || exceedsMoveEpsilon(navOut.renderX, navOut.renderY, navOut.renderZ)
                 || (perf.forceTeleportIntervalTicks() > 0 && tick - lastForceSyncTick >= perf.forceTeleportIntervalTicks());
+    }
+
+    private boolean exceedsMoveEpsilon(double x, double y, double z) {
+        double eps = perf.moveEpsilon();
+        return Math.abs(x - lastSentX) >= eps || Math.abs(y - lastSentY) >= eps || Math.abs(z - lastSentZ) >= eps;
     }
 
     private boolean hasTurned(float tb, float tp, float th) {
@@ -195,32 +229,26 @@ final class PetMotion {
                 || Math.abs(tp - lastSentPitch) >= eps;
     }
 
-    void requestDimensions(Player player, ActivePetImpl pet) {
+    void requestEyeHeight(Player player, ActivePetImpl pet) {
         if (!readingSize.compareAndSet(false, true)) return;
         deps.scheduler().deferOnEntity(player, () -> {
             readingSize.set(false);
             if (!pet.isActive()) return;
             double eye = player.getEyeHeight();
-            double scale = PetSceneFactory.readOwnerScale(player);
-            if (sampledEye == eye && sampledScale == scale) return;
+            if (sampledEye == eye) return;
             sampledEye = eye;
-            sampledScale = scale;
-            deps.loops().executeFor(pet.ownerUuid(), () -> pet.applyDimensions(eye, scale));
+            deps.loops().executeFor(pet.ownerUuid(), () -> pet.applyEyeHeight(eye));
         }, () -> readingSize.set(false));
     }
 
-    boolean dimensions(double eye, double scale) {
+    void applyEyeHeight(double eye) {
         eyeHeight = eye;
-        if (ownerScale == scale) return false;
-        navigator.setOwnerScale(scale);
-        ownerScale = scale;
-        return true;
     }
 
     ActivePet.State snapshot(ActivePet pet, org.bukkit.entity.@Nullable Pose pose, java.util.Set<EquipmentSlot> equipped) {
         var physics = new ActivePet.Position(worldId, navigator.physicsX(), navigator.physicsY(), navigator.physicsZ());
         var display = new ActivePet.Position(worldId, lastSentX, lastSentY, lastSentZ);
-        var nav = navOut.perchedActive ? ActivePet.Navigation.PERCHED : navigator.routing()
+        var nav = headMounted ? ActivePet.Navigation.MOUNTED : navigator.routing()
                 ? ActivePet.Navigation.PATH : navigator.isIdle() ? ActivePet.Navigation.IDLE : ActivePet.Navigation.FOLLOWING;
         return new ActivePet.State(physics, display, ctx.scene().viewerIds(), pet.mode(), nav, pet.currentActionId(), pose, equipped);
     }

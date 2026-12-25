@@ -98,14 +98,10 @@ final class PetVisibilityPolicyTest {
                 oldCore.nickname(), oldCore.hooks()
         );
         var oldRun = base.runtime();
-        var oldPerch = oldRun.perch();
+        var oldHead = oldRun.headMount();
         PetsRuntimeConfig nextRun = new PetsRuntimeConfig(
                 oldRun.movement(),
-                new PetsRuntimeConfig.PerchConfig(
-                        oldPerch.headScaleMultiplier(), hideFromOwner, oldPerch.offsets(),
-                        oldPerch.mobBodyYawDeadzoneDeg(), oldPerch.detachOnSprint(),
-                        oldPerch.detachOnGlide(), oldPerch.autoUnperchOnSwim()
-                ),
+                new PetsRuntimeConfig.HeadMountConfig(oldHead.scaleMultiplier(), hideFromOwner),
                 oldRun.performance()
         );
         return new PetsConfig(base.locale(), base.database(), nextCore, nextRun, base.visual());

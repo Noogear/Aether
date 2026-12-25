@@ -34,7 +34,7 @@ pet:
   random-enabled: '<aqua>复活随机切换宠物已 <green>开启</green>。'
   random-disabled: '<gray>复活随机切换宠物已 <yellow>关闭</yellow>。'
   mode-changed: '<green>宠物姿态已切换为 <aqua><mode></aqua>。'
-  mode-invalid: '<red>未知的宠物姿态: <white><mode></white>（可选: hover, shoulder, head, perch_left, perch_right）。'
+  mode-invalid: '<red>未知的宠物姿态: <white><mode></white>（可选: hover, shoulder, head）。'
   hide-others-enabled: '<yellow>已开启 <gold>隐藏他人宠物</gold>。'
   hide-others-disabled: '<green>已恢复显示 <aqua>他人宠物</aqua>。'
   no-active: '<red>你当前没有正在激活的宠物。'
@@ -50,8 +50,6 @@ mode:
   hover: '舒适悬停'
   shoulder: '肩侧伴飞'
   head: '顶头挂载'
-  perch_left: '左肩栖息'
-  perch_right: '右肩栖息'
 
 admin:
   target-updated: '<green>已更新玩家 <aqua><player></aqua> 的宠物状态: <white><detail></white>。'

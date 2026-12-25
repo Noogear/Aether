@@ -19,11 +19,27 @@ public interface SpatialTrackAccess {
         void visit(UUID playerId, @Nullable Player player, @Nullable Connection connection, double distanceSq);
     }
 
+    /**
+     * Engine-internal coarse spatial observer notified by {@code PlayerSpatialService} after
+     * Netty pose state and chunk membership have already been updated.
+     */
+    interface SpatialObserver {
+        default void onWorldReset(UUID playerId, UUID worldId) {}
+
+        default void onChunkSent(UUID playerId, UUID worldId, int chunkX, int chunkZ) {}
+
+        default void onChunkForgotten(UUID playerId, UUID worldId, int chunkX, int chunkZ) {}
+
+        default void onPositionChanged(UUID playerId, UUID worldId, double x, double y, double z) {}
+
+        default void onDisconnected(UUID playerId) {}
+    }
+
     PlayerPacketObserver packetObserver();
 
-    void addInternalObserver(PlayerPacketObserver observer);
+    void addInternalObserver(SpatialObserver observer);
 
-    void removeInternalObserver(PlayerPacketObserver observer);
+    void removeInternalObserver(SpatialObserver observer);
 
     boolean hasSentChunk(UUID playerId, Player player, UUID worldId, long chunkKey);
 

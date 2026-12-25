@@ -146,9 +146,9 @@ final class SceneMountAndEffectsTest {
             // Both players enter chunk (0, 0) nearby; only 'allowed' spawns!
             delivery.clear();
             obs.onPlayerChunkSent(allowedId, allowed, null, worldId, 0, 0);
-            obs.onPlayerPosition(allowedId, allowed, null, worldId, 10.0, 64.0, 10.0);
+            obs.onPlayerPose(allowedId, allowed, null, worldId, 10.0, 64.0, 10.0, 0.0F, 0.0F, true, true, true);
             obs.onPlayerChunkSent(hiddenId, hidden, null, worldId, 0, 0);
-            obs.onPlayerPosition(hiddenId, hidden, null, worldId, 10.0, 64.0, 10.0);
+            obs.onPlayerPose(hiddenId, hidden, null, worldId, 10.0, 64.0, 10.0, 0.0F, 0.0F, true, true, true);
             drainShards(loops, allowedId, hiddenId);
 
             assertEquals(1, handle.viewerCount());
