@@ -26,6 +26,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -164,6 +170,117 @@ final class ManagedBlockServiceTest {
             listener.onWorldLoad(new WorldLoadEvent(world));
             assertEquals(0, finalRecovery.pendingRecoveryCount());
             assertFalse(Files.exists(journalFile));
+        }
+    }
+
+    @Test
+    void bucketCachesBreakProbeAndPreservesReplacementRegistration() {
+        ManagedBlockBucket bucket = new ManagedBlockBucket();
+        long pos1 = PackedPos.packBlock(1, 64, 1);
+        long pos2 = PackedPos.packBlock(2, 64, 1);
+        assertSame(ManagedBlockBucket.BreakProbe.ALLOWED, bucket.probeBreak(pos1));
+
+        ManagedBlockBucket.ManagedEntry noGuard = new ManagedBlockBucket.ManagedEntry("o1", null);
+        assertEquals(1, bucket.putManaged(pos1, noGuard));
+        assertSame(ManagedBlockBucket.BreakProbe.MANAGED_DENY, bucket.probeBreak(pos1));
+
+        ManagedBlockBucket.ManagedEntry withGuard = new ManagedBlockBucket.ManagedEntry("o1", (p, b) -> true);
+        assertEquals(1, bucket.putManaged(pos2, withGuard));
+        ManagedBlockBucket.BreakProbe probeA = bucket.probeBreak(pos2);
+        ManagedBlockBucket.BreakProbe probeB = bucket.probeBreak(pos2);
+        assertSame(probeA, probeB);
+
+        ManagedBlockBucket.ManagedEntry replacement = new ManagedBlockBucket.ManagedEntry("o2", null);
+        assertEquals(0, bucket.putManaged(pos1, replacement));
+        assertFalse(bucket.removeManaged(pos1, noGuard));
+        assertTrue(bucket.contains(pos1));
+        assertTrue(bucket.removeManaged(pos1, replacement));
+        assertFalse(bucket.contains(pos1));
+    }
+
+    @Test
+    void concurrentManagedBlockAccessResizesAndRetiresCleanly() throws Exception {
+        UUID worldId = UUID.randomUUID();
+        World world = stubWorld(worldId, "world", new AtomicReference<>());
+        Player player = stubPlayer(UUID.randomUUID(), world);
+        Block probeBlock = stubBlock(world, 3, 64, 3, Material.STONE,
+                new AtomicReference<>(stubBlockData("minecraft:stone")), false);
+        AtomicBoolean writersDone = new AtomicBoolean(false);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(6);
+
+        try (AetherWorldManager worlds = new AetherWorldManager();
+             ManagedBlockService service = new ManagedBlockService(
+                     stubPlugin(), stubDispatch(new ArrayList<>()), worlds, null, null,
+                     ManagedBlockServiceTest::stubBlockData
+             );
+             ExecutorService pool = Executors.newFixedThreadPool(6)) {
+            for (int r = 0; r < 4; r++) {
+                pool.submit(() -> runManagedReader(service, worldId, player, probeBlock, writersDone, failure, done));
+            }
+            for (int w = 0; w < 2; w++) {
+                int writer = w;
+                pool.submit(() -> runManagedWriter(service, world, writer, failure, done));
+            }
+            pool.submit(() -> {
+                try {
+                    Thread.sleep(20L);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    writersDone.set(true);
+                }
+            });
+            assertTrue(done.await(10, TimeUnit.SECONDS));
+            assertNull(failure.get());
+            assertEquals(0, service.managedCount());
+            assertNull(worlds.findChunkAtBlock(worldId, 0, 0));
+        }
+    }
+
+    private static void runManagedReader(
+            ManagedBlockService service, UUID worldId, Player player, Block probeBlock,
+            AtomicBoolean writersDone, AtomicReference<Throwable> failure, CountDownLatch done
+    ) {
+        try {
+            int round = 0;
+            while (!writersDone.get() || round < 20) {
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        service.isProtected(worldId, x, 64, z);
+                    }
+                }
+                service.canPlayerBreak(player, probeBlock);
+                round++;
+            }
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+        } finally {
+            done.countDown();
+        }
+    }
+
+    private static void runManagedWriter(
+            ManagedBlockService service, World world, int writer,
+            AtomicReference<Throwable> failure, CountDownLatch done
+    ) {
+        try {
+            String owner = "owner-" + writer;
+            List<ResourceScope.Registration> regs = new ArrayList<>(128);
+            int y = 64 + writer;
+            for (int i = 0; i < 128; i++) {
+                int x = i & 15;
+                int z = (i >> 4) & 15;
+                regs.add(service.protect(owner, world, x, y, z, (p, b) -> false));
+            }
+            for (int i = 0; i < 64; i++) {
+                regs.get(i).close();
+            }
+            service.unprotectByOwner(owner);
+        } catch (Throwable ex) {
+            failure.compareAndSet(null, ex);
+        } finally {
+            done.countDown();
         }
     }
 
