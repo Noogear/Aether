@@ -6,15 +6,11 @@ import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.internal.SpatialTrackAccess;
-import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolPipeline;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
-import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -64,9 +60,6 @@ public final class SceneEngine implements AutoCloseable {
     public static final Predicate<Player> INITIALLY_HIDDEN = ignored -> false;
 
     private final SceneTracker tracker;
-    private final SceneOcclusionCulling occlusionCulling = new SceneOcclusionCulling();
-    private final Cache<ParticleFx.ParticleSpec, ParticleOptions> particleCache =
-            Caffeine.newBuilder().maximumSize(256).build();
     private final AtomicInteger nextVirtualEntityId = new AtomicInteger(VIRTUAL_ID_MIN | VIRTUAL_ID_MASK);
     private final ToIntFunction<World> entityIdAllocator;
     private final Set<ManagedScene> activeScenes = ConcurrentHashMap.newKeySet();
@@ -155,8 +148,6 @@ public final class SceneEngine implements AutoCloseable {
         tracker.refreshViewer(playerId);
     }
 
-    public SceneOcclusionCulling occlusionCulling() { return occlusionCulling; }
-
     public int activeSceneCount() { return activeScenes.size(); }
 
     /**
@@ -181,7 +172,6 @@ public final class SceneEngine implements AutoCloseable {
             if (worldId.equals(scene.worldId())) scene.close();
         }
         tracker.removeWorld(worldId);
-        occlusionCulling.invalidateWorld(worldId);
     }
 
     @Override
@@ -190,16 +180,7 @@ public final class SceneEngine implements AutoCloseable {
         spatial.removeInternalObserver(tracker);
         for (ManagedScene scene : List.copyOf(activeScenes)) scene.close();
         tracker.clear();
-        occlusionCulling.clear();
-        particleCache.invalidateAll();
         activeScenes.clear();
-    }
-
-    ParticleOptions resolveParticleOptions(ParticleFx.ParticleSpec spec) {
-        if (spec.data() == null && spec.particle().getDataType() == Void.class) {
-            return EngineInternals.nmsParticleOptions(spec.particle(), null);
-        }
-        return particleCache.get(spec, s -> EngineInternals.nmsParticleOptions(s.particle(), s.data()));
     }
 
     private final class LifecycleListener implements Listener {
@@ -282,11 +263,10 @@ public final class SceneEngine implements AutoCloseable {
     private boolean isViewerStillEligible(ManagedScene scene, ManagedScene.ViewerEntry entry) {
         UUID pid = entry.playerId();
         double px = spatial.resolveX(pid, entry.player());
-        double py = spatial.resolveY(pid, entry.player());
         double pz = spatial.resolveZ(pid, entry.player());
         return !Double.isNaN(px) && !Double.isNaN(pz)
                 && spatial.hasSentChunk(pid, entry.player(), scene.worldId(), scene.chunkKey())
-                && scene.canRetainViewerAt(entry.player(), px, py, pz);
+                && scene.canRetainViewerAt(entry.player(), px, pz);
     }
 
     private int[] allocateEntityIds(World world, SceneSpec[] nodes) {
@@ -316,9 +296,8 @@ public final class SceneEngine implements AutoCloseable {
     ) {
         if (scene.viewers().contains(pid) || !spatial.hasSentChunk(pid, player, scene.worldId(), scene.chunkKey())) return;
         double px = spatial.resolveX(pid, player);
-        double py = spatial.resolveY(pid, player);
         double pz = spatial.resolveZ(pid, player);
-        if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, py, pz)) return;
+        if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, pz)) return;
         if (delivery.isReady(player, hintedConn)) {
             ManagedScene.ViewerEntry added = scene.tryAddViewer(pid, player, hintedConn, true);
             if (added != null && tracker.recordVisibleScene(added, scene)) targets.add(added);

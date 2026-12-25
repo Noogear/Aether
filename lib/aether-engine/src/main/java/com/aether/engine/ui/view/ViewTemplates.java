@@ -17,8 +17,7 @@ import java.util.Objects;
 
 /**
  * Open declarative view facade registering built-in {@code container} (alias {@code menu}) and
- * {@code dialog} {@link ViewTemplate} codecs into an {@link AetherRegistry} so future view
- * modes can be registered without modifying {@code ui.view.core}.
+ * {@code dialog} {@link ViewTemplate} codecs into a single live {@link AetherRegistry}.
  */
 public final class ViewTemplates {
 
@@ -27,20 +26,14 @@ public final class ViewTemplates {
             RegistryKey.of("aether:view_mode", codecType());
 
     private static final AetherRegistry<YamlCodec<? extends ViewTemplate>> REGISTRY = registerDefaults();
-
     private static final YamlCodec<ViewTemplate> CODEC = ViewTemplates::decode;
 
     private ViewTemplates() {}
 
-    /** Returns the live extensible {@link AetherRegistry} mapping view {@code mode} IDs to template codecs. */
-    public static AetherRegistry<YamlCodec<? extends ViewTemplate>> registry() { return REGISTRY; }
-
-    /** Registers built-in view mode and dialog element codecs into {@code hub}. */
+    /** Attaches the live view mode and dialog element codec registries directly into {@code hub}. */
     public static void registerInto(RegistryHub hub) {
         Objects.requireNonNull(hub, "hub");
-        AetherRegistry<YamlCodec<? extends ViewTemplate>> views = hub.getOrCreate(MODE_KEY);
-        views.register(ContainerTemplate.MODE, ContainerTemplate.codec(), "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("menu"));
-        views.register(DialogTemplate.MODE, DialogTemplate.codec(), "aether", AetherRegistry.DEFAULT_PRIORITY, List.of());
+        hub.attach(MODE_KEY, REGISTRY);
         DialogTemplate.registerCodecsInto(hub);
     }
 
@@ -56,7 +49,7 @@ public final class ViewTemplates {
     }
 
     private static AetherRegistry<YamlCodec<? extends ViewTemplate>> registerDefaults() {
-        AetherRegistry<YamlCodec<? extends ViewTemplate>> reg = AetherRegistry.create("view_mode");
+        AetherRegistry<YamlCodec<? extends ViewTemplate>> reg = new AetherRegistry<>(MODE_KEY);
         reg.register(ContainerTemplate.MODE, ContainerTemplate.codec(), "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("menu"));
         reg.register(DialogTemplate.MODE, DialogTemplate.codec(), "aether", AetherRegistry.DEFAULT_PRIORITY, List.of());
         return reg;

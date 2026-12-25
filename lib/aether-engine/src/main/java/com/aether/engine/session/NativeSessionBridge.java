@@ -7,7 +7,6 @@ import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -26,20 +25,6 @@ final class NativeSessionBridge {
     }
 
     static @Nullable UUID worldIdOf(Player player) {
-        if (AVAILABLE) {
-            UUID nativeId = Impl.worldIdOf(player);
-            if (nativeId != null) {
-                return nativeId;
-            }
-        }
-        return safeBukkitWorldId(player);
-    }
-
-    static @Nullable Locale localeOf(Player player) {
-        return AVAILABLE ? Impl.localeOf(player) : null;
-    }
-
-    private static @Nullable UUID safeBukkitWorldId(Player player) {
         try {
             World world = player.getWorld();
             return world != null ? world.getUID() : null;
@@ -65,14 +50,6 @@ final class NativeSessionBridge {
 
         static @Nullable Connection connectionOf(Player player) {
             return player instanceof CraftPlayer craft ? craft.getHandle().connection.connection : null;
-        }
-
-        static @Nullable UUID worldIdOf(Player player) {
-            return player instanceof CraftPlayer craft ? craft.getHandle().level().uuid : null;
-        }
-
-        static @Nullable Locale localeOf(Player player) {
-            return player instanceof CraftPlayer ? player.locale() : null;
         }
     }
 }

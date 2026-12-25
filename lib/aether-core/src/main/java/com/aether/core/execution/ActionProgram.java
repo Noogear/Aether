@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * Immutable pre-compiled action sequence supporting continuation-based delays, conditional
@@ -58,7 +59,6 @@ public final class ActionProgram {
         return switch (node) {
             case ActionNode.Delay ignored -> true;
             case ActionNode.UiAction ignored -> true;
-            case ActionNode.Sequence seq -> containsSuspendable(seq.nodes());
             case ActionNode.Branch br -> br.actions().maySuspend || br.deny().maySuspend;
             case ActionNode.Switch sw -> {
                 if (sw.fallback() != null && sw.fallback().maySuspend) {
@@ -86,6 +86,22 @@ public final class ActionProgram {
 
     public boolean isEmpty() {
         return nodes.isEmpty();
+    }
+
+    /** Walks every reachable node including nested {@code Branch} and {@code Switch} programs. */
+    public void walkNodes(Consumer<ActionNode> visitor) {
+        Objects.requireNonNull(visitor, "visitor");
+        for (int i = 0, n = nodes.size(); i < n; i++) {
+            ActionNode node = nodes.get(i);
+            visitor.accept(node);
+            if (node instanceof ActionNode.Branch br) {
+                br.actions().walkNodes(visitor);
+                br.deny().walkNodes(visitor);
+            } else if (node instanceof ActionNode.Switch sw) {
+                for (ActionProgram sub : sw.cases().values()) sub.walkNodes(visitor);
+                if (sw.fallback() != null) sw.fallback().walkNodes(visitor);
+            }
+        }
     }
 
     public ActionOutcome execute(ExecutionContext ctx, ActionRuntime runtime) {
@@ -124,10 +140,6 @@ public final class ActionProgram {
     private static @Nullable ActionOutcome dispatchSync(ActionNode node, ExecutionContext ctx, ActionRuntime runtime) {
         if (node instanceof ActionNode.Return) {
             return ActionOutcome.RETURNED;
-        }
-        if (node instanceof ActionNode.Sequence seq) {
-            ActionOutcome out = runSync(seq.nodes(), ctx, runtime);
-            return out == ActionOutcome.COMPLETED ? null : out;
         }
         if (node instanceof ActionNode.Branch branch) {
             return runSyncChild(branch.condition().test(ctx) ? branch.actions() : branch.deny(), ctx, runtime);
@@ -187,9 +199,6 @@ public final class ActionProgram {
                     state.ctx, ui, () -> resume(list, nextIndex, state, after)
             );
             return out == ActionOutcome.COMPLETED ? null : out;
-        }
-        if (node instanceof ActionNode.Sequence seq) {
-            return runNested(seq.nodes(), list, nextIndex, state, after);
         }
         if (node instanceof ActionNode.Branch branch) {
             ActionProgram chosen = branch.condition().test(state.ctx) ? branch.actions() : branch.deny();

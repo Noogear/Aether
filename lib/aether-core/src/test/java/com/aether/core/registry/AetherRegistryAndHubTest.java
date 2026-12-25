@@ -38,33 +38,25 @@ final class AetherRegistryAndHubTest {
     }
 
     @Test
-    void holderRebindsInPlaceSupportsRawIdsAliasesOverridesAndScopeCleanup() {
+    void holderRebindsInPlaceSupportsAliasesOverridesAndScopeCleanup() {
         AetherRegistry<String> registry = AetherRegistry.create("providers");
         assertEquals(0L, registry.epoch());
-        assertTrue(registry.isEmpty());
+        assertEquals(0, registry.size());
 
-        // Late-bound holder allocates before registration and binds when registered
-        Holder.Reference<String> ceHolder = registry.holder("craftengine");
+        Holder<String> ceHolder = registry.holder("craftengine");
         assertFalse(ceHolder.isBound());
-        assertEquals(-1, ceHolder.rawId());
+        assertNull(ceHolder.valueOrNull());
         assertThrows(IllegalStateException.class, ceHolder::value);
 
         ResourceScope.Registration base = registry.register("CraftEngine", "ce-v1", "aether", 0, List.of("CE", "c_e"));
         assertTrue(ceHolder.isBound());
         assertEquals("ce-v1", ceHolder.value());
-        int rawId = ceHolder.rawId();
-        assertTrue(rawId >= 0);
-        assertEquals("ce-v1", registry.getByRawId(rawId));
-        assertEquals(rawId, registry.rawIdOf("CE"));
         assertEquals("craftengine", registry.primaryKeyOf("CE"));
         assertTrue(registry.contains("c_e"));
 
-        // Higher-priority override updates the exact same Holder.Reference instance in place
         ResourceScope.Registration override = registry.register("craftengine", "ce-override", "addon", 10, List.of("ce"));
         assertSame(ceHolder, registry.findHolder("ce"));
         assertEquals("ce-override", ceHolder.value());
-        assertEquals(rawId, ceHolder.rawId());
-        assertEquals("ce-override", registry.getByRawId(rawId));
         assertEquals(1, registry.size());
 
         List<String> snap1 = registry.values();
@@ -76,11 +68,10 @@ final class AetherRegistryAndHubTest {
         override.close();
         override.close();
         assertEquals("ce-v1", ceHolder.value());
-        assertEquals("ce-v1", registry.getByRawId(rawId));
 
         try (ResourceScope scope = new ResourceScope(err -> { throw new AssertionError(err); })) {
-            registry.registerScoped(AssetKey.aether("pets"), "pets-provider", "AetherPets", 5, List.of(AssetKey.aether("pet")), scope);
-            registry.register("minions", "minions-provider", scope);
+            scope.own(registry.register(AssetKey.aether("pets"), "pets-provider", "AetherPets", 5, List.of(AssetKey.aether("pet"))));
+            scope.own(registry.register("minions", "minions-provider"));
             assertEquals(List.of("pets-provider", "ce-v1", "minions-provider"), registry.values());
         }
         assertNull(registry.find("pets"));
@@ -96,32 +87,35 @@ final class AetherRegistryAndHubTest {
         assertFalse(registry.unregister("craftengine"));
         assertFalse(ceHolder.isBound());
         assertNull(ceHolder.valueOrNull());
-        assertNull(registry.getByRawId(rawId));
         base.close();
-        assertTrue(registry.isEmpty());
+        assertEquals(0, registry.size());
     }
 
     @Test
-    void registryHubManagesTypedRegistriesInspectionOwnerCleanupAndClose() {
+    void registryHubManagesTypedRegistriesAttachPreservesExternalAndClosesOwned() {
         RegistryKey<String> k1 = RegistryKey.of("aether:alpha", String.class);
         RegistryKey<Integer> k2 = RegistryKey.of("aether:beta", Integer.class);
+        RegistryKey<String> extKey = RegistryKey.of("aether:ext", String.class);
         RegistryKey<Integer> wrongType = RegistryKey.of("aether:alpha", Integer.class);
 
+        AetherRegistry<String> external = new AetherRegistry<>(extKey);
+        external.register("keep", "alive");
+
         try (RegistryHub hub = new RegistryHub()) {
-            AetherRegistry<String> alpha = hub.createRegistry(k1);
-            assertThrows(IllegalStateException.class, () -> hub.createRegistry(k1));
+            AetherRegistry<String> alpha = hub.getOrCreate(k1);
             assertThrows(IllegalStateException.class, () -> hub.find(wrongType));
             AetherRegistry<Integer> beta = hub.getOrCreate(k2);
             assertSame(beta, hub.registry(k2));
+            assertSame(external, hub.attach(extKey, external));
 
             for (int i = 0; i < 10; i++) {
                 alpha.register("item_" + i, "v" + i, i % 2 == 0 ? "modA" : "modB", 0, List.of());
             }
             beta.register("one", 1, "modA", 0, List.of());
-            assertEquals(2, hub.size());
+            assertEquals(3, hub.size());
 
             List<RegistrySnapshot> snapshots = hub.inspectAll();
-            assertEquals(2, snapshots.size());
+            assertEquals(3, snapshots.size());
             assertEquals(AssetKey.aether("alpha"), snapshots.get(0).id());
             assertEquals(10, snapshots.get(0).size());
             assertEquals(8, snapshots.get(0).sampleKeys().size());
@@ -131,5 +125,6 @@ final class AetherRegistryAndHubTest {
             assertEquals(5, alpha.size());
             assertEquals(0, beta.size());
         }
+        assertEquals("alive", external.find("keep"));
     }
 }

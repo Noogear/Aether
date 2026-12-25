@@ -36,14 +36,9 @@ public final class EngineAssembly {
     /** Assembled engine services exposed to host bootstrapping. */
     public record Bundle(
             SessionRegistry sessions,
-            ProtocolPipeline pipeline,
-            PacketTransport transport,
-            PlayerSpatialService spatial,
-            SceneEngine scenes,
             AetherWorldManager worlds,
             HudArbitrator hud,
-            ViewNavHub navHub,
-            SkinService skins
+            PlayerSpatialService spatial
     ) {}
 
     private EngineAssembly() {}
@@ -66,11 +61,10 @@ public final class EngineAssembly {
         SceneEngine scenes = installSceneAndWorld(hostPlugin, ctx, loops, scheduler, io, pipeline, transport, spatial);
         AetherWorldManager worlds = ctx.get(AetherWorldManager.class);
         HudArbitrator hud = installUiAndItems(hostPlugin, ctx, registryHub, scheduler, sessions);
-        ViewNavHub navHub = ctx.get(ViewNavHub.class);
-        SkinService skins = installTextAndSkins(ctx, sessions, io);
+        installTextAndSkins(ctx, sessions, io);
         sessions.attachOnlinePlayers(Bukkit.getOnlinePlayers());
         spatial.attachPlayers(Bukkit.getOnlinePlayers());
-        return new Bundle(sessions, pipeline, transport, spatial, scenes, worlds, hud, navHub, skins);
+        return new Bundle(sessions, worlds, hud, spatial);
     }
 
     private static SessionRegistry installSessions(Plugin hostPlugin, ComponentContext ctx) {

@@ -38,7 +38,7 @@ final class PetVisibilityPolicy {
 
     private PetVisibilityPolicy(PlayerVisibilityService visibility, CooldownStore cooldowns, SessionRegistry sessions) {
         this(visibility, cooldowns, sessions,
-                sessions.keys().register("aetherpets:pet_session", null, null, false));
+                sessions.keys().register("aetherpets:pet_session", s -> new PetSessionState(s.playerId()), null, false));
     }
 
     PetVisibilityPolicy(
@@ -81,22 +81,12 @@ final class PetVisibilityPolicy {
     }
 
     void forgetPlayer(UUID playerId) {
-        PetSessionState st = find(playerId);
+        PetSessionState st = PetSessionState.findState(sessions, sessionKey, playerId);
         if (st != null) {
             st.showOthers = false;
             st.gameMode.set(null);
         }
         cooldowns.reset(playerId, COMBAT_HIDE_KEY);
-    }
-
-    void clearLocalState() {
-        for (AetherSession s : sessions.onlineSnapshot()) {
-            PetSessionState st = s.get(sessionKey);
-            if (st != null) {
-                st.showOthers = false;
-                st.gameMode.set(null);
-            }
-        }
     }
 
     boolean canSee(UUID ownerId, UUID viewerId, @Nullable PetMode liveMode, PetsConfig cfg) {
@@ -136,22 +126,17 @@ final class PetVisibilityPolicy {
         if (hiddenModes.contains(GameMode.SPECTATOR) && visibility.isSpectatorAsync(ownerId)) {
             return true;
         }
-        PetSessionState st = find(ownerId);
+        PetSessionState st = PetSessionState.findState(sessions, sessionKey, ownerId);
         GameMode cached = st != null ? st.gameMode.get() : null;
         return cached != null && hiddenModes.contains(cached);
     }
 
     private @Nullable PetSessionState find(UUID playerId) {
-        AetherSession s = sessions.find(playerId);
-        return s != null ? s.get(sessionKey) : null;
+        return PetSessionState.findState(sessions, sessionKey, playerId);
     }
 
     private @Nullable PetSessionState getOrCreate(UUID playerId) {
         AetherSession s = sessions.findOrAttachSynthetic(playerId);
-        if (s == null) return null;
-        PetSessionState existing = s.get(sessionKey);
-        if (existing != null) return existing;
-        PetSessionState created = new PetSessionState(playerId);
-        return s.update(sessionKey, cur -> cur != null ? cur : created);
+        return s != null ? s.getOrCreate(sessionKey) : null;
     }
 }

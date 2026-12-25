@@ -47,6 +47,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -110,26 +111,10 @@ public final class BiomesPlugin extends AetherPlugin {
     private static final class BiomeWandState {
         volatile @Nullable StartPos start;
         volatile @Nullable Selection selection;
-        volatile @Nullable Registration overlay;
-
-        @Nullable Registration swapOverlay(@Nullable Registration next) {
-            synchronized (this) {
-                Registration prev = overlay;
-                overlay = next;
-                return prev;
-            }
-        }
-
-        boolean clearOverlay(Registration expected) {
-            synchronized (this) {
-                if (overlay != expected) return false;
-                overlay = null;
-                return true;
-            }
-        }
+        final AtomicReference<@Nullable Registration> overlay = new AtomicReference<>();
 
         void closeOverlay() {
-            Registration prev = swapOverlay(null);
+            Registration prev = overlay.getAndSet(null);
             if (prev != null) prev.close();
         }
     }
@@ -372,10 +357,10 @@ public final class BiomesPlugin extends AetherPlugin {
             int y = NumberConversions.floor(p.getY());
             var box = new RegionBox(area.x(), y - 1, area.z(), area.endX(), y + 4, area.endZ());
             Registration reg = get(SceneOverlayKit.class).selection(uid, world, box)::close;
-            Registration prev = state.swapOverlay(reg);
+            Registration prev = state.overlay.getAndSet(reg);
             if (prev != null) prev.close();
             scheduler().runAsyncDelayed(10_000L, () -> {
-                if (state.clearOverlay(reg)) reg.close();
+                if (state.overlay.compareAndSet(reg, null)) reg.close();
             });
         }
     }

@@ -16,7 +16,7 @@ final class AetherCompatArchTest {
     @Test
     void compatModuleIsolatesExternalTypesAndEnforcesStrictPackageDag() {
         BytecodeArchGuard guard = BytecodeArchGuard.scanMainClassesOf(CompatBootstrap.class);
-        assertTrue(guard.classCount() >= 18);
+        assertTrue(guard.classCount() >= 15);
         guard.assertNoPackageCycles("com.aether.compat");
         guard.assertAllPackagesNullMarked();
         guard.assertNoMutableStaticFields();

@@ -58,10 +58,6 @@ public sealed interface ConditionExpr permits
         return ConditionParser.parse(expression, span, path, diagnostics);
     }
 
-    static YamlCodec<ConditionExpr> codec() {
-        return codec(null);
-    }
-
     static YamlCodec<ConditionExpr> codec(@Nullable AetherRegistry<ConditionType> registry) {
         return (node, diag) -> switch (node) {
             case YamlNode.Scalar sc -> ConditionParser.parse(sc.asString(), sc.span(), sc.path(), diag);
@@ -91,7 +87,7 @@ public sealed interface ConditionExpr permits
                 diag.error(map.span(), map.path() + ".type", "Invalid condition type key '" + rawType + "'");
                 return null;
             }
-            Holder.Reference<ConditionType> holder = registry.findHolder(key);
+            Holder<ConditionType> holder = registry.findHolder(key);
             if (holder == null) {
                 diag.error(map.span(), map.path() + ".type", "Unknown condition type '" + rawType + "'");
                 return null;
@@ -249,7 +245,7 @@ public sealed interface ConditionExpr permits
 
         @Override
         public boolean test(ExecutionContext ctx) {
-            ConditionType resolved = type.isBound() ? type.value() : null;
+            ConditionType resolved = type.valueOrNull();
             boolean matched = resolved != null && resolved.test(ctx, args);
             return inverted != matched;
         }

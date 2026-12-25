@@ -35,15 +35,6 @@ final class PetSessionState {
         return s != null ? s.get(key) : null;
     }
 
-    static @Nullable PetSessionState getOrCreateState(SessionRegistry sessions, SessionKey<PetSessionState> key, UUID ownerUuid) {
-        AetherSession s = sessions.findOrAttachSynthetic(ownerUuid);
-        if (s == null) return null;
-        PetSessionState existing = s.get(key);
-        if (existing != null) return existing;
-        PetSessionState created = new PetSessionState(ownerUuid);
-        return s.update(key, cur -> cur != null ? cur : created);
-    }
-
     static @Nullable ActivePetImpl livePet(SessionRegistry sessions, SessionKey<PetSessionState> key, UUID ownerUuid) {
         PetSessionState st = findState(sessions, key, ownerUuid);
         return st != null ? st.activePet.get() : null;
@@ -76,13 +67,5 @@ final class PetSessionState {
         state.gameMode.set(null);
         cooldowns.reset(state.playerId, PetVisibilityPolicy.COMBAT_HIDE_KEY);
         return state.activePet.getAndSet(null);
-    }
-
-    static void closeQuietly(AutoCloseable closeable) {
-        try {
-            closeable.close();
-        } catch (Exception ex) {
-            System.getLogger(PetSessionState.class.getName()).log(System.Logger.Level.WARNING, "Pet slot close failed", ex);
-        }
     }
 }

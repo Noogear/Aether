@@ -1,14 +1,12 @@
 package com.aether.core.kernel;
 
-import org.jspecify.annotations.Nullable;
-
 import java.util.Locale;
 import java.util.Objects;
 
 /**
  * Identifier for a topological reload stage executed by {@link ReloadGraph}.
  */
-public final class StageId implements Comparable<StageId> {
+public record StageId(String value) implements Comparable<StageId> {
 
     public static final StageId CORE_CONFIG = of("core_config");
     public static final StageId TEMPLATES = of("templates");
@@ -21,41 +19,21 @@ public final class StageId implements Comparable<StageId> {
     public static final StageId DOMAIN_CONTENT = of("domain_content");
     public static final StageId INTEGRATIONS = of("integrations");
 
-    private final String value;
-
-    private StageId(String value) {
-        this.value = value;
+    public StageId {
+        Objects.requireNonNull(value, "value");
+        value = value.strip().toLowerCase(Locale.ROOT);
+        if (value.isEmpty()) {
+            throw new IllegalArgumentException("StageId must not be blank");
+        }
     }
 
     public static StageId of(String raw) {
-        Objects.requireNonNull(raw, "raw");
-        String norm = raw.strip().toLowerCase(Locale.ROOT);
-        if (norm.isEmpty()) {
-            throw new IllegalArgumentException("StageId must not be blank");
-        }
-        return new StageId(norm);
-    }
-
-    public String value() {
-        return value;
+        return new StageId(raw);
     }
 
     @Override
     public int compareTo(StageId other) {
         return value.compareTo(other.value);
-    }
-
-    @Override
-    public boolean equals(@Nullable Object other) {
-        if (this == other) {
-            return true;
-        }
-        return other instanceof StageId stage && value.equals(stage.value);
-    }
-
-    @Override
-    public int hashCode() {
-        return value.hashCode();
     }
 
     @Override

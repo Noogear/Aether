@@ -2,8 +2,8 @@ package com.aether.engine.ui.view.internal;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
+import com.aether.core.execution.ActionArgParsers;
 import com.aether.core.execution.ActionNode;
-import com.aether.core.execution.ActionParser;
 import com.aether.core.execution.CompiledText;
 import com.aether.core.execution.ConditionExpr;
 import com.aether.engine.ui.view.core.UiAction;
@@ -90,7 +90,7 @@ final class UiActionArgParsers {
     static @Nullable ActionNode parseScroll(
             @Nullable String sourceId, String arg, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        List<String> parts = ActionParser.splitWhitespace(arg);
+        List<String> parts = ActionArgParsers.splitWhitespace(arg);
         if (parts.isEmpty() || parts.size() > 2) {
             return err(diag, span, path, "scroll expects prev|up|next|down|first|top|last|bottom|+<n>|-<n>|<offset> [step]");
         }
@@ -115,7 +115,7 @@ final class UiActionArgParsers {
         if (trimmed.isEmpty()) {
             return err(diag, span, path, "filter action requires a subcommand");
         }
-        int sp = ActionParser.indexOfWhitespace(trimmed, 0);
+        int sp = ActionArgParsers.indexOfWhitespace(trimmed, 0);
         String sub = (sp < 0 ? trimmed : trimmed.substring(0, sp)).toLowerCase(Locale.ROOT);
         String rest = sp < 0 ? "" : trimmed.substring(sp + 1).strip();
         return switch (sub) {
@@ -129,7 +129,7 @@ final class UiActionArgParsers {
     }
 
     static @Nullable ActionNode parsePrompt(String arg, SourceSpan span, String path, ConfigDiagnostics diag) {
-        List<String> parts = ActionParser.splitChar(arg, ';');
+        List<String> parts = ActionArgParsers.splitChar(arg, ';');
         if (parts.size() < 3 || parts.size() > 5) {
             return err(diag, span, path, "prompt expects '<var>;<title>;<label>[;<initial>;<maxLen>]'");
         }
@@ -138,7 +138,7 @@ final class UiActionArgParsers {
             return err(diag, span, path, "prompt variable name cannot be blank");
         }
         Integer maxLen = parts.size() == 5 && !parts.get(4).isBlank()
-                ? parseIntInRange(parts.get(4).strip(), 1, UiAction.MAX_PROMPT_LENGTH, "prompt maxLength", span, path, diag)
+                ? ActionArgParsers.parseIntInRange(parts.get(4), 1, UiAction.MAX_PROMPT_LENGTH, "prompt maxLength", span, path, diag)
                 : UiAction.DEFAULT_PROMPT_LENGTH;
         if (maxLen == null) {
             return null;
@@ -153,7 +153,7 @@ final class UiActionArgParsers {
     }
 
     static @Nullable ActionNode parseConfirm(String arg, SourceSpan span, String path, ConfigDiagnostics diag) {
-        List<String> parts = ActionParser.splitChar(arg, ';');
+        List<String> parts = ActionArgParsers.splitChar(arg, ';');
         if (parts.size() < 2 || parts.size() > 4) {
             return err(diag, span, path, "confirm expects '<title>;<body>[;<ok>;<cancel>]'");
         }
@@ -238,7 +238,7 @@ final class UiActionArgParsers {
     private static @Nullable ActionNode parseFilterTag(
             @Nullable String src, String rest, SourceSpan s, String p, ConfigDiagnostics d
     ) {
-        int sp = ActionParser.indexOfWhitespace(rest, 0);
+        int sp = ActionArgParsers.indexOfWhitespace(rest, 0);
         if (sp <= 0) {
             return err(d, s, p, "filter tag expects '<key> <value|clear>'");
         }
@@ -320,23 +320,7 @@ final class UiActionArgParsers {
         return cur.toString();
     }
 
-    private static @Nullable Integer parseIntInRange(
-            String raw, int min, int max, String label, SourceSpan span, String path, ConfigDiagnostics diag
-    ) {
-        if (!ConditionExpr.isStrictInteger(raw)) {
-            diag.error(span, path, "Invalid integer for " + label + ": '" + raw + "'");
-            return null;
-        }
-        long val = Long.parseLong(raw);
-        if (val < min || val > max) {
-            diag.error(span, path, label + " out of range [" + min + ", " + max + "]: " + val);
-            return null;
-        }
-        return (int) val;
-    }
-
     private static @Nullable ActionNode err(ConfigDiagnostics diag, SourceSpan span, String path, String msg) {
-        diag.error(span, path, msg);
-        return null;
+        return ActionArgParsers.err(diag, span, path, msg);
     }
 }

@@ -28,18 +28,9 @@ public final class AetherWorldManager implements AutoCloseable {
     private final ChunkLifecycleListener listener;
 
     public AetherWorldManager() {
-        this(AetherWorldManager::logError);
-    }
-
-    public AetherWorldManager(Consumer<Throwable> errorHandler) {
-        this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
+        this.errorHandler = AetherWorldManager::logError;
         this.keys = new ChunkKeyRegistry(this::detachKeyFromAll);
         this.listener = new ChunkLifecycleListener(this);
-    }
-
-    /** Creates an isolated standalone manager suitable for headless unit tests and benchmarks. */
-    public static AetherWorldManager forStandalone() {
-        return new AetherWorldManager();
     }
 
     public ChunkKeyRegistry keys() {
@@ -53,10 +44,6 @@ public final class AetherWorldManager implements AutoCloseable {
     public AetherWorld world(UUID worldId) {
         Objects.requireNonNull(worldId, "worldId");
         return worlds.computeIfAbsent(worldId, id -> new AetherWorld(id, keys, errorHandler));
-    }
-
-    public AetherWorld world(World bukkitWorld) {
-        return world(Objects.requireNonNull(bukkitWorld, "bukkitWorld").getUID());
     }
 
     @HotPath

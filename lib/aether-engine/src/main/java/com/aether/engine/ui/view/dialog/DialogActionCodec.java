@@ -2,6 +2,7 @@ package com.aether.engine.ui.view.dialog;
 
 import com.aether.core.execution.ActionProgram;
 import com.aether.core.execution.ConditionExpr;
+import com.aether.core.registry.AssetKey;
 import com.aether.engine.ui.view.internal.UiActionParser;
 
 import com.aether.core.config.ConfigDiagnostics;
@@ -90,7 +91,7 @@ final class DialogActionCodec {
             NativeActionKind kind, String value, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
         if (kind == NativeActionKind.URL) return validateHttpUrl(value, span, path, diag);
-        if (kind == NativeActionKind.SHOW_DIALOG && UiActionParser.parseSoundKeyOrNull(value) == null) {
+        if (kind == NativeActionKind.SHOW_DIALOG && AssetKey.tryParse(value) == null) {
             diag.error(span, path, "Invalid dialog key '" + value + "'");
             return false;
         }

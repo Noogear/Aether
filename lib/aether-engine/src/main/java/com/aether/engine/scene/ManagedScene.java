@@ -56,7 +56,7 @@ final class ManagedScene implements SceneHandle {
         void markReady() { this.ready = true; }
     }
 
-    private record NodeState(int[] entityIds, UUID[] entityUuids, @Nullable String[] nodeKeys, AtomicReferenceArray<SceneSpec> nodes, SceneNodeLayout layout) {}
+    private record NodeState(int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes, SceneNodeLayout layout) {}
 
     private final SceneEngine engine;
     private final @Nullable ShardedEventLoop ownerShard;
@@ -81,7 +81,7 @@ final class ManagedScene implements SceneHandle {
         this.viewerState = new SceneViewerState(viewRadiusBlocks);
         UUID[] uuids = new UUID[entityIds.length];
         for (int i = 0; i < entityIds.length; i++) uuids[i] = UUID.randomUUID();
-        this.nodeState = new NodeState(entityIds, uuids, new String[entityIds.length], new AtomicReferenceArray<>(initialNodes), new SceneNodeLayout(initialNodes));
+        this.nodeState = new NodeState(entityIds, uuids, new AtomicReferenceArray<>(initialNodes), new SceneNodeLayout(initialNodes));
     }
 
     @Nullable ShardedEventLoop ownerShard() { return ownerShard; }
@@ -94,12 +94,12 @@ final class ManagedScene implements SceneHandle {
     void appendRemoveIds(IntArrayList out) { for (int id : nodeState.entityIds) out.add(id); }
     @Nullable ViewerEntry tryAddViewer(UUID pid, Player p, @Nullable Connection c, boolean ready) { return viewerState.tryAdd(alive, pid, p, c, ready); }
 
-    boolean canSeeAt(Player p, double px, double py, double pz) {
-        return viewerState.canSeeAt(alive.get(), anchor.x(), anchor.y(), anchor.z(), p, px, py, pz, world, engine.occlusionCulling());
+    boolean canSeeAt(Player p, double px, double pz) {
+        return viewerState.canSeeAt(alive.get(), anchor.x(), anchor.z(), p, px, pz);
     }
 
-    boolean canRetainViewerAt(Player p, double px, double py, double pz) {
-        return viewerState.canRetainAt(alive.get(), anchor.x(), anchor.y(), anchor.z(), p, px, py, pz, world, engine.occlusionCulling());
+    boolean canRetainViewerAt(Player p, double px, double pz) {
+        return viewerState.canRetainAt(alive.get(), anchor.x(), anchor.z(), p, px, pz);
     }
 
     void appendSpawnPackets(List<Packet<? super ClientGamePacketListener>> out) {
@@ -125,12 +125,6 @@ final class ManagedScene implements SceneHandle {
     @Override public int[] entityIds() { return nodeState.entityIds.clone(); }
     @Override public int viewerCount() { return viewerState.count(); }
     @Override public boolean isAlive() { return alive.get(); }
-    @Override public CullingPolicy cullingPolicy() { return viewerState.cullingPolicy(); }
-
-    @Override public void setCullingPolicy(CullingPolicy policy) {
-        viewerState.setCullingPolicy(policy);
-        refreshVisibility();
-    }
 
     @Override public void close() {
         if (alive.compareAndSet(true, false)) {
@@ -142,9 +136,7 @@ final class ManagedScene implements SceneHandle {
 
     @Override public void move(double nx, double ny, double nz, float nyaw, float npitch) { move(nx, ny, nz, nyaw, npitch, nyaw); }
     @Override public void updateNode(int index, SceneSpec nextSpec) { updateAndAct(index, nextSpec, NO_ACTIONS); }
-    @Override public void morphNodes(List<SceneSpec> nextNodes) { morphKeyedNodes(SceneNodeMorpher.toKeyedList(Objects.requireNonNull(nextNodes, "nextNodes"))); }
-
-    @Override public void morphKeyedNodes(List<SceneNodeMorpher.KeyedSpec> nextNodes) {
+    @Override public void morphNodes(List<SceneSpec> nextNodes) {
         Objects.requireNonNull(nextNodes, "nextNodes");
         if (nextNodes.isEmpty()) throw new IllegalArgumentException("Scene group requires at least one SceneSpec node");
         SceneNodeMorpher.MorphOutcome outcome;
@@ -153,11 +145,11 @@ final class ManagedScene implements SceneHandle {
             NodeState prev = this.nodeState;
             SceneAnchorState.PoseSnapshot p = anchor.snapshot();
             outcome = SceneNodeMorpher.buildMorphOutcome(
-                    snapshotSpecs(prev.nodes), prev.nodeKeys, prev.entityIds, prev.entityUuids, prev.layout, nextNodes,
+                    snapshotSpecs(prev.nodes), prev.entityIds, prev.entityUuids, prev.layout, nextNodes,
                     p.x(), p.y(), p.z(), p.yaw(), p.pitch(), p.headYaw(),
                     () -> engine.allocateVirtualEntityId(world), engine.externalMounts()
             );
-            this.nodeState = new NodeState(outcome.entityIds(), outcome.entityUuids(), outcome.nodeKeys(), outcome.nodes(), outcome.layout());
+            this.nodeState = new NodeState(outcome.entityIds(), outcome.entityUuids(), outcome.nodes(), outcome.layout());
             bumpMutation();
         }
         applyMorphSideEffects(outcome);
@@ -346,7 +338,7 @@ final class ManagedScene implements SceneHandle {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(style, "style");
         if (!alive.get() || viewerState.isEmpty()) return;
-        var options = engine.resolveParticleOptions(spec);
+        var options = EngineInternals.nmsParticleOptions(spec.particle(), spec.data());
         var packet = EngineInternals.buildParticlePacket(
                 px, py, pz, options, spec.isLongDistance(),
                 style.spreadX(), style.spreadY(), style.spreadZ(), style.speed(), style.count()

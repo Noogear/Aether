@@ -4,7 +4,6 @@ import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
-import com.aether.engine.runtime.AetherModule;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.session.SessionRegistry;
@@ -25,24 +24,18 @@ public final class AetherSkyPlugin extends AetherPlugin {
     private volatile @Nullable SkyRuntime sky;
 
     @Override
-    protected List<AetherModule> modules() {
-        return List.of(new AetherModule() {
-            @Override public String moduleId() { return "aether-sky"; }
-            @Override public List<Class<?>> requiredServices() {
-                return List.of(
-                        SessionRegistry.class,
-                        SceneEngine.class,
-                        PlayerSpatialService.class,
-                        ProtectionService.class,
-                        CombatProtectionService.class,
-                        RegionQuotaService.class,
-                        PlaceholderService.class,
-                        SharedDatabaseRegistry.class,
-                        BackgroundIoExecutor.class
-                );
-            }
-            @Override public void install(ComponentContext context) {}
-        });
+    protected List<Class<?>> requiredServices() {
+        return List.of(
+                SessionRegistry.class,
+                SceneEngine.class,
+                PlayerSpatialService.class,
+                ProtectionService.class,
+                CombatProtectionService.class,
+                RegionQuotaService.class,
+                PlaceholderService.class,
+                SharedDatabaseRegistry.class,
+                BackgroundIoExecutor.class
+        );
     }
 
     @Override

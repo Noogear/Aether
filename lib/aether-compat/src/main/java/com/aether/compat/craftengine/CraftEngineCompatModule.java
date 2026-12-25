@@ -71,11 +71,11 @@ public final class CraftEngineCompatModule implements CompatModule {
                 () -> attachBridges(hostPlugin, protection, managedBlocks, bumpAll),
                 bumpAll
         );
-        return ctx.scope().register(() -> {
+        return () -> {
             lifecycleReg.close();
             blockReg.close();
             itemReg.close();
-        });
+        };
     }
 
     private static Registration attachBridges(
@@ -84,18 +84,15 @@ public final class CraftEngineCompatModule implements CompatModule {
             ManagedBlockService managedBlocks,
             Runnable bumpAll
     ) {
-        Listener reloadListener = new CraftEngineReloadBridge(firstReload -> {
+        Listener guardListener = new CraftEngineGuardBridge(protection, managedBlocks, firstReload -> {
             LOGGER.debug("CraftEngine reload detected (firstReload={})", firstReload);
             bumpAll.run();
         });
-        Listener guardListener = new CraftEngineGuardBridge(protection, managedBlocks);
-        hostPlugin.getServer().getPluginManager().registerEvents(reloadListener, hostPlugin);
         hostPlugin.getServer().getPluginManager().registerEvents(guardListener, hostPlugin);
         Registration antiGriefReg = AetherAntiGriefAdapter.install(hostPlugin, protection, managedBlocks);
         return () -> {
             antiGriefReg.close();
             HandlerList.unregisterAll(guardListener);
-            HandlerList.unregisterAll(reloadListener);
         };
     }
 

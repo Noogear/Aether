@@ -53,7 +53,8 @@ final class ExternalMountIngressTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions)) {
             ExternalMountAccess access = sessions.requireCapability(ExternalMountAccess.class);
-            assertFalse(access.hasBindings());
+            ExternalMountRegistry mounts = ingress.externalMounts();
+            assertFalse(mounts.hasBindings());
 
             // Virtual pet visible to viewerA only (viewerB cannot see it)
             ExternalMountAccess.Binding binding = new ExternalMountAccess.Binding() {
@@ -68,7 +69,7 @@ final class ExternalMountIngressTest {
                 }
             };
             Registration reg = access.register(ownerEntityId, binding);
-            assertTrue(access.hasBindings());
+            assertTrue(mounts.hasBindings());
 
             EmbeddedChannel chA = new EmbeddedChannel(ingress.createDuplexHandler(viewerA, null, worldId));
             EmbeddedChannel chB = new EmbeddedChannel(ingress.createDuplexHandler(viewerB, null, worldId));
@@ -85,7 +86,7 @@ final class ExternalMountIngressTest {
 
                 ClientboundSetPassengersPacket outB = assertInstanceOf(ClientboundSetPassengersPacket.class, chB.readOutbound());
                 assertArrayEquals(new int[]{realBoatPax}, outB.getPassengers());
-                assertArrayEquals(new int[]{realBoatPax}, access.realPassengersOf(ownerEntityId));
+                assertArrayEquals(new int[]{realBoatPax}, mounts.realPassengersOf(ownerEntityId));
 
                 // 2. Standalone AddEntity(owner) triggers immediate SetPassengers replay for viewerA only
                 ClientboundAddEntityPacket addOwner = new ClientboundAddEntityPacket(
@@ -130,11 +131,11 @@ final class ExternalMountIngressTest {
                 chA.writeOutbound(alreadyMerged);
                 ClientboundSetPassengersPacket passthrough = assertInstanceOf(ClientboundSetPassengersPacket.class, chA.readOutbound());
                 assertArrayEquals(new int[]{realBoatPax, virtualPetId}, passthrough.getPassengers());
-                assertEquals(0, access.realPassengersOf(ownerEntityId).length);
+                assertEquals(0, mounts.realPassengersOf(ownerEntityId).length);
 
                 // 5. Unregister cleans table and restores clean passthrough
                 reg.close();
-                assertFalse(access.hasBindings());
+                assertFalse(mounts.hasBindings());
                 ClientboundSetPassengersPacket restore = access.buildRestorePacket(ownerEntityId);
                 assertEquals(0, restore.getPassengers().length);
             } finally {

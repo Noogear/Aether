@@ -8,18 +8,18 @@ import net.momirealms.craftengine.bukkit.plugin.BukkitCraftEngine;
 import net.momirealms.craftengine.libraries.antigrieflib.AntiGriefCompatibility;
 import net.momirealms.craftengine.libraries.antigrieflib.Flag;
 import org.bukkit.Location;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 
 /**
- * Detachable CraftEngine {@link AntiGriefCompatibility} adapter delegating read-only checks
- * to {@link ProtectionService} and {@link ManagedBlockService}. Because CraftEngine exposes no
- * unregister API, closing the registration clears the delegate reference so checks pass through.
+ * Detachable CraftEngine {@link AntiGriefCompatibility} adapter delegating read-only location
+ * checks to {@link ProtectionService} and {@link ManagedBlockService}. Because CraftEngine exposes
+ * no unregister API, closing the registration clears the delegate reference so checks pass through.
  */
 final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
 
@@ -31,7 +31,11 @@ final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
     private final Plugin hostPlugin;
     private final AtomicReference<@Nullable GuardDelegate> delegate;
 
-    AetherAntiGriefAdapter(Plugin hostPlugin, ProtectionService protection, ManagedBreakChecker managedChecker) {
+    AetherAntiGriefAdapter(
+            Plugin hostPlugin,
+            ProtectionService protection,
+            BiPredicate<Player, Location> managedChecker
+    ) {
         this(hostPlugin, (player, location, action) -> allowReadOnly(protection, managedChecker, player, location, action));
     }
 
@@ -44,7 +48,7 @@ final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
             Plugin hostPlugin, ProtectionService protection, ManagedBlockService managedBlocks
     ) {
         AetherAntiGriefAdapter adapter = new AetherAntiGriefAdapter(
-                hostPlugin, protection, ManagedBreakChecker.from(managedBlocks)
+                hostPlugin, protection, CraftEngineGuardBridge.breakChecker(managedBlocks)
         );
         BukkitCraftEngine.instance().registerProtectionProvider(adapter);
         return adapter::detach;
@@ -52,12 +56,12 @@ final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
 
     private static boolean allowReadOnly(
             ProtectionService protection,
-            ManagedBreakChecker managedChecker,
+            BiPredicate<Player, Location> managedChecker,
             Player player,
             Location location,
             ProtectionAction action
     ) {
-        if (action == ProtectionAction.CUSTOM_BLOCK_BREAK && !managedChecker.allowBreak(player, location)) {
+        if (action == ProtectionAction.BREAK && !managedChecker.test(player, location)) {
             return false;
         }
         return protection.evaluateProviders(player, location, action).allowed();
@@ -90,16 +94,12 @@ final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
             ProtectionAction action = mapLocationFlag(flag);
             return action == null || active.allow(player, location, action);
         }
-        if (target instanceof Entity entity) {
-            ProtectionAction action = mapEntityFlag(flag);
-            return action == null || active.allow(player, entity.getLocation(), action);
-        }
         return true;
     }
 
     private static @Nullable ProtectionAction mapLocationFlag(Flag<?> flag) {
-        if (flag == Flag.PLACE) return ProtectionAction.CUSTOM_BLOCK_PLACE;
-        if (flag == Flag.BREAK) return ProtectionAction.CUSTOM_BLOCK_BREAK;
+        if (flag == Flag.PLACE) return ProtectionAction.PLACE;
+        if (flag == Flag.BREAK) return ProtectionAction.BREAK;
         if (flag == Flag.OPEN_CONTAINER) return ProtectionAction.OPEN_CONTAINER;
         if (flag == Flag.INTERACT
                 || flag == Flag.OPEN_DOOR
@@ -107,12 +107,6 @@ final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
                 || flag == Flag.USE_PRESSURE_PLATE) {
             return ProtectionAction.INTERACT;
         }
-        return null;
-    }
-
-    private static @Nullable ProtectionAction mapEntityFlag(Flag<?> flag) {
-        if (flag == Flag.INTERACT_ENTITY) return ProtectionAction.FURNITURE_INTERACT;
-        if (flag == Flag.DAMAGE_ENTITY) return ProtectionAction.FURNITURE_BREAK;
         return null;
     }
 }

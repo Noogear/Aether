@@ -16,7 +16,7 @@ import java.util.function.Function;
 @ThreadSafe
 public final class CompiledText {
 
-    private static final CompiledText EMPTY = compile("");
+    private static final CompiledText EMPTY = new CompiledText("", new Part[0], false, 0);
 
     sealed interface Part permits LiteralPart, ParamPart, PlaceholderPart {}
 
@@ -80,7 +80,7 @@ public final class CompiledText {
     public static CompiledText compile(String raw) {
         Objects.requireNonNull(raw, "raw");
         if (raw.isEmpty()) {
-            return new CompiledText("", new Part[0], false, 0);
+            return EMPTY;
         }
         List<Part> list = new ArrayList<>(4);
         StringBuilder literal = new StringBuilder();
@@ -187,7 +187,10 @@ public final class CompiledText {
                 if (resolved != null) {
                     yield resolved;
                 }
-                yield param.defaultValue() != null ? param.defaultValue() : "{" + param.key() + "}";
+                if (param.defaultValue() != null) {
+                    yield param.defaultValue();
+                }
+                yield param.namespace() != null ? "" : "{" + param.key() + "}";
             }
             case PlaceholderPart ph -> ctx.resolvePlaceholder(ph.token());
         };

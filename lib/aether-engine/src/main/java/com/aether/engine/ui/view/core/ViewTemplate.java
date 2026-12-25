@@ -1,7 +1,6 @@
 package com.aether.engine.ui.view.core;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.core.execution.ActionNode;
 import com.aether.core.execution.ActionProgram;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherScheduler;
@@ -66,24 +65,10 @@ public interface ViewTemplate {
 
     /** Recursively extracts all {@link UiAction.OpenView} nodes from an {@link ActionProgram} including branches and switches. */
     static void collectOpenActions(ActionProgram program, List<UiAction.OpenView> out) {
-        List<ActionNode> nodes = program.nodes();
-        for (int i = 0, n = nodes.size(); i < n; i++) {
-            ActionNode act = nodes.get(i);
+        program.walkNodes(act -> {
             if (act instanceof UiAction.OpenView open) {
                 out.add(open);
-            } else if (act instanceof ActionNode.Sequence seq) {
-                collectOpenActions(ActionProgram.of(seq.nodes()), out);
-            } else if (act instanceof ActionNode.Branch b) {
-                collectOpenActions(b.actions(), out);
-                collectOpenActions(b.deny(), out);
-            } else if (act instanceof ActionNode.Switch sw) {
-                for (ActionProgram branch : sw.cases().values()) {
-                    collectOpenActions(branch, out);
-                }
-                if (sw.fallback() != null) {
-                    collectOpenActions(sw.fallback(), out);
-                }
             }
-        }
+        });
     }
 }

@@ -62,14 +62,14 @@ import java.util.function.UnaryOperator;
  */
 public final class PetManagerImpl implements PetService, AutoCloseable {
 
-    /** Engine-layer services resolved from {@code AetherServiceHub}. */
+    /** Engine-layer services resolved from AetherLib. */
     public record EngineServices(
             SceneEngine scenes, PlayerSpatialService spatial, SkinService skins,
             ShardedEventLoopGroup loops, PlaceholderService placeholders, ItemRegistry items,
             List<BoundedAStar3D> searches, MenuRefreshBus refreshBus, SessionRegistry sessions
     ) {}
 
-    /** Gameplay-layer services resolved from {@code AetherServiceHub}. */
+    /** Gameplay-layer services resolved from AetherLib. */
     public record GameplayServices(
             PlayerVisibilityService visibility, PermissionService permissions, CooldownStore cooldowns
     ) {}
@@ -108,8 +108,8 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         this.gameplay = services.gameplay();
         this.sessions = Objects.requireNonNull(engine.sessions(), "sessions");
         this.subscriptions = new ResourceScope(t -> owner.getSLF4JLogger().error("Pets cleanup", t));
-        this.sessionKey = sessions.keys().register("aetherpets:pet_session", null, this::onSessionDetached, false, subscriptions);
-        this.previewSlot = sessions.keys().register("aetherpets:preview_session", null, PetSessionState::closeQuietly, false, subscriptions);
+        this.sessionKey = sessions.keys().register("aetherpets:pet_session", s -> new PetSessionState(s.playerId()), this::onSessionDetached, false, subscriptions);
+        this.previewSlot = sessions.keys().register("aetherpets:preview_session", null, PetManagerImpl::closePreviewQuietly, false, subscriptions);
         this.visibilityPolicy = new PetVisibilityPolicy(gameplay.visibility(), gameplay.cooldowns(), sessions, sessionKey);
         this.unlockedCache = gameplay.permissions().createCatalogCache();
     }
@@ -123,7 +123,6 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
             @Override public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID prev, UUID next) {
                 listener.handleWorldChange(player);
             }
-            @Override public void onQuit(AetherSession session) { listener.handleQuit(session.playerId()); }
         }));
         subscriptions.own(gameplay.visibility().onVisibilityChanged(this::refreshActiveVisibility));
         subscriptions.own(engine.skins().addChangeListener(this::onSkinChanged));
@@ -328,14 +327,9 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     public void close() {
         this.closed = true;
         HandlerList.unregisterAll(listener);
-        listener.clearState();
         if (pack != null) previewController().close();
         subscriptions.close();
         unlockedCache.close();
-        for (AetherSession s : sessions.onlineSnapshot()) {
-            despawnPet(s.playerId());
-        }
-        visibilityPolicy.clearLocalState();
     }
 
     /** Exposes the live internal pet handle for package/headless coordinators. */
@@ -343,7 +337,18 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     @Nullable PetSessionState findSessionState(UUID ownerUuid) { return PetSessionState.findState(sessions, sessionKey, ownerUuid); }
 
-    @Nullable PetSessionState sessionState(UUID ownerUuid) { return PetSessionState.getOrCreateState(sessions, sessionKey, ownerUuid); }
+    @Nullable PetSessionState sessionState(UUID ownerUuid) {
+        AetherSession s = sessions.findOrAttachSynthetic(ownerUuid);
+        return s != null ? s.getOrCreate(sessionKey) : null;
+    }
+
+    private static void closePreviewQuietly(AutoCloseable closeable) {
+        try {
+            closeable.close();
+        } catch (Exception ex) {
+            System.getLogger(PetManagerImpl.class.getName()).log(System.Logger.Level.WARNING, "Pet slot close failed", ex);
+        }
+    }
 
     private void onSessionDetached(PetSessionState state) {
         ActivePetImpl pet = PetSessionState.detachState(state, gameplay.cooldowns());

@@ -23,7 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Measures slot read latency on {@link AetherSession} and dispatch-table hook lookup latency
+ * Measures slot read latency on {@link AetherSession} and protocol tag lookup latency
  * on {@link ProtocolPipeline}.
  */
 @BenchmarkMode(Mode.AverageTime)

@@ -31,26 +31,11 @@ public final class CompatBootstrap {
             new SkinsRestorerCompatModule()
     );
 
-    private static final List<String> KNOWN_PLUGINS = List.of(
-            CraftEngineCompatModule.PLUGIN_NAME,
-            PlaceholderApiCompatModule.PLUGIN_NAME,
-            LuckPermsCompatModule.PLUGIN_NAME,
-            BlueMapCompatModule.PLUGIN_NAME,
-            VaultCompatModule.PLUGIN_NAME,
-            SkinsRestorerCompatModule.PLUGIN_NAME
-    );
+    private static final List<String> KNOWN_PLUGINS = DEFAULT_MODULES.stream()
+            .map(CompatModule::targetPluginName)
+            .toList();
 
     private CompatBootstrap() {}
-
-    /** Returns the immutable list of built-in optional compatibility modules. */
-    public static List<CompatModule> defaultModules() {
-        return DEFAULT_MODULES;
-    }
-
-    /** Returns the canonical Bukkit plugin names tracked by compatibility modules. */
-    public static List<String> knownPluginNames() {
-        return KNOWN_PLUGINS;
-    }
 
     /** Formats a live status summary across all tracked optional plugins. */
     public static String formatStatusSummary() {

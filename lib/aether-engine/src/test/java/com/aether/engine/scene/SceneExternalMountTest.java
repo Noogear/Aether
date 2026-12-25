@@ -1,7 +1,6 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -113,7 +112,6 @@ final class SceneExternalMountTest {
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
-            ExternalMountAccess extAccess = ingress.sessions().requireCapability(ExternalMountAccess.class);
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(ownerId, owner, null, worldId, 0, 0);
             obs.onPlayerPosition(ownerId, owner, null, worldId, 8.0, 64.0, 8.0);
@@ -132,7 +130,6 @@ final class SceneExternalMountTest {
             delivery.clear();
             handle.mountOnExternalEntity(ownerEntityId, 0);
             assertEquals(ownerEntityId, handle.externalVehicleEntityId());
-            assertTrue(extAccess.hasBindings());
             assertThrows(IllegalStateException.class, () -> handle.moveNode(0, 9.0, 65.0, 9.0));
 
             ClientboundSetPassengersPacket mountPkt = assertInstanceOf(
@@ -186,7 +183,6 @@ final class SceneExternalMountTest {
             delivery.clear();
             handle.unmountFromExternalEntity();
             assertEquals(-1, handle.externalVehicleEntityId());
-            assertFalse(extAccess.hasBindings());
             List<Packet<?>> unmountPkts = delivery.packetsFor(ownerId);
             ClientboundSetPassengersPacket restorePkt = assertInstanceOf(ClientboundSetPassengersPacket.class, unmountPkts.get(0));
             assertEquals(ownerEntityId, restorePkt.getVehicle());
@@ -195,9 +191,8 @@ final class SceneExternalMountTest {
 
             // Re-mount then close scene -> binding must be cleaned up automatically
             handle.mountOnExternalEntity(ownerEntityId, 0);
-            assertTrue(extAccess.hasBindings());
+            assertEquals(ownerEntityId, handle.externalVehicleEntityId());
             handle.close();
-            assertFalse(extAccess.hasBindings());
         }
     }
 

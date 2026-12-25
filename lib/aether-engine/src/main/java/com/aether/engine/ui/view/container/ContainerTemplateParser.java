@@ -257,40 +257,20 @@ final class ContainerTemplateParser {
             ActionProgram program, Map<String, MenuLayout> layouts, CharOpenHashSet allSymbols,
             boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        List<ActionNode> nodes = program.nodes();
-        for (int i = 0, n = nodes.size(); i < n; i++) {
-            validateActionNode(nodes.get(i), layouts, allSymbols, allowArm, span, path, diag);
-        }
+        program.walkNodes(action -> validateActionNode(action, layouts, allSymbols, allowArm, span, path, diag));
     }
 
     private static void validateActionNode(
             ActionNode action, Map<String, MenuLayout> layouts, CharOpenHashSet allSymbols,
             boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        switch (action) {
-            case UiAction.Arm ignored -> {
-                if (!allowArm) diag.error(span, path, "Action 'arm' is only valid inside slot click actions");
-            }
-            case UiAction.SwitchLayout sw -> {
-                if (sw.layoutId().isStatic() && !layouts.containsKey(sw.layoutId().raw())) {
-                    diag.error(span, path, "layout action targets unknown tab '" + sw.layoutId().raw() + "'");
-                }
-            }
-            case UiAction.Refresh ref -> validateRefreshSymbols(ref, allSymbols, span, path, diag);
-            case ActionNode.Sequence seq -> validateProgram(ActionProgram.of(seq.nodes()), layouts, allSymbols, allowArm, span, path, diag);
-            case ActionNode.Branch b -> {
-                validateProgram(b.actions(), layouts, allSymbols, allowArm, span, path, diag);
-                validateProgram(b.deny(), layouts, allSymbols, allowArm, span, path, diag);
-            }
-            case ActionNode.Switch sw -> {
-                for (ActionProgram branch : sw.cases().values()) {
-                    validateProgram(branch, layouts, allSymbols, allowArm, span, path, diag);
-                }
-                if (sw.fallback() != null) {
-                    validateProgram(sw.fallback(), layouts, allSymbols, allowArm, span, path, diag);
-                }
-            }
-            default -> {}
+        if (action instanceof UiAction.Arm && !allowArm) {
+            diag.error(span, path, "Action 'arm' is only valid inside slot click actions");
+        } else if (action instanceof UiAction.SwitchLayout sw && sw.layoutId().isStatic()
+                && !layouts.containsKey(sw.layoutId().raw())) {
+            diag.error(span, path, "layout action targets unknown tab '" + sw.layoutId().raw() + "'");
+        } else if (action instanceof UiAction.Refresh ref) {
+            validateRefreshSymbols(ref, allSymbols, span, path, diag);
         }
     }
 

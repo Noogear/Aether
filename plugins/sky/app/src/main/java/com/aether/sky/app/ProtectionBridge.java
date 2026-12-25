@@ -24,6 +24,11 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
 
     private record FlagPair(String primary, @Nullable String secondary) {}
 
+    private static final FlagPair BREAK_DEFAULT = new FlagPair("break", null);
+    private static final FlagPair BREAK_SPAWNER = new FlagPair("spawner", null);
+    private static final FlagPair BREAK_BEACON = new FlagPair("beacon", null);
+    private static final FlagPair BREAK_HOPPER = new FlagPair("hopper", null);
+
     private static final Map<ProtectionAction, FlagPair> ACTION_FLAGS = Map.ofEntries(
             Map.entry(ProtectionAction.PLACE, new FlagPair("place", null)),
             Map.entry(ProtectionAction.INTERACT, new FlagPair("interact", null)),
@@ -113,10 +118,14 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
         if (!sky.skyWorlds.managed(world)) return null;
         Player viewer = Bukkit.getServer() != null ? Bukkit.getPlayer(playerId) : null;
         if (viewer == null) return null;
-        Island island = gate.active(x, z);
-        if (island == null) {
+        var entry = sky.ready() ? sky.repo.directory.atEntry(x, z) : null;
+        if (entry == null) {
             return sky.message(viewer, "protection", sky.text(viewer, "outside"), sky.text(viewer, "inside"));
         }
+        if (entry.frozen) {
+            return sky.message(viewer, "access.frozen");
+        }
+        Island island = entry.island;
         FlagPair pair = resolveFlags(world, x, y, z, action);
         String key = pair == null ? "break" : pair.primary();
         IslandData data = sky.repo.cached(island.id());
@@ -132,7 +141,13 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
                 return null;
             }
             var type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
-            return type == null ? null : new FlagPair(ProtectionGate.breakKey(type), null);
+            if (type == null) return null;
+            return switch (type) {
+                case SPAWNER, TRIAL_SPAWNER -> BREAK_SPAWNER;
+                case BEACON -> BREAK_BEACON;
+                case HOPPER -> BREAK_HOPPER;
+                default -> BREAK_DEFAULT;
+            };
         }
         return ACTION_FLAGS.get(action);
     }

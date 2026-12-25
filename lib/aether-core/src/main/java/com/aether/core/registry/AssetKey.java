@@ -6,7 +6,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Canonical namespaced identifier ({@code namespace:path}) with precomputed hash and string form.
+ * Canonical namespaced identifier ({@code namespace:path}).
  * Defaults to {@link #DEFAULT_NAMESPACE} when no colon separator is supplied.
  */
 public final class AssetKey implements Comparable<AssetKey> {
@@ -16,75 +16,51 @@ public final class AssetKey implements Comparable<AssetKey> {
     private final String namespace;
     private final String path;
     private final String canonical;
-    private final int cachedHash;
 
     private AssetKey(String namespace, String path) {
-        this.namespace = validateNamespace(namespace);
-        this.path = validatePath(path);
-        this.canonical = this.namespace + ":" + this.path;
-        this.cachedHash = this.canonical.hashCode();
+        this.namespace = namespace;
+        this.path = path;
+        this.canonical = namespace + ":" + path;
     }
 
     public static AssetKey of(String namespace, String path) {
-        Objects.requireNonNull(namespace, "namespace");
-        Objects.requireNonNull(path, "path");
-        return new AssetKey(normalizeSegment(namespace), normalizeSegment(path));
+        String ns = normalize(Objects.requireNonNull(namespace, "namespace"));
+        String p = normalize(Objects.requireNonNull(path, "path"));
+        if (!isValid(ns, false) || !isValid(p, true)) {
+            throw new IllegalArgumentException("Invalid AssetKey: '" + namespace + ":" + path + "'");
+        }
+        return new AssetKey(ns, p);
     }
 
     public static AssetKey aether(String path) {
-        Objects.requireNonNull(path, "path");
-        return new AssetKey(DEFAULT_NAMESPACE, normalizeSegment(path));
+        return of(DEFAULT_NAMESPACE, path);
     }
 
     /** Parses {@code namespace:path} or bare {@code path} (defaulting to {@link #DEFAULT_NAMESPACE}). */
     public static AssetKey parse(String raw) {
         Objects.requireNonNull(raw, "raw");
-        String normalized = normalizeSegment(raw);
-        if (normalized.isEmpty()) {
-            throw new IllegalArgumentException("AssetKey must not be blank");
+        AssetKey key = tryParse(raw);
+        if (key == null) {
+            throw new IllegalArgumentException("Invalid AssetKey: '" + raw + "'");
         }
-        int colon = normalized.indexOf(':');
-        if (colon < 0) {
-            return new AssetKey(DEFAULT_NAMESPACE, normalized);
-        }
-        if (normalized.indexOf(':', colon + 1) >= 0) {
-            throw new IllegalArgumentException("AssetKey must contain at most one ':': " + raw);
-        }
-        return new AssetKey(normalized.substring(0, colon), normalized.substring(colon + 1));
+        return key;
     }
 
     /** Parses {@code raw} without throwing, returning {@code null} when null, blank, or malformed. */
     public static @Nullable AssetKey tryParse(@Nullable String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String normalized = normalizeSegment(raw);
-        if (normalized.isEmpty()) {
-            return null;
-        }
-        int colon = normalized.indexOf(':');
-        String ns = colon < 0 ? DEFAULT_NAMESPACE : normalized.substring(0, colon);
-        String p = colon < 0 ? normalized : normalized.substring(colon + 1);
-        if (colon >= 0 && normalized.indexOf(':', colon + 1) >= 0) {
-            return null;
-        }
-        if (!isValidNamespace(ns) || !isValidPath(p)) {
-            return null;
-        }
-        return new AssetKey(ns, p);
+        if (raw == null) return null;
+        String norm = normalize(raw);
+        if (norm.isEmpty()) return null;
+        int colon = norm.indexOf(':');
+        if (colon >= 0 && norm.indexOf(':', colon + 1) >= 0) return null;
+        String ns = colon < 0 ? DEFAULT_NAMESPACE : norm.substring(0, colon);
+        String p = colon < 0 ? norm : norm.substring(colon + 1);
+        return (isValid(ns, false) && isValid(p, true)) ? new AssetKey(ns, p) : null;
     }
 
-    public String namespace() {
-        return namespace;
-    }
-
-    public String path() {
-        return path;
-    }
-
-    public String asString() {
-        return canonical;
-    }
+    public String namespace() { return namespace; }
+    public String path() { return path; }
+    public String asString() { return canonical; }
 
     /** Returns {@link #path()} when under {@link #DEFAULT_NAMESPACE}, otherwise {@link #asString()}. */
     public String shortKey() {
@@ -92,77 +68,31 @@ public final class AssetKey implements Comparable<AssetKey> {
     }
 
     @Override
-    public int compareTo(AssetKey other) {
-        return canonical.compareTo(other.canonical);
-    }
+    public int compareTo(AssetKey other) { return canonical.compareTo(other.canonical); }
 
     @Override
     public boolean equals(@Nullable Object other) {
-        if (this == other) {
-            return true;
-        }
-        return other instanceof AssetKey key && cachedHash == key.cachedHash && canonical.equals(key.canonical);
+        return this == other || (other instanceof AssetKey key && canonical.equals(key.canonical));
     }
 
     @Override
-    public int hashCode() {
-        return cachedHash;
-    }
+    public int hashCode() { return canonical.hashCode(); }
 
     @Override
-    public String toString() {
-        return canonical;
-    }
+    public String toString() { return canonical; }
 
-    private static String normalizeSegment(String raw) {
+    private static String normalize(String raw) {
         return raw.strip().toLowerCase(Locale.ROOT);
     }
 
-    private static String validateNamespace(String namespace) {
-        if (!isValidNamespace(namespace)) {
-            throw new IllegalArgumentException("Invalid AssetKey namespace: '" + namespace + "'");
-        }
-        return namespace;
-    }
-
-    private static String validatePath(String path) {
-        if (!isValidPath(path)) {
-            throw new IllegalArgumentException("Invalid AssetKey path: '" + path + "'");
-        }
-        return path;
-    }
-
-    private static boolean isValidNamespace(String value) {
-        if (value.isEmpty()) {
-            return false;
-        }
+    private static boolean isValid(String value, boolean allowSlash) {
+        if (value.isEmpty()) return false;
         for (int i = 0, n = value.length(); i < n; i++) {
             char c = value.charAt(i);
-            if (!isNamespaceChar(c)) {
-                return false;
-            }
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-' || c == '.' || (allowSlash && c == '/');
+            if (!ok) return false;
         }
         return true;
-    }
-
-    private static boolean isValidPath(String value) {
-        if (value.isEmpty()) {
-            return false;
-        }
-        for (int i = 0, n = value.length(); i < n; i++) {
-            char c = value.charAt(i);
-            if (!isNamespaceChar(c) && c != '/') {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isNamespaceChar(char c) {
-        return (c >= 'a' && c <= 'z')
-                || (c >= '0' && c <= '9')
-                || c == '_'
-                || c == '-'
-                || c == '.';
     }
 }

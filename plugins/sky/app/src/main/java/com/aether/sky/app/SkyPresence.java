@@ -170,7 +170,7 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         }
         IslandData data = (IslandData) entry.hot;
         if (data == null) {
-            SkyPresenceState st = state(id);
+            SkyPresenceState st = state(player);
             if (st != null && st.loadingPos.compareAndSet(false, true)) {
                 sky.repo.load(entry.id).whenComplete((d, ex) -> {
                     st.loadingPos.set(false);
@@ -197,14 +197,17 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         }
     }
 
-    private @Nullable SkyPresenceState state(UUID id) {
-        AetherSession s = sessions.find(id);
-        return s == null ? null : s.getOrCreate(stateKey);
+    private @Nullable SkyPresenceState state(Player player) {
+        AetherSession s = sessions.find(player.getUniqueId());
+        if (s == null) return null;
+        SkyPresenceState st = s.getOrCreate(stateKey);
+        st.player = player;
+        return st;
     }
 
     private void apply(Player player, IslandData d) {
         var prefs = sky.players.current(player).prefs();
-        SkyPresenceState st = state(player.getUniqueId());
+        SkyPresenceState st = state(player);
         if (st == null) return;
         st.applyBorder(borders, player, d, prefs.border());
         if (prefs.flight() && canFly(player, d)) {

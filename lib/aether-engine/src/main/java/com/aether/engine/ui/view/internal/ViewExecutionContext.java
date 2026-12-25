@@ -26,8 +26,8 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
- * Engine-internal {@link ContextSchema} and {@link ExecutionContext} factory exposing all 13
- * declarative view namespaces and bridging cleanly to {@link TextParams} and {@link PlaceholderService}.
+ * Engine-internal single-slot {@link ContextSchema} and {@link ExecutionContext} factory exposing
+ * all 13 declarative view namespaces via shared-slot aliases.
  */
 public final class ViewExecutionContext {
 
@@ -143,38 +143,25 @@ public final class ViewExecutionContext {
             "ascending", f -> String.valueOf(f.ascending())
     );
 
-    public static final ContextSchema SCHEMA;
+    private static final ContextSchema SCHEMA;
     private static final ContextKey<ViewStateHolder> HOLDER_KEY;
-    private static final ContextKey<ViewStateHolder> MENU_KEY;
-    private static final ContextKey<ViewStateHolder> PLAYER_KEY;
-    private static final ContextKey<ViewStateHolder> SLOT_KEY;
-    private static final ContextKey<ViewStateHolder> SOURCE_KEY;
-    private static final ContextKey<ViewStateHolder> PAGE_KEY;
-    private static final ContextKey<ViewStateHolder> SCROLL_KEY;
-    private static final ContextKey<ViewStateHolder> FILTER_KEY;
-    private static final ContextKey<ViewStateHolder> ITEM_KEY;
-    private static final ContextKey<ViewStateHolder> CLICK_KEY;
-    private static final ContextKey<ViewStateHolder> ARG_KEY;
-    private static final ContextKey<ViewStateHolder> PREV_KEY;
-    private static final ContextKey<ViewStateHolder> VAR_KEY;
-    private static final ContextKey<ViewStateHolder> INPUT_KEY;
 
     static {
         ContextSchema.Builder b = ContextSchema.builder();
         HOLDER_KEY = b.register("aether:view_holder");
-        MENU_KEY = b.register("menu", "aether:view_menu", (h, k, q) -> apply(MENU_FIELDS.get(k), h.view.meta()));
-        PLAYER_KEY = b.register("player", "aether:view_player", (h, k, q) -> resolvePlayer(h.view.viewer(), k));
-        SLOT_KEY = b.register("slot", "aether:view_slot", (h, k, q) -> h.slot != null ? apply(SLOT_FIELDS.get(k), h.slot) : null);
-        SOURCE_KEY = b.register("source", "aether:view_source", (h, k, q) -> resolveFromSource(h, SOURCE_FIELDS.get(k), q));
-        PAGE_KEY = b.register("page", "aether:view_page", (h, k, q) -> resolveFromSource(h, PAGE_FIELDS.get(k), q));
-        SCROLL_KEY = b.register("scroll", "aether:view_scroll", (h, k, q) -> resolveFromSource(h, SCROLL_FIELDS.get(k), q));
-        FILTER_KEY = b.register("filter", "aether:view_filter", ViewExecutionContext::resolveFilter);
-        ITEM_KEY = b.register("item", "aether:view_item", (h, k, q) -> h.itemParams != null ? h.itemParams.string("item." + k) : null);
-        CLICK_KEY = b.register("click", "aether:view_click", (h, k, q) -> resolveClick(h.click, k));
-        ARG_KEY = b.register("arg", "aether:view_arg", (h, k, q) -> h.view.args().get(k));
-        PREV_KEY = b.register("prev", "aether:view_prev", (h, k, q) -> resolvePrev(h.view.prev(), k));
-        VAR_KEY = b.register("var", "aether:view_var", (h, k, q) -> h.view.vars().get(k));
-        INPUT_KEY = b.register("input", "aether:view_input", (h, k, q) -> h.view.inputs().get(k));
+        b.alias("menu", HOLDER_KEY, (h, k, _) -> apply(MENU_FIELDS.get(k), h.view.meta()));
+        b.alias("player", HOLDER_KEY, (h, k, _) -> resolvePlayer(h.view.viewer(), k));
+        b.alias("slot", HOLDER_KEY, (h, k, _) -> h.slot != null ? apply(SLOT_FIELDS.get(k), h.slot) : null);
+        b.alias("source", HOLDER_KEY, (h, k, q) -> resolveFromSource(h, SOURCE_FIELDS.get(k), q));
+        b.alias("page", HOLDER_KEY, (h, k, q) -> resolveFromSource(h, PAGE_FIELDS.get(k), q));
+        b.alias("scroll", HOLDER_KEY, (h, k, q) -> resolveFromSource(h, SCROLL_FIELDS.get(k), q));
+        b.alias("filter", HOLDER_KEY, ViewExecutionContext::resolveFilter);
+        b.alias("item", HOLDER_KEY, (h, k, _) -> h.itemParams != null ? h.itemParams.string("item." + k) : null);
+        b.alias("click", HOLDER_KEY, (h, k, _) -> resolveClick(h.click, k));
+        b.alias("arg", HOLDER_KEY, (h, k, _) -> h.view.args().get(k));
+        b.alias("prev", HOLDER_KEY, (h, k, _) -> resolvePrev(h.view.prev(), k));
+        b.alias("var", HOLDER_KEY, (h, k, _) -> h.view.vars().get(k));
+        b.alias("input", HOLDER_KEY, (h, k, _) -> h.view.inputs().get(k));
         SCHEMA = b.build();
     }
 
@@ -189,17 +176,12 @@ public final class ViewExecutionContext {
         TextParams itemParams = (entry != null && entry.prototype() != null)
                 ? ItemSpec.itemParams(entry.prototype(), entry.customId()) : null;
         TextParams entryParams = entry != null ? entry.params() : null;
-        ViewStateHolder holder = new ViewStateHolder(view, defaultSourceId, slot, itemParams, entryParams, click);
         ExecutionContext ctx = ExecutionContext.create(SCHEMA);
-        bindHolder(ctx, holder);
-        if (entryParams != null) {
-            ctx.withFallbackParams(entryParams::string);
-        }
-        ctx.withPlaceholders(placeholderResolver(placeholders, view.viewer()));
+        ctx.set(HOLDER_KEY, new ViewStateHolder(view, defaultSourceId, slot, itemParams, entryParams, click));
+        if (entryParams != null) ctx.withFallbackParams(entryParams::string);
+        if (placeholders != null) ctx.withPlaceholders(placeholderResolver(placeholders, view.viewer()));
         ctx.withPermissions(node -> {
-            if (permissionChecker != null) {
-                return permissionChecker.test(node);
-            }
+            if (permissionChecker != null) return permissionChecker.test(node);
             Player p = view.viewer();
             return p != null && p.hasPermission(node);
         });
@@ -208,35 +190,19 @@ public final class ViewExecutionContext {
 
     public static TextParams asTextParams(ExecutionContext ctx) {
         ViewStateHolder holder = ctx.get(HOLDER_KEY);
-        if (holder == null) {
-            return key -> ctx.resolveParam(key);
-        }
-        return new ViewTextParams(ctx, holder);
+        return holder != null ? new ViewTextParams(ctx, holder) : ctx::resolveParam;
     }
 
-    public static PlaceholderResolver placeholderResolver(
-            @Nullable PlaceholderService service, @Nullable Player viewer
-    ) {
+    public static PlaceholderResolver placeholderResolver(PlaceholderService service, @Nullable Player viewer) {
         return new PlaceholderResolver() {
             @Override
             public @Nullable String resolve(CompiledText.PlaceholderToken token) {
-                if (service == null) {
-                    return null;
-                }
                 CompiledToken compiled = pinToken(token);
                 return compiled != null ? compiled.evaluate(service, viewer, viewer) : null;
             }
 
             @Override
             public double resolveNumberOrNaN(CompiledText.PlaceholderToken token) {
-                if (service == null) {
-                    String def = token.defaultValue();
-                    if (def == null || def.isBlank()) {
-                        return Double.NaN;
-                    }
-                    Double parsed = com.aether.core.execution.ConditionExpr.parseFiniteDouble(def.strip());
-                    return parsed != null ? parsed : Double.NaN;
-                }
                 CompiledToken compiled = pinToken(token);
                 return compiled != null ? compiled.resolveNumberOrNaN(service, viewer, viewer) : Double.NaN;
             }
@@ -248,86 +214,40 @@ public final class ViewExecutionContext {
         return tpl.tokenCount() > 0 ? tpl.token(0) : null;
     }
 
-    private static void bindHolder(ExecutionContext ctx, ViewStateHolder holder) {
-        ctx.set(HOLDER_KEY, holder);
-        ctx.set(MENU_KEY, holder);
-        ctx.set(PLAYER_KEY, holder);
-        ctx.set(SLOT_KEY, holder);
-        ctx.set(SOURCE_KEY, holder);
-        ctx.set(PAGE_KEY, holder);
-        ctx.set(SCROLL_KEY, holder);
-        ctx.set(FILTER_KEY, holder);
-        ctx.set(ITEM_KEY, holder);
-        ctx.set(CLICK_KEY, holder);
-        ctx.set(ARG_KEY, holder);
-        ctx.set(PREV_KEY, holder);
-        ctx.set(VAR_KEY, holder);
-        ctx.set(INPUT_KEY, holder);
-    }
-
     private static @Nullable String resolvePlayer(@Nullable Player p, String k) {
-        if (p == null) {
-            return null;
-        }
-        if ("name".equals(k)) {
-            return p.getName();
-        }
+        if (p == null) return null;
+        if ("name".equals(k)) return p.getName();
         return "uuid".equals(k) ? p.getUniqueId().toString() : null;
     }
 
     private static @Nullable String resolveFromSource(
             ViewStateHolder h, @Nullable Function<SourceSnapshot, String> fn, @Nullable String qualifier
     ) {
-        if (fn == null) {
-            return null;
-        }
+        if (fn == null) return null;
         SourceSnapshot src = h.lookupSource(qualifier);
         return src != null ? fn.apply(src) : null;
     }
 
     private static @Nullable String resolveFilter(ViewStateHolder h, String k, @Nullable String qualifier) {
         SourceSnapshot src = h.lookupSource(qualifier);
-        if (src == null) {
-            return null;
-        }
-        if (k.startsWith("tag.")) {
-            return src.filter().tag(k.substring(4));
-        }
-        return apply(FILTER_FIELDS.get(k), src.filter());
+        if (src == null) return null;
+        return k.startsWith("tag.") ? src.filter().tag(k.substring(4)) : apply(FILTER_FIELDS.get(k), src.filter());
     }
 
     private static @Nullable String resolveClick(@Nullable MenuClick c, String k) {
-        if (c == null) {
-            return null;
-        }
-        if ("type".equals(k)) {
-            return c.action().name();
-        }
-        if ("is_shift".equals(k)) {
-            return String.valueOf(c.isShiftClick());
-        }
+        if (c == null) return null;
+        if ("type".equals(k)) return c.action().name();
+        if ("is_shift".equals(k)) return String.valueOf(c.isShiftClick());
         return "hotbar".equals(k) ? String.valueOf(c.hotbarButton() >= 0 ? c.hotbarButton() + 1 : 0) : null;
     }
 
     private static @Nullable String resolvePrev(PrevSnapshot prev, String k) {
-        if (k.startsWith("arg.")) {
-            return prev.args().get(k.substring(4));
-        }
-        if (k.startsWith("var.")) {
-            return prev.vars().get(k.substring(4));
-        }
-        if ("exists".equals(k)) {
-            return String.valueOf(prev.exists());
-        }
-        if (!prev.exists()) {
-            return null;
-        }
-        if ("menu".equals(k)) {
-            return prev.menuId();
-        }
-        if ("layout".equals(k)) {
-            return prev.layoutId();
-        }
+        if (k.startsWith("arg.")) return prev.args().get(k.substring(4));
+        if (k.startsWith("var.")) return prev.vars().get(k.substring(4));
+        if ("exists".equals(k)) return String.valueOf(prev.exists());
+        if (!prev.exists()) return null;
+        if ("menu".equals(k)) return prev.menuId();
+        if ("layout".equals(k)) return prev.layoutId();
         return "page".equals(k) ? String.valueOf(prev.page()) : null;
     }
 
@@ -344,46 +264,31 @@ public final class ViewExecutionContext {
             this.holder = holder;
         }
 
-        @Override
-        public @Nullable String string(String key) {
-            return ctx.resolveParam(key);
-        }
+        @Override public @Nullable String string(String key) { return ctx.resolveParam(key); }
 
         @Override
         public @Nullable Component component(String key) {
-            if ("item.name".equals(key)) {
-                return holder.itemParams != null ? holder.itemParams.component(key) : null;
-            }
+            if ("item.name".equals(key)) return holder.itemParams != null ? holder.itemParams.component(key) : null;
             return holder.entryParams != null && !isBuiltinKey(key) ? holder.entryParams.component(key) : null;
         }
 
         @Override
         public @Nullable List<Component> lines(String key) {
-            if ("item.lore".equals(key)) {
-                return holder.itemParams != null ? holder.itemParams.lines(key) : null;
-            }
+            if ("item.lore".equals(key)) return holder.itemParams != null ? holder.itemParams.lines(key) : null;
             return holder.entryParams != null && !isBuiltinKey(key) ? holder.entryParams.lines(key) : null;
         }
 
         @Override
         public boolean isUntrusted(String key) {
-            if (key.startsWith("input.")) {
-                return true;
-            }
-            if ("filter.query".equals(key) || (key.startsWith("filter@") && key.endsWith(".query"))) {
-                return true;
-            }
-            if (key.startsWith("var.")) {
-                return holder.view.untrustedVars().contains(key.substring(4));
-            }
+            if (key.startsWith("input.")) return true;
+            if ("filter.query".equals(key) || (key.startsWith("filter@") && key.endsWith(".query"))) return true;
+            if (key.startsWith("var.")) return holder.view.untrustedVars().contains(key.substring(4));
             return holder.entryParams != null && !isBuiltinKey(key) && holder.entryParams.isUntrusted(key);
         }
 
         private static boolean isBuiltinKey(String key) {
             int dot = key.indexOf('.');
-            if (dot <= 0) {
-                return false;
-            }
+            if (dot <= 0) return false;
             String head = key.substring(0, dot);
             int at = head.indexOf('@');
             return SCHEMA.hasNamespace(at > 0 ? head.substring(0, at) : head);

@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Pure, plugin-agnostic central registry for {@link CustomItemProvider}s and shared named
  * {@link ItemSpec}s backed by {@link AetherRegistry}. Short-circuits plain vanilla stacks
- * via NMS empty component patches and exposes rebindable {@link Holder.Reference} handles
+ * via NMS empty component patches and exposes rebindable {@link Holder} handles
  * for named specs.
  */
 @ThreadSafe
@@ -93,30 +93,8 @@ public final class ItemRegistry implements AutoCloseable {
 
     public @Nullable ItemSpec findSpec(@Nullable String id) { return specs.find(id); }
 
-    /** Returns or allocates a stable rebindable {@link Holder.Reference} for {@code id}. */
-    public Holder.Reference<ItemSpec> specHolder(String id) { return specs.holder(id); }
-
-    /** Returns or allocates a stable rebindable {@link Holder.Reference} for {@code key}. */
-    public Holder.Reference<ItemSpec> specHolder(AssetKey key) { return specs.holder(key); }
-
-    /** Returns a bound rebindable {@link Holder.Reference} for {@code id}, or {@code null} if absent. */
-    public Holder.@Nullable Reference<ItemSpec> findSpecHolder(@Nullable String id) { return specs.findHolder(id); }
-
-    /** Returns a bound rebindable {@link Holder.Reference} for {@code key}, or {@code null} if absent. */
-    public Holder.@Nullable Reference<ItemSpec> findSpecHolder(@Nullable AssetKey key) { return specs.findHolder(key); }
-
-    /** Builds a stack directly from a {@link Holder} without string parsing or map lookup. */
-    public @Nullable ItemStack buildSpec(Holder<ItemSpec> holder, @Nullable Player viewer) {
-        return ItemSpec.build(holder, this, null, viewer, null);
-    }
-
-    /** Builds a stack directly from a {@link Holder} with optional placeholder and parameter context. */
-    public @Nullable ItemStack buildSpec(
-            Holder<ItemSpec> holder, @Nullable PlaceholderService placeholders,
-            @Nullable Player viewer, @Nullable TextParams params, TagResolver... resolvers
-    ) {
-        return ItemSpec.build(holder, this, placeholders, viewer, params, resolvers);
-    }
+    /** Returns or allocates a stable rebindable {@link Holder} for {@code id}. */
+    public Holder<ItemSpec> specHolder(String id) { return specs.holder(id); }
 
     public int unregisterOwner(String owner) {
         int removed = providers.unregisterOwner(owner) + specs.unregisterOwner(owner);
@@ -137,13 +115,7 @@ public final class ItemRegistry implements AutoCloseable {
     }
 
     public String normalizeId(String rawId) {
-        String trimmed = Objects.requireNonNull(rawId, "rawId").strip();
-        int sep = BlockRegistry.separator(trimmed);
-        if (sep < 0) return trimmed.toLowerCase(Locale.ROOT);
-        String prefix = trimmed.substring(0, sep).strip();
-        String canonical = providers.primaryKeyOf(prefix);
-        String local = trimmed.substring(sep + 1).strip().toLowerCase(Locale.ROOT);
-        return (canonical != null ? canonical : prefix.toLowerCase(Locale.ROOT)) + ":" + local;
+        return BlockRegistry.normalizeId(providers, rawId);
     }
 
     public boolean hasProviderPrefix(@Nullable String customId) {
@@ -283,7 +255,7 @@ public final class ItemRegistry implements AutoCloseable {
 
         @Override
         public @Nullable ItemStack buildItem(String localId, @Nullable Player viewer) {
-            Holder.Reference<ItemSpec> ref = specs.findHolder(localId);
+            Holder<ItemSpec> ref = specs.findHolder(localId);
             return ref != null ? ItemSpec.build(ref, ItemRegistry.this, null, viewer, null) : null;
         }
 

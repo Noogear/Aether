@@ -52,58 +52,7 @@ public final class ChunkColumnProbe {
             FloorClassifier classifier, LocationPredicate allowed, BlockPos.MutableBlockPos cursor
     ) {}
 
-    /** Shared empty bitmap returned for missing or air-only 16x16x16 chunk sections. */
-    public static final long[] EMPTY_SECTION_BITMAP = new long[0];
-
     private ChunkColumnProbe() {}
-
-    /**
-     * Captures a compact 64-long (512-byte) full-cube occlusion bitmap for the requested section
-     * when running on the owning region tick thread, returning {@code null} off-thread or unloaded.
-     */
-    public static long @Nullable [] captureSectionOcclusionBitmap(World world, int chunkX, int chunkZ, int sectionY) {
-        if (!(world instanceof CraftWorld craft)) {
-            return null;
-        }
-        ServerLevel level = craft.getHandle();
-        if (!TickThread.isTickThreadFor(level, chunkX, chunkZ)) {
-            return null;
-        }
-        LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(chunkX, chunkZ);
-        if (chunk == null) {
-            return null;
-        }
-        LevelChunkSection[] sections = chunk.getSections();
-        int idx = chunk.getSectionIndexFromSectionY(sectionY);
-        if (idx < 0 || idx >= sections.length) {
-            return EMPTY_SECTION_BITMAP;
-        }
-        LevelChunkSection section = sections[idx];
-        if (section == null || section.hasOnlyAir()) {
-            return EMPTY_SECTION_BITMAP;
-        }
-        return buildSectionBitmap(section);
-    }
-
-    private static long[] buildSectionBitmap(LevelChunkSection section) {
-        long[] bits = new long[64];
-        boolean anyOpaque = false;
-        for (int ly = 0; ly < 16; ly++) {
-            int yShift = ly << 8;
-            for (int lz = 0; lz < 16; lz++) {
-                int yzShift = yShift | (lz << 4);
-                for (int lx = 0; lx < 16; lx++) {
-                    BlockState state = section.getBlockState(lx, ly, lz);
-                    if (((CollisionBlockState) state).moonrise$occludesFullBlock()) {
-                        int bitIdx = yzShift | lx;
-                        bits[bitIdx >>> 6] |= 1L << (bitIdx & 63);
-                        anyOpaque = true;
-                    }
-                }
-            }
-        }
-        return anyOpaque ? bits : EMPTY_SECTION_BITMAP;
-    }
 
     /**
      * Finds the closest standable coordinate inside loaded chunk {@code (cx, cz)} within

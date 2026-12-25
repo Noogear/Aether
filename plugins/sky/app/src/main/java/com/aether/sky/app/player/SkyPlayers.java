@@ -38,14 +38,14 @@ public final class SkyPlayers {
                 PlayerDataStore.Options.DEFAULT, ex -> plugin.getSLF4JLogger().error("Sky player data", ex)));
         SessionRegistry sessions = plugin.get(SessionRegistry.class);
         scope.own(store.registerEvents(plugin));
-        scope.own(store.attachSessions(sessions, scope));
+        store.attachSessions(sessions, scope);
         scope.own(store.enableAutoFlush(plugin.scheduler(), 3000));
         messages = scope.own(new BatchedPlayerNotifier<>(
                 (a, b) -> new Notice(b.locale, a.text.append(Component.newline()).append(b.text)),
                 Notice::text,
                 BatchedPlayerNotifier.chatDelivery()
         ));
-        scope.own(messages.bindSessions(sessions, scope, false));
+        messages.bindSessions(sessions, scope, false);
         messages.start(plugin.scheduler(), 1500);
     }
 

@@ -69,6 +69,7 @@ final class HudPlayerState {
         boolean isExpired(long now) { return !persistent && (now - expiresAtNanos) >= 0L; }
     }
 
+    final UUID playerId;
     private final Map<Key, ActionLayer> actionLayers = new LinkedHashMap<>();
     private final Map<Key, BossLayer> bossLayers = new LinkedHashMap<>();
     private final ArrayDeque<HudDiff> pendingDiffs = new ArrayDeque<>(4);
@@ -77,6 +78,10 @@ final class HudPlayerState {
     private @Nullable Component activeActionMessage;
     private long lastActionSentNanos;
     private long sequence;
+
+    HudPlayerState(UUID playerId) {
+        this.playerId = playerId;
+    }
 
     synchronized void setActionBar(Key key, int priority, Component message, long now, long ttlMillis) {
         boolean persistent = ttlMillis <= 0L;

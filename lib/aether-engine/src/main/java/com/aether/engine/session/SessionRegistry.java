@@ -3,7 +3,7 @@ package com.aether.engine.session;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.engine.internal.ContainerClickRing;
+import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SessionInternalAccess;
 import net.minecraft.network.Connection;
 import org.bukkit.entity.Player;
@@ -26,7 +26,6 @@ import java.util.function.Consumer;
 public final class SessionRegistry implements AutoCloseable {
 
     private static final AetherSession[] EMPTY_SESSIONS = new AetherSession[0];
-    private static final AetherSession.ProtocolPhase[] PHASES = AetherSession.ProtocolPhase.values();
 
     private final ConcurrentHashMap<UUID, AetherSessionImpl> sessions = new ConcurrentHashMap<>();
     private final Set<SessionListener> listeners = ConcurrentHashMap.newKeySet();
@@ -40,10 +39,6 @@ public final class SessionRegistry implements AutoCloseable {
 
     public SessionRegistry() {
         this(false, SessionRegistry::logError);
-    }
-
-    public SessionRegistry(Consumer<Throwable> errorHandler) {
-        this(false, errorHandler);
     }
 
     /** Creates an isolated standalone registry that auto-materializes synthetic sessions for tests. */
@@ -60,10 +55,6 @@ public final class SessionRegistry implements AutoCloseable {
 
     public SessionKeyRegistry keys() {
         return keys;
-    }
-
-    public boolean isStandalone() {
-        return autoCreateSynthetic;
     }
 
     public @Nullable AetherSession find(UUID playerId) {
@@ -93,16 +84,11 @@ public final class SessionRegistry implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         AetherSessionImpl session = getOrCreateSession(playerId);
         session.bindChannel(null, null, worldId);
-        session.transitionPhase(AetherSession.ProtocolPhase.PLAY);
         return session;
     }
 
     public AetherSession[] onlineSnapshot() {
         return onlineSnapshot;
-    }
-
-    public int onlineCount() {
-        return sessions.size();
     }
 
     public Registration addListener(SessionListener listener) {
@@ -137,7 +123,6 @@ public final class SessionRegistry implements AutoCloseable {
         Connection conn = NativeSessionBridge.connectionOf(player);
         AetherSessionImpl session = getOrCreateSession(playerId);
         session.bindChannel(player, conn, worldId);
-        session.transitionPhase(AetherSession.ProtocolPhase.PLAY);
         notifyJoin(session, player);
         return session;
     }
@@ -167,12 +152,8 @@ public final class SessionRegistry implements AutoCloseable {
     }
 
     @SuppressWarnings("unchecked")
-    public <T> @Nullable T findCapability(Class<T> type) {
-        return (T) capabilities.get(Objects.requireNonNull(type, "type"));
-    }
-
     public <T> T requireCapability(Class<T> type) {
-        T found = findCapability(type);
+        T found = (T) capabilities.get(Objects.requireNonNull(type, "type"));
         if (found == null) {
             throw new IllegalStateException("Missing capability in SessionRegistry: " + type.getName());
         }
@@ -280,16 +261,12 @@ public final class SessionRegistry implements AutoCloseable {
     }
 
     private final class InternalAccessBridge implements SessionInternalAccess {
+        private volatile @Nullable PlayerPacketObserver packetObserver;
+
         @Override
         public @Nullable Connection connectionOf(UUID playerId) {
             AetherSessionImpl s = sessions.get(playerId);
             return s != null ? s.connection() : null;
-        }
-
-        @Override
-        public @Nullable ContainerClickRing clickRingOf(UUID playerId) {
-            AetherSessionImpl s = sessions.get(playerId);
-            return s != null ? s.clickRing() : null;
         }
 
         @Override
@@ -298,34 +275,18 @@ public final class SessionRegistry implements AutoCloseable {
         }
 
         @Override
-        public void setPhase(UUID playerId, int phaseOrdinal) {
-            AetherSessionImpl s = sessions.get(playerId);
-            if (s != null && phaseOrdinal >= 0 && phaseOrdinal < PHASES.length) {
-                s.transitionPhase(PHASES[phaseOrdinal]);
-            }
-        }
-
-        @Override
-        public void markChunkSent(UUID playerId, UUID worldId, long chunkKey) {
-            AetherSessionImpl s = sessions.get(playerId);
-            if (s != null) s.markChunkSent(worldId, chunkKey);
-        }
-
-        @Override
-        public void markChunkForgotten(UUID playerId, UUID worldId, long chunkKey) {
-            AetherSessionImpl s = sessions.get(playerId);
-            if (s != null) s.markChunkForgotten(worldId, chunkKey);
-        }
-
-        @Override
-        public void resetWorldChunks(UUID playerId, UUID worldId) {
-            AetherSessionImpl s = sessions.get(playerId);
-            if (s != null) s.resetWorldChunks(worldId);
-        }
-
-        @Override
         public void onChannelInactive(UUID playerId) {
             detachPlayer(playerId);
+        }
+
+        @Override
+        public @Nullable PlayerPacketObserver packetObserver() {
+            return packetObserver;
+        }
+
+        @Override
+        public void setPacketObserver(@Nullable PlayerPacketObserver observer) {
+            this.packetObserver = observer;
         }
     }
 }

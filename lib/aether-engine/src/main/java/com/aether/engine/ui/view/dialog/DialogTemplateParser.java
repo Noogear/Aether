@@ -1,6 +1,5 @@
 package com.aether.engine.ui.view.dialog;
 
-import com.aether.core.execution.ActionNode;
 import com.aether.core.execution.ActionProgram;
 import com.aether.engine.ui.view.internal.UiActionParser;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
@@ -227,27 +226,13 @@ final class DialogTemplateParser {
     private static void validateProgram(
             ActionProgram program, Map<String, Page> layouts, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        List<ActionNode> nodes = program.nodes();
-        for (int i = 0, n = nodes.size(); i < n; i++) {
-            ActionNode act = nodes.get(i);
+        program.walkNodes(act -> {
             if (act instanceof UiAction.Arm) {
                 diag.error(span, path, "Action 'arm' is only supported in container views");
             } else if (act instanceof UiAction.SwitchLayout sw && sw.layoutId().isStatic()
                     && !layouts.containsKey(sw.layoutId().raw())) {
                 diag.error(span, path, "layout action targets unknown dialog layout '" + sw.layoutId().raw() + "'");
-            } else if (act instanceof ActionNode.Sequence seq) {
-                validateProgram(ActionProgram.of(seq.nodes()), layouts, span, path, diag);
-            } else if (act instanceof ActionNode.Branch b) {
-                validateProgram(b.actions(), layouts, span, path, diag);
-                validateProgram(b.deny(), layouts, span, path, diag);
-            } else if (act instanceof ActionNode.Switch sw) {
-                for (ActionProgram branch : sw.cases().values()) {
-                    validateProgram(branch, layouts, span, path, diag);
-                }
-                if (sw.fallback() != null) {
-                    validateProgram(sw.fallback(), layouts, span, path, diag);
-                }
             }
-        }
+        });
     }
 }

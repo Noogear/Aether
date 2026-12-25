@@ -11,15 +11,14 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
  * Hierarchical component container for the host runtime (root) and business plugins (children).
- * Coordinates service lookup, lifecycle ordering, {@link OperationLease}-serialized DAG reloads,
- * and {@link RevisionScope} ownership.
+ * Coordinates service lookup, lifecycle ordering, lock-serialized DAG reloads, and revision scopes.
  */
 @ThreadSafe
 public final class ComponentContainer implements ComponentContext, AutoCloseable {
@@ -28,14 +27,13 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     private final @Nullable ComponentContainer parent;
     private final Consumer<Throwable> errorHandler;
     private final ResourceScope scope;
-    private final OperationLease operationLease;
+    private final ReentrantLock reloadLock;
     private final Map<Class<?>, Object> services = new ConcurrentHashMap<>();
     private final ServiceWatcherRegistry watchers = new ServiceWatcherRegistry();
     private final List<ComponentContainer> children = new ArrayList<>();
     private final List<ComponentLifecycle> started = new ArrayList<>();
     private final List<Reloadable> reloadables = new ArrayList<>();
-    private final AtomicLong revisionSeq = new AtomicLong();
-    private final AtomicReference<RevisionScope> activeRevision;
+    private final AtomicReference<ResourceScope> activeRevisionScope;
     private final Object commitCloseGate = new Object();
     private volatile boolean closed;
 
@@ -44,8 +42,8 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         this.parent = parent;
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
         this.scope = new ResourceScope(errorHandler);
-        this.operationLease = parent != null ? parent.operationLease : new OperationLease();
-        this.activeRevision = new AtomicReference<>(new RevisionScope(0L, errorHandler));
+        this.reloadLock = parent != null ? parent.reloadLock : new ReentrantLock();
+        this.activeRevisionScope = new AtomicReference<>(new ResourceScope(errorHandler));
     }
 
     public static ComponentContainer root(String ownerName, Consumer<Throwable> errorHandler) {
@@ -67,49 +65,33 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         }
     }
 
-    public @Nullable ComponentContainer findChild(String name) {
+    @Nullable ComponentContainer findChild(String name) {
         Objects.requireNonNull(name, "name");
         synchronized (children) {
             for (int i = 0, n = children.size(); i < n; i++) {
                 ComponentContainer child = children.get(i);
-                if (child.ownerName.equalsIgnoreCase(name)) {
-                    return child;
-                }
+                if (child.ownerName.equalsIgnoreCase(name)) return child;
             }
         }
         return null;
     }
 
-    public OperationLease operationLease() {
-        return operationLease;
+    public ResourceScope activeRevisionScope() {
+        return activeRevisionScope.get();
     }
 
-    public RevisionScope activeRevision() {
-        return activeRevision.get();
-    }
-
-    @Override
-    public String ownerName() {
-        return ownerName;
-    }
-
-    @Override
-    public ResourceScope scope() {
-        return scope;
-    }
+    @Override public String ownerName() { return ownerName; }
+    @Override public ResourceScope scope() { return scope; }
 
     @Override
     public <T> void register(Class<T> type, T instance) {
         ensureActive();
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(instance, "instance");
-        Object existing = services.putIfAbsent(type, instance);
-        if (existing != null) {
+        if (services.putIfAbsent(type, instance) != null) {
             throw new IllegalStateException("Service already registered in " + ownerName + ": " + type.getName());
         }
-        if (instance instanceof Reloadable reloadable) {
-            addReloadableUnique(reloadable);
-        }
+        if (instance instanceof Reloadable reloadable) addReloadableUnique(reloadable);
         watchers.notifyAttached(type, instance, services);
     }
 
@@ -118,8 +100,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
      * Closing the returned handle or removing the watched service detaches the active binding.
      */
     public <T> ResourceScope.Registration watchService(
-            Class<T> type,
-            Function<T, ResourceScope.@Nullable Registration> binder
+            Class<T> type, Function<T, ResourceScope.@Nullable Registration> binder
     ) {
         ensureActive();
         Objects.requireNonNull(type, "type");
@@ -138,21 +119,15 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     public <T> ResourceScope.Registration registerScoped(Class<T> type, T instance, ResourceScope ownerScope) {
         register(type, instance);
         return ownerScope.register(() -> {
-            if (services.remove(type, instance)) {
-                watchers.notifyDetached(type, instance);
-            }
-            if (instance instanceof Reloadable reloadable) {
-                removeReloadable(reloadable);
-            }
+            if (services.remove(type, instance)) watchers.notifyDetached(type, instance);
+            if (instance instanceof Reloadable reloadable) removeReloadable(reloadable);
         });
     }
 
     @Override
     public <T> T get(Class<T> type) {
         T found = find(type);
-        if (found == null) {
-            throw new IllegalStateException("Missing required service in " + ownerName + ": " + type.getName());
-        }
+        if (found == null) throw new IllegalStateException("Missing required service in " + ownerName + ": " + type.getName());
         return found;
     }
 
@@ -161,9 +136,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     public <T> @Nullable T find(Class<T> type) {
         Objects.requireNonNull(type, "type");
         Object local = services.get(type);
-        if (local != null) {
-            return (T) local;
-        }
+        if (local != null) return (T) local;
         return parent != null ? parent.find(type) : null;
     }
 
@@ -172,17 +145,11 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         List<ComponentLifecycle> ordered = new ArrayList<>();
         for (Object component : components) {
             Objects.requireNonNull(component, "component");
-            if (component instanceof Reloadable reloadable) {
-                addReloadableUnique(reloadable);
-            }
-            if (component instanceof ComponentLifecycle lifecycle) {
-                ordered.add(lifecycle);
-            }
+            if (component instanceof Reloadable reloadable) addReloadableUnique(reloadable);
+            if (component instanceof ComponentLifecycle lifecycle) ordered.add(lifecycle);
         }
         ordered.sort(Comparator.comparingInt(ComponentLifecycle::priority));
-        for (ComponentLifecycle lifecycle : ordered) {
-            startSingle(lifecycle);
-        }
+        for (ComponentLifecycle lifecycle : ordered) startSingle(lifecycle);
     }
 
     /** Runs DAG two-phase atomic reload asynchronously on {@code ioExecutor}. */
@@ -204,8 +171,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         ComponentContainer child = findChild(pluginName);
         if (child == null) {
             return CompletableFuture.completedFuture(
-                    new ReloadReport.Failure("missing-plugin", List.of("Unknown plugin: " + pluginName), 0L)
-            );
+                    new ReloadReport.Failure("missing-plugin", List.of("Unknown plugin: " + pluginName), 0L));
         }
         return child.reloadAllAsync(ioExecutor);
     }
@@ -218,36 +184,46 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     /** Executes a serialized DAG two-phase reload using {@code ioExecutor} for parallel layers. */
     public ReloadReport reloadAll(Executor ioExecutor) {
         Objects.requireNonNull(ioExecutor, "ioExecutor");
-        try (OperationLease.Permit ignored = operationLease.acquire("reload:" + ownerName)) {
+        lockReload("reload:" + ownerName);
+        try {
             return reloadUnlocked(ioExecutor);
+        } finally {
+            reloadLock.unlock();
         }
     }
 
     private ReloadReport reloadCascade(Executor ioExecutor) {
         long startNanos = System.nanoTime();
-        try (OperationLease.Permit ignored = operationLease.acquire("reload-cascade:" + ownerName)) {
+        lockReload("reload-cascade:" + ownerName);
+        try {
             ReloadReport selfReport = reloadUnlocked(ioExecutor);
-            if (selfReport instanceof ReloadReport.Failure) {
-                return selfReport;
-            }
+            if (selfReport instanceof ReloadReport.Failure) return selfReport;
             int reloaded = ((ReloadReport.Success) selfReport).reloadedCount();
             List<String> errors = new ArrayList<>();
             for (ComponentContainer child : children()) {
                 ReloadReport childReport = child.reloadUnlocked(ioExecutor);
-                if (childReport instanceof ReloadReport.Success s) {
-                    reloaded += s.reloadedCount();
-                } else if (childReport instanceof ReloadReport.Failure f) {
-                    for (String err : f.errors()) {
-                        errors.add(child.ownerName + " -> " + err);
-                    }
+                if (childReport instanceof ReloadReport.Success s) reloaded += s.reloadedCount();
+                else if (childReport instanceof ReloadReport.Failure f) {
+                    for (String err : f.errors()) errors.add(child.ownerName + " -> " + err);
                 }
             }
             long elapsed = System.nanoTime() - startNanos;
             return errors.isEmpty()
                     ? new ReloadReport.Success(reloaded, elapsed)
                     : new ReloadReport.Failure("cascade", errors, elapsed);
+        } finally {
+            reloadLock.unlock();
         }
     }
+
+    private void lockReload(String op) {
+        if (reloadLock.isHeldByCurrentThread()) {
+            throw new IllegalStateException("Re-entrant operation not permitted: " + op);
+        }
+        reloadLock.lock();
+    }
+
+    ReentrantLock reloadLock() { return reloadLock; }
 
     private ReloadReport reloadUnlocked(Executor ioExecutor) {
         if (closed) {
@@ -257,23 +233,16 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         synchronized (reloadables) {
             snapshot = List.copyOf(reloadables);
         }
-        RevisionScope nextScope = new RevisionScope(revisionSeq.incrementAndGet(), errorHandler);
-        AtomicReference<@Nullable RevisionScope> retired = new AtomicReference<>();
+        ResourceScope nextScope = new ResourceScope(errorHandler);
+        AtomicReference<@Nullable ResourceScope> retired = new AtomicReference<>();
         ReloadReport report = ReloadGraph.execute(
-                snapshot,
-                nextScope,
-                ioExecutor,
-                commitCloseGate,
-                () -> closed,
-                "ComponentContainer '" + ownerName + "' is closed",
-                errorHandler,
-                () -> retired.set(activeRevision.getAndSet(nextScope))
+                snapshot, nextScope, ioExecutor, commitCloseGate,
+                () -> closed, "ComponentContainer '" + ownerName + "' is closed",
+                errorHandler, () -> retired.set(activeRevisionScope.getAndSet(nextScope))
         );
         if (report instanceof ReloadReport.Success) {
-            RevisionScope old = retired.get();
-            if (old != null) {
-                old.close();
-            }
+            ResourceScope old = retired.get();
+            if (old != null) old.close();
         } else {
             nextScope.close();
         }
@@ -283,24 +252,18 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     @Override
     public void close() {
         synchronized (commitCloseGate) {
-            if (closed) {
-                return;
-            }
+            if (closed) return;
             closed = true;
         }
-        if (parent != null) {
-            parent.detachChild(this);
-        }
+        if (parent != null) parent.detachChild(this);
         List<ComponentLifecycle> toStop;
         synchronized (started) {
             toStop = List.copyOf(started);
             started.clear();
         }
-        for (int i = toStop.size() - 1; i >= 0; i--) {
-            stopQuietly(toStop.get(i));
-        }
+        for (int i = toStop.size() - 1; i >= 0; i--) stopQuietly(toStop.get(i));
         watchers.closeAll();
-        activeRevision.get().close();
+        activeRevisionScope.get().close();
         scope.close();
         services.clear();
         synchronized (reloadables) {
@@ -358,8 +321,6 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     }
 
     private void ensureActive() {
-        if (closed) {
-            throw new IllegalStateException("ComponentContainer '" + ownerName + "' is closed");
-        }
+        if (closed) throw new IllegalStateException("ComponentContainer '" + ownerName + "' is closed");
     }
 }

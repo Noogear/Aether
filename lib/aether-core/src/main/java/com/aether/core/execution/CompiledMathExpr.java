@@ -48,10 +48,6 @@ public final class CompiledMathExpr {
         this.hasRand = hasRand;
     }
 
-    public static CompiledMathExpr compile(String expression) {
-        return compile(expression, false);
-    }
-
     public static CompiledMathExpr compileSafe(String expression) {
         return compile(expression, true);
     }
@@ -86,9 +82,7 @@ public final class CompiledMathExpr {
     }
 
     public String raw() { return raw; }
-    public CompiledFormula formula() { return formula; }
     public boolean isConstant() { return formula.isConstant(); }
-    public double constantValue() { return formula.constantValue(); }
     public int activeParamCount() { return activeParamCount; }
     public int activePlaceholderCount() { return activePlaceholderCount; }
     public boolean hasRandom() { return hasRand; }

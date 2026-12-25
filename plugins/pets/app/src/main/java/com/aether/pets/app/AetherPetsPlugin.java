@@ -7,10 +7,9 @@ import com.aether.core.db.DatabasePool;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
-import com.aether.core.kernel.RevisionScope;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.item.ItemRegistry;
-import com.aether.engine.runtime.AetherModule;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.session.SessionRegistry;
@@ -57,19 +56,13 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class AetherPetsPlugin extends AetherPlugin {
 
     @Override
-    protected List<AetherModule> modules() {
-        return List.of(new AetherModule() {
-            @Override public String moduleId() { return "aether-pets"; }
-            @Override public List<Class<?>> requiredServices() {
-                return List.of(
-                        SceneEngine.class, PlayerSpatialService.class, SkinService.class,
-                        ShardedEventLoopGroup.class, PlaceholderService.class, ItemRegistry.class,
-                        MenuRefreshBus.class, SessionRegistry.class, PlayerVisibilityService.class,
-                        PermissionService.class, CooldownStore.class, HudArbitrator.class
-                );
-            }
-            @Override public void install(ComponentContext context) {}
-        });
+    protected List<Class<?>> requiredServices() {
+        return List.of(
+                SceneEngine.class, PlayerSpatialService.class, SkinService.class,
+                ShardedEventLoopGroup.class, PlaceholderService.class, ItemRegistry.class,
+                MenuRefreshBus.class, SessionRegistry.class, PlayerVisibilityService.class,
+                PermissionService.class, CooldownStore.class, HudArbitrator.class
+        );
     }
 
     @Override
@@ -92,7 +85,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
             var store = startUserStore(ctx, config);
             manager = ctx.scope().own(new PetManagerImpl(AetherPetsPlugin.this, store, resolveServices(ctx)));
             menus = new PetMenuCoordinator(manager, ctx.find(ViewNavHub.class));
-            publish(container().activeRevision(), prepare(config));
+            publish(container().activeRevisionScope(), prepare(config));
             wireHeadless(ctx);
             ctx.scope().own(store.registerEvents(AetherPetsPlugin.this));
             manager.start();
@@ -100,7 +93,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
                 @Override public String reloadName() { return "pets"; }
                 @Override public com.aether.core.kernel.StageId stage() { return com.aether.core.kernel.StageId.DOMAIN_CONTENT; }
 
-                @Override public Prepared prepareReload(RevisionScope nextScope) {
+                @Override public Prepared prepareReload(ResourceScope nextScope) {
                     var next = configuration();
                     var current = manager.configHandle().get();
                     if (!current.database().equals(next.get().database())
@@ -135,17 +128,16 @@ public final class AetherPetsPlugin extends AetherPlugin {
             return manager.prepare(config, messages, menus.prepare(getDataPath(), config.get()), revision);
         }
 
-        private void publish(RevisionScope targetScope, PetPack pack) {
+        private void publish(ResourceScope targetScope, PetPack pack) {
             if (manager.closed() || pack.catalog().revision() != revisions.get()) {
                 throw new IllegalStateException("Pet revision expired");
             }
             var cfg = pack.config().get();
             Locale locale = "en_US".equalsIgnoreCase(cfg.locale()) ? Locale.US : Locale.SIMPLIFIED_CHINESE;
-            var resources = targetScope.scope();
             long period = cfg.runtime().performance().autoSaveIntervalMs();
-            if (period > 0) resources.own(manager.userStore().enableAutoFlush(scheduler(), period));
+            if (period > 0) targetScope.own(manager.userStore().enableAutoFlush(scheduler(), period));
             pack.messages().registerGlobalTranslations(Key.key("aether", "pets/" + pack.catalog().revision()),
-                    "aether.pets", locale, resources);
+                    "aether.pets", locale, targetScope);
             manager.placeholders().setExported("aetherpets", cfg.core().hooks().placeholderApiEnabled());
             activeConfig.set(pack.config());
             manager.publish(pack);

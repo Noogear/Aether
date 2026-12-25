@@ -10,7 +10,6 @@ import net.momirealms.craftengine.bukkit.api.event.CraftEngineReloadEvent;
 import net.momirealms.craftengine.libraries.antigrieflib.Flag;
 import org.bukkit.Location;
 import org.bukkit.World;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
@@ -24,42 +23,17 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Contract tests for CraftEngine bridges: explicit action taxonomy, pre-check isolation,
- * detachable {@link AetherAntiGriefAdapter}, item key validation, reload flag forwarding,
- * and {@link CustomBlockProvider} option semantics.
+ * Contract tests for CraftEngine bridges: pre-check vs commit authorization, detachable
+ * {@link AetherAntiGriefAdapter}, item key validation, reload flag forwarding, and block options.
  */
 final class CraftEngineContractTest {
-
-    @Test
-    void craftEngineActionsDistinguishPreChecksFromCommittedMutations() {
-        assertEquals(9, CraftEngineAction.values().length);
-        assertTrue(CraftEngineAction.BLOCK_ATTEMPT_PLACE.isPreCheck());
-        assertTrue(CraftEngineAction.FURNITURE_ATTEMPT_PLACE.isPreCheck());
-        assertTrue(CraftEngineAction.FURNITURE_HIT.isPreCheck());
-
-        assertFalse(CraftEngineAction.BLOCK_PLACE.isPreCheck());
-        assertFalse(CraftEngineAction.BLOCK_BREAK.isPreCheck());
-        assertFalse(CraftEngineAction.BLOCK_INTERACT.isPreCheck());
-        assertFalse(CraftEngineAction.FURNITURE_PLACE.isPreCheck());
-        assertFalse(CraftEngineAction.FURNITURE_BREAK.isPreCheck());
-        assertFalse(CraftEngineAction.FURNITURE_INTERACT.isPreCheck());
-
-        assertEquals(ProtectionAction.CUSTOM_BLOCK_PLACE, CraftEngineAction.BLOCK_ATTEMPT_PLACE.protectionAction());
-        assertEquals(ProtectionAction.CUSTOM_BLOCK_PLACE, CraftEngineAction.BLOCK_PLACE.protectionAction());
-        assertEquals(ProtectionAction.CUSTOM_BLOCK_BREAK, CraftEngineAction.BLOCK_BREAK.protectionAction());
-        assertEquals(ProtectionAction.CUSTOM_BLOCK_INTERACT, CraftEngineAction.BLOCK_INTERACT.protectionAction());
-        assertEquals(ProtectionAction.FURNITURE_PLACE, CraftEngineAction.FURNITURE_ATTEMPT_PLACE.protectionAction());
-        assertEquals(ProtectionAction.FURNITURE_PLACE, CraftEngineAction.FURNITURE_PLACE.protectionAction());
-        assertEquals(ProtectionAction.FURNITURE_BREAK, CraftEngineAction.FURNITURE_HIT.protectionAction());
-        assertEquals(ProtectionAction.FURNITURE_BREAK, CraftEngineAction.FURNITURE_BREAK.protectionAction());
-        assertEquals(ProtectionAction.FURNITURE_INTERACT, CraftEngineAction.FURNITURE_INTERACT.protectionAction());
-    }
 
     @Test
     void guardBridgeIsolatesPreChecksRespectsManagedBlocksAndAntiGriefAdapterDetachesCleanly() {
@@ -69,12 +43,12 @@ final class CraftEngineContractTest {
         List<Component> actionBars = new ArrayList<>();
         Location loc = new Location(world, 4, 64, 8);
         Player player = stubPlayer(playerId, loc, actionBars);
-        Entity entity = stubEntity(loc);
 
         AtomicReference<ProviderDecision> decision = new AtomicReference<>(ProviderDecision.ALLOW);
         AtomicInteger committed = new AtomicInteger();
         AtomicBoolean managedProtected = new AtomicBoolean(false);
-        ManagedBreakChecker checker = (p, l) -> !managedProtected.get();
+        BiPredicate<Player, Location> checker = (p, l) -> !managedProtected.get();
+        List<Boolean> reloadFlags = new ArrayList<>();
 
         try (ProtectionService protection = new ProtectionService(false, Duration.ofSeconds(5), 64)) {
             protection.registerProvider(new ProtectionProvider() {
@@ -90,31 +64,36 @@ final class CraftEngineContractTest {
                 }
             });
 
-            CraftEngineGuardBridge guard = new CraftEngineGuardBridge(protection, checker);
-            // Pre-check actions never trigger onCommittedAction
-            assertTrue(guard.evaluate(player, loc, CraftEngineAction.BLOCK_ATTEMPT_PLACE));
-            assertTrue(guard.evaluate(player, loc, CraftEngineAction.FURNITURE_ATTEMPT_PLACE));
-            assertTrue(guard.evaluate(player, loc, CraftEngineAction.FURNITURE_HIT));
+            CraftEngineGuardBridge guard = new CraftEngineGuardBridge(protection, checker, reloadFlags::add);
+            // Pre-check calls never trigger onCommittedAction
+            assertTrue(guard.checkPre(player, loc, ProtectionAction.CUSTOM_BLOCK_PLACE));
+            assertTrue(guard.checkPre(player, loc, ProtectionAction.FURNITURE_PLACE));
+            assertTrue(guard.checkPre(player, loc, ProtectionAction.FURNITURE_BREAK));
             assertEquals(0, committed.get());
 
-            // Committed actions trigger onCommittedAction once each
-            assertTrue(guard.evaluate(player, loc, CraftEngineAction.BLOCK_PLACE));
-            assertTrue(guard.evaluate(player, loc, CraftEngineAction.FURNITURE_BREAK));
+            // Commit calls trigger onCommittedAction once each
+            assertTrue(guard.checkCommit(player, loc, ProtectionAction.CUSTOM_BLOCK_PLACE));
+            assertTrue(guard.checkCommit(player, loc, ProtectionAction.FURNITURE_BREAK));
             assertEquals(2, committed.get());
 
             // Denial cancels and emits action bar without triggering onCommittedAction
             decision.set(ProviderDecision.DENY);
-            assertFalse(guard.evaluate(player, loc, CraftEngineAction.BLOCK_BREAK));
+            assertFalse(guard.checkCommit(player, loc, ProtectionAction.CUSTOM_BLOCK_BREAK));
             assertEquals(2, committed.get());
             assertEquals(1, actionBars.size());
 
-            // Managed block protects BLOCK_BREAK even when ProtectionService allows
+            // Managed block protects CUSTOM_BLOCK_BREAK even when ProtectionService allows
             decision.set(ProviderDecision.ALLOW);
             managedProtected.set(true);
-            assertFalse(guard.evaluate(player, loc, CraftEngineAction.BLOCK_BREAK));
+            assertFalse(guard.checkCommit(player, loc, ProtectionAction.CUSTOM_BLOCK_BREAK));
             assertEquals(2, committed.get());
 
-            // Production AetherAntiGriefAdapter honors ManagedBreakChecker, ProtectionService, never commits, and detaches
+            // Reload listener forwards firstReload flag
+            guard.onCraftEngineReload(new CraftEngineReloadEvent(null));
+            guard.onCraftEngineReload(new CraftEngineReloadEvent(null));
+            assertEquals(List.of(true, false), reloadFlags);
+
+            // Production AetherAntiGriefAdapter maps BREAK/PLACE, honors managed checker, never commits, and detaches
             AetherAntiGriefAdapter liveAdapter = new AetherAntiGriefAdapter(host, protection, checker);
             assertEquals("AetherLib", liveAdapter.id());
             assertTrue(liveAdapter.test(player, Flag.PLACE, loc));
@@ -125,12 +104,12 @@ final class CraftEngineContractTest {
             liveAdapter.detach();
             assertTrue(liveAdapter.test(player, Flag.PLACE, loc));
 
-            // Recording delegate verifies all 9 AntiGriefLib Flag mappings + unknown pass-through
+            // Recording delegate verifies location Flag mappings + unknown pass-through
             decision.set(ProviderDecision.ALLOW);
             List<ProtectionAction> seenActions = new ArrayList<>();
             AetherAntiGriefAdapter mappingAdapter = new AetherAntiGriefAdapter(host, (p, l, action) -> {
                 seenActions.add(action);
-                return action != ProtectionAction.CUSTOM_BLOCK_BREAK || checker.allowBreak(p, l);
+                return action != ProtectionAction.BREAK || checker.test(p, l);
             });
             assertTrue(mappingAdapter.test(player, Flag.PLACE, loc));
             assertFalse(mappingAdapter.test(player, Flag.BREAK, loc));
@@ -139,28 +118,24 @@ final class CraftEngineContractTest {
             assertTrue(mappingAdapter.test(player, Flag.OPEN_DOOR, loc));
             assertTrue(mappingAdapter.test(player, Flag.USE_BUTTON, loc));
             assertTrue(mappingAdapter.test(player, Flag.USE_PRESSURE_PLATE, loc));
-            assertTrue(mappingAdapter.test(player, Flag.INTERACT_ENTITY, entity));
-            assertTrue(mappingAdapter.test(player, Flag.DAMAGE_ENTITY, entity));
             assertTrue(mappingAdapter.test(player, Flag.of(String.class, "unknown_flag"), "val"));
             assertEquals(List.of(
-                    ProtectionAction.CUSTOM_BLOCK_PLACE,
-                    ProtectionAction.CUSTOM_BLOCK_BREAK,
+                    ProtectionAction.PLACE,
+                    ProtectionAction.BREAK,
                     ProtectionAction.OPEN_CONTAINER,
                     ProtectionAction.INTERACT,
                     ProtectionAction.INTERACT,
                     ProtectionAction.INTERACT,
-                    ProtectionAction.INTERACT,
-                    ProtectionAction.FURNITURE_INTERACT,
-                    ProtectionAction.FURNITURE_BREAK
+                    ProtectionAction.INTERACT
             ), seenActions);
             mappingAdapter.detach();
             assertTrue(mappingAdapter.test(player, Flag.BREAK, loc));
-            assertEquals(9, seenActions.size());
+            assertEquals(7, seenActions.size());
         }
     }
 
     @Test
-    void itemIdValidationReloadFlagAndBlockOptionSemanticsHold() {
+    void itemIdValidationAndBlockOptionSemanticsHold() {
         assertTrue(CraftEngineItemBridge.isValidItemId("aether:ruby"));
         assertTrue(CraftEngineItemBridge.isValidItemId("ruby"));
         assertTrue(CraftEngineItemBridge.isValidItemId("my_ns:item/sub"));
@@ -170,12 +145,6 @@ final class CraftEngineContractTest {
         assertFalse(CraftEngineItemBridge.isValidItemId("BadCase"));
         assertFalse(CraftEngineItemBridge.isValidItemId("bad space:item"));
         assertFalse(CraftEngineItemBridge.isValidItemId("a:b:c"));
-
-        List<Boolean> reloadFlags = new ArrayList<>();
-        CraftEngineReloadBridge reloadBridge = new CraftEngineReloadBridge(reloadFlags::add);
-        reloadBridge.onCraftEngineReload(new CraftEngineReloadEvent(null));
-        reloadBridge.onCraftEngineReload(new CraftEngineReloadEvent(null));
-        assertEquals(List.of(true, false), reloadFlags);
 
         assertEquals(3, CustomBlockProvider.PlaceOptions.DEFAULT.updateFlags());
         assertTrue(CustomBlockProvider.PlaceOptions.DEFAULT.playSound());
@@ -209,10 +178,6 @@ final class CraftEngineContractTest {
             case "getName" -> name;
             default -> null;
         });
-    }
-
-    private static Entity stubEntity(Location loc) {
-        return proxy(Entity.class, (m, a) -> "getLocation".equals(m) ? loc : null);
     }
 
     private static Player stubPlayer(UUID id, Location loc, List<Component> actionBars) {

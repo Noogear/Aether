@@ -1,10 +1,12 @@
 package com.aether.engine.world.chunk;
 
+import ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2ObjectHashTable;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.core.spatial.PackedPos;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -19,7 +21,7 @@ public final class AetherWorld {
     private final UUID worldId;
     private final ChunkKeyRegistry keys;
     private final Consumer<Throwable> errorHandler;
-    private final LongChunkTable<AetherChunk> chunks = LongChunkTable.create();
+    private final ConcurrentChainedLong2ObjectHashTable<AetherChunk> chunks = new ConcurrentChainedLong2ObjectHashTable<>();
 
     AetherWorld(UUID worldId, ChunkKeyRegistry keys, Consumer<Throwable> errorHandler) {
         this.worldId = Objects.requireNonNull(worldId, "worldId");
@@ -39,18 +41,6 @@ public final class AetherWorld {
     @HotPath
     public @Nullable AetherChunk findChunk(long chunkKey) {
         return chunks.get(chunkKey);
-    }
-
-    /** Looks up a tracked chunk by chunk coordinates, or {@code null} if absent. */
-    @HotPath
-    public @Nullable AetherChunk findChunk(int chunkX, int chunkZ) {
-        return chunks.get(PackedPos.packChunk(chunkX, chunkZ));
-    }
-
-    /** Looks up a tracked chunk containing the given block column, or {@code null} if absent. */
-    @HotPath
-    public @Nullable AetherChunk findChunkAtBlock(int blockX, int blockZ) {
-        return chunks.get(PackedPos.packChunk(blockX >> 4, blockZ >> 4));
     }
 
     /** Returns a live (non-unloaded) chunk container for {@code chunkKey}, creating it if needed. */
@@ -74,11 +64,6 @@ public final class AetherWorld {
             }
             chunks.remove(chunkKey, raced);
         }
-    }
-
-    /** Returns a live (non-unloaded) chunk container for {@code (chunkX, chunkZ)}, creating it if needed. */
-    public AetherChunk getOrCreateChunk(int chunkX, int chunkZ) {
-        return getOrCreateChunk(PackedPos.packChunk(chunkX, chunkZ));
     }
 
     /** Marks the chunk active and fires registered {@code onActivate} callbacks outside locks. */
@@ -112,20 +97,34 @@ public final class AetherWorld {
     /** Visits every currently tracked chunk snapshot outside table locks. */
     public void forEachChunk(Consumer<AetherChunk> visitor) {
         Objects.requireNonNull(visitor, "visitor");
-        chunks.forEachValue(visitor);
+        for (AetherChunk chunk : snapshotChunks()) {
+            visitor.accept(chunk);
+        }
     }
 
     void detachKey(ChunkKey<?> key) {
-        chunks.forEachValue(chunk -> {
+        for (AetherChunk chunk : snapshotChunks()) {
             chunk.detachSlot(key);
             if (chunk.tryRetireIfEmptyInactive()) {
                 chunks.remove(chunk.chunkKey(), chunk);
             }
-        });
+        }
     }
 
     void unloadAll(ChunkKey<?>[] activeKeys) {
-        chunks.forEachValue(chunk -> chunk.forceUnload(activeKeys));
+        List<AetherChunk> snapshot = snapshotChunks();
         chunks.clear();
+        for (AetherChunk chunk : snapshot) {
+            chunk.forceUnload(activeKeys);
+        }
+    }
+
+    private List<AetherChunk> snapshotChunks() {
+        List<AetherChunk> out = new ArrayList<>(chunks.size());
+        var it = chunks.valueIterator();
+        while (it.hasNext()) {
+            out.add(it.next());
+        }
+        return out;
     }
 }

@@ -22,10 +22,6 @@ public interface ExternalMountAccess {
 
     Registration register(int externalVehicleEntityId, Binding binding);
 
-    boolean hasBindings();
-
-    int[] realPassengersOf(int externalVehicleEntityId);
-
     ClientboundSetPassengersPacket buildMergedPacket(int externalVehicleEntityId, int[] virtualPassengers);
 
     ClientboundSetPassengersPacket buildRestorePacket(int externalVehicleEntityId);

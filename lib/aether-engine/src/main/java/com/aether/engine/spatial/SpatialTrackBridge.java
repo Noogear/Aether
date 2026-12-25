@@ -96,11 +96,6 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
     }
 
     @Override
-    public double resolveY(UUID playerId, @Nullable Player fallback) {
-        return PlayerSpatialRecord.resolveY(recordOf(playerId), fallback);
-    }
-
-    @Override
     public double resolveZ(UUID playerId, @Nullable Player fallback) {
         return PlayerSpatialRecord.resolveZ(recordOf(playerId), fallback);
     }

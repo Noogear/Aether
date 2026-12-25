@@ -37,7 +37,7 @@ public final class BorderService {
         Objects.requireNonNull(transport, "transport");
         this.sessions = transport.sessions();
         this.packets = this.sessions.requireCapability(NativePacketAccess.class);
-        this.visibleWorldKey = this.sessions.keys().register("aether:border_state", null, null, true);
+        this.visibleWorldKey = this.sessions.keys().register("aether:border_state", null, null, false);
     }
 
     public void show(Player player, double x, double z, double diameter, Color color, int warnings, int seconds) {
@@ -68,7 +68,9 @@ public final class BorderService {
         Registration sessionReg = sessions.addListener(new SessionListener() {
             @Override
             public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID previousWorldId, UUID newWorldId) {
-                sendWorldBorderReset(player);
+                if (session.remove(visibleWorldKey) != null) {
+                    sendWorldBorderReset(player);
+                }
             }
         });
         Listener respawnListener = new Listener() {

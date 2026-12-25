@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -16,18 +17,26 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class RegistryHub implements AutoCloseable {
 
     private final ConcurrentHashMap<AssetKey, AetherRegistry<?>> registries = new ConcurrentHashMap<>();
+    private final Set<AssetKey> attachedKeys = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
 
-    /** Creates and registers a new {@link AetherRegistry} for {@code key}. */
-    public <T> AetherRegistry<T> createRegistry(RegistryKey<T> key) {
+    /** Attaches an existing externally owned live registry under {@code key} so {@link #close()} does not clear it. */
+    @SuppressWarnings("unchecked")
+    public <T> AetherRegistry<T> attach(RegistryKey<T> key, AetherRegistry<T> external) {
         ensureOpen();
         Objects.requireNonNull(key, "key");
-        AetherRegistry<T> created = new AetherRegistry<>(key);
-        AetherRegistry<?> existing = registries.putIfAbsent(key.id(), created);
-        if (existing != null) {
-            throw new IllegalStateException("Registry already exists: " + key.id());
+        Objects.requireNonNull(external, "external");
+        verifyElementType(external, key);
+        AetherRegistry<?> existing = registries.get(key.id());
+        if (existing != null && existing != external) {
+            verifyElementType(existing, key);
+            if (existing.size() > 0) {
+                throw new IllegalStateException("Cannot replace non-empty registry: " + key.id());
+            }
         }
-        return created;
+        registries.put(key.id(), external);
+        attachedKeys.add(key.id());
+        return external;
     }
 
     /** Returns an existing registry for {@code key} or creates one if absent. */
@@ -86,10 +95,13 @@ public final class RegistryHub implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        for (AetherRegistry<?> registry : registries.values()) {
-            registry.clear();
+        for (var entry : registries.entrySet()) {
+            if (!attachedKeys.contains(entry.getKey())) {
+                entry.getValue().clear();
+            }
         }
         registries.clear();
+        attachedKeys.clear();
     }
 
     private void ensureOpen() {

@@ -24,9 +24,6 @@ final class ManagedBlockBucket {
             long token,
             UUID worldId,
             long packedPos,
-            int x,
-            int y,
-            int z,
             String originalData,
             AtomicReference<ResourceScope.@Nullable Registration> expiryTask
     ) {}
@@ -153,7 +150,7 @@ final class ManagedBlockBucket {
     }
 
     @Nullable TempComputeResult putTemp(
-            long packedPos, long token, UUID worldId, int x, int y, int z, String originalData,
+            long packedPos, long token, UUID worldId, String originalData,
             List<TempEntry> replacedOut
     ) {
         long stamp = lock.writeLock();
@@ -170,12 +167,12 @@ final class ManagedBlockBucket {
             if (existing != null) {
                 replacedOut.add(existing);
                 TempEntry next = new TempEntry(
-                        token, worldId, packedPos, x, y, z, existing.originalData(), new AtomicReference<>()
+                        token, worldId, packedPos, existing.originalData(), new AtomicReference<>()
                 );
                 map.put(packedPos, next);
                 return new TempComputeResult(next, false);
             }
-            TempEntry created = new TempEntry(token, worldId, packedPos, x, y, z, originalData, new AtomicReference<>());
+            TempEntry created = new TempEntry(token, worldId, packedPos, originalData, new AtomicReference<>());
             map.put(packedPos, created);
             totalCount++;
             return new TempComputeResult(created, true);
@@ -193,27 +190,7 @@ final class ManagedBlockBucket {
         }
     }
 
-    @Nullable TempEntry removeTemp(long packedPos) {
-        long stamp = lock.writeLock();
-        try {
-            Long2ObjectOpenHashMap<TempEntry> map = temp;
-            if (map == null) {
-                return null;
-            }
-            TempEntry removed = map.remove(packedPos);
-            if (removed != null) {
-                totalCount--;
-                if (map.isEmpty()) {
-                    temp = null;
-                }
-            }
-            return removed;
-        } finally {
-            lock.unlockWrite(stamp);
-        }
-    }
-
-    @Nullable TempEntry removeTempIfTokenMatches(long packedPos, long expectedToken) {
+    @Nullable TempEntry removeTemp(long packedPos, long expectedToken) {
         long stamp = lock.writeLock();
         try {
             Long2ObjectOpenHashMap<TempEntry> map = temp;
@@ -221,7 +198,7 @@ final class ManagedBlockBucket {
                 return null;
             }
             TempEntry current = map.get(packedPos);
-            if (current == null || current.token() != expectedToken) {
+            if (current == null || (expectedToken != 0L && current.token() != expectedToken)) {
                 return null;
             }
             map.remove(packedPos);
@@ -235,7 +212,7 @@ final class ManagedBlockBucket {
         }
     }
 
-    void collectTempSnapshots(List<TempBlockWal.SavedBlock> out) {
+    void collectTempSnapshots(List<TempBlockJournal.SavedBlock> out) {
         long stamp = lock.readLock();
         try {
             Long2ObjectOpenHashMap<TempEntry> map = temp;
@@ -243,7 +220,7 @@ final class ManagedBlockBucket {
                 return;
             }
             for (TempEntry entry : map.values()) {
-                out.add(new TempBlockWal.SavedBlock(entry.worldId(), entry.packedPos(), entry.originalData()));
+                out.add(new TempBlockJournal.SavedBlock(entry.worldId(), entry.packedPos(), entry.originalData()));
             }
         } finally {
             lock.unlockRead(stamp);

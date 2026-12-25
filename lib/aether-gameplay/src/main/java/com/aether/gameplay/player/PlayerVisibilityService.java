@@ -94,11 +94,6 @@ public final class PlayerVisibilityService implements AutoCloseable {
                 syncFromEntityThread(player);
                 reconcileViewerAgainstVanished(player);
             }
-
-            @Override
-            public void onQuit(AetherSession session) {
-                forgetPlayer(session.playerId());
-            }
         });
     }
 
@@ -248,10 +243,6 @@ public final class PlayerVisibilityService implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) return;
         sessionListenerReg.close();
         HandlerList.unregisterAll(listener);
-        for (AetherSession session : sessions.onlineSnapshot()) {
-            VisibilityState removed = session.remove(stateKey);
-            if (removed != null) cleanupState(removed);
-        }
         sessions.keys().unregister(stateKey);
         changeListeners.clear();
         vanishedPlayers.clear();

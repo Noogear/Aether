@@ -45,16 +45,13 @@ public final class HudArbitrator implements AutoCloseable {
         }
     }
 
-    private record SessionHudEntry(UUID playerId, HudPlayerState state) {}
-
     private final SessionRegistry sessions;
-    private final SessionKey<SessionHudEntry> hudKey;
+    private final SessionKey<HudPlayerState> hudKey;
     private final int maxVisibleBossBars;
     private final LongSupplier nanoClock;
     private final HudPlayerState.HudSink sink;
     private final AtomicReference<@Nullable Registration> ticker = new AtomicReference<>();
 
-    public HudArbitrator() { this(SessionRegistry.forStandalone(), DEFAULT_MAX_VISIBLE_BOSSBARS); }
     public HudArbitrator(int maxVisibleBossBars) { this(SessionRegistry.forStandalone(), maxVisibleBossBars); }
     public HudArbitrator(SessionRegistry sessions) { this(sessions, DEFAULT_MAX_VISIBLE_BOSSBARS); }
 
@@ -74,7 +71,7 @@ public final class HudArbitrator implements AutoCloseable {
         this.maxVisibleBossBars = maxVisibleBossBars;
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
         this.sink = Objects.requireNonNull(sink, "sink");
-        this.hudKey = sessions.keys().register("aether:hud_state", null, this::detachEntry, false);
+        this.hudKey = sessions.keys().register("aether:hud_state", null, this::detachState, false);
     }
 
     public void start(AetherScheduler scheduler) {
@@ -87,57 +84,57 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(sourceKey, "sourceKey");
         Objects.requireNonNull(message, "message");
-        SessionHudEntry entry = getOrCreateEntry(playerId);
-        if (entry == null) return;
-        entry.state().setActionBar(sourceKey, priority, message, nanoClock.getAsLong(), ttlMillis);
-        entry.state().dispatchPending(sink, playerId);
+        HudPlayerState state = getOrCreateState(playerId);
+        if (state == null) return;
+        state.setActionBar(sourceKey, priority, message, nanoClock.getAsLong(), ttlMillis);
+        state.dispatchPending(sink, playerId);
     }
 
     public void clearActionBar(UUID playerId, Key sourceKey) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(sourceKey, "sourceKey");
         AetherSession session = sessions.find(playerId);
-        SessionHudEntry entry = session != null ? session.get(hudKey) : null;
-        if (entry == null) return;
-        entry.state().clearActionBar(sourceKey, nanoClock.getAsLong());
-        entry.state().dispatchPending(sink, playerId);
-        pruneIfEmpty(session, entry);
+        HudPlayerState state = session != null ? session.get(hudKey) : null;
+        if (state == null) return;
+        state.clearActionBar(sourceKey, nanoClock.getAsLong());
+        state.dispatchPending(sink, playerId);
+        pruneIfEmpty(session, state);
     }
 
     public void setBossBar(UUID playerId, Key barKey, BossBarSpec spec) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(barKey, "barKey");
         Objects.requireNonNull(spec, "spec");
-        SessionHudEntry entry = getOrCreateEntry(playerId);
-        if (entry == null) return;
-        entry.state().setBossBar(barKey, spec, nanoClock.getAsLong(), maxVisibleBossBars);
-        entry.state().dispatchPending(sink, playerId);
+        HudPlayerState state = getOrCreateState(playerId);
+        if (state == null) return;
+        state.setBossBar(barKey, spec, nanoClock.getAsLong(), maxVisibleBossBars);
+        state.dispatchPending(sink, playerId);
     }
 
     public void clearBossBar(UUID playerId, Key barKey) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(barKey, "barKey");
         AetherSession session = sessions.find(playerId);
-        SessionHudEntry entry = session != null ? session.get(hudKey) : null;
-        if (entry == null) return;
-        entry.state().clearBossBar(barKey, nanoClock.getAsLong(), maxVisibleBossBars);
-        entry.state().dispatchPending(sink, playerId);
-        pruneIfEmpty(session, entry);
+        HudPlayerState state = session != null ? session.get(hudKey) : null;
+        if (state == null) return;
+        state.clearBossBar(barKey, nanoClock.getAsLong(), maxVisibleBossBars);
+        state.dispatchPending(sink, playerId);
+        pruneIfEmpty(session, state);
     }
 
     public void tick() {
         long now = nanoClock.getAsLong();
         for (AetherSession session : sessions.onlineSnapshot()) {
-            SessionHudEntry entry = session.get(hudKey);
-            if (entry == null) continue;
-            UUID playerId = entry.playerId();
+            HudPlayerState state = session.get(hudKey);
+            if (state == null) continue;
+            UUID playerId = state.playerId;
             if (!sink.isPlayerOnline(playerId)) {
                 onPlayerQuit(playerId);
                 continue;
             }
-            entry.state().tick(now, maxVisibleBossBars);
-            entry.state().dispatchPending(sink, playerId);
-            pruneIfEmpty(session, entry);
+            state.tick(now, maxVisibleBossBars);
+            state.dispatchPending(sink, playerId);
+            pruneIfEmpty(session, state);
         }
     }
 
@@ -145,8 +142,8 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         AetherSession session = sessions.find(playerId);
         if (session == null) return;
-        SessionHudEntry removed = session.remove(hudKey);
-        if (removed != null) detachEntry(removed);
+        HudPlayerState removed = session.remove(hudKey);
+        if (removed != null) detachState(removed);
     }
 
     public int trackedPlayerCount() {
@@ -162,29 +159,29 @@ public final class HudArbitrator implements AutoCloseable {
         Registration reg = ticker.getAndSet(null);
         if (reg != null) reg.close();
         for (AetherSession session : sessions.onlineSnapshot()) {
-            SessionHudEntry removed = session.remove(hudKey);
-            if (removed != null) detachEntry(removed);
+            HudPlayerState removed = session.remove(hudKey);
+            if (removed != null) detachState(removed);
         }
         sessions.keys().unregister(hudKey);
     }
 
-    private @Nullable SessionHudEntry getOrCreateEntry(UUID playerId) {
+    private @Nullable HudPlayerState getOrCreateState(UUID playerId) {
         AetherSession session = sessions.findOrAttachSynthetic(playerId);
         if (session == null) return null;
-        SessionHudEntry existing = session.get(hudKey);
+        HudPlayerState existing = session.get(hudKey);
         if (existing != null) return existing;
-        SessionHudEntry created = new SessionHudEntry(playerId, new HudPlayerState());
+        HudPlayerState created = new HudPlayerState(playerId);
         return session.update(hudKey, cur -> cur != null ? cur : created);
     }
 
-    private void detachEntry(SessionHudEntry entry) {
-        entry.state().clearAllAndQueueHides();
-        entry.state().dispatchPending(sink, entry.playerId());
+    private void detachState(HudPlayerState state) {
+        state.clearAllAndQueueHides();
+        state.dispatchPending(sink, state.playerId);
     }
 
-    private void pruneIfEmpty(AetherSession session, SessionHudEntry expected) {
-        if (expected.state().isEmpty()) {
-            session.update(hudKey, cur -> cur == expected ? null : cur);
+    private void pruneIfEmpty(AetherSession session, HudPlayerState expected) {
+        if (expected.isEmpty()) {
+            session.remove(hudKey, expected);
         }
     }
 

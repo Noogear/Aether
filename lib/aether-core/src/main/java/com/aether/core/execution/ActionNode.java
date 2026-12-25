@@ -4,7 +4,6 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.registry.AssetKey;
 import org.jspecify.annotations.Nullable;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -15,7 +14,6 @@ import java.util.Objects;
  */
 @ThreadSafe
 public sealed interface ActionNode permits
-        ActionNode.Sequence,
         ActionNode.Branch,
         ActionNode.Switch,
         ActionNode.Delay,
@@ -38,12 +36,6 @@ public sealed interface ActionNode permits
     int MAX_TITLE_STAY = 600;
     float MAX_SOUND_VOLUME = 100.0F;
     float MAX_SOUND_PITCH = 2.0F;
-
-    record Sequence(List<ActionNode> nodes) implements ActionNode {
-        public Sequence {
-            nodes = List.copyOf(Objects.requireNonNull(nodes, "nodes"));
-        }
-    }
 
     record Branch(ConditionExpr condition, ActionProgram actions, ActionProgram deny) implements ActionNode {
         public Branch {

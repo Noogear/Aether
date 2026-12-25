@@ -35,7 +35,7 @@ final class AetherChunkLifecycleTest {
         UUID worldId = UUID.randomUUID();
         long chunkKey = PackedPos.packChunk(3, -4);
 
-        try (AetherWorldManager manager = AetherWorldManager.forStandalone()) {
+        try (AetherWorldManager manager = new AetherWorldManager()) {
             ChunkKey<String> volatileKey = manager.keys().register(
                     "test:volatile",
                     () -> "v",
@@ -53,22 +53,19 @@ final class AetherChunkLifecycleTest {
                     true
             );
             assertThrows(IllegalStateException.class, () ->
-                    manager.keys().register("test:volatile", null, null, null, null));
+                    manager.keys().register("test:volatile", null, null, null, null, false));
 
             AetherWorld world = manager.world(worldId);
             AetherChunk chunk = world.getOrCreateChunk(chunkKey);
-            assertFalse(chunk.isActivated());
             assertEquals("v", chunk.getOrCreate(volatileKey));
             assertEquals("p", chunk.getOrCreate(persistKey));
             assertSame(chunk, manager.findChunkAtBlock(worldId, (3 << 4) + 5, (-4 << 4) + 9));
 
             manager.onChunkLoad(worldId, chunkKey);
-            assertTrue(chunk.isActivated());
             assertEquals(List.of("act:v", "act:p"), events);
 
             events.clear();
             manager.onChunkUnload(worldId, chunkKey);
-            assertFalse(chunk.isActivated());
             assertFalse(chunk.isUnloaded());
             assertNull(chunk.get(volatileKey));
             assertEquals("p", chunk.get(persistKey));
@@ -89,7 +86,7 @@ final class AetherChunkLifecycleTest {
         long chunkKey = PackedPos.packChunk(1, 2);
         AtomicInteger unloaded = new AtomicInteger();
 
-        try (AetherWorldManager manager = AetherWorldManager.forStandalone();
+        try (AetherWorldManager manager = new AetherWorldManager();
              ResourceScope scope = new ResourceScope(err -> { throw new AssertionError(err); })) {
             ChunkKey<String> scoped = manager.keys().register(
                     "test:scoped", () -> "data", null, null, v -> unloaded.incrementAndGet(), true, scope
@@ -120,7 +117,7 @@ final class AetherChunkLifecycleTest {
         UUID worldId = UUID.randomUUID();
         AtomicReference<Throwable> failure = new AtomicReference<>();
 
-        try (AetherWorldManager manager = AetherWorldManager.forStandalone();
+        try (AetherWorldManager manager = new AetherWorldManager();
              ExecutorService pool = Executors.newFixedThreadPool(6)) {
             List<ChunkKey<AtomicInteger>> keys = new ArrayList<>();
             for (int i = 0; i < 16; i++) {

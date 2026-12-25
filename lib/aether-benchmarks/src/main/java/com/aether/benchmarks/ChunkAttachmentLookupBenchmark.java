@@ -1,7 +1,6 @@
 package com.aether.benchmarks;
 
 import com.aether.core.spatial.PackedPos;
-import com.aether.engine.scene.SceneOcclusionCulling;
 import com.aether.engine.world.chunk.AetherChunk;
 import com.aether.engine.world.chunk.AetherWorld;
 import com.aether.engine.world.chunk.AetherWorldManager;
@@ -24,8 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Measures slot read latency on {@link AetherChunk}, world lookup latency on {@link AetherWorldManager},
- * and bounded 3D DDA ray-occlusion latency on {@link SceneOcclusionCulling}.
+ * Measures slot read latency on {@link AetherChunk} and world lookup latency on {@link AetherWorldManager}.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
@@ -44,7 +42,7 @@ public class ChunkAttachmentLookupBenchmark {
 
     @Setup(Level.Trial)
     public void setUp() {
-        AetherWorldManager mgr = AetherWorldManager.forStandalone();
+        AetherWorldManager mgr = new AetherWorldManager();
         ChunkKey<String> slotKey = mgr.keys().register("bench:bucket", () -> "active", null, null, null, true);
         AetherWorld world = mgr.world(WORLD_ID);
         AetherChunk target = world.getOrCreateChunk(CHUNK_KEY);
@@ -70,10 +68,5 @@ public class ChunkAttachmentLookupBenchmark {
     public @Nullable String worldFindAndGetSlot() {
         AetherChunk found = manager.findChunk(WORLD_ID, CHUNK_KEY);
         return found != null ? found.get(key) : null;
-    }
-
-    @Benchmark
-    public boolean occlusionDdaClearRay() {
-        return SceneOcclusionCulling.isOccluded(0.5, 65.5, 0.5, 16.5, 65.5, 8.5, 48, (x, y, z) -> false);
     }
 }

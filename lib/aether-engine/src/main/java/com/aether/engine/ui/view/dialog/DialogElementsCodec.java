@@ -161,14 +161,14 @@ final class DialogElementsCodec {
     }
 
     private static AetherRegistry<YamlCodec<? extends BodyDisplay>> registerBodies() {
-        AetherRegistry<YamlCodec<? extends BodyDisplay>> reg = AetherRegistry.create("dialog_body_codec");
+        AetherRegistry<YamlCodec<? extends BodyDisplay>> reg = new AetherRegistry<>(DialogTemplate.BODY_CODEC_KEY);
         reg.register("plain_message", PLAIN_MESSAGE_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("text"));
         reg.register("item", ITEM_BODY_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of());
         return reg;
     }
 
     private static AetherRegistry<YamlCodec<? extends InputDisplay>> registerInputs() {
-        AetherRegistry<YamlCodec<? extends InputDisplay>> reg = AetherRegistry.create("dialog_input_codec");
+        AetherRegistry<YamlCodec<? extends InputDisplay>> reg = new AetherRegistry<>(DialogTemplate.INPUT_CODEC_KEY);
         reg.register("text", TEXT_INPUT_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of());
         reg.register("boolean", BOOLEAN_INPUT_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("toggle"));
         reg.register("number_range", NUMBER_RANGE_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("slider"));

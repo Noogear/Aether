@@ -25,10 +25,6 @@ public final class AetherBootstrap implements PluginBootstrap {
         return hub;
     }
 
-    public RegistryHub registryHub() {
-        return registryHub;
-    }
-
     @Override
     public void bootstrap(BootstrapContext context) {
         // Default registries are initialized on construction so createPlugin receives a ready hub.

@@ -6,7 +6,7 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.ContainerClickRing;
 import com.aether.engine.internal.PlayerPacketObserver;
-import com.aether.engine.internal.ProtocolObserverAccess;
+import com.aether.engine.internal.SessionInternalAccess;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuScreen;
@@ -358,7 +358,7 @@ final class AetherEngineVerificationTest {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("duplex-test", 2, null, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
-            ingress.sessions().requireCapability(ProtocolObserverAccess.class).setPacketObserver(new PlayerPacketObserver() {
+            ingress.sessions().requireCapability(SessionInternalAccess.class).setPacketObserver(new PlayerPacketObserver() {
                 @Override
                 public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {
                     events.add("reset:" + wid);

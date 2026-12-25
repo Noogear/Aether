@@ -36,8 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Verifies {@link ManagedBlockService}, {@link ManagedBlockListener}, {@link AetherChunk} attachment
- * lifecycle, and {@link TempBlockWal} crash recovery.
+ * Verifies {@link ManagedBlockService}, {@link ManagedBlockListener}, {@code AetherChunk} attachment
+ * lifecycle, and {@link TempBlockJournal} crash recovery.
  */
 final class ManagedBlockServiceTest {
 
@@ -48,7 +48,7 @@ final class ManagedBlockServiceTest {
         AtomicReference<Block> stoneRef = new AtomicReference<>();
         World world = stubWorld(worldId, "world", stoneRef);
         Player player = stubPlayer(UUID.randomUUID(), world);
-        Path walFile = tempDir.resolve("temp-blocks.wal");
+        Path journalFile = tempDir.resolve("temp-blocks.bin");
         Plugin plugin = stubPlugin();
 
         Block stoneBlock = stubBlock(world, 10, 64, 20, Material.STONE, stateHolder, false);
@@ -59,9 +59,9 @@ final class ManagedBlockServiceTest {
         List<Runnable> scheduledExpiries = new ArrayList<>();
         ManagedBlockService.ChunkDispatch stubDispatch = stubDispatch(scheduledExpiries);
 
-        try (AetherWorldManager worlds = AetherWorldManager.forStandalone();
+        try (AetherWorldManager worlds = new AetherWorldManager();
              ManagedBlockService service = new ManagedBlockService(
-                     plugin, stubDispatch, worlds, null, walFile, ManagedBlockServiceTest::stubBlockData
+                     plugin, stubDispatch, worlds, null, journalFile, ManagedBlockServiceTest::stubBlockData
              )) {
             var reg = service.protect("chests", world, 10, 64, 20, (p, b) -> false);
             assertTrue(service.isProtected(worldId, 10, 64, 20));
@@ -98,7 +98,7 @@ final class ManagedBlockServiceTest {
             assertEquals("minecraft:packed_ice", stateHolder.get().getAsString());
             assertEquals(1, scheduledExpiries.size());
 
-            List<TempBlockWal.SavedBlock> saved = TempBlockWal.replay(walFile);
+            List<TempBlockJournal.SavedBlock> saved = TempBlockJournal.read(journalFile);
             assertEquals(1, saved.size());
             assertEquals("minecraft:stone", saved.getFirst().blockData());
 
@@ -123,24 +123,22 @@ final class ManagedBlockServiceTest {
         Block stoneBlock = stubBlock(world, 10, 64, 20, Material.STONE, stateHolder, false);
         stoneRef.set(stoneBlock);
         otherRef.set(stubBlock(otherWorld, 5, 60, 5, Material.NETHERRACK, otherState, false));
-        Path walFile = tempDir.resolve("temp-blocks.wal");
+        Path journalFile = tempDir.resolve("temp-blocks.bin");
         Plugin plugin = stubPlugin();
         ManagedBlockService.ChunkDispatch stubDispatch = stubDispatch(new ArrayList<>());
 
-        try (TempBlockWal seed = new TempBlockWal(walFile)) {
-            seed.compact(List.of(
-                    new TempBlockWal.SavedBlock(worldId, PackedPos.packBlock(10, 64, 20), "minecraft:stone"),
-                    new TempBlockWal.SavedBlock(otherWorldId, PackedPos.packBlock(5, 60, 5), "minecraft:netherrack")
-            ));
-        }
+        TempBlockJournal.write(journalFile, List.of(
+                new TempBlockJournal.SavedBlock(worldId, PackedPos.packBlock(10, 64, 20), "minecraft:stone"),
+                new TempBlockJournal.SavedBlock(otherWorldId, PackedPos.packBlock(5, 60, 5), "minecraft:netherrack")
+        ));
 
-        try (AetherWorldManager worlds = AetherWorldManager.forStandalone();
+        try (AetherWorldManager worlds = new AetherWorldManager();
              ManagedBlockService partial = new ManagedBlockService(
-                     plugin, stubDispatch, worlds, null, walFile, ManagedBlockServiceTest::stubBlockData
+                     plugin, stubDispatch, worlds, null, journalFile, ManagedBlockServiceTest::stubBlockData
              )) {
             assertEquals(0, partial.recoverFromDisk());
             assertEquals(2, partial.pendingRecoveryCount());
-            assertTrue(Files.exists(walFile));
+            assertTrue(Files.exists(journalFile));
 
             ManagedBlockListener listener = new ManagedBlockListener(partial);
             listener.onWorldLoad(new WorldLoadEvent(world));
@@ -148,15 +146,15 @@ final class ManagedBlockServiceTest {
             assertEquals("minecraft:stone", stateHolder.get().getAsString());
 
             partial.placeTemporary(stoneBlock, stubBlockData("minecraft:ice"), 0L);
-            assertEquals(2, TempBlockWal.replay(walFile).size());
+            assertEquals(2, TempBlockJournal.read(journalFile).size());
         }
 
-        List<TempBlockWal.SavedBlock> afterClose = TempBlockWal.replay(walFile);
+        List<TempBlockJournal.SavedBlock> afterClose = TempBlockJournal.read(journalFile);
         assertTrue(afterClose.stream().anyMatch(b -> b.worldId().equals(otherWorldId)));
 
-        try (AetherWorldManager worlds = AetherWorldManager.forStandalone();
+        try (AetherWorldManager worlds = new AetherWorldManager();
              ManagedBlockService finalRecovery = new ManagedBlockService(
-                     plugin, stubDispatch, worlds, null, walFile, ManagedBlockServiceTest::stubBlockData
+                     plugin, stubDispatch, worlds, null, journalFile, ManagedBlockServiceTest::stubBlockData
              )) {
             finalRecovery.recoverFromDisk();
             ManagedBlockListener listener = new ManagedBlockListener(finalRecovery);
@@ -165,7 +163,7 @@ final class ManagedBlockServiceTest {
             assertEquals(1, finalRecovery.pendingRecoveryCount());
             listener.onWorldLoad(new WorldLoadEvent(world));
             assertEquals(0, finalRecovery.pendingRecoveryCount());
-            assertFalse(Files.exists(walFile));
+            assertFalse(Files.exists(journalFile));
         }
     }
 

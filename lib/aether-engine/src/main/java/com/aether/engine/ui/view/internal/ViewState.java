@@ -151,10 +151,6 @@ public final class ViewState {
         return new PrevSnapshot(spec.menuId(), activeLayoutId, primary != null ? sources.pageOf(primary) : 1, spec.args(), vars);
     }
 
-    public ViewExecutionContext.Snapshot captureParamsSnapshot() {
-        return buildSnapshot();
-    }
-
     public void beginFrameSnapshot() {
         frameSnapshot = buildSnapshot();
     }

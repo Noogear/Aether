@@ -113,13 +113,9 @@ public final class PetPreviewController implements AutoCloseable {
             session.machine.prepareDisplay(primary);
             AetherSession playerSession = deps.sessions().findOrAttachSynthetic(uid);
             if (playerSession == null || retired) return 0;
-            AutoCloseable[] displaced = new AutoCloseable[1];
-            AutoCloseable installed = playerSession.update(deps.previewSlot(), prev -> {
-                displaced[0] = prev;
-                return session;
-            });
-            if (displaced[0] != null) closeSlot(displaced[0]);
-            if (retired || installed != session) return 0;
+            AutoCloseable displaced = playerSession.getAndSet(deps.previewSlot(), session);
+            if (displaced != null) closeSlot(displaced);
+            if (retired || playerSession.get(deps.previewSlot()) != session) return 0;
             if (!session.bind()) return 0;
             published = true;
             return count;
@@ -165,16 +161,7 @@ public final class PetPreviewController implements AutoCloseable {
 
     private boolean removeIfSame(UUID playerId, PreviewSession expected) {
         AetherSession s = deps.sessions().find(playerId);
-        if (s == null) return false;
-        boolean[] removed = new boolean[1];
-        s.update(deps.previewSlot(), cur -> {
-            if (cur == expected) {
-                removed[0] = true;
-                return null;
-            }
-            return cur;
-        });
-        return removed[0];
+        return s != null && s.remove(deps.previewSlot(), expected);
     }
 
     private static void closeSlot(AutoCloseable closeable) {

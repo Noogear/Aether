@@ -60,13 +60,11 @@ final class ExternalMountRegistry implements ExternalMountAccess {
         return () -> unregister(externalVehicleEntityId, binding);
     }
 
-    @Override
-    public boolean hasBindings() {
+    boolean hasBindings() {
         return !vehicles.isEmpty();
     }
 
-    @Override
-    public int[] realPassengersOf(int externalVehicleEntityId) {
+    int[] realPassengersOf(int externalVehicleEntityId) {
         VehicleEntry entry = vehicles.get(externalVehicleEntityId);
         return entry != null ? entry.realPassengers : EMPTY_INTS;
     }

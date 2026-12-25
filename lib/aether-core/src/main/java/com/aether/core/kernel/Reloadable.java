@@ -12,18 +12,18 @@ public interface Reloadable {
         return StageId.DOMAIN_CONTENT;
     }
 
-    /** Stage identifiers that must finish preparation and commit ahead of this participant. */
+    /** Stage identifiers that must finish preparation ahead of this stage (and commit before it). */
     default Set<StageId> dependsOn() {
         return Set.of();
     }
 
     /** Prepares a reload bound to {@code nextScope}, defaulting to {@link #prepareReload()}. */
-    default Prepared prepareReload(RevisionScope nextScope) throws Exception {
+    default Prepared prepareReload(ResourceScope nextScope) throws Exception {
         return prepareReload();
     }
 
     default Prepared prepareReload() throws Exception {
-        throw new UnsupportedOperationException(getClass().getName() + " must override prepareReload(RevisionScope)");
+        throw new UnsupportedOperationException(getClass().getName() + " must override prepareReload(ResourceScope)");
     }
 
     @FunctionalInterface

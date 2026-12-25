@@ -6,11 +6,9 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlNode;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.registry.AetherRegistry;
-import com.aether.core.registry.AssetKey;
 import org.jspecify.annotations.Nullable;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -36,13 +34,13 @@ public final class ActionParser {
             Map.entry("console", ActionParser::compileConsole),
             Map.entry("set", ActionParser::compileSet),
             Map.entry("toggle", ActionParser::compileToggle),
-            Map.entry("inc", (src, arg, s, p, d) -> rejectSource(src, "inc", s, p, d) ? null : ActionArgParsers.parseInc(arg, s, p, d)),
+            Map.entry("inc", (src, arg, s, p, d) -> ActionArgParsers.rejectSource(src, "inc", s, p, d) ? null : ActionArgParsers.parseInc(arg, s, p, d)),
             Map.entry("delay", ActionParser::compileDelay),
             Map.entry("return", ActionParser::compileReturn),
             Map.entry("message", ActionParser::compileMessage),
             Map.entry("actionbar", ActionParser::compileActionBar),
-            Map.entry("title", (src, arg, s, p, d) -> rejectSource(src, "title", s, p, d) ? null : ActionArgParsers.parseTitle(arg, s, p, d)),
-            Map.entry("sound", (src, arg, s, p, d) -> rejectSource(src, "sound", s, p, d) ? null : ActionArgParsers.parseSound(arg, s, p, d))
+            Map.entry("title", (src, arg, s, p, d) -> ActionArgParsers.rejectSource(src, "title", s, p, d) ? null : ActionArgParsers.parseTitle(arg, s, p, d)),
+            Map.entry("sound", (src, arg, s, p, d) -> ActionArgParsers.rejectSource(src, "sound", s, p, d) ? null : ActionArgParsers.parseSound(arg, s, p, d))
     );
 
     private static final ActionParser CORE = new ActionParser(CORE_VERBS, null);
@@ -88,13 +86,6 @@ public final class ActionParser {
     public YamlCodec<ConditionExpr> conditionCodec() { return conditionCodec; }
     public YamlCodec<ActionNode> nodeCodec() { return nodeCodec; }
     public YamlCodec<ActionProgram> programCodec() { return programCodec; }
-
-    public static @Nullable AssetKey parseSoundKeyOrNull(String raw) { return ActionArgParsers.parseSoundKeyOrNull(raw); }
-    public static String sanitizeCmd(String raw) { return ActionArgParsers.sanitizeCmd(raw); }
-    public static float parseFloat(String raw, float fallback) { return ActionArgParsers.parseFloat(raw, fallback); }
-    public static List<String> splitChar(String s, char delim) { return ActionArgParsers.splitChar(s, delim); }
-    public static List<String> splitWhitespace(String s) { return ActionArgParsers.splitWhitespace(s); }
-    public static int indexOfWhitespace(String s, int from) { return ActionArgParsers.indexOfWhitespace(s, from); }
 
     private @Nullable ActionNode decodeNode(YamlNode node, ConfigDiagnostics diag) {
         return switch (node) {
@@ -158,7 +149,7 @@ public final class ActionParser {
             if (program == null) {
                 continue;
             }
-            for (String segment : splitChar(entry.getKey(), ',')) {
+            for (String segment : ActionArgParsers.splitChar(entry.getKey(), ',')) {
                 String caseKey = segment.strip();
                 if (caseKey.isEmpty()) {
                     diag.error(entry.getValue().span(), entry.getValue().path(), "Empty case key in when/switch");
@@ -195,30 +186,24 @@ public final class ActionParser {
     }
 
     private static @Nullable ActionNode compilePlayer(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        if (rejectSource(src, "player", s, p, d) || requireArg(arg, "player", s, p, d)) {
-            return null;
-        }
+        if (ActionArgParsers.rejectSource(src, "player", s, p, d) || requireArg(arg, "player", s, p, d)) return null;
         return new ActionNode.PlayerCmd(CompiledText.compile(arg));
     }
 
     private static @Nullable ActionNode compileConsole(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        if (rejectSource(src, "console", s, p, d) || requireArg(arg, "console", s, p, d)) {
-            return null;
-        }
+        if (ActionArgParsers.rejectSource(src, "console", s, p, d) || requireArg(arg, "console", s, p, d)) return null;
         return new ActionNode.ConsoleCmd(CompiledText.compile(arg));
     }
 
     private static @Nullable ActionNode compileSet(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        if (rejectSource(src, "set", s, p, d) || requireArg(arg, "set", s, p, d)) {
-            return null;
-        }
-        int sp = indexOfWhitespace(arg, 0);
+        if (ActionArgParsers.rejectSource(src, "set", s, p, d) || requireArg(arg, "set", s, p, d)) return null;
+        int sp = ActionArgParsers.indexOfWhitespace(arg, 0);
         String key = sp < 0 ? arg : arg.substring(0, sp);
         String val = sp < 0 ? "" : arg.substring(sp + 1).strip();
         if (val.startsWith("math(") && val.endsWith(")")) {
             String inner = val.substring(5, val.length() - 1).strip();
             try {
-                return new ActionNode.SetVar(key, CompiledText.compile(val), CompiledMathExpr.compileSafe(inner));
+                return new ActionNode.SetVar(key, CompiledText.empty(), CompiledMathExpr.compileSafe(inner));
             } catch (IllegalArgumentException ex) {
                 d.error(s, p, "Invalid math expression in set: " + ex.getMessage());
                 return null;
@@ -228,10 +213,8 @@ public final class ActionParser {
     }
 
     private static @Nullable ActionNode compileToggle(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        if (rejectSource(src, "toggle", s, p, d) || requireArg(arg, "toggle", s, p, d)) {
-            return null;
-        }
-        if (indexOfWhitespace(arg, 0) >= 0) {
+        if (ActionArgParsers.rejectSource(src, "toggle", s, p, d) || requireArg(arg, "toggle", s, p, d)) return null;
+        if (ActionArgParsers.indexOfWhitespace(arg, 0) >= 0) {
             d.error(s, p, "toggle expects a single variable key");
             return null;
         }
@@ -239,25 +222,13 @@ public final class ActionParser {
     }
 
     private static @Nullable ActionNode compileDelay(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        if (rejectSource(src, "delay", s, p, d) || requireArg(arg, "delay", s, p, d)) {
-            return null;
-        }
-        if (!ConditionExpr.isStrictInteger(arg)) {
-            d.error(s, p, "delay expects tick integer, got '" + arg + "'");
-            return null;
-        }
-        long ticks = Long.parseLong(arg);
-        if (ticks < 1L || ticks > 200L) {
-            d.error(s, p, "delay ticks must be in [1, 200], got " + ticks);
-            return null;
-        }
-        return new ActionNode.Delay(ticks);
+        if (ActionArgParsers.rejectSource(src, "delay", s, p, d) || requireArg(arg, "delay", s, p, d)) return null;
+        Integer ticks = ActionArgParsers.parseIntInRange(arg, 1, 200, "delay ticks", s, p, d);
+        return ticks == null ? null : new ActionNode.Delay(ticks);
     }
 
     private static @Nullable ActionNode compileReturn(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        if (rejectSource(src, "return", s, p, d)) {
-            return null;
-        }
+        if (ActionArgParsers.rejectSource(src, "return", s, p, d)) return null;
         if (!arg.isEmpty()) {
             d.error(s, p, "return takes no arguments");
             return null;
@@ -266,19 +237,11 @@ public final class ActionParser {
     }
 
     private static @Nullable ActionNode compileMessage(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        return rejectSource(src, "message", s, p, d) ? null : new ActionNode.Message(CompiledText.compile(arg));
+        return ActionArgParsers.rejectSource(src, "message", s, p, d) ? null : new ActionNode.Message(CompiledText.compile(arg));
     }
 
     private static @Nullable ActionNode compileActionBar(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
-        return rejectSource(src, "actionbar", s, p, d) ? null : new ActionNode.ActionBar(CompiledText.compile(arg));
-    }
-
-    private static boolean rejectSource(@Nullable String src, String verb, SourceSpan s, String p, ConfigDiagnostics d) {
-        if (src == null) {
-            return false;
-        }
-        d.error(s, p, "Action '" + verb + "' does not support '@" + src + "' source qualifier");
-        return true;
+        return ActionArgParsers.rejectSource(src, "actionbar", s, p, d) ? null : new ActionNode.ActionBar(CompiledText.compile(arg));
     }
 
     private static boolean requireArg(String arg, String verb, SourceSpan s, String p, ConfigDiagnostics d) {

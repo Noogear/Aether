@@ -8,7 +8,6 @@ import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.ChunkColumnProbe;
-import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.managedblock.ManagedBlockService;
 import net.kyori.adventure.key.Key;
@@ -129,7 +128,7 @@ public final class SafeTeleportService {
 
     static boolean isUnsafeFloorName(String name) { return SafeFloorProbe.isUnsafeFloorName(name); }
 
-    public Registration registerEvents(Plugin owner, PlayerSpatialService spatial) {
+    public Registration registerEvents(Plugin owner) {
         Listener listener = new Listener() {
             @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
             public void damage(EntityDamageEvent event) {
@@ -150,10 +149,6 @@ public final class SafeTeleportService {
         owner.getServer().getPluginManager().registerEvents(listener, owner);
         return () -> {
             HandlerList.unregisterAll(listener);
-            for (AetherSession session : sessions.onlineSnapshot()) {
-                TeleportState removed = session.remove(stateKey);
-                if (removed != null) detachState(removed);
-            }
             sessions.keys().unregister(stateKey);
         };
     }

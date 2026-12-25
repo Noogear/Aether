@@ -6,7 +6,6 @@ import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.PlayerPacketObserver;
-import com.aether.engine.internal.ProtocolObserverAccess;
 import com.aether.engine.internal.SessionInternalAccess;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -32,10 +31,8 @@ import java.util.function.Consumer;
 @ThreadSafe
 public final class PlayerSpatialService implements AutoCloseable {
 
-    private final ProtocolPipeline pipeline;
     private final SessionRegistry sessions;
     private final SessionInternalAccess sessionInternal;
-    private final ProtocolObserverAccess observerAccess;
     private final ShardedEventLoopGroup loops;
     private final SessionKey<PlayerSpatialRecord> spatialKey;
     private final PlayerChunkIndex chunkIndex = new PlayerChunkIndex();
@@ -46,23 +43,18 @@ public final class PlayerSpatialService implements AutoCloseable {
     private final SpatialTrackAccess internalAccess;
 
     public PlayerSpatialService(ProtocolPipeline pipeline) {
-        this.pipeline = Objects.requireNonNull(pipeline, "pipeline");
+        Objects.requireNonNull(pipeline, "pipeline");
         this.sessions = pipeline.sessions();
         this.sessionInternal = sessions.requireCapability(SessionInternalAccess.class);
-        this.observerAccess = sessions.requireCapability(ProtocolObserverAccess.class);
         this.loops = pipeline.eventLoops();
         this.spatialKey = sessions.keys().register("aether:spatial_record", null, this::detachRecord, false);
         this.internalAccess = new SpatialTrackBridge(this, sessions, spatialKey, chunkIndex, internalObservers, nettyObserver, loops);
         sessions.bindCapability(SpatialTrackAccess.class, this.internalAccess);
-        observerAccess.setPacketObserver(this.nettyObserver);
+        sessionInternal.setPacketObserver(this.nettyObserver);
     }
 
     public SessionRegistry sessions() {
         return sessions;
-    }
-
-    public ProtocolPipeline pipeline() {
-        return pipeline;
     }
 
     @HotPath
@@ -144,7 +136,7 @@ public final class PlayerSpatialService implements AutoCloseable {
 
     @Override
     public void close() {
-        observerAccess.setPacketObserver(null);
+        sessionInternal.setPacketObserver(null);
         sessions.unbindCapability(SpatialTrackAccess.class, internalAccess);
         publicListeners.clear();
         scaleObservers.clear();
@@ -192,11 +184,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         PlayerSpatialRecord rec = session.get(spatialKey);
         if (rec == null) {
             PlayerSpatialRecord created = new PlayerSpatialRecord(playerId, player, conn, worldId);
-            rec = session.update(spatialKey, cur -> cur != null ? cur : created);
-        }
-        if (rec == null) {
-            rec = new PlayerSpatialRecord(playerId, player, conn, worldId);
-            session.set(spatialKey, rec);
+            rec = Objects.requireNonNull(session.update(spatialKey, cur -> cur != null ? cur : created));
         }
         if (player != null) rec.player = player;
         if (conn != null) rec.connection = conn;

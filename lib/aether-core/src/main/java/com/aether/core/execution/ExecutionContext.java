@@ -17,12 +17,6 @@ public final class ExecutionContext {
 
     private static final Object[] EMPTY_SLOTS = new Object[0];
 
-    /** Bridges external event cancellation flags directly into an {@link ExecutionContext}. */
-    public interface Cancellable {
-        boolean isCancelled();
-        void setCancelled(boolean cancelled);
-    }
-
     /** Fallback parameter resolver consulted when a key is not backed by a schema slot. */
     @FunctionalInterface
     public interface ParamResolver {
@@ -36,12 +30,8 @@ public final class ExecutionContext {
 
         default double resolveNumberOrNaN(PlaceholderToken token) {
             String raw = resolve(token);
-            if (raw == null) {
-                raw = token.defaultValue();
-            }
-            if (raw == null || raw.isBlank()) {
-                return Double.NaN;
-            }
+            if (raw == null) raw = token.defaultValue();
+            if (raw == null || raw.isBlank()) return Double.NaN;
             Double parsed = ConditionExpr.parseFiniteDouble(raw.strip());
             return parsed != null ? parsed : Double.NaN;
         }
@@ -50,7 +40,6 @@ public final class ExecutionContext {
     private final ContextSchema schema;
     private final Object[] slots;
     private final @Nullable ExecutionContext parent;
-    private @Nullable Cancellable eventCancel;
     private boolean cancelled;
     private @Nullable Map<String, Object> vars;
     private @Nullable ParamResolver fallbackParams;
@@ -76,28 +65,15 @@ public final class ExecutionContext {
         return new ExecutionContext(schema, this);
     }
 
-    public ContextSchema schema() {
-        return schema;
-    }
-
     @SuppressWarnings("unchecked")
     public <T> @Nullable T get(ContextKey<T> key) {
         Objects.requireNonNull(key, "key");
-        int idx = key.slot;
-        if (idx < slots.length) {
-            Object local = slots[idx];
-            if (local != null) {
-                return (T) local;
-            }
-        }
-        return parent != null ? parent.get(key) : null;
+        return (T) readSlot(key.slot);
     }
 
     public <T> T require(ContextKey<T> key) {
         T found = get(key);
-        if (found == null) {
-            throw new NoSuchElementException("Missing ExecutionContext key: " + key.id);
-        }
+        if (found == null) throw new NoSuchElementException("Missing ExecutionContext key: " + key.id);
         return found;
     }
 
@@ -107,11 +83,6 @@ public final class ExecutionContext {
             throw new IllegalArgumentException("ContextKey does not belong to schema: " + key.id);
         }
         slots[key.slot] = value;
-    }
-
-    public ExecutionContext withCancellable(@Nullable Cancellable cancellable) {
-        this.eventCancel = cancellable;
-        return this;
     }
 
     public ExecutionContext withFallbackParams(@Nullable ParamResolver resolver) {
@@ -130,20 +101,11 @@ public final class ExecutionContext {
     }
 
     public boolean isCancelled() {
-        if (cancelled) {
-            return true;
-        }
-        if (eventCancel != null && eventCancel.isCancelled()) {
-            return true;
-        }
-        return parent != null && parent.isCancelled();
+        return cancelled || (parent != null && parent.isCancelled());
     }
 
     public void cancel() {
         this.cancelled = true;
-        if (eventCancel != null) {
-            eventCancel.setCancelled(true);
-        }
     }
 
     public boolean hasLocalVars() {
@@ -152,9 +114,7 @@ public final class ExecutionContext {
 
     public @Nullable Object getVar(String key) {
         Objects.requireNonNull(key, "key");
-        if (vars != null && vars.containsKey(key)) {
-            return vars.get(key);
-        }
+        if (vars != null && vars.containsKey(key)) return vars.get(key);
         return parent != null ? parent.getVar(key) : null;
     }
 
@@ -165,9 +125,7 @@ public final class ExecutionContext {
 
     public void setVar(String key, @Nullable Object value) {
         Objects.requireNonNull(key, "key");
-        if (vars == null) {
-            vars = new LinkedHashMap<>(4);
-        }
+        if (vars == null) vars = new LinkedHashMap<>(4);
         vars.put(key, value);
     }
 
@@ -176,15 +134,11 @@ public final class ExecutionContext {
         int dot = key.indexOf('.');
         if (dot > 0 && dot < key.length() - 1) {
             String resolved = resolveNamespacedParam(key, dot);
-            if (resolved != null) {
-                return resolved;
-            }
+            if (resolved != null) return resolved;
         }
         if (fallbackParams != null) {
             String resolved = fallbackParams.resolve(key);
-            if (resolved != null) {
-                return resolved;
-            }
+            if (resolved != null) return resolved;
         }
         return parent != null ? parent.resolveParam(key) : null;
     }
@@ -194,15 +148,11 @@ public final class ExecutionContext {
     ) {
         if (ns != null && suffix != null) {
             String resolved = resolveSplitParam(ns, qualifier, suffix);
-            if (resolved != null) {
-                return resolved;
-            }
+            if (resolved != null) return resolved;
         }
         if (fallbackParams != null) {
             String resolved = fallbackParams.resolve(key);
-            if (resolved != null) {
-                return resolved;
-            }
+            if (resolved != null) return resolved;
         }
         return parent != null ? parent.resolveParam(key, ns, qualifier, suffix) : null;
     }
@@ -219,43 +169,33 @@ public final class ExecutionContext {
     private @Nullable String resolveSplitParam(String ns, @Nullable String qualifier, String suffix) {
         if ("var".equals(ns)) {
             String local = getVarString(suffix);
-            if (local != null) {
-                return local;
-            }
+            if (local != null) return local;
         }
-        ContextKey<?> schemaKey = schema.byNamespace(ns);
-        return schemaKey != null ? resolveSlotField(schemaKey, suffix, qualifier) : null;
+        ContextSchema.NamespaceBinding binding = schema.binding(ns);
+        return binding != null ? resolveBinding(binding, suffix, qualifier) : null;
     }
 
     public String resolvePlaceholder(PlaceholderToken token) {
         PlaceholderResolver resolver = activePlaceholders();
         if (resolver != null) {
             String value = resolver.resolve(token);
-            if (value != null) {
-                return value;
-            }
+            if (value != null) return value;
         }
         return token.fallback();
     }
 
     public double resolvePlaceholderNumberOrNaN(PlaceholderToken token) {
         PlaceholderResolver resolver = activePlaceholders();
-        if (resolver != null) {
-            return resolver.resolveNumberOrNaN(token);
-        }
+        if (resolver != null) return resolver.resolveNumberOrNaN(token);
         String def = token.defaultValue();
-        if (def == null || def.isBlank()) {
-            return Double.NaN;
-        }
+        if (def == null || def.isBlank()) return Double.NaN;
         Double parsed = ConditionExpr.parseFiniteDouble(def.strip());
         return parsed != null ? parsed : Double.NaN;
     }
 
     public boolean hasPermission(String node) {
         String trimmed = node.strip();
-        if (trimmed.isEmpty()) {
-            return true;
-        }
+        if (trimmed.isEmpty()) return true;
         Predicate<String> checker = activePermissions();
         return checker != null && checker.test(trimmed);
     }
@@ -264,31 +204,29 @@ public final class ExecutionContext {
         return text.evaluate(this);
     }
 
-    public ParamResolver asParamResolver() {
-        return this::resolveParam;
+    private @Nullable Object readSlot(int idx) {
+        if (idx < slots.length) {
+            Object local = slots[idx];
+            if (local != null) return local;
+        }
+        return parent != null ? parent.readSlot(idx) : null;
     }
 
     @SuppressWarnings("unchecked")
-    private <T> @Nullable String resolveSlotField(ContextKey<T> key, String suffix, @Nullable String qualifier) {
-        ChainResolver<T> resolver = key.chainResolver;
-        if (resolver == null) {
-            return null;
-        }
-        T target = get(key);
+    private @Nullable String resolveBinding(
+            ContextSchema.NamespaceBinding binding, String suffix, @Nullable String qualifier
+    ) {
+        ChainResolver<Object> resolver = (ChainResolver<Object>) binding.resolver();
+        if (resolver == null) return null;
+        Object target = readSlot(binding.slot());
         return target != null ? resolver.resolve(target, suffix, qualifier) : null;
     }
 
     private @Nullable PlaceholderResolver activePlaceholders() {
-        if (placeholderResolver != null) {
-            return placeholderResolver;
-        }
-        return parent != null ? parent.activePlaceholders() : null;
+        return placeholderResolver != null ? placeholderResolver : (parent != null ? parent.activePlaceholders() : null);
     }
 
     private @Nullable Predicate<String> activePermissions() {
-        if (permissionChecker != null) {
-            return permissionChecker;
-        }
-        return parent != null ? parent.activePermissions() : null;
+        return permissionChecker != null ? permissionChecker : (parent != null ? parent.activePermissions() : null);
     }
 }

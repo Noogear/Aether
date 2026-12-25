@@ -263,20 +263,6 @@ final class PetLifecycleListener implements Listener {
         manager.spawnForPlayerIfAllowed(player, data);
     }
 
-    void clearState() {}
-
-    void handleQuit(UUID uid) {
-        manager.previewController().clearPreview(uid);
-        PetSessionState st = manager.findSessionState(uid);
-        if (st != null) {
-            st.combatCheck.set(null);
-            st.checkingPermissions.set(null);
-            st.respawning.set(null);
-        }
-        manager.visibilityPolicy().forgetPlayer(uid);
-        manager.despawnPet(uid);
-    }
-
     void notifyDespawn(ActivePetImpl pet) {
         var owner = Bukkit.getPlayer(pet.ownerUuid());
         var scheduler = manager.plugin().scheduler();

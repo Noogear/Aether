@@ -13,6 +13,7 @@ dependencies {
     testImplementation(libs.paper.api)
     testImplementation(libs.caffeine)
     testImplementation(libs.fastutil)
+    testRuntimeOnly(libs.concurrentutil)
     testRuntimeOnly(libs.hikaricp)
     testRuntimeOnly(libs.sqlite.jdbc)
 }

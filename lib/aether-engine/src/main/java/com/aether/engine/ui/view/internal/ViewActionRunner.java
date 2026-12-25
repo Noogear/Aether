@@ -1,8 +1,8 @@
 package com.aether.engine.ui.view.internal;
 
+import com.aether.core.execution.ActionArgParsers;
 import com.aether.core.execution.ActionNode;
 import com.aether.core.execution.ActionOutcome;
-import com.aether.core.execution.ActionParser;
 import com.aether.core.execution.ActionProgram;
 import com.aether.core.execution.ActionRuntime;
 import com.aether.core.execution.CompiledText;
@@ -78,7 +78,7 @@ public final class ViewActionRunner {
 
         @Override
         public void runPlayerCommand(ExecutionContext ctx, CompiledText command) {
-            String resolved = ActionParser.sanitizeCmd(evalPlain(command, ctx));
+            String resolved = ActionArgParsers.sanitizeCmd(evalPlain(command, ctx));
             if (resolved.isEmpty()) {
                 return;
             }
@@ -108,7 +108,7 @@ public final class ViewActionRunner {
 
         @Override
         public void runConsoleCommand(ExecutionContext ctx, CompiledText command) {
-            bridge.runConsoleCommand(ActionParser.sanitizeCmd(evalPlain(command, ctx)));
+            bridge.runConsoleCommand(ActionArgParsers.sanitizeCmd(evalPlain(command, ctx)));
         }
 
         @Override
@@ -135,15 +135,15 @@ public final class ViewActionRunner {
         public void playSound(ExecutionContext ctx, ActionNode.Sound sound) {
             AssetKey assetKey = sound.staticKey();
             if (assetKey == null) {
-                assetKey = ActionParser.parseSoundKeyOrNull(evalPlain(sound.keyExpr(), ctx));
+                assetKey = ActionArgParsers.parseSoundKeyOrNull(evalPlain(sound.keyExpr(), ctx));
                 if (assetKey == null) {
                     return;
                 }
             }
             float vol = sound.volumeExpr().isStatic() ? sound.staticVolume()
-                    : ActionParser.parseFloat(evalPlain(sound.volumeExpr(), ctx), 1.0F);
+                    : ActionArgParsers.parseFloat(evalPlain(sound.volumeExpr(), ctx), 1.0F);
             float pitch = sound.pitchExpr().isStatic() ? sound.staticPitch()
-                    : ActionParser.parseFloat(evalPlain(sound.pitchExpr(), ctx), 1.0F);
+                    : ActionArgParsers.parseFloat(evalPlain(sound.pitchExpr(), ctx), 1.0F);
             bridge.playSound(viewState.viewer(), Key.key(assetKey.namespace(), assetKey.path()), vol, pitch);
         }
 
@@ -387,9 +387,7 @@ public final class ViewActionRunner {
         }
 
         private String evalPlain(CompiledText text, ExecutionContext ctx) {
-            TextParams params = ViewExecutionContext.asTextParams(ctx);
-            return text.cachedAttachment(CompiledRichText::compile)
-                    .renderPlain(viewState.services().placeholders(), viewState.viewer(), viewState.viewer(), params);
+            return ctx.eval(text);
         }
 
         private Component evalComp(CompiledText text, ExecutionContext ctx) {

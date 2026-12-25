@@ -11,10 +11,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
@@ -27,11 +24,9 @@ public abstract class AetherPlugin extends JavaPlugin {
     private @Nullable ComponentContainer container;
     private @Nullable AetherScheduler scheduler;
 
-    protected void onPluginLoad() {}
-
     protected void onBeforeContainerStart(ComponentContainer container) {}
 
-    protected List<AetherModule> modules() {
+    protected List<Class<?>> requiredServices() {
         return List.of();
     }
 
@@ -111,11 +106,6 @@ public abstract class AetherPlugin extends JavaPlugin {
     }
 
     @Override
-    public final void onLoad() {
-        onPluginLoad();
-    }
-
-    @Override
     public final void onEnable() {
         AetherServiceHub shared = AetherServiceHub.shared();
         ComponentContainer created = (shared != null && shared.hostPlugin() != this)
@@ -127,7 +117,7 @@ public abstract class AetherPlugin extends JavaPlugin {
         created.register(AetherScheduler.class, this.scheduler);
         try {
             onBeforeContainerStart(created);
-            installModules(created, modules());
+            verifyRequiredServices(created);
             List<Object> declared = components();
             created.start(declared);
             for (Object component : declared) {
@@ -155,23 +145,13 @@ public abstract class AetherPlugin extends JavaPlugin {
         }
     }
 
-    private void installModules(ComponentContainer target, List<AetherModule> declared) {
-        if (declared.isEmpty()) {
-            return;
-        }
-        List<AetherModule> ordered = new ArrayList<>(declared);
-        ordered.sort(Comparator.comparingInt(AetherModule::priority));
-        for (AetherModule module : ordered) {
-            Objects.requireNonNull(module, "module");
-            for (Class<?> required : module.requiredServices()) {
-                if (target.find(required) == null) {
-                    throw new IllegalStateException(
-                            "Module '" + module.moduleId() + "' in " + getName()
-                                    + " requires missing service: " + required.getName()
-                    );
-                }
+    private void verifyRequiredServices(ComponentContainer target) {
+        for (Class<?> required : requiredServices()) {
+            if (target.find(required) == null) {
+                throw new IllegalStateException(
+                        "Plugin " + getName() + " requires missing service: " + required.getName()
+                );
             }
-            module.install(target);
         }
     }
 

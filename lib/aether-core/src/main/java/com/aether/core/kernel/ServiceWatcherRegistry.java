@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -13,7 +14,7 @@ import java.util.function.Function;
 /** Package-private watcher registry backing {@link ComponentContainer#watchService}. */
 final class ServiceWatcherRegistry {
 
-    private final Map<Class<?>, ConcurrentHashMap<Object, ServiceWatcher<?>>> watchers = new ConcurrentHashMap<>();
+    private final Map<Class<?>, Set<ServiceWatcher<?>>> watchers = new ConcurrentHashMap<>();
 
     <T> ResourceScope.Registration watch(
             Class<T> type,
@@ -21,46 +22,41 @@ final class ServiceWatcherRegistry {
             Map<Class<?>, Object> services
     ) {
         ServiceWatcher<T> watcher = new ServiceWatcher<>(type, binder);
-        Object token = new Object();
-        watchers.computeIfAbsent(type, _ -> new ConcurrentHashMap<>()).put(token, watcher);
+        watchers.computeIfAbsent(type, _ -> ConcurrentHashMap.newKeySet()).add(watcher);
         Object existing = services.get(type);
         if (existing != null) {
             watcher.attach(existing, services);
         }
         return () -> {
-            ConcurrentHashMap<Object, ServiceWatcher<?>> map = watchers.get(type);
-            if (map != null) {
-                map.remove(token, watcher);
+            Set<ServiceWatcher<?>> set = watchers.get(type);
+            if (set != null) {
+                set.remove(watcher);
             }
             watcher.close();
         };
     }
 
     void notifyAttached(Class<?> type, Object instance, Map<Class<?>, Object> services) {
-        ConcurrentHashMap<Object, ServiceWatcher<?>> map = watchers.get(type);
-        if (map == null || map.isEmpty()) {
-            return;
-        }
-        for (ServiceWatcher<?> watcher : map.values()) {
+        Set<ServiceWatcher<?>> set = watchers.get(type);
+        if (set == null || set.isEmpty()) return;
+        for (ServiceWatcher<?> watcher : set) {
             watcher.attach(instance, services);
         }
     }
 
     void notifyDetached(Class<?> type, Object instance) {
-        ConcurrentHashMap<Object, ServiceWatcher<?>> map = watchers.get(type);
-        if (map == null || map.isEmpty()) {
-            return;
-        }
-        for (ServiceWatcher<?> watcher : map.values()) {
+        Set<ServiceWatcher<?>> set = watchers.get(type);
+        if (set == null || set.isEmpty()) return;
+        for (ServiceWatcher<?> watcher : set) {
             watcher.detach(instance);
         }
     }
 
     void closeAll() {
         List<ServiceWatcher<?>> toClose = new ArrayList<>();
-        for (ConcurrentHashMap<Object, ServiceWatcher<?>> map : watchers.values()) {
-            toClose.addAll(map.values());
-            map.clear();
+        for (Set<ServiceWatcher<?>> set : watchers.values()) {
+            toClose.addAll(set);
+            set.clear();
         }
         watchers.clear();
         for (int i = toClose.size() - 1; i >= 0; i--) {
@@ -82,17 +78,11 @@ final class ServiceWatcherRegistry {
         }
 
         void attach(Object instance, Map<Class<?>, Object> services) {
-            if (closed.get() || services.get(type) != instance) {
-                return;
-            }
+            if (closed.get() || services.get(type) != instance) return;
             ActiveBinding current = active.get();
-            if (current != null && current.instance() == instance) {
-                return;
-            }
+            if (current != null && current.instance() == instance) return;
             ResourceScope.Registration reg = binder.apply(type.cast(instance));
-            if (reg == null) {
-                return;
-            }
+            if (reg == null) return;
             ActiveBinding next = new ActiveBinding(instance, reg);
             if (!active.compareAndSet(null, next)) {
                 reg.close();
@@ -112,9 +102,7 @@ final class ServiceWatcherRegistry {
 
         @Override
         public void close() {
-            if (!closed.compareAndSet(false, true)) {
-                return;
-            }
+            if (!closed.compareAndSet(false, true)) return;
             ActiveBinding prev = active.getAndSet(null);
             if (prev != null) {
                 prev.registration().close();

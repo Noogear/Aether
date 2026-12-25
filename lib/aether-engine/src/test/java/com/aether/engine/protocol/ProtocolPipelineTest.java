@@ -1,0 +1,143 @@
+package com.aether.engine.protocol;
+
+import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.engine.internal.ContainerClickRing;
+import com.aether.engine.internal.ExternalMountAccess;
+import com.aether.engine.session.SessionRegistry;
+import io.netty.channel.ChannelDuplexHandler;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.embedded.EmbeddedChannel;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
+import net.minecraft.SharedConstants;
+import net.minecraft.network.HandlerNames;
+import net.minecraft.network.HashedStack;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundBundlePacket;
+import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
+import net.minecraft.network.protocol.game.ServerboundAttackPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Verifies {@link PacketTags}, zero-copy bundle passthrough and rewriting, pipeline ordering
+ * warnings, and single-instance {@link ContainerClickRing} binding across entity-thread seeding.
+ */
+final class ProtocolPipelineTest {
+
+    @BeforeAll
+    static void bootstrapRegistries() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test
+    void packetTagsClassifiesSubclassesAndUnknownPackets() {
+        assertEquals(PacketTags.IN_MOVE, PacketTags.tagOf(ServerboundMovePlayerPacket.Pos.class));
+        assertEquals(PacketTags.IN_MOVE, PacketTags.tagOf(ServerboundMovePlayerPacket.Rot.class));
+        assertEquals(PacketTags.IN_MOVE, PacketTags.tagOf(ServerboundMovePlayerPacket.PosRot.class));
+        assertEquals(PacketTags.IN_ATTACK, PacketTags.tagOf(ServerboundAttackPacket.class));
+        assertEquals(PacketTags.OUT_BUNDLE, PacketTags.tagOf(ClientboundBundlePacket.class));
+        assertEquals(PacketTags.NONE, PacketTags.tagOf(ClientboundSetTitlesAnimationPacket.class));
+        assertTrue(PacketTags.hasInbound(ServerboundMovePlayerPacket.Pos.class));
+        assertFalse(PacketTags.hasOutbound(ServerboundMovePlayerPacket.Pos.class));
+        assertTrue(PacketTags.hasOutbound(ClientboundBundlePacket.class));
+        assertFalse(PacketTags.hasInbound(ClientboundSetTitlesAnimationPacket.class));
+    }
+
+    @Test
+    void preservesUntouchedBundleIdentityRewritesMatchingAndWarnsOnMisplacedHandler() {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pipe-test", 1, null, ex -> {
+            throw new AssertionError(ex);
+        }); SessionRegistry sessions = SessionRegistry.forStandalone();
+             ProtocolPipeline pipeline = new ProtocolPipeline(loops, sessions)) {
+            EmbeddedChannel channel = new EmbeddedChannel();
+            try {
+                channel.pipeline().addLast("packetevents", new ChannelDuplexHandler());
+                channel.pipeline().addLast(ProtocolPipeline.HANDLER_NAME,
+                        pipeline.createDuplexHandler(playerId, null, worldId));
+                assertTrue(pipeline.hasPipelineOrderWarning());
+
+                ClientboundBundlePacket untouched = new ClientboundBundlePacket(
+                        List.of(new ClientboundSetTitlesAnimationPacket(1, 2, 3))
+                );
+                channel.writeOutbound(untouched);
+                assertSame(untouched, channel.readOutbound());
+
+                int vehicleId = 55;
+                int virtualId = 0x2000_0055;
+                pipeline.externalMounts().register(vehicleId, new ExternalMountAccess.Binding() {
+                    @Override public int[] allPassengerIds() { return new int[]{virtualId}; }
+                    @Override public int[] passengersFor(@Nullable UUID viewerId) { return new int[]{virtualId}; }
+                });
+                ClientboundAddEntityPacket add = new ClientboundAddEntityPacket(
+                        vehicleId, UUID.randomUUID(), 0.0, 64.0, 0.0, 0.0F, 0.0F,
+                        EntityTypes.PLAYER, 0, Vec3.ZERO, 0.0F
+                );
+                ClientboundBundlePacket bundle = new ClientboundBundlePacket(List.of(add));
+                channel.writeOutbound(bundle);
+                assertSame(bundle, channel.readOutbound());
+                ClientboundSetPassengersPacket replay = assertInstanceOf(ClientboundSetPassengersPacket.class, channel.readOutbound());
+                assertArrayEquals(new int[]{virtualId}, replay.getPassengers());
+
+                ClientboundSetPassengersPacket vanilla = ExternalMountRegistry.encodePassengersPacket(vehicleId, new int[]{9});
+                ClientboundBundlePacket withPax = new ClientboundBundlePacket(List.of(vanilla));
+                channel.writeOutbound(withPax);
+                ClientboundBundlePacket rewritten = assertInstanceOf(ClientboundBundlePacket.class, channel.readOutbound());
+                assertNotSame(withPax, rewritten);
+            } finally {
+                channel.finishAndReleaseAll();
+            }
+        }
+    }
+
+    @Test
+    void channelClickRingReceivesClicksAfterEntityThreadSeedingWithAttachedSession() {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ring-test", 1, null, ex -> {
+            throw new AssertionError(ex);
+        }); SessionRegistry sessions = SessionRegistry.forStandalone();
+             ProtocolPipeline pipeline = new ProtocolPipeline(loops, sessions)) {
+            sessions.attachSynthetic(playerId, worldId);
+            ProtocolDuplexHandler handler = (ProtocolDuplexHandler) pipeline.createDuplexHandler(playerId, null, worldId);
+            EmbeddedChannel channel = new EmbeddedChannel();
+            channel.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter() {
+                @Override public void channelRead(ChannelHandlerContext ctx, Object msg) {}
+            });
+            channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, ProtocolPipeline.HANDLER_NAME, handler);
+            try {
+                ContainerClickRing bound = channel.attr(ContainerClickRing.CHANNEL_KEY).get();
+                handler.seedFromEntityThread(playerId, null, worldId, 1.0, 64.0, 2.0, 0.0F, 0.0F, true);
+                assertSame(bound, channel.attr(ContainerClickRing.CHANNEL_KEY).get());
+                channel.writeInbound(new ServerboundContainerClickPacket(
+                        4, 17, (short) 6, (byte) 1, ContainerInput.PICKUP, Int2ObjectMaps.emptyMap(), HashedStack.EMPTY
+                ));
+                assertEquals(17, bound.consumeStateId(4, 6, 1));
+            } finally {
+                channel.finishAndReleaseAll();
+            }
+        }
+    }
+}

@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -22,24 +23,22 @@ public final class AetherChunk {
     static final int STATE_ACTIVE = 1;
     static final int STATE_UNLOADED = 2;
 
-    private final UUIDHolder world;
+    private final UUID worldId;
     private final long chunkKey;
     private final AtomicInteger state = new AtomicInteger(STATE_INACTIVE);
     private final AtomicInteger nonNullCount = new AtomicInteger();
     private final Consumer<Throwable> errorHandler;
     private volatile @Nullable Object[] slots;
 
-    private record UUIDHolder(java.util.UUID id) {}
-
-    AetherChunk(java.util.UUID worldId, long chunkKey, int initialCapacity, Consumer<Throwable> errorHandler) {
-        this.world = new UUIDHolder(Objects.requireNonNull(worldId, "worldId"));
+    AetherChunk(UUID worldId, long chunkKey, int initialCapacity, Consumer<Throwable> errorHandler) {
+        this.worldId = Objects.requireNonNull(worldId, "worldId");
         this.chunkKey = chunkKey;
         this.slots = new Object[Math.max(4, initialCapacity)];
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
     }
 
-    public java.util.UUID worldId() {
-        return world.id();
+    public UUID worldId() {
+        return worldId;
     }
 
     public long chunkKey() {
@@ -54,15 +53,11 @@ public final class AetherChunk {
         return PackedPos.chunkZ(chunkKey);
     }
 
-    public boolean isActivated() {
-        return state.get() == STATE_ACTIVE;
-    }
-
     public boolean isUnloaded() {
         return state.get() == STATE_UNLOADED;
     }
 
-    public boolean isEmpty() {
+    boolean isEmpty() {
         return nonNullCount.get() == 0;
     }
 
@@ -76,22 +71,16 @@ public final class AetherChunk {
     }
 
     /** Returns the attachment for {@code key}, lazily creating it via the key's default factory. */
-    public <T> T getOrCreate(ChunkKey<T> key) {
-        Supplier<T> factory = key.defaultFactory();
-        if (factory == null) {
-            throw new IllegalStateException("ChunkKey has no default factory: " + key.id());
-        }
-        return getOrCreate(key, factory);
-    }
-
-    /** Returns the attachment for {@code key}, lazily initializing it once under the chunk lock. */
     @SuppressWarnings("unchecked")
-    public <T> T getOrCreate(ChunkKey<T> key, Supplier<T> factory) {
+    public <T> T getOrCreate(ChunkKey<T> key) {
         Objects.requireNonNull(key, "key");
-        Objects.requireNonNull(factory, "factory");
         T existing = get(key);
         if (existing != null) {
             return existing;
+        }
+        Supplier<T> factory = key.defaultFactory();
+        if (factory == null) {
+            throw new IllegalStateException("ChunkKey has no default factory: " + key.id());
         }
         synchronized (this) {
             ensureNotUnloaded();
@@ -134,27 +123,17 @@ public final class AetherChunk {
     }
 
     void activate(ChunkKey<?>[] keys) {
-        if (!state.compareAndSet(STATE_INACTIVE, STATE_ACTIVE)) {
-            return;
-        }
-        @Nullable Object[] snapshot = this.slots;
-        for (int i = 0; i < keys.length; i++) {
-            ChunkKey<?> key = keys[i];
-            int slot = key.slot();
-            Object val = slot < snapshot.length ? snapshot[slot] : null;
-            if (val != null) {
-                key.fireActivate(val, errorHandler);
-            }
+        if (state.compareAndSet(STATE_INACTIVE, STATE_ACTIVE)) {
+            fireCallbacks(keys, this.slots, 0);
         }
     }
 
     boolean deactivateAndPrune(ChunkKey<?>[] keys) {
-        boolean wasActive = state.compareAndSet(STATE_ACTIVE, STATE_INACTIVE);
-        if (wasActive) {
-            fireDeactivateAll(keys);
+        if (state.compareAndSet(STATE_ACTIVE, STATE_INACTIVE)) {
+            fireCallbacks(keys, this.slots, 1);
         }
-        Object[] prunedValues = null;
-        ChunkKey<?>[] prunedKeys = null;
+        Object[] prunedValues;
+        ChunkKey<?>[] prunedKeys;
         int prunedCount = 0;
         boolean retired;
         synchronized (this) {
@@ -165,9 +144,7 @@ public final class AetherChunk {
             for (int i = 0; i < len; i++) {
                 ChunkKey<?> key = keys[i];
                 int slot = key.slot();
-                if (key.persistAcrossUnload() || slot >= arr.length) {
-                    continue;
-                }
+                if (key.persistAcrossUnload() || slot >= arr.length) continue;
                 Object val = arr[slot];
                 if (val != null) {
                     arr[slot] = null;
@@ -206,9 +183,9 @@ public final class AetherChunk {
             nonNullCount.set(0);
         }
         if (prev == STATE_ACTIVE) {
-            fireDeactivateSnapshot(keys, drained);
+            fireCallbacks(keys, drained, 1);
         }
-        fireUnloadSnapshot(keys, drained);
+        fireCallbacks(keys, drained, 2);
     }
 
     void detachSlot(ChunkKey<?> key) {
@@ -216,9 +193,7 @@ public final class AetherChunk {
         synchronized (this) {
             int slot = key.slot();
             @Nullable Object[] arr = this.slots;
-            if (slot >= arr.length) {
-                return;
-            }
+            if (slot >= arr.length) return;
             removed = arr[slot];
             if (removed != null) {
                 arr[slot] = null;
@@ -230,45 +205,27 @@ public final class AetherChunk {
         }
     }
 
-    private void fireDeactivateAll(ChunkKey<?>[] keys) {
-        fireDeactivateSnapshot(keys, this.slots);
-    }
-
-    private void fireDeactivateSnapshot(ChunkKey<?>[] keys, @Nullable Object[] snapshot) {
-        for (int i = 0; i < keys.length; i++) {
-            ChunkKey<?> key = keys[i];
+    private void fireCallbacks(ChunkKey<?>[] keys, @Nullable Object[] snapshot, int phase) {
+        for (ChunkKey<?> key : keys) {
             int slot = key.slot();
             Object val = slot < snapshot.length ? snapshot[slot] : null;
-            if (val != null) {
-                key.fireDeactivate(val, errorHandler);
-            }
-        }
-    }
-
-    private void fireUnloadSnapshot(ChunkKey<?>[] keys, @Nullable Object[] snapshot) {
-        for (int i = 0; i < keys.length; i++) {
-            ChunkKey<?> key = keys[i];
-            int slot = key.slot();
-            Object val = slot < snapshot.length ? snapshot[slot] : null;
-            if (val != null) {
-                key.fireUnload(val, errorHandler);
-            }
+            if (val == null) continue;
+            if (phase == 0) key.fireActivate(val, errorHandler);
+            else if (phase == 1) key.fireDeactivate(val, errorHandler);
+            else key.fireUnload(val, errorHandler);
         }
     }
 
     private void ensureNotUnloaded() {
         if (state.get() == STATE_UNLOADED) {
-            throw new IllegalStateException("AetherChunk is unloaded: " + world.id() + "@" + chunkX() + "," + chunkZ());
+            throw new IllegalStateException("AetherChunk is unloaded: " + worldId + "@" + chunkX() + "," + chunkZ());
         }
     }
 
     private @Nullable Object[] ensureCapacityLocked(int slot) {
         @Nullable Object[] arr = this.slots;
-        if (slot < arr.length) {
-            return arr;
-        }
-        int nextSize = Math.max(slot + 1, arr.length * 2);
-        @Nullable Object[] grown = Arrays.copyOf(arr, nextSize);
+        if (slot < arr.length) return arr;
+        @Nullable Object[] grown = Arrays.copyOf(arr, Math.max(slot + 1, arr.length * 2));
         this.slots = grown;
         return grown;
     }

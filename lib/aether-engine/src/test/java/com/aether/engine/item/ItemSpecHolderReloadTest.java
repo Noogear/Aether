@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Verifies {@link ItemRegistry} {@link Holder.Reference} pre-binding, in-place rebinding,
+ * Verifies {@link ItemRegistry} {@link Holder} pre-binding, in-place rebinding,
  * and decoupled {@link ItemRegistry#providerEpoch()} tracking without legacy item migration hooks.
  */
 final class ItemSpecHolderReloadTest {
@@ -35,9 +35,8 @@ final class ItemSpecHolderReloadTest {
     void preBoundHolderRebindsInPlaceAndUnrelatedSpecReloadKeepsProviderEpochStable() {
         try (ItemRegistry items = new ItemRegistry();
              ResourceScope scope = new ResourceScope(err -> { throw new AssertionError(err); })) {
-            Holder.Reference<ItemSpec> bladeRef = items.specHolder("blade");
+            Holder<ItemSpec> bladeRef = items.specHolder("blade");
             assertFalse(bladeRef.isBound());
-            assertNull(items.buildSpec(bladeRef, null));
             assertNull(ItemSpec.build(bladeRef, items, null, null, null));
 
             long provEpochBefore = items.providerEpoch();
@@ -45,7 +44,6 @@ final class ItemSpecHolderReloadTest {
             var reg1 = items.registerSpec("blade", ironBlade, "TestPack");
             assertTrue(bladeRef.isBound());
             assertSame(ironBlade, bladeRef.value());
-            assertSame(bladeRef, items.findSpecHolder("blade"));
             assertEquals(provEpochBefore, items.providerEpoch());
 
             ItemSpec diamondBlade = new ItemSpec(Material.DIAMOND_SWORD, null, 1, ItemSpec.TextPart.EMPTY, Map.of(), List.of());
@@ -60,9 +58,6 @@ final class ItemSpecHolderReloadTest {
             // Closing higher-priority override falls back cleanly to initial ironBlade via Holder rebind
             reg1.close();
             assertSame(diamondBlade, bladeRef.value());
-
-            // Clearing invalidation hook executes cleanly
-            diamondBlade.invalidatePrototypeCache();
         }
     }
 
@@ -74,7 +69,7 @@ final class ItemSpecHolderReloadTest {
             ItemSpec wrapper = YamlItemParser.parse(YamlLoader.parseString("item: \"spec:core_mat\"\n"));
             items.registerSpec("wrapped_mat", wrapper, "PackA");
 
-            Holder.Reference<ItemSpec> coreHolder = items.specHolder("core_mat");
+            Holder<ItemSpec> coreHolder = items.specHolder("core_mat");
             assertSame(v1, coreHolder.value());
             assertTrue(items.isViewerIndependent("spec:wrapped_mat"));
 

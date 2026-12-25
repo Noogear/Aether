@@ -64,11 +64,15 @@ public final class BlockRegistry implements AutoCloseable {
     public long bumpEpoch() { return providers.epoch() + externalEpoch.incrementAndGet(); }
 
     public String normalizeId(String rawId) {
+        return normalizeId(providers, rawId);
+    }
+
+    static String normalizeId(AetherRegistry<?> registry, String rawId) {
         String trimmed = Objects.requireNonNull(rawId, "rawId").strip();
         int sep = separator(trimmed);
         if (sep < 0) return trimmed.toLowerCase(Locale.ROOT);
         String prefix = trimmed.substring(0, sep).strip();
-        String canonical = providers.primaryKeyOf(prefix);
+        String canonical = registry.primaryKeyOf(prefix);
         String local = trimmed.substring(sep + 1).strip().toLowerCase(Locale.ROOT);
         return (canonical != null ? canonical : prefix.toLowerCase(Locale.ROOT)) + ":" + local;
     }

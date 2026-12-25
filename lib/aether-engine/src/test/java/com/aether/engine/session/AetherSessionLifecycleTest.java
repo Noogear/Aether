@@ -41,17 +41,20 @@ final class AetherSessionLifecycleTest {
 
             UUID playerId = UUID.randomUUID();
             AetherSession session = registry.attachSynthetic(playerId, UUID.randomUUID());
-            assertEquals(AetherSession.ProtocolPhase.PLAY, session.phase());
-            assertFalse(session.isDisconnected());
 
             assertNull(session.get(primary));
             assertEquals("init", session.getOrCreate(primary));
             session.set(primary, "v1");
             assertEquals("v1", session.get(primary));
 
+            assertEquals("v1", session.getAndSet(primary, "v1b"));
+            assertEquals("v1b", session.get(primary));
+            assertFalse(session.remove(primary, "wrong"));
+            assertEquals("v1b", session.get(primary));
+
             String updated = session.update(primary, cur -> cur + "->v2");
-            assertEquals("v1->v2", updated);
-            assertEquals("v1->v2", session.get(primary));
+            assertEquals("v1b->v2", updated);
+            assertEquals("v1b->v2", session.get(primary));
 
             for (int i = 0; i < extraKeys.size(); i++) {
                 session.set(extraKeys.get(i), i * 10);
@@ -60,8 +63,9 @@ final class AetherSessionLifecycleTest {
                 assertEquals(i * 10, session.get(extraKeys.get(i)));
             }
 
-            assertEquals("v1->v2", session.remove(primary));
+            assertTrue(session.remove(primary, updated));
             assertNull(session.get(primary));
+            assertNull(session.remove(primary));
         }
     }
 
@@ -95,12 +99,11 @@ final class AetherSessionLifecycleTest {
 
                 @Override
                 public void onQuit(AetherSession session) {
-                    events.add("quit:" + session.phase());
+                    events.add("quit:" + session.playerId());
                 }
             });
 
             AetherSession session = registry.attachPlayer(player);
-            assertEquals(1, registry.onlineCount());
             assertEquals(1, registry.onlineSnapshot().length);
             assertSame(session, registry.onlineSnapshot()[0]);
 
@@ -119,13 +122,10 @@ final class AetherSessionLifecycleTest {
             events.clear();
             registry.detachPlayer(playerId);
 
-            assertEquals(0, registry.onlineCount());
             assertEquals(0, registry.onlineSnapshot().length);
-            assertTrue(session.isDisconnected());
-            assertEquals(AetherSession.ProtocolPhase.CLOSED, session.phase());
             assertNull(registry.find(playerId));
             assertEquals(
-                    List.of("detach:persistent:keep", "detach:world:again", "quit:CLOSED"),
+                    List.of("detach:persistent:keep", "detach:world:again", "quit:" + playerId),
                     events
             );
         }
@@ -151,7 +151,6 @@ final class AetherSessionLifecycleTest {
             assertEquals(2, detached.get());
             assertNull(s1.get(scoped));
             assertNull(s2.get(scoped));
-            assertNull(registry.keys().find(scoped.id()));
             assertNotNull(registry.find(s1.playerId()));
         }
     }

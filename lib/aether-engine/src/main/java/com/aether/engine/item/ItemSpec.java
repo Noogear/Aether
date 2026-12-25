@@ -36,7 +36,7 @@ public final class ItemSpec {
 
     private record CachedPrototype(
             @Nullable ItemRegistry registry,
-            Holder.@Nullable Reference<ItemSpec>[] specChain,
+            @Nullable Holder<ItemSpec>[] specChain,
             @Nullable ItemSpec[] specTargets,
             long providerEpoch,
             net.minecraft.world.item.ItemStack nms
@@ -181,13 +181,8 @@ public final class ItemSpec {
             @Nullable Player viewer, @Nullable TextParams params, TagResolver... resolvers
     ) {
         Objects.requireNonNull(holder, "holder");
-        ItemSpec spec = holder instanceof Holder.Reference<ItemSpec> ref ? ref.valueOrNull() : holder.value();
+        ItemSpec spec = holder.valueOrNull();
         return spec != null ? spec.build(items, placeholders, viewer, params, resolvers) : null;
-    }
-
-    /** Clears the cached static NMS prototype so the next build materializes fresh data. */
-    public void invalidatePrototypeCache() {
-        this.staticPrototype = null;
     }
 
     /** Materializes this spec using cached NMS prototype copying when static, or dynamic rendering inside {@link PlaceholderEvalScope}. */
@@ -252,11 +247,11 @@ public final class ItemSpec {
         if (customItemId == null || items == null) {
             return new CachedPrototype(items, null, null, provEpoch, NativeItemComponents.snapshotNmsPrototype(built));
         }
-        List<Holder.Reference<ItemSpec>> chain = null;
+        List<Holder<ItemSpec>> chain = null;
         List<ItemSpec> targets = null;
         String currentId = customItemId;
         for (int depth = 0; depth < MAX_SPEC_CHAIN_DEPTH && currentId != null; depth++) {
-            Holder.Reference<ItemSpec> ref = resolveDirectSpecHolder(items, currentId);
+            Holder<ItemSpec> ref = resolveDirectSpecHolder(items, currentId);
             if (ref == null) {
                 break;
             }
@@ -269,12 +264,12 @@ public final class ItemSpec {
             targets.add(target);
             currentId = target != null ? target.customItemId() : null;
         }
-        Holder.Reference<ItemSpec>[] chainArr = chain == null ? null : chain.toArray(new Holder.Reference[0]);
+        Holder<ItemSpec>[] chainArr = chain == null ? null : chain.toArray(new Holder[0]);
         ItemSpec[] targetArr = targets == null ? null : targets.toArray(new ItemSpec[0]);
         return new CachedPrototype(items, chainArr, targetArr, provEpoch, NativeItemComponents.snapshotNmsPrototype(built));
     }
 
-    private static Holder.@Nullable Reference<ItemSpec> resolveDirectSpecHolder(ItemRegistry items, String id) {
+    private static @Nullable Holder<ItemSpec> resolveDirectSpecHolder(ItemRegistry items, String id) {
         int sep = BlockRegistry.separator(id);
         if (sep < 0) {
             return null;

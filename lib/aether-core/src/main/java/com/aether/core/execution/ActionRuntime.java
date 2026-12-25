@@ -1,7 +1,5 @@
 package com.aether.core.execution;
 
-import org.jspecify.annotations.Nullable;
-
 /**
  * Host runtime callbacks driving side effects for an {@link ActionProgram}.
  */
@@ -51,9 +49,4 @@ public interface ActionRuntime {
     default void onBeforeSuspend(ExecutionContext ctx) {}
 
     default void onComplete(ExecutionContext ctx, ActionOutcome outcome) {}
-
-    /** Helper invoked by {@link ActionProgram} for null-safe outcome dispatch. */
-    default @Nullable Object unwrapMetadata(ExecutionContext ctx) {
-        return null;
-    }
 }

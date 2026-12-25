@@ -129,7 +129,10 @@ final class ConditionOptimizer {
     static boolean isPure(ConditionExpr node) {
         return switch (node) {
             case MathTest m -> !m.expr().hasRandom();
-            case Custom c -> c.type().isBound() && c.type().value().isPure();
+            case Custom c -> {
+                ConditionType resolved = c.type().valueOrNull();
+                yield resolved != null && resolved.isPure();
+            }
             case Not(ConditionExpr inner) -> isPure(inner);
             case And(ConditionExpr l, ConditionExpr r) -> isPure(l) && isPure(r);
             case Or(ConditionExpr l, ConditionExpr r) -> isPure(l) && isPure(r);
@@ -158,7 +161,10 @@ final class ConditionOptimizer {
             case StringOp s -> 2 + textCost(s.left()) + textCost(s.right());
             case MathTest m -> 1 + m.expr().activeParamCount() * 2 + m.expr().activePlaceholderCount() * 10;
             case Perm p -> 5 + textCost(p.node());
-            case Custom c -> (c.type().isBound() ? c.type().value().estimatedCost() : 10) + c.args().estimatedCost();
+            case Custom c -> {
+                ConditionType resolved = c.type().valueOrNull();
+                yield (resolved != null ? resolved.estimatedCost() : 10) + c.args().estimatedCost();
+            }
             case And(ConditionExpr l, ConditionExpr r) -> estimateCost(l) + estimateCost(r);
             case Or(ConditionExpr l, ConditionExpr r) -> estimateCost(l) + estimateCost(r);
             case All(List<ConditionExpr> list) -> sumCost(list);

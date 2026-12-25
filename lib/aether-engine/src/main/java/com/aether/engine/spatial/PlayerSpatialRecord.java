@@ -237,18 +237,14 @@ final class PlayerSpatialRecord {
     }
 
     double resolveX(@Nullable Player fallback) {
-        return resolveAxis(0, fallback);
-    }
-
-    double resolveY(@Nullable Player fallback) {
-        return resolveAxis(1, fallback);
+        return resolveXZ(true, fallback);
     }
 
     double resolveZ(@Nullable Player fallback) {
-        return resolveAxis(2, fallback);
+        return resolveXZ(false, fallback);
     }
 
-    private double resolveAxis(int axis, @Nullable Player fallback) {
+    private double resolveXZ(boolean wantX, @Nullable Player fallback) {
         for (int attempt = 0; attempt < 4; attempt++) {
             long v1 = poseVersion.getAcquire();
             if (v1 == 0L) break;
@@ -256,23 +252,19 @@ final class PlayerSpatialRecord {
                 Thread.onSpinWait();
                 continue;
             }
-            double val = pickAxis(axis, this.x, this.y, this.z);
+            double val = wantX ? this.x : this.z;
             VarHandle.loadLoadFence();
             if (poseVersion.getAcquire() == v1) return val;
         }
         PlayerSpatialSnapshot snap = this.cachedSnapshot;
-        if (snap != null) return pickAxis(axis, snap.x(), snap.y(), snap.z());
+        if (snap != null) return wantX ? snap.x() : snap.z();
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
             if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) {
-                return pickAxis(axis, sp.getX(), sp.getY(), sp.getZ());
+                return wantX ? sp.getX() : sp.getZ();
             }
         }
         return Double.NaN;
-    }
-
-    private static double pickAxis(int axis, double vx, double vy, double vz) {
-        return axis == 0 ? vx : (axis == 1 ? vy : vz);
     }
 
     static double resolveX(@Nullable PlayerSpatialRecord rec, @Nullable Player fallback) {
@@ -280,15 +272,6 @@ final class PlayerSpatialRecord {
         if (fallback instanceof CraftPlayer craft) {
             ServerPlayer sp = craft.getHandle();
             if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getX();
-        }
-        return Double.NaN;
-    }
-
-    static double resolveY(@Nullable PlayerSpatialRecord rec, @Nullable Player fallback) {
-        if (rec != null) return rec.resolveY(fallback);
-        if (fallback instanceof CraftPlayer craft) {
-            ServerPlayer sp = craft.getHandle();
-            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(sp)) return sp.getY();
         }
         return Double.NaN;
     }
