@@ -189,12 +189,34 @@ public final class ExecutionContext {
         return parent != null ? parent.resolveParam(key) : null;
     }
 
+    @Nullable String resolveParam(
+            String key, @Nullable String ns, @Nullable String qualifier, @Nullable String suffix
+    ) {
+        if (ns != null && suffix != null) {
+            String resolved = resolveSplitParam(ns, qualifier, suffix);
+            if (resolved != null) {
+                return resolved;
+            }
+        }
+        if (fallbackParams != null) {
+            String resolved = fallbackParams.resolve(key);
+            if (resolved != null) {
+                return resolved;
+            }
+        }
+        return parent != null ? parent.resolveParam(key, ns, qualifier, suffix) : null;
+    }
+
     private @Nullable String resolveNamespacedParam(String key, int dot) {
         String head = key.substring(0, dot);
         String suffix = key.substring(dot + 1);
         int at = head.indexOf('@');
         String ns = at > 0 ? head.substring(0, at) : head;
         String qualifier = (at > 0 && at + 1 < head.length()) ? head.substring(at + 1) : null;
+        return resolveSplitParam(ns, qualifier, suffix);
+    }
+
+    private @Nullable String resolveSplitParam(String ns, @Nullable String qualifier, String suffix) {
         if ("var".equals(ns)) {
             String local = getVarString(suffix);
             if (local != null) {

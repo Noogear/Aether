@@ -1,8 +1,6 @@
 package com.aether.engine.internal;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import io.papermc.paper.adventure.PaperAdventure;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleType;
@@ -29,8 +27,6 @@ public final class EngineInternals {
             new AtomicReferenceArray<>(org.bukkit.entity.EntityType.values().length);
     private static final AtomicReferenceArray<@Nullable ParticleOptions> SIMPLE_PARTICLE_CACHE =
             new AtomicReferenceArray<>(Particle.values().length);
-    private static final Cache<Object, ParticleOptions> DATA_PARTICLE_CACHE =
-            Caffeine.newBuilder().weakKeys().maximumSize(2_048).build();
 
     private EngineInternals() {}
 
@@ -73,18 +69,6 @@ public final class EngineInternals {
             }
         }
         return CraftParticle.createParticleParam(particle, data);
-    }
-
-    /** Resolves Bukkit {@link Particle} and optional data to NMS {@link ParticleOptions}, sharing a weak-key cache for data-bearing specs. */
-    public static ParticleOptions cachedParticleOptions(Object cacheKey, Particle particle, @Nullable Object data) {
-        if (data == null && particle.getDataType() == Void.class) {
-            return nmsParticleOptions(particle, null);
-        }
-        ParticleOptions hit = DATA_PARTICLE_CACHE.getIfPresent(cacheKey);
-        if (hit != null) return hit;
-        ParticleOptions resolved = CraftParticle.createParticleParam(particle, data);
-        DATA_PARTICLE_CACHE.put(cacheKey, resolved);
-        return resolved;
     }
 
     /** Builds a single {@link ClientboundLevelParticlesPacket} from pre-resolved NMS options. */

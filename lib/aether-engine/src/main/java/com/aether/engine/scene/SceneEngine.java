@@ -2,14 +2,19 @@ package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolPipeline;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -60,6 +65,8 @@ public final class SceneEngine implements AutoCloseable {
 
     private final SceneTracker tracker;
     private final SceneOcclusionCulling occlusionCulling = new SceneOcclusionCulling();
+    private final Cache<ParticleFx.ParticleSpec, ParticleOptions> particleCache =
+            Caffeine.newBuilder().maximumSize(256).build();
     private final AtomicInteger nextVirtualEntityId = new AtomicInteger(VIRTUAL_ID_MIN | VIRTUAL_ID_MASK);
     private final ToIntFunction<World> entityIdAllocator;
     private final Set<ManagedScene> activeScenes = ConcurrentHashMap.newKeySet();
@@ -184,7 +191,15 @@ public final class SceneEngine implements AutoCloseable {
         for (ManagedScene scene : List.copyOf(activeScenes)) scene.close();
         tracker.clear();
         occlusionCulling.clear();
+        particleCache.invalidateAll();
         activeScenes.clear();
+    }
+
+    ParticleOptions resolveParticleOptions(ParticleFx.ParticleSpec spec) {
+        if (spec.data() == null && spec.particle().getDataType() == Void.class) {
+            return EngineInternals.nmsParticleOptions(spec.particle(), null);
+        }
+        return particleCache.get(spec, s -> EngineInternals.nmsParticleOptions(s.particle(), s.data()));
     }
 
     private final class LifecycleListener implements Listener {

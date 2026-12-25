@@ -8,6 +8,7 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.runtime.AetherModule;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
@@ -37,6 +38,17 @@ import java.util.UUID;
  * exclusively on top of {@code AetherLib} with zero NMS, zero Netty, and zero raw {@code java.sql.*}.
  */
 public final class AetherEconomyPlugin extends AetherPlugin {
+
+    @Override
+    protected List<AetherModule> modules() {
+        return List.of(new AetherModule() {
+            @Override public String moduleId() { return "aether-economy"; }
+            @Override public List<Class<?>> requiredServices() {
+                return List.of(SessionRegistry.class, BackgroundIoExecutor.class);
+            }
+            @Override public void install(ComponentContext context) {}
+        });
+    }
 
     @Override
     protected List<Object> components() {

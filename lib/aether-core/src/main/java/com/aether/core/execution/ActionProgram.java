@@ -38,9 +38,41 @@ public final class ActionProgram {
     }
 
     private final List<ActionNode> nodes;
+    private final boolean maySuspend;
 
     private ActionProgram(List<ActionNode> nodes) {
         this.nodes = nodes;
+        this.maySuspend = containsSuspendable(nodes);
+    }
+
+    private static boolean containsSuspendable(List<ActionNode> list) {
+        for (int i = 0, n = list.size(); i < n; i++) {
+            if (isNodeSuspendable(list.get(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNodeSuspendable(ActionNode node) {
+        return switch (node) {
+            case ActionNode.Delay ignored -> true;
+            case ActionNode.UiAction ignored -> true;
+            case ActionNode.Sequence seq -> containsSuspendable(seq.nodes());
+            case ActionNode.Branch br -> br.actions().maySuspend || br.deny().maySuspend;
+            case ActionNode.Switch sw -> {
+                if (sw.fallback() != null && sw.fallback().maySuspend) {
+                    yield true;
+                }
+                for (ActionProgram prog : sw.cases().values()) {
+                    if (prog.maySuspend) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            default -> false;
+        };
     }
 
     public static ActionProgram of(List<? extends ActionNode> nodes) {
@@ -59,6 +91,11 @@ public final class ActionProgram {
     public ActionOutcome execute(ExecutionContext ctx, ActionRuntime runtime) {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(runtime, "runtime");
+        if (!maySuspend) {
+            ActionOutcome result = runSync(nodes, ctx, runtime);
+            runtime.onComplete(ctx, result);
+            return result;
+        }
         RunState state = new RunState(ctx, runtime);
         if (nodes.isEmpty()) {
             state.finish(ctx.isCancelled() ? ActionOutcome.CANCELLED : ActionOutcome.COMPLETED);
@@ -69,6 +106,48 @@ public final class ActionProgram {
             state.finish(result);
         }
         return result;
+    }
+
+    private static ActionOutcome runSync(List<ActionNode> list, ExecutionContext ctx, ActionRuntime runtime) {
+        for (int i = 0, n = list.size(); i < n; i++) {
+            if (ctx.isCancelled()) {
+                return ActionOutcome.CANCELLED;
+            }
+            ActionOutcome step = dispatchSync(list.get(i), ctx, runtime);
+            if (step != null) {
+                return step;
+            }
+        }
+        return ctx.isCancelled() ? ActionOutcome.CANCELLED : ActionOutcome.COMPLETED;
+    }
+
+    private static @Nullable ActionOutcome dispatchSync(ActionNode node, ExecutionContext ctx, ActionRuntime runtime) {
+        if (node instanceof ActionNode.Return) {
+            return ActionOutcome.RETURNED;
+        }
+        if (node instanceof ActionNode.Sequence seq) {
+            ActionOutcome out = runSync(seq.nodes(), ctx, runtime);
+            return out == ActionOutcome.COMPLETED ? null : out;
+        }
+        if (node instanceof ActionNode.Branch branch) {
+            return runSyncChild(branch.condition().test(ctx) ? branch.actions() : branch.deny(), ctx, runtime);
+        }
+        if (node instanceof ActionNode.Switch sw) {
+            ActionProgram chosen = sw.cases().get(ctx.eval(sw.source()));
+            return runSyncChild(chosen != null ? chosen : sw.fallback(), ctx, runtime);
+        }
+        executeLeaf(node, ctx, runtime);
+        return null;
+    }
+
+    private static @Nullable ActionOutcome runSyncChild(
+            @Nullable ActionProgram child, ExecutionContext ctx, ActionRuntime runtime
+    ) {
+        if (child == null || child.isEmpty()) {
+            return null;
+        }
+        ActionOutcome out = runSync(child.nodes, ctx, runtime);
+        return out == ActionOutcome.COMPLETED ? null : out;
     }
 
     private ActionOutcome runSlice(

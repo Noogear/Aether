@@ -25,12 +25,15 @@ tasks.withType<JavaCompile>().configureEach {
 
 val jmhReportFile = layout.buildDirectory.file("reports/jmh/results.json")
 
+evaluationDependsOn(":lib:aether-engine")
+
 val runJmhBenchmarks by tasks.registering(JavaExec::class) {
     group = "benchmark"
-    description = "Executes Aether V3 L4 JMH + -prof gc microbenchmark suite and writes JSON report."
-    dependsOn(tasks.named("classes"))
+    description = "Executes Aether V4 L4 JMH + -prof gc microbenchmark suite and writes JSON report."
+    dependsOn(tasks.named("classes"), ":lib:aether-engine:paperweightUserdevSetup")
     mainClass.set("org.openjdk.jmh.Main")
-    classpath = sourceSets.main.get().runtimeClasspath
+    classpath = sourceSets.main.get().runtimeClasspath +
+        project(":lib:aether-engine").configurations.named("compileClasspath").get()
     doFirst {
         jmhReportFile.get().asFile.parentFile.mkdirs()
     }

@@ -10,7 +10,6 @@ import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
@@ -117,7 +116,7 @@ public final class BankPlugin extends AetherPlugin {
         Treasury created = tryAttachEconomy();
         return () -> {
             if (created == null) return;
-            var ledger = AetherServiceHub.find(EconomyLedgerService.class);
+            var ledger = find(EconomyLedgerService.class);
             if (ledger != null && ledger.routingPolicy() == created) ledger.setRoutingPolicy(null);
             if (bank == created) bank = null;
         };
@@ -125,7 +124,7 @@ public final class BankPlugin extends AetherPlugin {
 
     private @Nullable Treasury tryAttachEconomy() {
         BankBooks b = books;
-        var ledger = AetherServiceHub.find(EconomyLedgerService.class);
+        var ledger = find(EconomyLedgerService.class);
         if (b == null || ledger == null || bank != null || ledger.routingPolicy() != null) return bank;
         Treasury created = new Treasury(this, sky, ledger, get(PermissionService.class), b, configHandle);
         bank = created;
@@ -283,7 +282,7 @@ public final class BankPlugin extends AetherPlugin {
     }
 
     private void history(Player p, Island island, int page) {
-        var reports = AetherServiceHub.require(EconomyReportService.class);
+        var reports = get(EconomyReportService.class);
         Registration guard = get(ViewNavHub.class).beginAsyncTransition(p.getUniqueId());
         dispatch(p, guard, reports.accountHistory(AccountId.island(island.id()), page, 25).thenCompose(rows ->
                 scheduler().supplyOnEntity(p, () -> {

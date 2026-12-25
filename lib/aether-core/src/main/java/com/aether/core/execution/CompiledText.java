@@ -22,7 +22,13 @@ public final class CompiledText {
 
     record LiteralPart(String text) implements Part {}
 
-    record ParamPart(String key, @Nullable String defaultValue) implements Part {}
+    record ParamPart(
+            String key,
+            @Nullable String defaultValue,
+            @Nullable String namespace,
+            @Nullable String qualifier,
+            @Nullable String suffix
+    ) implements Part {}
 
     record PlaceholderPart(PlaceholderToken token) implements Part {}
 
@@ -175,7 +181,9 @@ public final class CompiledText {
         return switch (part) {
             case LiteralPart lit -> lit.text();
             case ParamPart param -> {
-                String resolved = ctx.resolveParam(param.key());
+                String resolved = ctx.resolveParam(
+                        param.key(), param.namespace(), param.qualifier(), param.suffix()
+                );
                 if (resolved != null) {
                     yield resolved;
                 }
@@ -194,10 +202,18 @@ public final class CompiledText {
 
     private static ParamPart parseParam(String body) {
         int defIdx = body.indexOf(":-");
-        if (defIdx > 0) {
-            return new ParamPart(body.substring(0, defIdx).strip(), body.substring(defIdx + 2));
+        String key = (defIdx > 0 ? body.substring(0, defIdx) : body).strip();
+        String defaultValue = defIdx > 0 ? body.substring(defIdx + 2) : null;
+        int dot = key.indexOf('.');
+        if (dot > 0 && dot < key.length() - 1) {
+            String head = key.substring(0, dot);
+            String suffix = key.substring(dot + 1);
+            int at = head.indexOf('@');
+            String ns = at > 0 ? head.substring(0, at) : head;
+            String qualifier = (at > 0 && at + 1 < head.length()) ? head.substring(at + 1) : null;
+            return new ParamPart(key, defaultValue, ns, qualifier, suffix);
         }
-        return new ParamPart(body.strip(), null);
+        return new ParamPart(key, defaultValue, null, null, null);
     }
 
     private static PlaceholderToken parsePlaceholder(String rawToken) {

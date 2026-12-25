@@ -4,6 +4,7 @@ import com.aether.core.kernel.ResourceScope;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.scene.ActorAppearance.MannequinStyle;
+import com.aether.engine.scene.CullingPolicy;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.scene.SceneSpec;
@@ -167,10 +168,26 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
                 plugin.scheduler(), EquipmentSlot.HAND, (p, event) -> plugin.onInteract(p, event, e, pos));
         List<SceneSpec> nodes = buildNodes(e, skin, route);
         double y = e.action() == DecorPlugin.Action.TEXT ? pos.getY() + cfg.eyeOffset() : pos.getY();
+        CullingPolicy policy = cfg.occlusionCulling() ? CullingPolicy.OCCLUSION_DDA : CullingPolicy.DISTANCE_ONLY;
+        SceneHandle existing = scenes.get(e.id());
+        if (existing != null && existing.isAlive() && sameAnchor(existing, pos, y)) {
+            existing.morphNodes(nodes);
+            existing.setCullingPolicy(policy);
+            return;
+        }
         SceneHandle handle = plugin.get(SceneEngine.class).spawnOwned(
                 e.island(), pos.getWorld(), pos.getX(), y, pos.getZ(),
                 pos.getYaw(), 0, nodes, cfg.viewRange(), null);
+        handle.setCullingPolicy(policy);
         installHandle(e, handle);
+    }
+
+    private static boolean sameAnchor(SceneHandle handle, Location pos, double y) {
+        return handle.world().getUID().equals(pos.getWorld().getUID())
+                && Math.abs(handle.x() - pos.getX()) < 1e-4
+                && Math.abs(handle.y() - y) < 1e-4
+                && Math.abs(handle.z() - pos.getZ()) < 1e-4
+                && Math.abs(handle.yaw() - pos.getYaw()) < 1e-4F;
     }
 
     private boolean isCurrent(DecorPlugin.Element e) {

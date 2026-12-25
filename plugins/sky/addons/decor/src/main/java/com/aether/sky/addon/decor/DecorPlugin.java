@@ -48,7 +48,7 @@ public final class DecorPlugin extends AetherPlugin {
     private static final Pattern SKIN_PATTERN = Pattern.compile("[A-Za-z0-9_]{0,16}");
 
     enum Action { TEXT, INTRO, MENU, TRAVEL }
-    record Config(int viewRange, double eyeOffset, int maxTextLength, boolean allowExternalSkins, Set<Action> allowedActions) {}
+    record Config(int viewRange, double eyeOffset, int maxTextLength, boolean allowExternalSkins, Set<Action> allowedActions, boolean occlusionCulling) {}
     record Element(UUID id, UUID island, IslandSpot spot, Action action,
                    String label, Component display, String skin, String target, UUID revision) {}
 
@@ -58,9 +58,11 @@ public final class DecorPlugin extends AetherPlugin {
             YamlCodec.intRange(16, 256).optional("max-text-length", 96),
             YamlCodec.BOOL.optional("allow-external-skins", true),
             YamlCodec.listOf(YamlCodec.enumOf(Action.class)).optional("allowed-guide-actions", List.of(Action.values())),
-            (range, offset, maxLen, extSkins, actions) -> new Config(
+            YamlCodec.BOOL.optional("occlusion-culling", false),
+            (range, offset, maxLen, extSkins, actions, occlusion) -> new Config(
                     range, offset, maxLen, extSkins,
-                    actions.isEmpty() ? Set.copyOf(EnumSet.allOf(Action.class)) : Set.copyOf(EnumSet.copyOf(actions))));
+                    actions.isEmpty() ? Set.copyOf(EnumSet.allOf(Action.class)) : Set.copyOf(EnumSet.copyOf(actions)),
+                    occlusion));
 
     private final Map<UUID, Map<UUID, Element>> elements = new ConcurrentHashMap<>();
     private ConfigHandle<Config> configHandle;
@@ -302,10 +304,11 @@ public final class DecorPlugin extends AetherPlugin {
             if (next != null) grp.put(id, next);
             else if (grp.isEmpty()) elements.remove(islandId, grp);
         }
-        sceneManager.hide(id);
         if (next != null) {
             sceneManager.markSpawned(islandId);
             sceneManager.show(next);
+        } else {
+            sceneManager.hide(id);
         }
     }
 

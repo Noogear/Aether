@@ -346,7 +346,7 @@ final class ManagedScene implements SceneHandle {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(style, "style");
         if (!alive.get() || viewerState.isEmpty()) return;
-        var options = EngineInternals.cachedParticleOptions(spec, spec.particle(), spec.data());
+        var options = engine.resolveParticleOptions(spec);
         var packet = EngineInternals.buildParticlePacket(
                 px, py, pz, options, spec.isLongDistance(),
                 style.spreadX(), style.spreadY(), style.spreadZ(), style.speed(), style.count()

@@ -9,7 +9,6 @@ import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuClick;
@@ -193,10 +192,10 @@ public final class GrowthPlugin extends AetherPlugin {
     }
 
     private long computeAvailableFunds(UUID actor, Island island) {
-        var ledger = AetherServiceHub.find(EconomyLedgerService.class);
+        var ledger = find(EconomyLedgerService.class);
         if (ledger == null) return Long.MAX_VALUE;
         if (sky.allowed(island.id(), actor, "sky_bank:spend")) {
-            var bank = AetherServiceHub.find(IslandBankService.class);
+            var bank = find(IslandBankService.class);
             if (bank != null) {
                 long islandBal = bank.balance(island.id());
                 long wallet = ledger.balanceMinor(AccountId.player(actor), sky.currency());

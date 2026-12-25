@@ -42,6 +42,7 @@ public final class ParticleFx {
         private final Particle particle;
         private final @Nullable Object data;
         private final double viewRadius;
+        private volatile @Nullable ParticleOptions cachedOptions;
 
         public ParticleSpec(Particle particle, @Nullable Object data, double viewRadius) {
             this.particle = Objects.requireNonNull(particle, "particle");
@@ -64,7 +65,13 @@ public final class ParticleFx {
         }
 
         ParticleOptions resolveOptions() {
-            return EngineInternals.cachedParticleOptions(this, particle, data);
+            ParticleOptions hit = cachedOptions;
+            if (hit != null) {
+                return hit;
+            }
+            ParticleOptions resolved = EngineInternals.nmsParticleOptions(particle, data);
+            cachedOptions = resolved;
+            return resolved;
         }
 
         @Override
