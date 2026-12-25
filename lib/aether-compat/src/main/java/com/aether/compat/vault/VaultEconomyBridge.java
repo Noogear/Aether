@@ -55,7 +55,7 @@ final class VaultEconomyBridge extends AbstractEconomy {
 
     @Override
     public String format(double amount) {
-        if (!Double.isFinite(amount)) return primary().format(0L);
+        if (!Double.isFinite(amount)) return primary().symbol() + amount;
         try {
             return primary().format(toMinor(amount));
         } catch (ArithmeticException overflow) {
@@ -66,63 +66,63 @@ final class VaultEconomyBridge extends AbstractEconomy {
     @Override public String currencyNamePlural() { return primary().displayName(); }
     @Override public String currencyNameSingular() { return primary().displayName(); }
 
-    @Override public boolean hasAccount(OfflinePlayer player) { return player != null; }
-    @Override public boolean hasAccount(OfflinePlayer player, String worldName) { return hasAccount(player); }
-    @Override public boolean hasAccount(String playerName) { return resolveUuid(playerName) != null; }
-    @Override public boolean hasAccount(String playerName, String worldName) { return hasAccount(playerName); }
+    @Override public boolean hasAccount(@Nullable OfflinePlayer player) { return player != null; }
+    @Override public boolean hasAccount(@Nullable OfflinePlayer player, @Nullable String worldName) { return hasAccount(player); }
+    @Override public boolean hasAccount(@Nullable String playerName) { return resolveUuid(playerName) != null; }
+    @Override public boolean hasAccount(@Nullable String playerName, @Nullable String worldName) { return hasAccount(playerName); }
 
-    @Override public boolean createPlayerAccount(OfflinePlayer player) { return player != null; }
-    @Override public boolean createPlayerAccount(OfflinePlayer player, String worldName) { return player != null; }
-    @Override public boolean createPlayerAccount(String playerName) { return resolveUuid(playerName) != null; }
-    @Override public boolean createPlayerAccount(String playerName, String worldName) { return createPlayerAccount(playerName); }
+    @Override public boolean createPlayerAccount(@Nullable OfflinePlayer player) { return player != null; }
+    @Override public boolean createPlayerAccount(@Nullable OfflinePlayer player, @Nullable String worldName) { return createPlayerAccount(player); }
+    @Override public boolean createPlayerAccount(@Nullable String playerName) { return resolveUuid(playerName) != null; }
+    @Override public boolean createPlayerAccount(@Nullable String playerName, @Nullable String worldName) { return createPlayerAccount(playerName); }
 
     @Override
-    public double getBalance(OfflinePlayer player) {
+    public double getBalance(@Nullable OfflinePlayer player) {
         return player == null ? 0.0D : balanceOf(player.getUniqueId());
     }
 
-    @Override public double getBalance(OfflinePlayer player, String world) { return getBalance(player); }
+    @Override public double getBalance(@Nullable OfflinePlayer player, @Nullable String world) { return getBalance(player); }
 
     @Override
-    public double getBalance(String playerName) {
+    public double getBalance(@Nullable String playerName) {
         UUID id = resolveUuid(playerName);
         return id != null ? balanceOf(id) : 0.0D;
     }
 
-    @Override public double getBalance(String playerName, String world) { return getBalance(playerName); }
+    @Override public double getBalance(@Nullable String playerName, @Nullable String world) { return getBalance(playerName); }
 
-    @Override public boolean has(OfflinePlayer player, double amount) { return player != null && hasAmount(player.getUniqueId(), amount); }
-    @Override public boolean has(OfflinePlayer player, String world, double amount) { return has(player, amount); }
+    @Override public boolean has(@Nullable OfflinePlayer player, double amount) { return player != null && hasAmount(player.getUniqueId(), amount); }
+    @Override public boolean has(@Nullable OfflinePlayer player, @Nullable String world, double amount) { return has(player, amount); }
 
     @Override
-    public boolean has(String playerName, double amount) {
+    public boolean has(@Nullable String playerName, double amount) {
         UUID id = resolveUuid(playerName);
         return id != null && hasAmount(id, amount);
     }
 
-    @Override public boolean has(String playerName, String world, double amount) { return has(playerName, amount); }
+    @Override public boolean has(@Nullable String playerName, @Nullable String world, double amount) { return has(playerName, amount); }
 
-    @Override public EconomyResponse withdrawPlayer(OfflinePlayer player, double amount) { return player == null ? fail("Null player") : mutate(player.getUniqueId(), amount, false); }
-    @Override public EconomyResponse withdrawPlayer(OfflinePlayer player, String world, double amount) { return withdrawPlayer(player, amount); }
+    @Override public EconomyResponse withdrawPlayer(@Nullable OfflinePlayer player, double amount) { return player == null ? fail("Null player") : mutate(player.getUniqueId(), amount, false); }
+    @Override public EconomyResponse withdrawPlayer(@Nullable OfflinePlayer player, @Nullable String world, double amount) { return withdrawPlayer(player, amount); }
 
     @Override
-    public EconomyResponse withdrawPlayer(String playerName, double amount) {
+    public EconomyResponse withdrawPlayer(@Nullable String playerName, double amount) {
         UUID id = resolveUuid(playerName);
         return id == null ? fail("Unknown player") : mutate(id, amount, false);
     }
 
-    @Override public EconomyResponse withdrawPlayer(String playerName, String world, double amount) { return withdrawPlayer(playerName, amount); }
+    @Override public EconomyResponse withdrawPlayer(@Nullable String playerName, @Nullable String world, double amount) { return withdrawPlayer(playerName, amount); }
 
-    @Override public EconomyResponse depositPlayer(OfflinePlayer player, double amount) { return player == null ? fail("Null player") : mutate(player.getUniqueId(), amount, true); }
-    @Override public EconomyResponse depositPlayer(OfflinePlayer player, String world, double amount) { return depositPlayer(player, amount); }
+    @Override public EconomyResponse depositPlayer(@Nullable OfflinePlayer player, double amount) { return player == null ? fail("Null player") : mutate(player.getUniqueId(), amount, true); }
+    @Override public EconomyResponse depositPlayer(@Nullable OfflinePlayer player, @Nullable String world, double amount) { return depositPlayer(player, amount); }
 
     @Override
-    public EconomyResponse depositPlayer(String playerName, double amount) {
+    public EconomyResponse depositPlayer(@Nullable String playerName, double amount) {
         UUID id = resolveUuid(playerName);
         return id == null ? fail("Unknown player") : mutate(id, amount, true);
     }
 
-    @Override public EconomyResponse depositPlayer(String playerName, String world, double amount) { return depositPlayer(playerName, amount); }
+    @Override public EconomyResponse depositPlayer(@Nullable String playerName, @Nullable String world, double amount) { return depositPlayer(playerName, amount); }
 
     @Override public EconomyResponse createBank(String name, String player) { return NO_BANKS; }
     @Override public EconomyResponse deleteBank(String name) { return NO_BANKS; }
@@ -184,7 +184,8 @@ final class VaultEconomyBridge extends AbstractEconomy {
                 : LedgerTransfer.burn(UUID.randomUUID(), TxChannel.VAULT, "Vault", playerId, account, spec, minor, "vault-withdraw");
         return switch (ledger.executeAtomic(tx)) {
             case TransferResult.Committed ok -> {
-                long after = ok.postBalances().getOrDefault(account, ledger.balanceMinor(account, spec.id()));
+                long after = Objects.requireNonNull(ok.postBalances().get(account),
+                        () -> "Committed transfer " + ok.txId() + " missing post-balance for " + account);
                 yield new EconomyResponse(spec.toMajorDouble(minor), spec.toMajorDouble(after), EconomyResponse.ResponseType.SUCCESS, "");
             }
             case TransferResult.Rejected rej -> new EconomyResponse(

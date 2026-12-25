@@ -51,13 +51,8 @@ final class NativeEntityCompiler {
             @Nullable World templateWorld, EntityType entityType, Map<String, Object> nbt,
             @Nullable Consumer<org.bukkit.entity.Entity> customizer, @Nullable Consumer<String> warningSink
     ) {
-        Objects.requireNonNull(entityType, "entityType");
-        Objects.requireNonNull(nbt, "nbt");
-        ensureNotEventLoopOrShardThread();
-        Level level = resolveTemplateLevel(templateWorld);
-        ensureServerLevelAccessSafe(level);
-        Entity prototype = instantiatePrototype(entityType, level);
-        return compileAgainstPrototype(entityType, prototype, level, nbt, customizer, warningSink);
+        Level level = resolveSafeLevel(templateWorld);
+        return compileOnLevel(level, entityType, nbt, customizer, warningSink);
     }
 
     static EntityStatePatch compileOverlay(
@@ -67,13 +62,34 @@ final class NativeEntityCompiler {
             @Nullable Consumer<org.bukkit.entity.Entity> overlayCustomizer,
             @Nullable Consumer<String> warningSink
     ) {
-        Objects.requireNonNull(entityType, "entityType");
-        Objects.requireNonNull(baseNbt, "baseNbt");
-        Objects.requireNonNull(overlayNbt, "overlayNbt");
+        Level level = resolveSafeLevel(templateWorld);
+        return compileOverlayOnLevel(
+                level, entityType, baseNbt, overlayNbt, baseCustomizer, overlayCustomizer, warningSink
+        );
+    }
+
+    private static Level resolveSafeLevel(@Nullable World templateWorld) {
         ensureNotEventLoopOrShardThread();
         Level level = resolveTemplateLevel(templateWorld);
         ensureServerLevelAccessSafe(level);
+        return level;
+    }
 
+    private static EntityStatePatch compileOnLevel(
+            Level level, EntityType entityType, Map<String, Object> nbt,
+            @Nullable Consumer<org.bukkit.entity.Entity> customizer, @Nullable Consumer<String> warningSink
+    ) {
+        Entity prototype = instantiatePrototype(entityType, level);
+        return compileAgainstPrototype(entityType, prototype, level, nbt, customizer, warningSink);
+    }
+
+    private static EntityStatePatch compileOverlayOnLevel(
+            Level level, EntityType entityType,
+            Map<String, Object> baseNbt, Map<String, Object> overlayNbt,
+            @Nullable Consumer<org.bukkit.entity.Entity> baseCustomizer,
+            @Nullable Consumer<org.bukkit.entity.Entity> overlayCustomizer,
+            @Nullable Consumer<String> warningSink
+    ) {
         Entity baseEntity = instantiatePrototype(entityType, level);
         DataValue<?>[] defaults = snapshotSorted(baseEntity);
         DataValue<?>[] baseSnap = applyAndSnapshot(baseEntity, level, baseNbt, baseCustomizer, null, warningSink);
@@ -121,18 +137,19 @@ final class NativeEntityCompiler {
     private static List<EntityStatePatch> compileBatchSync(
             @Nullable World templateWorld, List<EntityStatePatch.CompileRequest> requests
     ) {
+        Level level = resolveSafeLevel(templateWorld);
         List<EntityStatePatch> results = new ArrayList<>(requests.size());
         for (int i = 0, n = requests.size(); i < n; i++) {
             EntityStatePatch.CompileRequest req = requests.get(i);
             if (req.overlayNbt() != null || req.overlayCustomizer() != null) {
-                results.add(compileOverlay(
-                        templateWorld, req.entityType(), req.nbt(),
+                results.add(compileOverlayOnLevel(
+                        level, req.entityType(), req.nbt(),
                         req.overlayNbt() != null ? req.overlayNbt() : Map.of(),
                         req.customizer(), req.overlayCustomizer(), req.warningSink()
                 ));
             } else {
-                results.add(compile(
-                        templateWorld, req.entityType(), req.nbt(), req.customizer(), req.warningSink()
+                results.add(compileOnLevel(
+                        level, req.entityType(), req.nbt(), req.customizer(), req.warningSink()
                 ));
             }
         }

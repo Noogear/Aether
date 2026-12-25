@@ -6,6 +6,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -64,54 +65,80 @@ public final class WeightedPool {
         this.total = total;
     }
 
-    /** Creates a single-entry pool with weight {@code 1.0}, or {@link #EMPTY} when blank. */
-    public static WeightedPool ofSingle(@Nullable String id) {
-        if (id == null || id.isBlank()) {
-            return EMPTY;
+    /** Creates a single-entry pool with weight {@code 1.0}. */
+    public static WeightedPool ofSingle(String id) {
+        Objects.requireNonNull(id, "id");
+        String stripped = id.strip();
+        if (stripped.isEmpty()) {
+            throw new IllegalArgumentException("Weighted pool id must not be blank");
         }
-        return new WeightedPool(new String[]{id.trim().toLowerCase(Locale.ROOT)}, new double[]{1.0D}, 1.0D);
+        return new WeightedPool(new String[]{stripped.toLowerCase(Locale.ROOT)}, new double[]{1.0D}, 1.0D);
     }
 
-    /** Parses a scalar or sequence YAML node into a weighted pool without diagnostics. */
+    /** Parses a scalar or sequence YAML node into a weighted pool, throwing on errors. */
     public static WeightedPool parseNode(@Nullable YamlNode node) {
-        return parseNode(node, null);
-    }
-
-    /** Parses a scalar or sequence YAML node (strings or {@code {id, weight}} mappings) into a weighted pool. */
-    public static WeightedPool parseNode(@Nullable YamlNode node, @Nullable ConfigDiagnostics diag) {
         if (node == null) {
             return EMPTY;
         }
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        WeightedPool parsed = parseNonNullNode(node, diag);
+        diag.throwIfErrors("WeightedPool");
+        return parsed;
+    }
+
+    /** Parses a scalar or sequence YAML node (strings or {@code {id, weight}} mappings) into a weighted pool. */
+    public static WeightedPool parseNode(@Nullable YamlNode node, ConfigDiagnostics diag) {
+        Objects.requireNonNull(diag, "diag");
+        if (node == null) {
+            return EMPTY;
+        }
+        return parseNonNullNode(node, diag);
+    }
+
+    private static WeightedPool parseNonNullNode(YamlNode node, ConfigDiagnostics diag) {
         if (node instanceof YamlNode.Scalar scalar) {
-            return parseList(List.of(scalar.asString()), diag);
+            PoolBuilder builder = new PoolBuilder(1);
+            parseScalarEntry(scalar.asString(), scalar.span(), scalar.path(), builder, diag);
+            return builder.build();
         }
         if (node instanceof YamlNode.Seq seq) {
             return parseSequence(seq, diag);
         }
-        if (diag != null) {
-            diag.warn(node.span(), node.path(), "Expected scalar or sequence for weighted pool");
-        }
+        diag.warn(node.span(), node.path(), "Expected scalar or sequence for weighted pool");
         return EMPTY;
     }
 
-    /** Parses string entries formatted as {@code "id"} or {@code "id:weight"} without diagnostics. */
+    /** Parses string entries formatted as {@code "id"} or {@code "id:weight"}, throwing on errors. */
     public static WeightedPool parseList(List<String> rawEntries) {
-        return parseList(rawEntries, null);
-    }
-
-    /** Parses string entries formatted as {@code "id"} or {@code "id:weight"}, warning on invalid weights. */
-    public static WeightedPool parseList(List<String> rawEntries, @Nullable ConfigDiagnostics diag) {
+        Objects.requireNonNull(rawEntries, "rawEntries");
         if (rawEntries.isEmpty()) {
             return EMPTY;
         }
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        WeightedPool parsed = parseListTrusted(rawEntries, diag);
+        diag.throwIfErrors("WeightedPool");
+        return parsed;
+    }
+
+    /** Parses string entries formatted as {@code "id"} or {@code "id:weight"}, warning on invalid weights. */
+    public static WeightedPool parseList(List<String> rawEntries, ConfigDiagnostics diag) {
+        Objects.requireNonNull(rawEntries, "rawEntries");
+        Objects.requireNonNull(diag, "diag");
+        if (rawEntries.isEmpty()) {
+            return EMPTY;
+        }
+        return parseListTrusted(rawEntries, diag);
+    }
+
+    private static WeightedPool parseListTrusted(List<String> rawEntries, ConfigDiagnostics diag) {
         PoolBuilder builder = new PoolBuilder(rawEntries.size());
         for (String raw : rawEntries) {
-            parseScalarEntry(raw, null, null, builder, diag);
+            parseScalarEntry(Objects.requireNonNull(raw, "rawEntry"), null, "", builder, diag);
         }
         return builder.build();
     }
 
-    private static WeightedPool parseSequence(YamlNode.Seq seq, @Nullable ConfigDiagnostics diag) {
+    private static WeightedPool parseSequence(YamlNode.Seq seq, ConfigDiagnostics diag) {
         int n = seq.size();
         if (n == 0) {
             return EMPTY;
@@ -123,7 +150,7 @@ public final class WeightedPool {
                 parseScalarEntry(scalar.asString(), scalar.span(), scalar.path(), builder, diag);
             } else if (elem instanceof YamlNode.Mapping mapping) {
                 parseMappingEntry(mapping, builder, diag);
-            } else if (diag != null) {
+            } else {
                 diag.warn(elem.span(), elem.path(), "Ignoring non-scalar, non-mapping weighted pool entry");
             }
         }
@@ -131,54 +158,55 @@ public final class WeightedPool {
     }
 
     private static void parseMappingEntry(
-            YamlNode.Mapping mapping, PoolBuilder builder, @Nullable ConfigDiagnostics diag
+            YamlNode.Mapping mapping, PoolBuilder builder, ConfigDiagnostics diag
     ) {
-        ConfigDiagnostics targetDiag = diag != null ? diag : new ConfigDiagnostics();
-        YamlFieldReader r = mapping.reader(targetDiag);
+        YamlFieldReader r = mapping.reader(diag);
         String id = r.optNullable("id", YamlCodec.NON_BLANK_STRING);
-        double weight = r.opt("weight", YamlCodec.DOUBLE, 1.0D);
+        YamlNode weightNode = r.node("weight");
+        double weight = 1.0D;
+        if (weightNode != null) {
+            Double parsedWeight = YamlCodec.DOUBLE.decode(weightNode, diag);
+            if (parsedWeight == null) {
+                return;
+            }
+            weight = parsedWeight;
+        }
         if (id == null) {
-            if (diag != null) {
-                diag.warn(mapping.span(), mapping.path(), "Weighted pool mapping entry missing non-blank 'id'");
-            }
+            diag.warn(mapping.span(), mapping.path(), "Weighted pool mapping entry missing non-blank 'id'");
             return;
         }
-        if (!(weight > 0.0D && Double.isFinite(weight))) {
-            if (diag != null) {
-                diag.warn(mapping.span(), mapping.fullPath("weight"), "Weighted pool weight must be positive and finite");
-            }
+        if (weight <= 0.0D) {
+            diag.warn(mapping.span(), mapping.fullPath("weight"), "Weighted pool weight must be positive and finite");
             return;
         }
-        builder.add(id.trim().toLowerCase(Locale.ROOT), weight);
+        builder.add(id.strip().toLowerCase(Locale.ROOT), weight);
     }
 
     private static void parseScalarEntry(
-            @Nullable String raw,
+            String raw,
             @Nullable SourceSpan span,
-            @Nullable String path,
+            String path,
             PoolBuilder builder,
-            @Nullable ConfigDiagnostics diag
+            ConfigDiagnostics diag
     ) {
-        if (raw == null || raw.isBlank()) {
+        if (raw.isBlank()) {
             return;
         }
-        String trimmed = raw.trim();
-        int colon = trimmed.lastIndexOf(':');
-        String id = trimmed;
+        String stripped = raw.strip();
+        int colon = stripped.lastIndexOf(':');
+        String id = stripped;
         double weight = 1.0D;
-        if (colon > 0 && colon < trimmed.length() - 1) {
-            String suffix = trimmed.substring(colon + 1).trim();
+        if (colon > 0 && colon < stripped.length() - 1) {
+            String suffix = stripped.substring(colon + 1).strip();
             try {
                 weight = Double.parseDouble(suffix);
-                id = trimmed.substring(0, colon).trim();
+                id = stripped.substring(0, colon).strip();
             } catch (NumberFormatException ignored) {
                 weight = 1.0D;
             }
         }
         if (id.isEmpty() || !(weight > 0.0D && Double.isFinite(weight))) {
-            if (diag != null && span != null && path != null) {
-                diag.warn(span, path, "Ignoring invalid weighted pool entry '" + trimmed + "'");
-            }
+            diag.warn(span, path, "Ignoring invalid weighted pool entry '" + stripped + "'");
             return;
         }
         builder.add(id.toLowerCase(Locale.ROOT), weight);

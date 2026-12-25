@@ -10,9 +10,11 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
@@ -97,12 +99,14 @@ final class AetherHostCommands {
         return 1;
     }
 
-    private static void reportOutcome(CommandSourceStack source, String target, ReloadReport report, Throwable error) {
+    private static void reportOutcome(
+            CommandSourceStack source, String target, @Nullable ReloadReport report, @Nullable Throwable error
+    ) {
         if (error != null) {
             source.sendRichFailure("<red>Reload error (" + escape(target) + "): " + escape(String.valueOf(error.getMessage())) + "</red>");
             return;
         }
-        switch (report) {
+        switch (Objects.requireNonNull(report, "report")) {
             case ReloadReport.Success ok -> source.sendRichSuccess(
                     "<green>AetherLib reloaded [" + escape(target) + "]: "
                             + ok.reloadedCount() + " component(s) in " + (ok.elapsedNanos() / 1_000_000L) + "ms.</green>"

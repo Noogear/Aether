@@ -78,9 +78,21 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     @Override public boolean togglePayBlocked(UUID playerId, String playerName) { return caches.togglePayBlocked(playerId, playerName); }
     @Override public void recordPlayerName(UUID playerId, String playerName) { caches.recordPlayerName(playerId, playerName); }
     @Override public @Nullable UUID findPlayerByName(String playerName) { return caches.findPlayerByName(playerName); }
-    @Override public CompletableFuture<List<BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) { return caches.leaderboard(currency, page, pageSize); }
+    @Override public CompletableFuture<List<BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) {
+        validatePageArgs(page, pageSize);
+        return caches.leaderboard(currency, page, pageSize);
+    }
     @Override public CompletableFuture<List<LedgerRecord>> accountHistory(AccountId account, int page, int pageSize) {
+        validatePageArgs(page, pageSize);
         return persistence.queryHistory(account, page, pageSize);
+    }
+    private static void validatePageArgs(int page, int pageSize) {
+        if (page < 1) {
+            throw new IllegalArgumentException("page must be >= 1: " + page);
+        }
+        if (pageSize < 1 || pageSize > 50) {
+            throw new IllegalArgumentException("pageSize must be in [1, 50]: " + pageSize);
+        }
     }
     @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) { return caches.totalSupply(currency); }
     @Override public void close() { batcher.close(); }
@@ -175,6 +187,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
 
     @Override
     public long balanceMinor(AccountId account, CurrencyId currency) {
+        currencies().require(currency);
         BalanceKey key = new BalanceKey(account, currency);
         Long hot = onlineBalances.get(key);
         if (hot != null) return hot;
@@ -192,8 +205,8 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     private long loadBalance(BalanceKey key) {
         Long value = persistence.loadAccountBalance(key.account(), key.currency());
         if (value != null) return value;
-        CurrencySpec spec = key.account().type() == AccountId.Type.PLAYER ? currencies().find(key.currency()) : null;
-        return spec == null ? 0L : spec.rules().defaultBalanceMinor();
+        CurrencySpec spec = currencies().require(key.currency());
+        return key.account().type() == AccountId.Type.PLAYER ? spec.rules().defaultBalanceMinor() : 0L;
     }
 
     @Override

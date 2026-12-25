@@ -104,7 +104,7 @@ public final class BankPlugin extends AetherPlugin {
     private void attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
         lane.run(() -> {
             var scope = ctx.scope();
-            BankBooks created = scope.own(new BankBooks(this, sky, db, () -> configHandle.get().daily()));
+            BankBooks created = scope.own(BankBooks.create(this, sky, db, () -> configHandle.get().daily()));
             books = created;
             scope.own(db.registerTable("sky_bank_members", List.of(), created::load));
             scope.own(db.registerTable("sky_bank_state", List.of(), created::loadState));
@@ -226,7 +226,9 @@ public final class BankPlugin extends AetherPlugin {
 
     private static int parsePage(String raw) {
         try {
-            return Math.max(1, Integer.parseInt(raw));
+            int page = Integer.parseInt(raw);
+            if (page < 1) throw new SkyProblem("errors.invalid");
+            return page;
         } catch (NumberFormatException ex) {
             throw new SkyProblem("errors.invalid");
         }
@@ -251,6 +253,9 @@ public final class BankPlugin extends AetherPlugin {
         if (parts.length < 2) throw new SkyProblem("addons.amount");
         var actor = p.getUniqueId();
         var op = Action.valueOf(parts[0].toUpperCase(Locale.ROOT));
+        if ((op == Action.DIVIDE || op == Action.WEIGHTED) && !island.owner().equals(actor)) {
+            throw new SkyProblem("errors.owner");
+        }
         String token = parts[1].toLowerCase(Locale.ROOT);
         if ("half".equals(token) || "all".equals(token)) {
             boolean all = "all".equals(token);

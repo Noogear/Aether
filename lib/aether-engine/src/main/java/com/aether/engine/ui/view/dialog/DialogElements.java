@@ -68,8 +68,8 @@ public final class DialogElements {
     public record BodyRule(String id, @Nullable String sourceId, int perPage, int scrollStep, List<BodyBranch> branches) {
         public BodyRule {
             Objects.requireNonNull(id, "id");
-            perPage = Math.max(1, perPage);
-            scrollStep = Math.max(1, scrollStep);
+            if (perPage < 1) throw new IllegalArgumentException("BodyRule perPage must be >= 1: " + perPage);
+            if (scrollStep < 1) throw new IllegalArgumentException("BodyRule scrollStep must be >= 1: " + scrollStep);
             branches = List.copyOf(Objects.requireNonNull(branches, "branches"));
         }
     }
@@ -224,8 +224,8 @@ public final class DialogElements {
     ) {
         public ButtonRule {
             Objects.requireNonNull(id, "id");
-            perPage = Math.max(1, perPage);
-            scrollStep = Math.max(1, scrollStep);
+            if (perPage < 1) throw new IllegalArgumentException("ButtonRule perPage must be >= 1: " + perPage);
+            if (scrollStep < 1) throw new IllegalArgumentException("ButtonRule scrollStep must be >= 1: " + scrollStep);
             branches = List.copyOf(Objects.requireNonNull(branches, "branches"));
             Objects.requireNonNull(fallbackAction, "fallbackAction");
         }

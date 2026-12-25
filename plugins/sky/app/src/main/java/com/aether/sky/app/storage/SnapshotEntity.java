@@ -78,12 +78,8 @@ public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
             String encoded = new String(in.readNBytes(size), StandardCharsets.UTF_8);
             try {
                 var snapshot = Bukkit.getEntityFactory().createEntitySnapshot(encoded);
-                if (snapshot == null) {
-                    LOG.warn("Skipping null entity snapshot in {} at ({}, {})", world, x, z);
-                    continue;
-                }
                 entities.add(new SnapshotEntity(spot, snapshot));
-            } catch (RuntimeException ex) {
+            } catch (IllegalArgumentException ex) {
                 LOG.warn("Skipping corrupt entity snapshot in {} at ({}, {}): {}", world, x, z, ex.getMessage());
             }
         }
@@ -113,12 +109,13 @@ public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
             }
             ids = collected;
         }
+        var target = spot.location(world);
         restoring.addAll(ids);
         try {
-            if (!entity.spawnAt(spot.location(world), CreatureSpawnEvent.SpawnReason.CUSTOM)) {
+            if (!entity.spawnAt(target, CreatureSpawnEvent.SpawnReason.CUSTOM)) {
                 LOG.warn("Skipped entity {} whose spawn was cancelled at {}", data.getEntityType(), spot);
             }
-        } catch (RuntimeException ex) {
+        } catch (IllegalArgumentException ex) {
             LOG.warn("Skipped entity {} that threw during spawn at {}", data.getEntityType(), spot, ex);
         } finally {
             for (int i = 0; i < ids.size(); i++) restoring.remove(ids.get(i));

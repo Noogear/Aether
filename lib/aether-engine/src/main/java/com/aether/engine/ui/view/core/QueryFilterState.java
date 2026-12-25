@@ -21,10 +21,10 @@ public record QueryFilterState(
     public static final QueryFilterState EMPTY = new QueryFilterState("", null, null, true, Map.of());
 
     public QueryFilterState {
-        query = query == null ? "" : query.trim();
+        query = Objects.requireNonNull(query, "query").trim();
         category = (category == null || category.isBlank()) ? null : category.trim();
         sortKey = (sortKey == null || sortKey.isBlank()) ? null : sortKey.trim();
-        tags = tags == null || tags.isEmpty() ? Map.of() : Map.copyOf(tags);
+        tags = Map.copyOf(Objects.requireNonNull(tags, "tags"));
     }
 
     public boolean hasQuery() { return !query.isEmpty(); }

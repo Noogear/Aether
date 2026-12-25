@@ -2,6 +2,7 @@ package com.aether.engine.ui.view.container;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.execution.ActionProgram;
@@ -21,6 +22,8 @@ import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -38,6 +41,8 @@ import java.util.Set;
 @ThreadSafe
 public final class ContainerTemplate implements ViewTemplate {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(ContainerTemplate.class);
+
     public static final String MODE = "container";
     public static final String EXTENSION_SOURCE_ID = "@extensions";
     public static final String DEFAULT_TITLE = "Menu";
@@ -53,10 +58,10 @@ public final class ContainerTemplate implements ViewTemplate {
         public static final Options DEFAULT = new Options("", MenuScreen.DEFAULT_CLICK_THROTTLE_MS, "", false, "");
 
         public Options {
-            permission = permission == null ? "" : permission.strip();
-            minClickDelayMs = Math.max(0L, minClickDelayMs);
-            defaultLayout = defaultLayout == null ? "" : defaultLayout.strip();
-            primarySource = primarySource == null ? "" : primarySource.strip();
+            permission = Objects.requireNonNull(permission, "permission").strip();
+            if (minClickDelayMs < 0L) throw new IllegalArgumentException("minClickDelayMs must be >= 0: " + minClickDelayMs);
+            defaultLayout = Objects.requireNonNull(defaultLayout, "defaultLayout").strip();
+            primarySource = Objects.requireNonNull(primarySource, "primarySource").strip();
         }
     }
 
@@ -93,7 +98,7 @@ public final class ContainerTemplate implements ViewTemplate {
             boolean staticSlot
     ) {
         public SlotRule {
-            scrollStep = Math.max(1, scrollStep);
+            if (scrollStep < 1) throw new IllegalArgumentException("scrollStep must be >= 1: " + scrollStep);
             branches = List.copyOf(Objects.requireNonNull(branches, "branches"));
             Objects.requireNonNull(fallbackActions, "fallbackActions");
         }
@@ -134,17 +139,24 @@ public final class ContainerTemplate implements ViewTemplate {
     ) {
         this.id = id;
         this.options = options;
-        this.titles = Collections.unmodifiableMap(new LinkedHashMap<>(titles));
-        this.vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars));
+        this.titles = titles;
+        this.vars = vars;
         this.events = events;
         this.defaultLayoutId = defaultLayoutId;
-        this.layouts = Collections.unmodifiableMap(new LinkedHashMap<>(layouts));
+        this.layouts = Collections.unmodifiableMap(layouts);
         this.slotRules = slotRules;
         this.sourceIds = collectSourceIds(slotRules);
         this.primarySourcesByLayout = resolvePrimarySources(this.layouts, slotRules, options.primarySource());
     }
 
     public static YamlCodec<ContainerTemplate> codec() { return ContainerTemplateParser.CODEC; }
+
+    /** Decodes a container template from a mapping whose {@code mode} key was already validated by a dispatcher. */
+    public static @Nullable ContainerTemplate decodeTrustedMode(YamlNode.Mapping mapping, ConfigDiagnostics diagnostics) {
+        return ContainerTemplateParser.parseTrustedMode(
+                Objects.requireNonNull(mapping, "mapping"), Objects.requireNonNull(diagnostics, "diagnostics")
+        );
+    }
 
     public static ContainerTemplate parse(YamlSection root) {
         return codec().decodeOrThrow(root);
@@ -203,15 +215,29 @@ public final class ContainerTemplate implements ViewTemplate {
         }
     }
 
+    @Nullable ContainerView buildStaticView(
+            ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
+            @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
+    ) {
+        String layout = req.layoutId();
+        if (layout != null && !layout.isEmpty() && !hasLayout(layout)) {
+            LOGGER.warn("Ignoring open for container '{}': unknown layout '{}'", req.qualifiedId(), layout);
+            return null;
+        }
+        ContainerView b = ContainerView.of(this).catalog(req.catalog()).menuId(req.qualifiedId())
+                .frozenArgs(req.args()).permissionChecker(req.permissionChecker()).markPermissionVerified()
+                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
+        if (layout != null && !layout.isEmpty()) b.initialLayoutTrusted(layout);
+        return b;
+    }
+
     @Override
     public boolean openStatic(
             ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
     ) {
-        ContainerView b = ContainerView.of(this).catalog(req.catalog()).menuId(req.qualifiedId()).args(req.args())
-                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
-        if (req.layoutId() != null && !req.layoutId().isEmpty()) b.initialLayout(req.layoutId());
-        return b.open(req.viewer()) != null;
+        ContainerView b = buildStaticView(req, scheduler, placeholders, items, navHub);
+        return b != null && b.open(req.viewer()) != null;
     }
 
     private static Set<String> collectSourceIds(Char2ObjectOpenHashMap<SlotRule> rules) {

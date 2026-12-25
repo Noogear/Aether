@@ -10,6 +10,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -105,8 +106,8 @@ final class NativeMenuSlots {
                 InventoryOps.insertOrDrop(viewer, bukkit, bukkit.getAmount());
             }
         }
-        if (overflow != null && !overflow.isEmpty() && overflowHandler != null) {
-            overflowHandler.accept(viewer, overflow);
+        if (overflow != null && !overflow.isEmpty()) {
+            Objects.requireNonNull(overflowHandler).accept(viewer, overflow);
         }
     }
 

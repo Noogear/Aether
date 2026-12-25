@@ -32,7 +32,9 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         this.loops = new ShardedEventLoop[count];
         this.mask = count - 1;
         for (int i = 0; i < count; i++) {
-            this.loops[i] = new ShardedEventLoop(i, prefix + "-shard-" + i, frameEndHook, errorHandler);
+            this.loops[i] = new ShardedEventLoop(
+                    i, prefix + "-shard-" + i, frameEndHook, errorHandler, ShardedEventLoop.TICK_INTERVAL_NANOS
+            );
         }
     }
 
@@ -127,15 +129,18 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
     }
 
     private static int resolveWorkerCount(int requested) {
+        if (requested < 0 || requested > 64) {
+            throw new IllegalArgumentException("requestedWorkers must be in [0, 64] (0 = auto): " + requested);
+        }
         if (requested > 0) {
-            return Math.min(requested, 64);
+            return requested;
         }
         int cpus = Runtime.getRuntime().availableProcessors();
         return Math.max(2, Math.min(8, cpus >>> 1));
     }
 
     private static int nextPowerOfTwo(int value) {
-        int v = Math.max(1, value) - 1;
+        int v = value - 1;
         v |= v >>> 1;
         v |= v >>> 2;
         v |= v >>> 4;

@@ -24,9 +24,9 @@ public final class AetherWorld {
     private final ConcurrentChainedLong2ObjectHashTable<AetherChunk> chunks = new ConcurrentChainedLong2ObjectHashTable<>();
 
     AetherWorld(UUID worldId, ChunkKeyRegistry keys, Consumer<Throwable> errorHandler) {
-        this.worldId = Objects.requireNonNull(worldId, "worldId");
-        this.keys = Objects.requireNonNull(keys, "keys");
-        this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
+        this.worldId = worldId;
+        this.keys = keys;
+        this.errorHandler = errorHandler;
     }
 
     public UUID worldId() {

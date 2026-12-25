@@ -240,6 +240,6 @@ final class DialogElementsCodec {
     private static List<OptionSpec> optionsFromMap(Map<String, CompiledRichText> map) {
         List<OptionSpec> out = new ArrayList<>(map.size());
         for (var e : map.entrySet()) out.add(new OptionSpec(e.getKey(), e.getValue(), false));
-        return List.copyOf(out);
+        return out;
     }
 }

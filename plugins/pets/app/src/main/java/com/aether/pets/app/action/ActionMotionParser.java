@@ -89,10 +89,15 @@ public final class ActionMotionParser {
             return null;
         }
         String norm = rawType.trim().toLowerCase(Locale.ROOT);
-        int from = Math.max(0, r.opt("from", YamlCodec.intRange(0, 12_000), 0));
-        int to = Math.max(from + 1, r.opt("to", YamlCodec.intRange(1, 24_000), Math.max(1, defaultEnd)));
-        int fadeIn = Math.max(0, r.opt("fade-in", YamlCodec.intRange(0, 200), 0));
-        int fadeOut = Math.max(0, r.opt("fade-out", YamlCodec.intRange(0, 200), 0));
+        int from = r.opt("from", YamlCodec.intRange(0, 12_000), 0);
+        int to = r.opt("to", YamlCodec.intRange(1, 24_000), defaultEnd);
+        if (to <= from) {
+            diag.error(node.span(), node.fullPath("to"),
+                    "Motion 'to' (" + to + ") must be > 'from' (" + from + ") in action '" + actionId + "'");
+            return null;
+        }
+        int fadeIn = r.opt("fade-in", YamlCodec.intRange(0, 200), 0);
+        int fadeOut = r.opt("fade-out", YamlCodec.intRange(0, 200), 0);
         SegmentCompiler compiler = COMPILERS.get(norm);
         if (compiler == null) {
             diag.error(node.span(), node.fullPath("type"), "Unknown motion type '" + rawType + "' in action '" + actionId + "'");
@@ -212,54 +217,32 @@ public final class ActionMotionParser {
 
     /** Shared parser helper converting Adventure sound keys without throwing. */
     static @Nullable Key parseSoundKey(@Nullable String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String norm = raw.strip().toLowerCase(Locale.ROOT);
-        int colon = norm.indexOf(':');
-        String ns = colon > 0 ? norm.substring(0, colon) : "minecraft";
-        String val = colon > 0 ? norm.substring(colon + 1) : norm;
-        return (Key.parseableNamespace(ns) && Key.parseableValue(val)) ? Key.key(ns, val) : null;
+        return com.aether.pets.app.config.PetsVisualConfig.parseSoundKey(raw);
     }
 
     /** Parses {@code "key;volume;pitch"} feedback specs into an Adventure {@link Sound}. */
-    public static @Nullable Sound parseCompactSound(@Nullable String spec) {
-        if (spec == null || spec.isBlank()) {
-            return null;
-        }
-        String[] parts = spec.split(";");
-        Key key = parseSoundKey(parts[0]);
-        if (key == null) {
-            return null;
-        }
-        float vol = parts.length >= 2 ? parseFloat(parts[1], 0.75F) : 0.75F;
-        float pitch = parts.length >= 3 ? parseFloat(parts[2], 1.0F) : 1.0F;
-        return vol <= 0.0F ? null : Sound.sound(key, Sound.Source.NEUTRAL, vol, Math.max(0.1F, Math.min(2.0F, pitch)));
+    public static Sound parseCompactSound(String spec) {
+        return com.aether.pets.app.config.PetsVisualConfig.parseCompactSound(spec);
     }
 
-    /** Resolves a Bukkit {@link Particle} by enum or vanilla key name across offline unit tests and Paper. */
-    static float parseFloat(String raw, float fallback) {
-        try {
-            return Float.parseFloat(raw.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
+    static float parseFloat(String raw) {
+        float value = Float.parseFloat(raw.trim());
+        if (!Float.isFinite(value)) {
+            throw new IllegalArgumentException("Expected finite float: '" + raw + "'");
         }
+        return value;
     }
 
-    static int parseInt(String raw, int fallback) {
-        try {
-            return Integer.parseInt(raw.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
+    static int parseInt(String raw) {
+        return Integer.parseInt(raw.trim());
     }
 
-    static double parseDouble(String raw, double fallback) {
-        try {
-            return Double.parseDouble(raw.trim());
-        } catch (NumberFormatException ignored) {
-            return fallback;
+    static double parseDouble(String raw) {
+        double value = Double.parseDouble(raw.trim());
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("Expected finite double: '" + raw + "'");
         }
+        return value;
     }
 
 }

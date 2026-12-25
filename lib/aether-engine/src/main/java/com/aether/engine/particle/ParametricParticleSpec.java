@@ -66,7 +66,9 @@ public record ParametricParticleSpec(
         validateVariables("x", x);
         validateVariables("y", y);
         validateVariables("z", z);
-        maxExtent = Double.isFinite(maxExtent) ? Math.max(0.0D, maxExtent) : 0.0D;
+        if (!Double.isFinite(maxExtent) || maxExtent < 0.0D) {
+            throw new IllegalArgumentException("maxExtent must be finite and >= 0: " + maxExtent);
+        }
     }
 
     /** Compiles an open parametric trajectory with {@link #DEFAULT_MAX_EXTENT}. */

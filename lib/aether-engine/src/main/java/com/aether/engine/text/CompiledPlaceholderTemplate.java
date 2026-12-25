@@ -30,7 +30,12 @@ public final class CompiledPlaceholderTemplate {
     @ThreadSafe
     public static final class CompiledToken {
 
-        private record Pin(PlaceholderService service, long generation, @Nullable Object handle) {}
+        private record SinglePin(
+                PlaceholderService service, long generation, PlaceholderService.@Nullable SinglePinHandle handle
+        ) {}
+        private record RelationalPin(
+                PlaceholderService service, long generation, PlaceholderService.@Nullable RelationalPinHandle handle
+        ) {}
 
         private final Scope scope;
         private final String namespace;
@@ -38,7 +43,7 @@ public final class CompiledPlaceholderTemplate {
         private final @Nullable String defaultValue;
         private final String rawToken;
         private final boolean requiresViewer;
-        private volatile @Nullable Pin pin;
+        private volatile @Nullable Object pin;
 
         CompiledToken(Scope scope, String namespace, String params, @Nullable String defaultValue, String rawToken) {
             this.scope = scope;
@@ -62,14 +67,21 @@ public final class CompiledPlaceholderTemplate {
         public @Nullable String evaluate(
                 PlaceholderService service, @Nullable OfflinePlayer primary, @Nullable Player viewer
         ) {
-            boolean relational = scope == Scope.RELATIONAL;
-            if (relational && (!(primary instanceof Player) || viewer == null)) return null;
-            OfflinePlayer subject = scope == Scope.VIEWER ? (viewer != null ? viewer : primary) : primary;
+            if (scope == Scope.RELATIONAL) {
+                if (!(primary instanceof Player first) || viewer == null) return null;
+                PlaceholderEvalScope evalScope = PlaceholderEvalScope.current();
+                if (evalScope != null) {
+                    return evalScope.resolveRelationalToken(this, service, first, viewer);
+                }
+                return evaluateRelationalPinned(service, first, viewer);
+            }
+            if (scope == Scope.VIEWER && viewer == null) return null;
+            OfflinePlayer subject = scope == Scope.VIEWER ? viewer : primary;
             PlaceholderEvalScope evalScope = PlaceholderEvalScope.current();
             if (evalScope != null) {
-                return evalScope.resolveToken(this, service, relational, subject, viewer);
+                return evalScope.resolveSingleToken(this, service, subject);
             }
-            return evaluatePinned(service, relational, subject, viewer);
+            return evaluateSinglePinned(service, subject);
         }
 
         /** Resolves this token applying {@link #fallback()} if the underlying placeholder returns {@code null}. */
@@ -107,17 +119,27 @@ public final class CompiledPlaceholderTemplate {
         }
 
         @HotPath
-        @Nullable String evaluatePinned(
-                PlaceholderService service, boolean relational, @Nullable OfflinePlayer subject, @Nullable Player viewer
-        ) {
+        @Nullable String evaluateSinglePinned(PlaceholderService service, @Nullable OfflinePlayer subject) {
             long gen = service.generation();
-            Pin current = this.pin;
+            SinglePin current = this.pin instanceof SinglePin p ? p : null;
             if (current == null || current.service() != service || current.generation() != gen) {
-                current = new Pin(service, gen, service.lookupPinHandle(namespace, params, relational));
+                current = new SinglePin(service, gen, service.lookupSinglePin(namespace, params));
                 this.pin = current;
             }
-            Object handle = current.handle();
-            return handle == null ? null : service.invokePinned(handle, relational, subject, viewer, namespace, params);
+            PlaceholderService.SinglePinHandle handle = current.handle();
+            return handle == null ? null : service.invokeSinglePinned(handle, subject, namespace, params);
+        }
+
+        @HotPath
+        @Nullable String evaluateRelationalPinned(PlaceholderService service, Player first, Player second) {
+            long gen = service.generation();
+            RelationalPin current = this.pin instanceof RelationalPin p ? p : null;
+            if (current == null || current.service() != service || current.generation() != gen) {
+                current = new RelationalPin(service, gen, service.lookupRelationalPin(namespace, params));
+                this.pin = current;
+            }
+            PlaceholderService.RelationalPinHandle handle = current.handle();
+            return handle == null ? null : service.invokeRelationalPinned(handle, first, second, namespace, params);
         }
 
         boolean sameKey(CompiledToken other) {
@@ -201,6 +223,9 @@ public final class CompiledPlaceholderTemplate {
     /** Renders plain text directly from a pre-evaluated token snapshot. */
     @HotPath
     public String renderFromValues(@Nullable String[] values) {
+        if (values != null && values.length != tokens.length) {
+            throw new IllegalArgumentException("Wrong placeholder buffer size: " + values.length + " != " + tokens.length);
+        }
         if (tokens.length == 0) return raw;
         Objects.requireNonNull(values, "values");
         StringBuilder sb = new StringBuilder(raw.length() + 16);

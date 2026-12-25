@@ -68,32 +68,58 @@ public final class PlaceholderEvalScope {
         return ACTIVE.isBound() ? ACTIVE.get() : null;
     }
 
-    @Nullable String resolveToken(
+    @Nullable String resolveSingleToken(
             CompiledPlaceholderTemplate.CompiledToken token,
             PlaceholderService service,
-            boolean relational,
-            @Nullable OfflinePlayer subject,
-            @Nullable Player viewer
+            @Nullable OfflinePlayer subject
     ) {
         long epoch = service.mutationEpoch();
         UUID firstId = subject != null ? subject.getUniqueId() : null;
-        UUID secondId = relational && viewer != null ? viewer.getUniqueId() : null;
         String ns = token.namespace();
         String params = token.params();
-        if (matchesLast(service, epoch, relational, firstId, secondId, ns, params)) {
+        if (matchesLast(service, epoch, false, firstId, null, ns, params)) {
             return lastValue;
         }
         EvalKey key = null;
         if (cache != null) {
-            key = new EvalKey(service, epoch, relational, firstId, secondId, ns, params);
+            key = new EvalKey(service, epoch, false, firstId, null, ns, params);
             Object hit = cache.get(key);
             if (hit != null) {
-                return recordMapHit(service, epoch, relational, firstId, secondId, ns, params, hit);
+                return recordMapHit(service, epoch, false, firstId, null, ns, params, hit);
             }
         }
-        String resolved = token.evaluatePinned(service, relational, subject, viewer);
+        String resolved = token.evaluateSinglePinned(service, subject);
         if (service.mutationEpoch() == epoch) {
-            storeResult(key, service, epoch, relational, firstId, secondId, ns, params, resolved);
+            storeResult(key, service, epoch, false, firstId, null, ns, params, resolved);
+        }
+        return resolved;
+    }
+
+    @Nullable String resolveRelationalToken(
+            CompiledPlaceholderTemplate.CompiledToken token,
+            PlaceholderService service,
+            Player first,
+            Player second
+    ) {
+        long epoch = service.mutationEpoch();
+        UUID firstId = first.getUniqueId();
+        UUID secondId = second.getUniqueId();
+        String ns = token.namespace();
+        String params = token.params();
+        if (matchesLast(service, epoch, true, firstId, secondId, ns, params)) {
+            return lastValue;
+        }
+        EvalKey key = null;
+        if (cache != null) {
+            key = new EvalKey(service, epoch, true, firstId, secondId, ns, params);
+            Object hit = cache.get(key);
+            if (hit != null) {
+                return recordMapHit(service, epoch, true, firstId, secondId, ns, params, hit);
+            }
+        }
+        String resolved = token.evaluateRelationalPinned(service, first, second);
+        if (service.mutationEpoch() == epoch) {
+            storeResult(key, service, epoch, true, firstId, secondId, ns, params, resolved);
         }
         return resolved;
     }
@@ -172,9 +198,10 @@ public final class PlaceholderEvalScope {
         if (map == null) {
             map = new HashMap<>(8);
             cache = map;
-            if (hasLast && lastService != null && lastNamespace != null && lastParams != null) {
+            if (hasLast) {
                 EvalKey prev = new EvalKey(
-                        lastService, lastEpoch, lastRelational, lastFirstId, lastSecondId, lastNamespace, lastParams
+                        Objects.requireNonNull(lastService), lastEpoch, lastRelational, lastFirstId, lastSecondId,
+                        Objects.requireNonNull(lastNamespace), Objects.requireNonNull(lastParams)
                 );
                 map.put(prev, lastValue != null ? lastValue : NULL_SENTINEL);
             }

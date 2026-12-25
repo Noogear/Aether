@@ -40,9 +40,9 @@ public final class CompiledFormula {
     ) {
         this.expression = expression;
         this.safeMath = safeMath;
-        this.variableNames = List.copyOf(variableNames);
-        this.referencedVariables = List.copyOf(referencedVariables);
-        this.variableCount = this.variableNames.size();
+        this.variableNames = variableNames;
+        this.referencedVariables = referencedVariables;
+        this.variableCount = variableNames.size();
         this.hasBranches = hasBranches;
         this.kernel = kernel;
         this.constantOnly = kernel instanceof FormulaKernel.ConstKernel;
@@ -63,7 +63,9 @@ public final class CompiledFormula {
 
     /** Pre-bakes known constant values into a newly simplified formula over {@code remainingDynamicVars}. */
     public CompiledFormula bindConstants(Map<String, Double> constants, String... remainingDynamicVars) {
-        return FormulaEngine.bindConstants(expression, constants, safeMath, remainingDynamicVars);
+        Objects.requireNonNull(constants, "constants");
+        Objects.requireNonNull(remainingDynamicVars, "remainingDynamicVars");
+        return FormulaEngine.bindConstantsTrusted(expression, constants, safeMath, List.of(remainingDynamicVars));
     }
 
     /** Evaluates a 0-variable or constant-folded formula directly. */

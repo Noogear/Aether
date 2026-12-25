@@ -27,7 +27,6 @@ import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
 import com.aether.gameplay.teleport.SafeTeleportService;
 import org.bukkit.Bukkit;
-import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
@@ -62,9 +61,6 @@ public final class AetherHostPlugin extends AetherPlugin {
 
     private final class CoreEnginesComponent implements ComponentLifecycle, Reloadable {
 
-        private @Nullable ProtectionService protectionService;
-        private @Nullable PermissionService permissionService;
-
         @Override public String reloadName() { return "aether-host"; }
         @Override public StageId stage() { return StageId.INTEGRATIONS; }
         @Override public int priority() { return -1000; }
@@ -73,8 +69,8 @@ public final class AetherHostPlugin extends AetherPlugin {
         public Prepared prepareReload() {
             String hookSummary = CompatBootstrap.formatStatusSummary();
             return () -> {
-                if (protectionService != null) protectionService.invalidateAll();
-                if (permissionService != null) permissionService.invalidateAll();
+                container().get(ProtectionService.class).invalidateAll();
+                container().get(PermissionService.class).invalidateAll();
                 getSLF4JLogger().info("AetherLib V4 host caches refreshed (hooks={})", hookSummary);
             };
         }
@@ -122,7 +118,6 @@ public final class AetherHostPlugin extends AetherPlugin {
             ctx.register(PlayerVisibilityService.class, visibility);
 
             ProtectionService protection = ctx.scope().own(ProtectionService.createDefault(registryHub));
-            this.protectionService = protection;
             ctx.register(ProtectionService.class, protection);
             ctx.register(CombatProtectionService.class, ctx.scope().own(new CombatProtectionService(protection, registryHub)));
             ctx.register(RegionQuotaService.class, ctx.scope().own(new RegionQuotaService(registryHub)));
@@ -140,7 +135,6 @@ public final class AetherHostPlugin extends AetherPlugin {
 
         private void registerExternalHooks(ComponentContext ctx) {
             PermissionService permissions = ctx.scope().own(new PermissionService(scheduler()));
-            this.permissionService = permissions;
             ctx.register(PermissionService.class, permissions);
             ctx.register(WebMapService.class, ctx.scope().own(new WebMapService()));
             CompatBootstrap.installAll(new CompatContext(AetherHostPlugin.this, container(), ctx.scope()));

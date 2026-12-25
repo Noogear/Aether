@@ -1,6 +1,8 @@
 package com.aether.gameplay.permission;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Locale;
 import java.util.Map;
@@ -26,10 +28,22 @@ public record NumericLimitPolicy(
         Map<String, Integer> explicitTiers,
         int defaultLimit
 ) {
+    private static final Logger LOGGER = LoggerFactory.getLogger(NumericLimitPolicy.class);
+
     public NumericLimitPolicy {
         metaKey = Objects.requireNonNull(metaKey, "metaKey").strip();
         permissionPrefix = Objects.requireNonNull(permissionPrefix, "permissionPrefix").strip().toLowerCase(Locale.ROOT);
+        bypassPermission = (bypassPermission == null || bypassPermission.isBlank()) ? null : bypassPermission.strip();
         explicitTiers = Map.copyOf(Objects.requireNonNull(explicitTiers, "explicitTiers"));
+        if (defaultLimit < 0) {
+            throw new IllegalArgumentException("defaultLimit must be >= 0: " + defaultLimit);
+        }
+        for (var entry : explicitTiers.entrySet()) {
+            int val = entry.getValue();
+            if (val < -1) {
+                throw new IllegalArgumentException("Tier limit for '" + entry.getKey() + "' must be >= -1: " + val);
+            }
+        }
     }
 
     /** Evaluates this policy against a permission check predicate, player meta, and effective permission map. */
@@ -54,7 +68,12 @@ public record NumericLimitPolicy(
     private int parseMetaLimit(UserMeta meta) {
         if (metaKey.isEmpty()) return -1;
         String raw = meta.metaValue(metaKey);
-        return raw == null ? -1 : parsePositiveOrUnlimited(raw);
+        if (raw == null) return -1;
+        int parsed = parsePositiveOrUnlimited(raw);
+        if (parsed < 0) {
+            LOGGER.warn("Ignoring invalid numeric limit '{}' for meta key '{}'", raw, metaKey);
+        }
+        return parsed;
     }
 
     private int resolveExplicitTiers(Predicate<String> hasPermission) {
@@ -62,7 +81,7 @@ public record NumericLimitPolicy(
         for (var entry : explicitTiers.entrySet()) {
             if (hasPermission.test(entry.getKey())) {
                 int val = entry.getValue();
-                if (val < 0) return Integer.MAX_VALUE;
+                if (val == -1 || val == Integer.MAX_VALUE) return Integer.MAX_VALUE;
                 best = Math.max(best, val);
             }
         }

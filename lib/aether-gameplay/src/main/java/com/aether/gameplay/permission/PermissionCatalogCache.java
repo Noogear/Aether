@@ -38,8 +38,11 @@ public final class PermissionCatalogCache<T> implements AutoCloseable {
 
     PermissionCatalogCache(PermissionService service, int maxEntries) {
         this.service = Objects.requireNonNull(service, "service");
+        if (maxEntries < 16) {
+            throw new IllegalArgumentException("maxEntries must be >= 16: " + maxEntries);
+        }
         this.cache = Caffeine.newBuilder()
-                .maximumSize(Math.max(128, maxEntries))
+                .maximumSize(maxEntries)
                 .expireAfter(service.dynamicExpiry())
                 .build();
         this.subscription = service.onUserChanged(this::invalidate);

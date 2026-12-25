@@ -127,19 +127,21 @@ public final class SceneEngine implements AutoCloseable {
         if (nodeList.isEmpty()) {
             throw new IllegalArgumentException("Scene group requires at least one SceneSpec node");
         }
-        double clampedRadius = Math.max(4.0D, viewRadiusBlocks);
+        if (!Double.isFinite(viewRadiusBlocks) || viewRadiusBlocks < 4.0D) {
+            throw new IllegalArgumentException("viewRadiusBlocks must be finite and >= 4.0: " + viewRadiusBlocks);
+        }
         SceneSpec[] nodes = nodeList.toArray(SceneSpec[]::new);
         int[] entityIds = allocateEntityIds(world, nodes);
         ManagedScene scene = new ManagedScene(
                 this, owner == null ? spatial.eventLoops().currentShard() : spatial.eventLoops().shardFor(owner), world,
-                new SceneAnchorState(x, y, z, yaw, pitch), entityIds, nodes, clampedRadius
+                new SceneAnchorState(x, y, z, yaw, pitch), entityIds, nodes, viewRadiusBlocks
         );
         if (visibilityFilter != null) scene.viewers().setFilter(visibilityFilter);
         activeScenes.add(scene);
         tracker.addScene(scene);
         if (visibilityFilter == INITIALLY_HIDDEN) return scene;
         long topo = spatial.topologyVersion();
-        spawnToNearbyViewers(scene, clampedRadius);
+        spawnToNearbyViewers(scene, viewRadiusBlocks);
         scene.viewers().markSynced(scene.x(), scene.z(), topo);
         return scene;
     }
@@ -298,8 +300,9 @@ public final class SceneEngine implements AutoCloseable {
         double px = spatial.resolveX(pid, player);
         double pz = spatial.resolveZ(pid, player);
         if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, pz)) return;
-        if (delivery.isReady(player, hintedConn)) {
-            ManagedScene.ViewerEntry added = scene.tryAddViewer(pid, player, hintedConn, true);
+        Object readyConn = delivery.resolveReady(player, hintedConn);
+        if (readyConn != null) {
+            ManagedScene.ViewerEntry added = scene.tryAddViewer(pid, player, readyConn, true);
             if (added != null && tracker.recordVisibleScene(added, scene)) targets.add(added);
         }
     }
@@ -307,6 +310,7 @@ public final class SceneEngine implements AutoCloseable {
     private void dispatchSpawnBatch(ManagedScene scene, List<ManagedScene.ViewerEntry> targets) {
         List<Packet<? super ClientGamePacketListener>> batch = new ArrayList<>(scene.nodeCount() * 3);
         scene.appendSpawnPackets(batch);
+        if (batch.isEmpty()) return;
         boolean localized = scene.isAnyLocalized();
         delivery.runInFrame(() -> delivery.broadcastBundle(targets, batch, localized));
     }

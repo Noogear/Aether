@@ -31,6 +31,7 @@ public final class ConfigInterpolator {
     }
 
     private record WalkContext(
+            Function<String, @Nullable String> lookup,
             SpanLookup spans,
             @Nullable ConfigDiagnostics diagnostics,
             boolean @Nullable [] touched
@@ -63,18 +64,20 @@ public final class ConfigInterpolator {
             @Nullable ConfigDiagnostics diagnostics,
             boolean @Nullable [] touchedFlag
     ) {
-        if (lookup == null || root.isEmpty()) return root;
+        Function<String, @Nullable String> activeLookup = this.lookup;
+        if (activeLookup == null || root.isEmpty()) return root;
         SpanLookup resolver = path -> {
             long packed = packedSpans.getLong(path);
             return packed != 0L ? YamlSection.unpackSpan(sourceName, packed) : docSpan;
         };
-        return walkMap("", root, new WalkContext(resolver, diagnostics, touchedFlag));
+        return walkMap("", root, new WalkContext(activeLookup, resolver, diagnostics, touchedFlag));
     }
 
     /** Interpolates a single string expression (useful for targeted checks and tests). */
     public String interpolateString(String input, @Nullable SourceSpan span, String path, @Nullable ConfigDiagnostics diagnostics) {
-        if (lookup == null || input.indexOf("${") < 0) return input;
-        return resolveText(input, span, path, diagnostics, null, 0);
+        Function<String, @Nullable String> activeLookup = this.lookup;
+        if (activeLookup == null || input.indexOf("${") < 0) return input;
+        return resolveText(activeLookup, input, span, path, diagnostics, null, 0);
     }
 
     @SuppressWarnings("unchecked")
@@ -112,7 +115,7 @@ public final class ConfigInterpolator {
     private Object walkValue(String path, Object value, WalkContext ctx) {
         if (value instanceof String str) {
             if (str.indexOf("${") < 0) return str;
-            return resolveText(str, ctx.spans().at(path), path, ctx.diagnostics(), ctx.touched(), 0);
+            return resolveText(ctx.lookup(), str, ctx.spans().at(path), path, ctx.diagnostics(), ctx.touched(), 0);
         }
         if (value instanceof Map<?, ?> map) {
             return walkMap(path, map, ctx);
@@ -140,6 +143,7 @@ public final class ConfigInterpolator {
     }
 
     private String resolveText(
+            Function<String, @Nullable String> activeLookup,
             String input, @Nullable SourceSpan span, String path,
             @Nullable ConfigDiagnostics diagnostics, boolean @Nullable [] touched, int depth
     ) {
@@ -162,7 +166,9 @@ public final class ConfigInterpolator {
                     break;
                 }
                 if (touched != null) touched[0] = true;
-                out.append(evaluatePlaceholder(input.substring(i + 2, close), span, path, diagnostics, touched, depth));
+                out.append(evaluatePlaceholder(
+                        activeLookup, input.substring(i + 2, close), span, path, diagnostics, touched, depth
+                ));
                 i = close + 1;
                 continue;
             }
@@ -172,6 +178,7 @@ public final class ConfigInterpolator {
     }
 
     private String evaluatePlaceholder(
+            Function<String, @Nullable String> activeLookup,
             String expr, @Nullable SourceSpan span, String path,
             @Nullable ConfigDiagnostics diagnostics, boolean @Nullable [] touched, int depth
     ) {
@@ -182,9 +189,9 @@ public final class ConfigInterpolator {
             reportError(span, path, "Empty interpolation variable '${" + expr + "}'", diagnostics);
             return "";
         }
-        String resolved = lookup != null ? lookup.apply(varName) : null;
+        String resolved = activeLookup.apply(varName);
         if (resolved != null) return resolved;
-        if (fallback != null) return resolveText(fallback, span, path, diagnostics, touched, depth + 1);
+        if (fallback != null) return resolveText(activeLookup, fallback, span, path, diagnostics, touched, depth + 1);
         if (failOnMissing) {
             reportError(span, path, "Unresolved environment variable '${" + varName + "}' (provide a value or ':${var:default}')", diagnostics);
             return "";

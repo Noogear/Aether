@@ -118,15 +118,17 @@ final class SceneTraitsAndDisplayStyleTest {
         EntityStatePatch.Builder wrongType = EntityStatePatch.builder(EntityType.FOX);
         assertThrows(IllegalArgumentException.class, () -> wrongType.toOverlayRequest(baseCat));
 
-        // All 5 Paper-gap native modifiers construct cleanly and compose via Builder
+        // Compatible native modifiers construct cleanly; mismatched species fail fast
         EntityStatePatch.CompileRequest nativeReq = EntityStatePatch.builder(EntityType.BLAZE)
                 .pose(Pose.STANDING)
                 .livingFlags(true, false, true)
                 .blazeCharged(true)
-                .creakingActive(true)
-                .armadilloState(Armadillo.State.SCARED)
                 .toRequest();
         assertNotNull(nativeReq.customizer());
+        assertNotNull(EntityStatePatch.builder(EntityType.CREAKING).creakingActive(true).toRequest().customizer());
+        assertNotNull(EntityStatePatch.builder(EntityType.ARMADILLO).armadilloState(Armadillo.State.SCARED).toRequest().customizer());
+        assertThrows(IllegalArgumentException.class, () -> EntityStatePatch.builder(EntityType.BLAZE).creakingActive(true));
+        assertThrows(IllegalArgumentException.class, () -> EntityStatePatch.builder(EntityType.BLAZE).armadilloState(Armadillo.State.SCARED));
 
         EntityDataAccessor<Byte> blazeFlags = NativeEntityModifiers.blazeDataFlagsAccessor();
         assertNotNull(blazeFlags);

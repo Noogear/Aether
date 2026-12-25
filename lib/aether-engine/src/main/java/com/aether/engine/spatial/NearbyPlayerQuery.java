@@ -69,8 +69,8 @@ public final class NearbyPlayerQuery {
             double radius,
             PlayerDistanceConsumer consumer
     ) {
-        if (radius < 0.0D) {
-            return 0;
+        if (!Double.isFinite(radius) || radius < 0.0D) {
+            throw new IllegalArgumentException("radius must be finite and >= 0: " + radius);
         }
         ServerLevel level = ((CraftWorld) world).getHandle();
         int cx = ((int) Math.floor(x)) >> 4;

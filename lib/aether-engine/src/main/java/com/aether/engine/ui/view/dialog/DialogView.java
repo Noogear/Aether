@@ -46,7 +46,8 @@ public final class DialogView {
     private final DialogTemplate template;
     private @Nullable String menuId;
     private @Nullable String initialLayout;
-    private final Map<String, String> args = new LinkedHashMap<>();
+    private @Nullable Map<String, String> frozenArgs;
+    private @Nullable Map<String, String> mutableArgs;
     private final Map<String, String> initialVars = new LinkedHashMap<>();
     private final Map<String, ViewDataSource> sources = new LinkedHashMap<>();
     private @Nullable ViewCatalog catalog;
@@ -55,6 +56,7 @@ public final class DialogView {
     private @Nullable AetherScheduler scheduler;
     private @Nullable ViewNavHub navHub;
     private @Nullable Predicate<String> permissionChecker;
+    private boolean permissionVerified;
     private @Nullable Predicate<Player> dialogSupported;
     private @Nullable Runnable onBack;
 
@@ -66,16 +68,56 @@ public final class DialogView {
 
     public DialogView menuId(String menuId) { this.menuId = Objects.requireNonNull(menuId, "menuId"); return this; }
     public DialogView catalog(@Nullable ViewCatalog catalog) { this.catalog = catalog; return this; }
-    public DialogView initialLayout(String layoutId) { this.initialLayout = Objects.requireNonNull(layoutId, "layoutId"); return this; }
+    public DialogView initialLayout(String layoutId) {
+        Objects.requireNonNull(layoutId, "layoutId");
+        if (!template.hasLayout(layoutId)) {
+            throw new IllegalArgumentException("Unknown layout '" + layoutId + "' for view '" + template.id() + "'");
+        }
+        this.initialLayout = layoutId;
+        return this;
+    }
 
     public DialogView arg(String key, String value) {
-        args.put(Objects.requireNonNull(key, "key"), Objects.requireNonNull(value, "value"));
+        ensureMutableArgs().put(Objects.requireNonNull(key, "key"), Objects.requireNonNull(value, "value"));
         return this;
     }
 
     public DialogView args(Map<String, String> values) {
-        args.putAll(Objects.requireNonNull(values, "values"));
+        Objects.requireNonNull(values, "values");
+        if (values.isEmpty()) return this;
+        if (mutableArgs == null && frozenArgs == null) {
+            frozenArgs = Map.copyOf(values);
+        } else {
+            ensureMutableArgs().putAll(values);
+        }
         return this;
+    }
+
+    DialogView frozenArgs(Map<String, String> values) {
+        if (mutableArgs == null && frozenArgs == null) {
+            frozenArgs = values;
+        } else if (!values.isEmpty()) {
+            ensureMutableArgs().putAll(values);
+        }
+        return this;
+    }
+
+    DialogView initialLayoutTrusted(String layoutId) {
+        this.initialLayout = layoutId;
+        return this;
+    }
+
+    DialogView markPermissionVerified() {
+        this.permissionVerified = true;
+        return this;
+    }
+
+    private Map<String, String> ensureMutableArgs() {
+        if (mutableArgs == null) {
+            mutableArgs = frozenArgs != null ? new LinkedHashMap<>(frozenArgs) : new LinkedHashMap<>();
+            frozenArgs = null;
+        }
+        return mutableArgs;
     }
 
     public DialogView var(String key, String value) {
@@ -109,14 +151,11 @@ public final class DialogView {
     }
 
     @Nullable DialogSession openWithBridge(Player viewer, ViewBridge bridge, Presenter presenter) {
-        Objects.requireNonNull(viewer, "viewer");
-        Objects.requireNonNull(bridge, "bridge");
-        Objects.requireNonNull(presenter, "presenter");
         return openInternal(viewer, buildConfig(false), bridge, presenter);
     }
 
     private @Nullable DialogSession openInternal(Player viewer, Config config, ViewBridge bridge, Presenter presenter) {
-        if (!config.services().isPermitted(viewer, config.template())) return null;
+        if (!permissionVerified && !config.services().isPermitted(viewer, config.template())) return null;
         if (config.dialogSupported() != null && !config.dialogSupported().test(viewer)) {
             openFallbackMenu(viewer, config);
             return null;
@@ -135,12 +174,15 @@ public final class DialogView {
 
     private Config buildConfig(boolean resolveHubDefaults) {
         String resolvedId = ViewServices.resolveViewId(template, menuId, catalog, "dialog");
-        String layout = (initialLayout != null && template.hasLayout(initialLayout))
-                ? initialLayout : template.defaultLayoutId();
+        String layout = initialLayout != null ? initialLayout : template.defaultLayoutId();
         ViewServices svc = ViewServices.resolve(new ViewServices(
                 catalog, placeholders, items, scheduler, navHub, null, permissionChecker, onBack
         ), resolveHubDefaults);
-        return new Config(template, resolvedId, layout, Map.copyOf(args), Map.copyOf(initialVars),
-                Collections.unmodifiableMap(new LinkedHashMap<>(sources)), svc, dialogSupported);
+        Map<String, String> finalArgs = mutableArgs != null ? Map.copyOf(mutableArgs)
+                : (frozenArgs != null ? frozenArgs : Map.of());
+        Map<String, String> finalVars = initialVars.isEmpty() ? Map.of() : Map.copyOf(initialVars);
+        Map<String, ViewDataSource> finalSources = sources.isEmpty()
+                ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sources));
+        return new Config(template, resolvedId, layout, finalArgs, finalVars, finalSources, svc, dialogSupported);
     }
 }

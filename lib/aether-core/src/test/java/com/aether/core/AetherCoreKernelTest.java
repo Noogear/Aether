@@ -383,4 +383,20 @@ final class AetherCoreKernelTest {
             earlyWatch.close();
         }
     }
+
+    @Test
+    void hierarchicalContainerFindsAcrossMultipleLevelsAndFailsFastOnNullBoundaryArgs() {
+        try (ComponentContainer root = ComponentContainer.root("Root", ex -> { throw new AssertionError(ex); });
+             ComponentContainer mid = root.createChild("Mid", ex -> { throw new AssertionError(ex); });
+             ComponentContainer leaf = mid.createChild("Leaf", ex -> { throw new AssertionError(ex); })) {
+            root.register(String.class, "root-svc");
+            root.register(Integer.class, 42);
+            mid.register(String.class, "mid-svc");
+
+            assertEquals("mid-svc", leaf.find(String.class));
+            assertEquals(Integer.valueOf(42), leaf.find(Integer.class));
+            assertThrows(NullPointerException.class, () -> leaf.find(null));
+            assertThrows(NullPointerException.class, () -> root.reloadPluginAsync(null, Runnable::run));
+        }
+    }
 }

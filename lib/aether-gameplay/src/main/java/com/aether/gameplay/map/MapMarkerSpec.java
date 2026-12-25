@@ -23,7 +23,9 @@ public sealed interface MapMarkerSpec permits
         public ShapeStyle {
             Objects.requireNonNull(lineColor, "lineColor");
             Objects.requireNonNull(fillColor, "fillColor");
-            lineWidth = Math.max(0, lineWidth);
+            if (lineWidth < 0) {
+                throw new IllegalArgumentException("lineWidth must be >= 0: " + lineWidth);
+            }
         }
     }
 

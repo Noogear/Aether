@@ -53,7 +53,7 @@ public final class SkyMaps {
     }
 
     private void syncAllAsync() {
-        if (hook == null || !sky.ready() || !cfg().bluemap()) return;
+        if (!sky.ready() || !cfg().bluemap()) return;
         SkyConfig.Integrations c = cfg();
         List<Island> snapshot = List.copyOf(sky.islands());
         plugin.scheduler().runAsync(() -> {
@@ -78,7 +78,7 @@ public final class SkyMaps {
     }
 
     private void syncPois(SkyConfig.Integrations c) {
-        if (hook == null || !c.showWarps()) return;
+        if (!c.showWarps()) return;
         String layer = poiLayerId(c);
         java.util.Set<String> active = new java.util.HashSet<>();
         for (SkyService.MapPoi poi : poiSupplier.get()) {
@@ -99,7 +99,7 @@ public final class SkyMaps {
 
     private void syncOne(Island island) {
         SkyConfig.Integrations c = cfg();
-        if (hook == null || !c.bluemap()) return;
+        if (!c.bluemap()) return;
         if (c.hidePrivate() && island.locked()) {
             remove(island.id());
             return;
@@ -134,7 +134,6 @@ public final class SkyMaps {
     }
 
     private void remove(UUID id) {
-        if (hook == null) return;
         String layer = cfg().mapLayerId();
         for (World world : sky.worlds()) {
             hook.removeMarker(world.getUID(), layer, id.toString());

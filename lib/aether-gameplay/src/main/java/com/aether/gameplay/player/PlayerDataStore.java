@@ -48,6 +48,22 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     /** Tuning parameters governing cold cache capacity, expiration, and write-behind batching. */
     public record Options(int coldMaxEntries, Duration coldExpireAfterAccess, int batchSize, int flushBatchLimit) {
         public static final Options DEFAULT = new Options(20_000, Duration.ofMinutes(30), 256, 32);
+
+        public Options {
+            if (coldMaxEntries < 16) {
+                throw new IllegalArgumentException("coldMaxEntries must be >= 16: " + coldMaxEntries);
+            }
+            Objects.requireNonNull(coldExpireAfterAccess, "coldExpireAfterAccess");
+            if (coldExpireAfterAccess.isNegative() || coldExpireAfterAccess.isZero()) {
+                throw new IllegalArgumentException("coldExpireAfterAccess must be positive: " + coldExpireAfterAccess);
+            }
+            if (batchSize < 1) {
+                throw new IllegalArgumentException("batchSize must be >= 1: " + batchSize);
+            }
+            if (flushBatchLimit < 1) {
+                throw new IllegalArgumentException("flushBatchLimit must be >= 1: " + flushBatchLimit);
+            }
+        }
     }
 
     private static final class SessionSlot {
@@ -80,7 +96,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         Objects.requireNonNull(errorHandler, "errorHandler");
         for (int i = 0; i < stripes.length; i++) stripes[i] = new ReentrantLock();
         this.cold = Caffeine.newBuilder()
-                .maximumSize(Math.max(128, options.coldMaxEntries()))
+                .maximumSize(options.coldMaxEntries())
                 .expireAfterAccess(options.coldExpireAfterAccess())
                 .build();
         this.batcher = new WriteBehindBatcher<>(
@@ -103,8 +119,10 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     /** Binds a periodic background flush onto {@link AetherScheduler} (auto-cancelled on plugin unload). */
     public ResourceScope.Registration enableAutoFlush(AetherScheduler scheduler, long intervalMs) {
         Objects.requireNonNull(scheduler, "scheduler");
-        long safeInterval = Math.max(250L, intervalMs);
-        return scheduler.runAsyncRepeating(safeInterval, safeInterval, batcher::flushIfPending);
+        if (intervalMs < 250L) {
+            throw new IllegalArgumentException("intervalMs must be >= 250: " + intervalMs);
+        }
+        return scheduler.runAsyncRepeating(intervalMs, intervalMs, batcher::flushIfPending);
     }
 
     @HotPath

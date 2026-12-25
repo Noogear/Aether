@@ -222,8 +222,8 @@ public final class DatabasePool implements AutoCloseable {
         hc.setJdbcUrl(cfg.jdbcUrl());
         if (cfg.username() != null) hc.setUsername(cfg.username());
         if (cfg.password() != null) hc.setPassword(cfg.password());
-        hc.setMaximumPoolSize(Math.max(4, cfg.readPoolSize()));
-        hc.setMinimumIdle(2);
+        hc.setMaximumPoolSize(cfg.readPoolSize());
+        hc.setMinimumIdle(Math.min(2, cfg.readPoolSize()));
         hc.setConnectionTimeout(cfg.busyTimeoutMs() + 2_000L);
         if (cfg.dialect() == SqlDialect.MARIADB) {
             hc.addDataSourceProperty("rewriteBatchedStatements", "true");

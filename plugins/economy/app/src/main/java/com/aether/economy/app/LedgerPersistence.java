@@ -15,8 +15,8 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -91,7 +91,7 @@ final class LedgerPersistence {
         String sql = "SELECT player_uuid FROM aethereco_player_prefs WHERE LOWER(player_name) = ? LIMIT 1";
         return pool.read(session -> session.queryOne(
                 sql,
-                p -> p.setString(1, lowerName.toLowerCase(Locale.ROOT)),
+                p -> p.setString(1, lowerName),
                 row -> UUID.fromString(row.getString(1))
         ));
     }
@@ -140,8 +140,7 @@ final class LedgerPersistence {
     }
 
     CompletableFuture<List<EconomyReportService.BalanceRow>> queryLeaderboard(CurrencyId currency, int page, int pageSize) {
-        int safeSize = Math.max(1, Math.min(pageSize, 50));
-        int offset = Math.max(0, page - 1) * safeSize;
+        long offset = (long) (page - 1) * pageSize;
         String sql = """
                 SELECT a.owner_key, p.player_name, a.balance_minor
                 FROM aethereco_accounts a
@@ -152,14 +151,13 @@ final class LedgerPersistence {
                 """;
         return pool.readAsync(session -> session.queryList(
                 sql,
-                p -> p.setInt(1, AccountId.Type.PLAYER.code()).setString(2, currency.code()).setInt(3, safeSize).setInt(4, offset),
+                p -> p.setInt(1, AccountId.Type.PLAYER.code()).setString(2, currency.code()).setInt(3, pageSize).setLong(4, offset),
                 row -> new EconomyReportService.BalanceRow(UUID.fromString(row.getString(1)), row.nullableString(2), row.getLong(3))
         ));
     }
 
     CompletableFuture<List<EconomyReportService.LedgerRecord>> queryHistory(AccountId account, int page, int pageSize) {
-        int safeSize = Math.max(1, Math.min(pageSize, 50));
-        long offset = Math.max(0L, (long) page - 1) * safeSize;
+        long offset = (long) (page - 1) * pageSize;
         String sql = """
                 SELECT seq_id, tx_id, ts_ms, channel, account_type, owner_key, currency_key,
                        delta_minor, balance_after, actor_uuid, note
@@ -170,7 +168,7 @@ final class LedgerPersistence {
                 """;
         return pool.readAsync(session -> session.queryList(
                 sql,
-                p -> p.setInt(1, account.type().code()).setString(2, account.ownerKey()).setInt(3, safeSize).setLong(4, offset),
+                p -> p.setInt(1, account.type().code()).setString(2, account.ownerKey()).setInt(3, pageSize).setLong(4, offset),
                 row -> {
                     String rawActor = row.nullableString(10);
                     EconomyReportService.TxMeta meta = new EconomyReportService.TxMeta(
@@ -195,7 +193,7 @@ final class LedgerPersistence {
                     p -> p.setInt(1, AccountId.Type.SYSTEM.code()).setString(2, currency.code()),
                     row -> row.getLong(1)
             );
-            return total != null ? total : 0L;
+            return Objects.requireNonNull(total, "COALESCE(SUM(...), 0) returned null");
         });
     }
 
@@ -244,12 +242,13 @@ final class LedgerPersistence {
             String token = sep < 0 ? encoded.substring(start) : encoded.substring(start, sep);
             int pipe = token.indexOf('|');
             int eq = token.indexOf('=');
-            if (pipe > 0 && eq > pipe) {
-                AccountId.Type type = AccountId.Type.fromCode(Integer.parseInt(token.substring(0, pipe)));
-                String owner = token.substring(pipe + 1, eq);
-                long balance = Long.parseLong(token.substring(eq + 1));
-                out.put(new AccountId(type, owner), balance);
+            if (pipe <= 0 || eq <= pipe) {
+                throw new IllegalStateException("Malformed idempotency balance token: " + token);
             }
+            AccountId.Type type = AccountId.Type.fromCode(Integer.parseInt(token.substring(0, pipe)));
+            String owner = token.substring(pipe + 1, eq);
+            long balance = Long.parseLong(token.substring(eq + 1));
+            out.put(new AccountId(type, owner), balance);
             if (sep < 0) break;
             start = sep + 1;
         }

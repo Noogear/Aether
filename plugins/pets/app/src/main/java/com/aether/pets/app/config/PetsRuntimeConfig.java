@@ -24,6 +24,21 @@ public record PetsRuntimeConfig(
     /** Comfort-hover hysteresis radii enforcing {@code personalRadius <= stopRadius <= comfortRadius}. */
     public record HoverRadii(double comfortRadius, double stopRadius, double personalRadius) {
         public static final HoverRadii DEFAULT = new HoverRadii(2.2D, 1.5D, 0.85D);
+
+        public HoverRadii {
+            if (!Double.isFinite(comfortRadius) || comfortRadius < 0.0D
+                    || !Double.isFinite(stopRadius) || stopRadius < 0.0D
+                    || !Double.isFinite(personalRadius) || personalRadius < 0.0D) {
+                throw new IllegalArgumentException(
+                        "Radii must be finite and >= 0: " + comfortRadius + ", " + stopRadius + ", " + personalRadius);
+            }
+            if (stopRadius > comfortRadius) {
+                throw new IllegalArgumentException("stopRadius (" + stopRadius + ") > comfortRadius (" + comfortRadius + ")");
+            }
+            if (personalRadius > stopRadius) {
+                throw new IllegalArgumentException("personalRadius (" + personalRadius + ") > stopRadius (" + stopRadius + ")");
+            }
+        }
     }
 
     /** Critically-damped spring locomotion parameters. */
@@ -58,8 +73,6 @@ public record PetsRuntimeConfig(
             double comfort = override.comfortRadius() != null ? override.comfortRadius() : radii.comfortRadius();
             double stop = override.stopRadius() != null ? override.stopRadius() : radii.stopRadius();
             double personal = override.personalRadius() != null ? override.personalRadius() : radii.personalRadius();
-            stop = Math.min(stop, comfort);
-            personal = Math.min(personal, stop);
             double amp = override.bobbingAmplitude() != null ? override.bobbingAmplitude() : bobbing.amplitude();
             double freq = override.bobbingFrequency() != null ? override.bobbingFrequency() : bobbing.frequency();
             Vec3d offset = new Vec3d(visual.shoulderX(), visual.shoulderY(), visual.shoulderZ());
@@ -118,11 +131,9 @@ public record PetsRuntimeConfig(
 
     private static final YamlCodec<MovementConfig> MOVEMENT_CODEC = YamlCodec.mapping(
             "Expected YAML mapping for movement", r -> {
-                HoverRadii radii = new HoverRadii(
-                        r.opt("comfort-radius", YamlCodec.doubleRange(0.2D, 16.0D), 2.2D),
-                        r.opt("stop-radius", YamlCodec.doubleRange(0.1D, 16.0D), 1.5D),
-                        r.opt("personal-radius", YamlCodec.doubleRange(0.0D, 12.0D), 0.85D)
-                );
+                double comfort = r.opt("comfort-radius", YamlCodec.doubleRange(0.2D, 16.0D), 2.2D);
+                double stop = r.opt("stop-radius", YamlCodec.doubleRange(0.1D, 16.0D), 1.5D);
+                double personal = r.opt("personal-radius", YamlCodec.doubleRange(0.0D, 12.0D), 0.85D);
                 Vec3d shoulder = r.opt("shoulder-offset", VEC3D_CODEC, Vec3d.DEFAULT_SHOULDER);
                 SpringTuning spring = new SpringTuning(
                         r.opt("max-speed", YamlCodec.doubleRange(0.5D, 64.0D), 11.0D),
@@ -137,7 +148,11 @@ public record PetsRuntimeConfig(
                 double tpDist = r.opt("teleport-distance", YamlCodec.doubleRange(4.0D, 128.0D), 24.0D);
                 int idleTicks = r.opt("idle-delay-ticks", YamlCodec.intRange(0, 1_200), 20);
                 r.warnUnknownKeys();
-                return validateMovement(r, new MovementConfig(radii, shoulder, spring, bobbing, avoid, tpDist, idleTicks));
+                if (!validateRadii(r.mapping(), comfort, stop, personal, r.diagnostics())) {
+                    return null;
+                }
+                HoverRadii radii = new HoverRadii(comfort, stop, personal);
+                return new MovementConfig(radii, shoulder, spring, bobbing, avoid, tpDist, idleTicks);
             }
     );
 
@@ -181,19 +196,25 @@ public record PetsRuntimeConfig(
         );
     }
 
-    private static @Nullable MovementConfig validateMovement(YamlFieldReader r, MovementConfig cfg) {
-        HoverRadii radii = cfg.radii();
-        if (radii.stopRadius() > radii.comfortRadius()) {
-            r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("stop-radius"),
-                    "stop-radius (" + radii.stopRadius() + ") must be <= comfort-radius (" + radii.comfortRadius() + ")");
-            return null;
+    private static boolean validateRadii(
+            YamlNode.Mapping node,
+            double comfort,
+            double stop,
+            double personal,
+            ConfigDiagnostics diag
+    ) {
+        boolean valid = true;
+        if (stop > comfort) {
+            diag.error(node.span(), node.fullPath("stop-radius"),
+                    "stop-radius (" + stop + ") must be <= comfort-radius (" + comfort + ")");
+            valid = false;
         }
-        if (radii.personalRadius() > radii.stopRadius()) {
-            r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("personal-radius"),
-                    "personal-radius (" + radii.personalRadius() + ") must be <= stop-radius (" + radii.stopRadius() + ")");
-            return null;
+        if (personal > stop) {
+            diag.error(node.span(), node.fullPath("personal-radius"),
+                    "personal-radius (" + personal + ") must be <= stop-radius (" + stop + ")");
+            valid = false;
         }
-        return cfg;
+        return valid;
     }
 
     /** Position and follow overrides bound to the containing template. */
@@ -231,27 +252,12 @@ public record PetsRuntimeConfig(
                 r.optNullable("bobbing-amplitude", YamlCodec.doubleRange(0.0D, 2.0D)),
                 r.optNullable("bobbing-frequency", YamlCodec.doubleRange(0.0D, 2.0D))
         );
-        validateRadiiOverride(node, defaults.radii(), ov, diag);
-        r.warnUnknownKeys();
-        return new ParsedMovement(ov, hOff, sx, sy, sz);
-    }
-
-    private static void validateRadiiOverride(
-            YamlNode.Mapping node,
-            HoverRadii base,
-            PetDefinition.MovementOverride ov,
-            ConfigDiagnostics diag
-    ) {
+        HoverRadii base = defaults.radii();
         double comfort = ov.comfortRadius() != null ? ov.comfortRadius() : base.comfortRadius();
         double stop = ov.stopRadius() != null ? ov.stopRadius() : base.stopRadius();
         double personal = ov.personalRadius() != null ? ov.personalRadius() : base.personalRadius();
-        if (stop > comfort) {
-            diag.error(node.span(), node.fullPath("stop-radius"),
-                    "stop-radius (" + stop + ") must be <= comfort-radius (" + comfort + ")");
-        }
-        if (personal > stop) {
-            diag.error(node.span(), node.fullPath("personal-radius"),
-                    "personal-radius (" + personal + ") must be <= stop-radius (" + stop + ")");
-        }
+        validateRadii(node, comfort, stop, personal, diag);
+        r.warnUnknownKeys();
+        return new ParsedMovement(ov, hOff, sx, sy, sz);
     }
 }

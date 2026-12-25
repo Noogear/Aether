@@ -71,18 +71,16 @@ public interface SkyService {
     CompletableFuture<Void> dirty(UUID island, World world, long[] chunks, boolean biomes);
     CurrencyId currency();
     String formatMoney(long minor);
-    default String formatMoney(long minor, @Nullable CurrencyId currency) { return formatMoney(minor); }
+    String formatMoney(long minor, @Nullable CurrencyId currency);
     default String formatPlainMoney(long minor) { return formatMoney(minor); }
-    default String formatPlainMoney(long minor, @Nullable CurrencyId currency) { return formatPlainMoney(minor); }
+    String formatPlainMoney(long minor, @Nullable CurrencyId currency);
     long parseMoney(String input);
-    default long parseMoney(String input, @Nullable CurrencyId currency) { return parseMoney(input); }
+    long parseMoney(String input, @Nullable CurrencyId currency);
     <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor, String reason,
                                    Supplier<CompletableFuture<T>> action);
-    default <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor,
-                                           @Nullable CurrencyId currency, String reason,
-                                           Supplier<CompletableFuture<T>> action) {
-        return spend(payer, island, amountMinor, reason, action);
-    }
+    <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor,
+                                   @Nullable CurrencyId currency, String reason,
+                                   Supplier<CompletableFuture<T>> action);
     default Registration registerReloadable(Reloadable reloadable) { return () -> {}; }
     void notifyPlayer(UUID player, String key, Object... args);
     void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor);
@@ -104,8 +102,6 @@ public interface SkyService {
     CompletableFuture<@Nullable UUID> findPlayerByName(String name);
     @Nullable String playerName(UUID player);
     CompletableFuture<Integer> playerStat(UUID player, String key);
-    default CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta) {
-        return CompletableFuture.completedFuture(0);
-    }
+    CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta);
     CompletableFuture<Void> clearPlayerStat(UUID player, String key);
 }

@@ -43,7 +43,8 @@ public final class ViewParseSupport {
         CompiledRichText wildcard = titles.get(ViewTemplate.WILDCARD_TITLE_KEY);
         if (wildcard != null) return wildcard;
         CompiledRichText def = titles.get(defaultLayoutId);
-        return def != null ? def : titles.values().iterator().next();
+        if (def != null) return def;
+        throw new IllegalStateException("Missing title for layout '" + layoutId + "' (default '" + defaultLayoutId + "')");
     }
 
     public static YamlNode.@Nullable Mapping overlayMaps(

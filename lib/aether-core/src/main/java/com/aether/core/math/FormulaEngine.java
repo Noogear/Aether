@@ -6,7 +6,6 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import it.unimi.dsi.fastutil.objects.Object2IntLinkedOpenHashMap;
 
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -32,17 +31,21 @@ public final class FormulaEngine {
 
     /** Compiles an expression in IEEE-754 mode, discovering variables in encounter order. */
     public static CompiledFormula compile(String expression) {
-        return compileInternal(expression, List.of(), false);
+        return compileFrozen(Objects.requireNonNull(expression, "expression"), List.of(), false);
     }
 
     /** Compiles an expression with a fixed leading variable order. */
     public static CompiledFormula compile(String expression, List<String> fixedVariableOrder) {
-        return compileInternal(expression, fixedVariableOrder, false);
+        return compileUntrusted(expression, fixedVariableOrder, false);
     }
 
     /** Compiles an expression with a fixed leading variable order. */
     public static CompiledFormula compile(String expression, String... fixedVariableOrder) {
-        return compileInternal(expression, List.of(fixedVariableOrder), false);
+        return compileFrozen(
+                Objects.requireNonNull(expression, "expression"),
+                List.of(Objects.requireNonNull(fixedVariableOrder, "fixedVariableOrder")),
+                false
+        );
     }
 
     /**
@@ -50,17 +53,21 @@ public final class FormulaEngine {
      * ({@code |b| < 1e-12}) and {@code sqrt(x)} for {@code x <= 0} yield {@code 0.0}.
      */
     public static CompiledFormula compileSafe(String expression) {
-        return compileInternal(expression, List.of(), true);
+        return compileFrozen(Objects.requireNonNull(expression, "expression"), List.of(), true);
     }
 
     /** Compiles a NaN-safe expression with a fixed leading variable order. */
     public static CompiledFormula compileSafe(String expression, List<String> fixedVariableOrder) {
-        return compileInternal(expression, fixedVariableOrder, true);
+        return compileUntrusted(expression, fixedVariableOrder, true);
     }
 
     /** Compiles a NaN-safe expression with a fixed leading variable order. */
     public static CompiledFormula compileSafe(String expression, String... fixedVariableOrder) {
-        return compileInternal(expression, List.of(fixedVariableOrder), true);
+        return compileFrozen(
+                Objects.requireNonNull(expression, "expression"),
+                List.of(Objects.requireNonNull(fixedVariableOrder, "fixedVariableOrder")),
+                true
+        );
     }
 
     /** One-shot evaluation for constant expressions in IEEE-754 mode. */
@@ -98,7 +105,16 @@ public final class FormulaEngine {
         Objects.requireNonNull(expression, "expression");
         Objects.requireNonNull(constants, "constants");
         Objects.requireNonNull(dynamicVariableOrder, "dynamicVariableOrder");
-        Object2IntLinkedOpenHashMap<String> indexMap = buildFixedTable(List.of(dynamicVariableOrder));
+        return bindConstantsTrusted(expression, constants, safeMath, List.of(dynamicVariableOrder));
+    }
+
+    static CompiledFormula bindConstantsTrusted(
+            String expression,
+            Map<String, Double> constants,
+            boolean safeMath,
+            List<String> dynamicVariableOrder
+    ) {
+        Object2IntLinkedOpenHashMap<String> indexMap = buildFixedTable(dynamicVariableOrder);
         FormulaNode parsed = FormulaParser.parse(expression, indexMap);
         FormulaNode canonical = FormulaSimplifier.canonicalize(parsed, constants, safeMath);
         return buildCompiled(expression, canonical, indexMap, safeMath, true);
@@ -133,7 +149,7 @@ public final class FormulaEngine {
             }
             String raw = scalar.asString();
             try {
-                return compileInternal(raw, frozenVars, safeMath);
+                return compileFrozen(raw, frozenVars, safeMath);
             } catch (IllegalArgumentException ex) {
                 diag.error(node.span(), node.path(), "Invalid formula: " + ex.getMessage());
                 return null;
@@ -158,10 +174,13 @@ public final class FormulaEngine {
         FormulaBytecodeCompiler.clearCache();
     }
 
-    private static CompiledFormula compileInternal(String expression, List<String> fixedVars, boolean safeMath) {
+    private static CompiledFormula compileUntrusted(String expression, List<String> fixedVars, boolean safeMath) {
         Objects.requireNonNull(expression, "expression");
         Objects.requireNonNull(fixedVars, "fixedVariableOrder");
-        List<String> frozenVars = List.copyOf(fixedVars);
+        return compileFrozen(expression, List.copyOf(fixedVars), safeMath);
+    }
+
+    private static CompiledFormula compileFrozen(String expression, List<String> frozenVars, boolean safeMath) {
         CompileKey key = new CompileKey(safeMath, expression, frozenVars);
         return COMPILE_CACHE.get(key, k -> doCompile(k.expression(), k.fixedVars(), k.safeMath()));
     }
@@ -185,7 +204,8 @@ public final class FormulaEngine {
             boolean safeMath,
             boolean discoverMissing
     ) {
-        List<String> referenced = new ArrayList<>(new LinkedHashSet<>(FormulaNode.collectVarNames(canonical)));
+        List<String> rawRefs = FormulaNode.collectVarNames(canonical);
+        List<String> referenced = rawRefs.isEmpty() ? List.of() : List.copyOf(new LinkedHashSet<>(rawRefs));
         if (discoverMissing) {
             for (int i = 0, n = referenced.size(); i < n; i++) {
                 String name = referenced.get(i);
@@ -199,7 +219,7 @@ public final class FormulaEngine {
         return new CompiledFormula(
                 expression,
                 safeMath,
-                new ArrayList<>(indexMap.keySet()),
+                List.copyOf(indexMap.keySet()),
                 referenced,
                 FormulaNode.hasBranch(bound),
                 kernel
@@ -211,7 +231,7 @@ public final class FormulaEngine {
         table.defaultReturnValue(-1);
         for (int i = 0, n = fixedVars.size(); i < n; i++) {
             String name = fixedVars.get(i);
-            if (name == null || name.isBlank()) {
+            if (name.isBlank()) {
                 throw new IllegalArgumentException("Variable name cannot be blank");
             }
             if (!table.containsKey(name)) {

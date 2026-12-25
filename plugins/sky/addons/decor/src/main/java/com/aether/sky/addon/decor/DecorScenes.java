@@ -140,7 +140,12 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
             render(e, null);
         } else {
             plugin.get(SkinService.class).resolveNamedAsync(e.skin())
-                    .whenComplete((skin, err) -> render(e, skin == null ? null : skin.orElse(null)));
+                    .whenComplete((skin, err) -> {
+                        if (err != null) {
+                            plugin.getSLF4JLogger().warn("Skin lookup failed for decor {} ({})", e.id(), e.skin(), err);
+                        }
+                        render(e, skin == null ? null : skin.orElse(null));
+                    });
         }
     }
 

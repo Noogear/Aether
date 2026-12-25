@@ -26,11 +26,13 @@ public record DisplayStyle(
     public static final DisplayStyle DEFAULT = new DisplayStyle(null, 0.0F, 1.0F, 0.0F, 0.0F, NO_GLOW_COLOR, false, 0);
 
     public DisplayStyle {
-        shadowRadius = Math.max(0.0F, shadowRadius);
-        shadowStrength = Math.max(0.0F, shadowStrength);
-        width = Math.max(0.0F, width);
-        height = Math.max(0.0F, height);
-        interpolationDelay = Math.max(0, interpolationDelay);
+        requireNonNegativeFinite(shadowRadius, "shadowRadius");
+        requireNonNegativeFinite(shadowStrength, "shadowStrength");
+        requireNonNegativeFinite(width, "width");
+        requireNonNegativeFinite(height, "height");
+        if (interpolationDelay < 0) {
+            throw new IllegalArgumentException("interpolationDelay must be >= 0: " + interpolationDelay);
+        }
     }
 
     public DisplayStyle withBrightness(Display.@Nullable Brightness nextBrightness) {
@@ -38,7 +40,10 @@ public record DisplayStyle(
     }
 
     public DisplayStyle withBrightness(int blockLight, int skyLight) {
-        return withBrightness(new Display.Brightness(clampLight(blockLight), clampLight(skyLight)));
+        if (blockLight < 0 || blockLight > 15 || skyLight < 0 || skyLight > 15) {
+            throw new IllegalArgumentException("Light levels must be in [0, 15]: (" + blockLight + ", " + skyLight + ")");
+        }
+        return withBrightness(new Display.Brightness(blockLight, skyLight));
     }
 
     public DisplayStyle withFullBright() {
@@ -75,7 +80,9 @@ public record DisplayStyle(
                 || glowing;
     }
 
-    private static int clampLight(int level) {
-        return Math.max(0, Math.min(15, level));
+    private static void requireNonNegativeFinite(float value, String name) {
+        if (!Float.isFinite(value) || value < 0.0F) {
+            throw new IllegalArgumentException(name + " must be finite and >= 0: " + value);
+        }
     }
 }

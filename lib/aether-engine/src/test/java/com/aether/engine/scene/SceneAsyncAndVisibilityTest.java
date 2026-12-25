@@ -271,11 +271,69 @@ final class SceneAsyncAndVisibilityTest {
         World world = stubWorld(UUID.randomUUID());
         var viewers = new SceneViewerState(32);
         var alive = new java.util.concurrent.atomic.AtomicBoolean(true);
-        var first = viewers.tryAdd(alive, id, stubPlayer(id, world), null, true);
+        Object ready = new Object();
+        var first = viewers.tryAdd(alive, id, stubPlayer(id, world), ready, true);
         assertTrue(viewers.remove(id, first));
-        var next = viewers.tryAdd(alive, id, stubPlayer(id, world), null, true);
+        var next = viewers.tryAdd(alive, id, stubPlayer(id, world), ready, true);
         assertFalse(viewers.remove(id, first));
         assertTrue(viewers.remove(id, next));
+    }
+
+    @Test
+    void stoppedOwnerShardFallsBackToUnpinnedResyncInsteadOfSkipping() throws Exception {
+        UUID worldId = UUID.randomUUID();
+        World world = stubWorld(worldId);
+        AtomicInteger idSeq = new AtomicInteger(65_000);
+        AtomicInteger sendBundles = new AtomicInteger();
+        AtomicReference<SceneHandle> handleRef = new AtomicReference<>();
+        RecordingDelivery delivery = new RecordingDelivery() {
+            @Override
+            void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) {
+                super.sendBundle(player, readyConn, batch);
+                if (sendBundles.incrementAndGet() == 1) {
+                    SceneHandle h = handleRef.get();
+                    if (h != null) h.updateNode(0, SceneSpec.TextNode.simple(Component.text("Updated-v2")));
+                }
+            }
+        };
+
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("stopped-shard-test", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress);
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+            loops.startAll();
+            UUID ownerId = UUID.randomUUID();
+            var ownerShard = loops.shardFor(ownerId);
+            UUID viewerId = UUID.randomUUID();
+            while (loops.shardFor(viewerId) == ownerShard) viewerId = UUID.randomUUID();
+            Player viewer = stubPlayer(viewerId, world);
+            PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
+
+            SceneHandle handle = engine.spawnOwned(
+                    ownerId, world, 8.0, 64.0, 8.0, 0.0F, 0.0F,
+                    List.of(SceneSpec.TextNode.simple(Component.text("Initial-v1"))), 32.0D, null
+            );
+            handleRef.set(handle);
+
+            ownerShard.close();
+            assertTrue(ownerShard.awaitTermination(3, TimeUnit.SECONDS));
+            assertFalse(ownerShard.isRunning());
+
+            obs.onPlayerPosition(viewerId, viewer, null, worldId, 8.0, 64.0, 8.0);
+            obs.onPlayerChunkSent(viewerId, viewer, null, worldId, 0, 0);
+            drainShards(loops, viewerId);
+
+            assertEquals(1, handle.viewerCount());
+            assertEquals(2, sendBundles.get(),
+                    "Stopped ownerShard fallback must run unpinned resync when mutated during spawn");
+            long metaPackets = delivery.packetsFor(viewerId).stream()
+                    .filter(ClientboundSetEntityDataPacket.class::isInstance)
+                    .count();
+            assertEquals(2L, metaPackets);
+
+            handle.close();
+        }
     }
 
     @Test
@@ -387,7 +445,8 @@ final class SceneAsyncAndVisibilityTest {
                 });
     }
 
-    private static final class RecordingDelivery extends SceneDelivery {
+    private static class RecordingDelivery extends SceneDelivery {
+        private static final Object READY = new Object();
         record Event(UUID playerId, Packet<?> packet) {}
 
         final List<Event> events = new CopyOnWriteArrayList<>();
@@ -400,16 +459,19 @@ final class SceneAsyncAndVisibilityTest {
             return out;
         }
 
-        @Override boolean isReady(Player player, @Nullable Connection hinted) { return true; }
-        @Override void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) { events.add(new Event(player.getUniqueId(), packet)); }
-        @Override void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> batch) {
+        @Override @Nullable Object resolveReady(Player player, @Nullable Connection hinted) { return READY; }
+        @Override void sendSingle(Player player, Object readyConn, Packet<?> packet) { events.add(new Event(player.getUniqueId(), packet)); }
+        @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) {
             for (Packet<?> p : batch) events.add(new Event(player.getUniqueId(), p));
         }
         @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {
-            for (ManagedScene.ViewerEntry v : viewers) events.add(new Event(v.playerId(), packet));
+            for (ManagedScene.ViewerEntry v : viewers) if (v.isReady()) events.add(new Event(v.playerId(), packet));
         }
         @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) {
-            for (ManagedScene.ViewerEntry v : viewers) for (Packet<?> p : batch) events.add(new Event(v.playerId(), p));
+            for (ManagedScene.ViewerEntry v : viewers) {
+                if (!v.isReady()) continue;
+                for (Packet<?> p : batch) events.add(new Event(v.playerId(), p));
+            }
         }
         @Override void runInFrame(Runnable work) { work.run(); }
     }

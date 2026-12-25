@@ -51,17 +51,19 @@ final class NativeItemComponents {
         boolean isEmpty() { return patch.isEmpty() && mergedCustomData == null; }
     }
 
+    private record ResolvedType(String canonicalKey, DataComponentType<?> type) {}
+
     private static final class CompileCtx {
         final RegistryOps<Object> ops;
         final DataComponentPatch.Builder builder = DataComponentPatch.builder();
         final boolean fullRegistries;
-        final @Nullable ConfigDiagnostics diagnostics;
+        final ConfigDiagnostics diagnostics;
         final YamlNode.@Nullable Mapping sourceMapping;
         @Nullable CompoundTag mergedCustom;
         boolean deferredDynamic;
 
         CompileCtx(RegistryOps<Object> ops, boolean fullRegistries,
-                @Nullable ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping) {
+                ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping) {
             this.ops = ops;
             this.fullRegistries = fullRegistries;
             this.diagnostics = diagnostics;
@@ -82,73 +84,109 @@ final class NativeItemComponents {
     }
     static boolean hasFullServerRegistries() { return MinecraftServer.getServer() != null; }
 
-    static @Nullable Key normalizeComponentKey(String rawKey) {
-        return ItemShorthandLowerer.normalizeComponentKey(rawKey);
+    static @Nullable String resolveCanonicalKnownKey(String trimmedBody) {
+        ResolvedType resolved = resolveTrimmed(trimmedBody);
+        return resolved != null ? resolved.canonicalKey() : null;
     }
 
-    static @Nullable DataComponentType<?> resolveComponentType(String rawKey) {
-        if (!isRegistryReady()) return null;
-        Key key = normalizeComponentKey(rawKey);
-        if (key != null) {
+    private static @Nullable DataComponentType<?> resolveTrimmedType(String trimmed) {
+        ResolvedType resolved = resolveTrimmed(trimmed);
+        return resolved != null ? resolved.type() : null;
+    }
+
+    private static @Nullable ResolvedType resolveTrimmed(String trimmed) {
+        if (!isRegistryReady() || trimmed.isEmpty()) return null;
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        int colon = lower.indexOf(':');
+        String ns = colon > 0 ? lower.substring(0, colon) : "minecraft";
+        String rawPath = colon > 0 ? lower.substring(colon + 1) : lower;
+        String snakePath = rawPath.replace('-', '_');
+        if (Key.parseableNamespace(ns) && Key.parseableValue(snakePath)) {
+            Key key = Key.key(ns, snakePath);
             DataComponentType<?> direct = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(PaperAdventure.asVanilla(key));
-            if (direct != null && direct.codec() != null) return direct;
+            if (direct != null && direct.codec() != null) return new ResolvedType(key.asString(), direct);
         }
-        return resolveComponentAdaptive(rawKey);
+        return resolveComponentAdaptive(ns, rawPath);
     }
 
-    private static @Nullable DataComponentType<?> resolveComponentAdaptive(String rawKey) {
-        String trimmed = rawKey.strip().toLowerCase(Locale.ROOT);
-        if (trimmed.isEmpty()) return null;
-        int colon = trimmed.indexOf(':');
-        String ns = colon > 0 ? trimmed.substring(0, colon) : "minecraft";
-        String normPath = YamlCodec.normalizeKey(colon > 0 ? trimmed.substring(colon + 1) : trimmed);
+    private static @Nullable DataComponentType<?> resolveCanonicalComponentType(String canonicalKey) {
+        int colon = canonicalKey.indexOf(':');
+        if (colon > 0) {
+            String ns = canonicalKey.substring(0, colon);
+            String path = canonicalKey.substring(colon + 1);
+            if (Key.parseableNamespace(ns) && Key.parseableValue(path)) {
+                DataComponentType<?> direct = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(
+                        PaperAdventure.asVanilla(Key.key(ns, path)));
+                if (direct != null && direct.codec() != null) return direct;
+            }
+            ResolvedType adaptive = resolveComponentAdaptive(ns, path);
+            return adaptive != null ? adaptive.type() : null;
+        }
+        ResolvedType resolved = resolveTrimmed(canonicalKey);
+        return resolved != null ? resolved.type() : null;
+    }
+
+    private static @Nullable ResolvedType resolveComponentAdaptive(String ns, String rawPath) {
+        String normPath = YamlCodec.normalizeKey(rawPath);
         for (var id : BuiltInRegistries.DATA_COMPONENT_TYPE.keySet()) {
             if (id.getNamespace().equals(ns) && YamlCodec.normalizeKey(id.getPath()).equals(normPath)) {
                 DataComponentType<?> type = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(id);
-                if (type != null && type.codec() != null) return type;
+                if (type != null && type.codec() != null) return new ResolvedType(id.toString(), type);
             }
         }
         return null;
     }
 
-    static boolean isKnownComponentKey(String rawKey) {
-        String trimmed = rawKey.strip();
-        if (trimmed.isEmpty()) return false;
-        return resolveComponentType(trimmed.charAt(0) == '!' ? trimmed.substring(1) : trimmed) != null;
-    }
-
     static CompiledPatch compilePatch(
             Map<String, Object> rawComponents, List<String> removeKeys,
-            @Nullable ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping,
+            ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping,
             @Nullable Map<String, String> diagnosticPaths
     ) {
-        if (rawComponents.isEmpty() && removeKeys.isEmpty()) return CompiledPatch.EMPTY;
+        return compilePatchCore(rawComponents, removeKeys, diagnostics, sourceMapping, diagnosticPaths, false);
+    }
+
+    static CompiledPatch compilePatchTrusted(
+            Map<String, Object> canonicalComponents, List<String> canonicalRemoveKeys,
+            ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping,
+            Map<String, String> diagnosticPaths
+    ) {
+        return compilePatchCore(canonicalComponents, canonicalRemoveKeys, diagnostics, sourceMapping, diagnosticPaths, true);
+    }
+
+    private static CompiledPatch compilePatchCore(
+            Map<String, Object> components, List<String> removeKeys,
+            ConfigDiagnostics diagnostics, YamlNode.@Nullable Mapping sourceMapping,
+            @Nullable Map<String, String> diagnosticPaths, boolean trustedCanonical
+    ) {
+        if (components.isEmpty() && removeKeys.isEmpty()) return CompiledPatch.EMPTY;
         if (!isRegistryReady()) return new CompiledPatch(DataComponentPatch.EMPTY, null, false, true);
         boolean fullRegistries = hasFullServerRegistries();
         CompileCtx ctx = new CompileCtx(activeOps(), fullRegistries, diagnostics, sourceMapping);
-        applyRemovals(ctx, removeKeys);
-        for (var entry : rawComponents.entrySet()) {
+        applyRemovals(ctx, removeKeys, trustedCanonical);
+        for (var entry : components.entrySet()) {
             String key = entry.getKey();
             String diagPath = diagnosticPaths != null ? diagnosticPaths.getOrDefault(key, key) : key;
-            compileEntry(ctx, key, entry.getValue(), diagPath);
+            compileEntry(ctx, key, entry.getValue(), diagPath, trustedCanonical);
         }
         return new CompiledPatch(ctx.builder.build(), ctx.mergedCustom, fullRegistries, ctx.deferredDynamic);
     }
 
     static void applyCompiledPatchNms(net.minecraft.world.item.ItemStack nms, CompiledPatch compiled) {
-        if (compiled.isEmpty()) return;
-        if (!compiled.patch().isEmpty()) nms.applyComponents(compiled.patch());
-        CompoundTag custom = compiled.mergedCustomData();
-        if (custom != null && !custom.isEmpty()) {
-            CustomData.update(DataComponents.CUSTOM_DATA, nms, tag -> tag.merge(custom));
-        }
+        if (!compiled.isEmpty()) applyNonEmptyPatchNms(nms, compiled);
     }
 
-    static ItemStack applyCompiledPatch(ItemStack bukkitStack, CompiledPatch compiled) {
-        if (compiled.isEmpty()) return bukkitStack;
+    static ItemStack applyNonEmptyPatch(ItemStack bukkitStack, CompiledPatch compiled) {
         ItemStack craft = EngineInternals.ensureCraftStack(bukkitStack);
-        applyCompiledPatchNms(CraftItemStack.unwrap(craft), compiled);
+        applyNonEmptyPatchNms(CraftItemStack.unwrap(craft), compiled);
         return craft;
+    }
+
+    private static void applyNonEmptyPatchNms(net.minecraft.world.item.ItemStack nms, CompiledPatch compiled) {
+        if (!compiled.patch().isEmpty()) nms.applyComponents(compiled.patch());
+        CompoundTag custom = compiled.mergedCustomData();
+        if (custom != null) {
+            CustomData.update(DataComponents.CUSTOM_DATA, nms, tag -> tag.merge(custom));
+        }
     }
 
     static boolean isPlainVanillaItem(ItemStack stack) {
@@ -160,7 +198,7 @@ final class NativeItemComponents {
     }
 
     static ItemStack copyFromNmsPrototype(net.minecraft.world.item.ItemStack prototype, int amount) {
-        return CraftItemStack.asBukkitMirror(prototype.copyWithCount(Math.max(1, amount)));
+        return CraftItemStack.asBukkitMirror(prototype.copyWithCount(amount));
     }
 
     static Map<String, Object> exportComponents(ItemStack stack) {
@@ -181,26 +219,32 @@ final class NativeItemComponents {
         return (encoded.getOrThrow() instanceof Map<?, ?> map && !map.isEmpty()) ? freezeMap(map) : Map.of();
     }
 
-    private static void applyRemovals(CompileCtx ctx, List<String> removeKeys) {
+    private static void applyRemovals(CompileCtx ctx, List<String> removeKeys, boolean trustedCanonical) {
         for (int i = 0, n = removeKeys.size(); i < n; i++) {
-            String rawKey = removeKeys.get(i);
-            DataComponentType<?> type = resolveComponentType(rawKey);
+            String key = removeKeys.get(i);
+            DataComponentType<?> type = trustedCanonical
+                    ? resolveCanonicalComponentType(key) : resolveTrimmedType(key.strip());
             if (type != null) ctx.builder.remove(type);
             else report(ctx, Severity.WARNING, "remove-components",
-                    "Unknown or non-persistent data component to remove: '" + rawKey + "'");
+                    "Unknown or non-persistent data component to remove: '" + key + "'");
         }
     }
 
-    private static void compileEntry(CompileCtx ctx, String rawKey, Object rawVal, String diagPath) {
-        String trimmed = rawKey.strip();
-        if (trimmed.startsWith("!")) {
-            DataComponentType<?> removed = resolveComponentType(trimmed.substring(1));
+    private static void compileEntry(
+            CompileCtx ctx, String rawKey, Object rawVal, String diagPath, boolean trustedCanonical
+    ) {
+        String key = trustedCanonical ? rawKey : rawKey.strip();
+        if (key.startsWith("!")) {
+            String body = key.substring(1);
+            DataComponentType<?> removed = trustedCanonical
+                    ? resolveCanonicalComponentType(body) : resolveTrimmedType(body.strip());
             if (removed != null) ctx.builder.remove(removed);
             else report(ctx, Severity.WARNING, diagPath,
                     "Unknown or non-persistent data component to remove: '" + rawKey + "'");
             return;
         }
-        DataComponentType<?> type = resolveComponentType(trimmed);
+        DataComponentType<?> type = trustedCanonical
+                ? resolveCanonicalComponentType(key) : resolveTrimmedType(key);
         if (type == null) {
             report(ctx, Severity.ERROR, diagPath, "Unknown or non-persistent data component '" + rawKey + "'");
             return;
@@ -270,7 +314,6 @@ final class NativeItemComponents {
     }
 
     private static void report(CompileCtx ctx, Severity severity, String diagPath, String msg) {
-        if (ctx.diagnostics == null) return;
         if (ctx.sourceMapping != null) {
             ctx.diagnostics.add(severity, ctx.sourceMapping.spanOf(diagPath), ctx.sourceMapping.fullPath(diagPath), msg);
         } else {

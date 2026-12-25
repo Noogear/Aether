@@ -18,8 +18,8 @@ final class CraftEngineItemBridge {
 
     private CraftEngineItemBridge() {}
 
-    static boolean isValidItemId(@Nullable String id) {
-        if (id == null || id.isBlank()) return false;
+    static boolean isValidItemId(String id) {
+        if (id.isBlank()) return false;
         return id.indexOf(':') >= 0
                 ? Key.parseable(id)
                 : Key.parseable(CraftEngineCompatModule.NAMESPACE + ":" + id);

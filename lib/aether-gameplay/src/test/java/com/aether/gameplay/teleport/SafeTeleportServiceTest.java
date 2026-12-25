@@ -1,5 +1,6 @@
 package com.aether.gameplay.teleport;
 
+import com.aether.engine.session.SessionRegistry;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
@@ -50,8 +51,10 @@ final class SafeTeleportServiceTest {
                     case "getUniqueId" -> id;
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
-        var service = new SafeTeleportService(null, null);
-        service.protectFall(player);
+        SessionRegistry sessions = SessionRegistry.forStandalone();
+        var stateKey = SafeTeleportService.registerStateKey(sessions, s -> {});
+        SafeTeleportService.markFallProtected(player, sessions, stateKey);
         assertEquals(0.0F, fall.get());
+        sessions.keys().unregister(stateKey);
     }
 }

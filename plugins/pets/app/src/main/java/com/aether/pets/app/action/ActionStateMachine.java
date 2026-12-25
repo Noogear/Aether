@@ -153,8 +153,8 @@ public final class ActionStateMachine {
     }
 
     /** Stops the current action only if its ID matches {@code expectedActionId}. */
-    public void stopIfMatches(@Nullable String expectedActionId, PetAction.StopReason reason) {
-        if (expectedActionId != null && expectedActionId.equalsIgnoreCase(currentId)) {
+    public void stopIfMatches(String expectedActionId, PetAction.StopReason reason) {
+        if (expectedActionId.equalsIgnoreCase(currentId)) {
             stopInternal(reason);
         }
     }

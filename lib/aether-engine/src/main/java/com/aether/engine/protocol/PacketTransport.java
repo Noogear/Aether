@@ -118,7 +118,7 @@ public final class PacketTransport {
 
     void sendAtomicBundle(Connection conn, List<Packet<? super ClientGamePacketListener>> packets) {
         int size = packets.size();
-        if (size == 0 || !PreEncodedPacket.isPlayReady(conn)) return;
+        if (size == 0) return;
         FrameFlushBuffer frame = activeFrame();
         if (size <= MAX_BUNDLE_PACKETS) {
             preEncoder.writePlayPacket(conn, new ClientboundBundlePacket(packets), frame);

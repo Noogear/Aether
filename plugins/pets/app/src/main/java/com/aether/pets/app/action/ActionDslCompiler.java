@@ -95,8 +95,8 @@ public final class ActionDslCompiler {
     ) {
         public static final ActionCatalog EMPTY = new ActionCatalog(Map.of(), ActionTriggers.DEFAULT, 0L);
 
-        public @Nullable CompiledAction find(@Nullable String actionId) {
-            return actionId == null ? null : byId.get(actionId.toLowerCase(Locale.ROOT));
+        public @Nullable CompiledAction find(String actionId) {
+            return byId.get(actionId.toLowerCase(Locale.ROOT));
         }
     }
 
@@ -165,8 +165,10 @@ public final class ActionDslCompiler {
         int duration = r.opt("duration", YamlCodec.intRange(0, 12_000), 40);
         boolean suppressBobbing = r.opt("suppress-bobbing", YamlCodec.BOOL, false);
         boolean blocking = r.opt("blocking-movement", YamlCodec.BOOL, false);
-        boolean stopOnMove = hasOwnerMoved(r.opt("stop-when", YamlCodec.STRING_LIST, List.of()));
-        Set<EntityType> allowed = parseEntities(r.opt("entities", YamlCodec.STRING_LIST, List.of()));
+        boolean stopOnMove = hasOwnerMoved(id, r.opt("stop-when", YamlCodec.STRING_LIST, List.of()),
+                node.span(), node.fullPath("stop-when"), diag);
+        Set<EntityType> allowed = parseEntities(id, r.opt("entities", YamlCodec.STRING_LIST, List.of()),
+                node.span(), node.fullPath("entities"), diag);
         List<TimelineEntry> timeline = parseTimeline(id, r.optMapping("timeline"), global, diag);
         ActionOp.RepeatRule[] repeats = parseRepeats(id, r.optSeq("repeat"), global, diag);
         int motionDefaultEnd = duration > 0 ? duration : Integer.MAX_VALUE;
@@ -185,27 +187,36 @@ public final class ActionDslCompiler {
 
     private record TimelineEntry(int tick, ActionOp[] ops) {}
 
-    private static boolean hasOwnerMoved(List<String> stopWhen) {
+    private static boolean hasOwnerMoved(
+            String id, List<String> stopWhen, com.aether.core.config.SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        boolean stopOnMove = false;
         for (String token : stopWhen) {
             if ("OWNER_MOVED".equalsIgnoreCase(token.trim())) {
-                return true;
+                stopOnMove = true;
+            } else {
+                diag.error(span, path, "Unknown stop-when token '" + token + "' in action '" + id + "'");
             }
         }
-        return false;
+        return stopOnMove;
     }
 
-    private static @Nullable Set<EntityType> parseEntities(List<String> raw) {
+    private static @Nullable Set<EntityType> parseEntities(
+            String id, List<String> raw, com.aether.core.config.SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
         if (raw.isEmpty()) {
             return null;
         }
         EnumSet<EntityType> set = EnumSet.noneOf(EntityType.class);
         for (String name : raw) {
             EntityType type = PetTemplateLoader.resolveEntityType(name);
-            if (type != null) {
+            if (type == null) {
+                diag.error(span, path, "Unknown entity type '" + name + "' in action '" + id + "'");
+            } else {
                 set.add(type);
             }
         }
-        return set.isEmpty() ? null : Collections.unmodifiableSet(set);
+        return set.isEmpty() ? Set.of() : Collections.unmodifiableSet(set);
     }
 
     private static List<TimelineEntry> parseTimeline(
@@ -218,21 +229,29 @@ public final class ActionDslCompiler {
         for (var e : node.entries().entrySet()) {
             int tick;
             try {
-                tick = Math.max(0, Integer.parseInt(e.getKey().trim()));
+                tick = Integer.parseInt(e.getKey().trim());
             } catch (NumberFormatException ignored) {
-                diag.warn(e.getValue().span(), e.getValue().path(), "Invalid timeline tick '" + e.getKey() + "' in '" + id + "'");
+                diag.error(e.getValue().span(), e.getValue().path(), "Invalid timeline tick '" + e.getKey() + "' in '" + id + "'");
+                continue;
+            }
+            if (tick < 0) {
+                diag.error(e.getValue().span(), e.getValue().path(), "Timeline tick must be >= 0 in '" + id + "': " + tick);
                 continue;
             }
             if (!(e.getValue() instanceof YamlNode.Seq seq)) {
+                diag.error(e.getValue().span(), e.getValue().path(), "Expected timeline list for tick " + tick + " in '" + id + "'");
                 continue;
             }
             List<ActionOp> ops = new ArrayList<>(seq.size());
             for (int i = 0, n = seq.size(); i < n; i++) {
-                if (seq.get(i) instanceof YamlNode.Scalar s) {
-                    ActionOp op = ActionOp.compileLine(id, s.asString(), s.path(), s.span(), global, diag);
-                    if (op != null) {
-                        ops.add(op);
-                    }
+                YamlNode item = seq.get(i);
+                if (!(item instanceof YamlNode.Scalar s)) {
+                    diag.error(item.span(), item.path(), "Expected scalar action directive in '" + id + "'");
+                    continue;
+                }
+                ActionOp op = ActionOp.compileLine(id, s.asString(), s.path(), s.span(), global, diag);
+                if (op != null) {
+                    ops.add(op);
                 }
             }
             if (!ops.isEmpty()) {
@@ -251,7 +270,9 @@ public final class ActionDslCompiler {
         }
         List<ActionOp.RepeatRule> out = new ArrayList<>(seq.size());
         for (int i = 0, n = seq.size(); i < n; i++) {
-            if (!(seq.get(i) instanceof YamlNode.Mapping m)) {
+            YamlNode item = seq.get(i);
+            if (!(item instanceof YamlNode.Mapping m)) {
+                diag.error(item.span(), item.path(), "Expected mapping for repeat entry in '" + id + "'");
                 continue;
             }
             YamlFieldReader r = m.reader(diag);
@@ -275,11 +296,14 @@ public final class ActionDslCompiler {
         }
         List<ActionMotion> out = new ArrayList<>(seq.size());
         for (int i = 0, n = seq.size(); i < n; i++) {
-            if (seq.get(i) instanceof YamlNode.Mapping m) {
-                ActionMotion seg = ActionMotion.compile(id, m, defaultEnd, diag);
-                if (seg != null) {
-                    out.add(seg);
-                }
+            YamlNode item = seq.get(i);
+            if (!(item instanceof YamlNode.Mapping m)) {
+                diag.error(item.span(), item.path(), "Expected mapping for motion entry in '" + id + "'");
+                continue;
+            }
+            ActionMotion seg = ActionMotion.compile(id, m, defaultEnd, diag);
+            if (seg != null) {
+                out.add(seg);
             }
         }
         return out.toArray(ActionMotion[]::new);
@@ -297,24 +321,37 @@ public final class ActionDslCompiler {
             return new NativeSpec.CuriousLook(r.opt("radius", YamlCodec.doubleRange(1.5D, 32.0D), 6.0D));
         }
         if ("dash_strike".equals(norm)) {
-            String rawSound = r.optNullable("sound", YamlCodec.STRING);
-            Key sk = ActionMotionParser.parseSoundKey(rawSound);
-            Sound sound = (sk != null && global.soundEnabled() && global.soundVolumeScale() > 0.0F)
-                    ? Sound.sound(sk, Sound.Source.NEUTRAL, 0.75F * global.soundVolumeScale(), 1.3F) : null;
-            Particle p = ActionOp.resolveParticle(r.optNullable("particle", YamlCodec.STRING));
-            ParticleFx.ParticleSpec pSpec = (p != null && global.particleEnabled() && global.particleCountScale() > 0.0F)
-                    ? ParticleFx.ParticleSpec.of(p) : null;
-            return new NativeSpec.DashStrike(
-                    r.opt("windup", YamlCodec.intRange(1, 100), 6),
-                    r.opt("strike", YamlCodec.intRange(2, 100), 10),
-                    r.opt("recover", YamlCodec.intRange(1, 100), 10),
-                    r.opt("lunge", YamlCodec.doubleRange(0.1D, 4.0D), 0.85D),
-                    r.opt("lunge-ahead", YamlCodec.doubleRange(0.5D, 12.0D), 3.0D),
-                    sound, pSpec
-            );
+            return parseDashStrike(r, global, diag);
         }
         diag.error(r.mapping().span(), r.mapping().fullPath("native"), "Unknown native action '" + name + "'");
         return null;
+    }
+
+    private static NativeSpec.DashStrike parseDashStrike(
+            YamlFieldReader r, ActionTriggers.GlobalSettings global, ConfigDiagnostics diag
+    ) {
+        String rawSound = r.optNullable("sound", YamlCodec.STRING);
+        Key sk = ActionMotionParser.parseSoundKey(rawSound);
+        if (rawSound != null && !rawSound.isBlank() && sk == null) {
+            diag.error(r.mapping().span(), r.mapping().fullPath("sound"), "Invalid dash_strike sound key '" + rawSound + "'");
+        }
+        Sound sound = (sk != null && global.soundEnabled() && global.soundVolumeScale() > 0.0F)
+                ? Sound.sound(sk, Sound.Source.NEUTRAL, 0.75F * global.soundVolumeScale(), 1.3F) : null;
+        String rawParticle = r.optNullable("particle", YamlCodec.STRING);
+        Particle p = ActionOp.resolveParticle(rawParticle);
+        if (rawParticle != null && !rawParticle.isBlank() && p == null) {
+            diag.error(r.mapping().span(), r.mapping().fullPath("particle"), "Invalid dash_strike particle '" + rawParticle + "'");
+        }
+        ParticleFx.ParticleSpec pSpec = (p != null && global.particleEnabled() && global.particleCountScale() > 0.0F)
+                ? ParticleFx.ParticleSpec.of(p) : null;
+        return new NativeSpec.DashStrike(
+                r.opt("windup", YamlCodec.intRange(1, 100), 6),
+                r.opt("strike", YamlCodec.intRange(2, 100), 10),
+                r.opt("recover", YamlCodec.intRange(1, 100), 10),
+                r.opt("lunge", YamlCodec.doubleRange(0.1D, 4.0D), 0.85D),
+                r.opt("lunge-ahead", YamlCodec.doubleRange(0.5D, 12.0D), 3.0D),
+                sound, pSpec
+        );
     }
 
 }

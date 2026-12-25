@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -71,8 +72,7 @@ public final class SkyMessages {
 
     public Component rich(String locale, String key, Object... args) {
         String effective = effectiveLocale(locale);
-        MessageCatalog catalog = catalogs.get(effective);
-        if (catalog == null) return Component.text(key);
+        MessageCatalog catalog = Objects.requireNonNull(catalogs.get(effective));
         if (args.length == 0) return catalog.render(key);
         Object[] resolved = translateArgs(effective, key, args);
         return catalog.render(key, toResolvers(resolved));
@@ -80,8 +80,7 @@ public final class SkyMessages {
 
     public String text(String locale, String key, Object... args) {
         String effective = effectiveLocale(locale);
-        MessageCatalog catalog = catalogs.get(effective);
-        if (catalog == null) return key;
+        MessageCatalog catalog = Objects.requireNonNull(catalogs.get(effective));
         if (args.length == 0) return catalog.plain(key);
         return SafeMiniMessage.plainText(catalog.render(key, toResolvers(translateArgs(effective, key, args))));
     }

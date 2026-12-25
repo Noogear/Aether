@@ -50,6 +50,8 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -64,6 +66,8 @@ import java.util.function.Function;
  * and preserved form drafts into an immutable {@link DialogFrame}.
  */
 final class DialogRenderer {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(DialogRenderer.class);
 
     @FunctionalInterface
     interface ClickDispatcher {
@@ -125,9 +129,16 @@ final class DialogRenderer {
         for (DialogRef ref : page.dialogs()) {
             if (ref.kind() != RefKind.DIALOG || out.containsKey(ref.id())) continue;
             DialogTemplate child = catalog.templateAs(ref.id(), DialogTemplate.class);
-            if (child == null || !config.services().isPermitted(viewer, child)) continue;
+            if (child == null) {
+                LOGGER.warn("Dialog '{}' references missing inline dialog '{}'", config.menuId(), ref.id());
+                continue;
+            }
+            if (!config.services().isPermitted(viewer, child)) continue;
             Page childPage = child.defaultPage();
-            if (childPage.resolvedKind() == Kind.DIALOG_LIST) continue;
+            if (childPage.resolvedKind() == Kind.DIALOG_LIST) {
+                LOGGER.warn("Dialog '{}' skipped nested dialog_list '{}'", config.menuId(), ref.id());
+                continue;
+            }
             var childCfg = new DialogView.Config(
                     child, catalog.qualify(ref.id()), child.defaultLayoutId(),
                     config.args(), Map.of(), Map.of(), config.services(), config.dialogSupported()
@@ -148,27 +159,28 @@ final class DialogRenderer {
     private List<BodyEntry> renderBodies(List<BodyRule> rules, DialogSession host) {
         List<BodyEntry> out = new ArrayList<>();
         for (BodyRule rule : rules) {
-            if (rule.sourceId() == null) {
+            String sourceId = rule.sourceId();
+            if (sourceId == null) {
                 ExecutionContext evalCtx = host.executionContext(null, null, null);
                 TextParams params = ViewExecutionContext.asTextParams(evalCtx);
                 BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
                 if (matched != null) addBody(out, matched.display(), null, params);
                 continue;
             }
-            List<Entry> entries = sources.entriesOf(rule.sourceId());
+            List<Entry> entries = sources.entriesOf(sourceId);
             if (entries.isEmpty()) {
                 SlotSnapshot emptySnap = new SlotSnapshot(0, 1, ' ', 1, 0, 0, false, false);
-                ExecutionContext evalCtx = host.executionContext(rule.sourceId(), emptySnap, null);
+                ExecutionContext evalCtx = host.executionContext(sourceId, emptySnap, null);
                 TextParams params = ViewExecutionContext.asTextParams(evalCtx);
                 BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
                 if (matched != null) addBody(out, matched.display(), null, params);
                 continue;
             }
-            int offset = sources.windowOffset(rule.sourceId());
+            int offset = sources.windowOffset(sourceId);
             for (int i = 0, n = entries.size(); i < n; i++) {
                 Entry entry = entries.get(i);
                 SlotSnapshot snap = new SlotSnapshot(i, 1, ' ', n, i, offset + i, true, false);
-                ExecutionContext evalCtx = host.executionContext(rule.sourceId(), snap, entry);
+                ExecutionContext evalCtx = host.executionContext(sourceId, snap, entry);
                 TextParams params = ViewExecutionContext.asTextParams(evalCtx);
                 BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
                 if (matched != null) addBody(out, matched.display(), entry, params);
@@ -184,7 +196,10 @@ final class DialogRenderer {
         } else if (disp instanceof ItemBodyDisplay ib) {
             ItemStack item = bridge.renderItem(ib.item(), entry, config.services().items(),
                     config.services().placeholders(), viewer, params);
-            if (item == null || item.isEmpty()) return;
+            if (item == null || item.isEmpty()) {
+                LOGGER.warn("Dialog '{}' skipped empty item body for viewer {}", config.menuId(), viewer.getUniqueId());
+                return;
+            }
             TextBodyEntry desc = ib.description() != null
                     ? new TextBodyEntry(evalLinesJoined(ib.description().contents(), params), ib.description().width()) : null;
             out.add(new ItemBodyEntry(item, desc, ib.showDecorations(), ib.showTooltip(), ib.width(), ib.height()));
@@ -232,30 +247,54 @@ final class DialogRenderer {
     private @Nullable InputEntry buildNumberRange(
             String key, NumberRangeInputDisplay nr, @Nullable String draftVal, TextParams params
     ) {
-        Double s = ConditionExpr.parseFiniteDouble(evalPlain(nr.start(), params).strip());
-        Double e = ConditionExpr.parseFiniteDouble(evalPlain(nr.end(), params).strip());
-        if (s == null || e == null || s >= e) return null;
+        String rawStart = evalPlain(nr.start(), params).strip();
+        String rawEnd = evalPlain(nr.end(), params).strip();
+        Double s = ConditionExpr.parseFiniteDouble(rawStart);
+        Double e = ConditionExpr.parseFiniteDouble(rawEnd);
+        if (s == null || e == null || s >= e) {
+            LOGGER.warn("Dialog '{}' skipped number_range '{}': invalid bounds [{}, {}]", config.menuId(), key, rawStart, rawEnd);
+            return null;
+        }
         float start = s.floatValue(), end = e.floatValue();
-        Float init = null;
-        String rawInit = draftVal != null ? draftVal : (nr.initial() != null ? evalPlain(nr.initial(), params).strip() : null);
-        if (rawInit != null && !rawInit.isEmpty()) {
-            Double parsed = ConditionExpr.parseFiniteDouble(rawInit);
-            if (parsed != null) init = Math.max(start, Math.min(end, parsed.floatValue()));
-        }
-        Float step = null;
-        if (nr.step() != null) {
-            Double parsed = ConditionExpr.parseFiniteDouble(evalPlain(nr.step(), params).strip());
-            if (parsed != null && parsed > 0.0D) step = parsed.floatValue();
-        }
+        Float init = parseSliderInitial(key, nr, draftVal, params, start, end);
+        Float step = parseSliderStep(key, nr, params);
         return new NumberRangeInputEntry(key, evalComp(nr.label(), params), start, end, nr.width(), nr.labelFormat(), init, step);
+    }
+
+    private @Nullable Float parseSliderInitial(
+            String key, NumberRangeInputDisplay nr, @Nullable String draftVal, TextParams params, float start, float end
+    ) {
+        String rawInit = draftVal != null ? draftVal : (nr.initial() != null ? evalPlain(nr.initial(), params).strip() : null);
+        if (rawInit == null || rawInit.isEmpty()) return null;
+        Double parsed = ConditionExpr.parseFiniteDouble(rawInit);
+        if (parsed == null) {
+            LOGGER.warn("Dialog '{}' ignored invalid number_range '{}' initial '{}'", config.menuId(), key, rawInit);
+            return null;
+        }
+        float value = parsed.floatValue();
+        if (value < start || value > end) {
+            LOGGER.warn("Dialog '{}' clamped number_range '{}' initial {} into [{}, {}]", config.menuId(), key, value, start, end);
+            return Math.max(start, Math.min(end, value));
+        }
+        return value;
+    }
+
+    private @Nullable Float parseSliderStep(String key, NumberRangeInputDisplay nr, TextParams params) {
+        if (nr.step() == null) return null;
+        String rawStep = evalPlain(nr.step(), params).strip();
+        Double parsed = ConditionExpr.parseFiniteDouble(rawStep);
+        if (parsed != null && parsed > 0.0D) return parsed.floatValue();
+        LOGGER.warn("Dialog '{}' ignored invalid number_range '{}' step '{}'", config.menuId(), key, rawStep);
+        return null;
     }
 
     private @Nullable InputEntry buildSingleOption(
             InputRule rule, SingleOptionInputDisplay so, @Nullable String draftVal, TextParams params
     ) {
         List<OptionEntry> built = new ArrayList<>();
-        if (rule.sourceId() != null) {
-            for (Entry entry : sources.entriesOf(rule.sourceId())) {
+        String sourceId = rule.sourceId();
+        if (sourceId != null) {
+            for (Entry entry : sources.entriesOf(sourceId)) {
                 String optId = entry.params().string("id");
                 if (optId == null || optId.isBlank()) continue;
                 Component label = entry.params().component("label");
@@ -278,19 +317,20 @@ final class DialogRenderer {
     ) {
         List<ButtonEntry> out = new ArrayList<>();
         for (ButtonRule rule : rules) {
-            if (!rule.isDataSource()) {
+            String sourceId = rule.sourceId();
+            if (sourceId == null) {
                 ButtonEntry entry = renderSingleButton(rule, false, frameEpoch, host, dispatcher, flags);
                 if (entry != null) out.add(entry);
                 continue;
             }
-            List<Entry> items = sources.entriesOf(rule.sourceId());
+            List<Entry> items = sources.entriesOf(sourceId);
             if (items.isEmpty()) {
                 SlotSnapshot snap = new SlotSnapshot(0, 1, ' ', 1, 0, 0, false, false);
                 ButtonEntry emptyBtn = materializeButton(rule, false, snap, null, frameEpoch, host, dispatcher, flags);
                 if (emptyBtn != null) out.add(emptyBtn);
                 continue;
             }
-            int offset = sources.windowOffset(rule.sourceId());
+            int offset = sources.windowOffset(sourceId);
             for (int i = 0, n = items.size(); i < n; i++) {
                 SlotSnapshot snap = new SlotSnapshot(i, 1, ' ', n, i, offset + i, true, false);
                 ButtonEntry btn = materializeButton(rule, false, snap, items.get(i), frameEpoch, host, dispatcher, flags);

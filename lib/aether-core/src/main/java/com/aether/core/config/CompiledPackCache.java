@@ -15,7 +15,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.zip.CRC32;
 
 /**
@@ -29,6 +28,7 @@ final class CompiledPackCache {
     private static final int FORMAT_VERSION = 2;
     private static final int HEADER_BYTES = 24;
     private static final long MTIME_GUARD_MILLIS = 2_000L;
+    private static final System.Logger LOG = System.getLogger(CompiledPackCache.class.getName());
 
     /** Single persisted entry record keyed by normalized relative path. */
     record SnapshotEntry<T>(
@@ -42,13 +42,12 @@ final class CompiledPackCache {
     private CompiledPackCache() {}
 
     static <T> Map<String, SnapshotEntry<T>> load(Path cacheFile, BinaryCodec<T> codec) {
-        Objects.requireNonNull(cacheFile, "cacheFile");
-        Objects.requireNonNull(codec, "codec");
         if (!Files.isRegularFile(cacheFile)) return Map.of();
         byte[] all;
         try {
             all = Files.readAllBytes(cacheFile);
         } catch (IOException ex) {
+            LOG.log(System.Logger.Level.WARNING, "Failed reading compiled pack cache " + cacheFile, ex);
             return Map.of();
         }
         if (all.length < HEADER_BYTES) return Map.of();
@@ -61,18 +60,17 @@ final class CompiledPackCache {
             if (payloadLen < 4 || payloadLen != all.length - HEADER_BYTES) return Map.of();
             if (crc32(all, HEADER_BYTES, payloadLen) != expectedCrc) return Map.of();
             return readPayload(all, HEADER_BYTES, payloadLen, codec);
-        } catch (IOException | RuntimeException ex) {
+        } catch (IOException ex) {
+            LOG.log(System.Logger.Level.WARNING, "Ignoring unreadable compiled pack cache " + cacheFile, ex);
             return Map.of();
         }
     }
 
     static <T> @Nullable Path stageAtomic(Path cacheFile, BinaryCodec<T> codec, Collection<SnapshotEntry<T>> entries) {
-        Objects.requireNonNull(cacheFile, "cacheFile");
-        Objects.requireNonNull(codec, "codec");
-        Objects.requireNonNull(entries, "entries");
         try {
             return AtomicFiles.stageTemp(cacheFile, encodeSingleBuffer(codec, entries));
         } catch (IOException ex) {
+            LOG.log(System.Logger.Level.WARNING, "Failed staging compiled pack cache " + cacheFile, ex);
             return null;
         }
     }

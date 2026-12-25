@@ -12,6 +12,7 @@ public final class TriStateBitSet {
     /** Inherit falls through to the next lower priority layer. */
     public enum Value { INHERIT, ALLOW, DENY }
 
+    public static final int NO_PARENT = -1;
     public static final TriStateBitSet EMPTY = new TriStateBitSet(new long[0]);
     private final long[] words;
 
@@ -22,8 +23,9 @@ public final class TriStateBitSet {
     @HotPath
     @ZeroAlloc
     public Value value(int id) {
+        if (id < 0) throw new IllegalArgumentException("Negative permission id: " + id);
         int word = id >>> 5;
-        if (id < 0 || word >= words.length) return Value.INHERIT;
+        if (word >= words.length) return Value.INHERIT;
         return switch ((int) (words[word] >>> ((id & 31) << 1)) & 3) {
             case 0 -> Value.INHERIT;
             case 1 -> Value.ALLOW;
@@ -44,7 +46,7 @@ public final class TriStateBitSet {
     @HotPath
     @ZeroAlloc
     public static boolean allows(int id, int parent, TriStateBitSet member, TriStateBitSet role, TriStateBitSet template) {
-        if (parent < 0) return resolve(id, member, role, template) == Value.ALLOW;
+        if (parent == NO_PARENT) return resolve(id, member, role, template) == Value.ALLOW;
         Value group = resolve(parent, member, role, template);
         if (group == Value.DENY) return false;
         return allows(resolve(id, member, role, template), group);

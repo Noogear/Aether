@@ -76,8 +76,8 @@ public final class PetTemplateLoader {
 
     /** Immutable snapshot of all loaded pet templates indexed by lowercase ID. */
     public record PetCatalog(Map<String, CompiledPetTemplate> byId, List<PetDefinition> definitions, long revision) {
-        public @Nullable CompiledPetTemplate find(@Nullable String petId) {
-            return petId == null ? null : byId.get(petId.toLowerCase(Locale.ROOT));
+        public @Nullable CompiledPetTemplate find(String petId) {
+            return byId.get(petId.toLowerCase(Locale.ROOT));
         }
     }
 
@@ -179,7 +179,7 @@ public final class PetTemplateLoader {
         }
         YamlNode.Mapping menuMap = r.optMapping("menu-item");
         ItemSpec menuItem = menuMap != null ? YamlItemParser.parse(menuMap.section(), diag, MENU_ITEM_OPTIONS) : null;
-        SkinSource menuSkull = menuMap != null ? parseMenuSkull(menuMap) : null;
+        SkinSource menuSkull = menuMap != null ? parseMenuSkull(menuMap, diag) : null;
         var move = PetsRuntimeConfig.parseMovementOverride(r.optMapping("movement"), config, diag);
         Float tagOffset = parseNametagOverride(r.optMapping("nametag"), diag);
         PetDefinition.BehaviorSpec behavior = parseBehavior(
@@ -219,9 +219,6 @@ public final class PetTemplateLoader {
         var spec = compileAppearance(id, new PetDefinition.AppearanceSpec(rawType, entityType, baby, props), factories);
         entityType = spec.entityType();
         rawType = spec.type();
-        if (!rawType.equals("auto") && !APPEARANCE_KINDS.containsKey(rawType.replace('-', '_'))) {
-            throw new IllegalArgumentException("Unknown appearance type " + rawType);
-        }
         AppearanceKind kind = resolveKind(rawType, entityType);
         double scale = r.opt("scale", YamlCodec.doubleRange(0.05D, 16.0D), config.core().settings().scale().defaultScale());
         boolean visible = r.opt("visible", YamlCodec.BOOL, true);
@@ -229,7 +226,7 @@ public final class PetTemplateLoader {
         ArmorStandOptions stand = parseStand(r);
         SkinSource skin = skin(r);
         Map<EquipmentSlot, ItemSpec> equip = parseEquipment(r.optMapping("equipment"), diag);
-        DisplayOptions display = parseDisplayOptions(r, spec.properties(), config, visible, glowing);
+        DisplayOptions display = parseDisplayOptions(r, spec.properties(), config, visible, glowing, appNode, diag);
         r.warnUnknownKeys();
         var resolved = new PetDefinition.AppearanceSpec(kind.name().toLowerCase(Locale.ROOT), entityType,
                 spec.baby(), spec.properties());
@@ -237,13 +234,14 @@ public final class PetTemplateLoader {
     }
 
     private static DisplayOptions parseDisplayOptions(
-            YamlFieldReader r, Map<String, Object> props, PetsConfig config, boolean visible, boolean glowing
+            YamlFieldReader r, Map<String, Object> props, PetsConfig config, boolean visible, boolean glowing,
+            YamlNode.Mapping appNode, ConfigDiagnostics diag
     ) {
         ItemDisplay.ItemDisplayTransform transform = r.opt(
                 "item-display-transform", ITEM_TRANSFORM_CODEC, config.visual().visual().itemDisplayTransform()
         );
         int interp = r.opt("interpolation-duration", YamlCodec.intRange(0, 40), config.visual().visual().displayInterpolationDuration());
-        Display.Billboard billboard = parseBillboard(props.get("billboard"));
+        Display.Billboard billboard = parseBillboard(props.get("billboard"), appNode, diag);
         Object blockVal = props.get("block");
         String blockSpec = blockVal != null ? blockVal.toString() : null;
         return new DisplayOptions(billboard, transform, interp, blockSpec, visible, glowing,
@@ -310,9 +308,15 @@ public final class PetTemplateLoader {
         return out;
     }
 
-    private static @Nullable SkinSource parseMenuSkull(YamlNode.Mapping menuMap) {
+    private static @Nullable SkinSource parseMenuSkull(YamlNode.Mapping menuMap, ConfigDiagnostics diag) {
         YamlNode src = menuMap.child("skull-source");
-        return src instanceof YamlNode.Scalar s ? SkinSource.parse(s.asString()) : null;
+        if (!(src instanceof YamlNode.Scalar s)) return null;
+        try {
+            return SkinSource.parse(s.asString());
+        } catch (IllegalArgumentException ex) {
+            diag.error(s.span(), s.path(), ex.getMessage());
+            return null;
+        }
     }
 
     private static Map<String, Object> readRawMap(YamlNode.@Nullable Mapping node) {
@@ -322,7 +326,7 @@ public final class PetTemplateLoader {
         Map<String, Object> out = new LinkedHashMap<>(node.entries().size());
         node.entries().forEach((k, v) -> {
             Object raw = v.rawValue();
-            if (k != null && raw != null) {
+            if (raw != null) {
                 out.put(k, raw);
             }
         });
@@ -332,9 +336,10 @@ public final class PetTemplateLoader {
     public static AppearanceKind resolveKind(String rawType, EntityType entityType) {
         if (!"auto".equals(rawType)) {
             AppearanceKind explicit = APPEARANCE_KINDS.get(rawType.replace('-', '_'));
-            if (explicit != null) {
-                return explicit;
+            if (explicit == null) {
+                throw new IllegalArgumentException("Unknown appearance type: " + rawType);
             }
+            return explicit;
         }
         return switch (entityType) {
             case PLAYER, MANNEQUIN -> AppearanceKind.PLAYER;
@@ -353,7 +358,14 @@ public final class PetTemplateLoader {
     }
 
     private static @Nullable SkinSource skin(YamlFieldReader r) {
-        SkinSource skin = SkinSource.parse(r.opt("skin", YamlCodec.STRING, ""));
+        String rawSkin = r.opt("skin", YamlCodec.STRING, "");
+        SkinSource skin;
+        try {
+            skin = SkinSource.parse(rawSkin);
+        } catch (IllegalArgumentException ex) {
+            r.diagnostics().error(r.mapping().span(), r.mapping().fullPath("skin"), ex.getMessage());
+            return null;
+        }
         String signature = r.optNullable("skin-signature", YamlCodec.STRING);
         if (signature != null && skin instanceof SkinSource.Texture texture) {
             skin = new SkinSource.Texture(texture.value(), signature);
@@ -373,18 +385,23 @@ public final class PetTemplateLoader {
         return SafeMiniMessage.plainText(SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, name));
     }
 
-    private static Display.Billboard parseBillboard(@Nullable Object raw) {
+    private static Display.Billboard parseBillboard(@Nullable Object raw, YamlNode.Mapping appNode, ConfigDiagnostics diag) {
+        if (raw == null) return Display.Billboard.FIXED;
         if (raw instanceof Number n) {
             int idx = n.intValue();
             if (idx >= 0 && idx < BILLBOARDS.length) return BILLBOARDS[idx];
+            diag.error(appNode.span(), appNode.fullPath("properties.billboard"), "Billboard index out of range: " + idx);
+            return Display.Billboard.FIXED;
         }
         if (raw instanceof String s) {
             try {
                 return Display.Billboard.valueOf(s.trim().toUpperCase(Locale.ROOT));
             } catch (IllegalArgumentException ignored) {
-                throw new IllegalArgumentException("Unknown billboard " + s);
+                diag.error(appNode.span(), appNode.fullPath("properties.billboard"), "Unknown billboard '" + s + "'");
+                return Display.Billboard.FIXED;
             }
         }
+        diag.error(appNode.span(), appNode.fullPath("properties.billboard"), "Expected billboard string or index");
         return Display.Billboard.FIXED;
     }
 

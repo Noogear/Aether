@@ -72,7 +72,8 @@ final class PermissionActions {
             else if (member != null) d.members.put(member, new IslandData.Member(d.members.get(member).role(), personal));
             else {
                 var old = d.roles.get(target);
-                if (old != null) d.roles.put(target, new IslandData.Role(old.priority(), role, old.template()));
+                if (old == null) throw new SkyProblem("errors.unknown-role");
+                d.roles.put(target, new IslandData.Role(old.priority(), role, old.template()));
             }
         }
 
@@ -81,8 +82,8 @@ final class PermissionActions {
             if ("rule".equals(target)) return new Result(role.value(id) == ALLOW, "rule", "", "");
             if (locked) return new Result(false, "lock", "", "lock");
             String parent = flags.parent(key);
-            int group = parent.isEmpty() ? -1 : flags.id(parent);
-            Value g = group < 0 ? INHERIT : TriStateBitSet.resolve(group, personal, role, template);
+            int group = parent.isEmpty() ? TriStateBitSet.NO_PARENT : flags.id(parent);
+            Value g = group == TriStateBitSet.NO_PARENT ? INHERIT : TriStateBitSet.resolve(group, personal, role, template);
             Value child = TriStateBitSet.resolve(id, personal, role, template);
             boolean inherited = g == DENY || (child == INHERIT && g != INHERIT);
             return new Result(TriStateBitSet.allows(child, g), source(inherited ? group : id),
@@ -90,7 +91,6 @@ final class PermissionActions {
         }
 
         private String source(int id) {
-            if (id < 0) return "default";
             if (personal.value(id) != INHERIT) return "personal";
             if (role.value(id) != INHERIT) return "visitor".equals(target) ? "visitor" : "role";
             return template.value(id) == INHERIT ? "default" : "template";

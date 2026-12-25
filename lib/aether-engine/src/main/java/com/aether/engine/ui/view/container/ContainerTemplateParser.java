@@ -24,6 +24,7 @@ import it.unimi.dsi.fastutil.chars.CharOpenHashSet;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,57 +75,54 @@ final class ContainerTemplateParser {
             },
             "ContainerTemplate mode must be 'container' (or alias 'menu')"
     );
+    private static final Map<String, CompiledRichText> DEFAULT_TITLES =
+            Map.of(ViewTemplate.WILDCARD_TITLE_KEY, CompiledRichText.compile(ContainerTemplate.DEFAULT_TITLE));
+    private static final YamlCodec<MenuKind> KIND_CODEC = YamlCodec.enumOf(MenuKind.class);
+    private static final YamlCodec<Map<String, CompiledRichText>> VARS_CODEC = YamlCodec.mapOf(ViewParseSupport.PARAM_TEXT);
+    private static final YamlCodec<Map<Character, ContainerTemplate.SlotRule>> ICONS_CODEC = YamlCodec.charMapOf(SLOT_RULE_CODEC);
 
-    private record RawTemplate(
-            String id,
-            String mode,
-            Map<String, CompiledRichText> titles,
-            @Nullable MenuKind kind,
-            ContainerTemplate.Options options,
-            Map<String, CompiledRichText> vars,
-            ContainerTemplate.Events events,
-            Map<String, List<String>> rawLayouts,
-            Map<Character, ContainerTemplate.SlotRule> slotRules
-    ) {}
-
-    private static final YamlCodec<RawTemplate> ROOT_CODEC = YamlCodec.record(
-            YamlCodec.STRING.optional("id", ""),
-            MODE_CODEC.optional("mode", ContainerTemplate.MODE),
-            ViewParseSupport.TITLES_CODEC.optional("title", Map.of(ViewTemplate.WILDCARD_TITLE_KEY, CompiledRichText.compile(ContainerTemplate.DEFAULT_TITLE))),
-            YamlCodec.enumOf(MenuKind.class).optionalNullable("kind"),
-            OPTIONS_CODEC.optional("options", ContainerTemplate.Options.DEFAULT),
-            YamlCodec.mapOf(ViewParseSupport.PARAM_TEXT).optional("vars", Map.of()),
-            EVENTS_CODEC.optional("events", ContainerTemplate.Events.EMPTY),
-            RAW_LAYOUTS_CODEC.required("layout"),
-            YamlCodec.charMapOf(SLOT_RULE_CODEC).optional("icons", Map.of()),
-            RawTemplate::new
+    static final YamlCodec<ContainerTemplate> CODEC = YamlCodec.mapping(
+            "Expected YAML mapping for ContainerTemplate", r -> parseReader(r, true)
     );
-
-    static final YamlCodec<ContainerTemplate> CODEC = (node, diag) -> {
-        if (node instanceof YamlNode.Mapping mapping) return parse(mapping.section(), diag);
-        diag.error(node.span(), node.path(), "Expected YAML mapping for ContainerTemplate");
-        return null;
-    };
 
     private ContainerTemplateParser() {}
 
     static @Nullable ContainerTemplate parse(YamlSection root, ConfigDiagnostics diag) {
-        RawTemplate raw = ROOT_CODEC.decode(root, diag);
-        if (raw == null) return null;
-        Map<String, MenuLayout> compiledLayouts = compileLayouts(root, raw.kind(), raw.rawLayouts(), diag);
+        return root.asNode().read(diag, r -> parseReader(r, true));
+    }
+
+    static @Nullable ContainerTemplate parseTrustedMode(YamlNode.Mapping mapping, ConfigDiagnostics diag) {
+        return mapping.read(diag, r -> parseReader(r, false));
+    }
+
+    private static @Nullable ContainerTemplate parseReader(YamlFieldReader r, boolean validateMode) {
+        if (validateMode) r.opt("mode", MODE_CODEC, ContainerTemplate.MODE);
+        else r.allow("mode");
+        String id = r.opt("id", YamlCodec.STRING, "");
+        Map<String, CompiledRichText> titles = r.opt("title", ViewParseSupport.TITLES_CODEC, DEFAULT_TITLES);
+        MenuKind kind = r.optNullable("kind", KIND_CODEC);
+        ContainerTemplate.Options options = r.opt("options", OPTIONS_CODEC, ContainerTemplate.Options.DEFAULT);
+        Map<String, CompiledRichText> vars = r.opt("vars", VARS_CODEC, Map.of());
+        ContainerTemplate.Events events = r.opt("events", EVENTS_CODEC, ContainerTemplate.Events.EMPTY);
+        Map<String, List<String>> rawLayouts = r.req("layout", RAW_LAYOUTS_CODEC);
+        Map<Character, ContainerTemplate.SlotRule> slotRules = r.opt("icons", ICONS_CODEC, Map.of());
+        if (r.hasErrors() || rawLayouts == null) return null;
+        ConfigDiagnostics diag = r.diagnostics();
+        YamlSection root = r.mapping().section();
+        Map<String, MenuLayout> compiledLayouts = compileLayouts(root, kind, rawLayouts, diag);
         if (compiledLayouts.isEmpty()) return null;
-        String defaultId = raw.options().defaultLayout().isEmpty()
-                ? compiledLayouts.keySet().iterator().next() : raw.options().defaultLayout();
+        String defaultId = options.defaultLayout().isEmpty()
+                ? compiledLayouts.keySet().iterator().next() : options.defaultLayout();
         if (!compiledLayouts.containsKey(defaultId)) {
             diag.error(root, "options.default-layout", "Default layout '" + defaultId + "' not found in layout map");
         }
-        validateCrossReferences(root, raw, compiledLayouts, diag);
+        validateTitles(root, titles, defaultId, diag);
+        validateCrossReferences(root, options, events, slotRules, compiledLayouts, diag);
         if (diag.hasErrors()) return null;
-        Char2ObjectOpenHashMap<ContainerTemplate.SlotRule> fastRules = new Char2ObjectOpenHashMap<>(raw.slotRules().size());
-        for (var entry : raw.slotRules().entrySet()) fastRules.put(entry.getKey().charValue(), entry.getValue());
+        Char2ObjectOpenHashMap<ContainerTemplate.SlotRule> fastRules = new Char2ObjectOpenHashMap<>(slotRules.size());
+        for (var entry : slotRules.entrySet()) fastRules.put(entry.getKey().charValue(), entry.getValue());
         return new ContainerTemplate(
-                raw.id().strip(), raw.options(), raw.titles(), raw.vars(), raw.events(),
-                defaultId, compiledLayouts, fastRules
+                id.strip(), options, titles, vars, events, defaultId, compiledLayouts, fastRules
         );
     }
 
@@ -226,28 +224,40 @@ final class ContainerTemplateParser {
         }
     }
 
+    private static void validateTitles(
+            YamlSection root, Map<String, CompiledRichText> titles, String defaultId, ConfigDiagnostics diag
+    ) {
+        if (titles.isEmpty()) {
+            diag.error(root, "title", "Title map must not be empty");
+        } else if (!titles.containsKey(ViewTemplate.WILDCARD_TITLE_KEY) && !titles.containsKey(defaultId)) {
+            diag.error(root, "title", "Title map must contain '*' or default layout '" + defaultId + "'");
+        }
+    }
+
     private static void validateCrossReferences(
-            YamlSection root, RawTemplate raw, Map<String, MenuLayout> layouts, ConfigDiagnostics diag
+            YamlSection root, ContainerTemplate.Options options, ContainerTemplate.Events events,
+            Map<Character, ContainerTemplate.SlotRule> slotRules, Map<String, MenuLayout> layouts, ConfigDiagnostics diag
     ) {
         CharOpenHashSet allSymbols = new CharOpenHashSet();
         for (MenuLayout layout : layouts.values()) for (char ch : layout.symbols()) allSymbols.add(ch);
-        if (!raw.options().primarySource().isEmpty() && !hasDeclaredSource(raw.slotRules(), raw.options().primarySource())) {
-            diag.error(root, "options.primary-source", "Unknown primary-source '" + raw.options().primarySource() + "'");
+        Set<String> declaredSources = collectDeclaredSources(slotRules);
+        if (!options.primarySource().isEmpty() && !declaredSources.contains(options.primarySource())) {
+            diag.error(root, "options.primary-source", "Unknown primary-source '" + options.primarySource() + "'");
         }
         SourceSpan rootSpan = root.spanOf("");
-        validateProgram(raw.events().open(), layouts, allSymbols, false, rootSpan, "events.open", diag);
-        validateProgram(raw.events().close(), layouts, allSymbols, false, rootSpan, "events.close", diag);
-        for (var entry : raw.slotRules().entrySet()) {
+        validateProgram(events.open(), layouts, allSymbols, declaredSources, false, rootSpan, "events.open", diag);
+        validateProgram(events.close(), layouts, allSymbols, declaredSources, false, rootSpan, "events.close", diag);
+        for (var entry : slotRules.entrySet()) {
             char sym = entry.getKey();
             String base = "icons." + sym;
             if (!allSymbols.contains(sym)) diag.warn(root, base, "Icon symbol '" + sym + "' is not referenced by any layout");
             ContainerTemplate.SlotRule rule = entry.getValue();
             for (ActionProgram prog : rule.fallbackActions().flattenPrograms()) {
-                validateProgram(prog, layouts, allSymbols, true, rootSpan, base, diag);
+                validateProgram(prog, layouts, allSymbols, declaredSources, true, rootSpan, base, diag);
             }
             for (ContainerTemplate.IconBranch b : rule.branches()) {
                 for (ActionProgram prog : b.actions().flattenPrograms()) {
-                    validateProgram(prog, layouts, allSymbols, true, rootSpan, base, diag);
+                    validateProgram(prog, layouts, allSymbols, declaredSources, true, rootSpan, base, diag);
                 }
             }
         }
@@ -255,14 +265,14 @@ final class ContainerTemplateParser {
 
     private static void validateProgram(
             ActionProgram program, Map<String, MenuLayout> layouts, CharOpenHashSet allSymbols,
-            boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
+            Set<String> declaredSources, boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        program.walkNodes(action -> validateActionNode(action, layouts, allSymbols, allowArm, span, path, diag));
+        program.walkNodes(action -> validateActionNode(action, layouts, allSymbols, declaredSources, allowArm, span, path, diag));
     }
 
     private static void validateActionNode(
             ActionNode action, Map<String, MenuLayout> layouts, CharOpenHashSet allSymbols,
-            boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
+            Set<String> declaredSources, boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
         if (action instanceof UiAction.Arm && !allowArm) {
             diag.error(span, path, "Action 'arm' is only valid inside slot click actions");
@@ -271,6 +281,22 @@ final class ContainerTemplateParser {
             diag.error(span, path, "layout action targets unknown tab '" + sw.layoutId().raw() + "'");
         } else if (action instanceof UiAction.Refresh ref) {
             validateRefreshSymbols(ref, allSymbols, span, path, diag);
+        } else {
+            validateSourceRef(action, declaredSources, span, path, diag);
+        }
+    }
+
+    private static void validateSourceRef(
+            ActionNode action, Set<String> declaredSources, SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        String sourceId = switch (action) {
+            case UiAction.Page p -> p.sourceId();
+            case UiAction.Scroll s -> s.sourceId();
+            case UiAction.Filter f -> f.sourceId();
+            default -> null;
+        };
+        if (sourceId != null && !declaredSources.contains(sourceId)) {
+            diag.error(span, path, "Action targets unknown data source '@" + sourceId + "'");
         }
     }
 
@@ -283,8 +309,9 @@ final class ContainerTemplateParser {
         }
     }
 
-    private static boolean hasDeclaredSource(Map<Character, ContainerTemplate.SlotRule> rules, String sourceId) {
-        for (ContainerTemplate.SlotRule rule : rules.values()) if (sourceId.equals(rule.sourceId())) return true;
-        return false;
+    private static Set<String> collectDeclaredSources(Map<Character, ContainerTemplate.SlotRule> rules) {
+        Set<String> out = new HashSet<>();
+        for (ContainerTemplate.SlotRule rule : rules.values()) if (rule.sourceId() != null) out.add(rule.sourceId());
+        return out;
     }
 }

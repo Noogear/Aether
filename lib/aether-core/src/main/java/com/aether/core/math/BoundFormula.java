@@ -54,7 +54,10 @@ public sealed interface BoundFormula<S> permits
     }
 
     static <S> Const<S> constant(double value) {
-        if (!Double.isFinite(value) || value == 0.0D) {
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("Formula constant must be finite: " + value);
+        }
+        if (value == 0.0D) {
             return zero();
         }
         return value == 1.0D ? one() : new Const<>(value);
@@ -67,15 +70,20 @@ public sealed interface BoundFormula<S> permits
         if (formula.isConstant()) {
             return constant(formula.constantValue());
         }
+        boolean retainsArray = inputs.length == 0 || inputs.length >= 4 || formula.hasBranches();
+        return ofTrusted(formula, retainsArray ? inputs.clone() : inputs);
+    }
+
+    private static <S> BoundFormula<S> ofTrusted(CompiledFormula formula, DoubleInput<S>[] inputs) {
         if (formula.hasBranches() && inputs.length > 0) {
-            return new LazyN<>(formula, inputs.clone());
+            return new LazyN<>(formula, inputs);
         }
         return switch (inputs.length) {
-            case 0 -> new BoundN<>(formula, inputs.clone());
+            case 0 -> new BoundN<>(formula, inputs);
             case 1 -> new Bound1<>(formula, inputs[0]);
             case 2 -> new Bound2<>(formula, inputs[0], inputs[1]);
             case 3 -> new Bound3<>(formula, inputs[0], inputs[1], inputs[2]);
-            default -> new BoundN<>(formula, inputs.clone());
+            default -> new BoundN<>(formula, inputs);
         };
     }
 
@@ -90,6 +98,7 @@ public sealed interface BoundFormula<S> permits
             @Nullable UnaryOperator<String> postInline,
             VariableResolver<S> resolver
     ) {
+        validateBindArgs(constantVars, dynamicVarExprs, resolver);
         if (raw == null) {
             return constant(fallback);
         }
@@ -99,10 +108,10 @@ public sealed interface BoundFormula<S> permits
         if (raw instanceof Boolean b) {
             return b.booleanValue() ? one() : zero();
         }
-        String text = raw.toString().trim();
+        String text = raw.toString().strip();
         return text.isEmpty()
                 ? constant(fallback)
-                : bind(text, fallback, convertTimeToTicks, constantVars, dynamicVarExprs, preNormalize, postInline, resolver);
+                : bindTrimmed(text, convertTimeToTicks, constantVars, dynamicVarExprs, preNormalize, postInline, resolver);
     }
 
     /** Binds a duration scalar or formula expression into server ticks (20 ticks/s). */
@@ -115,21 +124,26 @@ public sealed interface BoundFormula<S> permits
             @Nullable UnaryOperator<String> postInline,
             VariableResolver<S> resolver
     ) {
+        validateBindArgs(constantVars, dynamicVarExprs, resolver);
         if (raw == null) {
             return constant(fallbackTicks);
         }
         if (raw instanceof Number n) {
-            return constant(Math.max(0.0D, n.doubleValue()));
+            double v = n.doubleValue();
+            if (!Double.isFinite(v) || v < 0.0D) {
+                throw new IllegalArgumentException("Duration ticks must be finite and non-negative: " + v);
+            }
+            return constant(v);
         }
-        String text = raw.toString().trim();
+        String text = raw.toString().strip();
         if (text.isEmpty()) {
             return constant(fallbackTicks);
         }
-        long ticks = UnitParser.tryParseTicks(text, false);
-        if (ticks >= 0L) {
-            return constant(ticks);
+        long millis = UnitParser.scanDurationMillisTrimmed(text, 50L, true, false);
+        if (millis >= 0L) {
+            return constant(Math.round(millis / 50.0D));
         }
-        return bind(text, fallbackTicks, true, constantVars, dynamicVarExprs, preNormalize, postInline, resolver);
+        return bindTrimmed(text, true, constantVars, dynamicVarExprs, preNormalize, postInline, resolver);
     }
 
     /** Binds a duration scalar or formula expression into milliseconds. */
@@ -142,21 +156,26 @@ public sealed interface BoundFormula<S> permits
             @Nullable UnaryOperator<String> postInline,
             VariableResolver<S> resolver
     ) {
+        validateBindArgs(constantVars, dynamicVarExprs, resolver);
         if (raw == null) {
             return constant(fallbackMillis);
         }
         if (raw instanceof Number n) {
-            return constant(Math.max(0.0D, n.doubleValue()));
+            double v = n.doubleValue();
+            if (!Double.isFinite(v) || v < 0.0D) {
+                throw new IllegalArgumentException("Duration millis must be finite and non-negative: " + v);
+            }
+            return constant(v);
         }
-        String text = raw.toString().trim();
+        String text = raw.toString().strip();
         if (text.isEmpty()) {
             return constant(fallbackMillis);
         }
-        long millis = UnitParser.tryParseMillis(text);
+        long millis = UnitParser.scanDurationMillisTrimmed(text, 1L, true, false);
         if (millis >= 0L) {
             return constant(millis);
         }
-        return bind(text, fallbackMillis / 50.0D, true, constantVars, dynamicVarExprs, preNormalize, postInline, resolver)
+        return bindTrimmed(text, true, constantVars, dynamicVarExprs, preNormalize, postInline, resolver)
                 .scaledBy(50.0D);
     }
 
@@ -172,7 +191,6 @@ public sealed interface BoundFormula<S> permits
     }
 
     /** Normalizes, pre-bakes {@code constantVars}, and binds surviving dynamic variables via {@code resolver}. */
-    @SuppressWarnings("unchecked")
     static <S> BoundFormula<S> bind(
             @Nullable String rawExpr,
             double fallback,
@@ -183,25 +201,46 @@ public sealed interface BoundFormula<S> permits
             @Nullable UnaryOperator<String> postInline,
             VariableResolver<S> resolver
     ) {
-        if (rawExpr == null || rawExpr.isBlank()) {
+        validateBindArgs(constantVars, dynamicVarExprs, resolver);
+        if (rawExpr == null) {
             return constant(fallback);
         }
-        try {
-            String normalized = normalizeWithMacros(rawExpr, convertTimeToTicks, dynamicVarExprs, preNormalize, postInline);
-            Map<String, Double> consts = constantVars != null ? constantVars : Map.of();
-            CompiledFormula compiled = FormulaEngine.bindConstants(normalized, consts, true);
-            if (compiled.isConstant()) {
-                return constant(compiled.constantValue());
-            }
-            List<String> vars = compiled.variableNames();
-            DoubleInput<S>[] inputs = (DoubleInput<S>[]) new DoubleInput<?>[vars.size()];
-            for (int i = 0, n = vars.size(); i < n; i++) {
-                inputs[i] = resolver.resolve(vars.get(i), consts);
-            }
-            return of(compiled, inputs);
-        } catch (IllegalArgumentException ex) {
+        String trimmed = rawExpr.strip();
+        if (trimmed.isEmpty()) {
             return constant(fallback);
         }
+        return bindTrimmed(trimmed, convertTimeToTicks, constantVars, dynamicVarExprs, preNormalize, postInline, resolver);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <S> BoundFormula<S> bindTrimmed(
+            String trimmedExpr,
+            boolean convertTimeToTicks,
+            Map<String, Double> constantVars,
+            Map<String, String> dynamicVarExprs,
+            @Nullable UnaryOperator<String> preNormalize,
+            @Nullable UnaryOperator<String> postInline,
+            VariableResolver<S> resolver
+    ) {
+        String normalized = normalizeWithMacros(trimmedExpr, convertTimeToTicks, dynamicVarExprs, preNormalize, postInline);
+        CompiledFormula compiled = FormulaEngine.bindConstantsTrusted(normalized, constantVars, true, List.of());
+        if (compiled.isConstant()) {
+            return constant(compiled.constantValue());
+        }
+        List<String> vars = compiled.variableNames();
+        DoubleInput<S>[] inputs = (DoubleInput<S>[]) new DoubleInput<?>[vars.size()];
+        for (int i = 0, n = vars.size(); i < n; i++) {
+            inputs[i] = resolver.resolve(vars.get(i), constantVars);
+        }
+        return ofTrusted(compiled, inputs);
+    }
+
+    private static void validateBindArgs(
+            Map<String, Double> constantVars, Map<String, String> dynamicVarExprs, VariableResolver<?> resolver
+    ) {
+        Objects.requireNonNull(constantVars, "constantVars");
+        Objects.requireNonNull(dynamicVarExprs, "dynamicVarExprs");
+        Objects.requireNonNull(resolver, "resolver");
     }
 
     /** Recursively inlines named dynamic sub-expressions with cycle protection up to depth 8. */
@@ -211,20 +250,18 @@ public sealed interface BoundFormula<S> permits
 
     /** Returns ordered variable names surviving constant substitution in {@code normalizedExpr}. */
     static List<String> unresolvedVarNames(String normalizedExpr, Map<String, Double> constants) {
-        try {
-            return FormulaEngine.bindConstants(normalizedExpr, constants, true).referencedVariables();
-        } catch (IllegalArgumentException ex) {
-            return List.of();
-        }
+        Objects.requireNonNull(normalizedExpr, "normalizedExpr");
+        Objects.requireNonNull(constants, "constants");
+        return FormulaEngine.bindConstantsTrusted(normalizedExpr, constants, true, List.of()).referencedVariables();
     }
 
     private static String normalizeWithMacros(
-            String rawExpr, boolean convertTimeToTicks, Map<String, String> dynamicVarExprs,
+            String trimmedExpr, boolean convertTimeToTicks, Map<String, String> dynamicVarExprs,
             @Nullable UnaryOperator<String> preNormalize, @Nullable UnaryOperator<String> postInline
     ) {
-        String normalized = UnitParser.normalizeFormula(rawExpr, convertTimeToTicks, preNormalize);
-        if (dynamicVarExprs != null && !dynamicVarExprs.isEmpty()) {
-            normalized = UnitParser.inlineDynamicVars(normalized, dynamicVarExprs);
+        String normalized = UnitParser.normalizeFormulaTrimmed(trimmedExpr, convertTimeToTicks, preNormalize);
+        if (!dynamicVarExprs.isEmpty()) {
+            normalized = UnitParser.inlineDynamicVarsTrusted(normalized, dynamicVarExprs);
             if (postInline != null) {
                 normalized = postInline.apply(normalized);
             }
@@ -272,12 +309,13 @@ public sealed interface BoundFormula<S> permits
 
     /** Returns an expression clamped to {@code [min, max]}, folding constants eagerly. */
     default BoundFormula<S> clamped(double min, double max) {
-        double lo = Math.min(min, max);
-        double hi = Math.max(min, max);
-        if (this instanceof Const<S>(double v)) {
-            return constant(Double.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo);
+        if (!Double.isFinite(min) || !Double.isFinite(max) || min > max) {
+            throw new IllegalArgumentException("Invalid clamp bounds [" + min + ", " + max + "]");
         }
-        return new Mapped1<>(this, v -> Double.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo);
+        if (this instanceof Const<S>(double v)) {
+            return constant(Math.max(min, Math.min(max, v)));
+        }
+        return new Mapped1<>(this, v -> Double.isFinite(v) ? Math.max(min, Math.min(max, v)) : min);
     }
 
     /** Applies a unary transform eagerly for constants or wraps dynamically. */

@@ -34,14 +34,26 @@ public final class ViewCatalog {
             String qualifiedId,
             @Nullable String layoutId,
             Map<String, String> args,
-            ViewCatalog catalog
+            ViewCatalog catalog,
+            @Nullable Predicate<String> permissionChecker
     ) {
         public OpenRequest {
             Objects.requireNonNull(viewer, "viewer");
             Objects.requireNonNull(shortId, "shortId");
             Objects.requireNonNull(qualifiedId, "qualifiedId");
-            args = args == null || args.isEmpty() ? Map.of() : Map.copyOf(args);
+            args = Map.copyOf(Objects.requireNonNull(args, "args"));
             Objects.requireNonNull(catalog, "catalog");
+        }
+
+        public OpenRequest(
+                Player viewer,
+                String shortId,
+                String qualifiedId,
+                @Nullable String layoutId,
+                Map<String, String> args,
+                ViewCatalog catalog
+        ) {
+            this(viewer, shortId, qualifiedId, layoutId, args, catalog, null);
         }
     }
 
@@ -69,18 +81,18 @@ public final class ViewCatalog {
     public String qualify(String shortId) { return namespace + ":" + AssetKey.parse(shortId).shortKey(); }
     public long epoch() { return registry.epoch(); }
     public Set<String> registeredIds() { return registry.primaryKeyPaths(); }
-    public boolean contains(@Nullable String shortId) { return registry.contains(shortId); }
-    public int unregisterOwner(@Nullable String owner) { return registry.unregisterOwner(owner); }
+    public boolean contains(String shortId) { return registry.contains(Objects.requireNonNull(shortId, "shortId")); }
+    public int unregisterOwner(String owner) { return registry.unregisterOwner(Objects.requireNonNull(owner, "owner")); }
     public void clear() { registry.clear(); }
 
-    public @Nullable ViewTemplate viewTemplate(@Nullable String shortId) {
-        Entry entry = registry.find(shortId);
+    public @Nullable ViewTemplate viewTemplate(String shortId) {
+        Entry entry = registry.find(Objects.requireNonNull(shortId, "shortId"));
         return entry != null ? entry.template() : null;
     }
 
-    public <T extends ViewTemplate> @Nullable T templateAs(@Nullable String shortId, Class<T> type) {
+    public <T extends ViewTemplate> @Nullable T templateAs(String shortId, Class<T> type) {
         ViewTemplate tpl = viewTemplate(shortId);
-        return type.isInstance(tpl) ? type.cast(tpl) : null;
+        return Objects.requireNonNull(type, "type").isInstance(tpl) ? type.cast(tpl) : null;
     }
 
     public Registration register(String shortId, @Nullable ViewTemplate template, ViewOpener opener) {
@@ -100,6 +112,7 @@ public final class ViewCatalog {
             String shortId, ViewTemplate template, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
     ) {
+        Objects.requireNonNull(template, "template");
         return registerStatic(shortId, template, namespace, scheduler, placeholders, items, navHub);
     }
 
@@ -127,7 +140,6 @@ public final class ViewCatalog {
             String shortId, ViewTemplate template, String owner, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
     ) {
-        Objects.requireNonNull(template, "template");
         return register(shortId, template,
                 req -> template.openStatic(req, scheduler, placeholders, items, navHub),
                 owner, AetherRegistry.DEFAULT_PRIORITY, List.of());
@@ -157,7 +169,9 @@ public final class ViewCatalog {
         }
         String canonical = registry.primaryKeyOf(normId);
         String resolvedId = canonical != null ? canonical : normId;
-        return entry.opener().open(new OpenRequest(viewer, resolvedId, qualify(resolvedId), layoutId, args, this));
+        return entry.opener().open(
+                new OpenRequest(viewer, resolvedId, qualify(resolvedId), layoutId, args, this, permissionChecker)
+        );
     }
 
     /** Cross-validates all static {@code open:} actions, {@code fallback-menu} targets, and template refs. */

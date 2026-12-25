@@ -16,7 +16,6 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Map;
 import java.util.UUID;
 
 /** Adapts Sky island protection, team relations, and quotas into AetherLib gameplay SPIs. */
@@ -28,22 +27,19 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     private static final FlagPair BREAK_SPAWNER = new FlagPair("spawner", null);
     private static final FlagPair BREAK_BEACON = new FlagPair("beacon", null);
     private static final FlagPair BREAK_HOPPER = new FlagPair("hopper", null);
-
-    private static final Map<ProtectionAction, FlagPair> ACTION_FLAGS = Map.ofEntries(
-            Map.entry(ProtectionAction.PLACE, new FlagPair("place", null)),
-            Map.entry(ProtectionAction.INTERACT, new FlagPair("interact", null)),
-            Map.entry(ProtectionAction.OPEN_CONTAINER, new FlagPair("container", null)),
-            Map.entry(ProtectionAction.CUSTOM_BLOCK_PLACE, new FlagPair("place", "custom")),
-            Map.entry(ProtectionAction.CUSTOM_BLOCK_BREAK, new FlagPair("break", "custom")),
-            Map.entry(ProtectionAction.CUSTOM_BLOCK_INTERACT, new FlagPair("custom", null)),
-            Map.entry(ProtectionAction.FURNITURE_PLACE, new FlagPair("place", "furniture")),
-            Map.entry(ProtectionAction.FURNITURE_BREAK, new FlagPair("break", "furniture")),
-            Map.entry(ProtectionAction.FURNITURE_INTERACT, new FlagPair("furniture", null)),
-            Map.entry(ProtectionAction.CREATE_SHOP, new FlagPair("manage", null)),
-            Map.entry(ProtectionAction.TRADE_SHOP, new FlagPair("trade", null)),
-            Map.entry(ProtectionAction.DAMAGE_ENTITY, new FlagPair("damage_entity", null)),
-            Map.entry(ProtectionAction.DAMAGE_PLAYER, new FlagPair("pvp", null))
-    );
+    private static final FlagPair PLACE_FLAG = new FlagPair("place", null);
+    private static final FlagPair INTERACT_FLAG = new FlagPair("interact", null);
+    private static final FlagPair CONTAINER_FLAG = new FlagPair("container", null);
+    private static final FlagPair CUSTOM_PLACE = new FlagPair("place", "custom");
+    private static final FlagPair CUSTOM_BREAK = new FlagPair("break", "custom");
+    private static final FlagPair CUSTOM_INTERACT = new FlagPair("custom", null);
+    private static final FlagPair FURNITURE_PLACE = new FlagPair("place", "furniture");
+    private static final FlagPair FURNITURE_BREAK = new FlagPair("break", "furniture");
+    private static final FlagPair FURNITURE_INTERACT = new FlagPair("furniture", null);
+    private static final FlagPair MANAGE_FLAG = new FlagPair("manage", null);
+    private static final FlagPair TRADE_FLAG = new FlagPair("trade", null);
+    private static final FlagPair DAMAGE_ENTITY_FLAG = new FlagPair("damage_entity", null);
+    private static final FlagPair PVP_FLAG = new FlagPair("pvp", null);
 
     private final SkyRuntime sky;
     private final ProtectionGate gate;
@@ -105,9 +101,8 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     ) {
         if (!sky.skyWorlds.managed(world)) return;
         Island island = gate.active(blockX, blockZ);
-        ChunkJournal journal = sky.journal;
-        if (journal != null && island != null) {
-            journal.mark(island.id(), world, blockX, blockZ);
+        if (island != null) {
+            sky.journal.mark(island.id(), world, blockX, blockZ);
         }
     }
 
@@ -135,20 +130,36 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     }
 
     private @Nullable FlagPair resolveFlags(World world, int x, int y, int z, ProtectionAction action) {
-        if (action == ProtectionAction.BREAK) {
-            if (y < world.getMinHeight() || y >= world.getMaxHeight()
-                    || !sky.plugin.scheduler().isOnBlockThread(world, x, z)) {
-                return null;
-            }
-            var type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
-            if (type == null) return null;
-            return switch (type) {
-                case SPAWNER, TRIAL_SPAWNER -> BREAK_SPAWNER;
-                case BEACON -> BREAK_BEACON;
-                case HOPPER -> BREAK_HOPPER;
-                default -> BREAK_DEFAULT;
-            };
+        return switch (action) {
+            case BREAK -> resolveBreak(world, x, y, z);
+            case PLACE -> PLACE_FLAG;
+            case INTERACT -> INTERACT_FLAG;
+            case OPEN_CONTAINER -> CONTAINER_FLAG;
+            case CUSTOM_BLOCK_PLACE -> CUSTOM_PLACE;
+            case CUSTOM_BLOCK_BREAK -> CUSTOM_BREAK;
+            case CUSTOM_BLOCK_INTERACT -> CUSTOM_INTERACT;
+            case FURNITURE_PLACE -> FURNITURE_PLACE;
+            case FURNITURE_BREAK -> FURNITURE_BREAK;
+            case FURNITURE_INTERACT -> FURNITURE_INTERACT;
+            case CREATE_SHOP -> MANAGE_FLAG;
+            case TRADE_SHOP -> TRADE_FLAG;
+            case DAMAGE_ENTITY -> DAMAGE_ENTITY_FLAG;
+            case DAMAGE_PLAYER -> PVP_FLAG;
+        };
+    }
+
+    private @Nullable FlagPair resolveBreak(World world, int x, int y, int z) {
+        if (y < world.getMinHeight() || y >= world.getMaxHeight()
+                || !sky.plugin.scheduler().isOnBlockThread(world, x, z)) {
+            return null;
         }
-        return ACTION_FLAGS.get(action);
+        var type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
+        if (type == null) return null;
+        return switch (type) {
+            case SPAWNER, TRIAL_SPAWNER -> BREAK_SPAWNER;
+            case BEACON -> BREAK_BEACON;
+            case HOPPER -> BREAK_HOPPER;
+            default -> BREAK_DEFAULT;
+        };
     }
 }

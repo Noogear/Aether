@@ -27,11 +27,15 @@ final class ItemShorthandLowerer {
     private ItemShorthandLowerer() {}
 
     static @Nullable Key normalizeComponentKey(String rawKey) {
-        String trimmed = rawKey.strip().toLowerCase(Locale.ROOT);
+        return normalizeTrimmedComponentKey(rawKey.strip());
+    }
+
+    static @Nullable Key normalizeTrimmedComponentKey(String trimmed) {
         if (trimmed.isEmpty()) return null;
-        int colon = trimmed.indexOf(':');
-        String ns = colon > 0 ? trimmed.substring(0, colon) : "minecraft";
-        String val = (colon > 0 ? trimmed.substring(colon + 1) : trimmed).replace('-', '_');
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        int colon = lower.indexOf(':');
+        String ns = colon > 0 ? lower.substring(0, colon) : "minecraft";
+        String val = (colon > 0 ? lower.substring(colon + 1) : lower).replace('-', '_');
         if (!Key.parseableNamespace(ns) || !Key.parseableValue(val)) return null;
         return Key.key(ns, val);
     }
@@ -40,18 +44,22 @@ final class ItemShorthandLowerer {
             YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths
     ) {
         String glintKey = r.rawKey("glint");
-        Boolean glint = r.optNullable("glint", YamlCodec.BOOL);
-        if (glint != null && glintKey != null) {
-            out.put("minecraft:enchantment_glint_override", glint);
-            diagPaths.put("minecraft:enchantment_glint_override", glintKey);
+        if (glintKey != null) {
+            Boolean glint = r.optNullable("glint", YamlCodec.BOOL);
+            if (glint != null) {
+                out.put("minecraft:enchantment_glint_override", glint);
+                diagPaths.put("minecraft:enchantment_glint_override", glintKey);
+            }
         }
         String cmdKey = r.rawKey("custom-model-data");
-        YamlNode cmdNode = r.node("custom-model-data");
-        if (cmdNode != null && cmdKey != null) {
-            Object raw = cmdNode.rawValue();
-            if (raw instanceof Number num) out.put("minecraft:custom_model_data", Map.of("floats", List.of(num)));
-            else out.put("minecraft:custom_model_data", raw);
-            diagPaths.put("minecraft:custom_model_data", cmdKey);
+        if (cmdKey != null) {
+            YamlNode cmdNode = r.node("custom-model-data");
+            if (cmdNode != null) {
+                Object raw = cmdNode.rawValue();
+                if (raw instanceof Number num) out.put("minecraft:custom_model_data", Map.of("floats", List.of(num)));
+                else out.put("minecraft:custom_model_data", raw);
+                diagPaths.put("minecraft:custom_model_data", cmdKey);
+            }
         }
         lowerCooldown(r, out, diagPaths);
     }
@@ -60,19 +68,23 @@ final class ItemShorthandLowerer {
             YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths
     ) {
         String colorKey = r.rawKey("color");
-        Integer rgb = parseOptionalHexRgb(r, "color");
-        if (rgb != null && colorKey != null) {
-            out.put("minecraft:dyed_color", rgb);
-            diagPaths.put("minecraft:dyed_color", colorKey);
+        if (colorKey != null) {
+            Integer rgb = parseOptionalHexRgb(r, "color");
+            if (rgb != null) {
+                out.put("minecraft:dyed_color", rgb);
+                diagPaths.put("minecraft:dyed_color", colorKey);
+            }
         }
         lowerSkull(r, out, diagPaths);
         String enchKey = r.rawKey("enchantments");
-        YamlNode.Mapping enchMap = r.optMapping("enchantments");
-        if (enchMap != null && enchKey != null) {
-            Map<String, Object> enchants = parseEnchantments(enchMap, r.diagnostics());
-            if (!enchants.isEmpty()) {
-                out.put("minecraft:enchantments", enchants);
-                diagPaths.put("minecraft:enchantments", enchKey);
+        if (enchKey != null) {
+            YamlNode.Mapping enchMap = r.optMapping("enchantments");
+            if (enchMap != null) {
+                Map<String, Object> enchants = parseEnchantments(enchMap, r.diagnostics());
+                if (!enchants.isEmpty()) {
+                    out.put("minecraft:enchantments", enchants);
+                    diagPaths.put("minecraft:enchantments", enchKey);
+                }
             }
         }
     }
@@ -103,7 +115,7 @@ final class ItemShorthandLowerer {
         for (int i = 0, n = raw.size(); i < n; i++) {
             String item = raw.get(i).strip();
             if (item.isEmpty()) continue;
-            Key key = normalizeComponentKey(item);
+            Key key = normalizeTrimmedComponentKey(item);
             out.add(key != null ? key.asString() : item);
         }
         return List.copyOf(out);
@@ -111,8 +123,9 @@ final class ItemShorthandLowerer {
 
     private static void lowerCooldown(YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths) {
         String cdKey = r.rawKey("cooldown");
+        if (cdKey == null) return;
         YamlNode.Mapping cd = r.optMapping("cooldown");
-        if (cd == null || cdKey == null) return;
+        if (cd == null) return;
         cd.read(r.diagnostics(), cr -> {
             double sec = cr.opt("seconds", COOLDOWN_SECONDS, 0.05D);
             Key group = parseOptionalKey(cr, "group");
@@ -128,16 +141,16 @@ final class ItemShorthandLowerer {
     private static void lowerSkull(YamlFieldReader r, Map<String, Object> out, Map<String, String> diagPaths) {
         String skullKey = r.rawKey("skull-texture");
         String sigKey = r.rawKey("skull-signature");
-        String skull = r.opt("skull-texture", YamlCodec.STRING, "").strip();
-        String skullSig = r.opt("skull-signature", YamlCodec.STRING, "").strip();
-        if (!skull.isEmpty() && skullKey != null) {
+        String skull = skullKey != null ? r.opt("skull-texture", YamlCodec.STRING, "").strip() : "";
+        String skullSig = sigKey != null ? r.opt("skull-signature", YamlCodec.STRING, "").strip() : "";
+        if (!skull.isEmpty()) {
             Map<String, Object> texProp = skullSig.isEmpty()
                     ? Map.of("name", "textures", "value", skull)
                     : Map.of("name", "textures", "value", skull, "signature", skullSig);
             out.put("minecraft:profile", Map.of("properties", List.of(texProp)));
-            diagPaths.put("minecraft:profile", skullKey);
-        } else if (!skullSig.isEmpty() && sigKey != null) {
-            r.diagnostics().error(r.mapping(), sigKey, "'skull-signature' requires 'skull-texture'");
+            diagPaths.put("minecraft:profile", java.util.Objects.requireNonNull(skullKey));
+        } else if (!skullSig.isEmpty()) {
+            r.diagnostics().error(r.mapping(), java.util.Objects.requireNonNull(sigKey), "'skull-signature' requires 'skull-texture'");
         }
     }
 
@@ -164,7 +177,7 @@ final class ItemShorthandLowerer {
         String decoded = YamlCodec.STRING.decode(node, diagnostics);
         if (decoded == null) return null;
         String raw = decoded.strip();
-        Key key = normalizeComponentKey(raw);
+        Key key = normalizeTrimmedComponentKey(raw);
         if (key == null) diagnostics.error(node.span(), node.path(), "Invalid namespaced key '" + raw + "'");
         return key;
     }

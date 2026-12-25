@@ -106,7 +106,6 @@ final class ChunkSectionWriter {
             PalettedContainerFactory factory, int secIdx, @Nullable Holder<Biome> resetBiome
     ) {
         LevelChunkSection section = sections[secIdx];
-        if (section == null) return false;
         boolean air = section.hasOnlyAir();
         if (air && (resetBiome == null || isUniformBiome(section.getBiomes(), resetBiome))) return false;
         PalettedContainer<Holder<Biome>> nextBiomes = resetBiome == null
@@ -169,7 +168,7 @@ final class ChunkSectionWriter {
                     chunkMinX, sectionY << 4, chunkMinZ,
                     secEntry.getValue(), edits.blockEntitiesForSection(sectionY), nmsDelta
             );
-            if (deltaPackets != null && nmsDelta != null && !nmsDelta.isEmpty()) {
+            if (nmsDelta != null && !nmsDelta.isEmpty()) {
                 deltaPackets.add(new ClientboundSectionBlocksUpdatePacket(SectionPos.of(edits.chunkX, sectionY, edits.chunkZ), nmsDelta));
             }
         }
@@ -214,7 +213,7 @@ final class ChunkSectionWriter {
         if (next.hasBlockEntity()) {
             BlockPos pos = new BlockPos(wx, wy, wz);
             BlockEntity be;
-            if (nbtBytes != null && nbtBytes.length > 0) {
+            if (nbtBytes != null) {
                 CompoundTag tag = decodeBlockEntityTag(nbtBytes, wx, wy, wz);
                 be = BlockEntity.loadStatic(pos, next, tag, level.registryAccess());
             } else if (next.getBlock() instanceof EntityBlock entityBlock) {

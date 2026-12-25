@@ -39,6 +39,7 @@ import java.util.function.Supplier;
 public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<String, T>> {
 
     private static final int DEFAULT_PARALLELISM = Math.min(8, Math.max(2, Runtime.getRuntime().availableProcessors()));
+    private static final System.Logger LOG = System.getLogger(ConfigDirectoryHandle.class.getName());
 
     /** Parser mapping one YAML file in a directory pack into {@code T}; returning {@code null} skips disabled entries. */
     @FunctionalInterface
@@ -90,6 +91,10 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
             ScannedFile file, @Nullable T value, ConfigDiagnostics diagnostics, boolean fromCache, boolean persistable
     ) {}
 
+    private record PackCacheConfig<T>(Path file, BinaryCodec<T> codec) {}
+
+    private record StagedCache(Path stagedFile, Path targetFile) {}
+
     private record LoadOutcome<T>(
             Map<String, T> entries, Map<String, CachedEntry<T>> nextCache, ConfigDiagnostics diagnostics,
             Map<String, YamlSync.SyncResult> syncResults, int cacheHits, int parsedFiles, boolean diskDirty
@@ -104,8 +109,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     private final ConfigInterpolator interpolator;
     private final ErrorPolicy errorPolicy;
     private final @Nullable Executor ioExecutor;
-    private final @Nullable Path compiledCacheFile;
-    private final @Nullable BinaryCodec<T> packCodec;
+    private final @Nullable PackCacheConfig<T> packCache;
     private final Map<String, Supplier<@Nullable InputStream>> defaultFiles;
     private final @Nullable Consumer<Map<String, T>> onCommit;
     private final @Nullable BiConsumer<String, YamlSync.SyncResult> onSync;
@@ -130,14 +134,13 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         this.trackSpans = b.trackSpans;
         this.parallelism = b.parallelism;
         this.ioExecutor = b.ioExecutor;
-        this.compiledCacheFile = b.compiledCacheFile;
-        this.packCodec = b.packCodec;
+        this.packCache = b.packCache;
         this.defaultFiles = Map.copyOf(b.defaultFiles);
         this.onCommit = b.onCommit;
         this.onSync = b.onSync;
         this.onDiagnostics = b.onDiagnostics;
         this.stage = b.stage;
-        this.dependsOn = Set.copyOf(b.dependsOn);
+        this.dependsOn = b.dependsOn;
         hydrateDiskCache();
         LoadOutcome<T> initial = loadFresh();
         this.current = new AtomicReference<>(initial.entries());
@@ -145,7 +148,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         this.lastDiagnostics = new AtomicReference<>(initial.diagnostics());
         this.lastCacheHits = initial.cacheHits();
         this.lastParsedFiles = initial.parsedFiles();
-        commitStagedCache(stageDiskCacheIfNeeded(initial));
+        StagedCache initialStaged = stageDiskCacheIfNeeded(initial);
+        if (initialStaged != null) commitStagedCache(initialStaged);
         notifyAuxiliary(initial);
     }
 
@@ -171,13 +175,13 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
 
     public void invalidateCache() {
         cache.set(Map.of());
-        if (compiledCacheFile != null) AtomicFiles.deleteQuietly(compiledCacheFile);
+        if (packCache != null) AtomicFiles.deleteQuietly(packCache.file());
     }
 
     @Override
     public Prepared prepareReload() {
         LoadOutcome<T> candidate = loadFresh();
-        Path stagedCache = stageDiskCacheIfNeeded(candidate);
+        StagedCache stagedCache = stageDiskCacheIfNeeded(candidate);
         return new Prepared() {
             @Override public void commit() {
                 current.set(candidate.entries());
@@ -185,11 +189,11 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
                 lastDiagnostics.set(candidate.diagnostics());
                 lastCacheHits = candidate.cacheHits();
                 lastParsedFiles = candidate.parsedFiles();
-                commitStagedCache(stagedCache);
+                if (stagedCache != null) commitStagedCache(stagedCache);
                 notifyAuxiliary(candidate);
                 if (onCommit != null) onCommit.accept(candidate.entries());
             }
-            @Override public void abort() { if (stagedCache != null) AtomicFiles.deleteQuietly(stagedCache); }
+            @Override public void abort() { if (stagedCache != null) AtomicFiles.deleteQuietly(stagedCache.stagedFile()); }
         };
     }
 
@@ -217,9 +221,9 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
                 && CompiledPackCache.isFreshFingerprint(
                         hit.lastModifiedMillis(), hit.size(), file.lastModifiedMillis(), file.size(), nowMillis)) {
             ConfigDiagnostics replayDiag = new ConfigDiagnostics();
-            for (int i = 0, n = hit.warnings().size(); i < n; i++) {
-                ConfigDiagnostics.Entry w = hit.warnings().get(i);
-                replayDiag.add(w.severity(), w.span(), w.path(), w.message());
+            List<ConfigDiagnostics.Entry> warnings = hit.warnings();
+            for (int i = 0, n = warnings.size(); i < n; i++) {
+                replayDiag.addEntry(warnings.get(i));
             }
             return new FileResult<>(file, hit.value(), replayDiag, true, hit.persistable());
         }
@@ -267,8 +271,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     }
 
     private void hydrateDiskCache() {
-        if (!incrementalReload || compiledCacheFile == null || packCodec == null) return;
-        Map<String, SnapshotEntry<T>> restored = CompiledPackCache.load(compiledCacheFile, packCodec);
+        if (!incrementalReload || packCache == null) return;
+        Map<String, SnapshotEntry<T>> restored = CompiledPackCache.load(packCache.file(), packCache.codec());
         if (restored.isEmpty()) return;
         Map<String, CachedEntry<T>> hydrated = new LinkedHashMap<>(restored.size());
         for (SnapshotEntry<T> e : restored.values()) {
@@ -277,21 +281,25 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         cache.set(Collections.unmodifiableMap(hydrated));
     }
 
-    private @Nullable Path stageDiskCacheIfNeeded(LoadOutcome<T> outcome) {
-        if (!incrementalReload || compiledCacheFile == null || packCodec == null) return null;
-        if (!outcome.diskDirty() && Files.isRegularFile(compiledCacheFile)) return null;
+    private @Nullable StagedCache stageDiskCacheIfNeeded(LoadOutcome<T> outcome) {
+        if (!incrementalReload || packCache == null) return null;
+        if (!outcome.diskDirty() && Files.isRegularFile(packCache.file())) return null;
         List<SnapshotEntry<T>> snapshot = new ArrayList<>(outcome.nextCache().size());
         for (var e : outcome.nextCache().entrySet()) {
             CachedEntry<T> c = e.getValue();
             if (c.persistable()) snapshot.add(new SnapshotEntry<>(e.getKey(), c.entryId(), c.lastModifiedMillis(), c.size(), c.value()));
         }
-        return CompiledPackCache.stageAtomic(compiledCacheFile, packCodec, snapshot);
+        Path staged = CompiledPackCache.stageAtomic(packCache.file(), packCache.codec(), snapshot);
+        return staged != null ? new StagedCache(staged, packCache.file()) : null;
     }
 
-    private void commitStagedCache(@Nullable Path stagedCache) {
-        if (stagedCache == null || compiledCacheFile == null) return;
-        try { AtomicFiles.commitStaged(stagedCache, compiledCacheFile); }
-        catch (java.io.IOException ignored) { AtomicFiles.deleteQuietly(stagedCache); }
+    private static void commitStagedCache(StagedCache staged) {
+        try {
+            AtomicFiles.commitStaged(staged.stagedFile(), staged.targetFile());
+        } catch (IOException ex) {
+            LOG.log(System.Logger.Level.WARNING, "Failed committing compiled pack cache " + staged.targetFile(), ex);
+            AtomicFiles.deleteQuietly(staged.stagedFile());
+        }
     }
 
     private Map<String, YamlSync.SyncResult> syncDefaultPack() {
@@ -316,8 +324,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         private ConfigInterpolator interpolator = ConfigInterpolator.ENV;
         private ErrorPolicy errorPolicy = ErrorPolicy.FAIL_FAST_ALL;
         private @Nullable Executor ioExecutor;
-        private @Nullable Path compiledCacheFile;
-        private @Nullable BinaryCodec<T> packCodec;
+        private @Nullable PackCacheConfig<T> packCache;
         private final Map<String, Supplier<@Nullable InputStream>> defaultFiles = new LinkedHashMap<>();
         private @Nullable Consumer<Map<String, T>> onCommit;
         private @Nullable BiConsumer<String, YamlSync.SyncResult> onSync;
@@ -333,17 +340,27 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
 
         public Builder<T> recursive(boolean recursive) { this.recursive = recursive; return this; }
         public Builder<T> syncMode(YamlSync.SyncMode syncMode) { this.syncMode = Objects.requireNonNull(syncMode, "syncMode"); return this; }
-        public Builder<T> maxBackups(int maxBackups) { this.maxBackups = Math.max(1, maxBackups); return this; }
+        public Builder<T> maxBackups(int maxBackups) {
+            if (maxBackups < 1) throw new IllegalArgumentException("maxBackups must be >= 1: " + maxBackups);
+            this.maxBackups = maxBackups;
+            return this;
+        }
         public Builder<T> interpolator(ConfigInterpolator interpolator) { this.interpolator = Objects.requireNonNull(interpolator, "interpolator"); return this; }
         public Builder<T> errorPolicy(ErrorPolicy errorPolicy) { this.errorPolicy = Objects.requireNonNull(errorPolicy, "errorPolicy"); return this; }
         public Builder<T> incrementalReload(boolean enabled) { this.incrementalReload = enabled; return this; }
         public Builder<T> trackSpans(boolean enabled) { this.trackSpans = enabled; return this; }
-        public Builder<T> parallelism(int workers) { this.parallelism = Math.max(1, workers); return this; }
+        public Builder<T> parallelism(int workers) {
+            if (workers < 1) throw new IllegalArgumentException("parallelism must be >= 1: " + workers);
+            this.parallelism = workers;
+            return this;
+        }
         public Builder<T> ioExecutor(@Nullable Executor executor) { this.ioExecutor = executor; return this; }
         public Builder<T> compiledCache(BinaryCodec<T> codec) { return compiledCache(directory.resolve(".cache/pack.bin"), codec); }
         public Builder<T> compiledCache(Path cacheFile, BinaryCodec<T> codec) {
-            this.compiledCacheFile = Objects.requireNonNull(cacheFile, "cacheFile");
-            this.packCodec = Objects.requireNonNull(codec, "codec");
+            this.packCache = new PackCacheConfig<>(
+                    Objects.requireNonNull(cacheFile, "cacheFile"),
+                    Objects.requireNonNull(codec, "codec")
+            );
             return this;
         }
         public Builder<T> defaultFile(String relativePath, Supplier<@Nullable InputStream> resource) {

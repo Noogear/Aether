@@ -66,6 +66,9 @@ public final class RegionQuotaService implements AutoCloseable {
         Objects.requireNonNull(region, "region");
         Objects.requireNonNull(quotaKey, "quotaKey");
         Objects.requireNonNull(mode, "mode");
+        if (defaultCap < 0) {
+            throw new IllegalArgumentException("defaultCap must be >= 0: " + defaultCap);
+        }
         boolean found = false;
         int merged = defaultCap;
         RegionQuotaProvider[] snapshot = providers.valuesArray(RegionQuotaProvider[]::new);
@@ -88,7 +91,19 @@ public final class RegionQuotaService implements AutoCloseable {
     public boolean canAdd(
             RegionIdentity region, String quotaKey, int currentCount, int delta, int defaultCap, CapMergeMode mode
     ) {
-        if (delta <= 0) return true;
+        Objects.requireNonNull(region, "region");
+        Objects.requireNonNull(quotaKey, "quotaKey");
+        Objects.requireNonNull(mode, "mode");
+        if (currentCount < 0) {
+            throw new IllegalArgumentException("currentCount must be >= 0: " + currentCount);
+        }
+        if (delta < 0) {
+            throw new IllegalArgumentException("delta must be >= 0: " + delta);
+        }
+        if (defaultCap < 0) {
+            throw new IllegalArgumentException("defaultCap must be >= 0: " + defaultCap);
+        }
+        if (delta == 0) return true;
         int cap = resolveCap(region, quotaKey, defaultCap, mode);
         if (cap == Integer.MAX_VALUE) return true;
         return (long) currentCount + (long) delta <= (long) cap;

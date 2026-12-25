@@ -194,7 +194,14 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        boolean next = explicit != null ? explicit : !support.currentEnabled(p);
+        boolean next;
+        if (explicit != null) {
+            next = explicit;
+        } else {
+            var data = support.requireOnlineUser(p, p, silent);
+            if (data == null) return 0;
+            next = !data.enabled();
+        }
         support.manager().setEnabled(p, next).thenAccept(ok ->
                 support.result(p, silent, ok, next ? "pet.enabled" : "pet.disabled"));
         return 1;
@@ -210,8 +217,11 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        Boolean next = PetCommandSupport.parseToggle(state, support.currentNametag(p));
+        var data = support.requireOnlineUser(p, p, silent);
+        if (data == null) return 0;
+        Boolean next = PetCommandSupport.parseToggle(state, data.nicknameVisible());
         if (next == null) {
+            support.send(p, silent, "common.operation-failed");
             return 0;
         }
         support.manager().setNicknameVisible(p, next);
@@ -224,8 +234,11 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        Boolean next = PetCommandSupport.parseToggle(state, support.currentRandom(p));
+        var data = support.requireOnlineUser(p, p, silent);
+        if (data == null) return 0;
+        Boolean next = PetCommandSupport.parseToggle(state, data.randomOnRespawn());
         if (next == null) {
+            support.send(p, silent, "common.operation-failed");
             return 0;
         }
         support.manager().setRandomOnRespawn(p, next);
@@ -238,8 +251,11 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        Boolean next = PetCommandSupport.parseToggle(state, support.currentHideOthers(p));
+        var data = support.requireOnlineUser(p, p, silent);
+        if (data == null) return 0;
+        Boolean next = PetCommandSupport.parseToggle(state, data.hideOthers());
         if (next == null) {
+            support.send(p, silent, "common.operation-failed");
             return 0;
         }
         support.manager().setHideOthers(p, next);

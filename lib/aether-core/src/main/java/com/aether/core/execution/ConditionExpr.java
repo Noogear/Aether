@@ -213,7 +213,7 @@ public sealed interface ConditionExpr permits
                 case GTE -> a >= b;
                 case LT -> a < b;
                 case LTE -> a <= b;
-                default -> false;
+                case EQ, NEQ -> throw new AssertionError("Handled above: " + op);
             };
         }
     }
@@ -245,43 +245,52 @@ public sealed interface ConditionExpr permits
 
         @Override
         public boolean test(ExecutionContext ctx) {
-            ConditionType resolved = type.valueOrNull();
-            boolean matched = resolved != null && resolved.test(ctx, args);
+            ConditionType resolved = type.value();
+            boolean matched = resolved.test(ctx, args);
             return inverted != matched;
         }
     }
 
-    static boolean isStrictInteger(String value) {
-        if (value.isEmpty()) {
-            return false;
+    static @Nullable Long parseStrictLongOrNull(String value) {
+        int len = value.length();
+        if (len == 0) {
+            return null;
         }
-        int start = value.charAt(0) == '-' ? 1 : 0;
-        if (start == value.length()) {
-            return false;
+        boolean negative = value.charAt(0) == '-';
+        int start = negative ? 1 : 0;
+        if (start == len) {
+            return null;
         }
-        for (int i = start, n = value.length(); i < n; i++) {
+        long limit = negative ? Long.MIN_VALUE : -Long.MAX_VALUE;
+        long multmin = limit / 10L;
+        long result = 0L;
+        for (int i = start; i < len; i++) {
             char c = value.charAt(i);
             if (c < '0' || c > '9') {
-                return false;
+                return null;
             }
+            if (result < multmin) {
+                return null;
+            }
+            int digit = c - '0';
+            result *= 10L;
+            if (result < limit + digit) {
+                return null;
+            }
+            result -= digit;
         }
-        try {
-            Long.parseLong(value);
-            return true;
-        } catch (NumberFormatException ex) {
-            return false;
-        }
+        return negative ? result : -result;
+    }
+
+    static boolean isStrictInteger(String value) {
+        return parseStrictLongOrNull(value) != null;
     }
 
     static @Nullable Integer parseStrictInt(String value) {
-        if (!isStrictInteger(value)) {
-            return null;
-        }
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException ex) {
-            return null;
-        }
+        Long parsed = parseStrictLongOrNull(value);
+        return (parsed != null && parsed >= Integer.MIN_VALUE && parsed <= Integer.MAX_VALUE)
+                ? parsed.intValue()
+                : null;
     }
 
     static @Nullable Double parseFiniteDouble(String value) {

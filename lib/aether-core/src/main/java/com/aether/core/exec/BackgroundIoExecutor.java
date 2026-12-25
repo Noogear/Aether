@@ -62,7 +62,10 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
 
     private BackgroundIoExecutor(String threadPrefix, int maxConcurrentOps, @Nullable BackgroundIoExecutor parent) {
         this.name = Objects.requireNonNull(threadPrefix, "threadPrefix");
-        this.maxConcurrency = Math.max(1, maxConcurrentOps);
+        if (maxConcurrentOps < 1) {
+            throw new IllegalArgumentException("maxConcurrentOps must be >= 1: " + maxConcurrentOps);
+        }
+        this.maxConcurrency = maxConcurrentOps;
         this.parent = parent;
         this.concurrencyLimit = new Semaphore(this.maxConcurrency);
         this.virtualExecutor = Executors.newThreadPerTaskExecutor(

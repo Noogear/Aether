@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -179,6 +180,43 @@ final class ExecutionEngineTest {
         assertTrue(report.contains("Cannot combine 'condition' with 'when'/'switch'"), report);
         assertTrue(report.contains("Duplicate when/switch case key 'B'"), report);
         assertTrue(report.contains("Did you mean 'message'?"), report);
+    }
+
+    @Test
+    void strictIntegerParsingSoundKeysAndMultiLevelContextWalkWork() {
+        assertEquals(Long.valueOf(Long.MAX_VALUE), ConditionExpr.parseStrictLongOrNull("9223372036854775807"));
+        assertEquals(Long.valueOf(Long.MIN_VALUE), ConditionExpr.parseStrictLongOrNull("-9223372036854775808"));
+        assertEquals(Long.valueOf(0L), ConditionExpr.parseStrictLongOrNull("-0"));
+        assertNull(ConditionExpr.parseStrictLongOrNull("9223372036854775808"));
+        assertNull(ConditionExpr.parseStrictLongOrNull("-9223372036854775809"));
+        assertNull(ConditionExpr.parseStrictLongOrNull("+5"));
+        assertNull(ConditionExpr.parseStrictLongOrNull("-"));
+        assertNull(ConditionExpr.parseStrictLongOrNull(""));
+        assertEquals(Long.valueOf(2_147_483_648L), ConditionExpr.parseStrictLongOrNull("2147483648"));
+        assertNull(ConditionExpr.parseStrictInt("2147483648"));
+        assertEquals(Integer.valueOf(Integer.MIN_VALUE), ConditionExpr.parseStrictInt("-2147483648"));
+
+        assertEquals(AssetKey.of("minecraft", "ui.button.click"), ActionArgParsers.parseSoundKeyOrNull(" UI.Button.Click "));
+        assertEquals(AssetKey.of("custom", "sfx/hit"), ActionArgParsers.parseSoundKeyOrNull("Custom:Sfx/Hit"));
+        assertNull(ActionArgParsers.parseSoundKeyOrNull(":bad"));
+        assertNull(ActionArgParsers.parseSoundKeyOrNull("bad:"));
+        assertNull(ActionArgParsers.parseSoundKeyOrNull("a:b:c"));
+        assertNull(ActionArgParsers.parseSoundKeyOrNull("   "));
+        assertThrows(NullPointerException.class, () -> ActionArgParsers.parseSoundKeyOrNull(null));
+
+        ExecutionContext root = ExecutionContext.create().withFallbackParams(Map.of("env", "prod")::get);
+        root.setVar("shared", "root-val");
+        root.setVar("shadow", "from-root");
+        ExecutionContext mid = root.child();
+        mid.setVar("shadow", null);
+        ExecutionContext leaf = mid.child();
+        assertEquals("root-val", leaf.getVar("shared"));
+        assertNull(leaf.getVar("shadow"));
+        assertEquals("prod", leaf.resolveParam("env"));
+        root.cancel();
+        assertTrue(leaf.isCancelled());
+        assertThrows(NullPointerException.class, () -> leaf.getVar(null));
+        assertThrows(NullPointerException.class, () -> leaf.resolveParam((String) null));
     }
 
     private static final class RecordingRuntime implements ActionRuntime {

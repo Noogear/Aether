@@ -7,7 +7,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Shared argument parsing and string utilities for {@link ActionParser} and internal UI verbs.
@@ -17,11 +17,10 @@ public final class ActionArgParsers {
     private ActionArgParsers() {}
 
     static @Nullable ActionNode parseInc(String arg, SourceSpan span, String path, ConfigDiagnostics diag) {
-        String trimmed = arg.strip();
-        int sp = indexOfWhitespace(trimmed, 0);
+        int sp = indexOfWhitespace(arg, 0);
         if (sp <= 0) return err(diag, span, path, "inc expects '<key> <delta>[;<min>;<max>]'");
-        String key = trimmed.substring(0, sp);
-        List<String> parts = splitChar(trimmed.substring(sp + 1).strip(), ';');
+        String key = arg.substring(0, sp);
+        List<String> parts = splitChar(arg.substring(sp + 1).strip(), ';');
         if (parts.isEmpty() || parts.size() > 3) return err(diag, span, path, "Invalid inc delta/bounds '" + arg + "'");
         String deltaRaw = parts.getFirst().strip();
         Double delta = ConditionExpr.parseFiniteDouble(deltaRaw);
@@ -73,11 +72,7 @@ public final class ActionArgParsers {
     }
 
     public static @Nullable AssetKey parseSoundKeyOrNull(String raw) {
-        String norm = raw.strip().toLowerCase(Locale.ROOT);
-        int colon = norm.indexOf(':');
-        String ns = colon > 0 ? norm.substring(0, colon) : "minecraft";
-        String val = colon > 0 ? norm.substring(colon + 1) : norm;
-        return (ns.isEmpty() || val.isEmpty()) ? null : AssetKey.tryParse(ns + ":" + val);
+        return AssetKey.tryParse(Objects.requireNonNull(raw, "raw"), "minecraft");
     }
 
     public static List<String> splitChar(String s, char delim) {
@@ -119,6 +114,11 @@ public final class ActionArgParsers {
         return cleaned.startsWith("/") ? cleaned.substring(1).strip() : cleaned;
     }
 
+    public static @Nullable Float tryParseFloat(String raw) {
+        Double parsed = ConditionExpr.parseFiniteDouble(raw.strip());
+        return parsed != null ? parsed.floatValue() : null;
+    }
+
     public static float parseFloat(String raw, float fallback) {
         Double parsed = ConditionExpr.parseFiniteDouble(raw.strip());
         return parsed != null ? parsed.floatValue() : fallback;
@@ -127,12 +127,18 @@ public final class ActionArgParsers {
     public static @Nullable Integer parseIntInRange(
             String raw, int min, int max, String label, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        String trimmed = raw.strip();
-        if (!ConditionExpr.isStrictInteger(trimmed)) {
+        return parseIntInRangeTrimmed(raw.strip(), min, max, label, span, path, diag);
+    }
+
+    static @Nullable Integer parseIntInRangeTrimmed(
+            String trimmed, int min, int max, String label, SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        Long parsed = ConditionExpr.parseStrictLongOrNull(trimmed);
+        if (parsed == null) {
             diag.error(span, path, "Invalid integer for " + label + ": '" + trimmed + "'");
             return null;
         }
-        long val = Long.parseLong(trimmed);
+        long val = parsed;
         if (val < min || val > max) {
             diag.error(span, path, label + " out of range [" + min + ", " + max + "]: " + val);
             return null;
@@ -155,8 +161,10 @@ public final class ActionArgParsers {
             List<String> parts, int idx, double def, String label,
             SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        if (parts.size() <= idx || parts.get(idx).isBlank()) return def;
-        Double parsed = ConditionExpr.parseFiniteDouble(parts.get(idx).strip());
+        if (parts.size() <= idx) return def;
+        String trimmed = parts.get(idx).strip();
+        if (trimmed.isEmpty()) return def;
+        Double parsed = ConditionExpr.parseFiniteDouble(trimmed);
         if (parsed == null) diag.error(span, path, "Invalid inc " + label + " bound");
         return parsed;
     }
@@ -165,8 +173,10 @@ public final class ActionArgParsers {
             List<String> parts, int idx, int def, int min, int max, String label,
             SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        if (parts.size() <= idx || parts.get(idx).isBlank()) return def;
-        return parseIntInRange(parts.get(idx), min, max, label, span, path, diag);
+        if (parts.size() <= idx) return def;
+        String trimmed = parts.get(idx).strip();
+        if (trimmed.isEmpty()) return def;
+        return parseIntInRangeTrimmed(trimmed, min, max, label, span, path, diag);
     }
 
     private static float parseStaticFloat(

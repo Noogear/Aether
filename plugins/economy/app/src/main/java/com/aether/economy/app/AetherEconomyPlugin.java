@@ -22,9 +22,9 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
-import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -48,10 +48,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         return List.of(new EconomyRuntimeComponent());
     }
 
-    private final class EconomyRuntimeComponent implements ComponentLifecycle, Listener {
-
-        private @Nullable MemoryBackedLedger ledger;
-        private @Nullable BackgroundIoExecutor dbIo;
+    private final class EconomyRuntimeComponent implements ComponentLifecycle {
 
         @Override
         public void onStart(ComponentContext ctx) {
@@ -73,13 +70,18 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             );
             ctx.registerReloadable(messages);
 
-            this.ledger = startLedger(ctx, config);
+            DatabaseConfig dbConfig = config.get().database();
+            BackgroundIoExecutor lane = createIoBulkhead("economy-db", Math.max(4, dbConfig.readPoolSize() + 2));
+            MemoryBackedLedger ledger = startLedger(ctx, config, dbConfig, lane);
             publishService(EconomyLedgerService.class, ledger);
             publishService(EconomyReportService.class, ledger);
 
             scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPendingAsync);
             registerCommands(config, ledger, messages);
-            attachSessionLifecycle(ctx.scope());
+            attachSessionLifecycle(ctx.scope(), ledger, lane);
+            SessionBridge bridge = new SessionBridge(ledger);
+            getServer().getPluginManager().registerEvents(bridge, AetherEconomyPlugin.this);
+            ctx.scope().onClose(() -> HandlerList.unregisterAll(bridge));
 
             getSLF4JLogger().info("AetherEconomy {} enabled ({} currencies, primary={})",
                     getPluginMeta().getVersion(),
@@ -87,23 +89,18 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                     config.get().currencies().primaryVault().id().code());
         }
 
-        private void attachSessionLifecycle(ResourceScope scope) {
+        private void attachSessionLifecycle(ResourceScope scope, MemoryBackedLedger ledger, BackgroundIoExecutor lane) {
             get(SessionRegistry.class).addListener(new SessionListener() {
                 @Override
                 public void onJoin(AetherSession session, Player player) {
-                    MemoryBackedLedger active = ledger;
-                    BackgroundIoExecutor lane = dbIo;
-                    if (active != null && lane != null && !active.isOnlineLoaded(session.playerId())) {
-                        active.attachIfAbsent(session.playerId(), player.getName(), lane);
+                    if (!ledger.isOnlineLoaded(session.playerId())) {
+                        ledger.attachIfAbsent(session.playerId(), player.getName(), lane);
                     }
                 }
 
                 @Override
                 public void onQuit(AetherSession session) {
-                    MemoryBackedLedger active = ledger;
-                    if (active != null) {
-                        active.onPlayerQuit(session.playerId());
-                    }
+                    ledger.onPlayerQuit(session.playerId());
                 }
             }, scope);
         }
@@ -124,10 +121,10 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             });
         }
 
-        private MemoryBackedLedger startLedger(ComponentContext ctx, ConfigHandle<EconomyConfig> config) {
-            DatabaseConfig dbConfig = config.get().database();
-            BackgroundIoExecutor lane = createIoBulkhead("economy-db", Math.max(4, dbConfig.readPoolSize() + 2));
-            this.dbIo = lane;
+        private MemoryBackedLedger startLedger(
+                ComponentContext ctx, ConfigHandle<EconomyConfig> config,
+                DatabaseConfig dbConfig, BackgroundIoExecutor lane
+        ) {
             DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, lane));
             pool.migrate(EconomyMigrations.ALL);
             return ctx.scope().own(new MemoryBackedLedger(
@@ -135,21 +132,21 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                     ex -> getSLF4JLogger().error("Economy write-behind persistence error", ex)
             ));
         }
+    }
 
+    private record SessionBridge(MemoryBackedLedger ledger) implements Listener {
         @EventHandler(priority = EventPriority.MONITOR)
         public void onAsyncPreLogin(AsyncPlayerPreLoginEvent event) {
-            MemoryBackedLedger active = this.ledger;
-            if (active != null && event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
-                active.onPlayerJoin(event.getUniqueId(), event.getName());
+            if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+                ledger.onPlayerJoin(event.getUniqueId(), event.getName());
             }
         }
 
         @EventHandler(priority = EventPriority.MONITOR)
         public void onConnectionClose(PlayerConnectionCloseEvent event) {
-            MemoryBackedLedger active = this.ledger;
             UUID id = event.getPlayerUniqueId();
-            if (active != null && (Bukkit.getServer() == null || Bukkit.getPlayer(id) == null)) {
-                active.onPlayerQuit(id);
+            if (Bukkit.getPlayer(id) == null) {
+                ledger.onPlayerQuit(id);
             }
         }
     }

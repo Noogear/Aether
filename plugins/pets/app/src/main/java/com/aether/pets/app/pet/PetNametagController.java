@@ -98,7 +98,7 @@ public final class PetNametagController {
         if (displayName == null) displayName = CompiledRichText.compile(definition.displayName()).staticComponent();
         Component displayComp = displayName;
         String localNick = this.nickname;
-        boolean hasCustomNick = localNick != null && !localNick.isBlank();
+        boolean hasCustomNick = localNick != null;
         if (!hasCustomNick && !config.applyWithoutNickname()) {
             cachedComponent = displayComp;
             return displayComp;
@@ -162,24 +162,7 @@ public final class PetNametagController {
 
     /** Parses background color syntax ({@code transparent}, {@code #RRGGBB}, {@code #AARRGGBB}). */
     public static int parseBackgroundArgb(String raw) {
-        if (raw == null || raw.isBlank() || "transparent".equalsIgnoreCase(raw.trim())) {
-            return 0;
-        }
-        String text = raw.trim();
-        if (text.startsWith("#")) {
-            text = text.substring(1);
-        }
-        try {
-            if (text.length() == 6) {
-                return 0xFF000000 | Integer.parseUnsignedInt(text, 16);
-            }
-            if (text.length() == 8) {
-                return (int) Long.parseUnsignedLong(text, 16);
-            }
-        } catch (NumberFormatException ignored) {
-            return 0;
-        }
-        return 0;
+        return PetsVisualConfig.parseBackgroundArgb(raw);
     }
 
     private TextParams buildParams(

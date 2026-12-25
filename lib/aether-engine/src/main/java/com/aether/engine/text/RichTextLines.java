@@ -16,9 +16,13 @@ import java.util.List;
  */
 final class RichTextLines {
 
-    private enum LineKind { CONTENT, BLANK, EMPTY_BLOCK }
-
-    private record ExpandedLine(LineKind kind, @Nullable Component component) {}
+    private sealed interface ExpandedLine permits VisibleLine, EmptyBlock {}
+    private sealed interface VisibleLine extends ExpandedLine permits Content, Blank {
+        Component component();
+    }
+    private record Content(Component component) implements VisibleLine {}
+    private record Blank(Component component) implements VisibleLine {}
+    private enum EmptyBlock implements ExpandedLine { INSTANCE }
 
     private RichTextLines() {}
 
@@ -30,7 +34,6 @@ final class RichTextLines {
             @Nullable TextParams params,
             TagResolver... extraResolvers
     ) {
-        if (templates.isEmpty()) return List.of();
         List<ExpandedLine> expanded = new ArrayList<>(templates.size() + 4);
         boolean anyEmptyBlock = false;
         for (int i = 0, n = templates.size(); i < n; i++) {
@@ -39,17 +42,17 @@ final class RichTextLines {
             List<Component> block = (pureKey != null && params != null) ? params.lines(pureKey) : null;
             if (block != null) {
                 if (block.isEmpty()) {
-                    expanded.add(new ExpandedLine(LineKind.EMPTY_BLOCK, null));
+                    expanded.add(EmptyBlock.INSTANCE);
                     anyEmptyBlock = true;
                 } else {
                     for (int j = 0, m = block.size(); j < m; j++) {
-                        expanded.add(new ExpandedLine(LineKind.CONTENT, block.get(j)));
+                        expanded.add(new Content(block.get(j)));
                     }
                 }
                 continue;
             }
             Component line = tpl.render(placeholders, primary, viewer, params, extraResolvers);
-            expanded.add(new ExpandedLine(tpl.raw().isEmpty() ? LineKind.BLANK : LineKind.CONTENT, line));
+            expanded.add(tpl.raw().isEmpty() ? new Blank(line) : new Content(line));
         }
         return anyEmptyBlock ? foldAdjacentBlanks(expanded) : extractComponents(expanded);
     }
@@ -58,15 +61,14 @@ final class RichTextLines {
         int n = lines.size();
         boolean[] drop = new boolean[n];
         for (int i = 0; i < n; i++) {
-            if (lines.get(i).kind() == LineKind.EMPTY_BLOCK) {
+            if (lines.get(i) instanceof EmptyBlock) {
                 markDroppedBlanks(lines, i, drop);
             }
         }
         List<Component> out = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
-            Component comp = lines.get(i).component();
-            if (!drop[i] && comp != null) {
-                out.add(comp);
+            if (!drop[i] && lines.get(i) instanceof VisibleLine visible) {
+                out.add(visible.component());
             }
         }
         return List.copyOf(out);
@@ -84,28 +86,29 @@ final class RichTextLines {
     }
 
     private static boolean isBlankAt(List<ExpandedLine> lines, int idx) {
-        return idx >= 0 && idx < lines.size() && lines.get(idx).kind() == LineKind.BLANK;
+        return idx >= 0 && idx < lines.size() && lines.get(idx) instanceof Blank;
     }
 
     private static List<Component> extractComponents(List<ExpandedLine> lines) {
         List<Component> out = new ArrayList<>(lines.size());
         for (int i = 0, n = lines.size(); i < n; i++) {
-            Component comp = lines.get(i).component();
-            if (comp != null) out.add(comp);
+            if (lines.get(i) instanceof VisibleLine visible) {
+                out.add(visible.component());
+            }
         }
         return List.copyOf(out);
     }
 
     private static boolean hasContentBefore(List<ExpandedLine> lines, int idx) {
         for (int i = idx - 1; i >= 0; i--) {
-            if (lines.get(i).kind() == LineKind.CONTENT) return true;
+            if (lines.get(i) instanceof Content) return true;
         }
         return false;
     }
 
     private static boolean hasContentAfter(List<ExpandedLine> lines, int idx) {
         for (int i = idx + 1, n = lines.size(); i < n; i++) {
-            if (lines.get(i).kind() == LineKind.CONTENT) return true;
+            if (lines.get(i) instanceof Content) return true;
         }
         return false;
     }

@@ -5,6 +5,7 @@ import com.aether.engine.internal.PlayerPacketObserver;
 import net.minecraft.core.PositionAndRotation;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
@@ -20,13 +21,16 @@ import java.util.UUID;
 
 /**
  * Netty-thread-confined dual-channel position &amp; pose tracker owned by {@link ProtocolDuplexHandler}.
- * Emits unfiltered 20Hz pose samples ({@code onPlayerPose}) while preserving the 2-block deadband
- * and chunk-crossing filter for coarse visibility callbacks ({@code onPlayerPosition}).
+ * Emits deduplicated 20Hz pose samples while enforcing teleport confirmation gating, Minecraft world
+ * coordinate bounds, and a 3D 2-block deadband plus chunk-crossing filter for coarse position callbacks.
  */
 @NettyThreadSafe
 final class IngressPoseState {
 
     private static final double MOVE_DEADBAND_SQ = 4.0D;
+    private static final double MAX_HORIZONTAL_COORD = 30_000_000.0D;
+    private static final double MAX_VERTICAL_COORD = 20_000_000.0D;
+    static final long TELEPORT_TIMEOUT_NANOS = 2_000_000_000L;
 
     private volatile double seededX = Double.NaN, seededY = Double.NaN, seededZ = Double.NaN;
     private volatile float seededYaw, seededPitch;
@@ -36,8 +40,12 @@ final class IngressPoseState {
     private float lastYaw, lastPitch;
     private boolean lastOnGround = true;
     private byte lastInputFlags;
-    private double lastNotifiedX = Double.NaN, lastNotifiedZ = Double.NaN;
+    private @Nullable UUID lastPublishedWorldId;
+    private double lastNotifiedX = Double.NaN, lastNotifiedY = Double.NaN, lastNotifiedZ = Double.NaN;
     private int lastNotifiedCx = Integer.MIN_VALUE, lastNotifiedCz = Integer.MIN_VALUE;
+    private boolean awaitingTeleport;
+    private int pendingTeleportId;
+    private long pendingTeleportDeadlineNanos;
 
     boolean isSneaking() {
         return (lastInputFlags & PlayerPacketObserver.INPUT_SHIFT) != 0;
@@ -57,10 +65,34 @@ final class IngressPoseState {
         this.lastY = Double.NaN;
         this.lastZ = Double.NaN;
         this.lastInputFlags = 0;
+        this.lastPublishedWorldId = null;
         this.lastNotifiedX = Double.NaN;
+        this.lastNotifiedY = Double.NaN;
         this.lastNotifiedZ = Double.NaN;
         this.lastNotifiedCx = Integer.MIN_VALUE;
         this.lastNotifiedCz = Integer.MIN_VALUE;
+        this.awaitingTeleport = false;
+        this.pendingTeleportId = 0;
+        this.pendingTeleportDeadlineNanos = 0L;
+    }
+
+    void observeTeleportConfirm(ServerboundAcceptTeleportationPacket packet) {
+        observeTeleportConfirmId(packet.id());
+    }
+
+    void observeTeleportConfirmId(int teleportId) {
+        if (awaitingTeleport && pendingTeleportId == teleportId) {
+            this.awaitingTeleport = false;
+        }
+    }
+
+    boolean isAwaitingTeleport(long nowNanos) {
+        if (!awaitingTeleport) return false;
+        if (nowNanos - pendingTeleportDeadlineNanos >= 0L) {
+            this.awaitingTeleport = false;
+            return false;
+        }
+        return true;
     }
 
     void observeInput(
@@ -87,36 +119,44 @@ final class IngressPoseState {
             PlayerPacketObserver observer, @Nullable UUID playerId, @Nullable Player player,
             @Nullable Connection conn, @Nullable UUID worldId, ServerboundMovePlayerPacket move
     ) {
+        if (isAwaitingTeleport(System.nanoTime())) return;
         hydrateFromSeedIfEmpty();
-        double nextX = move.hasPosition() ? move.getX(lastX) : lastX;
-        double nextY = move.hasPosition() ? move.getY(lastY) : lastY;
-        double nextZ = move.hasPosition() ? move.getZ(lastZ) : lastZ;
-        float nextYaw = move.hasRotation() ? move.getYRot(lastYaw) : lastYaw;
-        float nextPitch = move.hasRotation() ? move.getXRot(lastPitch) : lastPitch;
+        boolean hasPos = move.hasPosition();
+        double nextX = move.getX(lastX);
+        double nextY = move.getY(lastY);
+        double nextZ = move.getZ(lastZ);
+        if (hasPos && !isValidCoord(nextX, nextY, nextZ)) return;
+        float resolvedYaw = finiteOr(move.getYRot(lastYaw), this.lastYaw);
+        float resolvedPitch = finiteOr(move.getXRot(lastPitch), this.lastPitch);
         boolean nextOnGround = move.isOnGround();
-        if (Float.isFinite(nextYaw)) this.lastYaw = nextYaw;
-        if (Float.isFinite(nextPitch)) this.lastPitch = nextPitch;
-        this.lastOnGround = nextOnGround;
-        if (!Double.isFinite(nextX) || !Double.isFinite(nextY) || !Double.isFinite(nextZ)) return;
-        this.lastX = nextX;
-        this.lastY = nextY;
-        this.lastZ = nextZ;
-        emitChannels(observer, playerId, player, conn, worldId, move.hasPosition(), false);
+        if (!isValidCoord(nextX, nextY, nextZ)) {
+            this.lastYaw = resolvedYaw;
+            this.lastPitch = resolvedPitch;
+            this.lastOnGround = nextOnGround;
+            return;
+        }
+        if (canSkipUnchanged(observer, worldId, hasPos, nextX, nextY, nextZ, resolvedYaw, resolvedPitch, nextOnGround)) {
+            return;
+        }
+        commitPose(nextX, nextY, nextZ, resolvedYaw, resolvedPitch, nextOnGround);
+        emitChannels(observer, playerId, player, conn, worldId, hasPos, false);
     }
 
     void observeVehicle(
             PlayerPacketObserver observer, @Nullable UUID playerId, @Nullable Player player,
             @Nullable Connection conn, @Nullable UUID worldId, ServerboundMoveVehiclePacket vehicle
     ) {
+        if (isAwaitingTeleport(System.nanoTime())) return;
         PositionAndRotation target = vehicle.movingTo();
         Vec3 pos = target.position();
-        if (!Double.isFinite(pos.x) || !Double.isFinite(pos.y) || !Double.isFinite(pos.z)) return;
-        this.lastX = pos.x;
-        this.lastY = pos.y;
-        this.lastZ = pos.z;
-        if (Float.isFinite(target.yRot())) this.lastYaw = target.yRot();
-        if (Float.isFinite(target.xRot())) this.lastPitch = target.xRot();
-        this.lastOnGround = vehicle.onGround();
+        if (!isValidCoord(pos.x, pos.y, pos.z)) return;
+        float resolvedYaw = finiteOr(target.yRot(), this.lastYaw);
+        float resolvedPitch = finiteOr(target.xRot(), this.lastPitch);
+        boolean nextOnGround = vehicle.onGround();
+        if (canSkipUnchanged(observer, worldId, true, pos.x, pos.y, pos.z, resolvedYaw, resolvedPitch, nextOnGround)) {
+            return;
+        }
+        commitPose(pos.x, pos.y, pos.z, resolvedYaw, resolvedPitch, nextOnGround);
         emitChannels(observer, playerId, player, conn, worldId, true, false);
     }
 
@@ -124,23 +164,18 @@ final class IngressPoseState {
             PlayerPacketObserver observer, @Nullable UUID playerId, @Nullable Player player,
             @Nullable Connection conn, @Nullable UUID worldId, ClientboundPlayerPositionPacket tp
     ) {
+        hydrateFromSeedIfEmpty();
         PositionMoveRotation ch = tp.change();
         Vec3 pos = ch.position();
         Set<Relative> rel = tp.relatives();
-        double fbX = Double.isNaN(seededX) ? 0.0D : seededX;
-        double fbY = Double.isNaN(seededY) ? 0.0D : seededY;
-        double fbZ = Double.isNaN(seededZ) ? 0.0D : seededZ;
-        double nextX = resolveAxis(lastX, pos.x, rel.contains(Relative.X), fbX);
-        double nextY = resolveAxis(lastY, pos.y, rel.contains(Relative.Y), fbY);
-        double nextZ = resolveAxis(lastZ, pos.z, rel.contains(Relative.Z), fbZ);
-        if (!Double.isFinite(nextX) || !Double.isFinite(nextY) || !Double.isFinite(nextZ)) return;
+        double nextX = resolveAxis(lastX, pos.x, rel.contains(Relative.X), fallbackCoord(seededX));
+        double nextY = resolveAxis(lastY, pos.y, rel.contains(Relative.Y), fallbackCoord(seededY));
+        double nextZ = resolveAxis(lastZ, pos.z, rel.contains(Relative.Z), fallbackCoord(seededZ));
+        if (!isValidCoord(nextX, nextY, nextZ)) return;
         float nextYaw = rel.contains(Relative.Y_ROT) ? lastYaw + ch.yRot() : ch.yRot();
         float nextPitch = rel.contains(Relative.X_ROT) ? lastPitch + ch.xRot() : ch.xRot();
-        this.lastX = nextX;
-        this.lastY = nextY;
-        this.lastZ = nextZ;
-        if (Float.isFinite(nextYaw)) this.lastYaw = nextYaw;
-        if (Float.isFinite(nextPitch)) this.lastPitch = nextPitch;
+        commitPose(nextX, nextY, nextZ, finiteOr(nextYaw, lastYaw), finiteOr(nextPitch, lastPitch), lastOnGround);
+        armTeleportGate(tp.id(), System.nanoTime());
         emitChannels(observer, playerId, player, conn, worldId, true, true);
     }
 
@@ -149,15 +184,62 @@ final class IngressPoseState {
             @Nullable Connection conn, @Nullable UUID worldId, boolean hasPos, boolean forceCoarse
     ) {
         if (playerId == null || worldId == null) return;
-        observer.onPlayerPose(playerId, player, conn, worldId, lastX, lastY, lastZ, lastYaw, lastPitch, lastOnGround);
-        if (!hasPos) return;
-        int cx = ((int) Math.floor(lastX)) >> 4, cz = ((int) Math.floor(lastZ)) >> 4;
-        if (!forceCoarse && withinMoveDeadband(lastX, lastZ, cx, cz)) return;
+        this.lastPublishedWorldId = worldId;
+        boolean emitCoarse = shouldEmitCoarse(observer, hasPos, forceCoarse);
+        observer.onPlayerPoseAndPosition(
+                playerId, player, conn, worldId, lastX, lastY, lastZ, lastYaw, lastPitch, lastOnGround,
+                hasPos, emitCoarse
+        );
+    }
+
+    private boolean shouldEmitCoarse(PlayerPacketObserver observer, boolean hasPos, boolean forceCoarse) {
+        if (!hasPos || !observer.hasPositionObservers()) return false;
+        int cx = ((int) Math.floor(lastX)) >> 4;
+        int cz = ((int) Math.floor(lastZ)) >> 4;
+        if (!forceCoarse && withinMoveDeadband(lastX, lastY, lastZ, cx, cz)) return false;
         this.lastNotifiedX = lastX;
+        this.lastNotifiedY = lastY;
         this.lastNotifiedZ = lastZ;
         this.lastNotifiedCx = cx;
         this.lastNotifiedCz = cz;
-        observer.onPlayerPosition(playerId, player, conn, worldId, lastX, lastY, lastZ);
+        return true;
+    }
+
+    private void commitPose(double x, double y, double z, float yaw, float pitch, boolean onGround) {
+        this.lastX = x;
+        this.lastY = y;
+        this.lastZ = z;
+        this.lastYaw = yaw;
+        this.lastPitch = pitch;
+        this.lastOnGround = onGround;
+    }
+
+    void armTeleportGate(int teleportId, long nowNanos) {
+        this.awaitingTeleport = true;
+        this.pendingTeleportId = teleportId;
+        this.pendingTeleportDeadlineNanos = nowNanos + TELEPORT_TIMEOUT_NANOS;
+    }
+
+    private boolean canSkipUnchanged(
+            PlayerPacketObserver observer, @Nullable UUID worldId, boolean hasPos,
+            double x, double y, double z, float yaw, float pitch, boolean onGround
+    ) {
+        if (worldId == null || !worldId.equals(lastPublishedWorldId)) return false;
+        if (hasPos && Double.isNaN(lastNotifiedX) && observer.hasPositionObservers()) return false;
+        return matchesLastPose(x, y, z, yaw, pitch, onGround);
+    }
+
+    private boolean matchesLastPose(double x, double y, double z, float yaw, float pitch, boolean onGround) {
+        return x == lastX && y == lastY && z == lastZ
+                && yaw == lastYaw && pitch == lastPitch && onGround == lastOnGround;
+    }
+
+    private static float finiteOr(float candidate, float fallback) {
+        return Float.isFinite(candidate) ? candidate : fallback;
+    }
+
+    private static double fallbackCoord(double seeded) {
+        return Double.isNaN(seeded) ? 0.0D : seeded;
     }
 
     private void hydrateFromSeedIfEmpty() {
@@ -170,10 +252,19 @@ final class IngressPoseState {
         this.lastOnGround = seededOnGround;
     }
 
-    private boolean withinMoveDeadband(double x, double z, int cx, int cz) {
+    private boolean withinMoveDeadband(double x, double y, double z, int cx, int cz) {
         if (Double.isNaN(lastNotifiedX) || cx != lastNotifiedCx || cz != lastNotifiedCz) return false;
-        double dx = x - lastNotifiedX, dz = z - lastNotifiedZ;
-        return dx * dx + dz * dz < MOVE_DEADBAND_SQ;
+        double dx = x - lastNotifiedX;
+        double dy = y - lastNotifiedY;
+        double dz = z - lastNotifiedZ;
+        return dx * dx + dy * dy + dz * dz < MOVE_DEADBAND_SQ;
+    }
+
+    private static boolean isValidCoord(double x, double y, double z) {
+        return Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)
+                && Math.abs(x) <= MAX_HORIZONTAL_COORD
+                && Math.abs(y) <= MAX_VERTICAL_COORD
+                && Math.abs(z) <= MAX_HORIZONTAL_COORD;
     }
 
     private static double resolveAxis(double cached, double value, boolean relative, double fallback) {

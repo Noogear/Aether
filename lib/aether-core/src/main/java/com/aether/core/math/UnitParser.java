@@ -55,7 +55,11 @@ public final class UnitParser {
      */
     public static Duration parseDuration(String raw) {
         Objects.requireNonNull(raw, "raw");
-        long millis = scanDurationMillis(raw, 1_000L, false, true);
+        String trimmed = raw.strip();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("Duration string cannot be blank");
+        }
+        long millis = scanDurationMillisTrimmed(trimmed, 1_000L, false, true);
         return Duration.ofMillis(millis);
     }
 
@@ -69,14 +73,17 @@ public final class UnitParser {
         }
         if (raw instanceof Number n) {
             double v = n.doubleValue();
-            return Math.max(0L, Math.round(defaultSeconds ? v * 20.0D : v));
+            if (!Double.isFinite(v) || v < 0.0D) {
+                throw new IllegalArgumentException("Duration ticks must be finite and non-negative: " + v);
+            }
+            return Math.round(defaultSeconds ? v * 20.0D : v);
         }
-        String text = raw.toString().trim();
+        String text = raw.toString().strip();
         if (text.isEmpty()) {
             return fallback;
         }
-        long millis = scanDurationMillis(text, defaultSeconds ? 1_000L : 50L, true, true);
-        return Math.max(0L, Math.round(millis / 50.0D));
+        long millis = scanDurationMillisTrimmed(text, defaultSeconds ? 1_000L : 50L, true, true);
+        return Math.round(millis / 50.0D);
     }
 
     /** Parses a duration scalar or composite expression into milliseconds; plain numbers default to milliseconds. */
@@ -85,30 +92,43 @@ public final class UnitParser {
             return fallback;
         }
         if (raw instanceof Number n) {
-            return Math.max(0L, Math.round(n.doubleValue()));
+            double v = n.doubleValue();
+            if (!Double.isFinite(v) || v < 0.0D) {
+                throw new IllegalArgumentException("Duration millis must be finite and non-negative: " + v);
+            }
+            return Math.round(v);
         }
-        String text = raw.toString().trim();
+        String text = raw.toString().strip();
         if (text.isEmpty()) {
             return fallback;
         }
-        return Math.max(0L, scanDurationMillis(text, 1L, true, true));
+        return scanDurationMillisTrimmed(text, 1L, true, true);
     }
 
     /** Attempts to parse a duration into ticks without throwing, returning {@code -1L} on non-duration input. */
     public static long tryParseTicks(String text, boolean defaultSeconds) {
-        long millis = scanDurationMillis(text, defaultSeconds ? 1_000L : 50L, true, false);
-        return millis < 0L ? -1L : Math.max(0L, Math.round(millis / 50.0D));
+        String trimmed = Objects.requireNonNull(text, "text").strip();
+        if (trimmed.isEmpty()) {
+            return -1L;
+        }
+        long millis = scanDurationMillisTrimmed(trimmed, defaultSeconds ? 1_000L : 50L, true, false);
+        return millis < 0L ? -1L : Math.round(millis / 50.0D);
     }
 
     /** Attempts to parse a duration into milliseconds without throwing, returning {@code -1L} on non-duration input. */
     public static long tryParseMillis(String text) {
-        return scanDurationMillis(text, 1L, true, false);
+        String trimmed = Objects.requireNonNull(text, "text").strip();
+        return trimmed.isEmpty() ? -1L : scanDurationMillisTrimmed(trimmed, 1L, true, false);
     }
 
     /** Converts a numeric value with unit token into server ticks. */
     public static double toTicksDouble(double num, String unit) {
+        Objects.requireNonNull(unit, "unit");
         long factorMs = UNIT_TO_MILLIS.getLong(unit.toLowerCase(Locale.ROOT));
-        return factorMs > 0L ? num * (factorMs / 50.0D) : num;
+        if (factorMs <= 0L) {
+            throw new IllegalArgumentException("Unknown duration unit: " + unit);
+        }
+        return num * (factorMs / 50.0D);
     }
 
     public static boolean looksLikePercentage(@Nullable String raw) {
@@ -124,18 +144,25 @@ public final class UnitParser {
     }
 
     /** Rewrites expression sugar ({@code a~b}, {@code 15%}, inline time units, kebab-case) into canonical form. */
-    public static String normalizeFormula(@Nullable String raw, boolean convertTimeToTicks) {
+    public static String normalizeFormula(String raw, boolean convertTimeToTicks) {
         return normalizeFormula(raw, convertTimeToTicks, null);
     }
 
     /** Rewrites domain sugar via {@code preRewriter} followed by standard unit and identifier normalization. */
     public static String normalizeFormula(
-            @Nullable String raw, boolean convertTimeToTicks, @Nullable UnaryOperator<String> preRewriter
+            String raw, boolean convertTimeToTicks, @Nullable UnaryOperator<String> preRewriter
     ) {
-        if (raw == null || raw.isBlank()) {
-            return "0";
+        String trimmed = Objects.requireNonNull(raw, "raw").strip();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("Formula string cannot be blank");
         }
-        String out = preRewriter != null ? preRewriter.apply(raw.trim()) : raw.trim();
+        return normalizeFormulaTrimmed(trimmed, convertTimeToTicks, preRewriter);
+    }
+
+    static String normalizeFormulaTrimmed(
+            String trimmed, boolean convertTimeToTicks, @Nullable UnaryOperator<String> preRewriter
+    ) {
+        String out = preRewriter != null ? preRewriter.apply(trimmed) : trimmed;
         if (out.indexOf('~') >= 0) {
             out = INLINE_RANGE.matcher(out).replaceAll("rand($1, $2)");
         }
@@ -171,15 +198,21 @@ public final class UnitParser {
 
     /** Recursively inlines named dynamic sub-expressions with cycle protection up to depth 8. */
     public static String inlineDynamicVars(String expr, Map<String, String> dynamicVars) {
-        if (dynamicVars == null || dynamicVars.isEmpty()) {
+        Objects.requireNonNull(expr, "expr");
+        Objects.requireNonNull(dynamicVars, "dynamicVars");
+        if (dynamicVars.isEmpty()) {
             return expr;
         }
+        return inlineDynamicVarsTrusted(expr, dynamicVars);
+    }
+
+    static String inlineDynamicVarsTrusted(String expr, Map<String, String> dynamicVars) {
         return inlineRecursive(expr, dynamicVars, new HashSet<>(), 0);
     }
 
     private static String inlineRecursive(String expr, Map<String, String> dynamicVars, Set<String> active, int depth) {
         if (depth >= 8) {
-            return expr;
+            throw new IllegalArgumentException("Dynamic variable expansion exceeded max depth 8");
         }
         Matcher m = IDENT_PATTERN.matcher(expr);
         if (!m.find()) {
@@ -189,7 +222,10 @@ public final class UnitParser {
         do {
             String ident = m.group(1);
             String target = dynamicVars.get(ident);
-            if (target != null && active.add(ident)) {
+            if (target != null) {
+                if (!active.add(ident)) {
+                    throw new IllegalArgumentException("Cyclic dynamic variable reference: " + ident);
+                }
                 if (sb == null) {
                     sb = new StringBuilder(expr.length() + 32);
                 }
@@ -207,23 +243,17 @@ public final class UnitParser {
         return sb.toString();
     }
 
-    private static long scanDurationMillis(String raw, long bareUnitMillis, boolean allowSign, boolean failOnInvalid) {
-        String trimmed = raw.strip();
-        if (trimmed.isEmpty()) {
-            return invalidOrFail(failOnInvalid, "Duration string cannot be blank");
-        }
+    static long scanDurationMillisTrimmed(
+            String trimmed, long bareUnitMillis, boolean allowSign, boolean failOnInvalid
+    ) {
         int len = trimmed.length();
         int i = 0;
-        boolean negative = false;
-        if (allowSign && (trimmed.charAt(0) == '+' || trimmed.charAt(0) == '-')) {
-            negative = trimmed.charAt(0) == '-';
+        if (allowSign && trimmed.charAt(0) == '+') {
             i = 1;
+        } else if (allowSign && trimmed.charAt(0) == '-') {
+            return invalidOrFail(failOnInvalid, "Duration must not be negative: " + trimmed);
         }
-        long total = scanSegments(trimmed, i, len, bareUnitMillis, failOnInvalid);
-        if (total < 0L) {
-            return -1L;
-        }
-        return negative ? 0L : total;
+        return scanSegments(trimmed, i, len, bareUnitMillis, failOnInvalid);
     }
 
     private static long scanSegments(String s, int start, int len, long bareUnitMillis, boolean failOnInvalid) {

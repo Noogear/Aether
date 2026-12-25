@@ -166,10 +166,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         PlayerSpatialSnapshot snap = rec.readSnapshot();
         if (snap != null) {
             chunkIndex.syncPosition(rec, worldId, snap.x(), snap.z());
-            for (PlayerPacketObserver obs : internalObservers) {
-                obs.onPlayerPosition(playerId, player, conn, worldId, snap.x(), snap.y(), snap.z());
-            }
-            schedulePublicPosition(rec);
+            notifyCoarsePosition(rec, playerId, player, conn, worldId, snap.x(), snap.y(), snap.z());
         }
     }
 
@@ -188,7 +185,6 @@ public final class PlayerSpatialService implements AutoCloseable {
         }
         if (player != null) rec.player = player;
         if (conn != null) rec.connection = conn;
-        if (rec.worldId == null) rec.worldId = worldId;
         return rec;
     }
 
@@ -199,6 +195,16 @@ public final class PlayerSpatialService implements AutoCloseable {
         rec.disconnected = true;
         chunkIndex.removePlayer(rec);
         rec.sentChunks.clear();
+    }
+
+    private void notifyCoarsePosition(
+            PlayerSpatialRecord rec, UUID playerId, @Nullable Player player,
+            @Nullable Connection conn, UUID worldId, double x, double y, double z
+    ) {
+        for (PlayerPacketObserver obs : internalObservers) {
+            obs.onPlayerPosition(playerId, player, conn, worldId, x, y, z);
+        }
+        schedulePublicPosition(rec);
     }
 
     private void schedulePublicPosition(PlayerSpatialRecord rec) {
@@ -259,12 +265,16 @@ public final class PlayerSpatialService implements AutoCloseable {
         }
 
         @Override
+        public boolean hasPositionObservers() {
+            return !internalObservers.isEmpty() || !publicListeners.isEmpty();
+        }
+
+        @Override
         public void onPlayerPosition(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId, double x, double y, double z) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
             rec.updatePosition(worldId, x, y, z);
             chunkIndex.syncPosition(rec, worldId, x, z);
-            for (PlayerPacketObserver obs : internalObservers) obs.onPlayerPosition(playerId, player, conn, worldId, x, y, z);
-            schedulePublicPosition(rec);
+            notifyCoarsePosition(rec, playerId, player, conn, worldId, x, y, z);
         }
 
         @Override
@@ -275,6 +285,22 @@ public final class PlayerSpatialService implements AutoCloseable {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
             rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
             chunkIndex.syncPosition(rec, worldId, x, z);
+        }
+
+        @Override
+        public void onPlayerPoseAndPosition(
+                UUID playerId, @Nullable Player player, @Nullable Connection conn,
+                UUID worldId, double x, double y, double z, float yaw, float pitch, boolean onGround,
+                boolean hasPosition, boolean emitCoarse
+        ) {
+            PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+            rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
+            if (hasPosition || rec.indexedWorldId == null) {
+                chunkIndex.syncPosition(rec, worldId, x, z);
+            }
+            if (emitCoarse) {
+                notifyCoarsePosition(rec, playerId, player, conn, worldId, x, y, z);
+            }
         }
 
         @Override

@@ -82,16 +82,22 @@ public final class ProtectionService implements AutoCloseable {
             @Nullable ProtectionProbe ownedProbe, ProbeRunner probeRunner, AetherRegistry<ProtectionProvider> providers
     ) {
         Objects.requireNonNull(probeCacheTtl, "probeCacheTtl");
+        if (probeCacheTtl.isNegative() || probeCacheTtl.isZero()) {
+            throw new IllegalArgumentException("probeCacheTtl must be positive: " + probeCacheTtl);
+        }
+        if (probeCacheMaxEntries < 16) {
+            throw new IllegalArgumentException("probeCacheMaxEntries must be >= 16: " + probeCacheMaxEntries);
+        }
         this.eventProbeEnabled = eventProbeEnabled;
         this.ownedProbe = ownedProbe;
         this.probeRunner = Objects.requireNonNull(probeRunner, "probeRunner");
         this.providers = Objects.requireNonNull(providers, "providers");
         this.probeCache = Caffeine.newBuilder()
-                .maximumSize(Math.max(256, probeCacheMaxEntries))
+                .maximumSize(probeCacheMaxEntries)
                 .expireAfterWrite(probeCacheTtl)
                 .build();
         this.playerInvalidations = Caffeine.newBuilder()
-                .maximumSize(Math.max(256, probeCacheMaxEntries))
+                .maximumSize(probeCacheMaxEntries)
                 .expireAfterWrite(probeCacheTtl.multipliedBy(2))
                 .build();
     }
@@ -272,7 +278,9 @@ public final class ProtectionService implements AutoCloseable {
         ProtectionVerdict cached = probeCache.getIfPresent(key);
         if (cached != null) return cached;
         ProtectionVerdict probed = probeRunner.probe(onlinePlayer, world, x, y, z, action);
-        probeCache.put(key, probed);
+        if (probed != ProtectionVerdict.DEFAULT_ALLOW) {
+            probeCache.put(key, probed);
+        }
         return probed;
     }
 }

@@ -107,14 +107,14 @@ public final class SkinService implements AutoCloseable {
 
     /** Seeds a persisted offline player skin snapshot (for offline/proxy server setups). */
     public void seedPlayerSnapshot(UUID playerId, @Nullable String playerName, ResolvedSkin skin) {
-        putPlayer(Objects.requireNonNull(playerId, "playerId"), playerName, Objects.requireNonNull(skin, "skin"));
+        putPlayer(Objects.requireNonNull(playerId, "playerId"), normalizeOptionalName(playerName), Objects.requireNonNull(skin, "skin"));
     }
 
     /** Reads an online player's live {@code PlayerProfile} (including externally applied live skin updates). */
-    public Optional<ResolvedSkin> cacheLivePlayer(@Nullable Player player) {
-        if (player == null) return Optional.empty();
+    public Optional<ResolvedSkin> cacheLivePlayer(Player player) {
+        Objects.requireNonNull(player, "player");
         Optional<ResolvedSkin> live = ResolvedSkin.fromPlayer(player);
-        live.ifPresent(skin -> putPlayer(player.getUniqueId(), player.getName(), skin));
+        live.ifPresent(skin -> putPlayer(player.getUniqueId(), normalizeOptionalName(player.getName()), skin));
         return live;
     }
 
@@ -139,56 +139,67 @@ public final class SkinService implements AutoCloseable {
         return switch (source) {
             case SkinSource.Texture tex -> CompletableFuture.completedFuture(Optional.of(tex.toResolvedSkin()));
             case SkinSource.Mirror ignored -> resolveMirrorAsync(contextPlayer);
-            case SkinSource.PlayerId pid -> resolvePlayerAsync(pid.uuid(), pid.lastKnownName());
-            case SkinSource.Named n -> resolveNamedAsync(n.name(), n.externalOnly());
-            case SkinSource.Url u -> resolveUrlAsync(u.url(), u.slim());
+            case SkinSource.PlayerId pid -> resolvePlayerTrusted(pid.uuid(), pid.lastKnownName());
+            case SkinSource.Named n -> resolveNamedTrusted(n.name(), n.externalOnly());
+            case SkinSource.Url u -> resolveUrlTrusted(u.url(), u.slim());
         };
     }
 
     public CompletableFuture<Optional<ResolvedSkin>> resolvePlayerAsync(UUID uuid, @Nullable String lastKnownName) {
-        Objects.requireNonNull(uuid, "uuid");
-        Optional<ResolvedSkin> live = resolveOnlineByUuid(uuid);
-        if (live.isPresent()) return CompletableFuture.completedFuture(live);
-        String key = SkinCacheStore.playerKey(uuid);
-        SkinCacheStore.Entry cached = cache.get(key);
-        if (cached != null) return CompletableFuture.completedFuture(Optional.ofNullable(cached.skin()));
-        Optional<ResolvedSkin> paperHit = SkinCacheStore.lookupPaperFilledCache(uuid, lastKnownName);
-        if (paperHit.isPresent()) {
-            putPlayer(uuid, lastKnownName, paperHit.get());
-            return CompletableFuture.completedFuture(paperHit);
-        }
-        return resolveCachedBlocking(key, () -> queryBlockingPlayer(uuid, lastKnownName), skin -> {
-            if (skin != null && lastKnownName != null && !lastKnownName.isBlank()) {
-                cache.put(SkinCacheStore.namedKey(lastKnownName, false), skin);
-            }
-        });
+        return resolvePlayerTrusted(Objects.requireNonNull(uuid, "uuid"), normalizeOptionalName(lastKnownName));
     }
 
     public CompletableFuture<Optional<ResolvedSkin>> resolveNamedAsync(String name) { return resolveNamedAsync(name, false); }
 
     public CompletableFuture<Optional<ResolvedSkin>> resolveNamedAsync(String name, boolean externalOnly) {
         String trimmed = Objects.requireNonNull(name, "name").strip();
-        if (trimmed.isEmpty()) return CompletableFuture.completedFuture(Optional.empty());
-        String key = SkinCacheStore.namedKey(trimmed, externalOnly);
+        if (trimmed.isEmpty()) throw new IllegalArgumentException("Skin name must not be blank");
+        return resolveNamedTrusted(trimmed, externalOnly);
+    }
+
+    public CompletableFuture<Optional<ResolvedSkin>> resolveUrlAsync(String url, boolean slim) {
+        String trimmed = Objects.requireNonNull(url, "url").strip();
+        if (trimmed.isEmpty()) throw new IllegalArgumentException("Skin URL must not be blank");
+        return resolveUrlTrusted(trimmed, slim);
+    }
+
+    private CompletableFuture<Optional<ResolvedSkin>> resolvePlayerTrusted(UUID uuid, @Nullable String normalizedName) {
+        Optional<ResolvedSkin> live = resolveOnlineByUuid(uuid);
+        if (live.isPresent()) return CompletableFuture.completedFuture(live);
+        String key = SkinCacheStore.playerKey(uuid);
+        SkinCacheStore.Entry cached = cache.get(key);
+        if (cached != null) return CompletableFuture.completedFuture(Optional.ofNullable(cached.skin()));
+        Optional<ResolvedSkin> paperHit = SkinCacheStore.lookupPaperFilledCache(uuid, normalizedName);
+        if (paperHit.isPresent()) {
+            putPlayer(uuid, normalizedName, paperHit.get());
+            return CompletableFuture.completedFuture(paperHit);
+        }
+        return resolveCachedBlocking(key, () -> queryBlockingPlayer(uuid, normalizedName), skin -> {
+            if (skin != null && normalizedName != null) {
+                cache.put(SkinCacheStore.namedKey(normalizedName, false), skin);
+            }
+        });
+    }
+
+    private CompletableFuture<Optional<ResolvedSkin>> resolveNamedTrusted(String name, boolean externalOnly) {
+        String key = SkinCacheStore.namedKey(name, externalOnly);
         SkinCacheStore.Entry cached = cache.get(key);
         if (cached != null) return CompletableFuture.completedFuture(Optional.ofNullable(cached.skin()));
         if (!externalOnly) {
-            Optional<ResolvedSkin> paperHit = SkinCacheStore.lookupPaperFilledCache(null, trimmed);
+            Optional<ResolvedSkin> paperHit = SkinCacheStore.lookupPaperFilledCache(null, name);
             if (paperHit.isPresent()) {
                 cache.put(key, paperHit.get());
                 return CompletableFuture.completedFuture(paperHit);
             }
         }
-        return resolveCachedBlocking(key, () -> queryBlockingNamed(trimmed, externalOnly), null);
+        return resolveCachedBlocking(key, () -> queryBlockingNamed(name, externalOnly), null);
     }
 
-    public CompletableFuture<Optional<ResolvedSkin>> resolveUrlAsync(String url, boolean slim) {
-        String trimmed = Objects.requireNonNull(url, "url").strip();
-        if (trimmed.isEmpty()) return CompletableFuture.completedFuture(Optional.empty());
-        String key = SkinCacheStore.urlKey(trimmed, slim);
+    private CompletableFuture<Optional<ResolvedSkin>> resolveUrlTrusted(String url, boolean slim) {
+        String key = SkinCacheStore.urlKey(url, slim);
         SkinCacheStore.Entry cached = cache.get(key);
         if (cached != null) return CompletableFuture.completedFuture(Optional.ofNullable(cached.skin()));
-        return resolveCachedBlocking(key, () -> queryBlockingUrl(trimmed, slim), null);
+        return resolveCachedBlocking(key, () -> queryBlockingUrl(url, slim), null);
     }
 
     /** Convenience adapter for {@code MenuScreen#asyncSlot}: resolves skin and builds a decorated {@code PLAYER_HEAD}. */
@@ -247,16 +258,18 @@ public final class SkinService implements AutoCloseable {
     private CompletableFuture<Optional<ResolvedSkin>> resolveMirrorAsync(@Nullable Player player) {
         if (player == null) return CompletableFuture.completedFuture(Optional.empty());
         Optional<ResolvedSkin> live = cacheLivePlayer(player);
-        return live.isPresent() ? CompletableFuture.completedFuture(live) : resolvePlayerAsync(player.getUniqueId(), player.getName());
+        return live.isPresent()
+                ? CompletableFuture.completedFuture(live)
+                : resolvePlayerTrusted(player.getUniqueId(), normalizeOptionalName(player.getName()));
     }
 
-    private Optional<ResolvedSkin> resolvePlayerSync(UUID uuid, @Nullable String lastKnownName) {
+    private Optional<ResolvedSkin> resolvePlayerSync(UUID uuid, @Nullable String normalizedName) {
         Optional<ResolvedSkin> live = resolveOnlineByUuid(uuid);
         if (live.isPresent()) return live;
         Optional<ResolvedSkin> cached = unwrap(cache.get(SkinCacheStore.playerKey(uuid)));
         if (cached.isPresent()) return cached;
-        Optional<ResolvedSkin> paperHit = SkinCacheStore.lookupPaperFilledCache(uuid, lastKnownName);
-        paperHit.ifPresent(s -> putPlayer(uuid, lastKnownName, s));
+        Optional<ResolvedSkin> paperHit = SkinCacheStore.lookupPaperFilledCache(uuid, normalizedName);
+        paperHit.ifPresent(s -> putPlayer(uuid, normalizedName, s));
         return paperHit;
     }
 
@@ -301,9 +314,15 @@ public final class SkinService implements AutoCloseable {
         return (provider != null && provider.isAvailable()) ? provider.resolveUrlBlocking(url, slim) : Optional.empty();
     }
 
-    private void putPlayer(UUID uuid, @Nullable String name, ResolvedSkin skin) {
+    private void putPlayer(UUID uuid, @Nullable String normalizedName, ResolvedSkin skin) {
         cache.put(SkinCacheStore.playerKey(uuid), skin);
-        if (name != null && !name.isBlank()) cache.put(SkinCacheStore.namedKey(name, false), skin);
+        if (normalizedName != null) cache.put(SkinCacheStore.namedKey(normalizedName, false), skin);
+    }
+
+    private static @Nullable String normalizeOptionalName(@Nullable String name) {
+        if (name == null) return null;
+        String trimmed = name.strip();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static Optional<ResolvedSkin> unwrap(SkinCacheStore.@Nullable Entry entry) {

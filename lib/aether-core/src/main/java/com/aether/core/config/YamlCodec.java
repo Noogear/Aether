@@ -57,7 +57,9 @@ public interface YamlCodec<T> {
     YamlCodec<List<String>> STRING_LIST = listOf(STRING);
 
     /** Canonicalizes a schema key, enum token, or type ID by stripping {@code '-'}, {@code '_'}, and whitespace and lowercasing ASCII. */
-    static String normalizeKey(String raw) { return YamlKeyOps.normalize(raw); }
+    static String normalizeKey(String raw) {
+        return YamlKeyOps.normalize(Objects.requireNonNull(raw, "raw"));
+    }
 
     /** Decodes {@code node}, recording any schema errors into {@code diagnostics}. */
     @Nullable T decode(YamlNode node, ConfigDiagnostics diagnostics);
@@ -127,11 +129,11 @@ public interface YamlCodec<T> {
     }
 
     static YamlCodec<Double> doubleRange(double min, double max) {
-        return DOUBLE.validate(v -> Double.isFinite(v) && v >= min && v <= max, "Expected number in [" + min + ", " + max + "]");
+        return DOUBLE.validate(v -> v >= min && v <= max, "Expected number in [" + min + ", " + max + "]");
     }
 
     static YamlCodec<Float> floatRange(float min, float max) {
-        return FLOAT.validate(v -> Float.isFinite(v) && v >= min && v <= max, "Expected number in [" + min + ", " + max + "]");
+        return FLOAT.validate(v -> v >= min && v <= max, "Expected number in [" + min + ", " + max + "]");
     }
 
     static <E extends Enum<E>> YamlCodec<E> enumOf(Class<E> enumType) {

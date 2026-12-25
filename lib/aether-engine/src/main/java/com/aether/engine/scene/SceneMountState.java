@@ -175,7 +175,7 @@ final class SceneMountState {
             anyMount = true;
             for (int p : pax) {
                 if (p < 64) mask |= (1L << p);
-                else if (extra != null) extra[p] = true;
+                else extra[p] = true;
             }
             if (!isHidden.test(v)) {
                 int[] visiblePax = visiblePassengerIds(pax, entityIds, isHidden);

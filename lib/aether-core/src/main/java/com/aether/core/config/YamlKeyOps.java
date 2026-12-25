@@ -6,12 +6,10 @@ import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -24,7 +22,6 @@ final class YamlKeyOps {
 
     /** Canonicalizes a schema key, enum token, or type ID by stripping {@code -}, {@code _}, and spaces and lowercasing ASCII. */
     static String normalize(String raw) {
-        Objects.requireNonNull(raw, "raw");
         int len = raw.length();
         StringBuilder sb = null;
         for (int i = 0; i < len; i++) {
@@ -117,8 +114,6 @@ final class YamlKeyOps {
      * 1-based {@link SourceSpan} preservation from both sources.
      */
     static YamlSection overlay(YamlSection base, YamlSection override) {
-        Objects.requireNonNull(base, "base");
-        Objects.requireNonNull(override, "override");
         if (base.isEmpty()) return override;
         if (override.isEmpty()) return base;
         List<String[]> renamedPrefixes = new ArrayList<>(0);
@@ -146,18 +141,19 @@ final class YamlKeyOps {
             String overKey = entry.getKey();
             Object overVal = entry.getValue();
             String childPrefix = relPrefix.isEmpty() ? overKey : relPrefix + "." + overKey;
-            String existingKey = normToBaseKey.get(normalize(overKey));
+            String normOverKey = normalize(overKey);
+            String existingKey = normToBaseKey.get(normOverKey);
             if (existingKey != null && !existingKey.equals(overKey)) {
                 String oldPrefix = relPrefix.isEmpty() ? existingKey : relPrefix + "." + existingKey;
                 renamedPrefixes.add(new String[]{oldPrefix, childPrefix});
                 Object baseVal = out.remove(existingKey);
                 out.put(overKey, mergeValue(baseVal, overVal, depth, childPrefix, renamedPrefixes));
-                normToBaseKey.put(normalize(overKey), overKey);
+                normToBaseKey.put(normOverKey, overKey);
             } else {
                 out.put(overKey, mergeValue(out.get(overKey), overVal, depth, childPrefix, renamedPrefixes));
             }
         }
-        return Collections.unmodifiableMap(out);
+        return out;
     }
 
     private static Object mergeValue(

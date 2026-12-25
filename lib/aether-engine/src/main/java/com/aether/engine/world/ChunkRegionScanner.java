@@ -20,6 +20,7 @@ import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlockType;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
+import org.jspecify.annotations.Nullable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -64,7 +65,7 @@ public final class ChunkRegionScanner {
 
     /** True O(sections) chunk summary using {@link LevelChunkSection#hasOnlyAir()} and Moonrise block counters. */
     public static ChunkSummary summarizeLoadedChunk(World world, int chunkX, int chunkZ) {
-        LevelChunk chunk = requireLoadedChunk(world, chunkX, chunkZ);
+        LevelChunk chunk = findLoadedChunk(world, chunkX, chunkZ);
         if (chunk == null) {
             return new ChunkSummary(0, 0, false);
         }
@@ -72,7 +73,7 @@ public final class ChunkRegionScanner {
         int ticking = 0;
         boolean special = false;
         for (LevelChunkSection section : chunk.getSections()) {
-            if (section == null || section.hasOnlyAir()) continue;
+            if (section.hasOnlyAir()) continue;
             nonAirSections++;
             BlockCountingChunkSection counting = section;
             ticking += counting.moonrise$getTickingBlockList().size();
@@ -84,12 +85,12 @@ public final class ChunkRegionScanner {
     /** Counts every non-air {@link Material} in a loaded chunk skipping void/air sections in O(1) via palette counts. */
     public static int scanChunkMaterials(World world, int chunkX, int chunkZ, ObjIntConsumer<Material> consumer) {
         Objects.requireNonNull(consumer, "consumer");
-        LevelChunk chunk = requireLoadedChunk(world, chunkX, chunkZ);
+        LevelChunk chunk = findLoadedChunk(world, chunkX, chunkZ);
         if (chunk == null) return 0;
         Reference2IntOpenHashMap<net.minecraft.world.level.block.Block> counts = new Reference2IntOpenHashMap<>(32);
         int[] total = {0};
         for (LevelChunkSection section : chunk.getSections()) {
-            if (section == null || section.hasOnlyAir()) continue;
+            if (section.hasOnlyAir()) continue;
             section.getStates().count((state, count) -> {
                 if (!state.isAir()) {
                     counts.addTo(state.getBlock(), count);
@@ -106,8 +107,7 @@ public final class ChunkRegionScanner {
 
     /** Reads raw quart cells in Y, Z, X order on the chunk's owning thread. */
     public static org.bukkit.block.Biome[] captureBiomes(World world, int chunkX, int chunkZ) {
-        LevelChunk chunk = requireLoadedChunk(world, chunkX, chunkZ);
-        if (chunk == null) throw new IllegalStateException("Chunk unloaded during biome capture");
+        LevelChunk chunk = requireLoadedChunk(world, chunkX, chunkZ, "Chunk unloaded during biome capture");
         int start = world.getMinHeight() >> 2;
         var cells = new org.bukkit.block.Biome[(world.getMaxHeight() - world.getMinHeight()) * 4];
         net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> lastHolder = null;
@@ -137,17 +137,26 @@ public final class ChunkRegionScanner {
             for (int cz = box.minZ() >> 4; cz <= (box.maxZ() >> 4); cz++) {
                 TickThread.ensureTickThread(level, cx, cz, "ChunkRegionScanner#captureRegion must run on region tick thread");
                 LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
-                if (chunk != null) captureChunkSlice(ctx, chunk);
+                if (chunk == null) {
+                    throw new IllegalStateException("Chunk unloaded during region capture: (" + cx + ", " + cz + ")");
+                }
+                captureChunkSlice(ctx, chunk);
             }
         }
         return builder.build();
     }
 
-    private static LevelChunk requireLoadedChunk(World world, int chunkX, int chunkZ) {
+    private static @Nullable LevelChunk findLoadedChunk(World world, int chunkX, int chunkZ) {
         Objects.requireNonNull(world, "world");
         ServerLevel level = ((CraftWorld) world).getHandle();
         TickThread.ensureTickThread(level, chunkX, chunkZ, "ChunkRegionScanner must run on owning region tick thread");
         return ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(chunkX, chunkZ);
+    }
+
+    private static LevelChunk requireLoadedChunk(World world, int chunkX, int chunkZ, String message) {
+        LevelChunk chunk = findLoadedChunk(world, chunkX, chunkZ);
+        if (chunk == null) throw new IllegalStateException(message);
+        return chunk;
     }
 
     private static void captureChunkSlice(CaptureCtx ctx, LevelChunk chunk) {
@@ -160,7 +169,7 @@ public final class ChunkRegionScanner {
             int secIdx = chunk.getSectionIndex(y);
             if (secIdx < 0 || secIdx >= sections.length) continue;
             LevelChunkSection section = sections[secIdx];
-            if (section == null || section.hasOnlyAir()) continue;
+            if (section.hasOnlyAir()) continue;
             captureSectionRow(ctx, chunk, section, y, sx0, sx1, sz0, sz1);
         }
     }

@@ -223,7 +223,7 @@ public final class ActionParser {
 
     private static @Nullable ActionNode compileDelay(@Nullable String src, String arg, SourceSpan s, String p, ConfigDiagnostics d) {
         if (ActionArgParsers.rejectSource(src, "delay", s, p, d) || requireArg(arg, "delay", s, p, d)) return null;
-        Integer ticks = ActionArgParsers.parseIntInRange(arg, 1, 200, "delay ticks", s, p, d);
+        Integer ticks = ActionArgParsers.parseIntInRangeTrimmed(arg, 1, 200, "delay ticks", s, p, d);
         return ticks == null ? null : new ActionNode.Delay(ticks);
     }
 

@@ -91,8 +91,7 @@ public final class YamlItemParser {
     ) {
         YamlFieldReader r = m.reader(diagnostics);
         r.allowAll(options.ignoredKeys());
-        String itemRaw = r.opt("item", YamlCodec.STRING, "").strip();
-        String customItemId = itemRaw.isEmpty() ? null : itemRaw.toLowerCase(Locale.ROOT);
+        String customItemId = ItemSpec.normalizeCustomItemId(r.optNullable("item", YamlCodec.STRING));
         String matKey = r.rawKey("material");
         String matRaw = r.opt("material", YamlCodec.STRING, "").strip();
         boolean explicitBase = customItemId != null || !matRaw.isEmpty();
@@ -105,9 +104,9 @@ public final class YamlItemParser {
         List<String> removeComponents = collectAllComponents(r, rawComponents, diagPaths);
         if (!HAS_NATIVE_CODECS) {
             return (mat == null || r.hasErrors()) ? null
-                    : new ItemSpec(mat, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents);
+                    : ItemSpec.fromParsed(mat, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents);
         }
-        NativeItemComponents.CompiledPatch patch = NativeItemComponents.compilePatch(
+        NativeItemComponents.CompiledPatch patch = NativeItemComponents.compilePatchTrusted(
                 rawComponents, removeComponents, diagnostics, m, diagPaths
         );
         if (mat == null || r.hasErrors()) return null;
@@ -187,16 +186,26 @@ public final class YamlItemParser {
         Boolean registryReady = null;
         for (var entry : r.unconsumedEntries().entrySet()) {
             String key = entry.getKey();
+            String trimmed = key.strip();
+            boolean removal = trimmed.startsWith("!");
+            String body = removal ? trimmed.substring(1).strip() : trimmed;
             if (registryReady == null) registryReady = HAS_NATIVE_CODECS && NativeItemComponents.isRegistryReady();
-            if (registryReady && !NativeItemComponents.isKnownComponentKey(key)) {
-                String hint = ConfigDiagnostics.closestMatch(key, r.declaredKeys());
-                String msg = hint != null
-                        ? "Unknown item property or data component '" + key + "'. Did you mean '" + hint + "'?"
-                        : "Unknown item property or data component '" + key + "'";
-                diagnostics.error(m, key, msg);
-                continue;
+            if (registryReady) {
+                String canonical = NativeItemComponents.resolveCanonicalKnownKey(body);
+                if (canonical == null) {
+                    String hint = ConfigDiagnostics.closestMatch(key, r.declaredKeys());
+                    String msg = hint != null
+                            ? "Unknown item property or data component '" + key + "'. Did you mean '" + hint + "'?"
+                            : "Unknown item property or data component '" + key + "'";
+                    diagnostics.error(m, key, msg);
+                    continue;
+                }
+                String stored = removal ? "!" + canonical : canonical;
+                out.put(stored, entry.getValue().rawValue());
+                diagPaths.put(stored, key);
+            } else {
+                putCanonicalTrimmed(out, diagPaths, trimmed, removal, body, entry.getValue().rawValue(), key);
             }
-            putCanonical(out, diagPaths, key, entry.getValue().rawValue(), key);
         }
     }
 
@@ -205,17 +214,19 @@ public final class YamlItemParser {
     ) {
         if (compMap.isEmpty()) return;
         for (var entry : compMap.entries().entrySet()) {
-            putCanonical(out, diagPaths, entry.getKey(), entry.getValue().rawValue(), "components." + entry.getKey());
+            String rawKey = entry.getKey();
+            String trimmed = rawKey.strip();
+            boolean removal = trimmed.startsWith("!");
+            String body = removal ? trimmed.substring(1).strip() : trimmed;
+            putCanonicalTrimmed(out, diagPaths, trimmed, removal, body, entry.getValue().rawValue(), "components." + rawKey);
         }
     }
 
-    private static void putCanonical(
+    private static void putCanonicalTrimmed(
             Map<String, Object> out, Map<String, String> diagPaths,
-            String rawKey, Object rawVal, String diagPath
+            String trimmed, boolean removal, String body, Object rawVal, String diagPath
     ) {
-        String trimmed = rawKey.strip();
-        boolean removal = trimmed.startsWith("!");
-        Key key = ItemShorthandLowerer.normalizeComponentKey(removal ? trimmed.substring(1) : trimmed);
+        Key key = ItemShorthandLowerer.normalizeTrimmedComponentKey(body);
         String canonical = key != null ? (removal ? "!" + key.asString() : key.asString()) : trimmed;
         out.put(canonical, rawVal);
         diagPaths.put(canonical, diagPath);

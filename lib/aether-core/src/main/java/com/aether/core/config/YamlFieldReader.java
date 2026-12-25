@@ -58,7 +58,7 @@ public final class YamlFieldReader {
     /** Records {@code key} as declared and returns the raw child {@link YamlNode} if present, else {@code null}. */
     public @Nullable YamlNode node(String key) {
         String raw = keyIndex.get(recordKey(key));
-        return raw != null ? mapping.child(raw) : null;
+        return raw != null ? mapping.childTrusted(raw) : null;
     }
 
     /** Records {@code key}, decodes it via {@code codec} if present, or returns {@code fallback}. */
@@ -132,15 +132,18 @@ public final class YamlFieldReader {
 
     /** Returns direct mapping entries whose normalized keys have not been queried or allowed yet. */
     public Map<String, YamlNode> unconsumedEntries() {
-        Map<String, YamlNode> all = mapping.entries();
-        if (all.isEmpty()) return Map.of();
-        Map<String, YamlNode> out = new LinkedHashMap<>();
-        for (var entry : all.entrySet()) {
-            if (!declaredNormalized.contains(YamlKeyOps.normalize(entry.getKey()))) {
-                out.put(entry.getKey(), entry.getValue());
+        if (keyIndex.isEmpty()) return Map.of();
+        Map<String, YamlNode> out = null;
+        for (var entry : keyIndex.entrySet()) {
+            if (declaredNormalized.contains(entry.getKey())) continue;
+            String rawKey = entry.getValue();
+            YamlNode child = mapping.childTrusted(rawKey);
+            if (child != null) {
+                if (out == null) out = new LinkedHashMap<>();
+                out.put(rawKey, child);
             }
         }
-        return out.isEmpty() ? Map.of() : Collections.unmodifiableMap(out);
+        return out == null ? Map.of() : Collections.unmodifiableMap(out);
     }
 
     private String recordKey(String key) {

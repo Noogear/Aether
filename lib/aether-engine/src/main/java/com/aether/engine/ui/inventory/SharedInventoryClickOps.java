@@ -125,7 +125,7 @@ final class SharedInventoryClickOps {
             ItemStack merged = cur.copyWithCount(cur.getCount() + add);
             slots[i] = merged;
             dirtyIndices.add(i);
-            dirtyValues.add(merged.copy());
+            dirtyValues.add(merged);
             remaining -= add;
         }
         return remaining;
@@ -141,7 +141,7 @@ final class SharedInventoryClickOps {
             ItemStack placed = template.copyWithCount(add);
             slots[i] = placed;
             dirtyIndices.add(i);
-            dirtyValues.add(placed.copy());
+            dirtyValues.add(placed);
             remaining -= add;
         }
         return remaining;
@@ -161,7 +161,7 @@ final class SharedInventoryClickOps {
             ItemStack next = remainingOf(cur, cur.getCount() - take);
             slots[i] = next;
             dirtyIndices.add(i);
-            dirtyValues.add(next.copy());
+            dirtyValues.add(next);
             needed -= take;
         }
         return maxAmount - needed;
@@ -172,7 +172,7 @@ final class SharedInventoryClickOps {
     }
 
     static int effectiveCap(ItemStack stack, int maxStackCap) {
-        return Math.max(1, Math.min(stack.getMaxStackSize(), maxStackCap));
+        return Math.min(stack.getMaxStackSize(), maxStackCap);
     }
 
     static ItemStack remainingOf(ItemStack source, int remainingCount) {

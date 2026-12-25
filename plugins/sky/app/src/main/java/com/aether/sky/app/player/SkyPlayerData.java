@@ -33,12 +33,14 @@ public record SkyPlayerData(String name, Preferences prefs, Progress progress, S
             if (uses.isEmpty()) return counts;
             for (String part : uses.split(";")) {
                 int equal = part.indexOf('=');
-                if (equal > 0) {
-                    String raw = part.substring(equal + 1);
-                    if (isNonNegativeInt(raw)) {
-                        counts.put(part.substring(0, equal), Integer.parseInt(raw));
-                    }
+                if (equal <= 0) {
+                    throw new IllegalStateException("Corrupt uses_blob segment: " + part);
                 }
+                String raw = part.substring(equal + 1);
+                if (!isNonNegativeInt(raw)) {
+                    throw new IllegalStateException("Corrupt uses_blob count: " + part);
+                }
+                counts.put(part.substring(0, equal), Integer.parseInt(raw));
             }
             return counts;
         }

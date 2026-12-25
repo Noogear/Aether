@@ -85,8 +85,8 @@ public sealed interface SkinSource permits
         if ("mirror".equals(lower)) return Mirror.INSTANCE;
         if (lower.startsWith("http://") || lower.startsWith("https://")) return new Url(trimmed, false);
         int colon = lower.indexOf(':');
-        if (colon > 0 && colon < trimmed.length() - 1) {
-            SkinSource prefixed = parsePrefixed(lower.substring(0, colon), trimmed.substring(colon + 1).strip());
+        if (colon > 0) {
+            SkinSource prefixed = tryParsePrefixed(lower.substring(0, colon), trimmed.substring(colon + 1).strip());
             if (prefixed != null) return prefixed;
         }
         UUID parsedUuid = tryParseUuid(trimmed);
@@ -95,19 +95,27 @@ public sealed interface SkinSource permits
         return new Named(trimmed, false);
     }
 
-    private static @Nullable SkinSource parsePrefixed(String prefix, String payload) {
-        if (payload.isEmpty()) return null;
+    private static @Nullable SkinSource tryParsePrefixed(String prefix, String payload) {
         return switch (prefix) {
-            case "external", "sr" -> new Named(payload, true);
-            case "url" -> new Url(payload, false);
-            case "slim-url" -> new Url(payload, true);
-            case "texture" -> new Texture(payload, null);
+            case "external", "sr" -> new Named(requirePayload(prefix, payload), true);
+            case "url" -> new Url(requirePayload(prefix, payload), false);
+            case "slim-url" -> new Url(requirePayload(prefix, payload), true);
+            case "texture" -> new Texture(requirePayload(prefix, payload), null);
             case "uuid" -> {
-                UUID id = tryParseUuid(payload);
-                yield id != null ? new PlayerId(id, null) : null;
+                String text = requirePayload(prefix, payload);
+                UUID id = tryParseUuid(text);
+                if (id == null) throw new IllegalArgumentException("Invalid UUID in skin source: " + text);
+                yield new PlayerId(id, null);
             }
             default -> null;
         };
+    }
+
+    private static String requirePayload(String prefix, String payload) {
+        if (payload.isEmpty()) {
+            throw new IllegalArgumentException("Skin source prefix '" + prefix + ":' requires a non-empty payload");
+        }
+        return payload;
     }
 
     private static @Nullable UUID tryParseUuid(String candidate) {

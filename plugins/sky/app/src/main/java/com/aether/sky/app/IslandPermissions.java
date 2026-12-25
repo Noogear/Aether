@@ -142,7 +142,8 @@ final class IslandPermissions {
             if (!parent.isEmpty() && !snapshot.containsKey(parent)) {
                 throw new IllegalArgumentException("Missing parent " + parent);
             }
-            nextFlags.put(key, new Flag(ids.getInt(key), ids.getOrDefault(parent, -1), parent,
+            nextFlags.put(key, new Flag(ids.getInt(key),
+                    parent.isEmpty() ? TriStateBitSet.NO_PARENT : ids.getInt(parent), parent,
                     "environment".equals(parent), memberFlags.contains(key)));
         }
         return nextFlags;
@@ -155,8 +156,10 @@ final class IslandPermissions {
         Flag flag = flags.get(key);
         if (flag != null) return flag.parentKey;
         synchronized (pending) {
-            return pending.getOrDefault(key, "");
+            String queued = pending.get(key);
+            if (queued != null) return queued;
         }
+        throw new SkyProblem("errors.flag", key);
     }
 
     boolean environment(String key) {
@@ -165,6 +168,7 @@ final class IslandPermissions {
     }
 
     boolean editable(String scope, String key) {
+        if (!flags.containsKey(key)) return false;
         String parent = parent(key);
         if ("rule".equals(scope)) return "environment".equals(parent);
         if ("environment".equals(parent) || "environment".equals(key)) return false;
@@ -288,7 +292,13 @@ final class IslandPermissions {
     }
 
     TriStateBitSet template(@Nullable String name) {
-        return name == null ? TriStateBitSet.EMPTY : templates.getOrDefault(name, TriStateBitSet.EMPTY);
+        if (name == null) return TriStateBitSet.EMPTY;
+        TriStateBitSet value = templates.get(name);
+        if (value == null) {
+            LOG.warn("Missing permission template '{}', falling back to EMPTY", name);
+            return TriStateBitSet.EMPTY;
+        }
+        return value;
     }
 
     void templateChanged(String key, @Nullable TriStateBitSet value) {

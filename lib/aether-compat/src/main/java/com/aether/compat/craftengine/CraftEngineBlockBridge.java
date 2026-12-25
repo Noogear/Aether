@@ -75,18 +75,24 @@ final class CraftEngineBlockBridge {
         if (properties.isEmpty()) return state;
         for (var entry : properties.entrySet()) {
             Property<?> prop = def.getProperty(entry.getKey());
-            if (prop != null) {
-                state = applyProperty(state, prop, entry.getValue());
+            if (prop == null) {
+                throw new IllegalArgumentException("Unknown block property '" + entry.getKey() + "' for " + blockId);
             }
+            state = applyProperty(blockId, entry.getKey(), state, prop, entry.getValue());
         }
         return state;
     }
 
     private static <T extends Comparable<T>> ImmutableBlockState applyProperty(
-            ImmutableBlockState state, Property<T> prop, String rawValue
+            Key blockId, String propName, ImmutableBlockState state, Property<T> prop, String rawValue
     ) {
         Optional<T> parsed = prop.optional(rawValue);
-        return parsed.isPresent() ? state.with(prop, parsed.get()) : state;
+        if (parsed.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Invalid value '" + rawValue + "' for property '" + propName + "' on " + blockId
+            );
+        }
+        return state.with(prop, parsed.get());
     }
 
     private static @Nullable Key extractKey(@Nullable ImmutableBlockState state) {

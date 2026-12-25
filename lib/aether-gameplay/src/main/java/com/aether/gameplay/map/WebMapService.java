@@ -94,13 +94,15 @@ public final class WebMapService implements AutoCloseable {
         backend.removeMarkerSet(worldId, setId);
     }
 
-    /** Upserts a marker into an existing (or auto-defined) marker layer. */
+    /** Upserts a marker into an already-defined marker layer. */
     public void putMarker(UUID worldId, String setId, MapMarkerSpec marker) {
         Objects.requireNonNull(worldId, "worldId");
         Objects.requireNonNull(setId, "setId");
         Objects.requireNonNull(marker, "marker");
-        ManagedSet managed = sets.computeIfAbsent(new SetKey(worldId, setId),
-                ignored -> new ManagedSet(MapMarkerSetSpec.of(setId, setId)));
+        ManagedSet managed = sets.get(new SetKey(worldId, setId));
+        if (managed == null) {
+            throw new IllegalStateException("Marker set '" + setId + "' is not defined for world " + worldId);
+        }
         managed.markers.put(marker.id(), marker);
         backend.putMarker(worldId, managed.spec, marker);
     }

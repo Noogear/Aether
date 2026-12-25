@@ -22,8 +22,11 @@ import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlockType;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 
@@ -35,6 +38,8 @@ import java.util.function.IntConsumer;
  */
 @HotPath
 public final class SpatialProbe {
+
+    private static final Logger LOG = LoggerFactory.getLogger(SpatialProbe.class);
 
     /** 27-bit mask with every cell in a 3x3x3 neighborhood marked passable. */
     public static final int ALL_PASSABLE_MASK_27 = 0x07FFFFFF;
@@ -70,7 +75,7 @@ public final class SpatialProbe {
             for (int z = z0; z <= z1; z++) {
                 var slice = result.slice(index++);
                 if (TickThread.isTickThreadFor(level, x, z)) {
-                    collectSafe(level, request, slice, x, z, reach);
+                    collect(level, request, slice, x, z, reach);
                 } else {
                     missing++;
                 }
@@ -97,23 +102,15 @@ public final class SpatialProbe {
                 int cx = x, cz = z;
                 try {
                     scheduler.runAtChunk(world, cx, cz, () -> {
-                        collectSafe(level, request, slice, cx, cz, reach);
+                        collect(level, request, slice, cx, cz, reach);
                         if (left.decrementAndGet() == 0) ready.accept(result.seal());
                     });
-                } catch (RuntimeException rejected) {
+                } catch (RejectedExecutionException | IllegalStateException rejected) {
+                    LOG.warn("Flight probe chunk ({}, {}) rejected; treating as blocked", cx, cz, rejected);
                     blockChunk(request, slice, cx, cz);
                     if (left.decrementAndGet() == 0) ready.accept(result.seal());
                 }
             }
-        }
-    }
-
-    private static void collectSafe(ServerLevel level, FlightSpace.Request request,
-                                    FlightSpace.Slice slice, int cx, int cz, int reach) {
-        try {
-            collect(level, request, slice, cx, cz, reach);
-        } catch (RuntimeException failure) {
-            blockChunk(request, slice, cx, cz);
         }
     }
 
@@ -158,7 +155,7 @@ public final class SpatialProbe {
         int endSec = Math.min(sections.length - 1, chunk.getSectionIndex(top));
         for (int secIdx = startSec; secIdx <= endSec; secIdx++) {
             LevelChunkSection layer = sections[secIdx];
-            if (layer == null || layer.hasOnlyAir()) continue;
+            if (layer.hasOnlyAir()) continue;
             int secBaseY = chunk.getSectionYFromSectionIndex(secIdx) << 4;
             int ly0 = Math.max(0, startY - secBaseY), ly1 = Math.min(15, top - secBaseY);
             for (int ly = ly0; ly <= ly1; ly++) {
@@ -221,18 +218,17 @@ public final class SpatialProbe {
         return state != null && ((CollisionBlockState) state).moonrise$occludesFullBlock();
     }
 
-    /** Checks whether the chunk section is missing, unloaded, or contains only air without allocating snapshots. */
+    /** Checks whether a loaded chunk section on the owning thread contains only air. */
     @ZeroAlloc
     public static boolean isSectionOnlyAir(World world, int cx, int cz, int sectionY) {
         ServerLevel level = ((CraftWorld) world).getHandle();
-        if (!TickThread.isTickThreadFor(level, cx, cz)) return true;
+        if (!TickThread.isTickThreadFor(level, cx, cz)) return false;
         LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
-        if (chunk == null) return true;
+        if (chunk == null) return false;
         LevelChunkSection[] sections = chunk.getSections();
         int idx = chunk.getSectionIndexFromSectionY(sectionY);
         if (idx < 0 || idx >= sections.length) return true;
-        LevelChunkSection section = sections[idx];
-        return section == null || section.hasOnlyAir();
+        return sections[idx].hasOnlyAir();
     }
 
     /** Returns {@code true} when the loaded block at {@code (x, y, z)} owns a {@code BlockEntity}. */
@@ -327,7 +323,7 @@ public final class SpatialProbe {
             for (int cz = cz0; cz <= cz1; cz++) {
                 int slot = ((cx - cx0) << 1) | (cz - cz0);
                 if (TickThread.isTickThreadFor(level, cx, cz)) {
-                    localMask |= sampleChunkSlice27(level, centerX, centerY, centerZ, cx, cz);
+                    localMask |= sampleOwnedChunkSlice27(level, centerX, centerY, centerZ, cx, cz);
                 } else {
                     missingBits |= (1 << slot);
                 }
@@ -353,7 +349,7 @@ public final class SpatialProbe {
                 if ((missingBits & (1 << slot)) == 0) continue;
                 int targetCx = cx, targetCz = cz;
                 scheduler.runAtChunk(world, targetCx, targetCz, () -> {
-                    int part = sampleChunkSlice27(level, centerX, centerY, centerZ, targetCx, targetCz);
+                    int part = sampleOwnedChunkSlice27(level, centerX, centerY, centerZ, targetCx, targetCz);
                     int combined = merged.accumulateAndGet(part, (a, b) -> a | b);
                     if (remaining.decrementAndGet() == 0) callback.accept(combined);
                 });
@@ -371,7 +367,7 @@ public final class SpatialProbe {
         int secIdx = chunk.getSectionIndexFromSectionY(sectionY);
         if (secIdx < 0 || secIdx >= sections.length) return ALL_PASSABLE_MASK_27;
         LevelChunkSection section = sections[secIdx];
-        if (section == null || section.hasOnlyAir()) return ALL_PASSABLE_MASK_27;
+        if (section.hasOnlyAir()) return ALL_PASSABLE_MASK_27;
         int lx0 = (centerX - 1) & 15, ly0 = (centerY - 1) & 15, lz0 = (centerZ - 1) & 15;
         int mask = 0;
         int bit = 1;
@@ -394,6 +390,12 @@ public final class SpatialProbe {
             ServerLevel level, int centerX, int centerY, int centerZ, int cx, int cz
     ) {
         if (!TickThread.isTickThreadFor(level, cx, cz)) return 0;
+        return sampleOwnedChunkSlice27(level, centerX, centerY, centerZ, cx, cz);
+    }
+
+    private static int sampleOwnedChunkSlice27(
+            ServerLevel level, int centerX, int centerY, int centerZ, int cx, int cz
+    ) {
         LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
         if (chunk == null) return 0;
         LevelChunkSection[] sections = chunk.getSections();

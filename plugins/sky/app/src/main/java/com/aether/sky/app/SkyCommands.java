@@ -139,10 +139,6 @@ final class SkyCommands implements SkyCommandRegistry {
 
     private int dispatchAdmin(CommandSourceStack source, String branch, String args) {
         CommandSender sender = source.getSender();
-        if (!sender.hasPermission("aethersky.admin")) {
-            sender.sendMessage(sky.text(sender instanceof Player p ? p : null, "errors.command"));
-            return 0;
-        }
         if (!sky.ready() && !SkyAdminCommands.WORKS_BEFORE_READY.contains(branch)) {
             sender.sendMessage(sky.text(sender instanceof Player p ? p : null, "loading"));
             return 0;
@@ -150,8 +146,7 @@ final class SkyCommands implements SkyCommandRegistry {
         try {
             admins.require(branch).accept(sender, args.strip());
         } catch (RuntimeException ex) {
-            if (sender instanceof Player p) failure(p, ex);
-            else sender.sendMessage(sky.text(null, "error", ex instanceof SkyProblem sp ? sp.describe(sky, null) : ex.getMessage()));
+            failure(sender, ex);
         }
         return 1;
     }
@@ -340,15 +335,19 @@ final class SkyCommands implements SkyCommandRegistry {
         });
     }
 
-    @Nullable Void failure(Player player, Throwable ex) {
+    @Nullable Void failure(CommandSender sender, Throwable ex) {
         while (ex instanceof CompletionException && ex.getCause() != null) ex = ex.getCause();
         boolean known = ex instanceof IllegalArgumentException || ex instanceof SkyProblem;
         if (!known && !(ex instanceof java.util.concurrent.CancellationException)) sky.log(ex);
+        Player viewer = sender instanceof Player p ? p : null;
         String detail = ex instanceof SkyProblem problem
-                ? problem.describe(sky, player)
-                : sky.text(player, known ? "errors.invalid" : "errors.failed");
-        player.sendMessage(Component.text(sky.text(player, "error", detail), NamedTextColor.RED)
-                .append(link(player, sky.text(player, "help"), "help", "")));
+                ? problem.describe(sky, viewer)
+                : sky.text(viewer, known ? "errors.invalid" : "errors.failed");
+        Component message = Component.text(sky.text(viewer, "error", detail), NamedTextColor.RED);
+        if (viewer != null) {
+            message = message.append(link(viewer, sky.text(viewer, "help"), "help", ""));
+        }
+        sender.sendMessage(message);
         return null;
     }
 

@@ -37,8 +37,6 @@ import org.bukkit.entity.Player;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -56,14 +54,18 @@ import java.util.function.Supplier;
  */
 public final class PetPreviewController implements AutoCloseable {
 
-    private static final Logger LOG = LoggerFactory.getLogger(PetPreviewController.class);
+    /** Typed session slot contract avoiding checked exceptions when retiring previews. */
+    public interface PreviewSlot extends AutoCloseable {
+        @Override
+        void close();
+    }
 
     /** Grouped runtime dependencies shared by {@link PetPreviewController} and its sessions. */
     public record Deps(
             SceneEngine scenes, PlayerSpatialService spatial,
             ShardedEventLoopGroup loops, ActionCoordinator actions,
             HudArbitrator hud, Supplier<PetsConfig> configSupplier,
-            SessionRegistry sessions, SessionKey<AutoCloseable> previewSlot
+            SessionRegistry sessions, SessionKey<PreviewSlot> previewSlot
     ) {}
 
     private final Deps deps;
@@ -116,8 +118,8 @@ public final class PetPreviewController implements AutoCloseable {
             session.machine.prepareDisplay(primary);
             AetherSession playerSession = deps.sessions().findOrAttachSynthetic(uid);
             if (playerSession == null || retired) return 0;
-            AutoCloseable displaced = playerSession.getAndSet(deps.previewSlot(), session);
-            if (displaced != null) closeSlot(displaced);
+            PreviewSlot displaced = playerSession.getAndSet(deps.previewSlot(), session);
+            if (displaced != null) displaced.close();
             if (retired || playerSession.get(deps.previewSlot()) != session) return 0;
             if (!session.bind()) return 0;
             published = true;
@@ -143,36 +145,27 @@ public final class PetPreviewController implements AutoCloseable {
 
     public void clearPreview(UUID playerId) {
         AetherSession playerSession = deps.sessions().find(playerId);
-        AutoCloseable removed = playerSession != null ? playerSession.remove(deps.previewSlot()) : null;
-        if (removed != null) closeSlot(removed);
+        PreviewSlot removed = playerSession != null ? playerSession.remove(deps.previewSlot()) : null;
+        if (removed != null) removed.close();
     }
 
     @Override
     public void close() {
         retired = true;
         for (AetherSession playerSession : deps.sessions().onlineSnapshot()) {
-            AutoCloseable removed = playerSession.remove(deps.previewSlot());
-            if (removed != null) closeSlot(removed);
+            PreviewSlot removed = playerSession.remove(deps.previewSlot());
+            if (removed != null) removed.close();
         }
     }
 
     private @Nullable PreviewSession findPreview(UUID playerId) {
         AetherSession s = deps.sessions().find(playerId);
-        AutoCloseable value = s != null ? s.get(deps.previewSlot()) : null;
-        return value instanceof PreviewSession p ? p : null;
+        return s != null ? (PreviewSession) s.get(deps.previewSlot()) : null;
     }
 
     private boolean removeIfSame(UUID playerId, PreviewSession expected) {
         AetherSession s = deps.sessions().find(playerId);
         return s != null && s.remove(deps.previewSlot(), expected);
-    }
-
-    private static void closeSlot(AutoCloseable closeable) {
-        try {
-            closeable.close();
-        } catch (Exception ex) {
-            LOG.warn("Preview close failed", ex);
-        }
     }
 
     private List<String> resolveQueue(EntityType type, String actionOrAll) {
@@ -193,7 +186,7 @@ public final class PetPreviewController implements AutoCloseable {
         }
     }
 
-    private final class PreviewSession implements ActionHost, ActivePet, AutoCloseable {
+    private final class PreviewSession implements ActionHost, ActivePet, PreviewSlot {
         private final Anchor anchor;
         private final CompiledPetTemplate tpl;
         private final @Nullable EntityStatePatch basePatch;

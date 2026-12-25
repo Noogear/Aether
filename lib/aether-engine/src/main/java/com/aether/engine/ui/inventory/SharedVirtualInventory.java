@@ -51,7 +51,10 @@ public final class SharedVirtualInventory {
         if (size < 1 || size > MAX_SIZE) throw new IllegalArgumentException("SharedVirtualInventory size must be 1.." + MAX_SIZE + ": " + size);
         this.slots = new ItemStack[size];
         Arrays.fill(this.slots, ItemStack.EMPTY);
-        this.maxStackSize = Math.max(1, Math.min(99, maxStackSize));
+        if (maxStackSize < 1 || maxStackSize > 99) {
+            throw new IllegalArgumentException("maxStackSize must be in [1, 99]: " + maxStackSize);
+        }
+        this.maxStackSize = maxStackSize;
         this.filter = filter;
     }
 
@@ -135,17 +138,15 @@ public final class SharedVirtualInventory {
         checkSlot(slot);
         Objects.requireNonNull(kind, "kind");
         SharedInventoryClickOps.ClickDelta delta;
-        ItemStack broadcastCopy;
         long rev = 0L;
         lock.lock();
         try {
             if (frozen) return new SlotClickResult(false, EngineInternals.toBukkitCopyOrNull(slots[slot]), carried, null);
             delta = SharedInventoryClickOps.applyClick(slots, slot, EngineInternals.toNmsCopy(carried), kind, maxStackSize, filter);
-            broadcastCopy = delta.changed() ? delta.newSlotItem().copy() : ItemStack.EMPTY;
             if (delta.changed()) rev = revision.incrementAndGet();
         } finally { lock.unlock(); }
         if (delta.changed()) {
-            notifySlotChanged(slot, broadcastCopy, rev, excludeViewer);
+            notifySlotChanged(slot, delta.newSlotItem(), rev, excludeViewer);
             fireChangeListener();
         }
         return new SlotClickResult(delta.changed(), EngineInternals.toBukkitCopyOrNull(delta.newSlotItem()),
@@ -195,14 +196,16 @@ public final class SharedVirtualInventory {
     ) {
         Objects.requireNonNull(template, "template");
         checkSlice(offset, length);
-        if (frozen || template.isEmpty() || amount <= 0 || length == 0) return Math.max(0, amount);
+        if (amount < 0) throw new IllegalArgumentException("amount must be >= 0: " + amount);
+        if (frozen || template.isEmpty() || amount == 0 || length == 0) return amount;
         if (filter != null && !filter.test(template)) return amount;
         return insertNmsInternal(offset, offset + length, EngineInternals.toNmsCopy(template), amount, exclude);
     }
 
     public int extract(ItemMatcher matcher, int maxAmount, @Nullable Consumer<org.bukkit.inventory.ItemStack> sink) {
         Objects.requireNonNull(matcher, "matcher");
-        if (frozen || maxAmount <= 0) return 0;
+        if (maxAmount < 0) throw new IllegalArgumentException("maxAmount must be >= 0: " + maxAmount);
+        if (frozen || maxAmount == 0) return 0;
         List<org.bukkit.inventory.ItemStack> extracted = sink == null ? null : new ArrayList<>(4);
         IntArrayList dirtyIdx = new IntArrayList(4);
         List<ItemStack> dirtyVal = new ArrayList<>(4);
@@ -214,9 +217,10 @@ public final class SharedVirtualInventory {
             taken = SharedInventoryClickOps.extractMatching(slots, matcher, maxAmount, extracted, dirtyIdx, dirtyVal);
             if (taken > 0) rev = revision.incrementAndGet();
         } finally { lock.unlock(); }
-        if (extracted != null && sink != null) {
+        if (extracted != null) {
+            Consumer<org.bukkit.inventory.ItemStack> target = Objects.requireNonNull(sink);
             for (int i = 0, n = extracted.size(); i < n; i++) {
-                sink.accept(extracted.get(i));
+                target.accept(extracted.get(i));
             }
         }
         broadcastDirtyList(dirtyIdx, dirtyVal, rev, null);
@@ -262,7 +266,7 @@ public final class SharedVirtualInventory {
     }
 
     boolean replaceNmsForTest(int slot, ItemStack expected, ItemStack replacement) {
-        return replaceLocked(slot, expected, replacement) >= 0L;
+        return replaceLocked(slot, expected, replacement.copy()) >= 0L;
     }
 
     ItemStack getNmsForTest(int slot) {
@@ -278,7 +282,7 @@ public final class SharedVirtualInventory {
         lock.lock();
         try {
             if (frozen || !SharedInventoryClickOps.exactMatch(slots[slot], expected)) return -1L;
-            slots[slot] = replacement.copy();
+            slots[slot] = replacement;
             return revision.incrementAndGet();
         } finally { lock.unlock(); }
     }

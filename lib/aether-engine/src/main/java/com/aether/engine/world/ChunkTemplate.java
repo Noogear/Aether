@@ -129,7 +129,9 @@ public final class ChunkTemplate {
             BlockEditBatch.Builder batch, int baseX, int baseY, int baseZ,
             boolean skipAir, Map<String, BlockData> sharedCache
     ) {
-        appendToBatch(batch, baseX, baseY, baseZ, skipAir, sharedCache, Bukkit::createBlockData);
+        Objects.requireNonNull(batch, "batch");
+        Objects.requireNonNull(sharedCache, "sharedCache");
+        appendToBatchTrusted(batch, baseX, baseY, baseZ, skipAir, sharedCache, Bukkit::createBlockData);
     }
 
     void appendToBatch(
@@ -139,6 +141,13 @@ public final class ChunkTemplate {
         Objects.requireNonNull(batch, "batch");
         Objects.requireNonNull(sharedCache, "sharedCache");
         Objects.requireNonNull(resolver, "resolver");
+        appendToBatchTrusted(batch, baseX, baseY, baseZ, skipAir, sharedCache, resolver);
+    }
+
+    private void appendToBatchTrusted(
+            BlockEditBatch.Builder batch, int baseX, int baseY, int baseZ,
+            boolean skipAir, Map<String, BlockData> sharedCache, Function<String, BlockData> resolver
+    ) {
         BlockData[] resolved = new BlockData[palette.length];
         for (int i = 0; i < palette.length; i++) {
             String state = palette[i];

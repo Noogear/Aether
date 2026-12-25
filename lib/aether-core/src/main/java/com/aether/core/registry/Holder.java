@@ -2,8 +2,6 @@ package com.aether.core.registry;
 
 import org.jspecify.annotations.Nullable;
 
-import java.util.Objects;
-
 /**
  * Stable indirection to a registered entry whose target value is rebound in place on reload.
  *
@@ -15,7 +13,7 @@ public final class Holder<T> {
     private volatile @Nullable T value;
 
     Holder(AssetKey key) {
-        this.key = Objects.requireNonNull(key, "key");
+        this.key = key;
     }
 
     public AssetKey key() {
@@ -39,7 +37,7 @@ public final class Holder<T> {
     }
 
     void rebind(T nextValue) {
-        this.value = Objects.requireNonNull(nextValue, "nextValue");
+        this.value = nextValue;
     }
 
     void unbind() {

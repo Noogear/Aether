@@ -30,7 +30,7 @@ public final class ConfigDiagnostics {
     ) {
         public Entry {
             Objects.requireNonNull(severity, "severity");
-            path = path == null ? "" : path;
+            Objects.requireNonNull(path, "path");
             Objects.requireNonNull(message, "message");
         }
 
@@ -52,8 +52,11 @@ public final class ConfigDiagnostics {
 
         public ValidationException(String context, List<Entry> entries, int suppressedCount) {
             super(buildMessage(context, entries, suppressedCount));
+            if (suppressedCount < 0) {
+                throw new IllegalArgumentException("suppressedCount must be >= 0: " + suppressedCount);
+            }
             this.entries = List.copyOf(entries);
-            this.suppressedCount = Math.max(0, suppressedCount);
+            this.suppressedCount = suppressedCount;
         }
 
         public List<Entry> entries() { return entries; }
@@ -74,16 +77,42 @@ public final class ConfigDiagnostics {
     private int suppressedCount;
 
     public ConfigDiagnostics() { this(DEFAULT_MAX_ENTRIES); }
-    public ConfigDiagnostics(int maxEntries) { this.maxEntries = Math.max(1, maxEntries); }
+    public ConfigDiagnostics(int maxEntries) {
+        if (maxEntries < 1) {
+            throw new IllegalArgumentException("maxEntries must be >= 1: " + maxEntries);
+        }
+        this.maxEntries = maxEntries;
+    }
 
     public void add(Severity severity, @Nullable SourceSpan span, String path, String message) {
+        if (entries.size() < maxEntries) {
+            Entry entry = new Entry(severity, span, path, message);
+            recordSeverity(entry.severity());
+            entries.add(entry);
+            return;
+        }
+        Objects.requireNonNull(severity, "severity");
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(message, "message");
+        recordSeverity(severity);
+        suppressedCount++;
+    }
+
+    void addEntry(Entry entry) {
+        recordSeverity(entry.severity());
+        if (entries.size() < maxEntries) {
+            entries.add(entry);
+        } else {
+            suppressedCount++;
+        }
+    }
+
+    private void recordSeverity(Severity severity) {
         if (severity == Severity.ERROR) {
             errorCount++;
         } else {
             warningCount++;
         }
-        if (entries.size() < maxEntries) entries.add(new Entry(severity, span, path, message));
-        else suppressedCount++;
     }
 
     public void error(@Nullable SourceSpan span, String path, String message) { add(Severity.ERROR, span, path, message); }
@@ -91,12 +120,14 @@ public final class ConfigDiagnostics {
 
     public void error(YamlSection section, String relativePath, String message) {
         Objects.requireNonNull(section, "section");
-        add(Severity.ERROR, section.spanOf(relativePath), section.fullPath(relativePath), message);
+        String full = section.fullPath(relativePath);
+        add(Severity.ERROR, section.spanForFullPath(full), full, message);
     }
 
     public void warn(YamlSection section, String relativePath, String message) {
         Objects.requireNonNull(section, "section");
-        add(Severity.WARNING, section.spanOf(relativePath), section.fullPath(relativePath), message);
+        String full = section.fullPath(relativePath);
+        add(Severity.WARNING, section.spanForFullPath(full), full, message);
     }
 
     public void error(YamlNode.Mapping mapping, String relativePath, String message) {
@@ -122,14 +153,13 @@ public final class ConfigDiagnostics {
     public void merge(ConfigDiagnostics other) {
         Objects.requireNonNull(other, "other");
         for (int i = 0, n = other.entries.size(); i < n; i++) {
-            Entry e = other.entries.get(i);
-            add(e.severity(), e.span(), e.path(), e.message());
+            addEntry(other.entries.get(i));
         }
         int extraErrors = other.errorCount - other.countInEntries(Severity.ERROR);
         int extraWarnings = other.warningCount - other.countInEntries(Severity.WARNING);
-        errorCount += Math.max(0, extraErrors);
-        warningCount += Math.max(0, extraWarnings);
-        suppressedCount += Math.max(0, other.suppressedCount);
+        errorCount += extraErrors;
+        warningCount += extraWarnings;
+        suppressedCount += other.suppressedCount;
     }
 
     public boolean hasErrors() { return errorCount > 0; }

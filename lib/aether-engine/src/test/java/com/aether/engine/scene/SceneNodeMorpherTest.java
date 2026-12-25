@@ -165,12 +165,13 @@ final class SceneNodeMorpherTest {
     }
 
     private static final class RecordingDelivery extends SceneDelivery {
+        private static final Object READY = new Object();
         final List<Packet<?>> packets = new CopyOnWriteArrayList<>();
 
         void clear() { packets.clear(); }
-        @Override boolean isReady(Player player, @Nullable Connection hinted) { return true; }
-        @Override void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) { packets.add(packet); }
-        @Override void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> batch) { packets.addAll(batch); }
+        @Override @Nullable Object resolveReady(Player player, @Nullable Connection hinted) { return READY; }
+        @Override void sendSingle(Player player, Object readyConn, Packet<?> packet) { packets.add(packet); }
+        @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) { packets.addAll(batch); }
         @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) { packets.add(packet); }
         @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) { packets.addAll(batch); }
         @Override void runInFrame(Runnable work) { work.run(); }

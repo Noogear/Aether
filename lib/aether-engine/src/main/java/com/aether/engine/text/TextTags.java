@@ -17,6 +17,7 @@ public final class TextTags {
 
     public static TagResolver of(String key, Object value) {
         Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(value, "value");
         if (value instanceof ComponentLike componentLike) {
             return Placeholder.component(key, componentLike);
         }

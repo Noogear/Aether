@@ -22,6 +22,8 @@ import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -32,6 +34,8 @@ import java.util.function.BiConsumer;
  * {@code when}/{@code switch} and internal {@link UiAction} nodes) against any {@link ViewHost}.
  */
 public final class ViewActionRunner {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ViewActionRunner.class);
 
     private record ExecCtx(
             @Nullable MenuClick click, @Nullable String sourceId,
@@ -135,16 +139,24 @@ public final class ViewActionRunner {
         public void playSound(ExecutionContext ctx, ActionNode.Sound sound) {
             AssetKey assetKey = sound.staticKey();
             if (assetKey == null) {
-                assetKey = ActionArgParsers.parseSoundKeyOrNull(evalPlain(sound.keyExpr(), ctx));
+                String rawKey = evalPlain(sound.keyExpr(), ctx);
+                assetKey = ActionArgParsers.parseSoundKeyOrNull(rawKey);
                 if (assetKey == null) {
+                    LOGGER.warn("Invalid sound key '{}' in view '{}'", rawKey, viewState.menuId());
                     return;
                 }
             }
-            float vol = sound.volumeExpr().isStatic() ? sound.staticVolume()
-                    : ActionArgParsers.parseFloat(evalPlain(sound.volumeExpr(), ctx), 1.0F);
-            float pitch = sound.pitchExpr().isStatic() ? sound.staticPitch()
-                    : ActionArgParsers.parseFloat(evalPlain(sound.pitchExpr(), ctx), 1.0F);
+            float vol = sound.volumeExpr().isStatic() ? sound.staticVolume() : parseSoundFloat(sound.volumeExpr(), ctx, "volume");
+            float pitch = sound.pitchExpr().isStatic() ? sound.staticPitch() : parseSoundFloat(sound.pitchExpr(), ctx, "pitch");
             bridge.playSound(viewState.viewer(), Key.key(assetKey.namespace(), assetKey.path()), vol, pitch);
+        }
+
+        private float parseSoundFloat(CompiledText expr, ExecutionContext ctx, String label) {
+            String raw = evalPlain(expr, ctx);
+            Float parsed = ActionArgParsers.tryParseFloat(raw);
+            if (parsed != null) return parsed;
+            LOGGER.warn("Invalid sound {} '{}' in view '{}'; defaulting to 1.0", label, raw, viewState.menuId());
+            return 1.0F;
         }
 
         @Override
@@ -156,14 +168,12 @@ public final class ViewActionRunner {
 
         @Override
         public void toggleVar(ExecutionContext ctx, ActionNode.ToggleVar tog) {
-            viewState.toggleVar(tog.key());
-            ctx.setVar(tog.key(), viewState.var(tog.key()));
+            ctx.setVar(tog.key(), viewState.toggleVar(tog.key()));
         }
 
         @Override
         public void incVar(ExecutionContext ctx, ActionNode.IncVar inc) {
-            viewState.incVar(inc.key(), inc.delta(), inc.integerStep(), inc.min(), inc.max());
-            ctx.setVar(inc.key(), viewState.var(inc.key()));
+            ctx.setVar(inc.key(), viewState.incVar(inc.key(), inc.delta(), inc.integerStep(), inc.min(), inc.max()));
         }
 
         @Override
@@ -182,7 +192,7 @@ public final class ViewActionRunner {
                 ExecutionContext ctx, ActionNode.UiAction action, Runnable continuation
         ) {
             if (!(action instanceof UiAction ui)) {
-                return ActionOutcome.COMPLETED;
+                throw new IllegalStateException("Unsupported UiAction node: " + action.getClass().getName());
             }
             return switch (ui) {
                 case UiAction.Prompt prompt -> {
@@ -251,13 +261,14 @@ public final class ViewActionRunner {
                         session.armSlot(meta.slot.raw(), arm.windowMillis());
                     }
                 }
-                default -> {}
+                case UiAction.Prompt _, UiAction.Confirm _ -> throw new AssertionError("Handled in executeUiAction");
             }
         }
 
         private void execOpen(UiAction.OpenView open, ExecutionContext ctx) {
             ViewCatalog catalog = viewState.services().catalog();
             if (catalog == null) {
+                LOGGER.warn("View '{}' executed 'open:' without a bound ViewCatalog", viewState.menuId());
                 return;
             }
             String target = evalPlain(open.targetId(), ctx).strip();
@@ -296,23 +307,29 @@ public final class ViewActionRunner {
 
         private void execPage(UiAction.Page page, ExecutionContext ctx) {
             String src = viewState.resolveSourceId(page.sourceId() != null ? page.sourceId() : meta.sourceId);
+            if (src == null) return;
             int exact = 1;
             if (page.op() == UiAction.PageOp.EXACT && page.pageExpr() != null) {
-                Integer parsed = ConditionExpr.parseStrictInt(evalPlain(page.pageExpr(), ctx).strip());
-                if (parsed == null) {
+                String rawPage = evalPlain(page.pageExpr(), ctx).strip();
+                Integer parsed = ConditionExpr.parseStrictInt(rawPage);
+                if (parsed == null || parsed < 1) {
+                    LOGGER.warn("Invalid page expression '{}' in view '{}'", rawPage, viewState.menuId());
                     return;
                 }
-                exact = Math.max(1, parsed);
+                exact = parsed;
             }
             markSourceMutated(sources.navigatePage(src, page.op(), exact));
         }
 
         private void execScroll(UiAction.Scroll scroll, ExecutionContext ctx) {
             String src = viewState.resolveSourceId(scroll.sourceId() != null ? scroll.sourceId() : meta.sourceId);
+            if (src == null) return;
             int step = 0;
             if (scroll.stepExpr() != null) {
-                Integer parsed = ConditionExpr.parseStrictInt(evalPlain(scroll.stepExpr(), ctx).strip());
+                String rawStep = evalPlain(scroll.stepExpr(), ctx).strip();
+                Integer parsed = ConditionExpr.parseStrictInt(rawStep);
                 if (parsed == null || (scroll.op() == UiAction.ScrollOp.EXACT ? parsed < 0 : parsed < 1)) {
+                    LOGGER.warn("Invalid scroll expression '{}' for op {} in view '{}'", rawStep, scroll.op(), viewState.menuId());
                     return;
                 }
                 step = parsed;
@@ -322,6 +339,7 @@ public final class ViewActionRunner {
 
         private void execFilter(UiAction.Filter filter, ExecutionContext ctx) {
             String src = viewState.resolveSourceId(filter.sourceId() != null ? filter.sourceId() : meta.sourceId);
+            if (src == null) return;
             String key = filter.key() != null ? evalPlain(filter.key(), ctx) : null;
             String val = filter.value() != null ? evalPlain(filter.value(), ctx) : null;
             markSourceMutated(sources.applyFilter(src, filter.op(), key, val));

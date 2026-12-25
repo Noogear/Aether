@@ -14,7 +14,7 @@ public final class SpringMover {
     private static final double DT = 0.05D;
 
     private final double stiffness;
-    private final double damping;
+    private final double invDamp;
     private final double maxSpeed;
     private final double maxSpeedSq;
     private final double bobbingAmplitude;
@@ -35,15 +35,15 @@ public final class SpringMover {
             double stiffness, double damping, double maxSpeed,
             double bobbingAmplitude, double bobbingFrequency
     ) {
-        this.px = initialX;
-        this.py = initialY;
-        this.pz = initialZ;
-        this.stiffness = stiffness;
-        this.damping = damping;
-        this.maxSpeed = maxSpeed;
+        this.px = requireFinite(initialX, "initialX");
+        this.py = requireFinite(initialY, "initialY");
+        this.pz = requireFinite(initialZ, "initialZ");
+        this.stiffness = requireNonNegative(stiffness, "stiffness");
+        this.invDamp = 1.0D / (1.0D + requireNonNegative(damping, "damping") * DT);
+        this.maxSpeed = requireNonNegative(maxSpeed, "maxSpeed");
         this.maxSpeedSq = maxSpeed * maxSpeed;
-        this.bobbingAmplitude = bobbingAmplitude;
-        this.bobbingFrequency = bobbingFrequency;
+        this.bobbingAmplitude = requireFinite(bobbingAmplitude, "bobbingAmplitude");
+        this.bobbingFrequency = requireFinite(bobbingFrequency, "bobbingFrequency");
     }
 
     public double x() { return px; }
@@ -144,7 +144,6 @@ public final class SpringMover {
     }
 
     private void integrate(double dx, double dy, double dz, double steerX, double steerY, double steerZ) {
-        double invDamp = 1.0D / (1.0D + Math.max(0.0D, damping) * DT);
         double nvx = (vx + (dx * stiffness + steerX) * DT) * invDamp;
         double nvy = (vy + (dy * stiffness + steerY) * DT) * invDamp;
         double nvz = (vz + (dz * stiffness + steerZ) * DT) * invDamp;
@@ -161,5 +160,17 @@ public final class SpringMover {
         px += nvx * DT;
         py += nvy * DT;
         pz += nvz * DT;
+    }
+
+    private static double requireFinite(double value, String name) {
+        if (!Double.isFinite(value)) throw new IllegalArgumentException(name + " must be finite: " + value);
+        return value;
+    }
+
+    private static double requireNonNegative(double value, String name) {
+        if (!Double.isFinite(value) || value < 0.0D) {
+            throw new IllegalArgumentException(name + " must be finite and >= 0: " + value);
+        }
+        return value;
     }
 }

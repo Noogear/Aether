@@ -1,7 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import net.minecraft.network.Connection;
+import com.aether.core.loop.ShardedEventLoop;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
@@ -10,6 +10,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -70,14 +71,49 @@ final class SceneViewerState {
 
     record PendingUnpinned(ManagedScene scene, ManagedScene.ViewerEntry entry, long epochBefore) {}
 
+    static final class ViewerVisibility {
+        volatile @Nullable UUID ownerId;
+        final Map<ManagedScene, ManagedScene.ViewerEntry> visibleScenes = new ConcurrentHashMap<>();
+        final Map<ShardedEventLoop, Map<ManagedScene, Boolean>> pending = new IdentityHashMap<>(2);
+        final AtomicBoolean reconcilePending = new AtomicBoolean(false);
+
+        boolean detach(UUID id, ManagedScene scene) {
+            var expected = visibleScenes.remove(scene);
+            return expected != null && scene.viewers().remove(id, expected);
+        }
+
+        boolean enqueuePending(ShardedEventLoop shard, ManagedScene scene, boolean forgotten) {
+            synchronized (pending) {
+                var batch = pending.get(shard);
+                if (batch != null) {
+                    if (forgotten) batch.put(scene, true);
+                    else batch.putIfAbsent(scene, false);
+                    return false;
+                }
+                batch = new IdentityHashMap<>(4);
+                batch.put(scene, forgotten);
+                pending.put(shard, batch);
+                return true;
+            }
+        }
+
+        @Nullable Map<ManagedScene, Boolean> takePending(ShardedEventLoop shard) {
+            synchronized (pending) {
+                return pending.remove(shard);
+            }
+        }
+    }
+
     static final class ClaimBatch {
         final List<Packet<? super ClientGamePacketListener>> spawnBatch = new ArrayList<>(4);
         @Nullable List<PendingUnpinned> unpinned;
 
-        void claimLocal(ManagedScene scene, UUID playerId, Map<ManagedScene, ManagedScene.ViewerEntry> visibleScenes, Player player, @Nullable Connection conn) {
-            boolean pinnedLocal = scene.ownerShard() != null;
+        void claimLocal(
+                ManagedScene scene, UUID playerId, Map<ManagedScene, ManagedScene.ViewerEntry> visibleScenes,
+                Player player, Object readyConn, boolean pinnedLocal
+        ) {
             long epochBefore = pinnedLocal ? 0L : scene.mutationEpoch();
-            ManagedScene.ViewerEntry entry = scene.tryAddViewer(playerId, player, conn, pinnedLocal);
+            ManagedScene.ViewerEntry entry = scene.tryAddViewer(playerId, player, readyConn, pinnedLocal);
             if (entry == null) return;
             visibleScenes.put(scene, entry);
             scene.appendSpawnPackets(spawnBatch);
@@ -91,7 +127,6 @@ final class SceneViewerState {
     static @Nullable List<Packet<? super ClientGamePacketListener>> finalizeUnpinnedSpawns(
             UUID playerId, Map<ManagedScene, ManagedScene.ViewerEntry> visibleScenes, List<PendingUnpinned> unpinned
     ) {
-        if (unpinned.isEmpty()) return null;
         List<Packet<? super ClientGamePacketListener>> resync = null;
         for (int i = 0, n = unpinned.size(); i < n; i++) {
             PendingUnpinned p = unpinned.get(i);
@@ -112,7 +147,7 @@ final class SceneViewerState {
     }
 
     ManagedScene.@Nullable ViewerEntry tryAdd(
-            AtomicBoolean alive, UUID playerId, Player player, @Nullable Connection connection, boolean initiallyReady
+            AtomicBoolean alive, UUID playerId, Player player, Object connection, boolean initiallyReady
     ) {
         if (!alive.get()) return null;
         ManagedScene.ViewerEntry entry = new ManagedScene.ViewerEntry(playerId, player, connection, initiallyReady);

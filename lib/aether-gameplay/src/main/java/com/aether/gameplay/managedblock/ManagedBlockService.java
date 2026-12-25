@@ -164,6 +164,9 @@ public final class ManagedBlockService implements AutoCloseable {
     public long placeTemporary(Block block, BlockData temporaryData, long durationTicks) {
         Objects.requireNonNull(block, "block");
         Objects.requireNonNull(temporaryData, "temporaryData");
+        if (durationTicks < 0L) {
+            throw new IllegalArgumentException("durationTicks must be >= 0: " + durationTicks);
+        }
         if (isUnreplaceable(block)) return 0L;
         ensureListenerRegistered();
         World world = block.getWorld();

@@ -43,11 +43,9 @@ public interface EconomyLedgerService {
     @Nullable UUID findPlayerByName(String playerName);
 
     /** Registers or clears an optional routing policy (e.g., {@code AetherSky} island treasury routing). */
-    default void setRoutingPolicy(@Nullable LedgerRoutingPolicy policy) {}
+    void setRoutingPolicy(@Nullable LedgerRoutingPolicy policy);
 
-    default @Nullable LedgerRoutingPolicy routingPolicy() {
-        return null;
-    }
+    @Nullable LedgerRoutingPolicy routingPolicy();
 
     /** Routes an income payout through the active {@link LedgerRoutingPolicy} or directly mints to the player. */
     default TransferResult routeIncome(LedgerRoutingPolicy.RoutingRequest request) {
@@ -84,21 +82,34 @@ public interface EconomyLedgerService {
                 TransferResult result;
                 try {
                     result = executeAtomic(new LedgerTransfer(ctx.txId(), ctx.channel(), ctx.sourcePlugin(),
-                            request.actorId() != null ? request.actorId() : request.ownerId(), allow.legs(), ctx.note()));
+                            request.actorId(), allow.legs(), ctx.note()));
                 } catch (RuntimeException | Error ex) {
-                    if (allow.onRejected() != null) allow.onRejected().run();
+                    if (allow.onRejected() != null) {
+                        try {
+                            allow.onRejected().run();
+                        } catch (Throwable rejectEx) {
+                            if (rejectEx instanceof Error err) {
+                                err.addSuppressed(ex);
+                                throw err;
+                            }
+                            ex.addSuppressed(rejectEx);
+                        }
+                    }
                     throw ex;
                 }
-                var callback = result instanceof TransferResult.Committed c && !c.idempotentReplay()
-                        ? allow.onCommitted() : allow.onRejected();
-                if (callback != null) {
-                    try {
-                        callback.run();
-                    } catch (Throwable callbackEx) {
-                        LoggerFactory.getLogger(EconomyLedgerService.class)
-                                .error("Post-commit routing hook failed for tx {}", ctx.txId(), callbackEx);
-                        if (callbackEx instanceof Error err) throw err;
+                if (result instanceof TransferResult.Committed c && !c.idempotentReplay()) {
+                    Runnable onCommitted = allow.onCommitted();
+                    if (onCommitted != null) {
+                        try {
+                            onCommitted.run();
+                        } catch (RuntimeException callbackEx) {
+                            LoggerFactory.getLogger(EconomyLedgerService.class)
+                                    .error("Post-commit routing hook failed for tx {}", ctx.txId(), callbackEx);
+                            throw callbackEx;
+                        }
                     }
+                } else if (allow.onRejected() != null) {
+                    allow.onRejected().run();
                 }
                 yield result;
             }

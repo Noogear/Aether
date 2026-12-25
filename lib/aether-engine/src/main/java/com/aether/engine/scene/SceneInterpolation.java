@@ -4,7 +4,6 @@ import com.aether.core.math.FastTrig;
 import org.joml.Quaternionf;
 import org.joml.Quaternionfc;
 import org.joml.Vector3f;
-import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 
@@ -69,12 +68,12 @@ public final class SceneInterpolation {
     }
 
     /** Samples a sorted {@link Keyframe3f} track into a caller-reused {@link Vector3f} with zero heap allocation. */
-    public static void sampleVec3(@Nullable Keyframe3f[] frames, int tick, Easing easing, Vector3f out) {
+    public static void sampleVec3(Keyframe3f[] frames, int tick, Easing easing, Vector3f out) {
+        Objects.requireNonNull(frames, "frames");
         Objects.requireNonNull(easing, "easing");
         Objects.requireNonNull(out, "out");
-        if (frames == null || frames.length == 0) {
-            out.set(0.0F, 0.0F, 0.0F);
-            return;
+        if (frames.length == 0) {
+            throw new IllegalArgumentException("Keyframe track must not be empty");
         }
         Keyframe3f first = frames[0];
         if (tick <= first.tick()) {
@@ -89,9 +88,12 @@ public final class SceneInterpolation {
         }
         for (int i = 0; i < lastIdx; i++) {
             Keyframe3f a = frames[i], b = frames[i + 1];
+            int span = b.tick() - a.tick();
+            if (span <= 0) {
+                throw new IllegalArgumentException("Keyframe ticks must be strictly increasing: " + a.tick() + " -> " + b.tick());
+            }
             if (tick >= a.tick() && tick <= b.tick()) {
-                float span = Math.max(1, b.tick() - a.tick());
-                float k = easing.apply((tick - a.tick()) / span);
+                float k = easing.apply((tick - a.tick()) / (float) span);
                 out.set(a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k, a.z() + (b.z() - a.z()) * k);
                 return;
             }
@@ -130,7 +132,8 @@ public final class SceneInterpolation {
         private int blendInTicks;
 
         public void beginBlend(int ticks) {
-            this.blendInTicks = Math.max(0, ticks);
+            if (ticks < 0) throw new IllegalArgumentException("blend ticks must be >= 0: " + ticks);
+            this.blendInTicks = ticks;
         }
 
         /** Smoothly chases an active action's target offset and rotation (body yaw, pitch, head yaw). */

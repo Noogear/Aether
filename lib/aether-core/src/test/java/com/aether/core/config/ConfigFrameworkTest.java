@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -438,6 +439,39 @@ final class ConfigFrameworkTest {
         assertEquals(0, diag.errorCount(), diag::formatReport);
         assertEquals("single", WeightedPool.ofSingle(" Single ").pick(java.util.concurrent.ThreadLocalRandom.current()));
         assertTrue(WeightedPool.EMPTY.isEmpty());
+    }
+
+    @Test
+    void weightedPoolFailsFastOnInvalidMappingWeightAndDiagnosticsMergeReusesEntries() {
+        YamlSection badDoc = YamlLoader.parseString("bad-pool.yml", """
+                entries:
+                  - id: "idle_spin"
+                    weight: "bad"
+                """, YamlLoadOptions.DEFAULT, null);
+        YamlNode entriesNode = badDoc.asNode().child("entries");
+
+        // 1-arg throwing overload must fail fast instead of washing invalid weight to 1.0
+        ConfigDiagnostics.ValidationException ex = assertThrows(
+                ConfigDiagnostics.ValidationException.class,
+                () -> WeightedPool.parseNode(entriesNode)
+        );
+        assertTrue(ex.getMessage().contains("Expected finite number"), ex::getMessage);
+
+        // 2-arg diagnostics overload records error and does not add entry with fallback weight
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        WeightedPool parsed = WeightedPool.parseNode(entriesNode, diag);
+        assertTrue(diag.hasErrors(), diag::formatReport);
+        assertTrue(parsed.isEmpty());
+
+        // Non-null diagnostics contract fails fast on null
+        assertThrows(NullPointerException.class, () -> WeightedPool.parseNode(entriesNode, null));
+        assertThrows(NullPointerException.class, () -> WeightedPool.parseList(List.of("a"), null));
+
+        // ConfigDiagnostics#merge preserves exact Entry instances without re-allocation
+        ConfigDiagnostics merged = new ConfigDiagnostics();
+        merged.merge(diag);
+        assertEquals(diag.entries().size(), merged.entries().size());
+        assertSame(diag.entries().getFirst(), merged.entries().getFirst());
     }
 
     private static Supplier<InputStream> utf8(String text) {

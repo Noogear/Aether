@@ -47,8 +47,7 @@ final class SkyListMenus {
 
     private String label(Player p, String value) {
         if ("custom".equals(value)) return sky.text(p, "custom");
-        String rendered = sky.text(p, value);
-        return rendered.equals(value) ? value : rendered;
+        return sky.text(p, value);
     }
 
     List<Entry> gallery(Player p) {
@@ -221,15 +220,13 @@ final class SkyListMenus {
     }
 
     private Entry buildCoopEntry(Player p, IslandData data, UUID id) {
-        var grant = data.coops.get(id);
-        String role = grant == null ? "" : sky.roleName(p, grant.role());
+        String role = sky.roleName(p, data.coops.get(id).role());
         return head(id, sky.text(p, "menus.uncoop", role), c -> sky.commands.run(p, "uncoop", id.toString()));
     }
 
     private Entry buildMemberEntry(Player p, IslandData data, UUID id) {
-        var member = data.members.get(id);
         boolean protectedTarget = id.equals(p.getUniqueId()) || id.equals(data.owner);
-        String role = member == null ? "" : sky.roleName(p, member.role());
+        String role = sky.roleName(p, data.members.get(id).role());
         String lore = protectedTarget ? role : sky.text(p, "menus.roles", role);
         return head(id, lore, c -> onMemberClick(p, id, protectedTarget, c));
     }

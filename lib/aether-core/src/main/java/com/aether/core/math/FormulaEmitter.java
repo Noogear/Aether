@@ -353,7 +353,7 @@ final class FormulaEmitter {
     }
 
     private static void emitLazyRead(int idx, int[] cacheSlots, int maskSlot, CodeBuilder cb) {
-        if (idx >= cacheSlots.length || cacheSlots[idx] < 0) {
+        if (cacheSlots[idx] < 0) {
             cb.aload(1).loadConstant(idx).invokeinterface(CD_INT_TO_DOUBLE, "applyAsDouble", MTD_APPLY_DOUBLE);
             return;
         }

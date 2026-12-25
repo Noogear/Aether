@@ -17,7 +17,10 @@ public final class SqlRow {
     public String getString(int index) {
         try {
             String value = rs.getString(index);
-            return value != null ? value : "";
+            if (value == null) {
+                throw new IllegalStateException("Unexpected SQL NULL at column " + index + " (use nullableString)");
+            }
+            return value;
         } catch (SQLException ex) {
             throw new UncheckedSqlException(ex);
         }

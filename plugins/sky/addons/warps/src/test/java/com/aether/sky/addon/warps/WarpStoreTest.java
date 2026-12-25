@@ -42,7 +42,11 @@ final class WarpStoreTest {
                         case "refreshMapPois" -> null;
                         default -> throw new UnsupportedOperationException(method.getName());
                     });
-            try (WarpStore store = new WarpStore(null, sky, handle)) {
+            WarpStore.VisitSink noOpSink = new WarpStore.VisitSink() {
+                @Override public void enqueue(UUID id) {}
+                @Override public void close() {}
+            };
+            try (WarpStore store = new WarpStore(sky, handle, ignored -> {}, ignored -> noOpSink)) {
                 Island island = new Island(islandId, UUID.randomUUID(), "home",
                         new Island.Area(0, 0, 32, 3, 31, 80), "classic", false, 1);
                 IslandSpot spot = new IslandSpot("world", 0, 64, 0, 0, 0);

@@ -45,6 +45,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -87,9 +88,9 @@ public final class BiomesPlugin extends AetherPlugin {
             YamlCodec.STRING_LIST.optional("normal", List.of()),
             DimFilters::new);
     private static final YamlCodec<Config> CONFIG_CODEC = YamlCodec.record(
-            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("cost-per-chunk", 100L),
+            YamlCodec.longRange(0L, 1_000_000_000_000L).optional("cost-per-chunk", 100L),
             YamlCodec.STRING_LIST.optional("blacklist", List.of()),
-            YamlCodec.mapOf(YamlCodec.longRange(0L, Long.MAX_VALUE)).optional("prices", Map.of()),
+            YamlCodec.mapOf(YamlCodec.longRange(0L, 1_000_000_000_000L)).optional("prices", Map.of()),
             YamlCodec.mapOf(YamlCodec.STRING).optional("permissions", Map.of()),
             DIM_CODEC.optional("dimensions", new DimFilters(List.of(), List.of(), List.of())),
             (rate, blacklist, pricesMap, perms, dims) -> {
@@ -168,8 +169,7 @@ public final class BiomesPlugin extends AetherPlugin {
     }
 
     private static long safeCost(long rate, long chunks) {
-        if (rate == 0L || chunks == 0L) return 0L;
-        return rate > Long.MAX_VALUE / chunks ? Long.MAX_VALUE : rate * chunks;
+        return Math.multiplyExact(rate, chunks);
     }
 
     private void command(Player p, String args) {
@@ -185,8 +185,7 @@ public final class BiomesPlugin extends AetherPlugin {
         var world = pos.getWorld();
         int x = pos.getBlockX(), z = pos.getBlockZ();
         if (!island.sameIsland(sky.at(world.getUID(), x, z))) throw new SkyProblem("addons.biome-region");
-        var dim = sky.dimension(world);
-        if (dim == null) throw new SkyProblem("errors.world");
+        var dim = Objects.requireNonNull(sky.dimension(world));
         var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
         if (args.isEmpty()) {
             openPicker(p, island, registry, dim, "");
@@ -341,7 +340,6 @@ public final class BiomesPlugin extends AetherPlugin {
         }
 
         private boolean canEditWandAt(Player p, World world, int bx, int bz) {
-            if (sky.dimension(world) == null) return false;
             Island island = sky.at(world.getUID(), bx, bz);
             return island != null && sky.allowed(island.id(), p.getUniqueId(), CHANGE);
         }

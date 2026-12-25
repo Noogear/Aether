@@ -34,7 +34,10 @@ final class ShardTicker {
     private boolean pendingCompaction;
 
     ShardTicker(long tickIntervalNanos) {
-        this.tickIntervalNanos = Math.max(1_000_000L, tickIntervalNanos);
+        if (tickIntervalNanos < 1_000_000L) {
+            throw new IllegalArgumentException("tickIntervalNanos must be >= 1_000_000: " + tickIntervalNanos);
+        }
+        this.tickIntervalNanos = tickIntervalNanos;
         this.maxCatchupLagNanos = this.tickIntervalNanos * MAX_CATCHUP_MULTIPLIER;
     }
 

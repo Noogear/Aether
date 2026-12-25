@@ -137,29 +137,25 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     }
 
     void transfer(Island island, UUID actor, long amount, boolean deposit) {
-        String key = deposit ? "sky_bank:deposit" : "sky_bank:withdraw";
-        if (amount <= 0L || !island.sameIsland(sky.member(actor)) || !sky.allowed(island.id(), actor, key)) {
-            throw new SkyProblem("errors.stale");
-        }
+        if (amount <= 0L) throw new IllegalArgumentException("Transfer amount must be positive: " + amount);
         BankBooks.Member member = books.get(island.id(), actor);
-        BankBooks.Reservation res = reserveWithdrawal(member, amount, deposit);
+        if (deposit) {
+            execute(UUID.randomUUID(), actor, transferLegs(island, actor, amount, true), "deposit");
+            member.recordDeposit(amount);
+            if (amount >= cfg().notifyAbove()) {
+                sky.notifyPlayer(island.owner(), "addons.deposit-alert", sky.formatMoney(amount));
+            }
+            return;
+        }
+        BankBooks.Reservation res = member.reserve(amount);
+        if (res == null) throw new SkyProblem("addons.budget");
         try {
-            execute(UUID.randomUUID(), actor, transferLegs(island, actor, amount, deposit), deposit ? "deposit" : "withdraw");
+            execute(UUID.randomUUID(), actor, transferLegs(island, actor, amount, false), "withdraw");
         } catch (RuntimeException ex) {
-            if (!deposit) member.release(res);
+            member.release(res);
             throw ex;
         }
-        member.commit(res, deposit ? 0L : amount, deposit ? amount : -amount);
-        if (deposit && amount >= cfg().notifyAbove()) {
-            sky.notifyPlayer(island.owner(), "addons.deposit-alert", sky.formatMoney(amount));
-        }
-    }
-
-    private static BankBooks.Reservation reserveWithdrawal(BankBooks.Member member, long amount, boolean deposit) {
-        if (deposit) return new BankBooks.Reservation(0L, 0L);
-        BankBooks.Reservation res = member.reserve(amount);
-        if (res.amount() < 0L) throw new SkyProblem("addons.budget");
-        return res;
+        member.commitWithdrawal(res, amount, -amount);
     }
 
     private List<Leg> transferLegs(Island island, UUID actor, long amount, boolean deposit) {
@@ -171,7 +167,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     }
 
     void dividends(Island island, UUID actor, long amount, boolean weighted) {
-        if (!island.sameIsland(sky.member(actor)) || !island.owner().equals(actor)) throw new SkyProblem("errors.owner");
+        if (!island.owner().equals(actor)) throw new SkyProblem("errors.owner");
         List<UUID> eligible = new ArrayList<>();
         LongArrayList rawWeights = new LongArrayList();
         for (UUID member : sky.members(island.id()).stream().sorted().toList()) {
@@ -209,9 +205,9 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
                 if (funds(id) >= amount) {
                     var budget = books.get(id, actor);
                     var res = budget.reserve(amount);
-                    if (res.amount() >= 0L) {
+                    if (res != null) {
                         return new Decision.Allow(List.of(leg(AccountId.island(id), -amount), leg(AccountId.SYSTEM_SINK, amount)),
-                                () -> budget.commit(res, amount, 0L), () -> budget.release(res));
+                                () -> budget.commitWithdrawal(res, amount, 0L), () -> budget.release(res));
                     }
                 }
             }
@@ -250,7 +246,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
 
     boolean needsVipForSettle(Island island, long amount) {
         BankBooks.BankConfig c = cfg();
-        if (c.vipBonus() <= 0L || amount <= 0L) return false;
+        if (c.vipBonus() <= 0L) return false;
         long interest = computeInterest(amount, c);
         long baseCap = capacity(island, false);
         return interest > 0L && amount > baseCap - interest;
@@ -263,7 +259,6 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     }
 
     void settle(Island island, long day, long amount, boolean vip) {
-        if (amount <= 0L) return;
         BankBooks.BankConfig c = cfg();
         long interest = computeInterest(amount, c);
         long delta = Math.min(Math.max(0L, capacity(island, vip) - amount), interest)

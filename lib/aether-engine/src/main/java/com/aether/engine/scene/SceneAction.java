@@ -38,7 +38,12 @@ public sealed interface SceneAction permits
         public Swing {
             Objects.requireNonNull(hand, "hand");
             Objects.requireNonNull(style, "style");
-            durationTicks = Math.max(1, durationTicks);
+            if (hand != EquipmentSlot.HAND && hand != EquipmentSlot.OFF_HAND) {
+                throw new IllegalArgumentException("Swing hand must be HAND or OFF_HAND: " + hand);
+            }
+            if (durationTicks < 1) {
+                throw new IllegalArgumentException("durationTicks must be >= 1: " + durationTicks);
+            }
         }
     }
 

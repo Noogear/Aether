@@ -76,6 +76,15 @@ public sealed interface SceneSpec permits
             Objects.requireNonNull(scale, "scale");
             Objects.requireNonNull(rotation, "rotation");
             Objects.requireNonNull(billboard, "billboard");
+            if (!Float.isFinite(viewRange) || viewRange < 0.0F) {
+                throw new IllegalArgumentException("viewRange must be finite and >= 0: " + viewRange);
+            }
+            if (interpolationTicks < 0) {
+                throw new IllegalArgumentException("interpolationTicks must be >= 0: " + interpolationTicks);
+            }
+            if (posRotInterpolationTicks < 0) {
+                throw new IllegalArgumentException("posRotInterpolationTicks must be >= 0: " + posRotInterpolationTicks);
+            }
         }
 
         public DisplayTransform withTranslation(Vector3fc next) { return new DisplayTransform(localOffset, next, scale, rotation, billboard, viewRange, interpolationTicks, posRotInterpolationTicks); }

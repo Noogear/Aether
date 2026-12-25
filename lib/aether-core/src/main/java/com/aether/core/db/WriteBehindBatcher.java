@@ -48,8 +48,14 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
             Consumer<Throwable> errorHandler
     ) {
         this.io = Objects.requireNonNull(io, "io");
-        this.maxBatchSize = Math.max(1, maxBatchSize);
-        this.triggerThreshold = Math.max(1, triggerThreshold);
+        if (maxBatchSize < 1) {
+            throw new IllegalArgumentException("maxBatchSize must be >= 1: " + maxBatchSize);
+        }
+        if (triggerThreshold < 1) {
+            throw new IllegalArgumentException("triggerThreshold must be >= 1: " + triggerThreshold);
+        }
+        this.maxBatchSize = maxBatchSize;
+        this.triggerThreshold = triggerThreshold;
         this.capacity = Math.max(65536, Math.max(this.maxBatchSize, this.triggerThreshold));
         this.flusher = Objects.requireNonNull(flusher, "flusher");
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
@@ -80,7 +86,7 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
     }
 
     public int pendingEstimate() {
-        return Math.max(0, pendingCount.get());
+        return pendingCount.get();
     }
 
     /** Coalesces non-blocking housekeeping. Explicit flushes always await their commit. */
@@ -140,7 +146,7 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
             if (closed.get()) return;
             try {
                 io.execute(task);
-            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            } catch (java.util.concurrent.RejectedExecutionException | IllegalStateException rejected) {
                 if (!closed.get()) errorHandler.accept(rejected);
             }
         }).execute(() -> {

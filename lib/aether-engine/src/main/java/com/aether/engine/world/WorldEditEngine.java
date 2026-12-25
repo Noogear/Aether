@@ -150,7 +150,6 @@ public final class WorldEditEngine implements AutoCloseable {
             StructureRotation rotation, ChunkTemplate template, PasteOptions options
     ) {
         Objects.requireNonNull(template, "template");
-        Objects.requireNonNull(rotation, "rotation");
         Objects.requireNonNull(options, "options");
         BlockEditBatch batch = template.toEditBatch(anchorX, anchorY, anchorZ, rotation, options.skipAir());
         return applyBatch(world, batch, options);
@@ -426,23 +425,24 @@ public final class WorldEditEngine implements AutoCloseable {
                     if (options.notifyViewers()) broadcasts.add(scheduleBroadcast(world, level, relitPos));
                 },
                 totalRelit -> CompletableFuture.allOf(broadcasts.toArray(CompletableFuture[]::new))
-                        .whenComplete((ignored, err) -> result.complete(
-                                new EditResult(touched.size(), blocksTotal.get(), totalRelit, System.nanoTime() - startNanos, keys)
-                        ))
+                        .whenComplete((ignored, err) -> {
+                            if (err != null) {
+                                result.completeExceptionally(err);
+                                return;
+                            }
+                            result.complete(
+                                    new EditResult(touched.size(), blocksTotal.get(), totalRelit, System.nanoTime() - startNanos, keys)
+                            );
+                        })
         );
         return result;
     }
 
     private CompletableFuture<Void> scheduleBroadcast(World world, ServerLevel level, ChunkPos relitPos) {
-        CompletableFuture<Void> sent = new CompletableFuture<>();
-        scheduler.runAtChunk(world, relitPos.x(), relitPos.z(), () -> {
-            try {
-                LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(relitPos.x(), relitPos.z());
-                if (chunk != null) ChunkSectionWriter.broadcastFullChunk(level, chunk, packets);
-            } finally {
-                sent.complete(null);
-            }
+        return scheduler.supplyAtChunk(world, relitPos.x(), relitPos.z(), () -> {
+            LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(relitPos.x(), relitPos.z());
+            if (chunk != null) ChunkSectionWriter.broadcastFullChunk(level, chunk, packets);
+            return (Void) null;
         });
-        return sent;
     }
 }

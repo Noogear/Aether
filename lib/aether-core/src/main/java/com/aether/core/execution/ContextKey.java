@@ -3,8 +3,6 @@ package com.aether.core.execution;
 import com.aether.core.registry.AssetKey;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Objects;
-
 /**
  * Immutable typed key indexing directly into an {@link ExecutionContext} slot array.
  *
@@ -18,7 +16,7 @@ public final class ContextKey<T> {
 
     ContextKey(int slot, AssetKey id, @Nullable ChainResolver<T> chainResolver) {
         this.slot = slot;
-        this.id = Objects.requireNonNull(id, "id");
+        this.id = id;
         this.chainResolver = chainResolver;
     }
 

@@ -6,6 +6,7 @@ import com.aether.engine.ui.hud.HudArbitrator;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import org.jspecify.annotations.Nullable;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -23,6 +24,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -39,12 +41,8 @@ import java.util.concurrent.TimeUnit;
 public class TextConfigAndHudBenchmark {
 
     private Path tempDir = Path.of(".");
-    private MessageCatalog catalog = createDummyCatalog();
+    private @Nullable MessageCatalog catalog;
     private HudArbitrator hud = new HudArbitrator(3);
-
-    private static MessageCatalog createDummyCatalog() {
-        return MessageCatalog.builder("bench-init", Path.of("build/tmp/bench-init.yml")).build();
-    }
 
     @Setup(Level.Trial)
     public void setUp() throws IOException {
@@ -73,7 +71,7 @@ public class TextConfigAndHudBenchmark {
 
     @Benchmark
     public Component miniMessageCacheStaticHit() {
-        return catalog.render("shop.purchased");
+        return Objects.requireNonNull(catalog).render("shop.purchased");
     }
 
     @Benchmark

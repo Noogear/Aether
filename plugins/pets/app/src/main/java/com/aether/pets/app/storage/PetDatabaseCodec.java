@@ -210,7 +210,16 @@ public final class PetDatabaseCodec implements PlayerDataCodec<PetUserData> {
     }
 
     private static UserRow readUserRow(SqlRow row, PetMode fallbackMode) {
-        PetMode mode = PetMode.parse(row.getString(7));
+        String rawMode = row.getString(7);
+        PetMode mode;
+        if (rawMode.isEmpty()) {
+            mode = null;
+        } else {
+            mode = PetMode.parse(rawMode);
+            if (mode == null) {
+                throw new IllegalStateException("Corrupt persisted pet mode: '" + rawMode + "'");
+            }
+        }
         PetUserData.Preferences prefs = new PetUserData.Preferences(
                 row.getBoolean(3),
                 row.nullableString(4),

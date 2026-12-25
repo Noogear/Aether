@@ -15,6 +15,8 @@ import com.aether.pets.app.navigation.PetNavigator;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -30,6 +32,7 @@ import java.util.function.Consumer;
 
 /** Shard-owned navigation output, interpolation and scene movement thresholds. */
 final class PetMotion {
+    private static final Logger LOG = LoggerFactory.getLogger(PetMotion.class);
     final PetNavigator.NavStepResult navOut = new PetNavigator.NavStepResult();
     final SceneInterpolation.PoseSmoother smoother = new SceneInterpolation.PoseSmoother();
     private final PetSceneFactory.SpawnContext ctx;
@@ -241,6 +244,9 @@ final class PetMotion {
             return true;
         }, 5, TimeUnit.SECONDS)));
         return CompletableFuture.allOf(reads.toArray(CompletableFuture[]::new)).handle((ok, failure) -> {
+            if (failure != null) {
+                LOG.error("Pet diagnostics sampling failed", failure);
+            }
             Map<ActivePet, ActivePet.State> out = new LinkedHashMap<>();
             for (var pet : ordered) {
                 var state = results.get(pet);

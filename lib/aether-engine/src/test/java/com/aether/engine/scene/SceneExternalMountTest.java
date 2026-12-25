@@ -227,6 +227,7 @@ final class SceneExternalMountTest {
     }
 
     private static final class RecordingDelivery extends SceneDelivery {
+        private static final Object READY = new Object();
         record Event(UUID playerId, Packet<?> packet) {}
 
         final List<Event> events = new CopyOnWriteArrayList<>();
@@ -239,9 +240,9 @@ final class SceneExternalMountTest {
             return out;
         }
 
-        @Override boolean isReady(Player player, @Nullable Connection hinted) { return true; }
-        @Override void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) { events.add(new Event(player.getUniqueId(), packet)); }
-        @Override void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> batch) {
+        @Override @Nullable Object resolveReady(Player player, @Nullable Connection hinted) { return READY; }
+        @Override void sendSingle(Player player, Object readyConn, Packet<?> packet) { events.add(new Event(player.getUniqueId(), packet)); }
+        @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) {
             for (Packet<?> p : batch) events.add(new Event(player.getUniqueId(), p));
         }
         @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {

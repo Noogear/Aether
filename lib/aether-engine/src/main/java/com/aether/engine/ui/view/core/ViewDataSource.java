@@ -30,8 +30,8 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
             @Nullable Consumer<MenuClick> nativeClick
     ) {
         public Entry {
-            params = params != null ? params : TextParams.EMPTY;
-            customId = customId == null ? "" : customId;
+            Objects.requireNonNull(params, "params");
+            Objects.requireNonNull(customId, "customId");
         }
 
         public static Entry of(@Nullable ItemStack prototype, TextParams params) {
@@ -63,11 +63,11 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
         public static final PrevSnapshot EMPTY = new PrevSnapshot("", "", 1, Map.of(), Map.of());
 
         public PrevSnapshot {
-            menuId = menuId == null ? "" : menuId;
-            layoutId = layoutId == null ? "" : layoutId;
-            page = Math.max(1, page);
-            args = args == null || args.isEmpty() ? Map.of() : Map.copyOf(args);
-            vars = vars == null || vars.isEmpty() ? Map.of() : Map.copyOf(vars);
+            Objects.requireNonNull(menuId, "menuId");
+            Objects.requireNonNull(layoutId, "layoutId");
+            if (page < 1) throw new IllegalArgumentException("page must be >= 1: " + page);
+            args = Map.copyOf(Objects.requireNonNull(args, "args"));
+            vars = Map.copyOf(Objects.requireNonNull(vars, "vars"));
         }
 
         public boolean exists() { return !menuId.isEmpty(); }
@@ -75,7 +75,7 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
 
     /** Immutable query context passed to {@link ViewDataSource} loaders on every evaluation. */
     record Context(
-            @Nullable Player viewer,
+            Player viewer,
             String menuId,
             String layoutId,
             QueryFilterState filter,
@@ -84,16 +84,14 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
             PrevSnapshot previous
     ) {
         public Context {
-            menuId = menuId == null ? "" : menuId;
-            layoutId = layoutId == null ? "" : layoutId;
-            filter = Objects.requireNonNull(filter, "filter");
-            args = args == null || args.isEmpty() ? Map.of() : Map.copyOf(args);
-            vars = vars == null || vars.isEmpty() ? Map.of() : Map.copyOf(vars);
-            previous = previous != null ? previous : PrevSnapshot.EMPTY;
+            Objects.requireNonNull(viewer, "viewer");
+            Objects.requireNonNull(menuId, "menuId");
+            Objects.requireNonNull(layoutId, "layoutId");
+            Objects.requireNonNull(filter, "filter");
+            args = Map.copyOf(Objects.requireNonNull(args, "args"));
+            vars = Map.copyOf(Objects.requireNonNull(vars, "vars"));
+            Objects.requireNonNull(previous, "previous");
         }
-
-        public String arg(String key, String fallback) { return args.getOrDefault(key, fallback); }
-        public String var(String key, String fallback) { return vars.getOrDefault(key, fallback); }
     }
 
     /** Paginated slice returned by a {@link ViewDataSource}. */
@@ -102,8 +100,12 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
 
         public PageResult {
             entries = List.copyOf(Objects.requireNonNull(entries, "entries"));
-            filteredCount = Math.max(entries.size(), filteredCount);
-            totalCount = Math.max(filteredCount, totalCount);
+            if (filteredCount < entries.size()) {
+                throw new IllegalArgumentException("filteredCount " + filteredCount + " < entries size " + entries.size());
+            }
+            if (totalCount < filteredCount) {
+                throw new IllegalArgumentException("totalCount " + totalCount + " < filteredCount " + filteredCount);
+            }
         }
     }
 
@@ -130,7 +132,10 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
     /** Wraps an in-memory list provider with automatic offset/limit slicing. */
     static ViewDataSource sync(Function<Context, List<Entry>> loader) {
         Objects.requireNonNull(loader, "loader");
-        return new Sync((ctx, offset, limit) -> slice(loader.apply(ctx), -1, offset, limit));
+        return new Sync((ctx, offset, limit) -> {
+            List<Entry> all = loader.apply(ctx);
+            return slice(all, all.size(), offset, limit);
+        });
     }
 
     /** Wraps an unfiltered list provider with predicate filtering and automatic total/filtered counts. */
@@ -158,12 +163,13 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
     static ViewDataSource async(AsyncLoader loader) { return new Async(loader); }
 
     static PageResult slice(List<Entry> filtered, int totalCount, int offset, int limit) {
+        Objects.requireNonNull(filtered, "filtered");
         int count = filtered.size();
-        int total = totalCount >= 0 ? Math.max(totalCount, count) : count;
-        if (count == 0 || limit <= 0) return new PageResult(List.of(), count, total);
-        int start = Math.max(0, offset);
-        if (start >= count) return new PageResult(List.of(), count, total);
-        int end = Math.min(count, start + limit);
-        return new PageResult(filtered.subList(start, end), count, total);
+        if (totalCount < count) throw new IllegalArgumentException("totalCount " + totalCount + " < filtered size " + count);
+        if (offset < 0) throw new IllegalArgumentException("offset must be >= 0: " + offset);
+        if (limit < 0) throw new IllegalArgumentException("limit must be >= 0: " + limit);
+        if (count == 0 || limit == 0 || offset >= count) return new PageResult(List.of(), count, totalCount);
+        int end = Math.min(count, offset + limit);
+        return new PageResult(filtered.subList(offset, end), count, totalCount);
     }
 }

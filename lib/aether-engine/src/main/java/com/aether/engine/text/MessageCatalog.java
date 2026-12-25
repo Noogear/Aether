@@ -22,6 +22,8 @@ import net.kyori.adventure.translation.TranslationStore;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.nio.file.Path;
@@ -33,6 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -46,6 +49,7 @@ import java.util.function.Supplier;
 @ThreadSafe
 public final class MessageCatalog implements Reloadable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(MessageCatalog.class);
     private static final MiniMessage MINI = MiniMessage.miniMessage();
 
     private record Snapshot(
@@ -94,6 +98,7 @@ public final class MessageCatalog implements Reloadable {
 
     private final ConfigHandle<Snapshot> handle;
     private final AtomicReference<@Nullable GlobalBinding> globalBinding = new AtomicReference<>();
+    private final Set<String> warnedMissingKeys = ConcurrentHashMap.newKeySet();
 
     private MessageCatalog(Builder b) {
         String prefix = b.prefixKey;
@@ -129,17 +134,16 @@ public final class MessageCatalog implements Reloadable {
 
     /** Returns a precompiled single-line message without formatting, or its key when absent. */
     public String plain(String key) {
-        return handle.get().plain().getOrDefault(key, key);
+        String value = handle.get().plain().get(key);
+        if (value != null) return value;
+        warnMissing(key);
+        return key;
     }
 
     /** O(1) pre-rendered static component lookup (zero MiniMessage parsing on hot paths). */
     @HotPath
     public Component render(String key) {
-        Snapshot snap = handle.get();
-        CompiledRichText rich = snap.templates().get(key);
-        if (rich != null) return rich.staticComponent();
-        List<Component> list = snap.staticListCache().get(key);
-        return list != null ? Component.join(JoinConfiguration.newlines(), list) : Component.text(key);
+        return renderStatic(handle.get(), key);
     }
 
     /** Renders a dynamic template with native Adventure {@link TagResolver} arguments plus pre-baked {@code <prefix>}. */
@@ -150,7 +154,10 @@ public final class MessageCatalog implements Reloadable {
         CompiledRichText rich = snap.templates().get(key);
         if (rich != null) return rich.render(resolvers);
         List<CompiledRichText> lines = snap.listTemplates().get(key);
-        if (lines == null) return Component.text(key);
+        if (lines == null) {
+            warnMissing(key);
+            return Component.text(key);
+        }
         return joinRenderedLines(lines, resolvers);
     }
 
@@ -167,10 +174,28 @@ public final class MessageCatalog implements Reloadable {
         CompiledRichText rich = snap.templates().get(key);
         if (rich != null) return rich.render(placeholders, primary, viewer, resolvers);
         List<CompiledRichText> lines = snap.listTemplates().get(key);
-        if (lines == null) return Component.text(key);
-        if (placeholders == null) return resolvers.length == 0 ? render(key) : joinRenderedLines(lines, resolvers);
+        if (lines == null) {
+            warnMissing(key);
+            return Component.text(key);
+        }
+        if (placeholders == null) return resolvers.length == 0 ? renderStatic(snap, key) : joinRenderedLines(lines, resolvers);
         List<Component> rendered = CompiledRichText.renderLines(lines, placeholders, primary, viewer, null, resolvers);
         return Component.join(JoinConfiguration.newlines(), rendered);
+    }
+
+    private Component renderStatic(Snapshot snap, String key) {
+        CompiledRichText rich = snap.templates().get(key);
+        if (rich != null) return rich.staticComponent();
+        List<Component> list = snap.staticListCache().get(key);
+        if (list != null) return Component.join(JoinConfiguration.newlines(), list);
+        warnMissing(key);
+        return Component.text(key);
+    }
+
+    private void warnMissing(String key) {
+        if (warnedMissingKeys.add(key)) {
+            LOG.warn("Missing message key '{}' in catalog '{}'", key, handle.reloadName());
+        }
     }
 
     private static Component joinRenderedLines(List<CompiledRichText> lines, TagResolver... resolvers) {
@@ -191,17 +216,28 @@ public final class MessageCatalog implements Reloadable {
     @HotPath
     public List<Component> renderList(String key) {
         List<Component> cached = handle.get().staticListCache().get(key);
-        return cached != null ? cached : List.of();
+        if (cached != null) return cached;
+        warnMissing(key);
+        return List.of();
     }
 
     /** Renders a multi-line YAML list with dynamic {@link TagResolver} arguments plus pre-baked {@code <prefix>}. */
     public List<Component> renderList(String key, TagResolver... resolvers) {
         if (resolvers.length == 0) return renderList(key);
         List<CompiledRichText> lines = handle.get().listTemplates().get(key);
-        if (lines == null || lines.isEmpty()) return List.of();
+        if (lines == null) {
+            warnMissing(key);
+            return List.of();
+        }
+        if (lines.isEmpty()) return List.of();
         List<Component> out = new ArrayList<>(lines.size());
         for (int i = 0, n = lines.size(); i < n; i++) out.add(lines.get(i).render(resolvers));
         return List.copyOf(out);
+    }
+
+    /** Renders a multi-line YAML list with structured {@link TextParams} and {@link TagResolver}s. */
+    public List<Component> renderList(String key, @Nullable TextParams params, TagResolver... resolvers) {
+        return renderList(key, null, null, null, params, resolvers);
     }
 
     /**
@@ -229,7 +265,10 @@ public final class MessageCatalog implements Reloadable {
     ) {
         if (placeholders == null && params == null) return renderList(key, resolvers);
         List<CompiledRichText> lines = handle.get().listTemplates().get(key);
-        if (lines == null || lines.isEmpty()) return List.of();
+        if (lines == null) {
+            warnMissing(key);
+            return List.of();
+        }
         return CompiledRichText.renderLines(lines, placeholders, primary, viewer, params, resolvers);
     }
 

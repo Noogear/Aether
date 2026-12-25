@@ -19,8 +19,8 @@ import java.util.function.BiFunction;
 
 /**
  * Compiled, immutable-routing placeholder namespace for an Aether plugin with O(1) exact routes,
- * longest-prefix routes, relational routes, fallback resolver, and directly pinnable {@link Route}
- * handles. Evaluates live domain memory directly with zero redundant cache layer (zero staleness).
+ * longest-prefix routes, relational routes, fallback resolver, and directly pinnable
+ * {@link ValueResolver}/{@link RelationalValueResolver} handles. Evaluates live domain memory directly.
  */
 @ThreadSafe
 public final class CompiledNamespace {
@@ -34,18 +34,13 @@ public final class CompiledNamespace {
     /** Resolver for a relational placeholder route comparing two online players. */
     @FunctionalInterface public interface RelationalValueResolver { @Nullable String resolve(Player first, Player second); }
 
-    /** Direct-invoke compiled route handle pinned inside {@link CompiledPlaceholderTemplate.CompiledToken}. */
-    interface Route {
-        @Nullable String invoke(@Nullable OfflinePlayer player, @Nullable Player viewer, String rawParams);
-    }
-
     private record PrefixRoute(String prefix, ParamValueResolver resolver) {}
 
     private final String namespace;
     private final String author;
     private final String version;
-    private final Map<String, Route> exactRoutes;
-    private final Map<String, Route> relationalRoutes;
+    private final Map<String, ValueResolver> exactRoutes;
+    private final Map<String, RelationalValueResolver> relationalRoutes;
     private final PrefixRoute[] prefixRoutes;
     private final @Nullable BiFunction<@Nullable OfflinePlayer, String, @Nullable String> fallbackResolver;
     private final List<String> documentedPlaceholders;
@@ -57,26 +52,19 @@ public final class CompiledNamespace {
         this.fallbackResolver = b.fallbackResolver;
         Set<String> docs = new LinkedHashSet<>();
 
-        Map<String, Route> exactMap = new HashMap<>(b.exactDefs.size());
-        for (var entry : b.exactDefs.entrySet()) {
-            ValueResolver r = entry.getValue();
-            exactMap.put(entry.getKey(), (player, viewer, ignored) -> r.resolve(player));
-            docs.add("%" + namespace + "_" + entry.getKey() + "%");
+        for (String key : b.exactDefs.keySet()) {
+            docs.add("%" + namespace + "_" + key + "%");
         }
-        Map<String, Route> relMap = new HashMap<>(b.relDefs.size());
-        for (var entry : b.relDefs.entrySet()) {
-            RelationalValueResolver r = entry.getValue();
-            relMap.put(entry.getKey(), (player, viewer, ignored) ->
-                    (player instanceof Player p && viewer != null) ? r.resolve(p, viewer) : null);
-            docs.add("%rel_" + namespace + "_" + entry.getKey() + "%");
+        for (String key : b.relDefs.keySet()) {
+            docs.add("%rel_" + namespace + "_" + key + "%");
         }
         List<PrefixRoute> sorted = new ArrayList<>(b.prefixDefs);
         sorted.sort(Comparator.comparingInt((PrefixRoute p) -> p.prefix().length()).reversed()
                 .thenComparing(PrefixRoute::prefix));
         for (PrefixRoute p : sorted) docs.add("%" + namespace + "_" + p.prefix() + "<arg>%");
 
-        this.exactRoutes = Map.copyOf(exactMap);
-        this.relationalRoutes = Map.copyOf(relMap);
+        this.exactRoutes = Map.copyOf(b.exactDefs);
+        this.relationalRoutes = Map.copyOf(b.relDefs);
         this.prefixRoutes = sorted.toArray(PrefixRoute[]::new);
         this.documentedPlaceholders = List.copyOf(docs);
     }
@@ -92,8 +80,8 @@ public final class CompiledNamespace {
     @HotPath
     public @Nullable String resolve(@Nullable OfflinePlayer player, String params) {
         String norm = fastLower(params);
-        Route exact = exactRoutes.get(norm);
-        if (exact != null) return exact.invoke(player, null, norm);
+        ValueResolver exact = exactRoutes.get(norm);
+        if (exact != null) return exact.resolve(player);
         for (int i = 0; i < prefixRoutes.length; i++) {
             PrefixRoute p = prefixRoutes[i];
             if (norm.startsWith(p.prefix())) return p.resolver().resolve(player, norm.substring(p.prefix().length()));
@@ -104,24 +92,28 @@ public final class CompiledNamespace {
     /** Resolves {@code %rel_<namespace>_<params>%} via O(1) relational route. */
     @HotPath
     public @Nullable String resolveRelational(Player first, Player second, String params) {
-        Route slot = relationalRoutes.get(fastLower(params));
-        return slot != null ? slot.invoke(first, second, params) : null;
+        RelationalValueResolver slot = relationalRoutes.get(fastLower(params));
+        return slot != null ? slot.resolve(first, second) : null;
     }
 
-    /** Looks up a direct pinnable {@link Route} for static params (zero map lookup on subsequent hot calls). */
-    @Nullable Route lookupStaticRoute(String params, boolean relational) {
+    /** Looks up a direct pinnable single-subject route for static params. */
+    @Nullable ValueResolver lookupStaticRoute(String params) {
         String norm = fastLower(params);
-        if (relational) return relationalRoutes.get(norm);
-        Route exact = exactRoutes.get(norm);
+        ValueResolver exact = exactRoutes.get(norm);
         if (exact != null) return exact;
         for (int i = 0; i < prefixRoutes.length; i++) {
             PrefixRoute p = prefixRoutes[i];
             if (norm.startsWith(p.prefix())) {
                 String suffix = norm.substring(p.prefix().length());
-                return (player, viewer, ignored) -> p.resolver().resolve(player, suffix);
+                return player -> p.resolver().resolve(player, suffix);
             }
         }
         return null;
+    }
+
+    /** Looks up a direct pinnable relational route for static params. */
+    @Nullable RelationalValueResolver lookupRelationalRoute(String params) {
+        return relationalRoutes.get(fastLower(params));
     }
 
     static String fastLower(String input) {

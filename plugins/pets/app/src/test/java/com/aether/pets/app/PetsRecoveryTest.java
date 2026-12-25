@@ -111,7 +111,7 @@ final class PetsRecoveryTest {
             var fewer = worn.withoutEquipmentForPet("wolf");
             assertTrue(codec.commitEquipment(worn, fewer, null, null).get().isEmpty());
             assertEquals("gold", fewer.equipmentForPet("wolf:red", "helmet"));
-            assertTrue(ledger.pending(uid, null).get().isEmpty());
+            assertTrue(ledger.readyForOwner(uid).get().isEmpty());
             // Same-slot replacement with identical bytes must refund old item and consume new withdrawal
             var replacement = ledger.reserve(uid, key.pet(), key.name(), "gold").get();
             var replacedRights = codec.commitEquipment(fewer, fewer, key, replacement).get();
@@ -119,7 +119,7 @@ final class PetsRecoveryTest {
             assertTrue(ledger.transition(replacedRights.getFirst().id(), State.READY, State.GIVING, "alice").get());
             assertTrue(ledger.transition(replacedRights.getFirst().id(), State.GIVING, State.DONE, "alice").get());
             var rights = codec.commitEquipment(fewer, initial, null, null).get();
-            assertEquals(rights, ledger.pending(uid, null).get());
+            assertEquals(rights, ledger.readyForOwner(uid).get());
             assertEquals(1, rights.size());
             returning = rights.getFirst().id();
             assertTrue(ledger.transition(returning, State.READY, State.GIVING, "alice").get());
@@ -137,16 +137,16 @@ final class PetsRecoveryTest {
             var codec = new PetDatabaseCodec(pool, () -> cfg.core().settings());
             codec.migrate();
             var ledger = codec.ledger();
-            assertTrue(ledger.pending(uid, null).get().isEmpty());
-            assertEquals(2, ledger.pending(null, null).get().size());
+            assertTrue(ledger.readyForOwner(uid).get().isEmpty());
+            assertEquals(2, ledger.page(1).get().size());
             assertTrue(ledger.transition(returning, State.FROZEN, State.DONE, "Bob").get());
             assertTrue(ledger.transition(interrupted, State.FROZEN, State.READY, "Alice").get());
             assertFalse(ledger.transition(interrupted, State.FROZEN, State.READY, "Bob").get());
-            assertEquals(1, ledger.pending(uid, null).get().size());
+            assertEquals(1, ledger.readyForOwner(uid).get().size());
             assertTrue(ledger.transition(interrupted, State.READY, State.GIVING, "Steve").get());
             assertTrue(ledger.transition(interrupted, State.GIVING, State.DONE, "Steve").get());
-            assertTrue(ledger.pending(null, interrupted).get().getFirst().review().contains("Alice"));
-            assertTrue(ledger.pending(uid, null).get().isEmpty());
+            assertTrue(ledger.findById(interrupted).get().review().contains("Alice"));
+            assertTrue(ledger.readyForOwner(uid).get().isEmpty());
         }
         verifyTables(db, cfg, uid, interrupted);
     }
@@ -170,7 +170,7 @@ final class PetsRecoveryTest {
             var codec = new PetDatabaseCodec(pool, () -> cfg.core().settings());
             codec.migrate();
             var transfers = codec.ledger();
-            assertTrue(transfers.pending(null, known).get().isEmpty());
+            org.junit.jupiter.api.Assertions.assertNull(transfers.findById(known).get());
             org.junit.jupiter.api.Assertions.assertNull(codec.load(owner));
             var slot = new Slot("wolf", "helmet");
             var user = codec.createDefault(owner, "Eve").withSelectedPet("wolf");
@@ -184,7 +184,7 @@ final class PetsRecoveryTest {
             cancelled.cancel(false);
             var guarded = transfers.guard(id, transfers.inventory(id, State.TAKING, owner, cancelled));
             assertThrows(java.util.concurrent.ExecutionException.class, guarded::get);
-            assertEquals(State.VOID, transfers.pending(null, id).get().getFirst().state());
+            assertEquals(State.VOID, transfers.findById(id).get().state());
             for (int i = 0; i < 51; i++) transfers.reserve(owner, slot.pet(), slot.name(), "gold").get();
             var first = transfers.page(1).get();
             var second = transfers.page(2).get();

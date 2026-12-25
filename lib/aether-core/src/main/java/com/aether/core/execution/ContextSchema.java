@@ -18,7 +18,7 @@ public final class ContextSchema {
     public static final ContextSchema EMPTY = new ContextSchema(0, Map.of());
 
     /** Pre-bound slot index and chain resolver for a dotted parameter namespace. */
-    record NamespaceBinding(int slot, @Nullable ChainResolver<?> resolver) {}
+    record NamespaceBinding(int slot, ChainResolver<?> resolver) {}
 
     private final int slotCount;
     private final Map<String, NamespaceBinding> byNamespace;
@@ -55,8 +55,9 @@ public final class ContextSchema {
             return new ContextKey<>(nextSlot++, AssetKey.parse(id), null);
         }
 
-        public <T> ContextKey<T> register(String namespace, String id, @Nullable ChainResolver<T> resolver) {
+        public <T> ContextKey<T> register(String namespace, String id, ChainResolver<T> resolver) {
             validateNamespace(namespace);
+            Objects.requireNonNull(resolver, "resolver");
             ContextKey<T> key = new ContextKey<>(nextSlot++, AssetKey.parse(id), resolver);
             byNamespace.put(namespace, new NamespaceBinding(key.slot, resolver));
             return key;
@@ -67,6 +68,9 @@ public final class ContextSchema {
             validateNamespace(namespace);
             Objects.requireNonNull(existingKey, "existingKey");
             Objects.requireNonNull(resolver, "resolver");
+            if (existingKey.slot >= nextSlot) {
+                throw new IllegalArgumentException("ContextKey does not belong to this schema builder: " + existingKey.id);
+            }
             byNamespace.put(namespace, new NamespaceBinding(existingKey.slot, resolver));
             return this;
         }

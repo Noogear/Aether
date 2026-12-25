@@ -62,7 +62,7 @@ public final class CoopExpirations {
 
     public synchronized List<Grant> logout(UUID player) {
         var grants = byPlayer.get(player);
-        if (grants == null || grants.isEmpty()) return List.of();
+        if (grants == null) return List.of();
         List<Grant> result = new ArrayList<>();
         for (Entry entry : grants.values()) {
             if (entry.grant.untilLogout()) result.add(entry.grant);

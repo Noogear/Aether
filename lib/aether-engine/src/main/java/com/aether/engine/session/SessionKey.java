@@ -3,7 +3,6 @@ package com.aether.engine.session;
 import com.aether.core.registry.AssetKey;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -28,7 +27,7 @@ public final class SessionKey<T> {
             boolean resetOnWorldSwitch
     ) {
         this.slot = slot;
-        this.id = Objects.requireNonNull(id, "id");
+        this.id = id;
         this.initializer = initializer;
         this.onDetach = onDetach;
         this.resetOnWorldSwitch = resetOnWorldSwitch;

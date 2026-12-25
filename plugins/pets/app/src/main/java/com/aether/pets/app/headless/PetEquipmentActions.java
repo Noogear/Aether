@@ -38,12 +38,13 @@ public final class PetEquipmentActions {
     private final ItemTransferLedger ledger;
     private final Set<UUID> busy = ConcurrentHashMap.newKeySet();
 
-    private record ReplaceSpec(
-            @Nullable Slot targetSlot,
-            String affectedPetId,
-            @Nullable Slot takeSlot,
-            @Nullable ItemStack copy
-    ) {}
+    private sealed interface ReplaceSpec permits ReplaceSpec.Equip, ReplaceSpec.Clear {
+        @Nullable Slot targetSlot();
+        String affectedPetId();
+
+        record Equip(Slot targetSlot, String affectedPetId, boolean physical, ItemStack copy) implements ReplaceSpec {}
+        record Clear(@Nullable Slot targetSlot, String affectedPetId) implements ReplaceSpec {}
+    }
 
     public PetEquipmentActions(PetManagerImpl manager, PetDatabaseCodec storage) {
         this.storage = storage;
@@ -91,7 +92,7 @@ public final class PetEquipmentActions {
                 && target.getGameMode() != GameMode.CREATIVE && consumeFromMainHand;
         Slot key = new Slot(petId, slotKey);
         var next = data.replace(key, new Equipment(encoded, physical, copy.getType().name()));
-        return replace(feedback, target, data, next, new ReplaceSpec(key, petId, physical ? key : null, copy), silent);
+        return replace(feedback, target, data, next, new ReplaceSpec.Equip(key, petId, physical, copy), silent);
     }
 
     public static boolean validSlot(@Nullable EquipmentSlot requested, @Nullable EquipmentSlot resolved) {
@@ -115,7 +116,7 @@ public final class PetEquipmentActions {
             send(feedback, silent, "pet.equip-unsupported");
             return false;
         }
-        return replace(feedback, target, data, next, new ReplaceSpec(targetSlot, id, null, null), silent);
+        return replace(feedback, target, data, next, new ReplaceSpec.Clear(targetSlot, id), silent);
     }
 
     private boolean replace(
@@ -128,11 +129,13 @@ public final class PetEquipmentActions {
             return false;
         }
         try {
-            CompletableFuture<List<ItemTransferLedger.Ticket>> write = spec.takeSlot() == null
-                    ? storage.commitEquipment(before, after, spec.targetSlot(), null)
-                    : withdraw(target, before, spec.takeSlot(), java.util.Objects.requireNonNull(spec.copy()),
-                            after.customEquipment().get(spec.takeSlot()).bytes(), null)
-                            .thenCompose(id -> ledger.guard(id, storage.commitEquipment(before, after, spec.targetSlot(), id)));
+            CompletableFuture<List<ItemTransferLedger.Ticket>> write = switch (spec) {
+                case ReplaceSpec.Equip eq when eq.physical() -> withdraw(
+                        target, before, eq.targetSlot(), eq.copy(), after.customEquipment().get(eq.targetSlot()).bytes(), null
+                ).thenCompose(id -> ledger.guard(id, storage.commitEquipment(before, after, eq.targetSlot(), id)));
+                case ReplaceSpec.Equip eq -> storage.commitEquipment(before, after, eq.targetSlot(), null);
+                case ReplaceSpec.Clear clr -> storage.commitEquipment(before, after, clr.targetSlot(), null);
+            };
             write.exceptionallyCompose(error -> rollbackEquipment(uid, target, spec.affectedPetId(), error))
                     .thenCompose(tickets -> announceAndDeliver(sender, target, after, spec, tickets, silent))
                     .whenComplete((v, error) -> {
@@ -163,13 +166,16 @@ public final class PetEquipmentActions {
         publish(after.uuid(), after.customEquipment());
         return manager.plugin().scheduler().supplyOnEntity(target, () -> {
             manager.refreshEquipment(target, spec.affectedPetId());
-            manager.equipmentController().feedback(target, spec.copy() == null);
-            if (spec.copy() == null) {
-                send(sender, silent, "pet.equip-cleared");
-            } else {
-                String slotKey = spec.targetSlot() != null ? spec.targetSlot().name() : "";
-                send(sender, silent, "pet.equipped", TextTags.of("item", spec.copy().getType().name(),
-                        "slot", localizedSlot(slotKey)));
+            switch (spec) {
+                case ReplaceSpec.Clear ignored -> {
+                    manager.equipmentController().feedback(target, true);
+                    send(sender, silent, "pet.equip-cleared");
+                }
+                case ReplaceSpec.Equip eq -> {
+                    manager.equipmentController().feedback(target, false);
+                    send(sender, silent, "pet.equipped", TextTags.of("item", eq.copy().getType().name(),
+                            "slot", localizedSlot(eq.targetSlot().name())));
+                }
             }
             return tickets;
         }).thenCompose(ready -> deliverAll(target, ready).thenAccept(delivered -> {
@@ -203,7 +209,7 @@ public final class PetEquipmentActions {
         UUID uid = target.getUniqueId();
         if (!busy.add(uid)) return 0;
         try {
-            ledger.pending(uid, null).thenCompose(tickets -> deliverAll(target, tickets)).whenComplete((count, error) -> {
+            ledger.readyForOwner(uid).thenCompose(tickets -> deliverAll(target, tickets)).whenComplete((count, error) -> {
                 busy.remove(uid);
                 if (error != null) report(target, error);
                 else send(target, silent, "pet.claimed", TextTags.of("count", count.toString()));
@@ -231,7 +237,6 @@ public final class PetEquipmentActions {
                     manager.plugin().scheduler().supplyOnEntity(player, () -> {
                         if (!player.isOnline()) return false;
                         ItemStack item = manager.equipmentController().decodeItem(ticket.payload());
-                        if (item == null) throw new IllegalStateException("Undecodable item " + ticket.id());
                         return InventoryOps.insertAmount(player.getInventory(), item, 1) == 0;
                     })).thenCompose(ok -> ledger.transition(ticket.id(), ItemTransferLedger.State.GIVING,
                             ok ? ItemTransferLedger.State.DONE : ItemTransferLedger.State.READY, actor)
@@ -263,6 +268,8 @@ public final class PetEquipmentActions {
             }
             return 1;
         } catch (IllegalArgumentException invalid) {
+            PetCommandSupport.feedback(manager, sender, () ->
+                    sender.sendMessage("Invalid transfer audit arguments: " + invalid.getMessage()));
             return 0;
         }
     }
@@ -326,7 +333,14 @@ public final class PetEquipmentActions {
             String encoded = manager.equipmentController().encodeItem(copy);
             withdraw(player, data, slot, copy, encoded, pet)
                     .thenCompose(id -> ledger.guard(id, pet.playAction(action)
-                            .handle((result, error) -> result == PetAction.Result.STARTED)
+                            .handle((result, error) -> {
+                                if (error != null) {
+                                    manager.plugin().getSLF4JLogger().error(
+                                            "Pet feed action '{}' failed for {}; refunding item {}", action, uid, id, error);
+                                    return false;
+                                }
+                                return result == PetAction.Result.STARTED;
+                            })
                             .thenCompose(started -> ledger.transition(id, ItemTransferLedger.State.TAKING,
                                     started ? ItemTransferLedger.State.DONE : ItemTransferLedger.State.READY, uid.toString())
                                     .thenCompose(changed -> {
@@ -350,16 +364,21 @@ public final class PetEquipmentActions {
     }
 
     private void detail(CommandSender sender, UUID id) {
-        ledger.pending(null, id).whenComplete((tickets, error) -> {
+        ledger.findById(id).whenComplete((ticket, error) -> {
             if (error != null) report(sender, error);
             else PetCommandSupport.feedback(manager, sender, () -> {
-                if (tickets.isEmpty()) {
+                if (ticket == null) {
                     sender.sendMessage("Unknown transfer " + id);
                     return;
                 }
-                var ticket = tickets.getFirst();
-                var item = manager.equipmentController().decodeItem(ticket.payload());
-                sender.sendMessage(ticket.summary() + " " + (item == null ? "[unreadable]" : item.toString()));
+                String itemSummary;
+                try {
+                    itemSummary = manager.equipmentController().decodeItem(ticket.payload()).toString();
+                } catch (RuntimeException invalid) {
+                    manager.plugin().getSLF4JLogger().error("Corrupt equipment payload in transfer {}", id, invalid);
+                    itemSummary = "[unreadable: " + invalid.getMessage() + "]";
+                }
+                sender.sendMessage(ticket.summary() + " " + itemSummary);
             });
         });
     }

@@ -50,9 +50,10 @@ final class HudPlayerState {
     private static final class BossLayer {
         final Key key;
         HudArbitrator.BossBarSpec spec;
-        boolean persistent, visible;
+        boolean persistent;
         long expiresAtNanos, seq;
         @Nullable BossBar liveBar;
+        @Nullable BossBar activeBar;
         @Nullable Component appliedTitle;
         float appliedProgress = Float.NaN;
         @Nullable Color appliedColor;
@@ -107,33 +108,33 @@ final class HudPlayerState {
             layer.expiresAtNanos = expiry;
             layer.seq = seq;
         }
-        enqueueDiff(reconcileBossBars(now, maxVisible, null));
+        enqueueDiff(reconcileBossBars(maxVisible, evictExpiredBossBars(now, null)));
     }
 
     synchronized void clearBossBar(Key key, long now, int maxVisible) {
         BossLayer removed = bossLayers.remove(key);
         if (removed == null) return;
-        List<BossBar> toHide = (removed.visible && removed.liveBar != null) ? new ArrayList<>(List.of(removed.liveBar)) : null;
-        enqueueDiff(reconcileBossBars(now, maxVisible, toHide));
+        List<BossBar> toHide = removed.activeBar != null ? appendHide(null, removed.activeBar) : null;
+        enqueueDiff(reconcileBossBars(maxVisible, evictExpiredBossBars(now, toHide)));
     }
 
     synchronized void tick(long now, int maxVisible) {
         Component action = computeActionBar(now);
-        List<BossBar> expiredHides = evictExpiredBossBars(now);
-        if (expiredHides.isEmpty()) {
+        List<BossBar> expiredHides = evictExpiredBossBars(now, null);
+        if (expiredHides == null) {
             enqueueAction(action);
             return;
         }
-        HudDiff bossDiff = reconcileBossBars(now, maxVisible, expiredHides);
+        HudDiff bossDiff = reconcileBossBars(maxVisible, expiredHides);
         enqueueDiff(new HudDiff(action, bossDiff.barsToHide(), bossDiff.barsToApply()));
     }
 
     synchronized void clearAllAndQueueHides() {
         List<BossBar> toHide = null;
         for (BossLayer layer : bossLayers.values()) {
-            if (layer.visible && layer.liveBar != null) {
+            if (layer.activeBar != null) {
                 if (toHide == null) toHide = new ArrayList<>(bossLayers.size());
-                toHide.add(layer.liveBar);
+                toHide.add(layer.activeBar);
             }
         }
         bossLayers.clear();
@@ -219,25 +220,23 @@ final class HudPlayerState {
         return best;
     }
 
-    private List<BossBar> evictExpiredBossBars(long now) {
-        if (bossLayers.isEmpty()) return List.of();
-        List<BossBar> toHide = null;
+    private @Nullable List<BossBar> evictExpiredBossBars(long now, @Nullable List<BossBar> hides) {
+        if (bossLayers.isEmpty()) return hides;
         var it = bossLayers.values().iterator();
         while (it.hasNext()) {
             BossLayer layer = it.next();
             if (layer.isExpired(now)) {
-                if (layer.visible && layer.liveBar != null) {
-                    if (toHide == null) toHide = new ArrayList<>(2);
-                    toHide.add(layer.liveBar);
+                if (layer.activeBar != null) {
+                    hides = appendHide(hides, layer.activeBar);
                 }
                 it.remove();
             }
         }
-        return toHide == null ? List.of() : toHide;
+        return hides;
     }
 
-    private HudDiff reconcileBossBars(long now, int maxVisible, @Nullable List<BossBar> initialHides) {
-        List<BossBar> hides = mergeHides(initialHides, evictExpiredBossBars(now));
+    private HudDiff reconcileBossBars(int maxVisible, @Nullable List<BossBar> initialHides) {
+        List<BossBar> hides = initialHides;
         List<BossLayer> ranked = new ArrayList<>(bossLayers.values());
         ranked.sort(BOSS_ORDER);
         List<BossUpdate> updates = null;
@@ -245,20 +244,13 @@ final class HudPlayerState {
             BossLayer layer = ranked.get(i);
             if (i < maxVisible) {
                 updates = appendVisibleUpdate(updates, prepareVisible(layer), Math.min(maxVisible, n));
-            } else if (layer.visible && layer.liveBar != null) {
-                layer.visible = false;
-                hides = appendHide(hides, layer.liveBar);
+            } else if (layer.activeBar != null) {
+                hides = appendHide(hides, layer.activeBar);
+                layer.activeBar = null;
             }
         }
         if (hides == null && updates == null) return HudDiff.EMPTY;
         return new HudDiff(null, hides == null ? List.of() : hides, updates == null ? List.of() : updates);
-    }
-
-    private static @Nullable List<BossBar> mergeHides(@Nullable List<BossBar> base, List<BossBar> extra) {
-        if (extra.isEmpty()) return base;
-        List<BossBar> out = base != null ? base : new ArrayList<>(extra.size());
-        out.addAll(extra);
-        return out;
     }
 
     private static List<BossBar> appendHide(@Nullable List<BossBar> hides, BossBar bar) {
@@ -276,23 +268,25 @@ final class HudPlayerState {
 
     private @Nullable BossUpdate prepareVisible(BossLayer layer) {
         HudArbitrator.BossBarSpec s = layer.spec;
-        boolean newlyShown = !layer.visible;
+        boolean newlyShown = layer.activeBar == null;
         if (layer.liveBar == null) {
-            layer.liveBar = BossBar.bossBar(s.title(), s.progress(), s.color(), s.overlay());
-            recordApplied(layer, s);
-            return new BossUpdate(layer.liveBar, true, null, s.progress(), false, null, null);
+            BossBar created = BossBar.bossBar(s.title(), s.progress(), s.color(), s.overlay());
+            layer.liveBar = created;
+            recordApplied(layer, created, s);
+            return new BossUpdate(created, true, null, s.progress(), false, null, null);
         }
+        BossBar bar = layer.liveBar;
         Component newTitle = s.title().equals(layer.appliedTitle) ? null : s.title();
         boolean progChanged = Float.compare(s.progress(), layer.appliedProgress) != 0;
         Color newColor = s.color() == layer.appliedColor ? null : s.color();
         Overlay newOverlay = s.overlay() == layer.appliedOverlay ? null : s.overlay();
-        recordApplied(layer, s);
+        recordApplied(layer, bar, s);
         if (!newlyShown && newTitle == null && !progChanged && newColor == null && newOverlay == null) return null;
-        return new BossUpdate(layer.liveBar, newlyShown, newTitle, s.progress(), progChanged, newColor, newOverlay);
+        return new BossUpdate(bar, newlyShown, newTitle, s.progress(), progChanged, newColor, newOverlay);
     }
 
-    private static void recordApplied(BossLayer layer, HudArbitrator.BossBarSpec s) {
-        layer.visible = true;
+    private static void recordApplied(BossLayer layer, BossBar bar, HudArbitrator.BossBarSpec s) {
+        layer.activeBar = bar;
         layer.appliedTitle = s.title();
         layer.appliedProgress = s.progress();
         layer.appliedColor = s.color();

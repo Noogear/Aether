@@ -157,11 +157,10 @@ public final class ViewNavHub implements AutoCloseable {
                 return false;
             }
             nav.stack.pop();
-            parent = nav.stack.peek();
+            parent = Objects.requireNonNull(nav.stack.peek());
             nav.cachedDepth = nav.stack.size();
             nav.cachedEpoch = ++nav.epoch;
         }
-        if (parent == null) return false;
         runInTransition(playerId, parent.reopen());
         return true;
     }
@@ -178,7 +177,7 @@ public final class ViewNavHub implements AutoCloseable {
         try {
             action.run();
         } finally {
-            synchronized (nav) { nav.transitionDepth = Math.max(0, nav.transitionDepth - 1); }
+            synchronized (nav) { nav.transitionDepth--; }
         }
     }
 

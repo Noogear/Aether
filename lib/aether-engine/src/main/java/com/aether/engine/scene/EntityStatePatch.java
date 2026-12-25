@@ -41,7 +41,7 @@ public final class EntityStatePatch {
             EntityType entityType, Object[] values, Object[] defaults,
             float width, float height, float eyeHeight
     ) {
-        this.entityType = Objects.requireNonNull(entityType, "entityType");
+        this.entityType = entityType;
         this.values = values;
         this.defaults = defaults;
         this.width = width;
@@ -107,6 +107,8 @@ public final class EntityStatePatch {
     /** Compiles pure vanilla NBT properties into an immutable {@code SynchedEntityData} patch. */
     @TickThreadOnly
     public static EntityStatePatch compile(EntityType entityType, Map<String, Object> nbt) {
+        Objects.requireNonNull(entityType, "entityType");
+        Objects.requireNonNull(nbt, "nbt");
         return NativeEntityCompiler.compile(null, entityType, nbt, null, null);
     }
 
@@ -170,7 +172,7 @@ public final class EntityStatePatch {
         public Builder nbt(Map<String, Object> properties) {
             Objects.requireNonNull(properties, "properties");
             for (var entry : properties.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() != null) nbt.put(entry.getKey(), entry.getValue());
+                nbt(entry.getKey(), entry.getValue());
             }
             return this;
         }
@@ -189,7 +191,11 @@ public final class EntityStatePatch {
         public <E extends Entity> Builder configure(Class<E> type, Consumer<E> mutator) {
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(mutator, "mutator");
-            return configure(entity -> { if (type.isInstance(entity)) mutator.accept(type.cast(entity)); });
+            Class<? extends Entity> entityClass = entityType.getEntityClass();
+            if (entityClass == null || !type.isAssignableFrom(entityClass)) {
+                throw new IllegalArgumentException("Modifier for " + type.getSimpleName() + " incompatible with " + entityType);
+            }
+            return configure(entity -> mutator.accept(type.cast(entity)));
         }
 
         public Builder configure(Consumer<Entity> mutator) {
@@ -200,11 +206,30 @@ public final class EntityStatePatch {
 
         public Builder pose(Pose pose) { return configure(EntityStatePatch.pose(pose)); }
         public Builder livingFlags(boolean usingItem, boolean offhand, boolean spinAttack) {
+            Class<? extends Entity> entityClass = entityType.getEntityClass();
+            if (entityClass == null || !org.bukkit.entity.LivingEntity.class.isAssignableFrom(entityClass)) {
+                throw new IllegalArgumentException("livingFlags requires a LivingEntity, got: " + entityType);
+            }
             return configure(EntityStatePatch.livingFlags(usingItem, offhand, spinAttack));
         }
-        public Builder blazeCharged(boolean charged) { return configure(EntityStatePatch.blazeCharged(charged)); }
-        public Builder creakingActive(boolean active) { return configure(EntityStatePatch.creakingActive(active)); }
-        public Builder armadilloState(Armadillo.State state) { return configure(EntityStatePatch.armadilloState(state)); }
+        public Builder blazeCharged(boolean charged) {
+            requireEntityType(EntityType.BLAZE, "blazeCharged");
+            return configure(EntityStatePatch.blazeCharged(charged));
+        }
+        public Builder creakingActive(boolean active) {
+            requireEntityType(EntityType.CREAKING, "creakingActive");
+            return configure(EntityStatePatch.creakingActive(active));
+        }
+        public Builder armadilloState(Armadillo.State state) {
+            requireEntityType(EntityType.ARMADILLO, "armadilloState");
+            return configure(EntityStatePatch.armadilloState(state));
+        }
+
+        private void requireEntityType(EntityType expected, String modifierName) {
+            if (entityType != expected) {
+                throw new IllegalArgumentException(modifierName + " requires " + expected + ", got: " + entityType);
+            }
+        }
 
         public Builder onWarning(@Nullable Consumer<String> warningSink) {
             this.warningSink = warningSink;

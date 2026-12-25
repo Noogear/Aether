@@ -70,12 +70,10 @@ public final class CompiledMathExpr {
         int placeholders = 0;
         for (String used : compiled.referencedVariables()) {
             int idx = compiled.variableIndex(used);
-            if (idx >= 0 && idx < slotArray.length) {
-                if (slotArray[idx] instanceof ParamSlot) {
-                    params++;
-                } else {
-                    placeholders++;
-                }
+            if (slotArray[idx] instanceof ParamSlot) {
+                params++;
+            } else {
+                placeholders++;
             }
         }
         return new CompiledMathExpr(expression, compiled, slotArray, params, placeholders, containsRandCall(rewritten));

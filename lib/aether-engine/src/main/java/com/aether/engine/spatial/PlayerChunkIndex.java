@@ -34,7 +34,7 @@ final class PlayerChunkIndex {
     void syncPosition(PlayerSpatialRecord rec, UUID worldId, double x, double z) {
         if (rec.disconnected || Double.isNaN(x) || Double.isNaN(z)) return;
         long nextChunk = PackedPos.packChunkFromBlock((int) Math.floor(x), (int) Math.floor(z));
-        if (rec.hasIndexedChunk && nextChunk == rec.indexedChunkKey && worldId.equals(rec.indexedWorldId)) {
+        if (nextChunk == rec.indexedChunkKey && worldId.equals(rec.indexedWorldId)) {
             return;
         }
         relocateLocked(rec, worldId, nextChunk);
@@ -43,14 +43,11 @@ final class PlayerChunkIndex {
     /** Detaches a player from their currently indexed chunk bucket (on world reset, disconnect, or close). */
     void removePlayer(PlayerSpatialRecord rec) {
         synchronized (rec) {
-            if (!rec.hasIndexedChunk) return;
             UUID prevWorld = rec.indexedWorldId;
+            if (prevWorld == null) return;
             long prevChunk = rec.indexedChunkKey;
-            rec.hasIndexedChunk = false;
             rec.indexedWorldId = null;
-            if (prevWorld != null) {
-                grid.remove(prevWorld, prevChunk, rec);
-            }
+            grid.remove(prevWorld, prevChunk, rec);
             topologyVersion.incrementAndGet();
         }
     }
@@ -64,7 +61,9 @@ final class PlayerChunkIndex {
     /** Iterates matching {@link PlayerSpatialRecord} entries directly without secondary map lookups. */
     @HotPath
     void forEachRecordInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<PlayerSpatialRecord> visitor) {
-        if (radiusBlocks < 0.0D) return;
+        if (!Double.isFinite(radiusBlocks) || radiusBlocks < 0.0D) {
+            throw new IllegalArgumentException("radiusBlocks must be finite and >= 0: " + radiusBlocks);
+        }
         ChunkBucketGrid.WorldBuckets<PlayerSpatialRecord> world = grid.world(worldId);
         if (world == null || world.isEmpty()) return;
         int minCx = ((int) Math.floor(x - radiusBlocks)) >> 4;
@@ -90,15 +89,14 @@ final class PlayerChunkIndex {
     private void relocateLocked(PlayerSpatialRecord rec, UUID nextWorldId, long nextChunk) {
         synchronized (rec) {
             if (rec.disconnected) return;
-            if (rec.hasIndexedChunk) {
-                if (nextChunk == rec.indexedChunkKey && nextWorldId.equals(rec.indexedWorldId)) return;
-                UUID prevWorld = rec.indexedWorldId;
-                if (prevWorld != null) grid.remove(prevWorld, rec.indexedChunkKey, rec);
+            UUID prevWorld = rec.indexedWorldId;
+            if (prevWorld != null) {
+                if (nextChunk == rec.indexedChunkKey && nextWorldId.equals(prevWorld)) return;
+                grid.remove(prevWorld, rec.indexedChunkKey, rec);
             }
             grid.add(nextWorldId, nextChunk, rec);
             rec.indexedWorldId = nextWorldId;
             rec.indexedChunkKey = nextChunk;
-            rec.hasIndexedChunk = true;
             topologyVersion.incrementAndGet();
         }
     }

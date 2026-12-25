@@ -32,19 +32,56 @@ public final class AetherRegistry<T> {
     private static final int MAX_SAMPLE_KEYS = 8;
 
     /** Immutable registration entry exposing canonical key, aliases, owner, priority, and sequence. */
-    public record Entry<T>(
-            AssetKey primaryKey,
-            List<AssetKey> aliases,
-            T value,
-            String owner,
-            int priority,
-            long sequence
-    ) {
-        public Entry {
-            Objects.requireNonNull(primaryKey, "primaryKey");
-            aliases = List.copyOf(Objects.requireNonNull(aliases, "aliases"));
-            value = Objects.requireNonNull(value, "value");
-            owner = normalizeOwner(owner);
+    public static final class Entry<T> {
+        private final AssetKey primaryKey;
+        private final List<AssetKey> aliases;
+        private final T value;
+        private final String owner;
+        private final int priority;
+        private final long sequence;
+
+        private Entry(
+                AssetKey primaryKey,
+                List<AssetKey> aliases,
+                T value,
+                String owner,
+                int priority,
+                long sequence
+        ) {
+            this.primaryKey = primaryKey;
+            this.aliases = aliases;
+            this.value = value;
+            this.owner = owner;
+            this.priority = priority;
+            this.sequence = sequence;
+        }
+
+        public AssetKey primaryKey() { return primaryKey; }
+        public List<AssetKey> aliases() { return aliases; }
+        public T value() { return value; }
+        public String owner() { return owner; }
+        public int priority() { return priority; }
+        public long sequence() { return sequence; }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return this == other || (other instanceof Entry<?> e
+                    && priority == e.priority
+                    && sequence == e.sequence
+                    && primaryKey.equals(e.primaryKey)
+                    && aliases.equals(e.aliases)
+                    && value.equals(e.value)
+                    && owner.equals(e.owner));
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(primaryKey, aliases, value, owner, priority, sequence);
+        }
+
+        @Override
+        public String toString() {
+            return "Entry[primaryKey=" + primaryKey + ", owner=" + owner + ", priority=" + priority + "]";
         }
     }
 
@@ -82,24 +119,55 @@ public final class AetherRegistry<T> {
     public RegistryKey<T> key() { return registryKey; }
 
     public Registration register(AssetKey primaryKey, T value) {
-        return register(primaryKey, value, AssetKey.DEFAULT_NAMESPACE, DEFAULT_PRIORITY, List.of());
+        return registerTrusted(
+                Objects.requireNonNull(primaryKey, "primaryKey"),
+                value,
+                AssetKey.DEFAULT_NAMESPACE,
+                DEFAULT_PRIORITY,
+                List.of()
+        );
     }
 
     public Registration register(String primaryKey, T value) {
-        return register(AssetKey.parse(primaryKey), value);
+        return registerTrusted(
+                AssetKey.parse(primaryKey),
+                value,
+                AssetKey.DEFAULT_NAMESPACE,
+                DEFAULT_PRIORITY,
+                List.of()
+        );
     }
 
     public Registration register(
             String primaryKey, T value, String owner, int priority, Collection<String> aliases
     ) {
-        return register(AssetKey.parse(primaryKey), value, owner, priority, parseAliases(aliases));
+        AssetKey primary = AssetKey.parse(primaryKey);
+        return registerTrusted(
+                primary,
+                value,
+                normalizeOwner(owner),
+                priority,
+                parseAndNormalizeAliases(primary, aliases)
+        );
     }
 
     public Registration register(
             AssetKey primaryKey, T value, String owner, int priority, Collection<AssetKey> aliases
     ) {
         Objects.requireNonNull(primaryKey, "primaryKey");
-        List<AssetKey> normAliases = normalizeAliases(primaryKey, aliases);
+        return registerTrusted(
+                primaryKey,
+                value,
+                normalizeOwner(owner),
+                priority,
+                normalizeAliases(primaryKey, aliases)
+        );
+    }
+
+    private Registration registerTrusted(
+            AssetKey primaryKey, T value, String owner, int priority, List<AssetKey> normAliases
+    ) {
+        Objects.requireNonNull(value, "value");
         Entry<T> entry = new Entry<>(primaryKey, normAliases, value, owner, priority, sequence.incrementAndGet());
         synchronized (lock) {
             insertInto(byPrimary, primaryKey, entry);
@@ -114,30 +182,46 @@ public final class AetherRegistry<T> {
         };
     }
 
-    public @Nullable T find(@Nullable AssetKey key) {
-        Entry<T> entry = findEntry(key);
+    public @Nullable T find(AssetKey key) {
+        Entry<T> entry = findEntry(Objects.requireNonNull(key, "key"));
         return entry != null ? entry.value() : null;
     }
 
-    public @Nullable T find(@Nullable String key) { return find(AssetKey.tryParse(key)); }
-
-    public T require(AssetKey key) {
-        T found = find(key);
-        if (found == null) throw new NoSuchElementException("No registered entry for key: " + key);
-        return found;
+    public @Nullable T find(String key) {
+        AssetKey parsed = AssetKey.tryParse(Objects.requireNonNull(key, "key"));
+        Entry<T> entry = parsed != null ? findEntry(parsed) : null;
+        return entry != null ? entry.value() : null;
     }
 
-    public T require(String key) { return require(AssetKey.parse(key)); }
+    public T require(AssetKey key) {
+        return requireTrusted(Objects.requireNonNull(key, "key"));
+    }
 
-    private @Nullable Entry<T> findEntry(@Nullable AssetKey key) {
-        if (key == null) return null;
+    public T require(String key) {
+        return requireTrusted(AssetKey.parse(key));
+    }
+
+    private T requireTrusted(AssetKey key) {
+        Entry<T> entry = findEntry(key);
+        if (entry == null) throw new NoSuchElementException("No registered entry for key: " + key);
+        return entry.value();
+    }
+
+    private @Nullable Entry<T> findEntry(AssetKey key) {
         List<Entry<T>> bucket = byKey.get(key);
-        return (bucket == null || bucket.isEmpty()) ? null : bucket.getFirst();
+        return bucket == null ? null : bucket.getFirst();
     }
 
     /** Returns or allocates a stable {@link Holder} that binds when {@code key} is registered. */
     public Holder<T> holder(AssetKey key) {
-        Objects.requireNonNull(key, "key");
+        return holderTrusted(Objects.requireNonNull(key, "key"));
+    }
+
+    public Holder<T> holder(String key) {
+        return holderTrusted(AssetKey.parse(key));
+    }
+
+    private Holder<T> holderTrusted(AssetKey key) {
         Holder<T> existing = holders.get(key);
         if (existing != null) return existing;
         synchronized (lock) {
@@ -147,33 +231,40 @@ public final class AetherRegistry<T> {
         }
     }
 
-    public Holder<T> holder(String key) { return holder(AssetKey.parse(key)); }
-
     /** Returns a bound {@link Holder} for {@code key}, or {@code null} when absent/unbound. */
-    public @Nullable Holder<T> findHolder(@Nullable AssetKey key) {
-        Entry<T> entry = findEntry(key);
-        return entry != null ? holder(entry.primaryKey()) : null;
+    public @Nullable Holder<T> findHolder(AssetKey key) {
+        Entry<T> entry = findEntry(Objects.requireNonNull(key, "key"));
+        return entry != null ? holderTrusted(entry.primaryKey()) : null;
     }
 
-    public @Nullable Holder<T> findHolder(@Nullable String key) { return findHolder(AssetKey.tryParse(key)); }
+    public @Nullable Holder<T> findHolder(String key) {
+        AssetKey parsed = AssetKey.tryParse(Objects.requireNonNull(key, "key"));
+        Entry<T> entry = parsed != null ? findEntry(parsed) : null;
+        return entry != null ? holderTrusted(entry.primaryKey()) : null;
+    }
 
-    public boolean contains(@Nullable AssetKey key) { return findEntry(key) != null; }
-    public boolean contains(@Nullable String key) { return findEntry(AssetKey.tryParse(key)) != null; }
+    public boolean contains(AssetKey key) { return findEntry(Objects.requireNonNull(key, "key")) != null; }
 
-    public @Nullable AssetKey primaryKeyOf(@Nullable AssetKey keyOrAlias) {
-        Entry<T> entry = findEntry(keyOrAlias);
+    public boolean contains(String key) {
+        AssetKey parsed = AssetKey.tryParse(Objects.requireNonNull(key, "key"));
+        return parsed != null && findEntry(parsed) != null;
+    }
+
+    public @Nullable AssetKey primaryKeyOf(AssetKey keyOrAlias) {
+        Entry<T> entry = findEntry(Objects.requireNonNull(keyOrAlias, "keyOrAlias"));
         return entry != null ? entry.primaryKey() : null;
     }
 
-    public @Nullable String primaryKeyOf(@Nullable String keyOrAlias) {
-        AssetKey key = primaryKeyOf(AssetKey.tryParse(keyOrAlias));
-        return key != null ? key.shortKey() : null;
+    public @Nullable String primaryKeyOf(String keyOrAlias) {
+        AssetKey parsed = AssetKey.tryParse(Objects.requireNonNull(keyOrAlias, "keyOrAlias"));
+        Entry<T> entry = parsed != null ? findEntry(parsed) : null;
+        return entry != null ? entry.primaryKey().shortKey() : null;
     }
 
     public List<Entry<T>> entries() {
         List<Entry<T>> active = new ArrayList<>(byPrimary.size());
         for (List<Entry<T>> bucket : byPrimary.values()) {
-            if (!bucket.isEmpty()) active.add(bucket.getFirst());
+            active.add(bucket.getFirst());
         }
         active.sort(LOOKUP_ORDER);
         return Collections.unmodifiableList(active);
@@ -185,7 +276,7 @@ public final class AetherRegistry<T> {
         if (cached != null && cached.epoch() == rev) return cached.values();
         List<Entry<T>> active = new ArrayList<>(byPrimary.size());
         for (List<Entry<T>> bucket : byPrimary.values()) {
-            if (!bucket.isEmpty()) active.add(bucket.getFirst());
+            active.add(bucket.getFirst());
         }
         active.sort(ITERATION_ORDER);
         List<T> out = new ArrayList<>(active.size());
@@ -210,11 +301,19 @@ public final class AetherRegistry<T> {
         return Collections.unmodifiableSet(out);
     }
 
-    public boolean unregister(@Nullable AssetKey primaryKey) {
-        if (primaryKey == null) return false;
+    public boolean unregister(AssetKey primaryKey) {
+        return unregisterTrusted(Objects.requireNonNull(primaryKey, "primaryKey"));
+    }
+
+    public boolean unregister(String primaryKey) {
+        AssetKey parsed = AssetKey.tryParse(Objects.requireNonNull(primaryKey, "primaryKey"));
+        return parsed != null && unregisterTrusted(parsed);
+    }
+
+    private boolean unregisterTrusted(AssetKey primaryKey) {
         synchronized (lock) {
             List<Entry<T>> removed = byPrimary.remove(primaryKey);
-            if (removed == null || removed.isEmpty()) return false;
+            if (removed == null) return false;
             for (int i = 0, n = removed.size(); i < n; i++) removeFromKeyIndex(removed.get(i));
             reconcilePrimaryLocked(primaryKey);
             bumpEpoch();
@@ -222,10 +321,7 @@ public final class AetherRegistry<T> {
         return true;
     }
 
-    public boolean unregister(@Nullable String primaryKey) { return unregister(AssetKey.tryParse(primaryKey)); }
-
-    public int unregisterOwner(@Nullable String owner) {
-        if (owner == null || owner.isBlank()) return 0;
+    public int unregisterOwner(String owner) {
         String target = normalizeOwner(owner);
         List<Entry<T>> toRemove = new ArrayList<>();
         for (List<Entry<T>> bucket : byPrimary.values()) {
@@ -282,27 +378,31 @@ public final class AetherRegistry<T> {
 
     private void reconcilePrimaryLocked(AssetKey primaryKey) {
         List<Entry<T>> bucket = byPrimary.get(primaryKey);
-        Entry<T> winner = (bucket == null || bucket.isEmpty()) ? null : bucket.getFirst();
+        Entry<T> winner = bucket == null ? null : bucket.getFirst();
         Holder<T> ref = holders.get(primaryKey);
         if (ref == null) return;
         if (winner == null) ref.unbind();
         else ref.rebind(winner.value());
     }
 
-    private static List<AssetKey> parseAliases(Collection<String> aliases) {
+    private static List<AssetKey> parseAndNormalizeAliases(AssetKey primary, Collection<String> aliases) {
+        Objects.requireNonNull(aliases, "aliases");
         if (aliases.isEmpty()) return List.of();
-        List<AssetKey> out = new ArrayList<>(aliases.size());
+        Set<AssetKey> set = new LinkedHashSet<>(aliases.size());
         for (String alias : aliases) {
-            if (alias != null && !alias.isBlank()) out.add(AssetKey.parse(alias));
+            AssetKey parsed = AssetKey.parse(alias);
+            if (!parsed.equals(primary)) set.add(parsed);
         }
-        return out;
+        return List.copyOf(set);
     }
 
     private static List<AssetKey> normalizeAliases(AssetKey primary, Collection<AssetKey> aliases) {
+        Objects.requireNonNull(aliases, "aliases");
         if (aliases.isEmpty()) return List.of();
         Set<AssetKey> set = new LinkedHashSet<>(aliases.size());
         for (AssetKey alias : aliases) {
-            if (alias != null && !alias.equals(primary)) set.add(alias);
+            Objects.requireNonNull(alias, "alias");
+            if (!alias.equals(primary)) set.add(alias);
         }
         return List.copyOf(set);
     }
@@ -328,7 +428,12 @@ public final class AetherRegistry<T> {
         });
     }
 
-    private static String normalizeOwner(@Nullable String owner) {
-        return (owner == null || owner.isBlank()) ? AssetKey.DEFAULT_NAMESPACE : owner.strip().toLowerCase(Locale.ROOT);
+    private static String normalizeOwner(String owner) {
+        Objects.requireNonNull(owner, "owner");
+        String trimmed = owner.strip();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("Registry owner must not be blank");
+        }
+        return trimmed.toLowerCase(Locale.ROOT);
     }
 }

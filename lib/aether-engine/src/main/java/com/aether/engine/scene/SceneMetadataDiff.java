@@ -163,13 +163,15 @@ final class SceneMetadataDiff {
         boolean transChanged = !prev.translation().equals(next.translation());
         boolean scaleChanged = !prev.scale().equals(next.scale());
         boolean rotChanged = !prev.rotation().equals(next.rotation());
-        int prevT = Math.max(0, prev.interpolationTicks()), nextT = Math.max(0, next.interpolationTicks());
-        int prevP = Math.max(0, prev.posRotInterpolationTicks()), nextP = Math.max(0, next.posRotInterpolationTicks());
         if (transChanged || scaleChanged || rotChanged || delayChanged) {
             out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, nextDelay));
         }
-        if (prevT != nextT) out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, nextT));
-        if (prevP != nextP) out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, nextP));
+        if (prev.interpolationTicks() != next.interpolationTicks()) {
+            out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, next.interpolationTicks()));
+        }
+        if (prev.posRotInterpolationTicks() != next.posRotInterpolationTicks()) {
+            out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, next.posRotInterpolationTicks()));
+        }
         if (transChanged) out.add(new DataValue<>(ID_DISPLAY_TRANSLATION, EntityDataSerializers.VECTOR3, next.translation()));
         if (scaleChanged) out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, next.scale()));
         if (rotChanged) out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, next.rotation()));

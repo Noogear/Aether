@@ -43,7 +43,7 @@ public interface ActionRuntime {
     default ActionOutcome executeUiAction(
             ExecutionContext ctx, ActionNode.UiAction action, Runnable continuation
     ) {
-        return ActionOutcome.COMPLETED;
+        throw new UnsupportedOperationException("ActionRuntime does not support UiAction: " + action.getClass().getName());
     }
 
     default void onBeforeSuspend(ExecutionContext ctx) {}

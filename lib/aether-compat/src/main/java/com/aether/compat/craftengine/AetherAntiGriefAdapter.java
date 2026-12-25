@@ -85,14 +85,16 @@ final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
     }
 
     @Override
-    public <T> boolean test(Player player, Flag<T> flag, T target) {
+    public <T> boolean test(@Nullable Player player, Flag<T> flag, T target) {
         GuardDelegate active = delegate.get();
-        if (active == null || player == null || flag == null || target == null) {
+        if (active == null) {
             return true;
         }
         if (target instanceof Location location) {
             ProtectionAction action = mapLocationFlag(flag);
-            return action == null || active.allow(player, location, action);
+            if (action == null) return true;
+            if (player == null) return false;
+            return active.allow(player, location, action);
         }
         return true;
     }

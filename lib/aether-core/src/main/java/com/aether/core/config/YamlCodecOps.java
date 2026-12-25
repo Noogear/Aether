@@ -234,20 +234,20 @@ final class YamlCodecOps {
             return null;
         }
         String rawTypeKey = YamlKeyOps.findRawKey(mapping.section(), typeField);
-        YamlNode typeNode = rawTypeKey != null ? mapping.child(rawTypeKey) : null;
+        YamlNode typeNode = rawTypeKey != null ? mapping.childTrusted(rawTypeKey) : null;
         String rawType = typeNode != null ? decodeString(typeNode, diag) : defaultType;
         if (rawType == null || rawType.isBlank()) {
-            diag.error(node.span(), mapping.section().fullPath(typeField), "Missing required type key '" + typeField + "'");
+            diag.error(node.span(), mapping.section().fullPathTrusted(typeField), "Missing required type key '" + typeField + "'");
             return null;
         }
         YamlCodec<? extends T> codec = findAdaptive(registry, rawType);
         if (codec != null) {
             YamlSection stripped = rawTypeKey != null ? mapping.section().withoutKey(rawTypeKey) : mapping.section();
-            return codec.decode(new YamlNode.Mapping(stripped, mapping.span(), mapping.path()), diag);
+            return codec.decode(YamlNode.Mapping.trusted(stripped, mapping.span(), mapping.path()), diag);
         }
         String hint = ConfigDiagnostics.closestMatch(rawType, registry.primaryKeyPaths());
         SourceSpan span = typeNode != null ? typeNode.span() : node.span();
-        String path = typeNode != null ? typeNode.path() : mapping.section().fullPath(typeField);
+        String path = typeNode != null ? typeNode.path() : mapping.section().fullPathTrusted(typeField);
         diag.error(span, path, "Unknown type '" + rawType + "'" + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
         return null;
     }
@@ -270,39 +270,50 @@ final class YamlCodecOps {
                 || YamlKeyOps.normalize(key.asString()).equals(norm);
     }
 
+    private record RecordSchema<R>(
+            List<YamlCodec.Field<?>> fields,
+            String[] normalizedKeys,
+            Set<String> declaredKeys,
+            Set<String> declaredNorm,
+            Function<@Nullable Object[], R> ctor
+    ) {}
+
     static <R> YamlCodec<R> recordCodec(List<YamlCodec.Field<?>> fields, Function<@Nullable Object[], R> ctor) {
-        Set<String> allowed = new LinkedHashSet<>(fields.size());
-        Set<String> allowedNorm = new HashSet<>(fields.size());
-        for (int i = 0, n = fields.size(); i < n; i++) {
+        int count = fields.size();
+        String[] normalizedKeys = new String[count];
+        Set<String> allowed = new LinkedHashSet<>(count);
+        Set<String> allowedNorm = new HashSet<>(count);
+        for (int i = 0; i < count; i++) {
             String key = fields.get(i).key();
+            String norm = YamlKeyOps.normalize(key);
+            normalizedKeys[i] = norm;
             allowed.add(key);
-            allowedNorm.add(YamlKeyOps.normalize(key));
+            allowedNorm.add(norm);
         }
-        Set<String> declaredKeys = Set.copyOf(allowed);
-        Set<String> declaredNorm = Set.copyOf(allowedNorm);
-        return (node, diag) -> decodeRecord(node, diag, fields, declaredKeys, declaredNorm, ctor);
+        RecordSchema<R> schema = new RecordSchema<>(fields, normalizedKeys, Set.copyOf(allowed), Set.copyOf(allowedNorm), ctor);
+        return (node, diag) -> decodeRecord(node, diag, schema);
     }
 
-    private static <R> @Nullable R decodeRecord(
-            YamlNode node, ConfigDiagnostics diag, List<YamlCodec.Field<?>> fields,
-            Set<String> declaredKeys, Set<String> declaredNorm, Function<@Nullable Object[], R> ctor
-    ) {
+    private static <R> @Nullable R decodeRecord(YamlNode node, ConfigDiagnostics diag, RecordSchema<R> schema) {
         if (!(node instanceof YamlNode.Mapping mapping)) {
             diag.error(node.span(), node.path(), "Expected YAML mapping");
             return null;
         }
         int errorsBefore = diag.errorCount();
         Map<String, String> keyIndex = YamlKeyOps.indexKeys(mapping.section(), diag);
-        YamlKeyOps.warnUnknownKeys(mapping.section(), keyIndex, declaredKeys, declaredNorm, diag);
+        YamlKeyOps.warnUnknownKeys(mapping.section(), keyIndex, schema.declaredKeys(), schema.declaredNorm(), diag);
+        List<YamlCodec.Field<?>> fields = schema.fields();
+        String[] normalizedKeys = schema.normalizedKeys();
         @Nullable Object[] values = new Object[fields.size()];
         boolean failed = diag.errorCount() > errorsBefore;
         for (int i = 0, n = fields.size(); i < n; i++) {
             YamlCodec.Field<?> field = fields.get(i);
-            String actualKey = keyIndex.get(YamlKeyOps.normalize(field.key()));
-            YamlNode child = actualKey != null ? mapping.child(actualKey) : null;
+            String actualKey = keyIndex.get(normalizedKeys[i]);
+            YamlNode child = actualKey != null ? mapping.childTrusted(actualKey) : null;
             if (child == null) {
                 if (field.required()) {
-                    diag.error(mapping.span(), mapping.section().fullPath(field.key()), "Missing required field '" + field.key() + "'");
+                    diag.error(mapping.span(), mapping.section().fullPathTrusted(field.key()),
+                            "Missing required field '" + field.key() + "'");
                     failed = true;
                 } else {
                     values[i] = field.defaultValue();
@@ -313,6 +324,6 @@ final class YamlCodecOps {
             if (decoded == null) failed = true;
             else values[i] = decoded;
         }
-        return failed ? null : ctor.apply(values);
+        return failed ? null : schema.ctor().apply(values);
     }
 }

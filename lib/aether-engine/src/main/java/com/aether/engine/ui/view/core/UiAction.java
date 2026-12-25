@@ -211,7 +211,9 @@ public sealed interface UiAction extends ActionNode.UiAction permits
             Objects.requireNonNull(title, "title");
             Objects.requireNonNull(label, "label");
             Objects.requireNonNull(initial, "initial");
-            maxLength = Math.max(1, Math.min(MAX_PROMPT_LENGTH, maxLength));
+            if (maxLength < 1 || maxLength > MAX_PROMPT_LENGTH) {
+                throw new IllegalArgumentException("maxLength must be in [1, " + MAX_PROMPT_LENGTH + "]: " + maxLength);
+            }
         }
     }
 

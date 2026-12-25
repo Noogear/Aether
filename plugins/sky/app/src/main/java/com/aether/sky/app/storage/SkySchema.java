@@ -83,8 +83,8 @@ public final class SkySchema {
                 if (left == 0) queue.addLast(child);
             }
         }
-        for (String ext : extensionDeps.keySet()) {
-            if (!result.contains(ext)) result.add(ext);
+        if (result.size() != core.size() + extensionDeps.size()) {
+            throw new IllegalStateException("Cyclic extension table dependency detected");
         }
         return List.copyOf(result);
     }

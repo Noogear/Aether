@@ -80,7 +80,7 @@ public final class MenuLayout {
 
     public int firstSlot(char symbol) {
         int[] raw = slotsBySymbol.get(symbol);
-        return (raw == null || raw.length == 0) ? -1 : raw[0];
+        return raw == null ? -1 : raw[0];
     }
 
     public int countOf(char symbol) {

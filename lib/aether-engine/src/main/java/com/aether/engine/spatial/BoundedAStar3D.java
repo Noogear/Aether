@@ -32,7 +32,10 @@ public final class BoundedAStar3D {
         open[0] = CENTER;
         cost[CENTER] = 1;
         int best = CENTER;
-        int left = Math.min(DEFAULT_MAX_NODES, budget);
+        if (budget < 1 || budget > DEFAULT_MAX_NODES) {
+            throw new IllegalArgumentException("budget must be in [1, " + DEFAULT_MAX_NODES + "]: " + budget);
+        }
+        int left = budget;
         while (count > 0 && left-- > 0) {
             int current = pop();
             if (distance(current) < distance(best)) best = current;
@@ -73,7 +76,9 @@ public final class BoundedAStar3D {
 
     private int writePath(int node, double[] out) {
         int length = cost[node] - 1;
-        if (out.length < length * 3) return 0;
+        if (out.length < length * 3) {
+            throw new IllegalArgumentException("output length " + out.length + " < required " + (length * 3));
+        }
         for (int i = length * 3 - 3; i >= 0; i -= 3) {
             int wx = sx + (node % 7);
             int wy = sy + ((node / 7) % 7);

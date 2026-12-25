@@ -109,11 +109,12 @@ final class ContainerRenderer {
         ContainerTemplate.SlotRule rule = config.template().slotRule(sym);
         int[] slots = layout.slotsOf(sym);
         if (rule == null || slots.length == 0) return;
-        int offset = sources.windowOffset(rule.sourceId());
+        String sourceId = rule.sourceId();
+        int offset = sourceId != null ? sources.windowOffset(sourceId) : 0;
         for (int i = 0; i < slots.length; i++) {
             int rawSlot = slots[i];
             if (rule.staticSlot() && !forced && staticPainted[rawSlot]) continue;
-            Entry entry = sources.entryAt(rule.sourceId(), i);
+            Entry entry = sourceId != null ? sources.entryAt(sourceId, i) : null;
             SlotSnapshot snap = new SlotSnapshot(
                     rawSlot, layout.columns(), sym, slots.length, i, offset + i, entry != null, host.isArmed(rawSlot)
             );
@@ -143,8 +144,7 @@ final class ContainerRenderer {
     }
 
     private void clearCachedSlot(MenuSession live, int rawSlot) {
-        if (rawSlot < lastItems.length && lastItems[rawSlot] == null
-                && lastScripts[rawSlot] == null && lastEntries[rawSlot] == null) {
+        if (lastItems[rawSlot] == null && lastScripts[rawSlot] == null && lastEntries[rawSlot] == null) {
             return;
         }
         live.clearSlotWithHandler(rawSlot);
@@ -154,8 +154,7 @@ final class ContainerRenderer {
     private boolean isSlotUnchanged(
             int rawSlot, boolean armed, UiAction.Script script, @Nullable Entry entry, @Nullable ItemStack icon
     ) {
-        if (rawSlot >= lastItems.length
-                || lastArmed[rawSlot] != armed
+        if (lastArmed[rawSlot] != armed
                 || lastScripts[rawSlot] != script
                 || lastEntries[rawSlot] != entry) {
             return false;
@@ -168,7 +167,6 @@ final class ContainerRenderer {
     private void storeSlotCache(
             int rawSlot, boolean armed, @Nullable ItemStack icon, @Nullable Entry entry, UiAction.@Nullable Script script
     ) {
-        if (rawSlot >= lastItems.length) return;
         lastArmed[rawSlot] = armed;
         lastItems[rawSlot] = icon;
         lastEntries[rawSlot] = entry;
@@ -176,7 +174,6 @@ final class ContainerRenderer {
     }
 
     private @Nullable ItemStack renderBranchItem(ItemSpec spec, @Nullable Entry entry, TextParams params) {
-        if (spec.isAir()) return null;
         var svc = config.services();
         return bridge.renderItem(spec, entry, svc.items(), svc.placeholders(), viewer, params);
     }

@@ -1,5 +1,6 @@
 package com.aether.engine.item;
 
+import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.registry.Holder;
 import com.aether.engine.runtime.AetherServiceHub;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -33,6 +35,9 @@ public final class ItemSpec {
 
     private static final TagResolver[] EMPTY_RESOLVERS = new TagResolver[0];
     private static final int MAX_SPEC_CHAIN_DEPTH = 8;
+    private static final String SPEC_PREFIX = ItemRegistry.SPEC_NAMESPACE + ":";
+    private static final int FLAG_EXPLICIT_BASE = 1;
+    private static final int FLAG_EXPLICIT_AMOUNT = 2;
 
     private record CachedPrototype(
             @Nullable ItemRegistry registry,
@@ -93,7 +98,7 @@ public final class ItemSpec {
                 rt.add(line);
                 st.add(line.staticComponent());
             }
-            return new TextPart(cName, cItemName, List.copyOf(rt), List.copyOf(st), papi, params);
+            return new TextPart(cName, cItemName, rt, st, papi, params);
         }
 
         private static boolean hasPapi(@Nullable CompiledRichText t) { return t != null && t.hasPlaceholders(); }
@@ -137,14 +142,38 @@ public final class ItemSpec {
             boolean explicitBase, boolean explicitAmount, TextPart text,
             Map<String, Object> rawComponents, List<String> removeComponents
     ) {
-        this.material = Objects.requireNonNull(material, "material");
+        this(
+                Objects.requireNonNull(material, "material"),
+                normalizeCustomItemId(customItemId),
+                requirePositiveAmount(amount),
+                packFlags(explicitBase, explicitAmount),
+                Objects.requireNonNull(text, "text"),
+                freezeRawComponents(Objects.requireNonNull(rawComponents, "rawComponents")),
+                List.copyOf(Objects.requireNonNull(removeComponents, "removeComponents"))
+        );
+    }
+
+    private ItemSpec(
+            Material material, @Nullable String customItemId, int amount, int flags,
+            TextPart text, Map<String, Object> rawComponents, List<String> removeComponents
+    ) {
+        this.material = material;
         this.customItemId = customItemId;
-        this.amount = Math.max(1, amount);
-        this.explicitBase = explicitBase;
-        this.explicitAmount = explicitAmount;
-        this.text = Objects.requireNonNull(text, "text");
-        this.rawComponents = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(rawComponents, "rawComponents")));
-        this.removeComponents = List.copyOf(Objects.requireNonNull(removeComponents, "removeComponents"));
+        this.amount = amount;
+        this.explicitBase = (flags & FLAG_EXPLICIT_BASE) != 0;
+        this.explicitAmount = (flags & FLAG_EXPLICIT_AMOUNT) != 0;
+        this.text = text;
+        this.rawComponents = rawComponents;
+        this.removeComponents = removeComponents;
+    }
+
+    static ItemSpec fromParsed(
+            Material material, @Nullable String customItemId, int amount,
+            boolean explicitBase, boolean explicitAmount, TextPart text,
+            Map<String, Object> rawComponents, List<String> removeComponents
+    ) {
+        Map<String, Object> frozen = rawComponents.isEmpty() ? Map.of() : Collections.unmodifiableMap(rawComponents);
+        return new ItemSpec(material, customItemId, amount, packFlags(explicitBase, explicitAmount), text, frozen, removeComponents);
     }
 
     static ItemSpec precompiled(
@@ -153,9 +182,32 @@ public final class ItemSpec {
             Map<String, Object> rawComponents, List<String> removeComponents,
             NativeItemComponents.CompiledPatch patch
     ) {
-        ItemSpec spec = new ItemSpec(material, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents);
+        ItemSpec spec = fromParsed(material, customItemId, amount, explicitBase, explicitAmount, text, rawComponents, removeComponents);
         spec.compiledPatch = patch;
         return spec;
+    }
+
+    static @Nullable String normalizeCustomItemId(@Nullable String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.strip();
+        if (trimmed.isEmpty()) return null;
+        int sep = BlockRegistry.separator(trimmed);
+        if (sep < 0) return trimmed.toLowerCase(Locale.ROOT);
+        return trimmed.substring(0, sep).strip().toLowerCase(Locale.ROOT)
+                + ":" + trimmed.substring(sep + 1).strip().toLowerCase(Locale.ROOT);
+    }
+
+    private static int requirePositiveAmount(int amount) {
+        if (amount < 1) throw new IllegalArgumentException("ItemSpec amount must be >= 1: " + amount);
+        return amount;
+    }
+
+    private static int packFlags(boolean explicitBase, boolean explicitAmount) {
+        return (explicitBase ? FLAG_EXPLICIT_BASE : 0) | (explicitAmount ? FLAG_EXPLICIT_AMOUNT : 0);
+    }
+
+    private static Map<String, Object> freezeRawComponents(Map<String, Object> raw) {
+        return raw.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(raw));
     }
 
     public Material material() { return material; }
@@ -223,7 +275,7 @@ public final class ItemSpec {
 
     private boolean canUsePrototypeCache(@Nullable ItemRegistry items, @Nullable Player viewer) {
         if (customItemId == null) return true;
-        return items != null && (viewer == null || items.isViewerIndependent(customItemId));
+        return items != null && (viewer == null || items.isViewerIndependentCanonical(customItemId));
     }
 
     private ItemStack buildStaticPrototype(@Nullable ItemRegistry items, @Nullable Player viewer) {
@@ -270,15 +322,10 @@ public final class ItemSpec {
     }
 
     private static @Nullable Holder<ItemSpec> resolveDirectSpecHolder(ItemRegistry items, String id) {
-        int sep = BlockRegistry.separator(id);
-        if (sep < 0) {
+        if (id.length() <= SPEC_PREFIX.length() || !id.startsWith(SPEC_PREFIX)) {
             return null;
         }
-        String prefix = id.substring(0, sep).strip();
-        if (!ItemRegistry.SPEC_NAMESPACE.equalsIgnoreCase(prefix)) {
-            return null;
-        }
-        return items.specHolder(id.substring(sep + 1).strip());
+        return items.specHolder(id.substring(SPEC_PREFIX.length()));
     }
 
     private ItemStack buildDirect(
@@ -299,7 +346,7 @@ public final class ItemSpec {
         if (explicitBase) {
             factory = customItemId != null
                     ? ItemFactory.ofCustom(items, customItemId, viewer, material) : ItemFactory.of(material);
-            factory.amount(explicitAmount ? amount : Math.max(1, base.getAmount()));
+            factory.amount(explicitAmount ? amount : (base.isEmpty() ? 1 : base.getAmount()));
         } else {
             factory = ItemFactory.of(base);
             if (explicitAmount) factory.amount(amount);
@@ -328,7 +375,10 @@ public final class ItemSpec {
             compiledPatch = NativeItemComponents.CompiledPatch.EMPTY;
             return NativeItemComponents.CompiledPatch.EMPTY;
         }
-        NativeItemComponents.CompiledPatch fresh = NativeItemComponents.compilePatch(rawComponents, removeComponents, null, null, null);
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        NativeItemComponents.CompiledPatch fresh =
+                NativeItemComponents.compilePatch(rawComponents, removeComponents, diag, null, null);
+        diag.throwIfErrors("ItemSpec.resolveCompiledPatch");
         compiledPatch = fresh;
         return fresh;
     }
@@ -342,14 +392,15 @@ public final class ItemSpec {
 
     /** Resolves a compact material or provider ID once at pack compilation. */
     public static ItemSpec fromToken(String raw) {
-        String id = raw.trim();
+        String id = raw.strip();
         var mat = YamlItemParser.matchMaterialAdaptive(id);
         if (mat != null && mat != Material.AIR) {
-            return new ItemSpec(mat, null, 1, TextPart.EMPTY, Map.of(), List.of());
+            return new ItemSpec(mat, null, 1, FLAG_EXPLICIT_BASE | FLAG_EXPLICIT_AMOUNT, TextPart.EMPTY, Map.of(), List.of());
         }
         if (id.regionMatches(true, 0, "minecraft:", 0, 10) || !id.matches("[A-Za-z0-9_.-]+:[A-Za-z0-9_:./-]+")) {
             throw new IllegalArgumentException("Unknown item " + raw);
         }
-        return new ItemSpec(Material.AIR, id, 1, TextPart.EMPTY, Map.of(), List.of());
+        return new ItemSpec(Material.AIR, id.toLowerCase(Locale.ROOT), 1,
+                FLAG_EXPLICIT_BASE | FLAG_EXPLICIT_AMOUNT, TextPart.EMPTY, Map.of(), List.of());
     }
 }

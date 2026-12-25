@@ -3,7 +3,6 @@ package com.aether.engine.world.chunk;
 import com.aether.core.registry.AssetKey;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -33,7 +32,7 @@ public final class ChunkKey<T> {
             boolean persistAcrossUnload
     ) {
         this.slot = slot;
-        this.id = Objects.requireNonNull(id, "id");
+        this.id = id;
         this.factory = factory;
         this.onActivate = onActivate;
         this.onDeactivate = onDeactivate;

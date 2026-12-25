@@ -47,6 +47,29 @@ public interface PlayerPacketObserver {
      */
     default void onPlayerInput(UUID playerId, byte inputFlags, boolean jumpEdge) {}
 
+    /**
+     * Returns {@code true} when at least one coarse position consumer is registered,
+     * allowing Netty ingress to skip deadband math when no coarse listeners exist.
+     */
+    default boolean hasPositionObservers() {
+        return true;
+    }
+
+    /**
+     * Combined Netty pose and optional coarse-position callback so the hot path performs
+     * a single SeqLock write and chunk-index check even when both channels fire together.
+     */
+    default void onPlayerPoseAndPosition(
+            UUID playerId, @Nullable Player player, @Nullable Connection connection,
+            UUID worldId, double x, double y, double z, float yaw, float pitch, boolean onGround,
+            boolean hasPosition, boolean emitCoarse
+    ) {
+        onPlayerPose(playerId, player, connection, worldId, x, y, z, yaw, pitch, onGround);
+        if (emitCoarse) {
+            onPlayerPosition(playerId, player, connection, worldId, x, y, z);
+        }
+    }
+
     void onPlayerDisconnected(UUID playerId);
 
     default void onScaleChanged(Player player) {}

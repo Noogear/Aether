@@ -138,8 +138,9 @@ public final class PlayerVisibilityService implements AutoCloseable {
         return hidden == null || !hidden.contains(targetId);
     }
 
-    public boolean canSee(@Nullable CommandSender viewer, @Nullable Player target) {
-        if (target == null) return false;
+    public boolean canSee(CommandSender viewer, Player target) {
+        Objects.requireNonNull(viewer, "viewer");
+        Objects.requireNonNull(target, "target");
         if (!(viewer instanceof Player vp)) return true;
         UUID vid = vp.getUniqueId();
         UUID tid = target.getUniqueId();
@@ -252,7 +253,10 @@ public final class PlayerVisibilityService implements AutoCloseable {
     void syncVanishedMetadataIfOwned(Player target) {
         if (closed.get()) return;
         if (Bukkit.getServer() != null && !Bukkit.isOwnedByCurrentRegion(target)) {
-            if (scheduler != null) scheduler.runOnEntity(target, () -> syncVanishedMetadataNow(target), null);
+            if (scheduler == null) {
+                throw new IllegalStateException("AetherScheduler required for cross-region vanish metadata sync");
+            }
+            scheduler.runOnEntity(target, () -> syncVanishedMetadataNow(target), null);
             return;
         }
         syncVanishedMetadataNow(target);

@@ -29,6 +29,6 @@ public enum TxChannel {
         for (TxChannel ch : VALUES) {
             if (ch.code == code) return ch;
         }
-        return SYSTEM;
+        throw new IllegalArgumentException("Unknown TxChannel code: " + code);
     }
 }

@@ -33,6 +33,8 @@ import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -42,6 +44,8 @@ import java.util.List;
  * Paper 26.3 {@link Dialog} with zero reflection and zero NMS usage.
  */
 final class DialogPaperAssembler {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(DialogPaperAssembler.class);
 
     private DialogPaperAssembler() {}
 
@@ -206,14 +210,21 @@ final class DialogPaperAssembler {
 
     private static @Nullable DialogAction buildNativeAction(NativeClick click) {
         String val = click.value().strip();
-        if (val.isEmpty()) return null;
+        if (val.isEmpty()) {
+            LOGGER.warn("Skipped empty native dialog action of kind {}", click.kind());
+            return null;
+        }
         return switch (click.kind()) {
             case URL -> DialogAction.staticAction(ClickEvent.openUrl(val));
             case COPY -> DialogAction.staticAction(ClickEvent.copyToClipboard(val));
             case SUGGEST -> DialogAction.staticAction(ClickEvent.suggestCommand(val));
             case SHOW_DIALOG -> {
                 Dialog target = RegistryAccess.registryAccess().getRegistry(RegistryKey.DIALOG).get(Key.key(val));
-                yield target != null ? DialogAction.staticAction(ClickEvent.showDialog(target)) : null;
+                if (target == null) {
+                    LOGGER.warn("SHOW_DIALOG target '{}' is not registered", val);
+                    yield null;
+                }
+                yield DialogAction.staticAction(ClickEvent.showDialog(target));
             }
             case COMMAND_TEMPLATE -> DialogAction.commandTemplate(val);
         };
@@ -227,9 +238,11 @@ final class DialogPaperAssembler {
             if (ref.kind() == RefKind.DIALOG) {
                 DialogFrame inline = frame.inlineDialogs().get(ref.id());
                 if (inline != null) resolved.add(toPaperDialog(inline));
+                else LOGGER.warn("Missing rendered inline dialog ref '{}'", ref.id());
             } else if (ref.kind() == RefKind.REGISTRY) {
                 Dialog found = registry.get(Key.key(ref.id()));
                 if (found != null) resolved.add(found);
+                else LOGGER.warn("Missing registry dialog ref '{}'", ref.id());
             } else if (ref.kind() == RefKind.TAG) {
                 var tag = registry.getTag(DialogTagKeys.create(Key.key(ref.id())));
                 if (refs.size() == 1) return tag;

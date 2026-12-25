@@ -28,7 +28,7 @@ public final class YamlSection {
 
     YamlSection(Map<String, Object> raw, String sourceName, String pathPrefix,
             Object2LongMap<String> packedSpans, boolean interpolated) {
-        this.raw = Collections.unmodifiableMap(raw);
+        this.raw = raw.isEmpty() ? Map.of() : Collections.unmodifiableMap(raw);
         this.sourceName = sourceName;
         this.pathPrefix = pathPrefix;
         this.packedSpans = packedSpans;
@@ -54,7 +54,7 @@ public final class YamlSection {
     public YamlSection withValue(String key, Object value) {
         int dot = key.indexOf('.');
         String field = dot < 0 ? key : key.substring(0, dot);
-        if (!raw.containsKey(field)) throw new IllegalArgumentException("Missing configuration key " + fullPath(key));
+        if (!raw.containsKey(field)) throw new IllegalArgumentException("Missing configuration key " + fullPathTrusted(key));
         var next = new LinkedHashMap<>(raw);
         next.put(field, dot < 0 ? value : section(field).withValue(key.substring(dot + 1), value).rawMap());
         return new YamlSection(next, sourceName, pathPrefix, packedSpans, interpolated);
@@ -77,8 +77,8 @@ public final class YamlSection {
         return value != null ? YamlNode.fromValue(this, path, value) : null;
     }
 
-    YamlSection wrapChildMap(String relativePath, Map<?, ?> map) {
-        return new YamlSection(normalizeMap(map), sourceName, fullPath(relativePath), packedSpans, interpolated);
+    YamlSection wrapChildMapAtFullPath(String fullPath, Map<?, ?> map) {
+        return new YamlSection(normalizeMap(map), sourceName, fullPath, packedSpans, interpolated);
     }
 
     YamlSection withoutKey(String key) {
@@ -90,14 +90,20 @@ public final class YamlSection {
 
     /** Combines this section's prefix with {@code relativePath} for full diagnostic reporting. */
     public String fullPath(String relativePath) {
-        Objects.requireNonNull(relativePath, "relativePath");
+        return fullPathTrusted(Objects.requireNonNull(relativePath, "relativePath"));
+    }
+
+    String fullPathTrusted(String relativePath) {
         if (relativePath.isEmpty()) return pathPrefix;
         return pathPrefix.isEmpty() ? relativePath : pathPrefix + "." + relativePath;
     }
 
     /** Returns the 1-based {@link SourceSpan} of {@code relativePath}, unpacking lazily on demand. */
     public SourceSpan spanOf(String relativePath) {
-        String full = fullPath(relativePath);
+        return spanForFullPath(fullPath(relativePath));
+    }
+
+    SourceSpan spanForFullPath(String full) {
         long exact = packedSpans.getLong(full);
         if (exact != 0L) return unpackSpan(sourceName, exact);
         if (!pathPrefix.isEmpty()) {
@@ -109,17 +115,18 @@ public final class YamlSection {
 
     public YamlSection section(String path) {
         Object value = resolve(path);
+        String full = fullPathTrusted(path);
         if (value instanceof Map<?, ?> map) {
-            return new YamlSection(normalizeMap(map), sourceName, fullPath(path), packedSpans, interpolated);
+            return new YamlSection(normalizeMap(map), sourceName, full, packedSpans, interpolated);
         }
-        return new YamlSection(Map.of(), sourceName, fullPath(path), packedSpans, interpolated);
+        return new YamlSection(Map.of(), sourceName, full, packedSpans, interpolated);
     }
 
     /** Returns every mapping element inside a YAML sequence at {@code path} with indexed diagnostic paths. */
     public List<YamlSection> sectionList(String path) {
         Object value = resolve(path);
         if (!(value instanceof List<?> list) || list.isEmpty()) return List.of();
-        String base = fullPath(path);
+        String base = fullPathTrusted(path);
         List<YamlSection> out = new ArrayList<>(list.size());
         for (int i = 0, n = list.size(); i < n; i++) {
             if (list.get(i) instanceof Map<?, ?> map) {

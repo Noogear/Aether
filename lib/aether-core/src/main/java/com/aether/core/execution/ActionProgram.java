@@ -115,10 +115,6 @@ public final class ActionProgram {
             return result;
         }
         RunState state = new RunState(ctx, runtime);
-        if (nodes.isEmpty()) {
-            state.finish(ctx.isCancelled() ? ActionOutcome.CANCELLED : ActionOutcome.COMPLETED);
-            return state.outcome;
-        }
         ActionOutcome result = runSlice(nodes, 0, state, null);
         if (result != ActionOutcome.SUSPENDED) {
             state.finish(result);
@@ -253,7 +249,8 @@ public final class ActionProgram {
             case ActionNode.SetVar set -> runtime.setVar(ctx, set);
             case ActionNode.ToggleVar tog -> runtime.toggleVar(ctx, tog);
             case ActionNode.IncVar inc -> runtime.incVar(ctx, inc);
-            default -> {}
+            case ActionNode.Branch _, ActionNode.Switch _, ActionNode.Delay _, ActionNode.Return _, ActionNode.UiAction _ ->
+                    throw new AssertionError("Non-leaf node reached executeLeaf: " + node);
         }
     }
 

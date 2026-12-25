@@ -280,16 +280,17 @@ final class SceneMetadataCodec {
 
     private static EntityType<?> resolveNmsMob(org.bukkit.entity.EntityType bukkitType) {
         EntityType<?> resolved = EngineInternals.nmsEntityType(bukkitType);
-        return resolved != null ? resolved : EntityTypes.ARMOR_STAND;
+        if (resolved == null) {
+            throw new IllegalArgumentException("Unmapped MobNode EntityType: " + bukkitType);
+        }
+        return resolved;
     }
 
     private static void encodeDisplayCommon(SceneSpec.DisplayTransform t, DisplayStyle ds, List<DataValue<?>> out) {
-        int transformInterp = Math.max(0, t.interpolationTicks());
-        int posRotInterp = Math.max(0, t.posRotInterpolationTicks());
         if (ds.glowing()) out.add(new DataValue<>(ID_ENTITY_FLAGS, EntityDataSerializers.BYTE, ActorAppearance.ENTITY_FLAG_GLOWING));
         out.add(new DataValue<>(ID_DISPLAY_INTERP_START, EntityDataSerializers.INT, ds.interpolationDelay()));
-        out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, transformInterp));
-        out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, posRotInterp));
+        out.add(new DataValue<>(ID_DISPLAY_INTERP_DURATION, EntityDataSerializers.INT, t.interpolationTicks()));
+        out.add(new DataValue<>(ID_DISPLAY_POS_ROT_DURATION, EntityDataSerializers.INT, t.posRotInterpolationTicks()));
         out.add(new DataValue<>(ID_DISPLAY_TRANSLATION, EntityDataSerializers.VECTOR3, t.translation()));
         out.add(new DataValue<>(ID_DISPLAY_SCALE, EntityDataSerializers.VECTOR3, t.scale()));
         out.add(new DataValue<>(ID_DISPLAY_LEFT_ROT, EntityDataSerializers.QUATERNION, t.rotation()));

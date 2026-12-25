@@ -83,9 +83,11 @@ public interface ViewBridge {
                 .lifetime(Duration.ofMinutes(2))
                 .build();
 
-        private final @Nullable AetherScheduler scheduler;
+        private final AetherScheduler scheduler;
 
-        public Live(@Nullable AetherScheduler scheduler) { this.scheduler = scheduler; }
+        public Live(AetherScheduler scheduler) {
+            this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+        }
 
         @Override
         public @Nullable MenuSession open(Player viewer, MenuScreen screen, Runnable onClose) {
@@ -110,26 +112,22 @@ public interface ViewBridge {
 
         @Override
         public void runConsoleCommand(String command) {
-            if (scheduler != null) scheduler.runGlobal(() -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command));
-            else Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
+            scheduler.runGlobal(() -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command));
         }
 
         @Override
         public void runOnEntity(Player viewer, Runnable task) {
-            if (scheduler != null) scheduler.runOnEntity(viewer, task, null);
-            else if (viewer.isOnline()) task.run();
+            scheduler.runOnEntity(viewer, task, null);
         }
 
         @Override
         public void deferOnEntity(Player viewer, Runnable task) {
-            if (scheduler != null) scheduler.deferOnEntity(viewer, task, null);
-            else if (viewer.isOnline()) task.run();
+            scheduler.deferOnEntity(viewer, task, null);
         }
 
         @Override
         public void runOnEntityDelayed(Player viewer, long ticks, Runnable task) {
-            if (scheduler != null) scheduler.runOnEntityDelayed(viewer, ticks, task, null);
-            else if (viewer.isOnline()) task.run();
+            scheduler.runOnEntityDelayed(viewer, ticks, task, null);
         }
 
         @Override
@@ -139,7 +137,7 @@ public interface ViewBridge {
         ) {
             AtomicBoolean gate = new AtomicBoolean(false);
             DialogBase base = DialogBase.builder(title)
-                    .inputs(List.of(DialogInput.text("value", label).initial(initial).maxLength(Math.max(1, maxLength)).build()))
+                    .inputs(List.of(DialogInput.text("value", label).initial(initial).maxLength(maxLength).build()))
                     .canCloseWithEscape(true)
                     .pause(false)
                     .afterAction(DialogBase.DialogAfterAction.WAIT_FOR_RESPONSE)

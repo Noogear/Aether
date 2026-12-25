@@ -173,20 +173,12 @@ public final class PetCommandSupport {
         return TOGGLE_TOKENS.get(lower);
     }
 
-    boolean currentEnabled(Player target) {
-        return manager.userData(target.getUniqueId()).map(PetUserData::enabled).orElse(true);
-    }
-
-    boolean currentNametag(Player target) {
-        return manager.userData(target.getUniqueId()).map(PetUserData::nicknameVisible).orElse(false);
-    }
-
-    boolean currentRandom(Player target) {
-        return manager.userData(target.getUniqueId()).map(PetUserData::randomOnRespawn).orElse(false);
-    }
-
-    boolean currentHideOthers(Player target) {
-        return manager.userData(target.getUniqueId()).map(PetUserData::hideOthers).orElse(false);
+    @Nullable PetUserData requireOnlineUser(CommandSender sender, Player target, boolean silent) {
+        PetUserData data = manager.userStore().getOnline(target.getUniqueId());
+        if (data == null) {
+            send(sender, silent, "common.operation-failed");
+        }
+        return data;
     }
 
     PetMode currentMode(Player target) {

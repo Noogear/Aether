@@ -13,7 +13,7 @@ import java.util.Objects;
 public final class CurrencyRegistry {
 
     private final Map<String, CurrencySpec> byKey;
-    private final @Nullable CurrencySpec vaultPrimary;
+    private final CurrencySpec vaultPrimary;
 
     public CurrencyRegistry(Collection<CurrencySpec> specs) {
         Objects.requireNonNull(specs, "specs");
@@ -31,8 +31,11 @@ public final class CurrencyRegistry {
                 primary = spec;
             }
         }
+        if (map.isEmpty() || primary == null) {
+            throw new IllegalArgumentException("Exactly one vault-primary currency must be configured");
+        }
         this.byKey = Collections.unmodifiableMap(map);
-        this.vaultPrimary = primary != null ? primary : (map.isEmpty() ? null : map.values().iterator().next());
+        this.vaultPrimary = primary;
     }
 
     public Collection<CurrencySpec> all() {
@@ -57,9 +60,6 @@ public final class CurrencyRegistry {
     }
 
     public CurrencySpec primaryVault() {
-        if (vaultPrimary == null) {
-            throw new IllegalStateException("No currencies registered");
-        }
         return vaultPrimary;
     }
 }

@@ -7,7 +7,6 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLongArray;
@@ -33,8 +32,8 @@ final class AsyncSlotController {
     }
 
     AsyncSlotController(MenuSession session, Executor dispatch) {
-        this.session = Objects.requireNonNull(session, "session");
-        this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
+        this.session = session;
+        this.dispatch = dispatch;
         this.generations = new AtomicLongArray(session.size());
     }
 
@@ -63,16 +62,19 @@ final class AsyncSlotController {
             @Nullable Consumer<MenuClick> onClick,
             boolean updateHandler
     ) {
-        Objects.requireNonNull(future, "future");
-        if (session.isClosed() || slot < 0 || slot >= generations.length()) {
-            return;
+        if (session instanceof NativeContainerMenu nativeMenu) {
+            nativeMenu.applyAsyncPlaceholder(slot, placeholder, onClick, updateHandler);
+        } else {
+            if (session.isClosed()) {
+                return;
+            }
+            if (updateHandler) {
+                session.setSlot(slot, placeholder, onClick);
+            } else {
+                session.updateSlot(slot, placeholder);
+            }
         }
         long token = generations.incrementAndGet(slot);
-        if (updateHandler) {
-            session.setSlot(slot, placeholder, onClick);
-        } else {
-            session.updateSlot(slot, placeholder);
-        }
         future.whenComplete((resolved, error) -> {
             if (error != null) {
                 LOGGER.warn("Async menu slot {} failed to resolve", slot, error);

@@ -154,7 +154,14 @@ public final class PetAdminCommands {
 
     private int adminToggleEnabled(CommandSender sender, String targetName, @Nullable Boolean explicit, boolean silent) {
         return support.onTarget(sender, targetName, silent, target -> {
-            boolean next = explicit != null ? explicit : !support.currentEnabled(target);
+            boolean next;
+            if (explicit != null) {
+                next = explicit;
+            } else {
+                var data = support.requireOnlineUser(sender, target, silent);
+                if (data == null) return;
+                next = !data.enabled();
+            }
             support.manager().setEnabled(target, next).thenAccept(ok ->
                     support.result(sender, silent, ok, "admin.target-updated", TextTags.of("player", targetName, "detail", "enabled=" + next)));
         });
@@ -167,13 +174,16 @@ public final class PetAdminCommands {
 
     private int adminFlag(CommandSender sender, String targetName, String flag, String state, boolean silent) {
         return support.onTarget(sender, targetName, silent, target -> {
+            var data = support.requireOnlineUser(sender, target, silent);
+            if (data == null) return;
             boolean cur = switch (flag) {
-                case "nametag" -> support.currentNametag(target);
-                case "random" -> support.currentRandom(target);
-                default -> support.currentHideOthers(target);
+                case "nametag" -> data.nicknameVisible();
+                case "random" -> data.randomOnRespawn();
+                default -> data.hideOthers();
             };
             Boolean next = PetCommandSupport.parseToggle(state, cur);
             if (next == null) {
+                support.send(sender, silent, "common.operation-failed");
                 return;
             }
             switch (flag) {
@@ -348,6 +358,6 @@ public final class PetAdminCommands {
                 return active.definition().appearance().entityType();
             }
         }
-        return sender instanceof Player ? null : EntityType.ALLAY;
+        return null;
     }
 }

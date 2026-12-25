@@ -32,8 +32,13 @@ public sealed interface ItemMatcher
 
     /** Material and the first float of the native model data component. */
     record ByModel(Material material, float model) implements ItemMatcher {
+        public ByModel {
+            Objects.requireNonNull(material, "material");
+            if (!Float.isFinite(model)) throw new IllegalArgumentException("Model value must be finite: " + model);
+        }
+
         @Override public boolean matches(@Nullable ItemStack item) {
-            if (item == null || item.getType() != material) return false;
+            if (item == null || item.isEmpty() || item.getType() != material) return false;
             var data = item.getData(io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_MODEL_DATA);
             return data != null && !data.floats().isEmpty() && data.floats().getFirst() == model;
         }
@@ -41,8 +46,10 @@ public sealed interface ItemMatcher
 
     /** Native item tag resolved when the filter is compiled. */
     record ByTag(org.bukkit.Tag<Material> tag) implements ItemMatcher {
+        public ByTag { Objects.requireNonNull(tag, "tag"); }
+
         @Override public boolean matches(@Nullable ItemStack item) {
-            return item != null && tag.isTagged(item.getType());
+            return item != null && !item.isEmpty() && tag.isTagged(item.getType());
         }
     }
 
@@ -123,8 +130,8 @@ public sealed interface ItemMatcher
 
         @Override
         public boolean matches(@Nullable ItemStack stack) {
-            ItemRegistry reg = registry != null ? registry : AetherServiceHub.find(ItemRegistry.class);
-            return reg != null && reg.matches(stack, customItemId);
+            ItemRegistry reg = registry != null ? registry : AetherServiceHub.require(ItemRegistry.class);
+            return reg.matches(stack, customItemId);
         }
     }
 

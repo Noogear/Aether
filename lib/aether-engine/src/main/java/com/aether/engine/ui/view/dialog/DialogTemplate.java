@@ -2,6 +2,7 @@ package com.aether.engine.ui.view.dialog;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.execution.ActionProgram;
@@ -28,6 +29,8 @@ import com.aether.engine.ui.view.dialog.DialogElements.InputRule;
 import com.aether.engine.ui.view.dialog.DialogElements.RefKind;
 import com.aether.engine.ui.view.dialog.DialogElements.ServerActions;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -44,6 +47,8 @@ import java.util.Set;
  */
 @ThreadSafe
 public final class DialogTemplate implements ViewTemplate {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(DialogTemplate.class);
 
     public static final String MODE = "dialog";
     public static final RegistryKey<YamlCodec<? extends BodyDisplay>> BODY_CODEC_KEY =
@@ -82,12 +87,12 @@ public final class DialogTemplate implements ViewTemplate {
         );
 
         public Options {
-            permission = permission == null ? "" : permission.strip();
-            minClickDelayMs = Math.max(0L, minClickDelayMs);
-            defaultLayout = defaultLayout == null ? "" : defaultLayout.strip();
-            primarySource = primarySource == null ? "" : primarySource.strip();
-            fallbackMenu = fallbackMenu == null ? "" : fallbackMenu.strip();
-            lifetimeSeconds = Math.max(1L, lifetimeSeconds);
+            permission = Objects.requireNonNull(permission, "permission").strip();
+            if (minClickDelayMs < 0L) throw new IllegalArgumentException("minClickDelayMs must be >= 0: " + minClickDelayMs);
+            defaultLayout = Objects.requireNonNull(defaultLayout, "defaultLayout").strip();
+            primarySource = Objects.requireNonNull(primarySource, "primarySource").strip();
+            fallbackMenu = Objects.requireNonNull(fallbackMenu, "fallbackMenu").strip();
+            if (lifetimeSeconds < 1L) throw new IllegalArgumentException("lifetimeSeconds must be >= 1: " + lifetimeSeconds);
         }
     }
 
@@ -155,17 +160,24 @@ public final class DialogTemplate implements ViewTemplate {
     ) {
         this.id = id;
         this.options = options;
-        this.titles = Collections.unmodifiableMap(new LinkedHashMap<>(titles));
-        this.externalTitles = Collections.unmodifiableMap(new LinkedHashMap<>(externalTitles));
-        this.vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars));
+        this.titles = titles;
+        this.externalTitles = externalTitles;
+        this.vars = vars;
         this.events = events;
         this.defaultLayoutId = defaultLayoutId;
-        this.layouts = Collections.unmodifiableMap(new LinkedHashMap<>(layouts));
+        this.layouts = Collections.unmodifiableMap(layouts);
         this.sourceIds = collectSourceIds(this.layouts);
         this.primarySourcesByLayout = resolvePrimarySources(this.layouts, options.primarySource());
     }
 
     public static YamlCodec<DialogTemplate> codec() { return DialogTemplateParser.CODEC; }
+
+    /** Decodes a dialog template from a mapping whose {@code mode} key was already validated by a dispatcher. */
+    public static @Nullable DialogTemplate decodeTrustedMode(YamlNode.Mapping mapping, ConfigDiagnostics diagnostics) {
+        return DialogTemplateParser.parseTrustedMode(
+                Objects.requireNonNull(mapping, "mapping"), Objects.requireNonNull(diagnostics, "diagnostics")
+        );
+    }
 
     /** Attaches the live dialog body and input codec registries directly into {@code hub}. */
     public static void registerCodecsInto(RegistryHub hub) {
@@ -227,11 +239,31 @@ public final class DialogTemplate implements ViewTemplate {
     public void validateCatalogRefs(String viewId, ViewCatalog catalog, List<String> warnings) {
         for (Page page : layouts.values()) {
             for (DialogRef ref : page.dialogs()) {
-                if (ref.kind() == RefKind.DIALOG && catalog.templateAs(ref.id(), DialogTemplate.class) == null) {
+                if (ref.kind() != RefKind.DIALOG) continue;
+                DialogTemplate target = catalog.templateAs(ref.id(), DialogTemplate.class);
+                if (target == null) {
                     warnings.add("Dialog '" + viewId + "' references unknown dialog '" + ref.id() + "' in catalog '" + catalog.namespace() + "'");
+                } else if (target.defaultPage().resolvedKind() == Kind.DIALOG_LIST) {
+                    warnings.add("Dialog '" + viewId + "' nests dialog_list '" + ref.id() + "' which is unsupported inline");
                 }
             }
         }
+    }
+
+    @Nullable DialogView buildStaticView(
+            ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
+            @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
+    ) {
+        String layout = req.layoutId();
+        if (layout != null && !layout.isEmpty() && !hasLayout(layout)) {
+            LOGGER.warn("Ignoring open for dialog '{}': unknown layout '{}'", req.qualifiedId(), layout);
+            return null;
+        }
+        DialogView b = DialogView.of(this).catalog(req.catalog()).menuId(req.qualifiedId())
+                .frozenArgs(req.args()).permissionChecker(req.permissionChecker()).markPermissionVerified()
+                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
+        if (layout != null && !layout.isEmpty()) b.initialLayoutTrusted(layout);
+        return b;
     }
 
     @Override
@@ -239,10 +271,8 @@ public final class DialogTemplate implements ViewTemplate {
             ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
     ) {
-        DialogView b = DialogView.of(this).catalog(req.catalog()).menuId(req.qualifiedId()).args(req.args())
-                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
-        if (req.layoutId() != null && !req.layoutId().isEmpty()) b.initialLayout(req.layoutId());
-        return b.open(req.viewer()) != null;
+        DialogView b = buildStaticView(req, scheduler, placeholders, items, navHub);
+        return b != null && b.open(req.viewer()) != null;
     }
 
     private static void collectFromButton(ButtonRule rule, List<UiAction.OpenView> out) {

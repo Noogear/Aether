@@ -93,10 +93,11 @@ public final class AetherScheduler {
     public Registration runOnEntityDelayed(Entity entity, long delayTicks, Runnable task, @Nullable Runnable retired) {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(task, "task");
+        requirePositive(delayTicks, "delayTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = entity.getScheduler().runDelayed(owner, ignored -> runOneShotBody(task, ref, finished),
-                () -> runOneShotRetired(retired, ref, finished), Math.max(1L, delayTicks));
+                () -> runOneShotRetired(retired, ref, finished), delayTicks);
         if (handle == null) {
             if (retired != null) retired.run();
             return () -> {};
@@ -109,11 +110,13 @@ public final class AetherScheduler {
     ) {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(task, "task");
+        requirePositive(initialDelayTicks, "initialDelayTicks");
+        requirePositive(periodTicks, "periodTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = entity.getScheduler().runAtFixedRate(
                 owner, ignored -> task.run(), () -> runOneShotRetired(retired, ref, finished),
-                Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks)
+                initialDelayTicks, periodTicks
         );
         if (handle == null) {
             if (retired != null) retired.run();
@@ -125,10 +128,11 @@ public final class AetherScheduler {
     public Registration runAtChunkDelayed(World world, int chunkX, int chunkZ, long delayTicks, Runnable task) {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(task, "task");
+        requirePositive(delayTicks, "delayTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = Bukkit.getRegionScheduler().runDelayed(
-                owner, world, chunkX, chunkZ, ignored -> runOneShotBody(task, ref, finished), Math.max(1L, delayTicks)
+                owner, world, chunkX, chunkZ, ignored -> runOneShotBody(task, ref, finished), delayTicks
         );
         return bindOneShot(handle, ref, finished);
     }
@@ -138,9 +142,11 @@ public final class AetherScheduler {
     ) {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(task, "task");
+        requirePositive(initialDelayTicks, "initialDelayTicks");
+        requirePositive(periodTicks, "periodTicks");
         ScheduledTask handle = Bukkit.getRegionScheduler().runAtFixedRate(
                 owner, world, chunkX, chunkZ, ignored -> task.run(),
-                Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks)
+                initialDelayTicks, periodTicks
         );
         return scope.register(handle::cancel);
     }
@@ -148,7 +154,7 @@ public final class AetherScheduler {
     /** Runs inline if already on the global region tick thread; otherwise dispatches to GlobalRegionScheduler. */
     public void runGlobal(Runnable task) {
         Objects.requireNonNull(task, "task");
-        if (Bukkit.getServer() != null && Bukkit.isGlobalTickThread()) {
+        if (Bukkit.isGlobalTickThread()) {
             task.run();
             return;
         }
@@ -188,38 +194,52 @@ public final class AetherScheduler {
 
     public Registration runGlobalRepeating(long initialDelayTicks, long periodTicks, Runnable task) {
         Objects.requireNonNull(task, "task");
+        requirePositive(initialDelayTicks, "initialDelayTicks");
+        requirePositive(periodTicks, "periodTicks");
         ScheduledTask handle = Bukkit.getGlobalRegionScheduler().runAtFixedRate(
-                owner, ignored -> task.run(), Math.max(1L, initialDelayTicks), Math.max(1L, periodTicks)
+                owner, ignored -> task.run(), initialDelayTicks, periodTicks
         );
         return scope.register(handle::cancel);
     }
 
     public Registration runGlobalDelayed(long delayTicks, Runnable task) {
         Objects.requireNonNull(task, "task");
+        requirePositive(delayTicks, "delayTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = Bukkit.getGlobalRegionScheduler().runDelayed(
-                owner, ignored -> runOneShotBody(task, ref, finished), Math.max(1L, delayTicks)
+                owner, ignored -> runOneShotBody(task, ref, finished), delayTicks
         );
         return bindOneShot(handle, ref, finished);
     }
 
     public Registration runAsyncRepeating(long initialDelayMs, long periodMs, Runnable task) {
         Objects.requireNonNull(task, "task");
+        requireNonNegative(initialDelayMs, "initialDelayMs");
+        requirePositive(periodMs, "periodMs");
         ScheduledTask handle = Bukkit.getAsyncScheduler().runAtFixedRate(
-                owner, ignored -> task.run(), Math.max(0L, initialDelayMs), Math.max(1L, periodMs), TimeUnit.MILLISECONDS
+                owner, ignored -> task.run(), initialDelayMs, periodMs, TimeUnit.MILLISECONDS
         );
         return scope.register(handle::cancel);
     }
 
     public Registration runAsyncDelayed(long delayMs, Runnable task) {
         Objects.requireNonNull(task, "task");
+        requirePositive(delayMs, "delayMs");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = Bukkit.getAsyncScheduler().runDelayed(
-                owner, ignored -> runOneShotBody(task, ref, finished), Math.max(1L, delayMs), TimeUnit.MILLISECONDS
+                owner, ignored -> runOneShotBody(task, ref, finished), delayMs, TimeUnit.MILLISECONDS
         );
         return bindOneShot(handle, ref, finished);
+    }
+
+    private static void requirePositive(long value, String name) {
+        if (value < 1L) throw new IllegalArgumentException(name + " must be >= 1: " + value);
+    }
+
+    private static void requireNonNegative(long value, String name) {
+        if (value < 0L) throw new IllegalArgumentException(name + " must be >= 0: " + value);
     }
 
     public void runAsync(Runnable task) {

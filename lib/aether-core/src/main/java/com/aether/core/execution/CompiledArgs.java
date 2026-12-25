@@ -56,13 +56,26 @@ public final class CompiledArgs {
         return resolved != null ? resolved : defaultValue;
     }
 
+    public @Nullable Integer tryInt(String key, ExecutionContext ctx) {
+        String resolved = string(key, ctx);
+        return resolved == null ? null : ConditionExpr.parseStrictInt(resolved.strip());
+    }
+
     public int intValue(String key, ExecutionContext ctx, int defaultValue) {
         String resolved = string(key, ctx);
         if (resolved == null) {
             return defaultValue;
         }
         Integer parsed = ConditionExpr.parseStrictInt(resolved.strip());
-        return parsed != null ? parsed : defaultValue;
+        if (parsed == null) {
+            throw new IllegalArgumentException("Invalid integer argument '" + key + "': " + resolved);
+        }
+        return parsed;
+    }
+
+    public @Nullable Double tryDouble(String key, ExecutionContext ctx) {
+        String resolved = string(key, ctx);
+        return resolved == null ? null : ConditionExpr.parseFiniteDouble(resolved.strip());
     }
 
     public double doubleValue(String key, ExecutionContext ctx, double defaultValue) {
@@ -71,7 +84,10 @@ public final class CompiledArgs {
             return defaultValue;
         }
         Double parsed = ConditionExpr.parseFiniteDouble(resolved.strip());
-        return parsed != null ? parsed : defaultValue;
+        if (parsed == null) {
+            throw new IllegalArgumentException("Invalid number argument '" + key + "': " + resolved);
+        }
+        return parsed;
     }
 
     public boolean boolValue(String key, ExecutionContext ctx, boolean defaultValue) {
@@ -83,7 +99,10 @@ public final class CompiledArgs {
         if ("true".equalsIgnoreCase(trimmed)) {
             return true;
         }
-        return !"false".equalsIgnoreCase(trimmed) && defaultValue;
+        if ("false".equalsIgnoreCase(trimmed)) {
+            return false;
+        }
+        throw new IllegalArgumentException("Invalid boolean argument '" + key + "': " + resolved);
     }
 
     @Override

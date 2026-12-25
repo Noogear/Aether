@@ -74,8 +74,9 @@ final class PlaceholderApiBridge implements PlaceholderBackend, Listener, AutoCl
     @Override
     public @Nullable String resolveWithHandle(Object handle, @Nullable OfflinePlayer player, String params) {
         if (closed) return null;
+        PlaceholderExpansion expansion = (PlaceholderExpansion) handle;
         try {
-            return ((PlaceholderExpansion) handle).onRequest(player, params);
+            return expansion.onRequest(player, params);
         } catch (Exception ex) {
             LOGGER.warn("External PlaceholderAPI expansion threw during onRequest('{}')", params, ex);
             return null;
@@ -84,7 +85,8 @@ final class PlaceholderApiBridge implements PlaceholderBackend, Listener, AutoCl
 
     @Override
     public @Nullable String resolveRelationalWithHandle(Object handle, Player first, Player second, String params) {
-        if (closed || !(handle instanceof Relational rel)) return null;
+        if (closed) return null;
+        Relational rel = (Relational) handle;
         try {
             return rel.onPlaceholderRequest(first, second, params);
         } catch (Exception ex) {

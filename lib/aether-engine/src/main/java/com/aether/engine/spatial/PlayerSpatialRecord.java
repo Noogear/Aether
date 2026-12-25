@@ -33,10 +33,9 @@ final class PlayerSpatialRecord {
 
     volatile @Nullable Player player;
     volatile @Nullable Connection connection;
-    volatile @Nullable UUID worldId;
+    volatile UUID worldId;
     volatile @Nullable UUID indexedWorldId;
     volatile long indexedChunkKey;
-    volatile boolean hasIndexedChunk;
     private double x = Double.NaN;
     private double y = Double.NaN;
     private double z = Double.NaN;
@@ -117,7 +116,7 @@ final class PlayerSpatialRecord {
             long rjump = this.jumpSeq;
             VarHandle.loadLoadFence();
             if (poseVersion.getAcquire() == v1) {
-                if (disconnected || wid == null || Double.isNaN(rx)) return false;
+                if (disconnected || Double.isNaN(rx)) return false;
                 out.assign(playerId, wid, rx, ry, rz, ryaw, rpitch, rg, rflags, rjump, v1);
                 return true;
             }

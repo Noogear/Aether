@@ -38,8 +38,7 @@ public final class AssetKey implements Comparable<AssetKey> {
 
     /** Parses {@code namespace:path} or bare {@code path} (defaulting to {@link #DEFAULT_NAMESPACE}). */
     public static AssetKey parse(String raw) {
-        Objects.requireNonNull(raw, "raw");
-        AssetKey key = tryParse(raw);
+        AssetKey key = tryParseNonNull(Objects.requireNonNull(raw, "raw"), DEFAULT_NAMESPACE);
         if (key == null) {
             throw new IllegalArgumentException("Invalid AssetKey: '" + raw + "'");
         }
@@ -48,12 +47,27 @@ public final class AssetKey implements Comparable<AssetKey> {
 
     /** Parses {@code raw} without throwing, returning {@code null} when null, blank, or malformed. */
     public static @Nullable AssetKey tryParse(@Nullable String raw) {
-        if (raw == null) return null;
+        return raw == null ? null : tryParseNonNull(raw, DEFAULT_NAMESPACE);
+    }
+
+    /**
+     * Parses {@code raw} without throwing, defaulting bare paths to {@code defaultNamespace}.
+     * Returns {@code null} when {@code raw} is null, blank, or malformed.
+     */
+    public static @Nullable AssetKey tryParse(@Nullable String raw, String defaultNamespace) {
+        String defNs = normalize(Objects.requireNonNull(defaultNamespace, "defaultNamespace"));
+        if (!isValid(defNs, false)) {
+            throw new IllegalArgumentException("Invalid default namespace: '" + defaultNamespace + "'");
+        }
+        return raw == null ? null : tryParseNonNull(raw, defNs);
+    }
+
+    private static @Nullable AssetKey tryParseNonNull(String raw, String defaultNamespace) {
         String norm = normalize(raw);
         if (norm.isEmpty()) return null;
         int colon = norm.indexOf(':');
         if (colon >= 0 && norm.indexOf(':', colon + 1) >= 0) return null;
-        String ns = colon < 0 ? DEFAULT_NAMESPACE : norm.substring(0, colon);
+        String ns = colon < 0 ? defaultNamespace : norm.substring(0, colon);
         String p = colon < 0 ? norm : norm.substring(colon + 1);
         return (isValid(ns, false) && isValid(p, true)) ? new AssetKey(ns, p) : null;
     }

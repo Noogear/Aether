@@ -47,7 +47,8 @@ public final class ContainerView {
     private final ContainerTemplate template;
     private @Nullable String menuId;
     private @Nullable String initialLayout;
-    private final Map<String, String> args = new LinkedHashMap<>();
+    private @Nullable Map<String, String> frozenArgs;
+    private @Nullable Map<String, String> mutableArgs;
     private final Map<String, String> initialVars = new LinkedHashMap<>();
     private final Map<String, ViewDataSource> sources = new LinkedHashMap<>();
     private final Set<Key> refreshTopics = new LinkedHashSet<>();
@@ -58,6 +59,7 @@ public final class ContainerView {
     private @Nullable ViewNavHub navHub;
     private @Nullable MenuRefreshBus refreshBus;
     private @Nullable Predicate<String> permissionChecker;
+    private boolean permissionVerified;
     private @Nullable Runnable onBack;
 
     private ContainerView(ContainerTemplate template) {
@@ -68,16 +70,56 @@ public final class ContainerView {
 
     public ContainerView menuId(String menuId) { this.menuId = Objects.requireNonNull(menuId, "menuId"); return this; }
     public ContainerView catalog(@Nullable ViewCatalog catalog) { this.catalog = catalog; return this; }
-    public ContainerView initialLayout(String layoutId) { this.initialLayout = Objects.requireNonNull(layoutId, "layoutId"); return this; }
+    public ContainerView initialLayout(String layoutId) {
+        Objects.requireNonNull(layoutId, "layoutId");
+        if (!template.hasLayout(layoutId)) {
+            throw new IllegalArgumentException("Unknown layout '" + layoutId + "' for view '" + template.id() + "'");
+        }
+        this.initialLayout = layoutId;
+        return this;
+    }
 
     public ContainerView arg(String key, String value) {
-        args.put(Objects.requireNonNull(key, "key"), Objects.requireNonNull(value, "value"));
+        ensureMutableArgs().put(Objects.requireNonNull(key, "key"), Objects.requireNonNull(value, "value"));
         return this;
     }
 
     public ContainerView args(Map<String, String> values) {
-        args.putAll(Objects.requireNonNull(values, "values"));
+        Objects.requireNonNull(values, "values");
+        if (values.isEmpty()) return this;
+        if (mutableArgs == null && frozenArgs == null) {
+            frozenArgs = Map.copyOf(values);
+        } else {
+            ensureMutableArgs().putAll(values);
+        }
         return this;
+    }
+
+    ContainerView frozenArgs(Map<String, String> values) {
+        if (mutableArgs == null && frozenArgs == null) {
+            frozenArgs = values;
+        } else if (!values.isEmpty()) {
+            ensureMutableArgs().putAll(values);
+        }
+        return this;
+    }
+
+    ContainerView initialLayoutTrusted(String layoutId) {
+        this.initialLayout = layoutId;
+        return this;
+    }
+
+    ContainerView markPermissionVerified() {
+        this.permissionVerified = true;
+        return this;
+    }
+
+    private Map<String, String> ensureMutableArgs() {
+        if (mutableArgs == null) {
+            mutableArgs = frozenArgs != null ? new LinkedHashMap<>(frozenArgs) : new LinkedHashMap<>();
+            frozenArgs = null;
+        }
+        return mutableArgs;
     }
 
     public ContainerView var(String key, String value) {
@@ -108,9 +150,7 @@ public final class ContainerView {
             List<Entry> entries = new ArrayList<>(flow.size());
             for (int i = 0, n = flow.size(); i < n; i++) {
                 MenuExtensionRegistry.ExtensionItem item = flow.get(i);
-                if (ctx.viewer() != null) {
-                    entries.add(Entry.extension(item.iconFactory().apply(ctx.viewer()), item.onClick()));
-                }
+                entries.add(Entry.extension(item.iconFactory().apply(ctx.viewer()), item.onClick()));
             }
             return entries;
         }));
@@ -139,25 +179,27 @@ public final class ContainerView {
     }
 
     @Nullable ContainerSession openWithBridge(Player viewer, ViewBridge bridge) {
-        Objects.requireNonNull(viewer, "viewer");
-        Objects.requireNonNull(bridge, "bridge");
         return openInternal(viewer, buildConfig(false), bridge);
     }
 
     private @Nullable ContainerSession openInternal(Player viewer, Config config, ViewBridge bridge) {
-        if (!config.services().isPermitted(viewer, config.template())) return null;
+        if (!permissionVerified && !config.services().isPermitted(viewer, config.template())) return null;
         ContainerSession session = new ContainerSession(viewer, config, bridge);
         return session.start() ? session : null;
     }
 
     private Config buildConfig(boolean resolveHubDefaults) {
         String resolvedId = ViewServices.resolveViewId(template, menuId, catalog, "menu");
-        String layout = (initialLayout != null && template.hasLayout(initialLayout))
-                ? initialLayout : template.defaultLayoutId();
+        String layout = initialLayout != null ? initialLayout : template.defaultLayoutId();
         ViewServices svc = ViewServices.resolve(new ViewServices(
                 catalog, placeholders, items, scheduler, navHub, refreshBus, permissionChecker, onBack
         ), resolveHubDefaults);
-        return new Config(template, resolvedId, layout, Map.copyOf(args), Map.copyOf(initialVars),
-                Collections.unmodifiableMap(new LinkedHashMap<>(sources)), Set.copyOf(refreshTopics), svc);
+        Map<String, String> finalArgs = mutableArgs != null ? Map.copyOf(mutableArgs)
+                : (frozenArgs != null ? frozenArgs : Map.of());
+        Map<String, String> finalVars = initialVars.isEmpty() ? Map.of() : Map.copyOf(initialVars);
+        Map<String, ViewDataSource> finalSources = sources.isEmpty()
+                ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sources));
+        Set<Key> finalTopics = refreshTopics.isEmpty() ? Set.of() : Set.copyOf(refreshTopics);
+        return new Config(template, resolvedId, layout, finalArgs, finalVars, finalSources, finalTopics, svc);
     }
 }

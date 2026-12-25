@@ -45,7 +45,7 @@ public final class CompiledRichText {
     private final boolean requiresViewer;
     private final @Nullable String pureParamKey;
     private final Component staticComponent;
-    private final @Nullable String syntheticTemplate;
+    private final String syntheticTemplate;
 
     private CompiledRichText(
             String raw, MiniMessage miniMessage, @Nullable TagResolver bakedResolver, RichTextCompiler.CompiledParts compiled
@@ -152,7 +152,6 @@ public final class CompiledRichText {
             @Nullable Player viewer,
             TagResolver... extraResolvers
     ) {
-        if (isStatic()) return render(extraResolvers);
         return render(service, primary, viewer, null, extraResolvers);
     }
 
@@ -184,7 +183,7 @@ public final class CompiledRichText {
                 ));
             }
         }
-        return miniMessage.deserialize(Objects.requireNonNull(syntheticTemplate), builder.build());
+        return miniMessage.deserialize(syntheticTemplate, builder.build());
     }
 
     /** Renders directly from a pre-evaluated {@link #evaluateValues} snapshot. */
@@ -195,6 +194,9 @@ public final class CompiledRichText {
 
     /** Renders one sampled placeholder snapshot together with typed parameters. */
     public Component renderSampled(@Nullable String[] values, @Nullable TextParams params, TagResolver... extraResolvers) {
+        if (values != null && values.length != papiTokens.length) {
+            throw new IllegalArgumentException("Wrong placeholder buffer size: " + values.length + " != " + papiTokens.length);
+        }
         if (isStatic()) return render(extraResolvers);
         TagResolver.Builder builder = startResolverBuilder(extraResolvers);
         int tagIndex = 0;
@@ -203,7 +205,7 @@ public final class CompiledRichText {
             switch (parts[i]) {
                 case LiteralPart ignored -> {}
                 case PapiPart p -> {
-                    String val = (values != null && papiIndex < values.length && values[papiIndex] != null)
+                    String val = (values != null && values[papiIndex] != null)
                             ? values[papiIndex] : p.token().fallback();
                     papiIndex++;
                     builder.resolver(TagResolver.resolver(
@@ -217,7 +219,7 @@ public final class CompiledRichText {
                 ));
             }
         }
-        return miniMessage.deserialize(Objects.requireNonNull(syntheticTemplate), builder.build());
+        return miniMessage.deserialize(syntheticTemplate, builder.build());
     }
 
     /** Expands multi-line templates with lossless {@link Component} blocks and adjacent blank-line folding. */
@@ -229,12 +231,13 @@ public final class CompiledRichText {
             @Nullable TextParams params,
             TagResolver... extraResolvers
     ) {
-        if (placeholders != null) {
+        if (templates.isEmpty()) return List.of();
+        if (placeholders != null && !PlaceholderEvalScope.isActive()) {
             return PlaceholderEvalScope.call(() -> RichTextLines.renderLines(
                     templates, placeholders, primary, viewer, params, extraResolvers
             ));
         }
-        return RichTextLines.renderLines(templates, null, primary, viewer, params, extraResolvers);
+        return RichTextLines.renderLines(templates, placeholders, primary, viewer, params, extraResolvers);
     }
 
     private TagResolver.Builder startResolverBuilder(TagResolver[] extraResolvers) {

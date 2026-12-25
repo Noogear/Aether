@@ -84,14 +84,14 @@ final class IslandSnapshots {
             for (String name : listed(id)) {
                 int dash = name.indexOf('-');
                 long ts = Long.parseLong(dash > 0 ? name.substring(0, dash) : name);
-                int chunks = 0;
+                int chunks;
                 try (var files = Files.list(parent.resolve(name))) {
                     chunks = (int) files.filter(p -> {
                         String fn = p.getFileName().toString();
                         return fn.endsWith(".bin") && !"manifest.bin".equals(fn);
                     }).count();
                 } catch (IOException ex) {
-                    sky.plugin.getSLF4JLogger().warn("Failed to count snapshot chunks for {}", name, ex);
+                    throw new UncheckedIOException("Failed to count snapshot chunks for " + name, ex);
                 }
                 out.add(new SnapshotMeta(name, ts, chunks));
             }

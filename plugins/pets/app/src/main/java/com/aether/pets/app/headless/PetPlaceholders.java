@@ -69,7 +69,7 @@ public final class PetPlaceholders {
     }
 
     /** Registers the {@code aetherpets} namespace for internal views and optionally for external expansion and binds it to {@code scope}. */
-    public ResourceScope.@Nullable Registration register(ResourceScope scope) {
+    public ResourceScope.Registration register(ResourceScope scope) {
         return scope.own(service.registerNamespace(buildNamespace(), source.placeholderApiEnabled()));
     }
 
@@ -150,7 +150,7 @@ public final class PetPlaceholders {
         if (player != null && source instanceof ManagerSource m) return m.manager().effectiveMode(player.getUniqueId()).id();
         PetUserData data = dataOf(player);
         var active = player == null ? null : source.activePet(player.getUniqueId());
-        if (active != null && active.mode() != null) return active.mode().id();
+        if (active != null) return active.mode().id();
         return data != null ? data.mode().id() : "";
     }
 
@@ -183,12 +183,12 @@ public final class PetPlaceholders {
 
     private boolean hasNickname(@Nullable OfflinePlayer player) {
         PetUserData data = dataOf(player);
-        return data != null && data.nickname() != null && !data.nickname().isBlank();
+        return data != null && data.nickname() != null;
     }
 
     private String effectiveNickname(@Nullable OfflinePlayer player) {
         PetUserData data = dataOf(player);
-        if (data != null && data.nickname() != null && !data.nickname().isBlank()) {
+        if (data != null && data.nickname() != null) {
             return data.nickname();
         }
         return petDisplayPlain(selectedDef(player));

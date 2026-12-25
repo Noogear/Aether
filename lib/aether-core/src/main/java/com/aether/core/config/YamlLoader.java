@@ -26,6 +26,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -53,15 +54,23 @@ public final class YamlLoader {
     private YamlLoader() {}
 
     public static YamlSection parseString(String yamlText) {
-        return parseString("<inline>", yamlText, YamlLoadOptions.DEFAULT, null);
+        return parseStringTrusted("<inline>", Objects.requireNonNull(yamlText, "yamlText"), YamlLoadOptions.DEFAULT, null);
     }
 
     public static YamlSection parseString(
             String sourceName, String yamlText, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
     ) {
-        Objects.requireNonNull(sourceName, "sourceName");
-        Objects.requireNonNull(yamlText, "yamlText");
-        Objects.requireNonNull(options, "options");
+        return parseStringTrusted(
+                Objects.requireNonNull(sourceName, "sourceName"),
+                Objects.requireNonNull(yamlText, "yamlText"),
+                Objects.requireNonNull(options, "options"),
+                diagnostics
+        );
+    }
+
+    private static YamlSection parseStringTrusted(
+            String sourceName, String yamlText, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
+    ) {
         if (yamlText.isBlank()) {
             return "<inline>".equals(sourceName) ? YamlSection.EMPTY : YamlSection.empty(sourceName);
         }
@@ -79,7 +88,7 @@ public final class YamlLoader {
     public static YamlSection loadStream(InputStream input) {
         Objects.requireNonNull(input, "input");
         try {
-            return parseString("<stream>", new String(input.readAllBytes(), StandardCharsets.UTF_8),
+            return parseStringTrusted("<stream>", new String(input.readAllBytes(), StandardCharsets.UTF_8),
                     YamlLoadOptions.DEFAULT, null);
         } catch (IOException ex) {
             throw new UncheckedIOException("Failed reading YAML stream", ex);
@@ -89,18 +98,49 @@ public final class YamlLoader {
     public static YamlSection loadFile(Path path) {
         Objects.requireNonNull(path, "path");
         String source = path.getFileName() != null ? path.getFileName().toString() : path.toString();
-        return loadFile(source, path, YamlLoadOptions.DEFAULT, null);
+        return loadFileTrusted(source, path, YamlLoadOptions.DEFAULT, null);
     }
 
     public static YamlSection loadFile(
+            String sourceName, Path path, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
+    ) {
+        return loadFileTrusted(
+                Objects.requireNonNull(sourceName, "sourceName"),
+                Objects.requireNonNull(path, "path"),
+                Objects.requireNonNull(options, "options"),
+                diagnostics
+        );
+    }
+
+    private static YamlSection loadFileTrusted(
+            String sourceName, Path path, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
+    ) {
+        if (!Files.exists(path)) {
+            if (diagnostics != null) {
+                diagnostics.error(SourceSpan.ofSource(sourceName), "", "YAML file does not exist: " + path);
+                return YamlSection.empty(sourceName);
+            }
+            throw new UncheckedIOException("YAML file does not exist: " + path, new NoSuchFileException(path.toString()));
+        }
+        return readFileContents(sourceName, path, options, diagnostics);
+    }
+
+    /** Loads a YAML file when present, returning an empty section if it does not exist on disk. */
+    public static YamlSection loadFileIfExists(
             String sourceName, Path path, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
     ) {
         Objects.requireNonNull(sourceName, "sourceName");
         Objects.requireNonNull(path, "path");
         Objects.requireNonNull(options, "options");
         if (!Files.exists(path)) return YamlSection.empty(sourceName);
+        return readFileContents(sourceName, path, options, diagnostics);
+    }
+
+    private static YamlSection readFileContents(
+            String sourceName, Path path, YamlLoadOptions options, @Nullable ConfigDiagnostics diagnostics
+    ) {
         try {
-            return parseString(sourceName, Files.readString(path, StandardCharsets.UTF_8), options, diagnostics);
+            return parseStringTrusted(sourceName, Files.readString(path, StandardCharsets.UTF_8), options, diagnostics);
         } catch (IOException ex) {
             if (diagnostics != null) {
                 diagnostics.error(SourceSpan.ofSource(sourceName), "", "Failed reading YAML file: " + ex.getMessage());

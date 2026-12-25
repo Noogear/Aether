@@ -66,7 +66,7 @@ public final class NearbyEntityQuery {
     ) {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(consumer, "consumer");
-        if (radius < 0.0D) return 0;
+        requireRadius(radius);
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
         boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
@@ -96,7 +96,7 @@ public final class NearbyEntityQuery {
     ) {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(consumer, "consumer");
-        if (radius < 0.0D) return 0;
+        requireRadius(radius);
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
         boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
@@ -124,7 +124,7 @@ public final class NearbyEntityQuery {
             World world, double x, double y, double z, double radius, @Nullable Predicate<LivingEntity> filter
     ) {
         Objects.requireNonNull(world, "world");
-        if (radius < 0.0D) return null;
+        requireRadius(radius);
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
         boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
@@ -149,9 +149,8 @@ public final class NearbyEntityQuery {
         Objects.requireNonNull(world, "world");
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(consumer, "consumer");
-        if (radius < 0.0D) return 0;
-        net.minecraft.world.entity.EntityType<?> nmsType = EngineInternals.nmsEntityType(type);
-        if (nmsType == null) return 0;
+        requireRadius(radius);
+        net.minecraft.world.entity.EntityType<?> nmsType = requireNmsType(type);
         ServerLevel level = handleOf(world);
         AABB box = sphereBox(x, y, z, radius);
         boolean fullOwned = RegionClampedEntityScan.isFullBoxOwnedOrThrow(level, box);
@@ -206,8 +205,7 @@ public final class NearbyEntityQuery {
         if (!RegionClampedEntityScan.isChunkOwnedOrThrow(level, chunkX, chunkZ)) return 0;
         ChunkEntitySlices slices = lookupOf(level).getChunk(chunkX, chunkZ);
         if (slices == null || slices.isEmpty()) return 0;
-        net.minecraft.world.entity.EntityType<?> nmsType = type == null ? null : EngineInternals.nmsEntityType(type);
-        if (type != null && nmsType == null) return 0;
+        net.minecraft.world.entity.EntityType<?> nmsType = type == null ? null : requireNmsType(type);
         int minX = (chunkX << 4) - 2, minZ = (chunkZ << 4) - 2;
         AABB chunkBounds = new AABB(minX, level.getMinY() - 64, minZ, minX + 20, level.getMaxY() + 64, minZ + 20);
         Scratch pool = SCRATCH.get();
@@ -250,6 +248,18 @@ public final class NearbyEntityQuery {
     private static EntityLookup lookupOf(ServerLevel level) { return ((ChunkSystemLevel) level).moonrise$getEntityLookup(); }
     private static AABB sphereBox(double x, double y, double z, double r) { return new AABB(x - r, y - r, z - r, x + r, y + r, z + r); }
     private static int normalizeLimit(int maxCount) { return maxCount <= 0 ? Integer.MAX_VALUE : maxCount; }
+
+    private static void requireRadius(double radius) {
+        if (!Double.isFinite(radius) || radius < 0.0D) {
+            throw new IllegalArgumentException("radius must be finite and >= 0: " + radius);
+        }
+    }
+
+    private static net.minecraft.world.entity.EntityType<?> requireNmsType(EntityType type) {
+        net.minecraft.world.entity.EntityType<?> nmsType = EngineInternals.nmsEntityType(type);
+        if (nmsType == null) throw new IllegalArgumentException("Unmapped entity type: " + type);
+        return nmsType;
+    }
 
     private static final Predicate<net.minecraft.world.entity.Entity> NOT_REMOVED = e -> !e.isRemoved();
 

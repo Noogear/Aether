@@ -24,9 +24,9 @@ final class AetherSessionImpl implements AetherSession {
     private volatile AtomicReferenceArray<@Nullable Object> slots;
 
     AetherSessionImpl(UUID playerId, int initialSlotCapacity, Consumer<Throwable> errorHandler) {
-        this.playerId = Objects.requireNonNull(playerId, "playerId");
-        this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
-        this.slots = new AtomicReferenceArray<>(Math.max(16, initialSlotCapacity));
+        this.playerId = playerId;
+        this.errorHandler = errorHandler;
+        this.slots = new AtomicReferenceArray<>(initialSlotCapacity);
     }
 
     @Override public UUID playerId() { return playerId; }

@@ -30,6 +30,9 @@ public final class PetUserData {
 
         public Preferences {
             Objects.requireNonNull(mode, "mode");
+            if (nickname != null && nickname.isBlank()) {
+                nickname = null;
+            }
         }
     }
 
@@ -157,8 +160,9 @@ public final class PetUserData {
         return new PetUserData(uuid, username, selectedPetId, preferences, next);
     }
 
-    public Map<String, String> equipmentForPet(@Nullable String petId) {
-        if (petId == null || customEquipment.isEmpty()) return Map.of();
+    public Map<String, String> equipmentForPet(String petId) {
+        Objects.requireNonNull(petId, "petId");
+        if (customEquipment.isEmpty()) return Map.of();
         Map<String, String> out = new LinkedHashMap<>();
         customEquipment.forEach((key, item) -> {
             if (key.pet().equalsIgnoreCase(petId)) out.put(key.name(), item.bytes());

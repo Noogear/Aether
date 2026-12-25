@@ -33,6 +33,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -195,15 +196,14 @@ public final class SpeciesTraitCatalog {
         }
     }
 
-    /** Returns the set of entity types supporting {@code trait}, or {@code null} if unrestricted. */
-    public static @Nullable Set<EntityType> allowedEntities(PetTrait trait) {
-        return ALLOWED_ENTITIES.get(trait);
+    /** Returns the set of entity types supporting {@code trait}. */
+    public static Set<EntityType> allowedEntities(PetTrait trait) {
+        return Objects.requireNonNull(ALLOWED_ENTITIES.get(trait), () -> "Missing allowed entities for trait " + trait);
     }
 
     /** Returns {@code true} if {@code trait} is valid for {@code entityType}. */
     public static boolean supportsTrait(PetTrait trait, EntityType entityType) {
-        Set<EntityType> allowed = ALLOWED_ENTITIES.get(trait);
-        return allowed == null || allowed.contains(entityType);
+        return allowedEntities(trait).contains(entityType);
     }
 
     /** Resolves a trait name case-insensitively (accepting underscores or hyphens), or {@code null}. */
@@ -277,15 +277,11 @@ public final class SpeciesTraitCatalog {
         for (var entry : properties.entrySet()) {
             String rawKey = entry.getKey();
             Object value = entry.getValue();
-            if (rawKey == null || value == null) {
-                continue;
-            }
             String lower = rawKey.trim().toLowerCase(Locale.ROOT);
             PetTrait trait = BY_KEY.get(lower);
             if (trait != null) {
                 if (Boolean.TRUE.equals(value)) {
-                    var allowed = allowedEntities(trait);
-                    if (allowed != null && !allowed.contains(entityType)) throw new IllegalArgumentException(rawKey);
+                    if (!allowedEntities(trait).contains(entityType)) throw new IllegalArgumentException(rawKey);
                     applyTrait(builder, trait);
                 }
                 continue;

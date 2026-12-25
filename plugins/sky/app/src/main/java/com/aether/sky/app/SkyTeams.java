@@ -187,11 +187,8 @@ final class SkyTeams implements Listener {
                 }).thenCompose(d -> sky.presence.evict(player, data.id))));
     }
 
-    private static final java.util.regex.Pattern UUID_TEXT =
-            java.util.regex.Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
-
     CompletableFuture<UUID> resolve(String name) {
-        if (UUID_TEXT.matcher(name).matches()) {
+        if (SkyAdminCommands.UUID_TEXT.matcher(name).matches()) {
             return CompletableFuture.completedFuture(UUID.fromString(name));
         }
         Player online = Bukkit.getPlayerExact(name);
@@ -308,7 +305,7 @@ final class SkyTeams implements Listener {
             case UNBAN -> d.bans.remove(id);
             case UNCOOP -> d.coops.remove(id);
             case COOP -> grant(args, actor, id, d, maxCoopDays);
-            case EXPEL -> { if (d.members.containsKey(id)) throw new SkyProblem("errors.visitor"); }
+            case EXPEL -> throw new IllegalStateException("EXPEL does not mutate IslandData");
             case TRANSFER -> {
                 if (!d.owner.equals(actor) || !d.members.containsKey(id)) throw new SkyProblem("errors.transfer");
                 d.owner = id;
@@ -357,14 +354,17 @@ final class SkyTeams implements Listener {
     }
 
     private void revoke(Grant grant, int attempt) {
-        if (sky.island(grant.island()) == null || attempt > 5) return;
+        if (sky.island(grant.island()) == null) return;
         sky.repo.edit(grant.island(), null, Kind.TEAM, data -> {
             var current = data.coops.get(grant.player());
             if (current != null && current.expires() == grant.expiresAt()) data.coops.remove(grant.player());
         }).whenComplete((data, error) -> {
             if (error != null) {
-                long delayMs = 1000L << Math.min(attempt, 4);
-                sky.plugin.scheduler().runAsyncDelayed(delayMs, () -> revoke(grant, attempt + 1));
+                if (attempt >= 5) {
+                    sky.plugin.getSLF4JLogger().error("Failed to revoke expired coop {} after {} retries", grant, attempt, error);
+                    return;
+                }
+                sky.plugin.scheduler().runAsyncDelayed(1000L << Math.min(attempt, 4), () -> revoke(grant, attempt + 1));
             } else if (!data.coops.containsKey(grant.player())) {
                 sky.notifyPlayer(grant.player(), "expired", data.name);
                 sky.presence.refresh(data.id);

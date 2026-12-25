@@ -27,8 +27,13 @@ import java.util.concurrent.atomic.AtomicReference;
 @ThreadSafe
 public final class PlaceholderService implements AutoCloseable {
 
-    private record ExternalPin(PlaceholderBackend backend, Object rawHandle) {}
-    private record DynamicBackendPin(PlaceholderBackend backend) {}
+    sealed interface SinglePinHandle permits SingleRoutePin, LocalPin, ExternalPin, DynamicBackendPin {}
+    sealed interface RelationalPinHandle permits RelationalRoutePin, LocalPin, ExternalPin, DynamicBackendPin {}
+    private record SingleRoutePin(CompiledNamespace.ValueResolver route) implements SinglePinHandle {}
+    private record RelationalRoutePin(CompiledNamespace.RelationalValueResolver route) implements RelationalPinHandle {}
+    private record LocalPin(CompiledNamespace namespace) implements SinglePinHandle, RelationalPinHandle {}
+    private record ExternalPin(PlaceholderBackend backend, Object rawHandle) implements SinglePinHandle, RelationalPinHandle {}
+    private record DynamicBackendPin(PlaceholderBackend backend) implements SinglePinHandle, RelationalPinHandle {}
 
     private final ConcurrentHashMap<String, CompiledNamespace> localNamespaces = new ConcurrentHashMap<>();
     private final AtomicReference<@Nullable PlaceholderBackend> backendRef = new AtomicReference<>();
@@ -64,16 +69,19 @@ public final class PlaceholderService implements AutoCloseable {
     }
 
     public void setExported(String ns, boolean export) {
-        CompiledNamespace value = localNamespaces.get(ns);
-        if (value == null) return;
+        String key = normalizeNamespace(ns);
+        CompiledNamespace value = localNamespaces.get(key);
+        if (value == null) {
+            throw new IllegalArgumentException("Unknown placeholder namespace: " + key);
+        }
         var backend = backendRef.get();
-        if (privateNamespaces.contains(ns) != export) return;
+        if (privateNamespaces.contains(key) != export) return;
         if (backend != null) {
             if (export) backend.onNamespaceRegistered(value);
-            else backend.onNamespaceUnregistered(ns);
+            else backend.onNamespaceUnregistered(key);
         }
-        if (export) privateNamespaces.remove(ns);
-        else privateNamespaces.add(ns);
+        if (export) privateNamespaces.remove(key);
+        else privateNamespaces.add(key);
     }
 
     public boolean unregisterNamespace(String namespace) {
@@ -195,41 +203,65 @@ public final class PlaceholderService implements AutoCloseable {
     /** Builds an injection-safe MiniMessage {@link TagResolver} supporting {@code <papi:ns_params>}. */
     public TagResolver tagResolver(@Nullable OfflinePlayer primary, @Nullable Player viewer) {
         return TagResolver.resolver("papi", (args, ctx) -> {
-            if (!args.hasNext()) return Tag.inserting(Component.empty());
+            if (!args.hasNext()) return null;
             StringBuilder body = new StringBuilder(args.pop().value());
             while (args.hasNext()) body.append(':').append(args.pop().value());
             String tokenBody = body.toString();
             CompiledPlaceholderTemplate.CompiledToken token =
                     CompiledPlaceholderTemplate.parseToken(tokenBody, "%" + tokenBody + "%");
-            if (token == null) return Tag.inserting(Component.empty());
+            if (token == null) return null;
             String resolved = token.evaluate(this, primary, viewer);
             return Tag.inserting(LegacyTextConverter.toSafeComponent(resolved != null ? resolved : token.fallback()));
         });
     }
 
-    @Nullable Object lookupPinHandle(String namespace, String params, boolean relational) {
+    @Nullable SinglePinHandle lookupSinglePin(String namespace, String params) {
         CompiledNamespace local = localNamespaces.get(namespace);
         if (local != null) {
-            CompiledNamespace.Route route = local.lookupStaticRoute(params, relational);
-            return route != null ? route : local;
+            CompiledNamespace.ValueResolver route = local.lookupStaticRoute(params);
+            return route != null ? new SingleRoutePin(route) : new LocalPin(local);
         }
         PlaceholderBackend backend = backendRef.get();
         if (backend == null) return null;
         if (backend.generation() <= 0L) return new DynamicBackendPin(backend);
-        Object raw = backend.lookupHandle(namespace, relational);
+        Object raw = backend.lookupHandle(namespace, false);
         return raw != null ? new ExternalPin(backend, raw) : null;
     }
 
-    @Nullable String invokePinned(
-            Object handle, boolean relational, @Nullable OfflinePlayer primary, @Nullable Player viewer,
-            String namespace, String params
+    @Nullable RelationalPinHandle lookupRelationalPin(String namespace, String params) {
+        CompiledNamespace local = localNamespaces.get(namespace);
+        if (local != null) {
+            CompiledNamespace.RelationalValueResolver route = local.lookupRelationalRoute(params);
+            return route != null ? new RelationalRoutePin(route) : new LocalPin(local);
+        }
+        PlaceholderBackend backend = backendRef.get();
+        if (backend == null) return null;
+        if (backend.generation() <= 0L) return new DynamicBackendPin(backend);
+        Object raw = backend.lookupHandle(namespace, true);
+        return raw != null ? new ExternalPin(backend, raw) : null;
+    }
+
+    @HotPath
+    @Nullable String invokeSinglePinned(
+            SinglePinHandle handle, @Nullable OfflinePlayer subject, String namespace, String params
     ) {
         return switch (handle) {
-            case CompiledNamespace.Route route -> route.invoke(primary, viewer, params);
-            case CompiledNamespace ns -> invokeLocal(ns, relational, primary, viewer, params);
-            case ExternalPin ext -> invokeExternal(ext, relational, primary, viewer, params);
-            case DynamicBackendPin dyn -> invokeDynamic(dyn.backend(), relational, primary, viewer, namespace, params);
-            default -> null;
+            case SingleRoutePin r -> r.route().resolve(subject);
+            case LocalPin loc -> loc.namespace().resolve(subject, params);
+            case ExternalPin ext -> ext.backend().resolveWithHandle(ext.rawHandle(), subject, params);
+            case DynamicBackendPin dyn -> dyn.backend().resolve(subject, namespace, params);
+        };
+    }
+
+    @HotPath
+    @Nullable String invokeRelationalPinned(
+            RelationalPinHandle handle, Player first, Player second, String namespace, String params
+    ) {
+        return switch (handle) {
+            case RelationalRoutePin r -> r.route().resolve(first, second);
+            case LocalPin loc -> loc.namespace().resolveRelational(first, second, params);
+            case ExternalPin ext -> ext.backend().resolveRelationalWithHandle(ext.rawHandle(), first, second, params);
+            case DynamicBackendPin dyn -> dyn.backend().resolveRelational(first, second, namespace, params);
         };
     }
 
@@ -240,29 +272,6 @@ public final class PlaceholderService implements AutoCloseable {
         localNamespaces.clear();
         templateCache.invalidateAll();
         richTextCache.invalidateAll();
-    }
-
-    private static @Nullable String invokeLocal(
-            CompiledNamespace ns, boolean relational, @Nullable OfflinePlayer primary, @Nullable Player viewer, String params
-    ) {
-        if (!relational) return ns.resolve(primary, params);
-        return (primary instanceof Player p && viewer != null) ? ns.resolveRelational(p, viewer, params) : null;
-    }
-
-    private static @Nullable String invokeExternal(
-            ExternalPin ext, boolean relational, @Nullable OfflinePlayer primary, @Nullable Player viewer, String params
-    ) {
-        if (!relational) return ext.backend().resolveWithHandle(ext.rawHandle(), primary, params);
-        return (primary instanceof Player p && viewer != null)
-                ? ext.backend().resolveRelationalWithHandle(ext.rawHandle(), p, viewer, params) : null;
-    }
-
-    private static @Nullable String invokeDynamic(
-            PlaceholderBackend backend, boolean relational, @Nullable OfflinePlayer primary,
-            @Nullable Player viewer, String ns, String params
-    ) {
-        if (!relational) return backend.resolve(primary, ns, params);
-        return (primary instanceof Player p && viewer != null) ? backend.resolveRelational(p, viewer, ns, params) : null;
     }
 
     private @Nullable String resolveDirect(@Nullable OfflinePlayer player, String ns, String params) {

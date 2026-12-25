@@ -45,7 +45,7 @@ public final class BlockRegistry implements AutoCloseable {
 
     /** Attaches plugin-disable owner cleanup for this block registry. */
     public Registration attachOwnerCleanup(Plugin hostPlugin) {
-        ContentOwnerWatcher watcher = new ContentOwnerWatcher(hostPlugin, this::unregisterOwner);
+        ContentOwnerWatcher watcher = new ContentOwnerWatcher(Objects.requireNonNull(hostPlugin, "hostPlugin"), this::unregisterOwner);
         watcher.install();
         return watcher::close;
     }

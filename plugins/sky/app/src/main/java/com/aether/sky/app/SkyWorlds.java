@@ -67,6 +67,14 @@ final class SkyWorlds {
         return -1;
     }
 
+    int worldIndex(String name) {
+        WorldEntry[] arr = entries;
+        for (WorldEntry e : arr) {
+            if (e.name.equals(name)) return e.index;
+        }
+        return -1;
+    }
+
     GameModeProfile.@Nullable Dimension dimension(World world) {
         WorldEntry[] arr = entries;
         for (WorldEntry e : arr) {
@@ -89,7 +97,6 @@ final class SkyWorlds {
         World[] list = new World[specs.size()];
         for (int i = 0; i < specs.size(); i++) {
             var spec = specs.get(i);
-            if (!spec.name().matches("[a-z0-9_-]{1,48}")) throw new IllegalArgumentException(spec.name());
             var key = new NamespacedKey(sky.plugin, spec.name());
             World world = Bukkit.getWorld(key);
             if (world == null) {
@@ -167,7 +174,11 @@ final class SkyWorlds {
                 break;
             }
         }
-        if (world != null && !managed(world)) sky.spawn = home.location(world);
+        if (world == null || managed(world)) {
+            sky.plugin.getSLF4JLogger().warn("Ignoring persisted server_spawn on missing or managed world '{}'", home.world());
+            return;
+        }
+        sky.spawn = home.location(world);
     }
 
     void setSpawn(Player player) {

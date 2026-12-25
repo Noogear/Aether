@@ -17,6 +17,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Base64;
 import java.util.EnumMap;
@@ -40,6 +42,7 @@ public final class PetEquipmentController {
             @Nullable ItemMatcher unequipMatcher
     ) {}
 
+    private static final Logger LOG = LoggerFactory.getLogger(PetEquipmentController.class);
     private static final int MAX_DECODE_CACHE = 1_024;
 
     private final Cache<String, ItemStack> decodeCache = Caffeine.newBuilder()
@@ -53,19 +56,18 @@ public final class PetEquipmentController {
     }
 
     /** Decodes a Base64-encoded {@link ItemStack}, reusing cached immutable prototypes when available. */
-    public @Nullable ItemStack decodeItem(@Nullable String base64) {
-        if (base64 == null || base64.isBlank()) {
-            return null;
+    public ItemStack decodeItem(String base64) {
+        if (base64.isBlank()) {
+            throw new IllegalArgumentException("Encoded item payload is blank");
         }
-        try {
-            ItemStack cached = decodeCache.get(base64, key -> {
-                ItemStack item = ItemStack.deserializeBytes(Base64.getDecoder().decode(key));
-                return EntityCapabilityTable.isAir(item.getType()) ? null : item;
-            });
-            return cached == null ? null : cached.clone();
-        } catch (RuntimeException invalid) {
-            return null;
-        }
+        ItemStack cached = decodeCache.get(base64, key -> {
+            ItemStack item = ItemStack.deserializeBytes(Base64.getDecoder().decode(key));
+            if (EntityCapabilityTable.isAir(item.getType())) {
+                throw new IllegalStateException("Decoded equipment item is air");
+            }
+            return item;
+        });
+        return cached.clone();
     }
 
     public static @Nullable EquipmentSlot parseSlot(@Nullable String rawKey) {
@@ -78,7 +80,7 @@ public final class PetEquipmentController {
     ) {
         var materialMatcher = ItemMatcher.fromTokens(filter.materials(), items);
         var token = filter.unequipMaterial();
-        var unequipMatcher = token == null || token.isBlank() ? null : ItemMatcher.fromToken(token, items);
+        var unequipMatcher = token.isBlank() ? null : ItemMatcher.fromToken(token, items);
         return new CompiledEquipFilter(materialMatcher, unequipMatcher);
     }
 
@@ -105,8 +107,14 @@ public final class PetEquipmentController {
                 template.definition().appearance().entityType()
         );
         for (var entry : scoped.entrySet()) {
-            ItemStack item = decodeItem(entry.getValue());
-            if (item == null) continue;
+            ItemStack item;
+            try {
+                item = decodeItem(entry.getValue());
+            } catch (RuntimeException invalid) {
+                LOG.error("Skipping corrupt pet equipment slot={} pet={} owner={}",
+                        entry.getKey(), template.definition().id(), userData.uuid(), invalid);
+                continue;
+            }
             if (displaySwap) {
                 displayOverride = item;
                 continue;
@@ -178,7 +186,6 @@ public final class PetEquipmentController {
     private static @Nullable Sound feedback(String raw, float volume) {
         if (raw.isBlank()) return null;
         Sound sound = com.aether.pets.app.action.ActionMotionParser.parseCompactSound(raw);
-        if (sound == null) throw new IllegalArgumentException("Invalid equipment sound " + raw);
         return Sound.sound(sound.name(), sound.source(), sound.volume() * volume, sound.pitch());
     }
 

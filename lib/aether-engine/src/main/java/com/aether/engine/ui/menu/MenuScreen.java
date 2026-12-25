@@ -40,7 +40,9 @@ public final class MenuScreen {
     ) {
         public StagingSpec {
             Objects.requireNonNull(filter, "filter");
-            maxStackSize = Math.max(1, Math.min(99, maxStackSize));
+            if (maxStackSize < 1 || maxStackSize > 99) {
+                throw new IllegalArgumentException("maxStackSize must be in [1, 99]: " + maxStackSize);
+            }
         }
     }
 
@@ -99,9 +101,9 @@ public final class MenuScreen {
             int index, @Nullable ItemStack placeholder,
             Supplier<CompletableFuture<@Nullable ItemStack>> futureFactory, @Nullable Consumer<MenuClick> onClick
     ) {
-        checkSlot(index);
+        Objects.requireNonNull(futureFactory, "futureFactory");
         slot(index, placeholder, onClick);
-        asyncSlots.add(new MenuScreenConfig.AsyncSlotSpec(index, placeholder, Objects.requireNonNull(futureFactory, "futureFactory")));
+        asyncSlots.add(new MenuScreenConfig.AsyncSlotSpec(index, placeholder, futureFactory));
         return this;
     }
 
@@ -152,7 +154,11 @@ public final class MenuScreen {
 
     public MenuScreen allowPlayerInventory(boolean allowed) { this.allowPlayerInventory = allowed; return this; }
     public MenuScreen returnStagingOnClose(boolean returnItems) { this.returnStagingOnClose = returnItems; return this; }
-    public MenuScreen clickThrottleMillis(long millis) { this.clickThrottleMillis = Math.max(0L, millis); return this; }
+    public MenuScreen clickThrottleMillis(long millis) {
+        if (millis < 0L) throw new IllegalArgumentException("clickThrottleMillis must be >= 0: " + millis);
+        this.clickThrottleMillis = millis;
+        return this;
+    }
     public MenuScreen onClose(@Nullable Consumer<Player> onClose) { this.closeHandler = onClose; return this; }
     public MenuScreen onPlayerInventoryClick(@Nullable Consumer<MenuClick> handler) { this.playerInventoryClickHandler = handler; return this; }
     public MenuScreen onStagingOverflow(@Nullable BiConsumer<Player, List<ItemStack>> handler) { this.stagingOverflowHandler = handler; return this; }
@@ -187,7 +193,7 @@ public final class MenuScreen {
         AtomicReference<@Nullable NativeContainerMenu> created = new AtomicReference<>();
         nmsPlayer.openMenu(new SimpleMenuProvider(
                 (syncId, inv, p) -> {
-                    NativeContainerMenu menu = new NativeContainerMenu(syncId, inv, config);
+                    NativeContainerMenu menu = new NativeContainerMenu(syncId, inv, nmsPlayer, config);
                     created.set(menu);
                     return menu;
                 },

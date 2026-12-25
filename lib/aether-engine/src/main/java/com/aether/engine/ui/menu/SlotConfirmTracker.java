@@ -42,10 +42,13 @@ public final class SlotConfirmTracker {
 
     /** Arms {@code slot} for {@code windowMillis}, returning any previously armed distinct slot or {@code -1}. */
     public int arm(int slot, long windowMillis) {
-        long clampedMs = Math.max(MIN_WINDOW_MS, windowMillis);
+        if (slot < 0) throw new IllegalArgumentException("slot must be >= 0: " + slot);
+        if (windowMillis < MIN_WINDOW_MS) {
+            throw new IllegalArgumentException("windowMillis must be >= " + MIN_WINDOW_MS + ": " + windowMillis);
+        }
         int prev = (armedSlot >= 0 && armedSlot != slot) ? armedSlot : -1;
         armedSlot = slot;
-        armedUntilNanos = nanoClock.getAsLong() + clampedMs * 1_000_000L;
+        armedUntilNanos = nanoClock.getAsLong() + windowMillis * 1_000_000L;
         restoreIcon = null;
         return prev;
     }

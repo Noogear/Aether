@@ -162,7 +162,7 @@ public final class ChunkColumnProbe {
         int secIdx = ctx.chunk.getSectionIndex(y);
         if (secIdx < 0 || secIdx >= ctx.sections.length) return null;
         LevelChunkSection section = ctx.sections[secIdx];
-        return (section == null || section.hasOnlyAir()) ? null : section.getBlockState(lx, y & 15, lz);
+        return section.hasOnlyAir() ? null : section.getBlockState(lx, y & 15, lz);
     }
 
     private static double resolveMaxY(ChunkContext ctx, BlockState state, int wx, int wy, int wz) {
@@ -178,7 +178,7 @@ public final class ChunkColumnProbe {
 
     private static boolean isAllAir(LevelChunkSection[] sections) {
         for (LevelChunkSection section : sections) {
-            if (section != null && !section.hasOnlyAir()) return false;
+            if (!section.hasOnlyAir()) return false;
         }
         return true;
     }

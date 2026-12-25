@@ -146,7 +146,7 @@ sealed interface FormulaNode permits
         switch (node) {
             case Lit _ -> {}
             case Var v -> {
-                if (v.index() >= 0 && v.index() < counts.length) {
+                if (v.index() >= 0) {
                     counts[v.index()]++;
                 }
             }

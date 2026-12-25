@@ -17,11 +17,11 @@ import java.util.List;
  */
 abstract class SceneDelivery {
 
-    abstract boolean isReady(Player player, @Nullable Connection hinted);
+    abstract @Nullable Object resolveReady(Player player, @Nullable Connection hinted);
 
-    abstract void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet);
+    abstract void sendSingle(Player player, Object readyConn, Packet<?> packet);
 
-    abstract void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> packets);
+    abstract void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> packets);
 
     abstract void broadcastSingle(
             Collection<ManagedScene.ViewerEntry> viewers,
@@ -57,20 +57,19 @@ abstract class SceneDelivery {
         }
 
         @Override
-        boolean isReady(Player player, @Nullable Connection hinted) {
-            return resolve(player, hinted) != null;
+        @Nullable Object resolveReady(Player player, @Nullable Connection hinted) {
+            Connection conn = hinted != null ? hinted : packets.resolveConnection(player);
+            return packets.isPlayReady(conn) ? conn : null;
         }
 
         @Override
-        void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) {
-            Connection conn = resolve(player, hinted);
-            if (conn != null) packets.writePacket(conn, packet);
+        void sendSingle(Player player, Object readyConn, Packet<?> packet) {
+            packets.writePacket((Connection) readyConn, packet);
         }
 
         @Override
-        void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> batch) {
-            Connection conn = resolve(player, hinted);
-            if (conn != null && !batch.isEmpty()) packets.sendAtomicBundle(conn, batch);
+        void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) {
+            packets.sendAtomicBundle((Connection) readyConn, batch);
         }
 
         @Override
@@ -79,12 +78,15 @@ abstract class SceneDelivery {
                 Packet<? super ClientGamePacketListener> packet,
                 boolean localized
         ) {
-            if (viewers.isEmpty()) return;
-            if (viewers.size() == 1) {
-                ManagedScene.ViewerEntry sole = viewers.iterator().next();
+            int size = viewers.size();
+            if (size == 0) return;
+            if (size == 1) {
+                var it = viewers.iterator();
+                if (!it.hasNext()) return;
+                ManagedScene.ViewerEntry sole = it.next();
                 if (!sole.isReady()) return;
-                Connection conn = resolve(sole.player(), sole.connection());
-                if (conn != null) packets.writePacket(conn, packet);
+                Connection conn = (Connection) sole.connection();
+                if (packets.isPlayReady(conn)) packets.writePacket(conn, packet);
                 return;
             }
             List<Connection> targets = packets.borrowConnectionScratch();
@@ -104,14 +106,17 @@ abstract class SceneDelivery {
                 List<Packet<? super ClientGamePacketListener>> batch,
                 boolean localized
         ) {
-            if (batch.isEmpty() || viewers.isEmpty()) return;
-            if (viewers.size() == 1) {
-                ManagedScene.ViewerEntry sole = viewers.iterator().next();
+            int size = viewers.size();
+            if (size == 1) {
+                var it = viewers.iterator();
+                if (!it.hasNext()) return;
+                ManagedScene.ViewerEntry sole = it.next();
                 if (!sole.isReady()) return;
-                Connection conn = resolve(sole.player(), sole.connection());
-                if (conn != null) packets.sendAtomicBundle(conn, batch);
+                Connection conn = (Connection) sole.connection();
+                if (packets.isPlayReady(conn)) packets.sendAtomicBundle(conn, batch);
                 return;
             }
+            if (size == 0) return;
             List<Connection> targets = packets.borrowConnectionScratch();
             try {
                 fillConnections(viewers, targets);
@@ -128,16 +133,11 @@ abstract class SceneDelivery {
             transport.runInFrame(work);
         }
 
-        private @Nullable Connection resolve(Player player, @Nullable Connection hinted) {
-            Connection conn = hinted != null ? hinted : packets.resolveConnection(player);
-            return packets.isPlayReady(conn) ? conn : null;
-        }
-
         private void fillConnections(Collection<ManagedScene.ViewerEntry> viewers, List<Connection> out) {
             for (ManagedScene.ViewerEntry entry : viewers) {
                 if (!entry.isReady()) continue;
-                Connection conn = resolve(entry.player(), entry.connection());
-                if (conn != null) out.add(conn);
+                Connection conn = (Connection) entry.connection();
+                if (packets.isPlayReady(conn)) out.add(conn);
             }
         }
     }

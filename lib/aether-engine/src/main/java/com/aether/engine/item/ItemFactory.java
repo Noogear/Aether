@@ -33,7 +33,7 @@ public final class ItemFactory {
     private ItemStack stack;
 
     private ItemFactory(ItemStack stack) {
-        this.stack = Objects.requireNonNull(stack, "stack");
+        this.stack = stack;
     }
 
     public static ItemFactory of(Material material) {
@@ -41,7 +41,8 @@ public final class ItemFactory {
     }
 
     public static ItemFactory of(Material material, int amount) {
-        return new ItemFactory(ItemStack.of(Objects.requireNonNull(material, "material"), Math.max(1, amount)));
+        if (amount < 1) throw new IllegalArgumentException("Item amount must be >= 1: " + amount);
+        return new ItemFactory(ItemStack.of(Objects.requireNonNull(material, "material"), amount));
     }
 
     public static ItemFactory of(ItemStack base) {
@@ -50,7 +51,7 @@ public final class ItemFactory {
 
     /** Resolves a custom item via the hosted {@link ItemRegistry} (e.g. {@code "ce:aether:ruby"}), falling back to {@code fallback}. */
     public static ItemFactory ofCustom(String customItemId, @Nullable Player viewer, Material fallback) {
-        return ofCustom(AetherServiceHub.find(ItemRegistry.class), customItemId, viewer, fallback);
+        return ofCustom(AetherServiceHub.require(ItemRegistry.class), customItemId, viewer, fallback);
     }
 
     /** Resolves a custom item via an explicit {@link ItemRegistry}, falling back to {@code fallback}. */
@@ -59,14 +60,17 @@ public final class ItemFactory {
     ) {
         Objects.requireNonNull(customItemId, "customItemId");
         Objects.requireNonNull(fallback, "fallback");
-        if (registry != null) {
-            ItemStack custom = registry.build(customItemId, viewer);
-            if (custom != null) return new ItemFactory(custom);
-        }
+        ItemRegistry active = registry != null ? registry : AetherServiceHub.require(ItemRegistry.class);
+        ItemStack custom = active.build(customItemId, viewer);
+        if (custom != null) return new ItemFactory(custom);
         return of(fallback);
     }
 
-    public ItemFactory amount(int count) { stack.setAmount(Math.max(1, count)); return this; }
+    public ItemFactory amount(int count) {
+        if (count < 1) throw new IllegalArgumentException("Item amount must be >= 1: " + count);
+        stack.setAmount(count);
+        return this;
+    }
 
     /** Sets any valued Paper 26.3 {@link DataComponentType} (covering all 110+ vanilla components). */
     public <T> ItemFactory set(DataComponentType.Valued<T> type, T value) {
@@ -106,7 +110,8 @@ public final class ItemFactory {
         NativeItemComponents.CompiledPatch patch =
                 NativeItemComponents.compilePatch(rawComponents, removeComponents, diag, null, null);
         diag.throwIfErrors("ItemFactory.applyRawComponents");
-        return applyCompiledPatch(patch);
+        if (!patch.isEmpty()) applyCompiledPatch(patch);
+        return this;
     }
 
     /** Exports all non-default data components (including {@code !minecraft:...} removals) as an immutable Java map. */
@@ -115,7 +120,7 @@ public final class ItemFactory {
     }
 
     ItemFactory applyCompiledPatch(NativeItemComponents.CompiledPatch patch) {
-        this.stack = NativeItemComponents.applyCompiledPatch(this.stack, patch);
+        this.stack = NativeItemComponents.applyNonEmptyPatch(this.stack, patch);
         return this;
     }
 

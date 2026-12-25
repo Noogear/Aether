@@ -54,7 +54,7 @@ public record VirtualInteraction(
 
         void dispatch(Player actor, VirtualInteraction event) {
             scheduler.runOnEntity(actor, () -> {
-                if (actor.isOnline() && actor.getUniqueId().equals(event.playerId())) handler.accept(actor, event);
+                if (actor.isOnline()) handler.accept(actor, event);
             }, null);
         }
 

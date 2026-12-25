@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,24 +59,53 @@ public final class YamlSync {
     }
 
     /** Immutable outcome of synchronizing a YAML file against its bundled default template. */
-    public record SyncResult(boolean created, List<String> addedPaths, @Nullable Path backupFile) {
-        public static final SyncResult UNCHANGED = new SyncResult(false, List.of(), null);
+    public static final class SyncResult {
+        public static final SyncResult UNCHANGED = trusted(false, List.of(), null);
 
-        public SyncResult {
-            addedPaths = List.copyOf(Objects.requireNonNull(addedPaths, "addedPaths"));
+        private final boolean created;
+        private final List<String> addedPaths;
+        private final @Nullable Path backupFile;
+
+        public SyncResult(boolean created, List<String> addedPaths, @Nullable Path backupFile) {
+            this(true, created, List.copyOf(Objects.requireNonNull(addedPaths, "addedPaths")), backupFile);
         }
+
+        private SyncResult(boolean trusted, boolean created, List<String> addedPaths, @Nullable Path backupFile) {
+            this.created = created;
+            this.addedPaths = addedPaths;
+            this.backupFile = backupFile;
+        }
+
+        static SyncResult trusted(boolean created, List<String> immutableAddedPaths, @Nullable Path backupFile) {
+            return new SyncResult(true, created, immutableAddedPaths, backupFile);
+        }
+
+        public boolean created() { return created; }
+        public List<String> addedPaths() { return addedPaths; }
+        public @Nullable Path backupFile() { return backupFile; }
 
         public boolean modified() {
             return created || !addedPaths.isEmpty();
         }
-    }
 
-    record MergeOutput(String mergedYaml, List<String> addedPaths) {
-        MergeOutput {
-            Objects.requireNonNull(mergedYaml, "mergedYaml");
-            addedPaths = List.copyOf(Objects.requireNonNull(addedPaths, "addedPaths"));
+        @Override
+        public boolean equals(@Nullable Object obj) {
+            return obj instanceof SyncResult other
+                    && created == other.created
+                    && addedPaths.equals(other.addedPaths)
+                    && Objects.equals(backupFile, other.backupFile);
+        }
+
+        @Override
+        public int hashCode() { return Objects.hash(created, addedPaths, backupFile); }
+
+        @Override
+        public String toString() {
+            return "SyncResult[created=" + created + ", addedPaths=" + addedPaths + ", backupFile=" + backupFile + "]";
         }
     }
+
+    record MergeOutput(String mergedYaml, List<String> addedPaths) {}
 
     private YamlSync() {}
 
@@ -97,31 +127,40 @@ public final class YamlSync {
         if (mode == SyncMode.CREATE_ONLY) {
             return SyncResult.UNCHANGED;
         }
-        return mergeIntoExistingFile(target, defaultSupplier, Math.max(1, maxBackups));
+        return mergeIntoExistingFile(target, defaultSupplier, requirePositiveBackups(maxBackups));
+    }
+
+    private static int requirePositiveBackups(int maxBackups) {
+        if (maxBackups < 1) {
+            throw new IllegalArgumentException("maxBackups must be >= 1: " + maxBackups);
+        }
+        return maxBackups;
     }
 
     /** Pure in-memory comment-preserving missing-key merge (never touches disk). */
     static MergeOutput mergeText(String userYaml, String defaultYaml) {
-        Objects.requireNonNull(userYaml, "userYaml");
-        Objects.requireNonNull(defaultYaml, "defaultYaml");
         if (defaultYaml.isBlank()) {
             return new MergeOutput(userYaml, List.of());
         }
         Yaml yaml = newCommentAwareYaml();
         Node userNode;
-        Node defaultNode;
         try {
             userNode = yaml.compose(new StringReader(userYaml));
-            defaultNode = yaml.compose(new StringReader(defaultYaml));
         } catch (YAMLException ex) {
             return new MergeOutput(userYaml, List.of());
+        }
+        Node defaultNode;
+        try {
+            defaultNode = yaml.compose(new StringReader(defaultYaml));
+        } catch (YAMLException ex) {
+            throw new IllegalStateException("Invalid bundled default YAML", ex);
         }
         if (!(defaultNode instanceof MappingNode defaultMap)) {
             return new MergeOutput(userYaml, List.of());
         }
         if (userNode == null && userYaml.isBlank()) {
             List<String> allAdded = collectTopPaths(defaultMap);
-            return new MergeOutput(defaultYaml, allAdded);
+            return new MergeOutput(defaultYaml, allAdded.isEmpty() ? List.of() : Collections.unmodifiableList(allAdded));
         }
         if (!(userNode instanceof MappingNode userMap)) {
             return new MergeOutput(userYaml, List.of());
@@ -133,7 +172,7 @@ public final class YamlSync {
         }
         StringWriter writer = new StringWriter(userYaml.length() + defaultYaml.length());
         yaml.serialize(userMap, writer);
-        return new MergeOutput(writer.toString(), added);
+        return new MergeOutput(writer.toString(), Collections.unmodifiableList(added));
     }
 
     private static SyncResult writeInitialDefault(Path target, Supplier<@Nullable InputStream> defaultSupplier) {
@@ -142,7 +181,7 @@ public final class YamlSync {
             return SyncResult.UNCHANGED;
         }
         AtomicFiles.writeAtomicUnchecked(target, bytes);
-        return new SyncResult(true, List.of(), null);
+        return SyncResult.trusted(true, List.of(), null);
     }
 
     private static SyncResult mergeIntoExistingFile(
@@ -165,7 +204,7 @@ public final class YamlSync {
         }
         Path backup = createBackup(target, maxBackups);
         AtomicFiles.writeAtomicUnchecked(target, output.mergedYaml().getBytes(StandardCharsets.UTF_8));
-        return new SyncResult(false, output.addedPaths(), backup);
+        return SyncResult.trusted(false, output.addedPaths(), backup);
     }
 
     private static void mergeMissing(String prefix, MappingNode userMap, MappingNode defaultMap, List<String> added) {

@@ -25,11 +25,11 @@ public interface SpatialTrackAccess {
 
     void removeInternalObserver(PlayerPacketObserver observer);
 
-    boolean hasSentChunk(UUID playerId, @Nullable Player player, UUID worldId, long chunkKey);
+    boolean hasSentChunk(UUID playerId, Player player, UUID worldId, long chunkKey);
 
-    double resolveX(UUID playerId, @Nullable Player fallback);
+    double resolveX(UUID playerId, Player fallback);
 
-    double resolveZ(UUID playerId, @Nullable Player fallback);
+    double resolveZ(UUID playerId, Player fallback);
 
     @Nullable UUID worldIdOf(UUID playerId);
 

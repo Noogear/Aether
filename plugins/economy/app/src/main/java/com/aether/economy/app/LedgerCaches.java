@@ -37,7 +37,7 @@ final class LedgerCaches {
     private final Cache<UUID, String> namesByUuid = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
     private final Cache<String, UUID> uuidsByLowerName = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
     private final Cache<UUID, Boolean> payBlocked = Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofHours(6)).build();
-    private final Cache<UUID, TransferResult> idempotency = Caffeine.newBuilder()
+    private final Cache<UUID, TransferResult.Committed> idempotency = Caffeine.newBuilder()
             .maximumSize(IDEMPOTENCY_PRELOAD_LIMIT)
             .evictionListener((key, value, cause) -> {
                 if (cause.wasEvicted()) {
@@ -94,12 +94,12 @@ final class LedgerCaches {
     }
 
     @Nullable TransferResult lookupIdempotency(UUID txId) {
-        TransferResult mem = pending.get(txId);
+        TransferResult.Committed mem = pending.get(txId);
         if (mem == null) mem = idempotency.getIfPresent(txId);
-        if (mem instanceof TransferResult.Committed ok) {
-            return new TransferResult.Committed(ok.txId(), ok.postBalances(), true, ok.deltas());
+        if (mem != null) {
+            return new TransferResult.Committed(mem.txId(), mem.postBalances(), true, mem.deltas());
         }
-        if (mem != null || idempotencyWindowComplete) return mem;
+        if (idempotencyWindowComplete) return null;
         Map<AccountId, Long> persisted = persistence.loadIdempotentPostBalances(txId);
         if (persisted == null) return null;
         TransferResult.Committed replayed = new TransferResult.Committed(txId, persisted, true);

@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -156,30 +157,35 @@ public final class EntityCapabilityTable {
         return EQUIPMENT_SLOTS.get(norm);
     }
 
-    public static Profile profile(@Nullable EntityType type) {
-        return type == null ? DEFAULT_QUADRUPED : PROFILES.getOrDefault(type, DEFAULT_QUADRUPED);
+    public static Profile profile(EntityType type) {
+        Objects.requireNonNull(type, "type");
+        Profile mapped = PROFILES.get(type);
+        if (mapped != null) return mapped;
+        return type.isAlive() ? DEFAULT_QUADRUPED : NON_LIVING;
     }
 
-    public static int flags(@Nullable EntityType type) { return profile(type).flags(); }
-    public static Archetype archetype(@Nullable EntityType type) { return profile(type).archetype(); }
-    public static boolean isLiving(@Nullable EntityType type) { return (flags(type) & FLAG_LIVING) != 0; }
-    public static boolean supportsArmSwing(@Nullable EntityType type) { return (flags(type) & FLAG_ARM_SWING) != 0; }
-    public static boolean supportsCrouchPose(@Nullable EntityType type) { return (flags(type) & FLAG_CROUCH_POSE) != 0; }
-    public static boolean supportsSleepPose(@Nullable EntityType type) { return (flags(type) & FLAG_SLEEP_POSE) != 0; }
-    public static boolean supportsSittingPose(@Nullable EntityType type) { return (flags(type) & FLAG_SITTING_POSE) != 0; }
-    public static boolean supportsTameableSit(@Nullable EntityType type) { return (flags(type) & FLAG_TAMEABLE_SIT) != 0; }
-    public static boolean supportsDisplayTransform(@Nullable EntityType type) { return (flags(type) & FLAG_DISPLAY_TRANSFORM) != 0; }
-    public static boolean supportsHandItem(@Nullable EntityType type) { return (flags(type) & FLAG_HAND_ITEM) != 0; }
-    public static boolean supportsItemDisplaySwap(@Nullable EntityType type) { return (flags(type) & FLAG_ITEM_DISPLAY_SWAP) != 0; }
-    public static boolean supportsBaby(@Nullable EntityType type) { return (flags(type) & FLAG_BABY_AGEABLE) != 0; }
+    public static int flags(EntityType type) { return profile(type).flags(); }
+    public static Archetype archetype(EntityType type) { return profile(type).archetype(); }
+    public static boolean isLiving(EntityType type) { return (flags(type) & FLAG_LIVING) != 0; }
+    public static boolean supportsArmSwing(EntityType type) { return (flags(type) & FLAG_ARM_SWING) != 0; }
+    public static boolean supportsCrouchPose(EntityType type) { return (flags(type) & FLAG_CROUCH_POSE) != 0; }
+    public static boolean supportsSleepPose(EntityType type) { return (flags(type) & FLAG_SLEEP_POSE) != 0; }
+    public static boolean supportsSittingPose(EntityType type) { return (flags(type) & FLAG_SITTING_POSE) != 0; }
+    public static boolean supportsTameableSit(EntityType type) { return (flags(type) & FLAG_TAMEABLE_SIT) != 0; }
+    public static boolean supportsDisplayTransform(EntityType type) { return (flags(type) & FLAG_DISPLAY_TRANSFORM) != 0; }
+    public static boolean supportsHandItem(EntityType type) { return (flags(type) & FLAG_HAND_ITEM) != 0; }
+    public static boolean supportsItemDisplaySwap(EntityType type) { return (flags(type) & FLAG_ITEM_DISPLAY_SWAP) != 0; }
+    public static boolean supportsBaby(EntityType type) { return (flags(type) & FLAG_BABY_AGEABLE) != 0; }
 
-    public static boolean supportsAnyEquipment(@Nullable EntityType type) {
+    public static boolean supportsAnyEquipment(EntityType type) {
         return (flags(type) & (FLAG_FULL_HUMANOID | FLAG_HAND_ITEM | FLAG_BODY_WEARER | FLAG_SADDLE_WEARER | FLAG_ITEM_DISPLAY_SWAP)) != 0;
     }
 
     /** Returns whether {@code pose} is visually meaningful for {@code type} on MC 26.3+. */
-    public static boolean isPoseSupported(@Nullable EntityType type, @Nullable Pose pose) {
-        if (type == null || pose == null || type == EntityType.ARMOR_STAND) {
+    public static boolean isPoseSupported(EntityType type, Pose pose) {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(pose, "pose");
+        if (type == EntityType.ARMOR_STAND) {
             return false;
         }
         int f = flags(type);
@@ -202,9 +208,11 @@ public final class EntityCapabilityTable {
 
     /** Resolves the target Bukkit {@link EquipmentSlot} for equipping {@code item} onto {@code entityType}. */
     public static Optional<EquipmentSlot> resolveTargetSlot(
-            @Nullable EntityType entityType, @Nullable ItemStack item, boolean allowCustomHats
+            EntityType entityType, ItemStack item, boolean allowCustomHats
     ) {
-        if (entityType == null || item == null || isAir(item.getType())) {
+        Objects.requireNonNull(entityType, "entityType");
+        Objects.requireNonNull(item, "item");
+        if (isAir(item.getType())) {
             return Optional.empty();
         }
         int f = flags(entityType);

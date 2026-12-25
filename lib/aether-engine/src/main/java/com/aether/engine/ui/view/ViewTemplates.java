@@ -64,7 +64,11 @@ public final class ViewTemplates {
         String rawMode = modeNode != null ? YamlCodec.STRING.decode(modeNode, diag) : DEFAULT_MODE;
         if (rawMode == null || rawMode.isBlank()) return null;
         YamlCodec<? extends ViewTemplate> target = YamlCodec.findAdaptive(REGISTRY, rawMode);
-        if (target != null) return target.decode(mapping, diag);
+        if (target != null) {
+            if (target == ContainerTemplate.codec()) return ContainerTemplate.decodeTrustedMode(mapping, diag);
+            if (target == DialogTemplate.codec()) return DialogTemplate.decodeTrustedMode(mapping, diag);
+            return target.decode(mapping, diag);
+        }
         String hint = ConfigDiagnostics.closestMatch(rawMode, REGISTRY.primaryKeyPaths());
         diag.error(modeNode != null ? modeNode.span() : node.span(),
                 modeNode != null ? modeNode.path() : mapping.fullPath("mode"),

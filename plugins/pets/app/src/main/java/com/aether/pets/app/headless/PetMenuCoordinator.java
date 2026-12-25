@@ -116,9 +116,6 @@ public final class PetMenuCoordinator {
     private ViewDataSource unlockedSource() {
         return ViewDataSource.sync(ctx -> {
             Player viewer = ctx.viewer();
-            if (viewer == null) {
-                return List.of();
-            }
             PetUserData data = manager.userData(viewer.getUniqueId()).orElse(null);
             String selected = data != null ? data.selectedPetId() : "";
             List<PetDefinition> unlocked = manager.unlockedDefinitions(viewer);

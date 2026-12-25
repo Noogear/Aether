@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -124,9 +125,7 @@ final class SkyBlueprints implements Listener {
     }
 
     Blueprint blueprint(String id) {
-        List<Blueprint> options = catalog();
-        if (id.isBlank()) return options.getFirst();
-        for (Blueprint option : options) if (option.id().equals(id)) return option;
+        for (Blueprint option : catalog()) if (option.id().equals(id)) return option;
         throw new SkyProblem("errors.blueprint", id);
     }
 
@@ -155,8 +154,7 @@ final class SkyBlueprints implements Listener {
     CompletableFuture<Void> paste(IslandData data, World world) {
         var edits = sky.plugin.get(WorldEditEngine.class);
         var plan = blueprint(data.blueprint);
-        var dim = sky.dimension(world);
-        if (dim == null) return CompletableFuture.failedFuture(new SkyProblem("errors.world"));
+        var dim = Objects.requireNonNull(sky.dimension(world), () -> "Unbound world " + world.getName());
         return template(data.blueprint, dim.environment())
                 .thenApplyAsync(t -> prepare(data.area, world, t), disk)
                 .thenCompose(batch -> sky.journal.record(data.id, world, batch.chunkKeys(), false)
@@ -226,7 +224,7 @@ final class SkyBlueprints implements Listener {
         long gen = state.previewGen.incrementAndGet();
         stop(player);
         if ("exit".equals(id)) return;
-        Blueprint option = blueprint(id);
+        Blueprint option = id.isBlank() ? catalog().getFirst() : blueprint(id);
         List<Blueprint> options = catalog();
         Blueprint next = options.get((options.indexOf(option) + 1) % options.size());
         player.closeInventory();

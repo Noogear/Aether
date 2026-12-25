@@ -21,6 +21,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -48,17 +49,28 @@ public final class ViewExecutionContext {
             String sourceId, int filteredCount, int totalCount, int pageItems,
             boolean loading, int offset, int windowSize, int scrollStep, QueryFilterState filter
     ) {
-        public int pageIndex() { return windowSize > 0 ? offset / windowSize : 0; }
-        public int totalPages() { return windowSize > 0 ? Math.max(1, (filteredCount + windowSize - 1) / windowSize) : 1; }
-        public int maxScrollOffset() { return Math.max(0, filteredCount - Math.max(1, windowSize)); }
+        public int pageIndex() { return offset / windowSize; }
+        public int totalPages() { return Math.max(1, (filteredCount + windowSize - 1) / windowSize); }
+        public int maxScrollOffset() { return Math.max(0, filteredCount - windowSize); }
     }
 
     /** Immutable session state snapshot bound into {@link ExecutionContext} during rendering and actions. */
     public record Snapshot(
-            ViewMeta meta, @Nullable Player viewer, Map<String, String> args, Map<String, String> vars,
+            ViewMeta meta, Player viewer, Map<String, String> args, Map<String, String> vars,
             Set<String> untrustedVars, Map<String, String> inputs, PrevSnapshot prev,
-            Function<@Nullable String, @Nullable SourceSnapshot> sourceLookup
-    ) {}
+            Function<String, @Nullable SourceSnapshot> sourceLookup
+    ) {
+        public Snapshot {
+            Objects.requireNonNull(meta, "meta");
+            Objects.requireNonNull(viewer, "viewer");
+            Objects.requireNonNull(args, "args");
+            Objects.requireNonNull(vars, "vars");
+            Objects.requireNonNull(untrustedVars, "untrustedVars");
+            Objects.requireNonNull(inputs, "inputs");
+            Objects.requireNonNull(prev, "prev");
+            Objects.requireNonNull(sourceLookup, "sourceLookup");
+        }
+    }
 
     private record ViewStateHolder(
             Snapshot view, @Nullable String defaultSourceId, @Nullable SlotSnapshot slot,
@@ -180,17 +192,13 @@ public final class ViewExecutionContext {
         ctx.set(HOLDER_KEY, new ViewStateHolder(view, defaultSourceId, slot, itemParams, entryParams, click));
         if (entryParams != null) ctx.withFallbackParams(entryParams::string);
         if (placeholders != null) ctx.withPlaceholders(placeholderResolver(placeholders, view.viewer()));
-        ctx.withPermissions(node -> {
-            if (permissionChecker != null) return permissionChecker.test(node);
-            Player p = view.viewer();
-            return p != null && p.hasPermission(node);
-        });
+        ctx.withPermissions(node -> permissionChecker != null ? permissionChecker.test(node) : view.viewer().hasPermission(node));
         return ctx;
     }
 
     public static TextParams asTextParams(ExecutionContext ctx) {
-        ViewStateHolder holder = ctx.get(HOLDER_KEY);
-        return holder != null ? new ViewTextParams(ctx, holder) : ctx::resolveParam;
+        ViewStateHolder holder = Objects.requireNonNull(ctx.get(HOLDER_KEY), "ExecutionContext missing ViewStateHolder");
+        return new ViewTextParams(ctx, holder);
     }
 
     public static PlaceholderResolver placeholderResolver(PlaceholderService service, @Nullable Player viewer) {
@@ -214,8 +222,7 @@ public final class ViewExecutionContext {
         return tpl.tokenCount() > 0 ? tpl.token(0) : null;
     }
 
-    private static @Nullable String resolvePlayer(@Nullable Player p, String k) {
-        if (p == null) return null;
+    private static @Nullable String resolvePlayer(Player p, String k) {
         if ("name".equals(k)) return p.getName();
         return "uuid".equals(k) ? p.getUniqueId().toString() : null;
     }

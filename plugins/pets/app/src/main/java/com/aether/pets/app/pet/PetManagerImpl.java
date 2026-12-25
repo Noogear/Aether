@@ -44,8 +44,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -63,8 +61,6 @@ import java.util.function.UnaryOperator;
  * shared visibility filtering, mirror-skin sync, refresh topics, and persistence via {@code AetherLib}.
  */
 public final class PetManagerImpl implements PetService, AutoCloseable {
-
-    private static final Logger LOG = LoggerFactory.getLogger(PetManagerImpl.class);
 
     /** Engine-layer services resolved from AetherLib. */
     public record EngineServices(
@@ -94,7 +90,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     private final AetherRegistry<PetInteractionHandler> interactions = AetherRegistry.create("pet_interactions");
     private final SessionRegistry sessions;
     private final SessionKey<PetSessionState> sessionKey;
-    private final SessionKey<AutoCloseable> previewSlot;
+    private final SessionKey<PetPreviewController.PreviewSlot> previewSlot;
     private final PetLifecycleListener listener = new PetLifecycleListener(this);
     private final ResourceScope subscriptions;
     private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
@@ -113,7 +109,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         this.sessions = Objects.requireNonNull(engine.sessions(), "sessions");
         this.subscriptions = new ResourceScope(t -> owner.getSLF4JLogger().error("Pets cleanup", t));
         this.sessionKey = sessions.keys().register("aetherpets:pet_session", s -> new PetSessionState(s.playerId()), this::onSessionDetached, false, subscriptions);
-        this.previewSlot = sessions.keys().register("aetherpets:preview_session", null, PetManagerImpl::closePreviewQuietly, false, subscriptions);
+        this.previewSlot = sessions.keys().register("aetherpets:preview_session", null, PetPreviewController.PreviewSlot::close, false, subscriptions);
         this.visibilityPolicy = new PetVisibilityPolicy(gameplay.visibility(), gameplay.cooldowns(), sessions, sessionKey);
         this.unlockedCache = gameplay.permissions().createCatalogCache();
     }
@@ -344,14 +340,6 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     @Nullable PetSessionState sessionState(UUID ownerUuid) {
         AetherSession s = sessions.findOrAttachSynthetic(ownerUuid);
         return s != null ? s.getOrCreate(sessionKey) : null;
-    }
-
-    private static void closePreviewQuietly(AutoCloseable closeable) {
-        try {
-            closeable.close();
-        } catch (Exception ex) {
-            LOG.warn("Pet slot close failed", ex);
-        }
     }
 
     private void onSessionDetached(PetSessionState state) {

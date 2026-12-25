@@ -38,6 +38,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /** Island upgrade tree, area expansion, quota provider, flight unlock, and leaderboard. */
 public final class GrowthPlugin extends AetherPlugin {
@@ -175,7 +176,15 @@ public final class GrowthPlugin extends AetherPlugin {
         UUID actor = p.getUniqueId();
         Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
         io(BackgroundIoExecutor.IoDomain.DATABASE).supply(() -> computeAvailableFunds(actor, island)).whenComplete((funds, ex) -> {
-            long available = ex == null && funds != null ? funds : 0L;
+            if (ex != null) {
+                getSLF4JLogger().error("Failed to query available funds for {}", actor, ex);
+                scheduler().runOnEntity(p, () -> {
+                    guard.close();
+                    sky.commands().done(p, CompletableFuture.failedFuture(ex));
+                }, guard::close);
+                return;
+            }
+            long available = funds;
             scheduler().runOnEntity(p, () -> {
                 try {
                     sky.views().list(p, rank(p, island), () -> {

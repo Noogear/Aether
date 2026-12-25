@@ -608,6 +608,41 @@ final class ContainerViewRuntimeTest {
         assertEquals(List.of("other-MIDDLE"), bridge.messages);
     }
 
+    @Test
+    void viewCatalogCustomPermissionCheckerOverridesViewerPermissionWithoutDoubleChecking() {
+        ContainerTemplate tpl = ContainerTemplate.parse(YamlLoader.parseString("""
+                id: vip_vault
+                title: "VIP {arg.tier}"
+                options:
+                  permission: "vip.vault"
+                layout: ["#########"]
+                icons:
+                  "#": { display: { material: GOLD_INGOT } }
+                """));
+        Player alice = stubPlayer("Alice", Set.of());
+        TestBridge bridge = new TestBridge();
+        ViewCatalog catalog = new ViewCatalog("shop");
+        catalog.register("vip", tpl, req -> {
+            ContainerView view = tpl.buildStaticView(req, null, null, null, null);
+            return view != null && view.openWithBridge(req.viewer(), bridge) != null;
+        });
+
+        AtomicInteger checks = new AtomicInteger();
+        assertTrue(catalog.open(alice, "vip", null, Map.of("tier", "gold"), perm -> {
+            checks.incrementAndGet();
+            return "vip.vault".equals(perm);
+        }));
+        assertEquals(1, checks.get());
+        assertEquals("VIP gold", bridge.currentTitle());
+
+        assertFalse(catalog.open(alice, "vip", null, Map.of("tier", "silver"), perm -> {
+            checks.incrementAndGet();
+            return false;
+        }));
+        assertEquals(2, checks.get());
+        assertFalse(catalog.open(alice, "vip", null, Map.of()));
+    }
+
     private static Player stubPlayer(String name, Set<String> perms) {
         UUID uid = UUID.randomUUID();
         return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},

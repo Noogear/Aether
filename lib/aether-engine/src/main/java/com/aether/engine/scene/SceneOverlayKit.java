@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,33 +31,28 @@ import java.util.function.Predicate;
 public final class SceneOverlayKit {
     private final SceneEngine scenes;
     private final ShardedEventLoopGroup loops;
-    private final @Nullable PlayerSpatialService spatial;
+    private final PlayerSpatialService spatial;
 
-    public SceneOverlayKit(SceneEngine scenes, ShardedEventLoopGroup loops) {
-        this(scenes, loops, null);
-    }
-
-    public SceneOverlayKit(SceneEngine scenes, ShardedEventLoopGroup loops, @Nullable PlayerSpatialService spatial) {
-        this.scenes = scenes;
-        this.loops = loops;
-        this.spatial = spatial;
+    public SceneOverlayKit(SceneEngine scenes, ShardedEventLoopGroup loops, PlayerSpatialService spatial) {
+        this.scenes = Objects.requireNonNull(scenes, "scenes");
+        this.loops = Objects.requireNonNull(loops, "loops");
+        this.spatial = Objects.requireNonNull(spatial, "spatial");
     }
 
     private boolean isViewerGone(UUID viewer) {
-        return spatial != null ? !spatial.isTracked(viewer) : Bukkit.getPlayer(viewer) == null;
+        return !spatial.isTracked(viewer);
     }
 
     public Registration preview(UUID viewer, Location at, ChunkTemplate template) {
         List<SceneSpec> nodes = new ArrayList<>();
         Map<String, BlockData> palette = new HashMap<>();
-        BlockData fallback = Material.STONE.createBlockData();
         float scale = 2.2f / Math.max(template.sizeX(), Math.max(template.sizeY(), template.sizeZ()));
         var base = SceneSpec.DisplayTransform.DEFAULT_FIXED.withScale(new Vector3f(scale)).withInterpolation(5, 5);
         for (int index : surface(template, 192)) {
             int x = index % template.sizeX();
             int z = index / template.sizeX() % template.sizeZ();
             int y = index / (template.sizeX() * template.sizeZ());
-            BlockData state = palette.computeIfAbsent(template.stateAt(x, y, z), s -> safeBlockData(s, fallback));
+            BlockData state = palette.computeIfAbsent(template.stateAt(x, y, z), Bukkit::createBlockData);
             var translation = new Vector3f(x + 0.5f - template.sizeX() / 2f, y + 0.5f - template.sizeY() / 2f, z + 0.5f - template.sizeZ() / 2f);
             nodes.add(new SceneSpec.BlockNode(state, base.withTranslation(translation.mul(scale)), DisplayStyle.DEFAULT.withFullBright()));
         }
@@ -86,16 +82,8 @@ public final class SceneOverlayKit {
         return stop::run;
     }
 
-    private static BlockData safeBlockData(String raw, BlockData fallback) {
-        try {
-            return Bukkit.createBlockData(raw);
-        } catch (IllegalArgumentException ignored) {
-            return fallback;
-        }
-    }
-
     static int[] surface(ChunkTemplate template, int limit) {
-        if (limit <= 0) return new int[0];
+        if (limit < 1) throw new IllegalArgumentException("limit must be >= 1: " + limit);
         int sx = template.sizeX(), sy = template.sizeY(), sz = template.sizeZ();
         it.unimi.dsi.fastutil.ints.IntArrayList exposed = new it.unimi.dsi.fastutil.ints.IntArrayList();
         for (int y = sy - 1; y >= 0; y--) {
@@ -170,7 +158,11 @@ public final class SceneOverlayKit {
     ) {
         int minY = Math.max(world.getMinHeight(), box.minY());
         int maxY = Math.min(world.getMaxHeight() - 1, box.maxY());
-        var size = new Vector3f(box.maxX() - box.minX() + 1, Math.max(1, maxY - minY + 1), box.maxZ() - box.minZ() + 1);
+        if (maxY < minY) {
+            throw new IllegalArgumentException("Selection Y range [" + box.minY() + ", " + box.maxY()
+                    + "] outside world [" + world.getMinHeight() + ", " + (world.getMaxHeight() - 1) + "]");
+        }
+        var size = new Vector3f(box.maxX() - box.minX() + 1, maxY - minY + 1, box.maxZ() - box.minZ() + 1);
         BlockData block = material.createBlockData();
         var style = DisplayStyle.DEFAULT.withFullBright().withGlowing(true).withGlowColor(glowColor);
         List<SceneSpec> nodes = wireframe ? wireframeNodes(size, block, style) : faceNodes(size, block, style);

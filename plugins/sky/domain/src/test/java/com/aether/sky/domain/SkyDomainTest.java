@@ -43,7 +43,8 @@ final class SkyDomainTest {
         assertEquals(empty, template.with(31, INHERIT).with(32, INHERIT).with(64, INHERIT));
         assertEquals(0, empty.with(200, ALLOW).with(200, INHERIT).encode().length);
         assertThrows(IllegalArgumentException.class, () -> TriStateBitSet.decode(new byte[]{0, 0, 0, 0, 0, 0, 0, 3}));
-        assertTrue(TriStateBitSet.allows(5, -1, empty.with(5, ALLOW), empty, empty));
+        assertThrows(IllegalArgumentException.class, () -> empty.value(-1));
+        assertTrue(TriStateBitSet.allows(5, TriStateBitSet.NO_PARENT, empty.with(5, ALLOW), empty, empty));
         assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 100, 5));
         assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 1, 100));
         assertEquals(RoleLadder.Violation.PRIORITY, RoleLadder.checkCustom(1000));

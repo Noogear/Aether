@@ -144,9 +144,9 @@ public final class ActionCoordinator {
         }
         for (var type : EntityType.values()) {
             var trait = SpeciesTraitCatalog.poseTrait(type, org.bukkit.entity.Pose.SLEEPING);
-            if (trait != null) queueTrait(null, trait, seen, requests, slots, warnings);
+            if (trait != null) queueTrait(trait, seen, requests, slots, warnings);
             var sit = SpeciesTraitCatalog.poseTrait(type, org.bukkit.entity.Pose.SITTING);
-            if (sit != null) queueTrait(null, sit, seen, requests, slots, warnings);
+            if (sit != null) queueTrait(sit, seen, requests, slots, warnings);
         }
         return patches -> {
             EnumMap<EntityType, EnumMap<SpeciesTraitCatalog.PetTrait, EntityStatePatch>> built = new EnumMap<>(EntityType.class);
@@ -171,19 +171,18 @@ public final class ActionCoordinator {
         for (ActionOp[] ops : action.timeline().timelineOps()) {
             for (ActionOp op : ops) {
                 if (op instanceof ActionOp.TraitOp traitOp && traitOp.trait() != null) {
-                    queueTrait(action.allowedEntities(), traitOp.trait(), seen, requests, slots, warnings);
+                    queueTrait(traitOp.trait(), seen, requests, slots, warnings);
                 }
             }
         }
         for (ActionOp.RepeatRule rule : action.timeline().repeats()) {
             if (rule.op() instanceof ActionOp.TraitOp traitOp && traitOp.trait() != null) {
-                queueTrait(action.allowedEntities(), traitOp.trait(), seen, requests, slots, warnings);
+                queueTrait(traitOp.trait(), seen, requests, slots, warnings);
             }
         }
     }
 
     private static void queueTrait(
-            @Nullable Set<EntityType> actionEntities,
             SpeciesTraitCatalog.PetTrait trait,
             Map<EntityType, EnumSet<SpeciesTraitCatalog.PetTrait>> seen,
             List<EntityStatePatch.CompileRequest> requests,
@@ -191,12 +190,6 @@ public final class ActionCoordinator {
             Consumer<String> warnings
     ) {
         Set<EntityType> targets = SpeciesTraitCatalog.allowedEntities(trait);
-        if (targets == null) {
-            targets = actionEntities;
-        }
-        if (targets == null) {
-            return;
-        }
         for (EntityType type : targets) {
             EnumSet<SpeciesTraitCatalog.PetTrait> set = seen.computeIfAbsent(type, k -> EnumSet.noneOf(SpeciesTraitCatalog.PetTrait.class));
             if (!set.add(trait)) {

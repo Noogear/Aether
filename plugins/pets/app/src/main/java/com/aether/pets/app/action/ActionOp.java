@@ -96,7 +96,7 @@ public sealed interface ActionOp permits
             ActionTriggers.GlobalSettings global,
             ConfigDiagnostics diag
     ) {
-        if (rawLine == null || rawLine.isBlank()) {
+        if (rawLine.isBlank()) {
             return null;
         }
         String[] tokens = rawLine.trim().split("\\s+");
@@ -183,17 +183,26 @@ public sealed interface ActionOp permits
                 return null;
             }
             if (t.length < 2) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' sound directive missing sound name");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' sound directive missing sound name");
                 return null;
             }
             Key key = parseSoundKey(t[1]);
             if (key == null) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid sound key '" + t[1] + "'");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid sound key '" + t[1] + "'");
                 return null;
             }
-            float vol = (t.length >= 3 ? parseFloat(t[2], 0.7F) : 0.7F) * ctx.global().soundVolumeScale();
-            float pitch = t.length >= 4 ? parseFloat(t[3], 1.0F) : 1.0F;
-            return new SoundOp(Sound.sound(key, Sound.Source.NEUTRAL, Math.max(0.0F, vol), Math.max(0.1F, Math.min(2.0F, pitch))));
+            try {
+                float vol = (t.length >= 3 ? parseFloat(t[2]) : 0.7F) * ctx.global().soundVolumeScale();
+                float pitch = t.length >= 4 ? parseFloat(t[3]) : 1.0F;
+                if (vol < 0.0F || pitch < 0.1F || pitch > 2.0F) {
+                    ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' sound volume/pitch out of range");
+                    return null;
+                }
+                return new SoundOp(Sound.sound(key, Sound.Source.NEUTRAL, vol, pitch));
+            } catch (IllegalArgumentException invalid) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid sound arg: " + invalid.getMessage());
+                return null;
+            }
         }
 
         private static @Nullable ActionOp parseParticle(String[] t, ParseCtx ctx) {
@@ -201,18 +210,23 @@ public sealed interface ActionOp permits
                 return null;
             }
             if (t.length < 2) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' particle directive missing type");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' particle directive missing type");
                 return null;
             }
             Particle particle = resolveParticle(t[1]);
             if (particle == null) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown particle '" + t[1] + "'");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown particle '" + t[1] + "'");
                 return null;
             }
             double[] vec = {0.0D, 0.25D, 0.0D};
             float[] cs = {1.0F, 0.1F};
-            for (int i = 2; i < t.length; i++) {
-                parseParticleArg(t[i], vec, cs);
+            try {
+                for (int i = 2; i < t.length; i++) {
+                    parseParticleArg(t[i], vec, cs);
+                }
+            } catch (IllegalArgumentException invalid) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid particle arg: " + invalid.getMessage());
+                return null;
             }
             int scaled = Math.max(1, Math.round(cs[0] * ctx.global().particleCountScale()));
             return new ParticleOp(ParticleFx.ParticleSpec.of(particle),
@@ -221,21 +235,27 @@ public sealed interface ActionOp permits
 
         private static void parseParticleArg(String arg, double[] vec, float[] cs) {
             if (arg.startsWith("count=")) {
-                cs[0] = Math.max(1, parseInt(arg.substring(6), 1));
+                int count = parseInt(arg.substring(6));
+                if (count < 1) throw new IllegalArgumentException("count must be >= 1: " + count);
+                cs[0] = count;
             } else if (arg.startsWith("spread=")) {
-                cs[1] = Math.max(0.0F, parseFloat(arg.substring(7), 0.1F));
+                float spread = parseFloat(arg.substring(7));
+                if (spread < 0.0F) throw new IllegalArgumentException("spread must be >= 0: " + spread);
+                cs[1] = spread;
             } else if (arg.indexOf(',') >= 0) {
                 String[] xyz = arg.split(",");
-                if (xyz.length >= 3) {
-                    vec[0] = parseDouble(xyz[0], 0.0D);
-                    vec[1] = parseDouble(xyz[1], 0.25D);
-                    vec[2] = parseDouble(xyz[2], 0.0D);
-                }
+                if (xyz.length != 3) throw new IllegalArgumentException("Expected x,y,z offset: " + arg);
+                vec[0] = parseDouble(xyz[0]);
+                vec[1] = parseDouble(xyz[1]);
+                vec[2] = parseDouble(xyz[2]);
+            } else {
+                throw new IllegalArgumentException("Unknown particle argument: " + arg);
             }
         }
 
         private static @Nullable ActionOp parsePose(String[] t, ParseCtx ctx) {
             if (t.length < 2) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' pose directive missing pose name");
                 return null;
             }
             if ("reset".equalsIgnoreCase(t[1])) {
@@ -244,13 +264,14 @@ public sealed interface ActionOp permits
             try {
                 return new PoseOp(Pose.valueOf(t[1].toUpperCase(Locale.ROOT)));
             } catch (IllegalArgumentException ignored) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown pose '" + t[1] + "'");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown pose '" + t[1] + "'");
                 return null;
             }
         }
 
         private static @Nullable ActionOp parseTrait(String[] t, ParseCtx ctx) {
             if (t.length < 2) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' trait directive missing trait name");
                 return null;
             }
             String token = t[1].trim().toLowerCase(Locale.ROOT);
@@ -262,7 +283,7 @@ public sealed interface ActionOp permits
             }
             SpeciesTraitCatalog.PetTrait trait = SpeciesTraitCatalog.lookup(token);
             if (trait == null) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown semantic trait '" + t[1] + "'");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown semantic trait '" + t[1] + "'");
                 return null;
             }
             return new TraitOp(trait, false, false);
@@ -270,11 +291,12 @@ public sealed interface ActionOp permits
 
         private static @Nullable ActionOp parseStatus(String[] t, ParseCtx ctx) {
             if (t.length < 2) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' status directive missing event name");
                 return null;
             }
             StatusDef def = STATUSES.get(t[1].trim().toUpperCase(Locale.ROOT));
             if (def == null) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown entity status '" + t[1] + "'");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown entity status '" + t[1] + "'");
                 return null;
             }
             return new StatusOp(SceneAction.entityEvent(def.eventId()), def.allowed());
@@ -282,11 +304,12 @@ public sealed interface ActionOp permits
 
         private static @Nullable ActionOp parseAnim(String[] t, ParseCtx ctx) {
             if (t.length < 2) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' anim directive missing animation name");
                 return null;
             }
             SceneAction anim = ANIMS.get(t[1].trim().toUpperCase(Locale.ROOT));
             if (anim == null) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown animation '" + t[1] + "'");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown animation '" + t[1] + "'");
                 return null;
             }
             return new AnimOp(anim);
@@ -294,11 +317,12 @@ public sealed interface ActionOp permits
 
         private static @Nullable ActionOp parseEquip(String[] t, ParseCtx ctx) {
             if (t.length < 3) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' equip directive requires <slot> <item|clear>");
                 return null;
             }
             EquipmentSlot slot = EntityCapabilityTable.parseEquipmentSlot(t[1]);
             if (slot == null) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid equip slot '" + t[1] + "'");
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid equip slot '" + t[1] + "'");
                 return null;
             }
             String token = t[2].trim();
@@ -315,34 +339,44 @@ public sealed interface ActionOp permits
 
         private static @Nullable ActionOp parseLimb(String[] t, ParseCtx ctx) {
             if (t.length < 3) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' limb directive requires <part> <x,y,z>");
                 return null;
             }
             try {
                 LimbPart part = LimbPart.valueOf(t[1].trim().toUpperCase(Locale.ROOT));
                 String[] xyz = t[2].split(",");
-                if (xyz.length < 3) {
+                if (xyz.length != 3) {
+                    ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' limb requires 3 coordinates: '" + t[2] + "'");
                     return null;
                 }
-                return new LimbOp(part, parseFloat(xyz[0], 0.0F), parseFloat(xyz[1], 0.0F), parseFloat(xyz[2], 0.0F));
-            } catch (IllegalArgumentException ignored) {
-                ctx.diag().warn(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid limb directive '" + t[1] + "'");
+                return new LimbOp(part, parseFloat(xyz[0]), parseFloat(xyz[1]), parseFloat(xyz[2]));
+            } catch (IllegalArgumentException invalid) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid limb directive '" + t[1] + "': " + invalid.getMessage());
                 return null;
             }
         }
 
-        private static ActionOp parseDisplay(String[] t, ParseCtx ctx) {
+        private static @Nullable ActionOp parseDisplay(String[] t, ParseCtx ctx) {
             float[] sr = {1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F};
             int interp = 4;
             boolean reset = false;
-            for (int i = 1; i < t.length; i++) {
-                String arg = t[i];
-                if ("reset".equalsIgnoreCase(arg)) {
-                    reset = true;
-                } else if (arg.startsWith("interp=")) {
-                    interp = Math.max(0, Math.min(40, parseInt(arg.substring(7), 4)));
-                } else {
-                    parseDisplayVec(arg, sr);
+            try {
+                for (int i = 1; i < t.length; i++) {
+                    String arg = t[i];
+                    if ("reset".equalsIgnoreCase(arg)) {
+                        reset = true;
+                    } else if (arg.startsWith("interp=")) {
+                        interp = parseInt(arg.substring(7));
+                        if (interp < 0 || interp > 40) {
+                            throw new IllegalArgumentException("interp must be in [0, 40]: " + interp);
+                        }
+                    } else {
+                        parseDisplayVec(arg, sr);
+                    }
                 }
+            } catch (IllegalArgumentException invalid) {
+                ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' invalid display directive: " + invalid.getMessage());
+                return null;
             }
             return new DisplayOp(sr[0], sr[1], sr[2], new Rotation(sr[3], sr[4], sr[5], sr[6]), interp, reset);
         }
@@ -350,17 +384,26 @@ public sealed interface ActionOp permits
         private static void parseDisplayVec(String arg, float[] sr) {
             if (arg.startsWith("scale=")) {
                 String[] s = arg.substring(6).split(",");
-                sr[0] = parseFloat(s[0], 1.0F);
-                sr[1] = s.length >= 3 ? parseFloat(s[1], 1.0F) : sr[0];
-                sr[2] = s.length >= 3 ? parseFloat(s[2], 1.0F) : sr[0];
+                if (s.length == 1) {
+                    sr[0] = sr[1] = sr[2] = parseFloat(s[0]);
+                } else if (s.length == 3) {
+                    sr[0] = parseFloat(s[0]);
+                    sr[1] = parseFloat(s[1]);
+                    sr[2] = parseFloat(s[2]);
+                } else {
+                    throw new IllegalArgumentException("scale expects 1 or 3 values: " + arg);
+                }
             } else if (arg.startsWith("rot=")) {
                 String[] r = arg.substring(4).split(",");
-                if (r.length >= 4) {
-                    sr[3] = parseFloat(r[0], 0.0F);
-                    sr[4] = parseFloat(r[1], 0.0F);
-                    sr[5] = parseFloat(r[2], 0.0F);
-                    sr[6] = parseFloat(r[3], 1.0F);
+                if (r.length != 4) {
+                    throw new IllegalArgumentException("rot expects 4 quaternion values: " + arg);
                 }
+                sr[3] = parseFloat(r[0]);
+                sr[4] = parseFloat(r[1]);
+                sr[5] = parseFloat(r[2]);
+                sr[6] = parseFloat(r[3]);
+            } else {
+                throw new IllegalArgumentException("Unknown display argument: " + arg);
             }
         }
     }
@@ -368,9 +411,5 @@ public sealed interface ActionOp permits
     @FunctionalInterface
     interface VerbParser {
         @Nullable ActionOp parse(String[] tokens, ParseCtx ctx);
-    }
-
-    static @Nullable Sound parseCompactSound(@Nullable String value) {
-        return ActionMotionParser.parseCompactSound(value);
     }
 }

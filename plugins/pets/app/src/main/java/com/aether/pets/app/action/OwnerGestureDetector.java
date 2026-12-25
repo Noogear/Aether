@@ -144,11 +144,11 @@ public final class OwnerGestureDetector {
 
     public void started(TriggerSignal signal, String routedId, long sequence, ActionTriggers triggers) {
         if (signal.pendingKind == PENDING_JUMP) {
-            jumpCooldown = Math.max(0, signal.pendingCooldown);
+            jumpCooldown = signal.pendingCooldown;
             return;
         }
         if (signal.pendingKind == PENDING_GESTURE) {
-            gestureCooldown = Math.max(0, signal.pendingCooldown);
+            gestureCooldown = signal.pendingCooldown;
             return;
         }
         if (signal.requested == null) return;
@@ -269,7 +269,7 @@ public final class OwnerGestureDetector {
         int dir = delta > 0.0F ? 1 : -1;
         if (pitchDir != 0 && dir != pitchDir && ++pitchReversals >= 2) {
             String picked = rule.actions().pick(ThreadLocalRandom.current());
-            resetGestures(yaw, pitch, 0);
+            resetGestures(yaw, pitch);
             if (picked != null) {
                 out.priority = rule.priority();
                 out.pendingKind = PENDING_GESTURE;
@@ -300,7 +300,7 @@ public final class OwnerGestureDetector {
         int dir = delta > 0.0F ? 1 : -1;
         if (yawDir != 0 && dir != yawDir && ++yawReversals >= 2) {
             String picked = rule.actions().pick(ThreadLocalRandom.current());
-            resetGestures(yaw, pitch, 0);
+            resetGestures(yaw, pitch);
             if (picked != null) {
                 out.priority = rule.priority();
                 out.pendingKind = PENDING_GESTURE;
@@ -316,7 +316,7 @@ public final class OwnerGestureDetector {
         return false;
     }
 
-    private void resetGestures(float yaw, float pitch, int cooldownTicks) {
+    private void resetGestures(float yaw, float pitch) {
         pitchReversals = 0;
         yawReversals = 0;
         pitchDir = 0;
@@ -325,7 +325,7 @@ public final class OwnerGestureDetector {
         yawAge = 0;
         anchorYaw = yaw;
         anchorPitch = pitch;
-        gestureCooldown = Math.max(0, cooldownTicks);
+        gestureCooldown = 0;
     }
 
     private void stepIdle(ActionTriggers.IdleTriggers idle, boolean moved, boolean busy, TriggerSignal out) {

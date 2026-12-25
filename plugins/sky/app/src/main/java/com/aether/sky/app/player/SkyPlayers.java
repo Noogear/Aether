@@ -141,7 +141,7 @@ public final class SkyPlayers {
 
         @Override
         public SkyPlayerData createDefault(UUID id, String name) {
-            return new SkyPlayerData(name == null ? "" : name,
+            return new SkyPlayerData(name,
                     new SkyPlayerData.Preferences(defaultLocale.get(), "smart", "blue", false),
                     new SkyPlayerData.Progress(0, 0, 0, ""), "", false, "");
         }
@@ -151,9 +151,8 @@ public final class SkyPlayers {
             String upsert = t.upsertPlayer();
             t.db.writeTransactionVoid(s -> s.batch(upsert, batch, (p, entry) -> {
                 SkyPlayerData d = entry.data();
-                String safeName = d.name() == null ? "" : d.name();
-                p.setString(1, entry.playerId().toString()).setString(2, safeName)
-                        .setString(3, safeName.toLowerCase(Locale.ROOT)).setString(4, d.prefs().language())
+                p.setString(1, entry.playerId().toString()).setString(2, d.name())
+                        .setString(3, d.name().toLowerCase(Locale.ROOT)).setString(4, d.prefs().language())
                         .setString(5, d.prefs().mode()).setString(6, d.prefs().border())
                         .setInt(7, d.prefs().flight() ? 1 : 0).setLong(8, d.progress().createUntil())
                         .setLong(9, d.progress().resetUntil()).setInt(10, d.progress().resets())

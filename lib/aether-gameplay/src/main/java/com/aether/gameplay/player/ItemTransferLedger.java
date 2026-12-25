@@ -183,17 +183,27 @@ public final class ItemTransferLedger {
                 .setString(4, id.toString()).setString(5, from.name())) == 1);
     }
 
-    /** Queries a specific ticket by {@code operation}, ready tickets for {@code owner}, or page 1 of open tickets. */
-    public CompletableFuture<List<Ticket>> pending(@Nullable UUID owner, @Nullable UUID operation) {
-        return query(owner, operation, 0L);
+    /** Queries up to 50 {@code READY} return entitlements for {@code owner}. */
+    public CompletableFuture<List<Ticket>> readyForOwner(UUID owner) {
+        Objects.requireNonNull(owner, "owner");
+        return pool.readAsync(session -> tickets(session, owner, null, 0L));
+    }
+
+    /** Queries a specific ticket by {@code operation}, or {@code null} if absent. */
+    public CompletableFuture<@Nullable Ticket> findById(UUID operation) {
+        Objects.requireNonNull(operation, "operation");
+        return pool.readAsync(session -> {
+            List<Ticket> rows = tickets(session, null, operation, 0L);
+            return rows.isEmpty() ? null : rows.getFirst();
+        });
     }
 
     /** Queries a 1-based page of open tickets with payloads omitted. */
     public CompletableFuture<List<Ticket>> page(int page) {
         if (page < 1) {
-            throw new IllegalArgumentException("Invalid page");
+            throw new IllegalArgumentException("Invalid page: " + page);
         }
-        return query(null, null, (page - 1L) * PAGE_SIZE);
+        return pool.readAsync(session -> tickets(session, null, null, (page - 1L) * PAGE_SIZE));
     }
 
     /** Consumes a {@code TAKING} reservation inside an active write transaction, throwing if missing or mismatched. */
@@ -233,6 +243,9 @@ public final class ItemTransferLedger {
 
     /** Releases a reservation when a scheduled entity inventory task is cancelled prior to execution. */
     public CompletableFuture<Boolean> inventory(UUID id, State state, UUID actor, CompletableFuture<Boolean> task) {
+        if (state != State.TAKING && state != State.GIVING) {
+            throw new IllegalArgumentException("Expected TAKING or GIVING: " + state);
+        }
         return task.exceptionallyCompose(error -> {
             if (!task.isCancelled()) {
                 return CompletableFuture.failedFuture(error);
@@ -256,10 +269,6 @@ public final class ItemTransferLedger {
                 .setString(6, state.name()).setString(7, owner.toString())
                 .setLong(8, System.currentTimeMillis()));
         return id;
-    }
-
-    private CompletableFuture<List<Ticket>> query(@Nullable UUID owner, @Nullable UUID operation, long offset) {
-        return pool.readAsync(session -> tickets(session, owner, operation, offset));
     }
 
     private List<Ticket> tickets(SqlSession session, @Nullable UUID owner, @Nullable UUID operation, long offset) {

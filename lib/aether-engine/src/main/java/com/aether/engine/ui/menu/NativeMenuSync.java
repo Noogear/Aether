@@ -30,8 +30,8 @@ final class NativeMenuSync {
 
     private NativeMenuSync() {}
 
-    static @Nullable ContainerClickRing resolveClickRing(net.minecraft.world.entity.player.Player nmsViewer) {
-        if (!(nmsViewer instanceof ServerPlayer sp) || sp.connection == null) return null;
+    static @Nullable ContainerClickRing resolveClickRing(ServerPlayer sp) {
+        if (sp.connection == null) return null;
         var conn = sp.connection.connection;
         if (conn == null || conn.channel == null) return null;
         return conn.channel.attr(ContainerClickRing.CHANNEL_KEY).get();
@@ -40,10 +40,9 @@ final class NativeMenuSync {
     /** Sends atomic OpenScreen + ContainerSetContent while synchronizing AbstractContainerMenu caches. */
     static void sendAtomicTitleUpdate(
             AbstractContainerMenu menu,
-            net.minecraft.world.entity.player.Player nmsViewer,
+            ServerPlayer sp,
             Component newTitle
     ) {
-        if (!(nmsViewer instanceof ServerPlayer sp)) return;
         net.minecraft.network.chat.Component vanillaTitle = PaperAdventure.asVanilla(newTitle);
         menu.setTitle(vanillaTitle);
         List<ItemStack> items = menu.getItems();
@@ -85,9 +84,7 @@ final class NativeMenuSync {
         menu.broadcastChanges();
     }
 
-    static void restorePlayerInventoryView(net.minecraft.world.entity.player.Player nmsViewer) {
-        if (nmsViewer instanceof ServerPlayer sp) {
-            sp.inventoryMenu.sendAllDataToRemote();
-        }
+    static void restorePlayerInventoryView(ServerPlayer sp) {
+        sp.inventoryMenu.sendAllDataToRemote();
     }
 }

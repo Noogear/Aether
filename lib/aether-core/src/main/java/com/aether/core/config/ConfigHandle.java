@@ -51,7 +51,7 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         this.onSync = b.onSync;
         this.onDiagnostics = b.onDiagnostics;
         this.stage = b.stage;
-        this.dependsOn = Set.copyOf(b.dependsOn);
+        this.dependsOn = b.dependsOn;
         LoadOutcome<T> initial = loadFresh();
         this.current = new AtomicReference<>(initial.value());
         this.lastDiagnostics = new AtomicReference<>(initial.diagnostics());
@@ -97,7 +97,9 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         YamlSync.SyncResult sync = YamlSync.syncFile(file, defaultResource, syncMode, maxBackups);
         ConfigDiagnostics diagnostics = new ConfigDiagnostics();
         String source = file.getFileName() != null ? file.getFileName().toString() : file.toString();
-        YamlSection section = YamlLoader.loadFile(source, file, new YamlLoadOptions(interpolator, true), diagnostics);
+        YamlSection section = syncMode == YamlSync.SyncMode.NONE
+                ? YamlLoader.loadFileIfExists(source, file, new YamlLoadOptions(interpolator, true), diagnostics)
+                : YamlLoader.loadFile(source, file, new YamlLoadOptions(interpolator, true), diagnostics);
         T value = null;
         boolean syntaxBlocked = section.isEmpty() && diagnostics.hasErrors();
         if (!syntaxBlocked) {
@@ -149,7 +151,10 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         }
 
         public Builder<T> maxBackups(int maxBackups) {
-            this.maxBackups = Math.max(1, maxBackups);
+            if (maxBackups < 1) {
+                throw new IllegalArgumentException("maxBackups must be >= 1: " + maxBackups);
+            }
+            this.maxBackups = maxBackups;
             return this;
         }
 

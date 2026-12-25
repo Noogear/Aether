@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
 
 final class SkyAdminCommands {
     static final Set<String> WORKS_BEFORE_READY = Set.of("reload", "backup", "restore", "reloadblueprints");
-    private static final Pattern UUID_TEXT =
+    static final Pattern UUID_TEXT =
             Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private final SkyRuntime sky;
@@ -51,7 +51,11 @@ final class SkyAdminCommands {
 
     String status(CommandSender sender) {
         Player p = sender instanceof Player player ? player : null;
-        return sky.text(p, "status", sky.text(p, sky.ready() ? "ready" : "standby"),
+        Throwable err = sky.bootstrap.startupError();
+        String state = sky.ready() ? sky.text(p, "ready")
+                : err != null ? sky.text(p, "error", err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage())
+                : sky.text(p, "standby");
+        return sky.text(p, "status", state,
                 String.join(sky.text(p, "divider"), sky.commands.adminCommands()));
     }
 
@@ -281,11 +285,6 @@ final class SkyAdminCommands {
     }
 
     private Void reportFailure(CommandSender sender, Throwable ex) {
-        if (sender instanceof Player p) sky.commands.failure(p, ex);
-        else {
-            sky.log(ex);
-            sender.sendMessage(Component.text(ex.getMessage() == null ? "Failed" : ex.getMessage(), NamedTextColor.RED));
-        }
-        return null;
+        return sky.commands.failure(sender, ex);
     }
 }

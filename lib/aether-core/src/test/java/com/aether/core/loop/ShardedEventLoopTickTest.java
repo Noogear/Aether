@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ShardedEventLoopTickTest {
@@ -181,5 +182,13 @@ final class ShardedEventLoopTickTest {
         assertTrue(done.await(2, TimeUnit.SECONDS));
         assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
         assertEquals(0, ran.get());
+    }
+
+    @Test
+    void publicLoopAndGroupConstructorsFailFastOnNullBoundaryArgs() {
+        assertThrows(NullPointerException.class, () -> new ShardedEventLoop(0, null, null, ex -> {}));
+        assertThrows(NullPointerException.class, () -> new ShardedEventLoop(0, "loop", null, null));
+        assertThrows(NullPointerException.class, () -> new ShardedEventLoopGroup(null, 2, null, ex -> {}));
+        assertThrows(NullPointerException.class, () -> new ShardedEventLoopGroup("grp", 2, null, null));
     }
 }

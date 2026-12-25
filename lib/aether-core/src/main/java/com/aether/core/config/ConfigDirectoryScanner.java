@@ -17,7 +17,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -88,7 +87,7 @@ final class ConfigDirectoryScanner {
 
     /** Fixed-worker caller-participating work-stealing loop (0 per-item Future/Runnable allocation). */
     static <R> void runIndexedParallel(int count, int parallelism, @Nullable Executor executor, IntFunction<R> task, R[] output) {
-        int workers = Math.min(count, Math.max(1, parallelism));
+        int workers = Math.min(count, parallelism);
         if (executor == null || workers <= 1 || count < 2) {
             for (int i = 0; i < count; i++) output[i] = task.apply(i);
             return;
@@ -186,14 +185,13 @@ final class ConfigDirectoryScanner {
     private static boolean isYamlFileName(Path file) {
         String name = file.getFileName().toString();
         if (name.startsWith(".")) return false;
-        String lower = name.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".yml") || lower.endsWith(".yaml");
+        int len = name.length();
+        return (len >= 4 && name.regionMatches(true, len - 4, ".yml", 0, 4))
+                || (len >= 5 && name.regionMatches(true, len - 5, ".yaml", 0, 5));
     }
 
     private static String stripYamlExtension(String relPath) {
-        String lower = relPath.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".yaml")) return relPath.substring(0, relPath.length() - 5);
-        return lower.endsWith(".yml") ? relPath.substring(0, relPath.length() - 4) : relPath;
+        return relPath.substring(0, relPath.lastIndexOf('.'));
     }
 
     private static void awaitUninterruptibly(CountDownLatch latch) {

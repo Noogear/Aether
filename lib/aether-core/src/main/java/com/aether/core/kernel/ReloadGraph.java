@@ -141,7 +141,7 @@ public final class ReloadGraph {
             StageSlot target = slots.get(entry.getKey());
             for (StageId dep : entry.getValue()) {
                 StageSlot source = slots.get(dep);
-                if (source == null || source == target) continue;
+                if (source == null) continue;
                 source.dependents.add(target);
                 target.inDegree++;
             }

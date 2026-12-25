@@ -13,10 +13,14 @@ public record SourceSpan(String source, int line, int column) {
     public SourceSpan {
         Objects.requireNonNull(source, "source");
         if (source.isBlank()) {
-            source = "<unknown>";
+            throw new IllegalArgumentException("SourceSpan source must not be blank");
         }
-        line = Math.max(0, line);
-        column = Math.max(0, column);
+        if (line < 0) {
+            throw new IllegalArgumentException("SourceSpan line must be >= 0: " + line);
+        }
+        if (column < 0) {
+            throw new IllegalArgumentException("SourceSpan column must be >= 0: " + column);
+        }
     }
 
     public static SourceSpan ofSource(String source) {

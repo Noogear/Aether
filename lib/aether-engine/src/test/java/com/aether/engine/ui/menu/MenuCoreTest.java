@@ -101,6 +101,32 @@ final class MenuCoreTest {
     }
 
     @Test
+    void setAsyncSlotDeliversResolvedItemWhenSessionSetSlotInvalidatesSlot() {
+        StubSession session = new StubSession(27);
+        AsyncSlotController ctrl = new AsyncSlotController(session, Runnable::run);
+        session.controller = ctrl;
+
+        ItemStack placeholder = new StubItem(Material.CLOCK);
+        ItemStack freshResult = new StubItem(Material.DIAMOND);
+        ItemStack manualOverride = new StubItem(Material.EMERALD);
+        ItemStack staleResult = new StubItem(Material.COBBLESTONE);
+
+        CompletableFuture<@Nullable ItemStack> f1 = new CompletableFuture<>();
+        session.setAsyncSlot(4, placeholder, f1, null);
+        assertSame(placeholder, session.items[4]);
+        f1.complete(freshResult);
+        assertSame(freshResult, session.items[4]);
+        assertEquals(1, session.broadcasts);
+
+        CompletableFuture<@Nullable ItemStack> f2 = new CompletableFuture<>();
+        session.setAsyncSlot(5, placeholder, f2, null);
+        session.setSlot(5, manualOverride, null);
+        f2.complete(staleResult);
+        assertSame(manualOverride, session.items[5]);
+        assertEquals(1, session.broadcasts);
+    }
+
+    @Test
     void viewNavHubTracksCachedDepthCanGoBackAndEpochAcrossStackOps() {
         try (ViewNavHub hub = new ViewNavHub()) {
             UUID player = UUID.randomUUID();
@@ -108,8 +134,8 @@ final class MenuCoreTest {
             assertFalse(hub.canGoBack(player));
             assertEquals(0L, hub.epoch(player));
 
-            var f1 = new ViewNavHub.NavFrame(new PrevSnapshot("a", "", 0, Map.of(), Map.of()), () -> {});
-            var f2 = new ViewNavHub.NavFrame(new PrevSnapshot("b", "", 0, Map.of(), Map.of()), () -> {});
+            var f1 = new ViewNavHub.NavFrame(new PrevSnapshot("a", "", 1, Map.of(), Map.of()), () -> {});
+            var f2 = new ViewNavHub.NavFrame(new PrevSnapshot("b", "", 1, Map.of(), Map.of()), () -> {});
             hub.push(player, f1);
             assertEquals(1, hub.depth(player));
             assertFalse(hub.canGoBack(player));
@@ -134,6 +160,8 @@ final class MenuCoreTest {
 
     private static final class StubSession implements MenuSession {
         final @Nullable ItemStack[] items;
+        @Nullable AsyncSlotController controller;
+        int broadcasts;
         boolean closed;
 
         StubSession(int size) { this.items = new ItemStack[size]; }
@@ -142,15 +170,25 @@ final class MenuCoreTest {
         @Override public int size() { return items.length; }
         @Override public boolean isClosed() { return closed; }
         @Override public void updateSlot(int slot, @Nullable ItemStack item) { items[slot] = item; }
-        @Override public void setSlot(int slot, @Nullable ItemStack item, @Nullable Consumer<MenuClick> onClick) { items[slot] = item; }
-        @Override public void setAsyncSlot(int slot, @Nullable ItemStack p, CompletableFuture<@Nullable ItemStack> f, @Nullable Consumer<MenuClick> c) { items[slot] = p; }
-        @Override public void invalidateAsyncSlot(int slot) {}
-        @Override public void invalidateAllAsyncSlots() {}
+        @Override public void setSlot(int slot, @Nullable ItemStack item, @Nullable Consumer<MenuClick> onClick) {
+            if (controller != null) controller.invalidate(slot);
+            items[slot] = item;
+        }
+        @Override public void setAsyncSlot(int slot, @Nullable ItemStack p, CompletableFuture<@Nullable ItemStack> f, @Nullable Consumer<MenuClick> c) {
+            if (controller != null) controller.renderAsync(slot, p, f, c, true);
+            else items[slot] = p;
+        }
+        @Override public void invalidateAsyncSlot(int slot) {
+            if (controller != null) controller.invalidate(slot);
+        }
+        @Override public void invalidateAllAsyncSlots() {
+            if (controller != null) controller.invalidateAll();
+        }
         @Override public void runSlotGuarded(int slot, @Nullable ItemStack o, CompletableFuture<?> t, @Nullable ItemStack r) {}
         @Override public void updateTitle(Component newTitle) {}
         @Override public @Nullable ItemStack stagingItem(int slot) { return null; }
         @Override public List<ItemStack> drainStagingItems() { return List.of(); }
-        @Override public void broadcastChanges() {}
+        @Override public void broadcastChanges() { broadcasts++; }
         @Override public void close() { closed = true; }
     }
 

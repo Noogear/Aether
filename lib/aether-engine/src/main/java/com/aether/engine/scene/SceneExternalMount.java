@@ -168,7 +168,7 @@ final class SceneExternalMount {
         boolean[] extra = nodeCount > 64 ? new boolean[nodeCount] : null;
         for (int idx : normalized) {
             if (idx < 64) mask |= (1L << idx);
-            else if (extra != null) extra[idx] = true;
+            else extra[idx] = true;
         }
         return new State(vehicleId, normalized, allIds, visibleIds, mask, extra, reg);
     }

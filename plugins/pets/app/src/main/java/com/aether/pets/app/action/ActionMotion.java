@@ -29,7 +29,14 @@ public final class ActionMotion {
     }
 
     /** Active tick window and linear fade lengths. */
-    record Window(int fromTick, int toTick, int fadeIn, int fadeOut) {}
+    record Window(int fromTick, int toTick, int fadeIn, int fadeOut) {
+        Window {
+            if (fromTick < 0 || toTick <= fromTick || fadeIn < 0 || fadeOut < 0) {
+                throw new IllegalArgumentException(
+                        "Invalid motion window: from=" + fromTick + ", to=" + toTick + ", fadeIn=" + fadeIn + ", fadeOut=" + fadeOut);
+            }
+        }
+    }
 
     /** Pre-scaled primitive kinematic parameters. */
     record Params(double a, double b, double c, double d, double e, double f) {
@@ -84,7 +91,7 @@ public final class ActionMotion {
         this.window = window;
         this.p = params;
         this.extra = extra;
-        this.invSpan = 1.0D / Math.max(1, window.toTick() - window.fromTick());
+        this.invSpan = 1.0D / (window.toTick() - window.fromTick());
         this.invFadeIn = window.fadeIn() > 0 ? 1.0D / window.fadeIn() : 1.0D;
         this.invFadeOut = window.fadeOut() > 0 ? 1.0D / window.fadeOut() : 1.0D;
     }

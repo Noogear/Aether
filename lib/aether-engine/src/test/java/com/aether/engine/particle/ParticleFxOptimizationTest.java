@@ -124,7 +124,7 @@ final class ParticleFxOptimizationTest {
     void particleSpecCachesSimpleOptionsInOrdinalTableAndBuildsPackets() {
         ParticleFx.ParticleSpec heart1 = ParticleFx.ParticleSpec.of(Particle.HEART).prewarm();
         ParticleFx.ParticleSpec heart2 = ParticleFx.ParticleSpec.of(Particle.HEART);
-        ParticleFx.ParticleSpec close = new ParticleFx.ParticleSpec(Particle.FLAME, null, 2.0D);
+        ParticleFx.ParticleSpec close = new ParticleFx.ParticleSpec(Particle.FLAME, null, 4.0D);
 
         assertEquals(heart1, heart2);
         assertEquals(heart1.hashCode(), heart2.hashCode());
@@ -133,6 +133,8 @@ final class ParticleFxOptimizationTest {
         assertTrue(heart1.isLongDistance());
         assertEquals(4.0D, close.viewRadius(), 0.0D);
         assertFalse(close.isLongDistance());
+        assertThrows(IllegalArgumentException.class, () -> new ParticleFx.ParticleSpec(Particle.FLAME, null, 2.0D));
+        assertThrows(IllegalArgumentException.class, () -> new ParticleFx.ParticleSpec(Particle.FLAME, null, Double.NaN));
 
         ParticleOptions opts = heart1.resolveOptions();
         List<Packet<? super ClientGamePacketListener>> ringPkts =
@@ -169,7 +171,11 @@ final class ParticleFxOptimizationTest {
             // Count=0 directional velocity / note-hue BurstStyle is preserved
             ParticleFx.BurstStyle directional = new ParticleFx.BurstStyle(0, 0.2F, 0.5F, -0.1F, 1.0F);
             assertEquals(0, directional.count());
-            assertEquals(0, new ParticleFx.BurstStyle(-5, 0, 0, 0, 0).count());
+            assertThrows(IllegalArgumentException.class, () -> new ParticleFx.BurstStyle(-5, 0, 0, 0, 0));
+            assertThrows(IllegalArgumentException.class, () -> new ParticleFx.BurstStyle(1, Float.NaN, 0, 0, 0));
+            assertThrows(IllegalArgumentException.class, () -> new ParticleFx.LodPolicy(Double.NaN, 32.0D, 2, 4, 4));
+            assertThrows(IllegalArgumentException.class, () -> new ParticleFx.LodPolicy(20.0D, 10.0D, 2, 4, 4));
+            assertThrows(IllegalArgumentException.class, () -> new ParticleFx.LodPolicy(16.0D, 32.0D, 4, 2, 4));
 
             // 3D spatial viewer discovery respects vertical distance and viewerFilter off-main
             UUID worldId = UUID.randomUUID();

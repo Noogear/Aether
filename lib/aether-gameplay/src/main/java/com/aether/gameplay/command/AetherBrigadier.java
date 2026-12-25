@@ -154,11 +154,10 @@ public final class AetherBrigadier {
         };
     }
 
-    private static void suggestFiltered(@Nullable Iterable<String> values, SuggestionsBuilder builder) {
-        if (values == null) return;
+    private static void suggestFiltered(Iterable<String> values, SuggestionsBuilder builder) {
         String remaining = builder.getRemaining();
         for (String candidate : values) {
-            if (candidate != null && startsWithIgnoreCase(candidate, remaining)) builder.suggest(candidate);
+            if (startsWithIgnoreCase(candidate, remaining)) builder.suggest(candidate);
         }
     }
 

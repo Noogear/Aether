@@ -177,7 +177,6 @@ public final class ProtocolPipeline implements AutoCloseable {
     }
 
     private void attachPlayer(Player player) {
-        Objects.requireNonNull(player, "player");
         UUID playerId = player.getUniqueId();
         ServerPlayer sp = ((CraftPlayer) player).getHandle();
         Connection conn = sp.connection.connection;

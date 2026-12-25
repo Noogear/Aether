@@ -154,9 +154,9 @@ public final class PetInteractionRouter {
     }
 
     private boolean triggerClickRule(
-            Player actor, ActivePetImpl pet, String bucket, ActionTriggers.@Nullable ClickTrigger rule
+            Player actor, ActivePetImpl pet, String bucket, ActionTriggers.ClickTrigger rule
     ) {
-        if (rule == null || !rule.enabled()) {
+        if (!rule.enabled()) {
             return false;
         }
         if (rule.cooldownMs() > 0L

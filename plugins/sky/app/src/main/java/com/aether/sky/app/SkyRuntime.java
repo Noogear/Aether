@@ -342,10 +342,7 @@ final class SkyRuntime implements SkyService {
     public CompletableFuture<Boolean> visit(Player player, Island island, Location target, BooleanSupplier eligible) {
         IslandRepository r = repo;
         if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
-        return r.load(island.id()).thenCompose(data -> {
-            if (!island.sameIsland(data.view())) throw new SkyProblem("errors.stale");
-            return travel(player, data, target, true, eligible);
-        });
+        return r.load(island.id()).thenCompose(data -> travel(player, data, target, true, eligible));
     }
 
     CompletableFuture<Boolean> travel(Player player, IslandData data, Location target, boolean warmup, BooleanSupplier eligible) {

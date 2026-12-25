@@ -139,7 +139,6 @@ final class CraftEngineContractTest {
         assertTrue(CraftEngineItemBridge.isValidItemId("aether:ruby"));
         assertTrue(CraftEngineItemBridge.isValidItemId("ruby"));
         assertTrue(CraftEngineItemBridge.isValidItemId("my_ns:item/sub"));
-        assertFalse(CraftEngineItemBridge.isValidItemId(null));
         assertFalse(CraftEngineItemBridge.isValidItemId(""));
         assertFalse(CraftEngineItemBridge.isValidItemId("   "));
         assertFalse(CraftEngineItemBridge.isValidItemId("BadCase"));

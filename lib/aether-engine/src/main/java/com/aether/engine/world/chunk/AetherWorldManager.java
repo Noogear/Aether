@@ -80,13 +80,11 @@ public final class AetherWorldManager implements AutoCloseable {
         }
     }
 
-    /** Pre-registers already loaded worlds; safely skips stub worlds lacking loaded chunk access. */
+    /** Pre-registers already loaded worlds in this manager. */
     public void attachLoadedWorlds(Iterable<? extends World> loadedWorlds) {
         Objects.requireNonNull(loadedWorlds, "loadedWorlds");
         for (World bukkitWorld : loadedWorlds) {
-            if (bukkitWorld != null) {
-                world(bukkitWorld.getUID());
-            }
+            world(Objects.requireNonNull(bukkitWorld, "world").getUID());
         }
     }
 

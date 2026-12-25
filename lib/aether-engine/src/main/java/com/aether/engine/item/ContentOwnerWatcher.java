@@ -8,7 +8,6 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.Plugin;
 
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -24,8 +23,8 @@ final class ContentOwnerWatcher implements Listener, AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     ContentOwnerWatcher(Plugin hostPlugin, Consumer<String> onOwnerDisabled) {
-        this.hostPlugin = Objects.requireNonNull(hostPlugin, "hostPlugin");
-        this.onOwnerDisabled = Objects.requireNonNull(onOwnerDisabled, "onOwnerDisabled");
+        this.hostPlugin = hostPlugin;
+        this.onOwnerDisabled = onOwnerDisabled;
     }
 
     void install() {

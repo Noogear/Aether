@@ -90,7 +90,7 @@ public final class WarpsPlugin extends AetherPlugin {
     private void attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
         io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
             var scope = ctx.scope();
-            WarpStore created = scope.own(new WarpStore(this, sky, db));
+            WarpStore created = scope.own(WarpStore.create(this, sky, db));
             store = created;
             travel = new WarpTravel(this, sky, created, () -> configHandle.get().taxPpm());
             scope.own(db.registerTable("sky_warps", List.of(), created::load));
@@ -237,7 +237,10 @@ public final class WarpsPlugin extends AetherPlugin {
 
     private static Warp requireVisible(UUID actor, WarpStore s, WarpTravel t, String key) {
         Warp byId = tryUuidLookup(s, key);
-        if (byId != null) return byId;
+        if (byId != null) {
+            if (t.visible(actor, byId)) return byId;
+            throw new SkyProblem("addons.ineligible");
+        }
         for (Warp w : s.byLabel(key)) {
             if (t.visible(actor, w)) return w;
         }

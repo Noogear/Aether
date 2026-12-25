@@ -73,9 +73,8 @@ public final class CooldownStore {
                 .maximumSize(maxOwners)
                 .ticker(this.nanoClock::getAsLong)
                 .expireAfter(new DynamicOwnerExpiry())
-                .removalListener((UUID k, OwnerBuckets v, com.github.benmanes.caffeine.cache.RemovalCause c) -> {
-                    if (v != null) v.evicted = true;
-                })
+                .removalListener((UUID k, OwnerBuckets v, com.github.benmanes.caffeine.cache.RemovalCause c) ->
+                        v.evicted = true)
                 .build();
     }
 
@@ -289,7 +288,10 @@ public final class CooldownStore {
     }
 
     private static long safeNanos(Duration duration) {
-        if (duration.isNegative() || duration.isZero()) return 0L;
+        if (duration.isNegative()) {
+            throw new IllegalArgumentException("cooldown must not be negative: " + duration);
+        }
+        if (duration.isZero()) return 0L;
         long seconds = duration.getSeconds();
         return seconds >= Long.MAX_VALUE / 1_000_000_000L
                 ? Long.MAX_VALUE / 2L

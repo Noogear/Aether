@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class FormulaPrebakeAndBinderTest {
@@ -232,5 +233,47 @@ final class FormulaPrebakeAndBinderTest {
             double r = 1.5D + i * 0.2D;
             assertEquals(FastTrig.cos(p * Math.PI * 2.0D + t) * r, orbit.evaluate(t, p, r), 1e-12D);
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void formulaUnitAndBoundBoundariesFailFastAndProtectInputs() {
+        assertThrows(NullPointerException.class, () -> FormulaEngine.compile((String) null));
+        assertThrows(NullPointerException.class, () -> FormulaEngine.compile("x + 1", (List<String>) null));
+        assertThrows(NullPointerException.class, () -> FormulaEngine.compile("x + 1", (String[]) null));
+        assertThrows(NullPointerException.class, () -> FormulaEngine.bindConstants("x", null, true));
+
+        CompiledFormula compiled = FormulaEngine.compile("a + b + c + d", "a", "b", "c", "d");
+        assertThrows(UnsupportedOperationException.class, () -> compiled.variableNames().add("e"));
+        assertThrows(UnsupportedOperationException.class, () -> compiled.referencedVariables().add("e"));
+
+        BoundFormula.DoubleInput<double[]> in0 = arr -> arr[0];
+        BoundFormula.DoubleInput<double[]> in1 = arr -> arr[1];
+        BoundFormula.DoubleInput<double[]> in2 = arr -> arr[2];
+        BoundFormula.DoubleInput<double[]> in3 = arr -> arr[3];
+        BoundFormula.DoubleInput<double[]>[] inputs = (BoundFormula.DoubleInput<double[]>[]) new BoundFormula.DoubleInput<?>[]{
+                in0, in1, in2, in3
+        };
+        BoundFormula<double[]> boundN = BoundFormula.of(compiled, inputs);
+        inputs[0] = arr -> 999.0D;
+        assertEquals(10.0D, boundN.eval(new double[]{1.0D, 2.0D, 3.0D, 4.0D}), 1e-9D);
+
+        assertEquals(40L, UnitParser.parseTicks("  2s  ", 0L, false));
+        assertEquals(500L, UnitParser.parseMillis("  10t  ", 0L));
+        assertEquals(-1L, UnitParser.tryParseTicks("   ", false));
+        assertEquals(-1L, UnitParser.tryParseMillis("   "));
+        assertThrows(IllegalArgumentException.class, () -> UnitParser.parseDuration("   "));
+        assertThrows(IllegalArgumentException.class, () -> UnitParser.normalizeFormula("   ", false));
+
+        BoundFormula<double[]> durMs = BoundFormula.bindDurationMillis(
+                "2s + level * 10t", 100L, Map.of(), Map.of(), null, null, (n, c) -> arr -> arr[0]
+        );
+        assertEquals(3_500L, durMs.evalMillis(new double[]{3.0D}, 0L));
+        assertThrows(NullPointerException.class, () ->
+                BoundFormula.bindObject(null, 1.0D, false, null, Map.of(), null, null, (n, c) -> s -> 0.0D));
+        assertThrows(NullPointerException.class, () ->
+                BoundFormula.bindDurationTicks(10, 1L, Map.of(), null, null, null, (n, c) -> s -> 0.0D));
+        assertThrows(NullPointerException.class, () ->
+                BoundFormula.bindDurationMillis(10, 1L, Map.of(), Map.of(), null, null, null));
     }
 }

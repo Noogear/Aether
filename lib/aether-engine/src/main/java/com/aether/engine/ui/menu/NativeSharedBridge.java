@@ -18,6 +18,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Package-private bridge connecting a {@link NativeContainerMenu} to one or more decoupled
@@ -66,8 +67,7 @@ final class NativeSharedBridge {
 
     void detachAll() {
         for (int i = 0, n = bindings.size(); i < n; i++) {
-            Registration reg = bindings.get(i).registration;
-            if (reg != null) reg.close();
+            Objects.requireNonNull(bindings.get(i).registration).close();
         }
     }
 
@@ -75,8 +75,7 @@ final class NativeSharedBridge {
             NativeContainerMenu menu, SimpleContainer topContainer,
             int slotId, int button, ContainerInput input
     ) {
-        BindingViewer binding = slotBindings[slotId];
-        if (binding == null) return;
+        BindingViewer binding = Objects.requireNonNull(slotBindings[slotId]);
         int virtualSlot = binding.virtualOffset + (slotId - binding.menuSlotOffset);
         Player viewer = menu.viewer();
         if (input == ContainerInput.QUICK_MOVE) {
@@ -177,8 +176,7 @@ final class NativeSharedBridge {
             if (menu.isClosed()) return;
             ItemStack[] slice = new ItemStack[length];
             for (int k = 0; k < length; k++) {
-                int idx = virtualOffset + k;
-                slice[k] = idx < fullSnapshot.length ? EngineInternals.toNmsCopy(fullSnapshot[idx]) : ItemStack.EMPTY;
+                slice[k] = EngineInternals.toNmsCopy(fullSnapshot[virtualOffset + k]);
             }
             scheduler.runOnEntity(menu.viewer(), () -> {
                 for (int k = 0; k < length; k++) {

@@ -23,6 +23,7 @@ import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.CommonPlayerSpawnInfo;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
@@ -49,7 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Netty-thread-confined {@link ChannelDuplexHandler} classifying the 16 handled game packets via
+ * Netty-thread-confined {@link ChannelDuplexHandler} classifying the 17 handled game packets via
  * {@link PacketTags} with zero lock contention and a single channel-bound {@link ContainerClickRing}.
  */
 @NettyThreadSafe
@@ -197,6 +198,10 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             }
             case PacketTags.IN_INTERACT -> dispatchInteract((ServerboundInteractPacket) msg);
             case PacketTags.IN_ATTACK -> dispatchAttack((ServerboundAttackPacket) msg);
+            case PacketTags.IN_ACCEPT_TELEPORT -> {
+                pose.observeTeleportConfirm((ServerboundAcceptTeleportationPacket) msg);
+                yield false;
+            }
             default -> false;
         };
     }
@@ -272,8 +277,12 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
 
     private void observeOutbound(@Nullable PlayerPacketObserver obs, int tag, Object msg) {
         switch (tag) {
-            case PacketTags.OUT_CHUNK -> observeChunk(obs, (ClientboundLevelChunkWithLightPacket) msg);
-            case PacketTags.OUT_FORGET_CHUNK -> observeForgetChunk(obs, (ClientboundForgetLevelChunkPacket) msg);
+            case PacketTags.OUT_CHUNK -> {
+                if (obs != null) observeChunk(obs, (ClientboundLevelChunkWithLightPacket) msg);
+            }
+            case PacketTags.OUT_FORGET_CHUNK -> {
+                if (obs != null) observeForgetChunk(obs, (ClientboundForgetLevelChunkPacket) msg);
+            }
             case PacketTags.OUT_TELEPORT -> {
                 if (obs != null) {
                     pose.observeTeleport(obs, resolvePlayerId(), resolveBukkitPlayer(), connection, lastWorldId, (ClientboundPlayerPositionPacket) msg);
@@ -289,18 +298,18 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         }
     }
 
-    private void observeChunk(@Nullable PlayerPacketObserver obs, ClientboundLevelChunkWithLightPacket chunk) {
+    private void observeChunk(PlayerPacketObserver obs, ClientboundLevelChunkWithLightPacket chunk) {
         UUID playerId = resolvePlayerId();
         UUID worldId = lastWorldId;
-        if (obs != null && playerId != null && worldId != null) {
+        if (playerId != null && worldId != null) {
             obs.onPlayerChunkSent(playerId, resolveBukkitPlayer(), connection, worldId, chunk.x(), chunk.z());
         }
     }
 
-    private void observeForgetChunk(@Nullable PlayerPacketObserver obs, ClientboundForgetLevelChunkPacket forget) {
+    private void observeForgetChunk(PlayerPacketObserver obs, ClientboundForgetLevelChunkPacket forget) {
         UUID playerId = resolvePlayerId();
         UUID worldId = lastWorldId;
-        if (obs != null && playerId != null && worldId != null) {
+        if (playerId != null && worldId != null) {
             var pos = forget.pos();
             obs.onPlayerChunkForgotten(playerId, resolveBukkitPlayer(), connection, worldId, pos.x(), pos.z());
         }
@@ -308,7 +317,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
 
     private void observeWorldReset(@Nullable PlayerPacketObserver obs, CommonPlayerSpawnInfo spawnInfo) {
         UUID worldId = resolveWorldIdForSpawnInfo(spawnInfo);
-        if (worldId != null) this.lastWorldId = worldId;
+        this.lastWorldId = worldId;
         pose.reset();
         UUID playerId = resolvePlayerId();
         if (obs != null && playerId != null && worldId != null) {
@@ -337,12 +346,12 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     }
 
     private @Nullable UUID resolveWorldIdForSpawnInfo(CommonPlayerSpawnInfo spawnInfo) {
-        if (connection != null && connection.getPacketListener() instanceof ServerGamePacketListenerImpl game && game.player != null) {
+        if (connection != null && connection.getPacketListener() instanceof ServerGamePacketListenerImpl) {
             MinecraftServer server = MinecraftServer.getServer();
             ServerLevel target = server != null ? server.getLevel(spawnInfo.dimension()) : null;
-            return target != null ? target.uuid : lastWorldId;
+            return target != null ? target.uuid : null;
         }
-        return lastWorldId;
+        return null;
     }
 
     private void checkPipelineOrder(ChannelHandlerContext ctx) {

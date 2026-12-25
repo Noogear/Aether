@@ -47,8 +47,7 @@ final class AsyncChunkLease {
         }
         CompletableFuture<Void> ready = (predecessors == null)
                 ? CompletableFuture.completedFuture(null)
-                : CompletableFuture.allOf(predecessors.toArray(CompletableFuture[]::new))
-                        .handle((ignored, err) -> null);
+                : CompletableFuture.allOf(predecessors.toArray(CompletableFuture[]::new));
 
         Runnable release = () -> {
             for (long key : uniqueSorted) {

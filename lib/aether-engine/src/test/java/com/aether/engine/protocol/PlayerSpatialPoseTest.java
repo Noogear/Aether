@@ -14,6 +14,7 @@ import net.minecraft.core.PositionAndRotation;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
@@ -223,5 +224,169 @@ final class PlayerSpatialPoseTest {
 
             ch.finishAndReleaseAll();
         }
+    }
+
+    @Test
+    void teleportGateDropsInFlightMovesUntilMatchingConfirmAndHandlesTimeoutOrReset() {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        AtomicInteger coarseMoves = new AtomicInteger();
+
+        SessionRegistry sessions = SessionRegistry.forStandalone();
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("tp-gate-test", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+            loops.startAll();
+            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
+            EmbeddedChannel ch = createEmbeddedChannel(ingress, playerId, worldId);
+            PlayerPose pose = new PlayerPose();
+
+            ch.writeInbound(new ServerboundMovePlayerPacket.PosRot(10.0, 64.0, 20.0, 0.0F, 0.0F, true, false));
+            ch.writeOutbound(ClientboundPlayerPositionPacket.of(
+                    7, new PositionMoveRotation(new Vec3(100.0, 70.0, 200.0), Vec3.ZERO, 90.0F, 0.0F), Set.of()
+            ));
+            assertEquals(2, coarseMoves.get());
+            assertTrue(spatial.readPose(playerId, pose));
+            long tpSeq = pose.poseSeq();
+
+            // Stale in-flight player/vehicle packets and mismatched teleport IDs are ignored
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(11.0, 64.0, 20.0, true, false));
+            ch.writeInbound(new ServerboundMoveVehiclePacket(PositionAndRotation.of(new Vec3(12.0, 64.0, 20.0), 0.0F, 0.0F), true));
+            ch.writeInbound(new ServerboundAcceptTeleportationPacket(6, 100.0, 70.0, 200.0, 90.0F, 0.0F));
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(13.0, 64.0, 20.0, true, false));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(100.0, pose.x(), 1e-6);
+            assertEquals(tpSeq, pose.poseSeq());
+            assertEquals(2, coarseMoves.get());
+
+            // Matching teleport confirm unblocks subsequent movement packets
+            ch.writeInbound(new ServerboundAcceptTeleportationPacket(7, 100.0, 70.0, 200.0, 90.0F, 0.0F));
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(105.0, 70.0, 200.0, true, false));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(105.0, pose.x(), 1e-6);
+            assertEquals(3, coarseMoves.get());
+
+            ch.finishAndReleaseAll();
+        }
+
+        IngressPoseState state = new IngressPoseState();
+        state.armTeleportGate(9, 1_000L);
+        assertTrue(state.isAwaitingTeleport(1_000L + IngressPoseState.TELEPORT_TIMEOUT_NANOS - 1L));
+        assertFalse(state.isAwaitingTeleport(1_000L + IngressPoseState.TELEPORT_TIMEOUT_NANOS));
+        state.armTeleportGate(10, 5_000L);
+        state.reset();
+        assertFalse(state.isAwaitingTeleport(5_000L));
+    }
+
+    @Test
+    void rejectsOutOfBoundsCoordsDeduplicatesStaticPacketsAndWritesSeqLockOncePerMove() {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        AtomicInteger coarseMoves = new AtomicInteger();
+
+        SessionRegistry sessions = SessionRegistry.forStandalone();
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("bounds-dedup-test", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+            loops.startAll();
+            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
+            EmbeddedChannel ch = createEmbeddedChannel(ingress, playerId, worldId);
+            PlayerPose pose = new PlayerPose();
+
+            // Single SeqLock write (version 0 -> 2) even when both pose and coarse position fire
+            ch.writeInbound(new ServerboundMovePlayerPacket.PosRot(10.0, 64.0, 20.0, 30.0F, -5.0F, true, false));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(2L, pose.poseSeq());
+            assertEquals(1, coarseMoves.get());
+            PlayerSpatialSnapshot snap = spatial.snapshot(playerId);
+
+            // Identical keepalive packets do not bump poseSeq or invalidate snapshot cache
+            ch.writeInbound(new ServerboundMovePlayerPacket.PosRot(10.0, 64.0, 20.0, 30.0F, -5.0F, true, false));
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(10.0, 64.0, 20.0, true, false));
+            ch.writeInbound(new ServerboundMovePlayerPacket.StatusOnly(true, false));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(2L, pose.poseSeq());
+            assertSame(snap, spatial.snapshot(playerId));
+
+            // Out-of-bounds and non-finite coordinates are rejected before touching state or index
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(30_000_001.0, 64.0, 20.0, true, false));
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(10.0, 20_000_001.0, 20.0, true, false));
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(Double.NaN, 64.0, 20.0, true, false));
+            ch.writeInbound(new ServerboundMoveVehiclePacket(
+                    PositionAndRotation.of(new Vec3(40_000_000.0, 64.0, 20.0), 0.0F, 0.0F), true));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(10.0, pose.x(), 1e-6);
+            assertEquals(2L, pose.poseSeq());
+            assertEquals(1, coarseMoves.get());
+
+            // Next valid coarse move bumps SeqLock exactly once (2 -> 4)
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(14.0, 64.0, 20.0, true, false));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(4L, pose.poseSeq());
+            assertEquals(2, coarseMoves.get());
+
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void verticalMovementTriggers3DDeadbandAndSkipsDeadbandUntilObserverRegistered() {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        AtomicInteger coarseMoves = new AtomicInteger();
+
+        SessionRegistry sessions = SessionRegistry.forStandalone();
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("3d-deadband-test", 2, null, ex -> {
+            throw new AssertionError(ex);
+        }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+            loops.startAll();
+            EmbeddedChannel ch = createEmbeddedChannel(ingress, playerId, worldId);
+            PlayerPose pose = new PlayerPose();
+
+            // Without coarse observers, pose still updates cleanly without arming deadband state
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(10.0, 64.0, 20.0, true, false));
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(14.0, 64.0, 20.0, true, false));
+            assertTrue(spatial.readPose(playerId, pose));
+            assertEquals(14.0, pose.x(), 1e-6);
+            assertEquals(4L, pose.poseSeq());
+
+            // Registering an observer later triggers initial coarse notification even on same-position packet
+            sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(14.0, 64.0, 20.0, true, false));
+            assertEquals(1, coarseMoves.get());
+
+            // Vertical movement within 2-block 3D deadband is suppressed; >= 2 blocks fires
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(14.0, 65.5, 20.0, true, false));
+            assertEquals(1, coarseMoves.get());
+            ch.writeInbound(new ServerboundMovePlayerPacket.Pos(14.0, 66.5, 20.0, true, false));
+            assertEquals(2, coarseMoves.get());
+
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    private static EmbeddedChannel createEmbeddedChannel(ProtocolPipeline ingress, UUID playerId, UUID worldId) {
+        EmbeddedChannel ch = new EmbeddedChannel();
+        ch.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter() {
+            @Override public void channelRead(ChannelHandlerContext ctx, Object msg) {}
+        });
+        ch.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "aether_protocol_ingress",
+                ingress.createDuplexHandler(playerId, null, worldId));
+        return ch;
+    }
+
+    private static PlayerPacketObserver countingObserver(AtomicInteger coarseMoves) {
+        return new PlayerPacketObserver() {
+            @Override public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {}
+            @Override public void onPlayerChunkSent(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
+            @Override public void onPlayerChunkForgotten(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, int cx, int cz) {}
+            @Override public void onPlayerPosition(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid, double x, double y, double z) {
+                coarseMoves.incrementAndGet();
+            }
+            @Override public void onPlayerDisconnected(UUID pid) {}
+        };
     }
 }

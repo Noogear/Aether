@@ -538,6 +538,7 @@ final class SceneActorAndActionTest {
     }
 
     private static final class RecordingDelivery extends SceneDelivery {
+        private static final Object READY = new Object();
         final List<Packet<?>> packets = new CopyOnWriteArrayList<>();
         int singleCalls;
         int bundleCalls;
@@ -545,9 +546,9 @@ final class SceneActorAndActionTest {
         void clear() { packets.clear(); singleCalls = 0; bundleCalls = 0; }
         boolean hasPacket(Class<?> cls) { return packets.stream().anyMatch(cls::isInstance); }
 
-        @Override boolean isReady(Player player, @Nullable Connection hinted) { return true; }
-        @Override void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) { singleCalls++; packets.add(packet); }
-        @Override void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> batch) { bundleCalls++; packets.addAll(batch); }
+        @Override @Nullable Object resolveReady(Player player, @Nullable Connection hinted) { return READY; }
+        @Override void sendSingle(Player player, Object readyConn, Packet<?> packet) { singleCalls++; packets.add(packet); }
+        @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) { bundleCalls++; packets.addAll(batch); }
         @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> v, Packet<? super ClientGamePacketListener> p, boolean l) { singleCalls++; packets.add(p); }
         @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> v, List<Packet<? super ClientGamePacketListener>> b, boolean l) { bundleCalls++; packets.addAll(b); }
         @Override void runInFrame(Runnable work) { work.run(); }

@@ -33,8 +33,8 @@ public final class TextFormat {
     /** Formats a double with compact suffixes using pure primitive arithmetic (zero {@code BigDecimal}). */
     public static String formatCompact(double value, CompactStyle style, int decimals) {
         Objects.requireNonNull(style, "style");
-        if (!Double.isFinite(value)) return "0";
-        int clampedDec = Math.max(0, Math.min(4, decimals));
+        if (!Double.isFinite(value)) throw new IllegalArgumentException("value must be finite: " + value);
+        requireDecimals(decimals);
         boolean negative = value < 0.0D;
         double abs = negative ? -value : value;
         double step = style == CompactStyle.WESTERN ? 1_000.0D : 10_000.0D;
@@ -46,7 +46,7 @@ public final class TextFormat {
         }
         String formatted = unit == 0 && abs == Math.rint(abs) && abs < 1e15
                 ? Long.toString((long) abs)
-                : formatFixedTrimmed(abs, clampedDec);
+                : formatFixedTrimmed(abs, decimals);
         String prefix = negative && !"0".equals(formatted) ? "-" : "";
         return prefix + formatted + suffixes[unit];
     }
@@ -76,23 +76,23 @@ public final class TextFormat {
 
     /** Formats a floating-point value with comma thousands grouping and trimmed fractional digits. */
     public static String formatGrouped(double value, int decimals) {
-        if (!Double.isFinite(value)) return "0";
-        int clampedDec = Math.max(0, Math.min(4, decimals));
-        double scale = POW10[clampedDec];
+        if (!Double.isFinite(value)) throw new IllegalArgumentException("value must be finite: " + value);
+        requireDecimals(decimals);
+        double scale = POW10[decimals];
         double rounded = Math.rint(value * scale) / scale;
         if (Math.abs(rounded) >= 9.0e18D) return Double.toString(value);
         boolean neg = rounded < 0.0D;
         double abs = neg ? -rounded : rounded;
         long whole = (long) abs;
-        long frac = clampedDec == 0 ? 0L : Math.round((abs - whole) * scale);
-        if (frac >= (long) scale && clampedDec > 0) {
+        long frac = decimals == 0 ? 0L : Math.round((abs - whole) * scale);
+        if (frac >= (long) scale && decimals > 0) {
             whole++;
             frac = 0L;
         }
         StringBuilder sb = new StringBuilder(24);
         if (neg && (whole != 0L || frac != 0L)) sb.append('-');
         sb.append(formatGrouped(whole));
-        appendTrimmedFraction(sb, frac, clampedDec);
+        appendTrimmedFraction(sb, frac, decimals);
         return sb.toString();
     }
 
@@ -105,9 +105,9 @@ public final class TextFormat {
     /** Formats milliseconds into compact human duration ({@code 1d 2h 3m 4s} or {@code 01:02:03}). */
     public static String formatDurationMillis(long millis, DurationStyle style) {
         Objects.requireNonNull(style, "style");
-        long clamped = Math.max(0L, millis);
+        if (millis < 0L) throw new IllegalArgumentException("millis must be >= 0: " + millis);
         if (style == DurationStyle.COLON) {
-            long totalSec = clamped / 1_000L;
+            long totalSec = millis / 1_000L;
             long hours = totalSec / 3_600L;
             long minutes = (totalSec % 3_600L) / 60L;
             long seconds = totalSec % 60L;
@@ -121,8 +121,8 @@ public final class TextFormat {
             appendTwoDigit(sb, seconds);
             return sb.toString();
         }
-        if (clamped < 1_000L) return clamped + "ms";
-        return formatShortDuration(clamped / 1_000L);
+        if (millis < 1_000L) return millis + "ms";
+        return formatShortDuration(millis / 1_000L);
     }
 
     /**
@@ -210,6 +210,12 @@ public final class TextFormat {
     private static void appendTwoDigit(StringBuilder sb, long val) {
         if (val < 10L) sb.append('0');
         sb.append(val);
+    }
+
+    private static void requireDecimals(int decimals) {
+        if (decimals < 0 || decimals > 4) {
+            throw new IllegalArgumentException("decimals must be in [0, 4]: " + decimals);
+        }
     }
 
     private static String repeatChar(char c, int count) {

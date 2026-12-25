@@ -156,11 +156,11 @@ public abstract class AetherPlugin extends JavaPlugin {
     }
 
     private Executor resolveIoExecutor(ComponentContainer active) {
-        BackgroundIoExecutor io = active.find(BackgroundIoExecutor.class);
-        if (io != null && !io.isShutdown()) {
-            return io.lane(BackgroundIoExecutor.IoDomain.DISK);
+        BackgroundIoExecutor io = active.get(BackgroundIoExecutor.class);
+        if (io.isShutdown()) {
+            throw new IllegalStateException("BackgroundIoExecutor is shut down");
         }
-        return task -> scheduler().runAsync(task);
+        return io.lane(BackgroundIoExecutor.IoDomain.DISK);
     }
 
     private void logFailure(Throwable failure) {

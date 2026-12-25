@@ -31,6 +31,7 @@ final class SkyBootstrap {
     private final SkyRuntime sky;
     private final AtomicBoolean started = new AtomicBoolean();
     private volatile @Nullable ResourceScope activeTasks;
+    private volatile @Nullable Throwable startupError;
     private SkyMaps maps;
     final AetherRegistry<SqlSession.SqlVoidWork> loaders = AetherRegistry.create("sky_db_loaders");
 
@@ -121,8 +122,13 @@ final class SkyBootstrap {
         if (prev != null) prev.close();
     }
 
+    @Nullable Throwable startupError() {
+        return startupError;
+    }
+
     void resetStarted() {
         started.set(false);
+        startupError = null;
         stopActiveTasks();
     }
 
@@ -140,6 +146,7 @@ final class SkyBootstrap {
             return;
         }
         if (!started.compareAndSet(false, true)) return;
+        startupError = null;
         try {
             sky.spawn = Bukkit.getWorlds().getFirst().getSpawnLocation();
             IslandRepository repo = new IslandRepository(sky, new IslandStore(sky.tables, sky.mode()), sky.config.storage());
@@ -155,14 +162,18 @@ final class SkyBootstrap {
             })).thenRun(archive::clearRequest)
                     .thenCompose(v -> sky.lifecycle.recover())
                     .thenRun(() -> sky.plugin.scheduler().runGlobal(this::bringOnline))
-                    .exceptionally(ex -> {
-                        started.set(false);
-                        return sky.log(ex);
-                    });
+                    .exceptionally(ex -> recordStartupFailure(ex));
         } catch (RuntimeException ex) {
-            started.set(false);
-            sky.log(ex);
+            recordStartupFailure(ex);
         }
+    }
+
+    private @Nullable Void recordStartupFailure(Throwable ex) {
+        sky.repo = null;
+        startupError = ex;
+        sky.plugin.getSLF4JLogger().error(
+                "Sky startup failed; inspect database/archive/world configuration and resolve before rebinding", ex);
+        return null;
     }
 
     void startActiveTasks(ResourceScope tasks) {

@@ -10,6 +10,7 @@ import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -18,6 +19,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class BankBooks implements AutoCloseable {
@@ -43,25 +47,54 @@ final class BankBooks implements AutoCloseable {
     }
 
     private record Key(UUID island, UUID member) {}
-    private record Row(Key key, long day, long spent, long net) {}
-    record Reservation(long dayEpoch, long amount) {}
+    record Row(Key key, long day, long spent, long net) {}
+    record Reservation(long dayEpoch, long amount) {
+        Reservation {
+            if (amount <= 0L) throw new IllegalArgumentException("Reservation amount must be positive: " + amount);
+        }
+    }
+
+    interface RowSink extends AutoCloseable {
+        void enqueue(Row row);
+        CompletableFuture<Integer> flush();
+        @Override void close();
+    }
 
     private final Map<UUID, Map<UUID, Member>> entries = new ConcurrentHashMap<>();
     private final String table;
     private final String stateTable;
     private final SharedDatabaseRegistry.Handle db;
-    private final @Nullable BankPlugin plugin;
-    private final @Nullable SkyService sky;
+    private final BiFunction<UUID, UUID, String> roleResolver;
     private final Supplier<Map<String, Long>> budgetsSupplier;
-    private final @Nullable WriteBehindBatcher<Row> pending;
+    private final Logger log;
+    private final RowSink pending;
     private volatile long lastSettledDay = Long.MIN_VALUE;
 
-    BankBooks(@Nullable BankPlugin plugin, @Nullable SkyService sky,
-              SharedDatabaseRegistry.Handle db, Supplier<Map<String, Long>> budgetsSupplier) {
-        this.plugin = plugin;
-        this.sky = sky;
+    static BankBooks create(BankPlugin plugin, SkyService sky,
+                            SharedDatabaseRegistry.Handle db, Supplier<Map<String, Long>> budgetsSupplier) {
+        Logger log = plugin.getSLF4JLogger();
+        return new BankBooks(db, budgetsSupplier, sky::role, flusher -> {
+            WriteBehindBatcher<Row> batcher = new WriteBehindBatcher<>(
+                    plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), 256, 32, flusher,
+                    ex -> log.error("Cannot persist contribution totals", ex));
+            plugin.scheduler().runAsyncRepeating(5000, 5000, batcher::flushIfPending);
+            return new RowSink() {
+                @Override public void enqueue(Row row) { batcher.enqueue(row); }
+                @Override public CompletableFuture<Integer> flush() { return batcher.flushAsync(); }
+                @Override public void close() { batcher.close(); }
+            };
+        }, log);
+    }
+
+    BankBooks(SharedDatabaseRegistry.Handle db,
+              Supplier<Map<String, Long>> budgetsSupplier,
+              BiFunction<UUID, UUID, String> roleResolver,
+              Function<Consumer<List<Row>>, RowSink> sinkFactory,
+              Logger log) {
         this.db = db;
         this.budgetsSupplier = budgetsSupplier;
+        this.roleResolver = roleResolver;
+        this.log = log;
         table = db.table("sky_bank_members");
         stateTable = db.table("sky_bank_state");
         db.pool().migrate("sky_bank", List.of(
@@ -72,13 +105,7 @@ final class BankBooks implements AutoCloseable {
                 new SchemaMigration(2, "Persisted daily settlement marker", List.of(
                         "CREATE TABLE " + stateTable + " (meta_key VARCHAR(64) PRIMARY KEY, meta_value BIGINT NOT NULL)"))
         ));
-        if (plugin != null) {
-            pending = new WriteBehindBatcher<>(plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), 256, 32, this::persist,
-                    ex -> plugin.getSLF4JLogger().error("Cannot persist contribution totals", ex));
-            plugin.scheduler().runAsyncRepeating(5000, 5000, pending::flushIfPending);
-        } else {
-            pending = null;
-        }
+        this.pending = sinkFactory.apply(this::persist);
     }
 
     void load(SqlSession s) {
@@ -105,7 +132,7 @@ final class BankBooks implements AutoCloseable {
             s.update("INSERT INTO " + stateTable + "(meta_key,meta_value) VALUES('last_settled_day',?)",
                     p -> p.setLong(1, epochDay));
         }).exceptionally(ex -> {
-            if (plugin != null) plugin.getSLF4JLogger().error("Failed to persist last_settled_day={}", epochDay, ex);
+            log.error("Failed to persist last_settled_day={}", epochDay, ex);
             return null;
         });
     }
@@ -141,8 +168,8 @@ final class BankBooks implements AutoCloseable {
         return entries.computeIfAbsent(island, ignored -> new ConcurrentHashMap<>())
                 .computeIfAbsent(player, p -> new Member(new Key(island, p)));
     }
-    CompletableFuture<Integer> flush() { return pending == null ? CompletableFuture.completedFuture(0) : pending.flushAsync(); }
-    @Override public void close() { if (pending != null) pending.close(); }
+    CompletableFuture<Integer> flush() { return pending.flush(); }
+    @Override public void close() { pending.close(); }
 
     final class Member {
         private final Key key;
@@ -153,61 +180,84 @@ final class BankBooks implements AutoCloseable {
 
         long contribution() { return net; }
 
-        Reservation reserve(long amount) {
+        @Nullable Reservation reserve(long amount) {
             return reserve(amount, MoneyMath128.utcEpochDay(System.currentTimeMillis()));
         }
 
-        private void enqueueRow(@Nullable Row row) {
-            if (pending != null && row != null) pending.enqueue(row);
-        }
-
-        synchronized Reservation reserve(long amount, long period) {
+        synchronized @Nullable Reservation reserve(long amount, long period) {
+            if (amount <= 0L) throw new IllegalArgumentException("Reservation amount must be positive: " + amount);
             rollover(period);
             Map<String, Long> budgets = budgetsSupplier.get();
-            String role = sky == null ? "default" : sky.role(key.island, key.member);
+            String role = roleResolver.apply(key.island, key.member);
             long limit = budgets.getOrDefault(role, budgets.getOrDefault("default", 0L));
-            if (amount <= 0 || limit < spent || amount > limit - spent - reserved) return new Reservation(period, -1L);
+            if (limit < spent || amount > limit - spent - reserved) return null;
             reserved += amount;
             return new Reservation(period, amount);
         }
 
         void refund(long amount, long period) {
+            if (amount <= 0L) throw new IllegalArgumentException("Refund amount must be positive: " + amount);
             Row row;
             synchronized (this) {
-                if (day != period || amount <= 0 || amount > spent) return;
-                spent -= amount;
-                row = pending == null ? null : new Row(key, day, spent, net);
+                if (day != period) return;
+                if (amount > spent) {
+                    log.warn("Bank refund exceeds spend for {}: amount={}, spent={}", key, amount, spent);
+                    spent = 0L;
+                } else {
+                    spent -= amount;
+                }
+                row = new Row(key, day, spent, net);
             }
-            enqueueRow(row);
+            pending.enqueue(row);
         }
 
         synchronized void release(Reservation reservation) {
-            if (reservation.amount <= 0L || reservation.dayEpoch != day) return;
-            reserved = Math.max(0L, reserved - reservation.amount);
+            if (reservation.dayEpoch != day) return;
+            if (reserved < reservation.amount) {
+                throw new IllegalStateException("Reservation underflow on release for " + key
+                        + ": reserved=" + reserved + ", amount=" + reservation.amount);
+            }
+            reserved -= reservation.amount;
         }
 
-        void commit(Reservation reservation, long cost, long change) {
+        void recordDeposit(long amount) {
+            if (amount <= 0L) throw new IllegalArgumentException("Deposit amount must be positive: " + amount);
+            Row row;
+            synchronized (this) {
+                net = MoneyMath128.saturatingAdd(net, amount);
+                row = new Row(key, day, spent, net);
+            }
+            pending.enqueue(row);
+        }
+
+        void commitWithdrawal(Reservation reservation, long cost, long netDelta) {
+            if (cost < 0L) throw new IllegalArgumentException("Negative withdrawal cost: " + cost);
             Row row;
             synchronized (this) {
                 rollover(reservation.dayEpoch);
-                if (reservation.dayEpoch == day && reservation.amount > 0L) {
-                    reserved = Math.max(0L, reserved - reservation.amount);
+                if (reservation.dayEpoch == day) {
+                    if (reserved < reservation.amount) {
+                        throw new IllegalStateException("Reservation underflow on commit for " + key
+                                + ": reserved=" + reserved + ", amount=" + reservation.amount);
+                    }
+                    reserved -= reservation.amount;
                     spent = Math.addExact(spent, cost);
                 }
-                if (change != 0L) net = MoneyMath128.saturatingAdd(net, change);
-                row = pending == null ? null : new Row(key, day, spent, net);
+                if (netDelta != 0L) net = MoneyMath128.saturatingAdd(net, netDelta);
+                row = new Row(key, day, spent, net);
             }
-            enqueueRow(row);
+            pending.enqueue(row);
         }
 
         void deductContribution(long delta) {
+            if (delta <= 0L) throw new IllegalArgumentException("Deduction must be positive: " + delta);
             Row row;
             synchronized (this) {
-                if (delta <= 0L || net <= 0L) return;
+                if (net <= 0L) return;
                 net = Math.max(0L, net - delta);
-                row = pending == null ? null : new Row(key, day, spent, net);
+                row = new Row(key, day, spent, net);
             }
-            enqueueRow(row);
+            pending.enqueue(row);
         }
 
         private void rollover(long period) {

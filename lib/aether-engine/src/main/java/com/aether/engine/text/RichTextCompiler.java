@@ -22,14 +22,14 @@ final class RichTextCompiler {
             boolean hasParams,
             boolean requiresViewer,
             @Nullable String pureParamKey,
-            @Nullable String syntheticTemplate
+            String syntheticTemplate
     ) {}
 
     private RichTextCompiler() {}
 
     static CompiledParts compile(String raw) {
         if (raw.indexOf('%') < 0 && raw.indexOf('{') < 0) {
-            return new CompiledParts(new Part[]{new LiteralPart(raw)}, EMPTY_TOKENS, false, false, null, null);
+            return new CompiledParts(new Part[]{new LiteralPart(raw)}, EMPTY_TOKENS, false, false, null, raw);
         }
         List<Part> out = new ArrayList<>(4);
         List<CompiledToken> tokens = new ArrayList<>(2);
@@ -38,7 +38,7 @@ final class RichTextCompiler {
         CompiledToken[] tokenArr = tokens.isEmpty() ? EMPTY_TOKENS : tokens.toArray(CompiledToken[]::new);
         String pure = (arr.length == 1 && arr[0] instanceof ParamPart p) ? p.key() : null;
         boolean dynamic = tokenArr.length > 0 || params;
-        String synthetic = dynamic ? buildSyntheticTemplate(arr) : null;
+        String synthetic = dynamic ? buildSyntheticTemplate(arr) : raw;
         return new CompiledParts(arr, tokenArr, params, computeRequiresViewer(tokenArr), pure, synthetic);
     }
 

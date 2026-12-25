@@ -147,7 +147,7 @@ public record PetsCoreConfig(
     private static final YamlCodec<PetMode> PET_MODE_CODEC = (node, diag) -> decodePetMode(node, diag);
 
     private static final YamlCodec<Set<String>> LOWER_STRING_SET_CODEC = YamlCodec.STRING_LIST.map(
-            PetsCoreConfig::normalizeLowerSet
+            list -> list.isEmpty() ? Set.of() : Set.copyOf(list)
     );
 
     private static final YamlCodec<Set<GameMode>> GAMEMODE_SET_CODEC = YamlCodec.listOf(YamlCodec.enumOf(GameMode.class))
@@ -245,7 +245,7 @@ public record PetsCoreConfig(
     private static Set<String> normalizeLowerSet(Iterable<String> values) {
         Set<String> out = new LinkedHashSet<>();
         for (String value : values) {
-            if (value != null && !value.isBlank()) {
+            if (!value.isBlank()) {
                 out.add(value.toLowerCase(Locale.ROOT));
             }
         }

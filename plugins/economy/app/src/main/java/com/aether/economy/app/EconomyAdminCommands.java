@@ -18,12 +18,15 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Locale;
 import java.util.UUID;
 
 /**
  * Paper 26.3 native Brigadier administration command tree ({@code /eco give|take|set|log|reload}).
  */
 final class EconomyAdminCommands {
+
+    private enum AdjustOp { GIVE, TAKE, SET }
 
     private final EconomyCommandSupport support;
 
@@ -35,9 +38,9 @@ final class EconomyAdminCommands {
         commands.register(
                 Commands.literal("eco")
                         .requires(AetherBrigadier.requirePermission("aethereco.admin"))
-                        .then(buildAdjustSubcommand("give"))
-                        .then(buildAdjustSubcommand("take"))
-                        .then(buildAdjustSubcommand("set"))
+                        .then(buildAdjustSubcommand(AdjustOp.GIVE))
+                        .then(buildAdjustSubcommand(AdjustOp.TAKE))
+                        .then(buildAdjustSubcommand(AdjustOp.SET))
                         .then(Commands.literal("log")
                                 .then(Commands.argument("target", StringArgumentType.word())
                                         .suggests(AetherBrigadier.suggestOnlinePlayers())
@@ -54,40 +57,40 @@ final class EconomyAdminCommands {
         );
     }
 
-    private LiteralArgumentBuilder<CommandSourceStack> buildAdjustSubcommand(String action) {
-        return Commands.literal(action)
+    private LiteralArgumentBuilder<CommandSourceStack> buildAdjustSubcommand(AdjustOp op) {
+        return Commands.literal(op.name().toLowerCase(Locale.ROOT))
                 .then(Commands.argument("target", StringArgumentType.word())
                         .suggests(AetherBrigadier.suggestOnlinePlayers())
                         .then(Commands.argument("amount", StringArgumentType.word())
                                 .executes(ctx -> executeAdjust(
-                                        ctx.getSource().getSender(), action,
+                                        ctx.getSource().getSender(), op,
                                         StringArgumentType.getString(ctx, "target"),
                                         StringArgumentType.getString(ctx, "amount"), null
                                 ))
                                 .then(Commands.argument("currency", support.currencyArgument())
                                         .executes(ctx -> executeAdjust(
-                                                ctx.getSource().getSender(), action,
+                                                ctx.getSource().getSender(), op,
                                                 StringArgumentType.getString(ctx, "target"),
                                                 StringArgumentType.getString(ctx, "amount"),
                                                 ctx.getArgument("currency", CurrencySpec.class)
                                         )))));
     }
 
-    private int executeAdjust(CommandSender sender, String action, String targetName, String rawAmount, @Nullable CurrencySpec explicit) {
+    private int executeAdjust(CommandSender sender, AdjustOp op, String targetName, String rawAmount, @Nullable CurrencySpec explicit) {
         UUID targetId = support.resolvePlayerUuid(targetName);
         if (targetId == null) {
             support.messages().send(sender, "common.unknown-player", TextTags.of("player", targetName));
             return 0;
         }
         CurrencySpec spec = explicit != null ? explicit : support.ledger().currencies().primaryVault();
-        Long minor = support.parseNonNegativeMinor(sender, rawAmount, spec, "set".equals(action));
+        Long minor = support.parseNonNegativeMinor(sender, rawAmount, spec, op == AdjustOp.SET);
         if (minor == null) return 0;
         UUID actorId = sender instanceof Player p ? p.getUniqueId() : null;
         AccountId account = AccountId.player(targetId);
-        TransferResult res = switch (action) {
-            case "give" -> support.ledger().executeAtomic(LedgerTransfer.mint(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-give"));
-            case "take" -> support.ledger().executeAtomic(LedgerTransfer.burn(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-take"));
-            default -> support.ledger().setBalance(UUID.randomUUID(), "AetherEconomy", actorId, account, spec.id(), minor, "eco-set");
+        TransferResult res = switch (op) {
+            case GIVE -> support.ledger().executeAtomic(LedgerTransfer.mint(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-give"));
+            case TAKE -> support.ledger().executeAtomic(LedgerTransfer.burn(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-take"));
+            case SET -> support.ledger().setBalance(UUID.randomUUID(), "AetherEconomy", actorId, account, spec.id(), minor, "eco-set");
         };
         return switch (res) {
             case TransferResult.Committed ignored -> {

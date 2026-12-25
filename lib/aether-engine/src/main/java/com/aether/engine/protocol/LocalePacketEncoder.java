@@ -88,8 +88,12 @@ final class LocalePacketEncoder {
     };
 
     LocalePacketEncoder(ProtocolInfo<ClientGamePacketListener> protocolInfo) {
-        this.protocolInfo = Objects.requireNonNull(protocolInfo, "protocolInfo");
+        this.protocolInfo = protocolInfo;
         this.resetPacket = PreEncodedPacket.resolveBundleDelimiter(protocolInfo);
+    }
+
+    ProtocolInfo<ClientGamePacketListener> protocolInfo() {
+        return protocolInfo;
     }
 
     /** Fans out one localized packet by distinct viewer {@link Locale} (zero Map allocation when uniform). */
@@ -141,26 +145,19 @@ final class LocalePacketEncoder {
             Consumer<Connection> soleFallback,
             BucketEmitter emitter
     ) {
-        int readyCount = 0;
-        Connection sole = null;
-        Locale firstLocale = null;
-        boolean uniform = true;
-        for (int i = 0, n = targets.size(); i < n; i++) {
-            Connection conn = targets.get(i);
-            if (!PreEncodedPacket.isPlayReady(conn)) continue;
-            Locale loc = localeOf(conn);
-            if (readyCount == 0) {
-                sole = conn;
-                firstLocale = loc;
-            } else if (uniform && !Objects.equals(firstLocale, loc)) {
-                uniform = false;
-            }
-            readyCount++;
-        }
-        if (readyCount == 0) return true;
-        if (readyCount == 1) {
-            soleFallback.accept(Objects.requireNonNull(sole));
+        int count = targets.size();
+        if (count == 0) return true;
+        if (count == 1) {
+            soleFallback.accept(targets.get(0));
             return true;
+        }
+        Locale firstLocale = localeOf(targets.get(0));
+        boolean uniform = true;
+        for (int i = 1; i < count; i++) {
+            if (!Objects.equals(firstLocale, localeOf(targets.get(i)))) {
+                uniform = false;
+                break;
+            }
         }
         if (uniform) {
             emitter.emit(firstLocale, targets);
@@ -185,7 +182,6 @@ final class LocalePacketEncoder {
         Map<@Nullable Locale, List<Connection>> buckets = new HashMap<>(4);
         for (int i = 0, n = targets.size(); i < n; i++) {
             Connection conn = targets.get(i);
-            if (!PreEncodedPacket.isPlayReady(conn)) continue;
             buckets.computeIfAbsent(localeOf(conn), ignored -> new ArrayList<>(4)).add(conn);
         }
         return buckets;
@@ -216,6 +212,6 @@ final class LocalePacketEncoder {
     }
 
     private static @Nullable Locale localeOf(Connection conn) {
-        return conn.channel != null ? conn.channel.attr(PaperAdventure.LOCALE_ATTRIBUTE).get() : null;
+        return conn.channel.attr(PaperAdventure.LOCALE_ATTRIBUTE).get();
     }
 }

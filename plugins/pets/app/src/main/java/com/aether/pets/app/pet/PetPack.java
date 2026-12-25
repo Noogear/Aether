@@ -35,7 +35,7 @@ public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, 
     static PetPack load(AetherPlugin owner, ConfigHandle<PetsConfig> config, PetManagerImpl.Services services,
                         MessageCatalog messages, ViewCatalog views, AetherRegistry<PetAction.Factory> registry,
                         AetherRegistry<PetService.AppearanceFactory> appearances, long rev,
-                        com.aether.engine.session.SessionKey<AutoCloseable> previewSlot) {
+                        com.aether.engine.session.SessionKey<PetPreviewController.PreviewSlot> previewSlot) {
         var path = owner.getDataPath();
         var cfg = config.get();
         var engine = services.engine();

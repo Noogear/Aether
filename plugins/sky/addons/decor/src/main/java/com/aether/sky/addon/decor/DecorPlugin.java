@@ -29,7 +29,6 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -59,8 +58,7 @@ public final class DecorPlugin extends AetherPlugin {
             YamlCodec.BOOL.optional("allow-external-skins", true),
             YamlCodec.listOf(YamlCodec.enumOf(Action.class)).optional("allowed-guide-actions", List.of(Action.values())),
             (range, offset, maxLen, extSkins, actions) -> new Config(
-                    range, offset, maxLen, extSkins,
-                    actions.isEmpty() ? Set.copyOf(EnumSet.allOf(Action.class)) : Set.copyOf(EnumSet.copyOf(actions))));
+                    range, offset, maxLen, extSkins, Set.copyOf(actions)));
 
     private final Map<UUID, Map<UUID, Element>> elements = new ConcurrentHashMap<>();
     private ConfigHandle<Config> configHandle;
@@ -77,9 +75,7 @@ public final class DecorPlugin extends AetherPlugin {
         configHandle = ConfigHandle.ofCodec("sky-decor", getDataPath().resolve("config.yml"), CONFIG_CODEC)
                 .defaultResource(() -> getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .onCommit(ignored -> {
-                    if (sceneManager != null) sceneManager.rerenderSpawned();
-                })
+                .onCommit(ignored -> sceneManager.rerenderSpawned())
                 .build();
         ctx.registerReloadable(configHandle);
         sceneManager = new DecorScenes(this, sky, elements, configHandle::get, get(SessionRegistry.class));
@@ -109,13 +105,11 @@ public final class DecorPlugin extends AetherPlugin {
                     "CREATE INDEX idx_sky_decor_island ON " + tbl + "(island_id)"))));
             table = tbl;
             db = handle;
-            ctx.scope().own(handle.registerTable("sky_decor_elements", List.of(), this::load));
+            ctx.scope().own(handle.registerTable("sky_decor_elements", List.of(), s -> load(s, tbl)));
         });
     }
 
-    private void load(SqlSession s) {
-        String tbl = table;
-        if (tbl == null) return;
+    private void load(SqlSession s, String tbl) {
         s.forEachRow("SELECT id,island_id," + SPOT_COLUMNS + ",action_type,label,skin,target FROM " + tbl,
                 SqlSession.ParamBinder.NONE, row -> {
                     String label = row.getString(10);
@@ -188,6 +182,8 @@ public final class DecorPlugin extends AetherPlugin {
                     old.action, old.label, old.display, old.skin, old.target, UUID.randomUUID()));
         } else if ("delete".equals(parts[0])) {
             sky.commands().confirm(p, sky.text(p, "addons.ornament-remove", old.label), old.label, () -> save(p, island, old, null));
+        } else {
+            throw new SkyProblem("errors.invalid");
         }
     }
 
@@ -262,17 +258,17 @@ public final class DecorPlugin extends AetherPlugin {
         if (handle == null || tbl == null) throw new SkyProblem("loading");
         UUID id = old == null ? Objects.requireNonNull(next).id : old.id;
         sky.commands().done(p, sky.exclusive(island, p.getUniqueId(), MANAGE, () -> {
-            var grp = next != null ? group(island.id()) : elements.get(island.id());
+            var grp = next != null ? group(island.id()) : Objects.requireNonNull(elements.get(island.id()));
             verifyMutable(island, grp, id, old);
             return handle.pool().writeVoidAsync(s -> persistChange(s, tbl, id, old, next))
                     .thenRun(() -> applyCommitted(island.id(), grp, id, next));
         }));
     }
 
-    private void verifyMutable(Island island, @Nullable Map<UUID, Element> grp, UUID id, @Nullable Element old) {
-        Element current = grp == null ? null : grp.get(id);
+    private void verifyMutable(Island island, Map<UUID, Element> grp, UUID id, @Nullable Element old) {
+        Element current = grp.get(id);
         if (current != old) throw new SkyProblem("addons.stale");
-        if (old == null && grp != null && grp.size() >= sky.cap(island, "decor", 4)) {
+        if (old == null && grp.size() >= sky.cap(island, "decor", 4)) {
             throw new SkyProblem("addons.limit");
         }
     }
@@ -287,21 +283,20 @@ public final class DecorPlugin extends AetherPlugin {
                             .setString(9, next.skin).setString(10, next.target).setString(11, id.toString()));
         } else if (old != null) {
             s.update("DELETE FROM " + tbl + " WHERE id=?", q -> q.setString(1, id.toString()));
-        } else if (next != null) {
+        } else {
+            Element created = Objects.requireNonNull(next);
             s.update("INSERT INTO " + tbl + "(id,island_id," + SPOT_COLUMNS
                             + ",action_type,label,skin,target) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", q ->
-                    bindSpot(q.setString(1, id.toString()).setString(2, next.island.toString()), next.spot, 3)
-                            .setString(9, next.action.name()).setString(10, next.label)
-                            .setString(11, next.skin).setString(12, next.target));
+                    bindSpot(q.setString(1, id.toString()).setString(2, created.island.toString()), created.spot, 3)
+                            .setString(9, created.action.name()).setString(10, created.label)
+                            .setString(11, created.skin).setString(12, created.target));
         }
     }
 
-    private void applyCommitted(UUID islandId, @Nullable Map<UUID, Element> grp, UUID id, @Nullable Element next) {
-        if (grp != null) {
-            grp.remove(id);
-            if (next != null) grp.put(id, next);
-            else if (grp.isEmpty()) elements.remove(islandId, grp);
-        }
+    private void applyCommitted(UUID islandId, Map<UUID, Element> grp, UUID id, @Nullable Element next) {
+        grp.remove(id);
+        if (next != null) grp.put(id, next);
+        else if (grp.isEmpty()) elements.remove(islandId, grp);
         if (next != null) {
             sceneManager.markSpawned(islandId);
             sceneManager.show(next);

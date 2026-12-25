@@ -56,6 +56,12 @@ final class SkinServiceTest {
         assertEquals(new SkinSource.Texture("abc123", null), SkinSource.parse("texture:abc123"));
         assertEquals(new SkinSource.Named("Alex", false), SkinSource.parse("Alex"));
         assertNull(SkinSource.parse("   "));
+        assertThrows(IllegalArgumentException.class, () -> SkinSource.parse("uuid:bad"));
+        assertThrows(IllegalArgumentException.class, () -> SkinSource.parse("url:"));
+        assertThrows(IllegalArgumentException.class, () -> SkinSource.parse("url:   "));
+        assertThrows(IllegalArgumentException.class, () -> SkinSource.parse("external: "));
+        assertThrows(IllegalArgumentException.class, () -> SkinSource.parse("sr:"));
+        assertThrows(IllegalArgumentException.class, () -> SkinSource.parse("texture:"));
 
         assertTrue(SkinCacheStore.isOnlineMojangUuid(UUID.randomUUID()));
         assertFalse(SkinCacheStore.isOnlineMojangUuid(UUID.nameUUIDFromBytes("OfflinePlayer:Alex".getBytes(StandardCharsets.UTF_8))));
@@ -134,6 +140,8 @@ final class SkinServiceTest {
                     service.resolveAsync(SkinSource.external("CustomSkin"), null).get(3, TimeUnit.SECONDS));
             assertEquals(Optional.of(new ResolvedSkin("ext_u", "sig_u")),
                     service.resolveAsync(SkinSource.url("https://example.com/a.png", true), null).get(3, TimeUnit.SECONDS));
+            assertThrows(IllegalArgumentException.class, () -> service.resolveNamedAsync("   "));
+            assertThrows(IllegalArgumentException.class, () -> service.resolveUrlAsync("   ", false));
 
             List<ResolvedSkin> updates = new ArrayList<>();
             UUID liveId = UUID.randomUUID();

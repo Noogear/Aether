@@ -183,10 +183,12 @@ public final class PetAppearanceCompiler {
     }
 
     private static CompiledPatchSet indexCompiledPatches(List<EntityStatePatch> patches, List<PatchSlot> slots) {
+        if (patches.size() != slots.size()) {
+            throw new IllegalArgumentException("Patch count mismatch: patches=" + patches.size() + ", slots=" + slots.size());
+        }
         Map<String, EntityStatePatch> baseMap = new LinkedHashMap<>(slots.size());
         Map<String, EntityStatePatch> sitMap = new LinkedHashMap<>(slots.size());
-        int count = Math.min(patches.size(), slots.size());
-        for (int i = 0; i < count; i++) {
+        for (int i = 0, count = slots.size(); i < count; i++) {
             PatchSlot slot = slots.get(i);
             EntityStatePatch patch = patches.get(i);
             if (slot.basePetId() != null) {

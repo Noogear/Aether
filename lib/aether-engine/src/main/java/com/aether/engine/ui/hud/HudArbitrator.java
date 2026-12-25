@@ -41,7 +41,9 @@ public final class HudArbitrator implements AutoCloseable {
             Objects.requireNonNull(title, "title");
             Objects.requireNonNull(color, "color");
             Objects.requireNonNull(overlay, "overlay");
-            progress = Float.isFinite(progress) ? Math.max(0.0F, Math.min(1.0F, progress)) : 0.0F;
+            if (!Float.isFinite(progress) || progress < 0.0F || progress > 1.0F) {
+                throw new IllegalArgumentException("BossBar progress must be in [0.0, 1.0]: " + progress);
+            }
         }
     }
 
@@ -52,7 +54,10 @@ public final class HudArbitrator implements AutoCloseable {
     private final HudPlayerState.HudSink sink;
     private final AtomicReference<@Nullable Registration> ticker = new AtomicReference<>();
 
-    public HudArbitrator(int maxVisibleBossBars) { this(SessionRegistry.forStandalone(), maxVisibleBossBars); }
+    /** Creates a standalone headless arbitrator backed by a no-op sink (for benchmarks/tests). */
+    public HudArbitrator(int maxVisibleBossBars) {
+        this(SessionRegistry.forStandalone(), maxVisibleBossBars, System::nanoTime, NoopHudSink.INSTANCE);
+    }
     public HudArbitrator(SessionRegistry sessions) { this(sessions, DEFAULT_MAX_VISIBLE_BOSSBARS); }
 
     public HudArbitrator(SessionRegistry sessions, int maxVisibleBossBars) {
@@ -69,8 +74,8 @@ public final class HudArbitrator implements AutoCloseable {
         if (maxVisibleBossBars < 1) throw new IllegalArgumentException("maxVisibleBossBars must be >= 1: " + maxVisibleBossBars);
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.maxVisibleBossBars = maxVisibleBossBars;
-        this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
-        this.sink = Objects.requireNonNull(sink, "sink");
+        this.nanoClock = nanoClock;
+        this.sink = sink;
         this.hudKey = sessions.keys().register("aether:hud_state", null, this::detachState, false);
     }
 
@@ -129,7 +134,7 @@ public final class HudArbitrator implements AutoCloseable {
             if (state == null) continue;
             UUID playerId = state.playerId;
             if (!sink.isPlayerOnline(playerId)) {
-                onPlayerQuit(playerId);
+                detachFromSession(session);
                 continue;
             }
             state.tick(now, maxVisibleBossBars);
@@ -141,9 +146,7 @@ public final class HudArbitrator implements AutoCloseable {
     public void onPlayerQuit(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
         AetherSession session = sessions.find(playerId);
-        if (session == null) return;
-        HudPlayerState removed = session.remove(hudKey);
-        if (removed != null) detachState(removed);
+        if (session != null) detachFromSession(session);
     }
 
     public int trackedPlayerCount() {
@@ -159,10 +162,14 @@ public final class HudArbitrator implements AutoCloseable {
         Registration reg = ticker.getAndSet(null);
         if (reg != null) reg.close();
         for (AetherSession session : sessions.onlineSnapshot()) {
-            HudPlayerState removed = session.remove(hudKey);
-            if (removed != null) detachState(removed);
+            detachFromSession(session);
         }
         sessions.keys().unregister(hudKey);
+    }
+
+    private void detachFromSession(AetherSession session) {
+        HudPlayerState removed = session.remove(hudKey);
+        if (removed != null) detachState(removed);
     }
 
     private @Nullable HudPlayerState getOrCreateState(UUID playerId) {
@@ -185,25 +192,34 @@ public final class HudArbitrator implements AutoCloseable {
         }
     }
 
+    private enum NoopHudSink implements HudPlayerState.HudSink {
+        INSTANCE;
+
+        @Override public boolean isPlayerOnline(UUID playerId) { return true; }
+        @Override public void sendActionBar(UUID playerId, Component message) {}
+        @Override public void showBossBar(UUID playerId, BossBar bar) {}
+        @Override public void hideBossBar(UUID playerId, BossBar bar) {}
+    }
+
     private enum LiveHudSink implements HudPlayerState.HudSink {
         INSTANCE;
 
         @Override public boolean isPlayerOnline(UUID playerId) {
-            return Bukkit.getServer() == null || Bukkit.getPlayer(playerId) != null;
+            return Bukkit.getPlayer(playerId) != null;
         }
 
         @Override public void sendActionBar(UUID playerId, Component message) {
-            Player player = Bukkit.getServer() == null ? null : Bukkit.getPlayer(playerId);
+            Player player = Bukkit.getPlayer(playerId);
             if (player != null) player.sendActionBar(message);
         }
 
         @Override public void showBossBar(UUID playerId, BossBar bar) {
-            Player player = Bukkit.getServer() == null ? null : Bukkit.getPlayer(playerId);
+            Player player = Bukkit.getPlayer(playerId);
             if (player != null) player.showBossBar(bar);
         }
 
         @Override public void hideBossBar(UUID playerId, BossBar bar) {
-            Player player = Bukkit.getServer() == null ? null : Bukkit.getPlayer(playerId);
+            Player player = Bukkit.getPlayer(playerId);
             if (player != null) player.hideBossBar(bar);
         }
     }

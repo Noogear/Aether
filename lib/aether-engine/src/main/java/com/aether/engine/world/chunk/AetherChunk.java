@@ -31,10 +31,10 @@ public final class AetherChunk {
     private volatile @Nullable Object[] slots;
 
     AetherChunk(UUID worldId, long chunkKey, int initialCapacity, Consumer<Throwable> errorHandler) {
-        this.worldId = Objects.requireNonNull(worldId, "worldId");
+        this.worldId = worldId;
         this.chunkKey = chunkKey;
-        this.slots = new Object[Math.max(4, initialCapacity)];
-        this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
+        this.slots = new Object[initialCapacity];
+        this.errorHandler = errorHandler;
     }
 
     public UUID worldId() {

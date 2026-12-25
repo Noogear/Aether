@@ -101,7 +101,7 @@ final class SkinCacheStore {
     /** Completes via Paper's Mojang profile fetcher, skipping offline v3 UUIDs to avoid guaranteed 404s. */
     static Optional<ResolvedSkin> completeViaPaperProfile(@Nullable UUID rawUuid, @Nullable String name) {
         UUID mojangUuid = isOnlineMojangUuid(rawUuid) ? rawUuid : null;
-        if (Bukkit.getServer() == null || (mojangUuid == null && (name == null || name.isBlank()))) {
+        if (Bukkit.getServer() == null || (mojangUuid == null && name == null)) {
             return Optional.empty();
         }
         try {
@@ -122,8 +122,8 @@ final class SkinCacheStore {
     }
 
     static String playerKey(UUID id) { return "u:" + id; }
-    static String namedKey(String name, boolean explicitSr) { return (explicitSr ? "sr:" : "n:") + name.strip().toLowerCase(Locale.ROOT); }
-    static String urlKey(String url, boolean slim) { return (slim ? "us:" : "uc:") + url.strip(); }
+    static String namedKey(String name, boolean explicitSr) { return (explicitSr ? "sr:" : "n:") + name.toLowerCase(Locale.ROOT); }
+    static String urlKey(String url, boolean slim) { return (slim ? "us:" : "uc:") + url; }
 
     private static final class NativeProfileCache {
         private NativeProfileCache() {}
@@ -133,7 +133,7 @@ final class SkinCacheStore {
             if (server == null) return Optional.empty();
             PaperFilledProfileCache filled = server.services().paper().filledProfileCache();
             GameProfile gp = uuid != null ? filled.getIfCached(uuid) : null;
-            if (gp == null && name != null && !name.isBlank()) gp = filled.getIfCached(name);
+            if (gp == null && name != null) gp = filled.getIfCached(name);
             return fromGameProfile(gp);
         }
 

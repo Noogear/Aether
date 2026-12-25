@@ -62,19 +62,24 @@ final class DialogTemplateParser {
     ) {}
 
     static final YamlCodec<DialogTemplate> CODEC = YamlCodec.mapping(
-            "Expected YAML mapping for DialogTemplate", DialogTemplateParser::parse
+            "Expected YAML mapping for DialogTemplate", r -> parse(r, true)
     );
 
     private DialogTemplateParser() {}
 
     static @Nullable DialogTemplate parse(YamlSection root, ConfigDiagnostics diag) {
-        return root.asNode().read(diag, DialogTemplateParser::parse);
+        return root.asNode().read(diag, r -> parse(r, true));
     }
 
-    private static @Nullable DialogTemplate parse(YamlFieldReader r) {
+    static @Nullable DialogTemplate parseTrustedMode(YamlNode.Mapping mapping, ConfigDiagnostics diag) {
+        return mapping.read(diag, r -> parse(r, false));
+    }
+
+    private static @Nullable DialogTemplate parse(YamlFieldReader r, boolean validateMode) {
         ConfigDiagnostics diag = r.diagnostics();
         YamlSection root = r.mapping().section();
-        validateMode(r, diag);
+        if (validateMode) validateMode(r, diag);
+        else r.allow("mode");
         String id = r.opt("id", YamlCodec.STRING, "").strip();
         Map<String, CompiledRichText> titles = r.opt("title", ViewParseSupport.TITLES_CODEC,
                 Map.of(DialogTemplate.WILDCARD_TITLE_KEY, CompiledRichText.compile(DialogTemplate.DEFAULT_TITLE)));
@@ -90,6 +95,11 @@ final class DialogTemplateParser {
         String defaultId = options.defaultLayout().isEmpty() ? layouts.keySet().iterator().next() : options.defaultLayout();
         if (!layouts.containsKey(defaultId)) {
             diag.error(root, "options.default-layout", "Default layout '" + defaultId + "' not found in layouts");
+        }
+        if (titles.isEmpty()) {
+            diag.error(root, "title", "Title map must not be empty");
+        } else if (!titles.containsKey(DialogTemplate.WILDCARD_TITLE_KEY) && !titles.containsKey(defaultId)) {
+            diag.error(root, "title", "Title map must contain '*' or default layout '" + defaultId + "'");
         }
         validateCrossRefs(root, options, events, layouts, diag);
         if (r.hasErrors()) return null;
@@ -196,35 +206,35 @@ final class DialogTemplateParser {
             diag.error(root, "options.primary-source", "Unknown primary-source '" + options.primarySource() + "'");
         }
         SourceSpan span = root.spanOf("");
-        validateProgram(events.open(), layouts, span, "events.open", diag);
-        validateProgram(events.close(), layouts, span, "events.close", diag);
-        validateProgram(events.cancel(), layouts, span, "events.cancel", diag);
+        validateProgram(events.open(), layouts, allSources, span, "events.open", diag);
+        validateProgram(events.close(), layouts, allSources, span, "events.close", diag);
+        validateProgram(events.cancel(), layouts, allSources, span, "events.cancel", diag);
         for (var e : layouts.entrySet()) {
-            validatePageButtons(e.getValue(), layouts, span, "layouts." + e.getKey(), diag);
+            validatePageButtons(e.getValue(), layouts, allSources, span, "layouts." + e.getKey(), diag);
         }
     }
 
     private static void validatePageButtons(
-            Page p, Map<String, Page> layouts, SourceSpan span, String base, ConfigDiagnostics diag
+            Page p, Map<String, Page> layouts, Set<String> allSources, SourceSpan span, String base, ConfigDiagnostics diag
     ) {
-        for (ButtonRule b : p.buttons()) validateButtonActions(b, layouts, span, base + ".buttons." + b.id(), diag);
-        if (p.yes() != null) validateButtonActions(p.yes(), layouts, span, base + ".yes", diag);
-        if (p.no() != null) validateButtonActions(p.no(), layouts, span, base + ".no", diag);
-        if (p.action() != null) validateButtonActions(p.action(), layouts, span, base + ".action", diag);
-        if (p.exitAction() != null) validateButtonActions(p.exitAction(), layouts, span, base + ".exit-action", diag);
+        for (ButtonRule b : p.buttons()) validateButtonActions(b, layouts, allSources, span, base + ".buttons." + b.id(), diag);
+        if (p.yes() != null) validateButtonActions(p.yes(), layouts, allSources, span, base + ".yes", diag);
+        if (p.no() != null) validateButtonActions(p.no(), layouts, allSources, span, base + ".no", diag);
+        if (p.action() != null) validateButtonActions(p.action(), layouts, allSources, span, base + ".action", diag);
+        if (p.exitAction() != null) validateButtonActions(p.exitAction(), layouts, allSources, span, base + ".exit-action", diag);
     }
 
     private static void validateButtonActions(
-            ButtonRule rule, Map<String, Page> layouts, SourceSpan span, String path, ConfigDiagnostics diag
+            ButtonRule rule, Map<String, Page> layouts, Set<String> allSources, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        if (rule.fallbackAction() instanceof ServerActions sa) validateProgram(sa.program(), layouts, span, path, diag);
+        if (rule.fallbackAction() instanceof ServerActions sa) validateProgram(sa.program(), layouts, allSources, span, path, diag);
         for (ButtonBranch b : rule.branches()) {
-            if (b.action() instanceof ServerActions sa) validateProgram(sa.program(), layouts, span, path, diag);
+            if (b.action() instanceof ServerActions sa) validateProgram(sa.program(), layouts, allSources, span, path, diag);
         }
     }
 
     private static void validateProgram(
-            ActionProgram program, Map<String, Page> layouts, SourceSpan span, String path, ConfigDiagnostics diag
+            ActionProgram program, Map<String, Page> layouts, Set<String> allSources, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
         program.walkNodes(act -> {
             if (act instanceof UiAction.Arm) {
@@ -232,6 +242,16 @@ final class DialogTemplateParser {
             } else if (act instanceof UiAction.SwitchLayout sw && sw.layoutId().isStatic()
                     && !layouts.containsKey(sw.layoutId().raw())) {
                 diag.error(span, path, "layout action targets unknown dialog layout '" + sw.layoutId().raw() + "'");
+            } else {
+                String sourceId = switch (act) {
+                    case UiAction.Page p -> p.sourceId();
+                    case UiAction.Scroll s -> s.sourceId();
+                    case UiAction.Filter f -> f.sourceId();
+                    default -> null;
+                };
+                if (sourceId != null && !allSources.contains(sourceId)) {
+                    diag.error(span, path, "Action targets unknown data source '@" + sourceId + "'");
+                }
             }
         });
     }

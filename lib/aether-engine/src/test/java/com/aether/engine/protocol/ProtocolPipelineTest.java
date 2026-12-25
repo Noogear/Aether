@@ -16,6 +16,7 @@ import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
@@ -56,10 +57,13 @@ final class ProtocolPipelineTest {
         assertEquals(PacketTags.IN_MOVE, PacketTags.tagOf(ServerboundMovePlayerPacket.Rot.class));
         assertEquals(PacketTags.IN_MOVE, PacketTags.tagOf(ServerboundMovePlayerPacket.PosRot.class));
         assertEquals(PacketTags.IN_ATTACK, PacketTags.tagOf(ServerboundAttackPacket.class));
+        assertEquals(PacketTags.IN_ACCEPT_TELEPORT, PacketTags.tagOf(ServerboundAcceptTeleportationPacket.class));
         assertEquals(PacketTags.OUT_BUNDLE, PacketTags.tagOf(ClientboundBundlePacket.class));
         assertEquals(PacketTags.NONE, PacketTags.tagOf(ClientboundSetTitlesAnimationPacket.class));
         assertTrue(PacketTags.hasInbound(ServerboundMovePlayerPacket.Pos.class));
+        assertTrue(PacketTags.hasInbound(ServerboundAcceptTeleportationPacket.class));
         assertFalse(PacketTags.hasOutbound(ServerboundMovePlayerPacket.Pos.class));
+        assertFalse(PacketTags.hasOutbound(ServerboundAcceptTeleportationPacket.class));
         assertTrue(PacketTags.hasOutbound(ClientboundBundlePacket.class));
         assertFalse(PacketTags.hasInbound(ClientboundSetTitlesAnimationPacket.class));
     }

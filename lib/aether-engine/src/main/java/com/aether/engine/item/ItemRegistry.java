@@ -74,7 +74,7 @@ public final class ItemRegistry implements AutoCloseable {
 
     /** Attaches plugin-disable owner cleanup for this item registry. */
     public Registration attachOwnerCleanup(Plugin hostPlugin) {
-        ContentOwnerWatcher watcher = new ContentOwnerWatcher(hostPlugin, this::unregisterOwner);
+        ContentOwnerWatcher watcher = new ContentOwnerWatcher(Objects.requireNonNull(hostPlugin, "hostPlugin"), this::unregisterOwner);
         watcher.install();
         return watcher::close;
     }
@@ -94,7 +94,9 @@ public final class ItemRegistry implements AutoCloseable {
         return watch(specs.register(id, Objects.requireNonNull(spec, "spec"), owner, AetherRegistry.DEFAULT_PRIORITY, List.of()));
     }
 
-    public @Nullable ItemSpec findSpec(@Nullable String id) { return specs.find(id); }
+    public @Nullable ItemSpec findSpec(String id) {
+        return specs.find(Objects.requireNonNull(id, "id"));
+    }
 
     /** Returns or allocates a stable rebindable {@link Holder} for {@code id}. */
     public Holder<ItemSpec> specHolder(String id) { return specs.holder(id); }
@@ -121,23 +123,35 @@ public final class ItemRegistry implements AutoCloseable {
         return BlockRegistry.normalizeId(providers, rawId);
     }
 
-    public boolean hasProviderPrefix(@Nullable String customId) {
-        if (customId == null) return false;
+    public boolean hasProviderPrefix(String customId) {
+        Objects.requireNonNull(customId, "customId");
         int sep = BlockRegistry.separator(customId);
         return sep >= 0 && providers.contains(customId.substring(0, sep));
     }
 
     public boolean isViewerIndependent(String customId) {
-        return isViewerIndependent(customId, 0);
-    }
-
-    private boolean isViewerIndependent(String customId, int depth) {
-        if (depth >= MAX_SPEC_CHAIN_DEPTH) return false;
         int sep = BlockRegistry.separator(customId);
         if (sep < 0) return false;
         CustomItemProvider provider = findProvider(customId, sep);
         if (provider == null || !provider.isAvailable()) return false;
         String localId = customId.substring(sep + 1).strip();
+        if (provider instanceof SpecProvider specProvider) {
+            return specProvider.isViewerIndependent(localId, 0);
+        }
+        return provider.isViewerIndependent(localId);
+    }
+
+    boolean isViewerIndependentCanonical(String customId) {
+        return isViewerIndependentCanonical(customId, 0);
+    }
+
+    private boolean isViewerIndependentCanonical(String customId, int depth) {
+        if (depth >= MAX_SPEC_CHAIN_DEPTH) return false;
+        int sep = BlockRegistry.separator(customId);
+        if (sep < 0) return false;
+        CustomItemProvider provider = findProvider(customId, sep);
+        if (provider == null || !provider.isAvailable()) return false;
+        String localId = customId.substring(sep + 1);
         if (provider instanceof SpecProvider specProvider) {
             return specProvider.isViewerIndependent(localId, depth);
         }
@@ -253,7 +267,7 @@ public final class ItemRegistry implements AutoCloseable {
             ItemSpec spec = specs.find(localId);
             if (spec == null || spec.text().isDynamic()) return false;
             String nestedCustomId = spec.customItemId();
-            return nestedCustomId == null || ItemRegistry.this.isViewerIndependent(nestedCustomId, depth + 1);
+            return nestedCustomId == null || ItemRegistry.this.isViewerIndependentCanonical(nestedCustomId, depth + 1);
         }
 
         @Override

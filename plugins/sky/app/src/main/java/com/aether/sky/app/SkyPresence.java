@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 final class SkyPresence implements Listener, PlayerSpatialListener {
     private final SkyRuntime sky;
@@ -250,7 +251,12 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
             Island island = previous == null ? sky.member(id) : sky.island(previous);
             if (island == null || sky.lifecycle.frozen.contains(island.id())) return sky.skyWorlds.spawn(player);
             return sky.repo.load(island.id()).thenCompose(data -> sky.lifecycle.home(player, data, "", false))
-                    .exceptionally(ex -> false).thenCompose(ok -> ok ? CompletableFuture.completedFuture(true) : sky.skyWorlds.spawn(player));
+                    .exceptionally(ex -> {
+                        Throwable cause = ex;
+                        while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+                        if (!(cause instanceof SkyProblem)) sky.log(cause);
+                        return false;
+                    }).thenCompose(ok -> ok ? CompletableFuture.completedFuture(true) : sky.skyWorlds.spawn(player));
         }).thenCompose(ok -> {
             if (!ok || sky.config.costs().rescueMinor() == 0) return CompletableFuture.<Void>completedFuture(null);
             return sky.spend(id, null, sky.config.costs().rescueMinor(), "rescue", () -> CompletableFuture.completedFuture(null));

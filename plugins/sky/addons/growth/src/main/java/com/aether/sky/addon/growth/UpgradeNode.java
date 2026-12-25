@@ -21,7 +21,7 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
                   @Nullable UpgradeNode bankCapacityNode, @Nullable UpgradeNode machineBoostNode, long epoch) {}
 
     private record RawNode(int base, long step, int limit, int points, CompiledFormula cost,
-                           List<String> requires, @Nullable String title, @Nullable String description) {}
+                           List<String> requires, String title, String description) {}
     private record RawConfig(boolean resetKeepsUpgrades, Map<String, RawNode> nodes) {}
 
     private static final YamlCodec<CompiledFormula> COST_CODEC = FormulaEngine.codec(List.of("level"));
@@ -70,8 +70,8 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
     }
 
     private static UpgradeNode toNode(String id, RawNode r) {
-        String title = r.title == null || r.title.isBlank() ? null : r.title;
-        String desc = r.description == null || r.description.isBlank() ? null : r.description;
+        String title = r.title.isBlank() ? null : r.title;
+        String desc = r.description.isBlank() ? null : r.description;
         long total = Math.addExact(r.base, Math.multiplyExact(r.step, r.limit));
         if (!"bank_capacity_minor".equals(id)) Math.toIntExact(total);
         long[] prices = new long[r.limit + 1];

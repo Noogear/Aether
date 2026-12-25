@@ -20,7 +20,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.function.BiPredicate;
@@ -34,12 +33,12 @@ final class CraftEngineGuardBridge implements Listener {
 
     private final ProtectionService protection;
     private final BiPredicate<Player, Location> managedChecker;
-    private final @Nullable Consumer<Boolean> onReload;
+    private final Consumer<Boolean> onReload;
 
     CraftEngineGuardBridge(
             ProtectionService protection,
             ManagedBlockService managedBlocks,
-            @Nullable Consumer<Boolean> onReload
+            Consumer<Boolean> onReload
     ) {
         this(protection, breakChecker(managedBlocks), onReload);
     }
@@ -47,19 +46,18 @@ final class CraftEngineGuardBridge implements Listener {
     CraftEngineGuardBridge(
             ProtectionService protection,
             BiPredicate<Player, Location> managedChecker,
-            @Nullable Consumer<Boolean> onReload
+            Consumer<Boolean> onReload
     ) {
         this.protection = Objects.requireNonNull(protection, "protection");
         this.managedChecker = Objects.requireNonNull(managedChecker, "managedChecker");
-        this.onReload = onReload;
+        this.onReload = Objects.requireNonNull(onReload, "onReload");
     }
 
     static BiPredicate<Player, Location> breakChecker(ManagedBlockService managedBlocks) {
         Objects.requireNonNull(managedBlocks, "managedBlocks");
         return (player, location) -> {
-            World world = location.getWorld();
-            return world == null
-                    || !managedBlocks.isProtected(world.getUID(), location.getBlockX(), location.getBlockY(), location.getBlockZ())
+            World world = Objects.requireNonNull(location.getWorld(), "location.world");
+            return !managedBlocks.isProtected(world.getUID(), location.getBlockX(), location.getBlockY(), location.getBlockZ())
                     || managedBlocks.canPlayerBreak(player, location.getBlock());
         };
     }
@@ -151,8 +149,6 @@ final class CraftEngineGuardBridge implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onCraftEngineReload(CraftEngineReloadEvent event) {
-        if (onReload != null) {
-            onReload.accept(event.isFirstReload());
-        }
+        onReload.accept(event.isFirstReload());
     }
 }

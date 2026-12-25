@@ -67,6 +67,9 @@ final class PetVisibilityPolicy {
     }
 
     void markCombatHidden(UUID playerId, int seconds) {
+        if (seconds < 0) {
+            throw new IllegalArgumentException("combat hide seconds must be >= 0: " + seconds);
+        }
         if (seconds > 0) {
             cooldowns.setCooldown(playerId, COMBAT_HIDE_KEY, Duration.ofSeconds(seconds));
         }
@@ -89,7 +92,7 @@ final class PetVisibilityPolicy {
         cooldowns.reset(playerId, COMBAT_HIDE_KEY);
     }
 
-    boolean canSee(UUID ownerId, UUID viewerId, @Nullable PetMode liveMode, PetsConfig cfg) {
+    boolean canSee(UUID ownerId, UUID viewerId, PetMode liveMode, PetsConfig cfg) {
         if (viewerId.equals(ownerId)
                 && liveMode == PetMode.HEAD_MOUNT
                 && cfg.runtime().perch().hideFromOwner()) {
@@ -114,7 +117,7 @@ final class PetVisibilityPolicy {
     }
 
     Predicate<Player> buildFilter(
-            UUID ownerId, Supplier<@Nullable PetMode> liveModeSupplier, Supplier<PetsConfig> configSupplier
+            UUID ownerId, Supplier<PetMode> liveModeSupplier, Supplier<PetsConfig> configSupplier
     ) {
         return viewer -> canSee(ownerId, viewer.getUniqueId(), liveModeSupplier.get(), configSupplier.get());
     }

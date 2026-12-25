@@ -106,7 +106,7 @@ public final class InventoryOps {
         int total = 0;
         for (int i = 0; i < limit; i++) {
             ItemStack slot = inventory.getItem(i);
-            if (matcher.matches(slot) && slot != null) {
+            if (slot != null && !slot.isEmpty() && matcher.matches(slot)) {
                 total += slot.getAmount();
             }
         }
@@ -183,8 +183,9 @@ public final class InventoryOps {
     public static int insertAmount(Inventory inventory, ItemStack template, int amount) {
         Objects.requireNonNull(inventory, "inventory");
         Objects.requireNonNull(template, "template");
-        if (template.isEmpty() || amount <= 0) {
-            return Math.max(0, amount);
+        if (amount < 0) throw new IllegalArgumentException("amount must be >= 0: " + amount);
+        if (template.isEmpty() || amount == 0) {
+            return amount;
         }
         int stackCap = effectiveStackCap(inventory, template);
         int limit = storageLimit(inventory);
@@ -202,10 +203,11 @@ public final class InventoryOps {
     public static int insertOrDrop(Player player, ItemStack template, int amount) {
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(template, "template");
+        if (amount < 0) throw new IllegalArgumentException("amount must be >= 0: " + amount);
         if (player instanceof CraftPlayer craft) {
             TickThread.ensureTickThread(craft.getHandle(), "InventoryOps#insertOrDrop must run on player entity thread");
         }
-        if (template.isEmpty() || amount <= 0) return 0;
+        if (template.isEmpty() || amount == 0) return 0;
         int remaining = insertAmount(player.getInventory(), template, amount);
         if (remaining <= 0) {
             return 0;
@@ -236,7 +238,8 @@ public final class InventoryOps {
     ) {
         Objects.requireNonNull(inventory, "inventory");
         Objects.requireNonNull(matcher, "matcher");
-        if (maxAmount <= 0) {
+        if (maxAmount < 0) throw new IllegalArgumentException("maxAmount must be >= 0: " + maxAmount);
+        if (maxAmount == 0) {
             return 0;
         }
         int limit = storageLimit(inventory);
@@ -261,7 +264,10 @@ public final class InventoryOps {
 
     /** Atomically removes {@code exactAmount} matching items only if enough items are present. */
     public static boolean removeExact(Inventory inventory, ItemMatcher matcher, int exactAmount) {
-        if (exactAmount <= 0) {
+        Objects.requireNonNull(inventory, "inventory");
+        Objects.requireNonNull(matcher, "matcher");
+        if (exactAmount < 0) throw new IllegalArgumentException("exactAmount must be >= 0: " + exactAmount);
+        if (exactAmount == 0) {
             return true;
         }
         if (countMatching(inventory, matcher) < exactAmount) {
@@ -279,7 +285,8 @@ public final class InventoryOps {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(matcher, "matcher");
-        if (source == target || maxAmount <= 0) return 0;
+        if (maxAmount < 0) throw new IllegalArgumentException("maxAmount must be >= 0: " + maxAmount);
+        if (source == target || maxAmount == 0) return 0;
         int limit = storageLimit(source);
         int remaining = maxAmount;
         for (int i = 0; i < limit && remaining > 0; i++) {

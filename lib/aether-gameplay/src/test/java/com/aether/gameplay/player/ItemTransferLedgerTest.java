@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,7 +43,7 @@ final class ItemTransferLedgerTest {
             var guarded = ledger.guard(taking, CompletableFuture.failedFuture(boom));
             ExecutionException ex = assertThrows(ExecutionException.class, guarded::get);
             assertEquals(boom, ex.getCause());
-            assertEquals(ItemTransferLedger.State.FROZEN, ledger.pending(null, taking).get().getFirst().state());
+            assertEquals(ItemTransferLedger.State.FROZEN, ledger.findById(taking).get().state());
 
             assertTrue(ledger.transition(taking, ItemTransferLedger.State.FROZEN, ItemTransferLedger.State.READY, "admin").get());
             assertTrue(ledger.transition(taking, ItemTransferLedger.State.READY, ItemTransferLedger.State.GIVING, "admin").get());
@@ -51,7 +52,7 @@ final class ItemTransferLedgerTest {
                     () -> ledger.transition(taking, ItemTransferLedger.State.DONE, ItemTransferLedger.State.READY, "admin").get());
 
             assertEquals(1, ledger.pruneSettled(System.currentTimeMillis() + 1_000L));
-            assertTrue(ledger.pending(null, taking).get().isEmpty());
+            assertNull(ledger.findById(taking).get());
         }
     }
 

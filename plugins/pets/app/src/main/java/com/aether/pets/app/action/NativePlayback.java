@@ -66,7 +66,7 @@ final class NativePlayback {
         int windup = dash.windupTicks();
         int strike = dash.strikeTicks();
         if (tick < windup) {
-            double pull = tick / (double) Math.max(1, windup);
+            double pull = tick / (double) windup;
             out.up += 0.18D * pull;
             out.forward += -0.22D * pull;
             out.pitch += (float) (-16.0D * pull);
@@ -89,7 +89,7 @@ final class NativePlayback {
                 }
             }
             double residual = Math.max(0.0D, 1.0D - phase / 3.0D);
-            double lunge = FastTrig.sin((phase / (double) Math.max(1, strike)) * Math.PI) * Math.min(dash.lungeDistance(), dash.lungeAhead());
+            double lunge = FastTrig.sin((phase / (double) strike) * Math.PI) * Math.min(dash.lungeDistance(), dash.lungeAhead());
             out.up += 0.18D * residual;
             out.forward += lunge - 0.22D * residual;
             out.pitch += (float) (-16.0D * residual);

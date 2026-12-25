@@ -133,7 +133,7 @@ final class SkySettings {
 
     private static String option(String value, String old, List<String> options) {
         if (value.isEmpty()) return options.get((options.indexOf(old) + 1) % options.size());
-        if (!options.contains(value)) throw new IllegalArgumentException(String.join(" / ", options));
+        if (!options.contains(value)) throw new SkyProblem("errors.invalid");
         return value;
     }
 

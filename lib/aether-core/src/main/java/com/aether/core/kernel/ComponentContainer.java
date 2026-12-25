@@ -66,7 +66,6 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     }
 
     @Nullable ComponentContainer findChild(String name) {
-        Objects.requireNonNull(name, "name");
         synchronized (children) {
             for (int i = 0, n = children.size(); i < n; i++) {
                 ComponentContainer child = children.get(i);
@@ -135,9 +134,11 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     @SuppressWarnings("unchecked")
     public <T> @Nullable T find(Class<T> type) {
         Objects.requireNonNull(type, "type");
-        Object local = services.get(type);
-        if (local != null) return (T) local;
-        return parent != null ? parent.find(type) : null;
+        for (ComponentContainer cur = this; cur != null; cur = cur.parent) {
+            Object local = cur.services.get(type);
+            if (local != null) return (T) local;
+        }
+        return null;
     }
 
     public void start(List<Object> components) {
@@ -241,8 +242,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
                 errorHandler, () -> retired.set(activeRevisionScope.getAndSet(nextScope))
         );
         if (report instanceof ReloadReport.Success) {
-            ResourceScope old = retired.get();
-            if (old != null) old.close();
+            Objects.requireNonNull(retired.get(), "retired scope missing after commit").close();
         } else {
             nextScope.close();
         }

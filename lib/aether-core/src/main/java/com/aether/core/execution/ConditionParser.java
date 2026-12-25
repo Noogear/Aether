@@ -88,7 +88,11 @@ final class ConditionParser {
 
     private @Nullable ConditionExpr tryParseCall() {
         if (consumeWordCall("perm")) {
-            return new ConditionExpr.Perm(parseCallArg("perm"));
+            CompiledText permArg = parseCallArg("perm");
+            if (permArg.isStatic() && permArg.evaluate(ExecutionContext.create()).isBlank()) {
+                scan.error("Permission node in perm(...) must not be blank");
+            }
+            return new ConditionExpr.Perm(permArg);
         }
         if (consumeWordCall("is_int")) {
             return new ConditionExpr.NumCheck(parseCallArg("is_int"), true);

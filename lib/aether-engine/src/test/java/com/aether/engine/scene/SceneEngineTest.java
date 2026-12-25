@@ -444,6 +444,7 @@ final class SceneEngineTest {
     private static final class RecordingDelivery extends SceneDelivery {
         record Event(UUID playerId, String mode, Packet<?> packet) {}
 
+        private static final Object READY = new Object();
         final List<Event> events = new CopyOnWriteArrayList<>();
 
         void clear() {
@@ -460,17 +461,17 @@ final class SceneEngineTest {
         }
 
         @Override
-        public boolean isReady(Player player, @Nullable Connection hinted) {
-            return true;
+        public @Nullable Object resolveReady(Player player, @Nullable Connection hinted) {
+            return READY;
         }
 
         @Override
-        public void sendSingle(Player player, @Nullable Connection hinted, Packet<?> packet) {
+        public void sendSingle(Player player, Object readyConn, Packet<?> packet) {
             events.add(new Event(player.getUniqueId(), "send-single", packet));
         }
 
         @Override
-        public void sendBundle(Player player, @Nullable Connection hinted, List<Packet<? super ClientGamePacketListener>> packets) {
+        public void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> packets) {
             for (Packet<?> p : packets) {
                 events.add(new Event(player.getUniqueId(), "send-bundle", p));
             }

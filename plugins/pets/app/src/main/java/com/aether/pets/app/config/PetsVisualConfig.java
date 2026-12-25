@@ -2,10 +2,14 @@ package com.aether.pets.app.config;
 
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.sound.Sound;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.ItemDisplay;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -190,6 +194,74 @@ public record PetsVisualConfig(
             EquipFilterConfig::new
     );
 
+    private static final YamlCodec<String> SOUND_CODEC = (node, diag) -> {
+        String raw = YamlCodec.STRING.decode(node, diag);
+        if (raw == null || raw.isBlank()) return raw;
+        try {
+            parseCompactSound(raw);
+        } catch (IllegalArgumentException ex) {
+            diag.error(node.span(), node.path(), ex.getMessage());
+            return null;
+        }
+        return raw;
+    };
+
+    private static final YamlCodec<String> BACKGROUND_COLOR_CODEC = (node, diag) -> {
+        String raw = YamlCodec.NON_BLANK_STRING.decode(node, diag);
+        if (raw == null) return null;
+        if (!"default".equalsIgnoreCase(raw.trim())) {
+            try {
+                parseBackgroundArgb(raw);
+            } catch (IllegalArgumentException ex) {
+                diag.error(node.span(), node.path(), ex.getMessage());
+                return null;
+            }
+        }
+        return raw;
+    };
+
+    /** Parses background color syntax ({@code transparent}, {@code #RRGGBB}, {@code #AARRGGBB}). */
+    public static int parseBackgroundArgb(String raw) {
+        String text = raw.trim();
+        if ("transparent".equalsIgnoreCase(text)) return 0;
+        if (text.startsWith("#")) text = text.substring(1);
+        if (text.length() == 6) return 0xFF000000 | Integer.parseUnsignedInt(text, 16);
+        if (text.length() == 8) return (int) Long.parseUnsignedLong(text, 16);
+        throw new IllegalArgumentException("Invalid nametag background color: '" + raw + "'");
+    }
+
+    /** Parses Adventure sound keys without throwing. */
+    public static @Nullable Key parseSoundKey(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String norm = raw.strip().toLowerCase(Locale.ROOT);
+        int colon = norm.indexOf(':');
+        String ns = colon > 0 ? norm.substring(0, colon) : "minecraft";
+        String val = colon > 0 ? norm.substring(colon + 1) : norm;
+        return (Key.parseableNamespace(ns) && Key.parseableValue(val)) ? Key.key(ns, val) : null;
+    }
+
+    /** Parses {@code "key;volume;pitch"} feedback specs into an Adventure {@link Sound}. */
+    public static Sound parseCompactSound(String spec) {
+        if (spec.isBlank()) throw new IllegalArgumentException("Sound spec must not be blank");
+        String[] parts = spec.split(";");
+        if (parts.length > 3) throw new IllegalArgumentException("Invalid sound spec '" + spec + "'");
+        Key key = parseSoundKey(parts[0]);
+        if (key == null) throw new IllegalArgumentException("Invalid sound key in '" + spec + "'");
+        float vol = parts.length >= 2 ? parseStrictFloat(parts[1]) : 0.75F;
+        float pitch = parts.length >= 3 ? parseStrictFloat(parts[2]) : 1.0F;
+        if (vol <= 0.0F) throw new IllegalArgumentException("Sound volume must be > 0 in '" + spec + "'");
+        if (pitch < 0.1F || pitch > 2.0F) {
+            throw new IllegalArgumentException("Sound pitch must be in [0.1, 2.0] in '" + spec + "'");
+        }
+        return Sound.sound(key, Sound.Source.NEUTRAL, vol, pitch);
+    }
+
+    private static float parseStrictFloat(String raw) {
+        float value = Float.parseFloat(raw.trim());
+        if (!Float.isFinite(value)) throw new IllegalArgumentException("Expected finite float: '" + raw + "'");
+        return value;
+    }
+
     private static final YamlCodec<InteractionConfig> INTERACTION_CODEC = YamlCodec.mapping(
             "Expected YAML mapping for interaction", r -> {
                 HitboxConfig hitbox = new HitboxConfig(
@@ -205,10 +277,10 @@ public record PetsVisualConfig(
                         r.opt("equip-require-sneak", YamlCodec.BOOL, true)
                 );
                 EquipFilterConfig filter = r.opt("equip-filter", EQUIP_FILTER_CODEC, EquipFilterConfig.DEFAULT);
-                String eqSound = r.opt("equip-sound", YamlCodec.STRING, "item.armor.equip_generic;0.75;1.15");
-                String unEqSound = r.opt("unequip-sound", YamlCodec.STRING, "entity.sheep.shear;0.7;1.2");
+                String eqSound = r.opt("equip-sound", SOUND_CODEC, "item.armor.equip_generic;0.75;1.15");
+                String unEqSound = r.opt("unequip-sound", SOUND_CODEC, "entity.sheep.shear;0.7;1.2");
                 r.warnUnknownKeys();
-                return new InteractionConfig(hitbox, debounce, sneakMenu, equip, filter, eqSound, unEqSound);
+                return r.hasErrors() ? null : new InteractionConfig(hitbox, debounce, sneakMenu, equip, filter, eqSound, unEqSound);
             }
     );
 
@@ -219,7 +291,7 @@ public record PetsVisualConfig(
                 Display.Billboard billboard = r.opt("billboard", YamlCodec.enumOf(Display.Billboard.class), Display.Billboard.VERTICAL);
                 int lineWidth = r.opt("line-width", YamlCodec.intRange(10, 2_000), 200);
                 NametagVisual vis = new NametagVisual(
-                        r.opt("background-color", YamlCodec.NON_BLANK_STRING, "transparent"),
+                        r.opt("background-color", BACKGROUND_COLOR_CODEC, "transparent"),
                         r.opt("text-opacity", YamlCodec.intRange(-128, 127), -1),
                         r.opt("shadow", YamlCodec.BOOL, true),
                         r.opt("see-through", YamlCodec.BOOL, false)

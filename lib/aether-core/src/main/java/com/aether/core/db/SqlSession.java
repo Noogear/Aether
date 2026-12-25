@@ -9,7 +9,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * Explicit-SQL session facade exposing typed queries, updates, and batches
@@ -52,7 +51,7 @@ public final class SqlSession {
     private final Connection connection;
 
     SqlSession(Connection connection) {
-        this.connection = Objects.requireNonNull(connection, "connection");
+        this.connection = connection;
     }
 
     public void execute(String sql) {

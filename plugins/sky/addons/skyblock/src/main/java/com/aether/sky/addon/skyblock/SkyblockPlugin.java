@@ -50,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,11 +75,22 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             YamlCodec.intRange(1, 255).optional("maximum", 25),
             YamlCodec.intRange(-2032, 2031).optional("base-y", 80),
             Grid::new);
-    private static final YamlCodec<RawDimension> DIM_CODEC = YamlCodec.record(
+    private static final YamlCodec<Dimension> DIM_CODEC = YamlCodec.record(
             YamlCodec.NON_BLANK_STRING.required("name"),
             YamlCodec.enumOf(World.Environment.class).required("environment"),
             YamlCodec.NON_BLANK_STRING.optional("biome", "plains"),
-            RawDimension::new);
+            RawDimension::new
+    ).flatMap((rd, node, diag) -> {
+        String raw = rd.biome.toLowerCase(Locale.ROOT);
+        NamespacedKey key = raw.contains(":") ? NamespacedKey.fromString(raw) : NamespacedKey.minecraft(raw);
+        var reg = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
+        Biome biome = key == null ? null : reg.get(key);
+        if (biome == null) {
+            diag.error(node.span(), node.path(), "Unknown biome: " + rd.biome);
+            return null;
+        }
+        return new Dimension(rd.name, rd.environment, biome);
+    });
     private static final YamlCodec<RawBlueprint> BP_CODEC = YamlCodec.record(
             YamlCodec.NON_BLANK_STRING.optional("title-key", "addons.classic"),
             YamlCodec.NON_BLANK_STRING.optional("description-key", "addons.classic-desc"),
@@ -102,10 +114,10 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             SkyblockPlugin::build);
 
     private static Config build(
-            Grid grid, List<RawDimension> rawDims, RawBlueprint bp,
+            Grid grid, List<Dimension> rawDims, RawBlueprint bp,
             List<RawChestItem> rawChest, boolean lavaReclaim, boolean welcomeHologram
     ) {
-        List<Dimension> dims = resolveDimensions(rawDims);
+        List<Dimension> dims = rawDims.isEmpty() ? defaultDimensions() : List.copyOf(rawDims);
         Map<World.Environment, Biome> biomes = new LinkedHashMap<>();
         for (Dimension d : dims) biomes.put(d.environment(), d.biome());
         String cur = bp.currency().strip();
@@ -118,28 +130,12 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         return new Config(grid, dims, blueprint, chest, lavaReclaim, welcomeHologram);
     }
 
-    private static List<Dimension> resolveDimensions(List<RawDimension> rawDims) {
-        if (rawDims.isEmpty()) {
-            return List.of(
-                    new Dimension("sky_islands", World.Environment.NORMAL, Biome.PLAINS),
-                    new Dimension("sky_nether", World.Environment.NETHER, Biome.NETHER_WASTES),
-                    new Dimension("sky_end", World.Environment.THE_END, Biome.THE_END)
-            );
-        }
-        var reg = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
-        List<Dimension> out = new ArrayList<>(rawDims.size());
-        for (RawDimension rd : rawDims) {
-            String raw = rd.biome.toLowerCase(Locale.ROOT);
-            NamespacedKey key = raw.contains(":") ? NamespacedKey.fromString(raw) : NamespacedKey.minecraft(raw);
-            Biome biome = key == null ? null : reg.get(key);
-            if (biome == null) biome = switch (rd.environment) {
-                case NETHER -> Biome.NETHER_WASTES;
-                case THE_END -> Biome.THE_END;
-                default -> Biome.PLAINS;
-            };
-            out.add(new Dimension(rd.name, rd.environment, biome));
-        }
-        return List.copyOf(out);
+    private static List<Dimension> defaultDimensions() {
+        return List.of(
+                new Dimension("sky_islands", World.Environment.NORMAL, Biome.PLAINS),
+                new Dimension("sky_nether", World.Environment.NETHER, Biome.NETHER_WASTES),
+                new Dimension("sky_end", World.Environment.THE_END, Biome.THE_END)
+        );
     }
 
     private final Map<UUID, List<Registration>> welcomes = new ConcurrentHashMap<>();
@@ -167,7 +163,10 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             @Override
             public void onJoin(AetherSession session, Player player) {
                 UUID id = session.playerId();
-                sky.playerStat(id, STAT_RESETS).thenAccept(v -> setCachedResets(id, v)).exceptionally(ex -> null);
+                sky.playerStat(id, STAT_RESETS).thenAccept(v -> setCachedResets(id, v)).exceptionally(ex -> {
+                    getSLF4JLogger().warn("Failed to load resets stat for {}", id, ex);
+                    return null;
+                });
             }
         }, ctx.scope());
         ctx.scope().own(get(PlaceholderService.class).registerNamespace(CompiledNamespace.builder("skyblock")
@@ -236,6 +235,9 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
 
     @Override
     public CompletableFuture<ChunkTemplate> template(String id, World.Environment env) {
+        if (!"classic".equals(id)) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown blueprint: " + id));
+        }
         ChunkTemplate cached = starter.getCached(env);
         if (cached != null) return CompletableFuture.completedFuture(cached);
         var file = getDataPath().resolve("classic_" + env.name().toLowerCase(Locale.ROOT) + ".aeth");
@@ -263,10 +265,9 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
         public void reclaim(PlayerInteractEvent event) {
             if (!canReclaimObsidian(event)) return;
-            Block block = event.getClickedBlock();
-            EquipmentSlot hand = event.getHand();
-            ItemStack item = event.getItem();
-            if (block == null || hand == null || item == null) return;
+            Block block = Objects.requireNonNull(event.getClickedBlock());
+            EquipmentSlot hand = Objects.requireNonNull(event.getHand());
+            ItemStack item = Objects.requireNonNull(event.getItem());
             Player player = event.getPlayer();
             if (!allowedReclaim(player, block)) return;
             event.setCancelled(true);
@@ -335,8 +336,8 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             var area = island.area();
             List<Registration> spawned = new ArrayList<>();
             for (World world : sky.worlds()) {
-                var dim = sky.dimension(world);
-                if (dim == null || dim.environment() != World.Environment.NORMAL) continue;
+                var dim = Objects.requireNonNull(sky.dimension(world));
+                if (dim.environment() != World.Environment.NORMAL) continue;
                 var text = SceneSpec.TextNode.simple(sky.message(Bukkit.getPlayer(island.owner()), "addons.welcome", island.name()));
                 var scene = get(SceneEngine.class).spawnGroup(world, area.anchorX() + 0.5, area.baseY() + 5.1,
                         area.anchorZ() + 0.5, 0, 0, List.of(text), 32, p -> p.getUniqueId().equals(island.owner()));

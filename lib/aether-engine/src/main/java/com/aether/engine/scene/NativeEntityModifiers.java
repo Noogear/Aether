@@ -38,7 +38,9 @@ final class NativeEntityModifiers {
         net.minecraft.world.entity.EntityType<?> nmsType = entityType == EntityType.PLAYER
                 ? EntityTypes.PLAYER
                 : EngineInternals.nmsEntityType(entityType);
-        if (nmsType == null) return new EntityStatePatch.Dimensions(0.6F, 1.8F, 1.62F);
+        if (nmsType == null) {
+            throw new IllegalArgumentException("Unmapped EntityType: " + entityType);
+        }
         EntityDimensions dims = nmsType.getDimensions();
         if (baby) dims = dims.scale(BABY_DIMENSION_SCALE);
         return new EntityStatePatch.Dimensions(dims.width(), dims.height(), dims.eyeHeight());
@@ -55,38 +57,42 @@ final class NativeEntityModifiers {
 
     static Consumer<Entity> livingFlags(boolean usingItem, boolean offhand, boolean spinAttack) {
         return entity -> {
-            if (entity instanceof CraftEntity craft && craft.getHandle() instanceof LivingEntity living) {
-                living.setLivingEntityFlag(NativeEntityAccessors.BIT_LIVING_USING, usingItem);
-                living.setLivingEntityFlag(NativeEntityAccessors.BIT_LIVING_OFF_HAND, offhand);
-                living.setLivingEntityFlag(NativeEntityAccessors.BIT_LIVING_SPIN_ATTACK, spinAttack);
+            if (!(entity instanceof CraftEntity craft && craft.getHandle() instanceof LivingEntity living)) {
+                throw new IllegalArgumentException("livingFlags requires a LivingEntity, got: " + entity.getType());
             }
+            living.setLivingEntityFlag(NativeEntityAccessors.BIT_LIVING_USING, usingItem);
+            living.setLivingEntityFlag(NativeEntityAccessors.BIT_LIVING_OFF_HAND, offhand);
+            living.setLivingEntityFlag(NativeEntityAccessors.BIT_LIVING_SPIN_ATTACK, spinAttack);
         };
     }
 
     static Consumer<Entity> blazeCharged(boolean charged) {
         return entity -> {
-            if (entity instanceof CraftEntity craft && craft.getHandle() instanceof Blaze blaze) {
-                byte current = blaze.getEntityData().get(BlazeHolder.DATA_FLAGS);
-                byte next = charged ? (byte) (current | BLAZE_ON_FIRE_BIT) : (byte) (current & ~BLAZE_ON_FIRE_BIT);
-                if (next != current) blaze.getEntityData().set(BlazeHolder.DATA_FLAGS, next);
+            if (!(entity instanceof CraftEntity craft && craft.getHandle() instanceof Blaze blaze)) {
+                throw new IllegalArgumentException("blazeCharged requires a BLAZE, got: " + entity.getType());
             }
+            byte current = blaze.getEntityData().get(BlazeHolder.DATA_FLAGS);
+            byte next = charged ? (byte) (current | BLAZE_ON_FIRE_BIT) : (byte) (current & ~BLAZE_ON_FIRE_BIT);
+            if (next != current) blaze.getEntityData().set(BlazeHolder.DATA_FLAGS, next);
         };
     }
 
     static Consumer<Entity> creakingActive(boolean active) {
         return entity -> {
-            if (entity instanceof CraftEntity craft && craft.getHandle() instanceof Creaking creaking) {
-                creaking.setIsActive(active);
+            if (!(entity instanceof CraftEntity craft && craft.getHandle() instanceof Creaking creaking)) {
+                throw new IllegalArgumentException("creakingActive requires a CREAKING, got: " + entity.getType());
             }
+            creaking.setIsActive(active);
         };
     }
 
     static Consumer<Entity> armadilloState(org.bukkit.entity.Armadillo.State state) {
         Objects.requireNonNull(state, "state");
         return entity -> {
-            if (entity instanceof CraftEntity craft && craft.getHandle() instanceof Armadillo armadillo) {
-                armadillo.switchToState(Armadillo.ArmadilloState.valueOf(state.name()));
+            if (!(entity instanceof CraftEntity craft && craft.getHandle() instanceof Armadillo armadillo)) {
+                throw new IllegalArgumentException("armadilloState requires an ARMADILLO, got: " + entity.getType());
             }
+            armadillo.switchToState(Armadillo.ArmadilloState.valueOf(state.name()));
         };
     }
 

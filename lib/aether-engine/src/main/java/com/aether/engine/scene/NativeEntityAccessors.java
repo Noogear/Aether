@@ -78,21 +78,32 @@ abstract class NativeEntityAccessors extends Mannequin {
     static final int ID_ARMOR_STAND_LEFT_LEG = ArmorStand.DATA_LEFT_LEG_POSE.id();
     static final int ID_ARMOR_STAND_RIGHT_LEG = ArmorStand.DATA_RIGHT_LEG_POSE.id();
 
-    private static final Pose[] NMS_POSES = {
-            Pose.STANDING, Pose.FALL_FLYING, Pose.SLEEPING, Pose.SWIMMING, Pose.SPIN_ATTACK,
-            Pose.CROUCHING, Pose.LONG_JUMPING, Pose.DYING, Pose.CROAKING, Pose.USING_TONGUE,
-            Pose.SITTING, Pose.ROARING, Pose.SNIFFING, Pose.EMERGING, Pose.DIGGING,
-            Pose.SLIDING, Pose.SHOOTING, Pose.INHALING
-    };
-
     private NativeEntityAccessors(Level level) {
         super(EntityTypes.MANNEQUIN, level);
         throw new UnsupportedOperationException("Static accessor bridge cannot be instantiated");
     }
 
     static Pose toNmsPose(org.bukkit.entity.Pose pose) {
-        int ord = pose.ordinal();
-        return (ord >= 0 && ord < NMS_POSES.length) ? NMS_POSES[ord] : Pose.STANDING;
+        return switch (pose) {
+            case STANDING -> Pose.STANDING;
+            case FALL_FLYING -> Pose.FALL_FLYING;
+            case SLEEPING -> Pose.SLEEPING;
+            case SWIMMING -> Pose.SWIMMING;
+            case SPIN_ATTACK -> Pose.SPIN_ATTACK;
+            case SNEAKING -> Pose.CROUCHING;
+            case LONG_JUMPING -> Pose.LONG_JUMPING;
+            case DYING -> Pose.DYING;
+            case CROAKING -> Pose.CROAKING;
+            case USING_TONGUE -> Pose.USING_TONGUE;
+            case SITTING -> Pose.SITTING;
+            case ROARING -> Pose.ROARING;
+            case SNIFFING -> Pose.SNIFFING;
+            case EMERGING -> Pose.EMERGING;
+            case DIGGING -> Pose.DIGGING;
+            case SLIDING -> Pose.SLIDING;
+            case SHOOTING -> Pose.SHOOTING;
+            case INHALING -> Pose.INHALING;
+        };
     }
 
     static Rotations toNmsRotations(Vector3fc vec) {
@@ -185,7 +196,6 @@ abstract class NativeEntityAccessors extends Mannequin {
     }
 
     static ClientboundSoundPacket buildSoundPacket(double x, double y, double z, Sound sound) {
-        Objects.requireNonNull(sound, "sound");
         Holder<SoundEvent> holder = PaperAdventure.resolveSound(sound.name());
         SoundSource source = PaperAdventure.asVanilla(sound.source());
         long seed = sound.seed().isPresent() ? sound.seed().getAsLong() : ThreadLocalRandom.current().nextLong();

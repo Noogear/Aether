@@ -90,7 +90,8 @@ final class AetherPetsPhase2Test {
         SpeciesTraitCatalog.PetTrait[] traits = SpeciesTraitCatalog.PetTrait.values();
         assertEquals(37, traits.length);
         for (SpeciesTraitCatalog.PetTrait trait : traits) {
-            EntityStatePatch.Builder b = EntityStatePatch.builder(EntityType.ALLAY);
+            EntityType supported = SpeciesTraitCatalog.allowedEntities(trait).iterator().next();
+            EntityStatePatch.Builder b = EntityStatePatch.builder(supported);
             SpeciesTraitCatalog.applyTrait(b, trait);
             assertNotNull(b.toRequest());
             assertEquals(trait, SpeciesTraitCatalog.lookup(trait.key()));

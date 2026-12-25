@@ -14,6 +14,7 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -102,9 +103,7 @@ final class EncodedPacketFrame implements CompiledPacketFrame {
         try {
             boolean flushNow = (frame == null);
             for (int i = 0, n = targets.size(); i < n; i++) {
-                Connection conn = targets.get(i);
-                if (!PreEncodedPacket.isPlayReady(conn)) continue;
-                dispatchToViewer(conn, flushNow, frame);
+                dispatchToViewer(targets.get(i), flushNow, frame);
             }
             return true;
         } finally {
@@ -117,24 +116,32 @@ final class EncodedPacketFrame implements CompiledPacketFrame {
         ByteBuf retained = payload.retainedDuplicate();
         EventLoop loop = channel.eventLoop();
         if (loop.inEventLoop()) {
-            writeAggregatedInline(conn, channel, retained, offsets, delimiter, flushNow);
+            writeAggregatedOnLoop(channel, retained, offsets, delimiter, flushNow);
         } else {
             try {
-                loop.execute(() -> writeAggregatedInline(conn, channel, retained, offsets, delimiter, flushNow));
-            } catch (Throwable rejected) {
+                loop.execute(() -> {
+                    if (!PreEncodedPacket.isPlayReady(conn)) {
+                        PreEncodedPacket.safeReleaseIfRetained(retained);
+                        return;
+                    }
+                    writeAggregatedOnLoop(channel, retained, offsets, delimiter, flushNow);
+                });
+            } catch (RejectedExecutionException rejected) {
                 PreEncodedPacket.safeReleaseIfRetained(retained);
-                if (rejected instanceof Error err) throw err;
                 return;
+            } catch (Throwable failure) {
+                PreEncodedPacket.safeReleaseIfRetained(retained);
+                throw failure;
             }
         }
         if (frame != null) frame.markDirty(conn);
     }
 
-    private static void writeAggregatedInline(
-            Connection conn, Channel channel, ByteBuf aggregated,
+    private static void writeAggregatedOnLoop(
+            Channel channel, ByteBuf aggregated,
             int[] offsets, @Nullable ByteBuf delimiter, boolean flush
     ) {
-        ChannelHandlerContext ctx = PreEncodedPacket.playEncoderContext(conn, channel);
+        ChannelHandlerContext ctx = PreEncodedPacket.resolveEncoderContext(channel);
         if (ctx == null) {
             PreEncodedPacket.safeReleaseIfRetained(aggregated);
             return;

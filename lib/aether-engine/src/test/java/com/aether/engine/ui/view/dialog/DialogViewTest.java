@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -665,6 +666,39 @@ final class DialogViewTest {
                 """), dupDiag));
         assertTrue(dupDiag.hasErrors());
         assertTrue(dupDiag.errors().stream().anyMatch(e -> e.message().contains("Duplicate key")));
+    }
+
+    @Test
+    void viewCatalogCustomPermissionCheckerOverridesViewerPermissionForStaticDialog() {
+        DialogTemplate tpl = DialogTemplate.parse(YamlLoader.parseString("""
+                id: vip_dialog
+                title: "VIP {arg.who}"
+                options:
+                  permission: "vip.dialog"
+                body: ["Welcome"]
+                """));
+        Player alice = stubPlayer("Alice", Set.of());
+        DialogTestBridge bridge = new DialogTestBridge();
+        ViewCatalog catalog = new ViewCatalog("shop");
+        catalog.register("vip_dlg", tpl, req -> {
+            DialogView view = tpl.buildStaticView(req, null, null, null, null);
+            return view != null && view.openWithBridge(req.viewer(), bridge, bridge::showDialogFrame) != null;
+        });
+
+        AtomicInteger checks = new AtomicInteger();
+        assertTrue(catalog.open(alice, "vip_dlg", null, Map.of("who", "Alice"), perm -> {
+            checks.incrementAndGet();
+            return "vip.dialog".equals(perm);
+        }));
+        assertEquals(1, checks.get());
+        assertEquals("VIP Alice", plain(bridge.requireFrame().title()));
+
+        assertFalse(catalog.open(alice, "vip_dlg", null, Map.of("who", "Bob"), perm -> {
+            checks.incrementAndGet();
+            return false;
+        }));
+        assertEquals(2, checks.get());
+        assertFalse(catalog.open(alice, "vip_dlg", null, Map.of()));
     }
 
     private static String plain(Component c) {

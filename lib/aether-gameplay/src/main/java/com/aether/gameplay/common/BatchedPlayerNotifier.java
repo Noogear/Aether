@@ -107,8 +107,10 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
     /** Starts periodic asynchronous draining at {@code flushIntervalMs} via {@link AetherScheduler}. */
     public void start(AetherScheduler scheduler, long flushIntervalMs) {
         Objects.requireNonNull(scheduler, "scheduler");
-        long interval = Math.max(50L, flushIntervalMs);
-        Registration prev = flushTask.getAndSet(scheduler.runAsyncRepeating(interval, interval, this::flushAll));
+        if (flushIntervalMs < 50L) {
+            throw new IllegalArgumentException("flushIntervalMs must be >= 50: " + flushIntervalMs);
+        }
+        Registration prev = flushTask.getAndSet(scheduler.runAsyncRepeating(flushIntervalMs, flushIntervalMs, this::flushAll));
         if (prev != null) {
             prev.close();
         }
@@ -135,9 +137,8 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
         for (UUID playerId : pending.keySet()) {
             try {
                 if (flushPlayer(playerId)) delivered++;
-            } catch (Throwable failure) {
-                LOGGER.warn("Failed delivering batched notification to {}", playerId, failure);
-                if (failure instanceof Error err) throw err;
+            } catch (RuntimeException failure) {
+                LOGGER.error("Failed delivering batched notification to {}", playerId, failure);
             }
         }
         return delivered;

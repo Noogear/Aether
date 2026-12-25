@@ -31,7 +31,7 @@ public record ViewServices(
                 raw.catalog(),
                 raw.placeholders() != null ? raw.placeholders() : AetherServiceHub.find(PlaceholderService.class),
                 raw.items() != null ? raw.items() : AetherServiceHub.find(ItemRegistry.class),
-                raw.scheduler(),
+                raw.scheduler() != null ? raw.scheduler() : AetherServiceHub.find(AetherScheduler.class),
                 raw.navHub() != null ? raw.navHub() : AetherServiceHub.find(ViewNavHub.class),
                 raw.refreshBus() != null ? raw.refreshBus() : AetherServiceHub.find(MenuRefreshBus.class),
                 raw.permissionChecker(),

@@ -22,6 +22,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -193,12 +194,12 @@ public final class DialogSession {
     ) {
         if (closed || suspended || frameEpoch != sessionEpoch) return;
         if (isClickThrottled()) {
-            reopenIfAwaitingResponse(currentFrame);
+            reopenIfAwaitingResponse(Objects.requireNonNull(currentFrame));
             return;
         }
         state.putInputs(submittedInputs);
         if (handleCancelSlot(isCancelSlot, actions)) return;
-        DialogFrame beforeFrame = currentFrame;
+        DialogFrame beforeFrame = Objects.requireNonNull(currentFrame);
         boolean viewChanged = executor.executeClick(actions, null, sourceId, snap, entry);
         if (!closed && !suspended && !viewChanged) finishClickTransition(beforeFrame);
     }
@@ -224,19 +225,19 @@ public final class DialogSession {
         return false;
     }
 
-    private void finishClickTransition(@Nullable DialogFrame beforeFrame) {
-        if (currentFrame != beforeFrame || beforeFrame == null) return;
+    private void finishClickTransition(DialogFrame beforeFrame) {
+        if (currentFrame != beforeFrame) return;
         if (beforeFrame.afterAction() == AfterAction.WAIT_FOR_RESPONSE) present(false, false);
         else if (beforeFrame.afterAction() == AfterAction.CLOSE) closeTerminal(false, true);
     }
 
-    private void reopenIfAwaitingResponse(@Nullable DialogFrame frame) {
-        if (frame != null && frame.afterAction() == AfterAction.WAIT_FOR_RESPONSE) present(false, false);
+    private void reopenIfAwaitingResponse(DialogFrame frame) {
+        if (frame.afterAction() == AfterAction.WAIT_FOR_RESPONSE) present(false, false);
     }
 
     private Page activePage() {
-        Page p = config.template().page(state.activeLayoutId());
-        return p != null ? p : config.template().defaultPage();
+        return Objects.requireNonNull(config.template().page(state.activeLayoutId()),
+                "Unknown dialog layout: " + state.activeLayoutId());
     }
 
     private void onAsyncSourceReady() {

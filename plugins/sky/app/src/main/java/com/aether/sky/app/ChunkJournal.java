@@ -71,13 +71,12 @@ final class ChunkJournal {
 
         boolean contains(int worldIdx, long key, boolean biome) {
             LongOpenHashSet[] arr = biome ? biomeSets : blockSets;
-            if (worldIdx < 0 || worldIdx >= arr.length) return false;
+            if (worldIdx >= arr.length) return false;
             LongOpenHashSet set = arr[worldIdx];
             return set != null && set.contains(key);
         }
 
         synchronized boolean add(int worldIdx, long key, boolean biome) {
-            if (worldIdx < 0) return false;
             LongOpenHashSet[] arr = biome ? biomeSets : blockSets;
             LongOpenHashSet cur = worldIdx < arr.length ? arr[worldIdx] : null;
             if (cur != null && cur.contains(key)) return false;
@@ -117,7 +116,7 @@ final class ChunkJournal {
 
     void mark(UUID id, World world, int x, int z) {
         int worldIdx = sky.skyWorlds.worldIndex(world);
-        if (worldIdx < 0) return;
+        if (worldIdx < 0) throw new IllegalArgumentException("Unmanaged world: " + world.getName());
         long key = PackedPos.packChunkFromBlock(x, z);
         FastDirty seen = knownDirty.getIfPresent(id);
         if (seen != null && seen.contains(worldIdx, key, false)) return;
@@ -128,11 +127,12 @@ final class ChunkJournal {
 
     CompletableFuture<Void> record(UUID island, World world, long[] keys, boolean biomes) {
         int worldIdx = sky.skyWorlds.worldIndex(world);
+        if (worldIdx < 0) throw new IllegalArgumentException("Unmanaged world: " + world.getName());
         String worldName = world.getName();
         FastDirty seen = knownDirty.get(island, ignored -> new FastDirty(sky.skyWorlds.worldCount()));
         Dirty delta = new Dirty();
         for (long key : keys) {
-            if (worldIdx < 0 || seen.add(worldIdx, key, biomes)) delta.add(worldName, key, biomes);
+            if (seen.add(worldIdx, key, biomes)) delta.add(worldName, key, biomes);
         }
         if (delta.blocks.isEmpty() && delta.biomes.isEmpty()) return CompletableFuture.completedFuture(null);
         return t.db.writeVoidAsync(s -> appendSync(s, island, delta));
@@ -157,7 +157,6 @@ final class ChunkJournal {
     private void flushBatch(List<Entry> batch) {
         Map<UUID, Dirty> grouped = new LinkedHashMap<>();
         for (Entry e : batch) {
-            if (knownDirty.getIfPresent(e.island) == null) continue;
             grouped.computeIfAbsent(e.island, ignored -> new Dirty()).add(e.world, e.key, e.biome);
         }
         if (grouped.isEmpty()) return;
@@ -195,11 +194,7 @@ final class ChunkJournal {
     }
 
     private int indexByName(String name) {
-        try {
-            return sky.skyWorlds.worldIndex(sky.skyWorlds.byName(name));
-        } catch (IllegalArgumentException missing) {
-            return -1;
-        }
+        return sky.skyWorlds.worldIndex(name);
     }
 
     private @Nullable Dirty read(SqlSession s, UUID id, boolean lock) {

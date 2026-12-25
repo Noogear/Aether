@@ -65,7 +65,13 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             @Nullable Runnable frameEndHook,
             Consumer<Throwable> errorHandler
     ) {
-        this(index, name, frameEndHook, errorHandler, TICK_INTERVAL_NANOS);
+        this(
+                index,
+                Objects.requireNonNull(name, "name"),
+                frameEndHook,
+                Objects.requireNonNull(errorHandler, "errorHandler"),
+                TICK_INTERVAL_NANOS
+        );
     }
 
     ShardedEventLoop(
@@ -76,9 +82,9 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             long tickIntervalNanos
     ) {
         this.index = index;
-        this.name = Objects.requireNonNull(name, "name");
+        this.name = name;
         this.frameEndHook = frameEndHook;
-        this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
+        this.errorHandler = errorHandler;
         this.ticker = new ShardTicker(tickIntervalNanos);
     }
 
@@ -106,7 +112,9 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
      */
     public Registration registerTick(Runnable task) {
         Objects.requireNonNull(task, "task");
-        if (closed.get()) return () -> {};
+        if (closed.get()) {
+            throw new IllegalStateException("ShardedEventLoop '" + name + "' is closed");
+        }
         TickSlot slot = new TickSlot(task);
         if (inEventLoop()) {
             ticker.add(slot);
@@ -122,7 +130,12 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
     @Override
     public void execute(Runnable command) {
         Objects.requireNonNull(command, "command");
-        if (!running.get()) return;
+        if (!running.get()) {
+            if (worker == null && !closed.get()) {
+                throw new IllegalStateException("ShardedEventLoop '" + name + "' has not been started");
+            }
+            throw new RejectedExecutionException("ShardedEventLoop '" + name + "' is stopped");
+        }
         enqueueInternal(command);
     }
 

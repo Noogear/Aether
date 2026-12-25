@@ -31,7 +31,10 @@ public final class YamlInheritance {
      * adaptive key matching, and {@link SourceSpan} preservation across both sources.
      */
     public static YamlSection deepMerge(YamlSection base, YamlSection overlay) {
-        return YamlKeyOps.overlay(base, overlay);
+        return YamlKeyOps.overlay(
+                Objects.requireNonNull(base, "base"),
+                Objects.requireNonNull(overlay, "overlay")
+        );
     }
 
     /**

@@ -132,7 +132,7 @@ public interface ActionHost {
                 return;
             }
             ItemStack stack = actions.item(op.item());
-            if (stack != null && !EntityCapabilityTable.isAir(stack.getType())) {
+            if (stack != null) {
                 tempEquipment.put(op.slot(), stack);
                 dirty = true;
             }

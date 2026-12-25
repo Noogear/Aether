@@ -28,6 +28,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -193,8 +194,7 @@ public final class ContainerSession {
     private MenuLayout activeLayout() { return layoutOf(state.activeLayoutId()); }
 
     private MenuLayout layoutOf(String id) {
-        MenuLayout layout = config.template().layout(id);
-        return layout != null ? layout : config.template().defaultLayout();
+        return Objects.requireNonNull(config.template().layout(id), "Unknown layout: " + id);
     }
 
     private void clearForeignArm(int clickedSlot) {
@@ -292,9 +292,12 @@ public final class ContainerSession {
     }
 
     private void attachSubscriptions(MenuSession opened) {
+        if (config.refreshTopics().isEmpty()) return;
         MenuRefreshBus bus = config.services().refreshBus();
         var sched = config.services().scheduler();
-        if (bus == null || sched == null || config.refreshTopics().isEmpty()) return;
+        if (bus == null || sched == null) {
+            throw new IllegalStateException("Menu '" + config.menuId() + "' declares refreshTopics without MenuRefreshBus and AetherScheduler");
+        }
         busSubscription = bus.subscribe(opened, config.refreshTopics(), this::refresh, sched);
     }
 

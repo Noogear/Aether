@@ -240,7 +240,7 @@ final class SkyMenus implements SkyViews {
         args.put("is_visitor_open", String.valueOf(!d.locked));
         args.put("access", d.locked ? sky.text(p, "menus.private") : sky.text(p, "menus.public"));
         args.put("is_owner", String.valueOf(owner));
-        String presetId = d.preset == null ? "private" : d.preset;
+        String presetId = d.preset;
         args.put("preset_id", sky.text(p, "access.preset-" + presetId));
         args.put("is_preset_private", String.valueOf("private".equals(presetId)));
         args.put("is_preset_tour", String.valueOf("tour".equals(presetId)));

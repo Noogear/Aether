@@ -66,13 +66,13 @@ public record ResolvedSkin(String value, @Nullable String signature) {
     }
 
     /** Extracts the live {@code textures} property from an online player's {@link PlayerProfile}. */
-    public static Optional<ResolvedSkin> fromPlayer(@Nullable Player player) {
-        return player == null ? Optional.empty() : fromProfile(player.getPlayerProfile());
+    public static Optional<ResolvedSkin> fromPlayer(Player player) {
+        return fromProfile(Objects.requireNonNull(player, "player").getPlayerProfile());
     }
 
     /** Extracts the {@code textures} property from a Paper {@link PlayerProfile}. */
-    public static Optional<ResolvedSkin> fromProfile(@Nullable PlayerProfile profile) {
-        if (profile == null) return Optional.empty();
+    public static Optional<ResolvedSkin> fromProfile(PlayerProfile profile) {
+        Objects.requireNonNull(profile, "profile");
         for (ProfileProperty prop : profile.getProperties()) {
             if (TEXTURES_PROPERTY.equals(prop.getName()) && !prop.getValue().isBlank()) {
                 return Optional.of(new ResolvedSkin(prop.getValue(), prop.getSignature()));
@@ -82,8 +82,8 @@ public record ResolvedSkin(String value, @Nullable String signature) {
     }
 
     /** Extracts the {@code textures} property from a Paper {@link ResolvableProfile}. */
-    public static Optional<ResolvedSkin> fromResolvableProfile(@Nullable ResolvableProfile profile) {
-        if (profile == null) return Optional.empty();
+    public static Optional<ResolvedSkin> fromResolvableProfile(ResolvableProfile profile) {
+        Objects.requireNonNull(profile, "profile");
         for (ProfileProperty prop : profile.properties()) {
             if (TEXTURES_PROPERTY.equals(prop.getName()) && !prop.getValue().isBlank()) {
                 return Optional.of(new ResolvedSkin(prop.getValue(), prop.getSignature()));

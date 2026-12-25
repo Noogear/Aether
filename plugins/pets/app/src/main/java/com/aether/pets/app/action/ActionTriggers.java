@@ -286,15 +286,25 @@ public record ActionTriggers(
         Map<String, Map<EntityType, WeightedPool>> out = new LinkedHashMap<>(node.entries().size());
         for (var entry : node.entries().entrySet()) {
             if (!(entry.getValue() instanceof YamlNode.Mapping speciesMap)) {
+                diag.error(entry.getValue().span(), entry.getValue().path(),
+                        "Expected mapping for species route '" + entry.getKey() + "'");
                 continue;
             }
             EnumMap<EntityType, WeightedPool> routes = new EnumMap<>(EntityType.class);
             for (var sp : speciesMap.entries().entrySet()) {
                 EntityType type = PetTemplateLoader.resolveEntityType(sp.getKey());
-                WeightedPool pool = WeightedPool.parseNode(sp.getValue(), diag);
-                if (type != null && !pool.isEmpty()) {
-                    routes.put(type, pool);
+                if (type == null) {
+                    diag.error(sp.getValue().span(), sp.getValue().path(),
+                            "Unknown entity type '" + sp.getKey() + "' in species route '" + entry.getKey() + "'");
+                    continue;
                 }
+                WeightedPool pool = WeightedPool.parseNode(sp.getValue(), diag);
+                if (pool.isEmpty()) {
+                    diag.error(sp.getValue().span(), sp.getValue().path(),
+                            "Empty action pool for '" + sp.getKey() + "' in species route '" + entry.getKey() + "'");
+                    continue;
+                }
+                routes.put(type, pool);
             }
             if (!routes.isEmpty()) {
                 out.put(entry.getKey().trim().toLowerCase(Locale.ROOT), Collections.unmodifiableMap(routes));

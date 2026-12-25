@@ -28,7 +28,7 @@ import java.util.function.Consumer;
 public final class SessionRegistry implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(SessionRegistry.class);
-    private static final AetherSession[] EMPTY_SESSIONS = new AetherSession[0];
+    private static final AetherSessionImpl[] EMPTY_SESSIONS = new AetherSessionImpl[0];
 
     private final ConcurrentHashMap<UUID, AetherSessionImpl> sessions = new ConcurrentHashMap<>();
     private final Set<SessionListener> listeners = ConcurrentHashMap.newKeySet();
@@ -38,7 +38,7 @@ public final class SessionRegistry implements AutoCloseable {
     private final Consumer<Throwable> errorHandler;
     private final SessionLifecycleListener lifecycleListener = new SessionLifecycleListener(this);
     private final Object snapshotLock = new Object();
-    private volatile AetherSession[] onlineSnapshot = EMPTY_SESSIONS;
+    private volatile AetherSessionImpl[] onlineSnapshot = EMPTY_SESSIONS;
 
     public SessionRegistry() {
         this(false, SessionRegistry::logError);
@@ -51,7 +51,7 @@ public final class SessionRegistry implements AutoCloseable {
 
     private SessionRegistry(boolean autoCreateSynthetic, Consumer<Throwable> errorHandler) {
         this.autoCreateSynthetic = autoCreateSynthetic;
-        this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
+        this.errorHandler = errorHandler;
         this.keys = new SessionKeyRegistry(this::detachKeyFromAll);
         bindCapability(SessionInternalAccess.class, new InternalAccessBridge());
     }
@@ -171,14 +171,12 @@ public final class SessionRegistry implements AutoCloseable {
     public void close() {
         HandlerList.unregisterAll(lifecycleListener);
         SessionKey<?>[] activeKeys = keys.snapshot();
-        AetherSession[] snapshot = onlineSnapshot;
+        AetherSessionImpl[] snapshot = onlineSnapshot;
         sessions.clear();
         onlineSnapshot = EMPTY_SESSIONS;
-        for (AetherSession session : snapshot) {
-            if (session instanceof AetherSessionImpl impl) {
-                impl.closeAndDetach(activeKeys);
-                notifyQuit(impl);
-            }
+        for (AetherSessionImpl impl : snapshot) {
+            impl.closeAndDetach(activeKeys);
+            notifyQuit(impl);
         }
         listeners.clear();
         keys.clear();
@@ -217,10 +215,8 @@ public final class SessionRegistry implements AutoCloseable {
     }
 
     private void detachKeyFromAll(SessionKey<?> key) {
-        for (AetherSession session : onlineSnapshot) {
-            if (session instanceof AetherSessionImpl impl) {
-                impl.detachSlot(key);
-            }
+        for (AetherSessionImpl impl : onlineSnapshot) {
+            impl.detachSlot(key);
         }
     }
 

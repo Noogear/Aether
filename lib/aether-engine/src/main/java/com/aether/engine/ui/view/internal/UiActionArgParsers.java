@@ -65,21 +65,20 @@ final class UiActionArgParsers {
     static @Nullable ActionNode parsePage(
             @Nullable String sourceId, String arg, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        String trimmed = arg.strip();
-        if (trimmed.isEmpty()) {
+        if (arg.isEmpty()) {
             return err(diag, span, path, "page action requires prev|next|first|last|<number>");
         }
-        return switch (trimmed.toLowerCase(Locale.ROOT)) {
+        return switch (arg.toLowerCase(Locale.ROOT)) {
             case "prev" -> new UiAction.Page(sourceId, UiAction.PageOp.PREV, null);
             case "next" -> new UiAction.Page(sourceId, UiAction.PageOp.NEXT, null);
             case "first" -> new UiAction.Page(sourceId, UiAction.PageOp.FIRST, null);
             case "last" -> new UiAction.Page(sourceId, UiAction.PageOp.LAST, null);
             default -> {
-                CompiledText expr = CompiledText.compile(trimmed);
+                CompiledText expr = CompiledText.compile(arg);
                 if (expr.isStatic()) {
-                    Integer parsed = ConditionExpr.parseStrictInt(trimmed);
+                    Integer parsed = ConditionExpr.parseStrictInt(arg);
                     if (parsed == null || parsed < 1) {
-                        yield err(diag, span, path, "Invalid page target '" + trimmed + "' (expected >= 1)");
+                        yield err(diag, span, path, "Invalid page target '" + arg + "' (expected >= 1)");
                     }
                 }
                 yield new UiAction.Page(sourceId, UiAction.PageOp.EXACT, expr);
@@ -111,13 +110,12 @@ final class UiActionArgParsers {
     static @Nullable ActionNode parseFilter(
             @Nullable String sourceId, String arg, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        String trimmed = arg.strip();
-        if (trimmed.isEmpty()) {
+        if (arg.isEmpty()) {
             return err(diag, span, path, "filter action requires a subcommand");
         }
-        int sp = ActionArgParsers.indexOfWhitespace(trimmed, 0);
-        String sub = (sp < 0 ? trimmed : trimmed.substring(0, sp)).toLowerCase(Locale.ROOT);
-        String rest = sp < 0 ? "" : trimmed.substring(sp + 1).strip();
+        int sp = ActionArgParsers.indexOfWhitespace(arg, 0);
+        String sub = (sp < 0 ? arg : arg.substring(0, sp)).toLowerCase(Locale.ROOT);
+        String rest = sp < 0 ? "" : arg.substring(sp + 1).strip();
         return switch (sub) {
             case "clear" -> new UiAction.Filter(sourceId, UiAction.FilterOp.CLEAR, null, null);
             case "query" -> new UiAction.Filter(sourceId, UiAction.FilterOp.QUERY, null, CompiledText.compile(rest));

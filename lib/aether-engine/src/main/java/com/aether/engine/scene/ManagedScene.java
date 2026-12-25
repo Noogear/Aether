@@ -7,7 +7,6 @@ import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.VirtualInteraction;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.kyori.adventure.sound.Sound;
-import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
@@ -41,9 +40,9 @@ final class ManagedScene implements SceneHandle {
     static final class ViewerEntry {
         private final UUID playerId;
         private final Player player;
-        private final @Nullable Connection connection;
+        private final Object connection;
         private volatile boolean ready;
-        ViewerEntry(UUID pid, Player p, @Nullable Connection c, boolean ready) {
+        ViewerEntry(UUID pid, Player p, Object c, boolean ready) {
             this.playerId = pid;
             this.player = p;
             this.connection = c;
@@ -51,7 +50,7 @@ final class ManagedScene implements SceneHandle {
         }
         UUID playerId() { return playerId; }
         Player player() { return player; }
-        @Nullable Connection connection() { return connection; }
+        Object connection() { return connection; }
         boolean isReady() { return ready; }
         void markReady() { this.ready = true; }
     }
@@ -92,7 +91,7 @@ final class ManagedScene implements SceneHandle {
     int[] rawEntityIds() { return nodeState.entityIds; }
     SceneViewerState viewers() { return viewerState; }
     void appendRemoveIds(IntArrayList out) { for (int id : nodeState.entityIds) out.add(id); }
-    @Nullable ViewerEntry tryAddViewer(UUID pid, Player p, @Nullable Connection c, boolean ready) { return viewerState.tryAdd(alive, pid, p, c, ready); }
+    @Nullable ViewerEntry tryAddViewer(UUID pid, Player p, Object c, boolean ready) { return viewerState.tryAdd(alive, pid, p, c, ready); }
 
     boolean canSeeAt(Player p, double px, double pz) {
         return viewerState.canSeeAt(alive.get(), anchor.x(), anchor.z(), p, px, pz);
@@ -353,7 +352,6 @@ final class ManagedScene implements SceneHandle {
     }
 
     void broadcastMoveTo(Collection<ViewerEntry> targets, @Nullable VecDelta delta, boolean bodyRotChanged, boolean headRotChanged) {
-        if (targets.isEmpty()) return;
         if (delta == VecDelta.ZERO && !bodyRotChanged) {
             broadcastHeadOnly(targets, anchor.headYaw());
             return;

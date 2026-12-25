@@ -42,7 +42,10 @@ public final class ShoulderPerchTracker {
 
     /** Updates the owner's rendered entity scale applied to local shoulder offsets. */
     public void setOwnerScale(double scale) {
-        this.ownerScale = Double.isFinite(scale) ? Math.max(0.0625D, scale) : 1.0D;
+        if (!Double.isFinite(scale) || scale <= 0.0D) {
+            throw new IllegalArgumentException("ownerScale must be finite and > 0: " + scale);
+        }
+        this.ownerScale = scale;
     }
 
     /** Resets cached owner position and emulated torso yaw. */

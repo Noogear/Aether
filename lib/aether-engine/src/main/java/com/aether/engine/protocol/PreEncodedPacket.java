@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
 /**
@@ -54,16 +55,17 @@ final class PreEncodedPacket {
 
     /** Writes a single Play packet directly on the connection's Netty EventLoop (same FIFO as broadcasts). */
     void writePlayPacket(Connection conn, Packet<?> packet, @Nullable FrameBatch frame) {
-        if (!isPlayReady(conn)) return;
         Channel channel = conn.channel;
         boolean flushNow = (frame == null);
         EventLoop loop = channel.eventLoop();
-        if (loop.inEventLoop()) writeObjectInline(conn, channel, packet, flushNow);
-        else {
+        if (loop.inEventLoop()) {
+            writeObjectToChannel(channel, packet, flushNow);
+        } else {
             try {
-                loop.execute(() -> writeObjectInline(conn, channel, packet, flushNow));
-            } catch (Throwable rejected) {
-                if (rejected instanceof Error err) throw err;
+                loop.execute(() -> {
+                    if (isPlayReady(conn)) writeObjectToChannel(channel, packet, flushNow);
+                });
+            } catch (RejectedExecutionException ignored) {
                 return;
             }
         }
@@ -73,7 +75,7 @@ final class PreEncodedPacket {
     /** Writes a non-bundled multi-packet list to one viewer in a single Netty EventLoop task. */
     void writePacketBatch(Connection conn, List<Packet<? super ClientGamePacketListener>> packets, @Nullable FrameBatch frame) {
         int size = packets.size();
-        if (size == 0 || !isPlayReady(conn)) return;
+        if (size == 0) return;
         if (size == 1) {
             writePlayPacket(conn, packets.get(0), frame);
             return;
@@ -82,13 +84,14 @@ final class PreEncodedPacket {
         boolean flushNow = (frame == null);
         EventLoop loop = channel.eventLoop();
         if (loop.inEventLoop()) {
-            writeObjectBatchInline(conn, channel, packets, flushNow);
+            writeObjectsToChannel(channel, packets, flushNow);
         } else {
             List<Packet<? super ClientGamePacketListener>> snapshot = List.copyOf(packets);
             try {
-                loop.execute(() -> writeObjectBatchInline(conn, channel, snapshot, flushNow));
-            } catch (Throwable rejected) {
-                if (rejected instanceof Error err) throw err;
+                loop.execute(() -> {
+                    if (isPlayReady(conn)) writeObjectsToChannel(channel, snapshot, flushNow);
+                });
+            } catch (RejectedExecutionException ignored) {
                 return;
             }
         }
@@ -134,13 +137,14 @@ final class PreEncodedPacket {
     }
 
     boolean broadcastCompiled(List<Connection> targets, CompiledPacketFrame compiled, @Nullable FrameBatch frame) {
-        if (!(compiled instanceof EncodedPacketFrame encoded)) return false;
-        return !hasAnyPlayReady(targets) || encoded.writeToAll(targets, frame);
+        if (!(compiled instanceof EncodedPacketFrame encoded)) {
+            throw new IllegalArgumentException("Unsupported CompiledPacketFrame implementation: " + compiled.getClass().getName());
+        }
+        return encoded.writeToAll(targets, frame);
     }
 
     /** Pre-encodes a locale-independent Play packet once into a pooled buffer and fans out retained slices. */
     boolean fanOutSingle(List<Connection> targets, Packet<? super ClientGamePacketListener> packet, @Nullable FrameBatch frame) {
-        if (!hasAnyPlayReady(targets)) return true;
         StreamCodec<ByteBuf, Packet<? super ClientGamePacketListener>> codec = playOutboundCodec();
         if (codec == null) return false;
         EncodedPacketFrame encoded = EncodedPacketFrame.encodeSingle(codec::encode, packet);
@@ -176,16 +180,14 @@ final class PreEncodedPacket {
             @Nullable FrameBatch frame, Consumer<Connection> soleFallback
     ) {
         LocalePacketEncoder encoder = localeEncoder();
-        ProtocolInfo<ClientGamePacketListener> proto = playOutboundProtocol();
-        if (encoder == null || proto == null) return false;
-        return encoder.fanOutList(targets, slice, bundleDelimiterBuffer(proto), frame, soleFallback);
+        if (encoder == null) return false;
+        return encoder.fanOutList(targets, slice, bundleDelimiterBuffer(encoder.protocolInfo()), frame, soleFallback);
     }
 
     private boolean fanOutList(
             List<Connection> targets, List<Packet<? super ClientGamePacketListener>> packets,
             boolean bundled, @Nullable FrameBatch frame
     ) {
-        if (packets.isEmpty() || !hasAnyPlayReady(targets)) return true;
         ProtocolInfo<ClientGamePacketListener> proto = playOutboundProtocol();
         if (proto == null) return false;
         ByteBuf delimiter = bundled ? bundleDelimiterBuffer(proto) : null;
@@ -223,32 +225,15 @@ final class PreEncodedPacket {
         }
     }
 
-    private static boolean hasAnyPlayReady(List<Connection> targets) {
-        for (int i = 0, n = targets.size(); i < n; i++) if (isPlayReady(targets.get(i))) return true;
-        return false;
-    }
-
-    private static void writeObjectInline(Connection conn, Channel channel, Packet<?> packet, boolean flush) {
-        if (!isPlayReady(conn)) return;
+    private static void writeObjectToChannel(Channel channel, Packet<?> packet, boolean flush) {
         if (flush) channel.writeAndFlush(packet, channel.voidPromise());
         else channel.write(packet, channel.voidPromise());
-    }
-
-    private static void writeObjectBatchInline(
-            Connection conn, Channel channel, List<Packet<? super ClientGamePacketListener>> packets, boolean flush
-    ) {
-        if (!isPlayReady(conn)) return;
-        writeObjectsToChannel(channel, packets, flush);
     }
 
     static void writeObjectsToChannel(Channel channel, List<Packet<? super ClientGamePacketListener>> packets, boolean flush) {
         var promise = channel.voidPromise();
         for (int i = 0, n = packets.size(); i < n; i++) channel.write(packets.get(i), promise);
         if (flush) channel.flush();
-    }
-
-    static @Nullable ChannelHandlerContext playEncoderContext(Connection conn, Channel channel) {
-        return isPlayReady(conn) ? resolveEncoderContext(channel) : null;
     }
 
     static @Nullable ChannelHandlerContext resolveEncoderContext(Channel channel) {
@@ -260,8 +245,8 @@ final class PreEncodedPacket {
         return ctx;
     }
 
-    static void safeReleaseIfRetained(@Nullable ByteBuf buf) {
-        if (buf != null && buf.refCnt() > 0) ReferenceCountUtil.safeRelease(buf);
+    static void safeReleaseIfRetained(ByteBuf buf) {
+        if (buf.refCnt() > 0) ReferenceCountUtil.safeRelease(buf);
     }
 
     /** Lightweight coalescing flush tracker owned by {@link PacketTransport}. */

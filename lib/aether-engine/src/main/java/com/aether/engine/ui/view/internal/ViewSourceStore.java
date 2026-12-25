@@ -9,10 +9,13 @@ import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewDataSource.PageResult;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
@@ -24,11 +27,14 @@ import java.util.function.Function;
  */
 public final class ViewSourceStore {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(ViewSourceStore.class);
+    private static final String EXTENSION_SOURCE_ID = "@extensions";
+
     /** Window size and default scroll step for an active data-source slot binding. */
     public record WindowSpec(int size, int scrollStep) {
         public WindowSpec {
-            size = Math.max(1, size);
-            scrollStep = Math.max(1, scrollStep);
+            if (size < 1) throw new IllegalArgumentException("WindowSpec size must be >= 1: " + size);
+            if (scrollStep < 1) throw new IllegalArgumentException("WindowSpec scrollStep must be >= 1: " + scrollStep);
         }
     }
 
@@ -74,34 +80,40 @@ public final class ViewSourceStore {
     }
 
     public int pageOf(String sourceId) {
-        SourceState st = states.get(sourceId);
-        return st != null ? (st.offset / st.windowSize) + 1 : 1;
+        SourceState st = requireState(sourceId);
+        return (st.offset / st.windowSize) + 1;
     }
 
     public int scrollOffsetOf(String sourceId) {
+        return requireState(sourceId).offset;
+    }
+
+    private SourceState requireState(String sourceId) {
+        Objects.requireNonNull(sourceId, "sourceId");
+        SourceState st = states.get(sourceId);
+        if (st == null) throw new IllegalArgumentException("Unknown data source: " + sourceId);
+        return st;
+    }
+
+    public int windowOffset(String sourceId) {
         SourceState st = states.get(sourceId);
         return st != null ? st.offset : 0;
     }
 
-    public int windowOffset(@Nullable String sourceId) {
-        SourceState st = sourceId != null ? states.get(sourceId) : null;
-        return st != null ? st.offset : 0;
-    }
-
-    public @Nullable Entry entryAt(@Nullable String sourceId, int index) {
-        SourceState st = sourceId != null ? states.get(sourceId) : null;
+    public @Nullable Entry entryAt(String sourceId, int index) {
+        SourceState st = states.get(sourceId);
         if (st == null || st.loading) return null;
         List<Entry> list = st.result.entries();
         return index < list.size() ? list.get(index) : null;
     }
 
-    public List<Entry> entriesOf(@Nullable String sourceId) {
-        SourceState st = sourceId != null ? states.get(sourceId) : null;
+    public List<Entry> entriesOf(String sourceId) {
+        SourceState st = states.get(sourceId);
         return (st == null || st.loading) ? List.of() : st.result.entries();
     }
 
-    public @Nullable SourceSnapshot snapshot(@Nullable String sourceId) {
-        SourceState st = sourceId != null ? states.get(sourceId) : null;
+    public @Nullable SourceSnapshot snapshot(String sourceId) {
+        SourceState st = states.get(sourceId);
         if (st == null) return null;
         SourceSnapshot cached = st.cachedSnapshot;
         if (cached != null) return cached;
@@ -113,8 +125,8 @@ public final class ViewSourceStore {
         return created;
     }
 
-    public boolean navigatePage(@Nullable String sourceId, UiAction.PageOp op, int exactPage) {
-        SourceState st = sourceId != null ? states.get(sourceId) : null;
+    public boolean navigatePage(String sourceId, UiAction.PageOp op, int exactPage) {
+        SourceState st = states.get(sourceId);
         if (st == null) return false;
         int curPage = st.offset / st.windowSize;
         int totalPages = Math.max(1, (st.result.filteredCount() + st.windowSize - 1) / st.windowSize);
@@ -133,8 +145,8 @@ public final class ViewSourceStore {
         return true;
     }
 
-    public boolean scroll(@Nullable String sourceId, UiAction.ScrollOp op, int explicitStep) {
-        SourceState st = sourceId != null ? states.get(sourceId) : null;
+    public boolean scroll(String sourceId, UiAction.ScrollOp op, int explicitStep) {
+        SourceState st = states.get(sourceId);
         if (st == null) return false;
         int step = explicitStep > 0 ? explicitStep : st.scrollStep;
         int maxOffset = Math.max(0, st.result.filteredCount() - st.windowSize);
@@ -143,7 +155,7 @@ public final class ViewSourceStore {
             case NEXT -> (int) Math.min(maxOffset, (long) st.offset + step);
             case FIRST -> 0;
             case LAST -> maxOffset;
-            case EXACT -> Math.max(0, Math.min(maxOffset, Math.max(0, explicitStep)));
+            case EXACT -> Math.clamp(explicitStep, 0, maxOffset);
         };
         st.scrollMode = true;
         if (next == st.offset) return false;
@@ -152,8 +164,8 @@ public final class ViewSourceStore {
         return true;
     }
 
-    public boolean applyFilter(@Nullable String sourceId, UiAction.FilterOp op, @Nullable String key, @Nullable String val) {
-        SourceState st = sourceId != null ? states.get(sourceId) : null;
+    public boolean applyFilter(String sourceId, UiAction.FilterOp op, @Nullable String key, @Nullable String val) {
+        SourceState st = states.get(sourceId);
         if (st == null) return false;
         st.filter = mutateFilter(st.filter, op, key, val);
         st.offset = 0;
@@ -173,15 +185,20 @@ public final class ViewSourceStore {
     }
 
     private void loadSource(
-            String sourceId, @Nullable SourceState st, Function<QueryFilterState, Context> contextFactory
+            String sourceId, SourceState st, Function<QueryFilterState, Context> contextFactory
     ) {
         ViewDataSource src = sources.get(sourceId);
-        if (st == null || src == null) return;
+        if (src == null) {
+            if (!EXTENSION_SOURCE_ID.equals(sourceId)) {
+                LOGGER.warn("Declared ViewDataSource '{}' is not bound for viewer {}", sourceId, viewer.getUniqueId());
+            }
+            return;
+        }
         Context ctx = contextFactory.apply(st.filter);
         if (src instanceof ViewDataSource.Sync sync) {
             loadSync(sync, ctx, st);
         } else if (src instanceof ViewDataSource.Async async) {
-            loadAsync(async, ctx, st);
+            loadAsync(sourceId, async, ctx, st, false);
         }
     }
 
@@ -203,29 +220,32 @@ public final class ViewSourceStore {
         return ((filteredCount - 1) / windowSize) * windowSize;
     }
 
-    private void loadAsync(ViewDataSource.Async async, Context ctx, SourceState st) {
-        loadAsync(async, ctx, st, false);
-    }
-
-    private void loadAsync(ViewDataSource.Async async, Context ctx, SourceState st, boolean retried) {
+    private void loadAsync(String sourceId, ViewDataSource.Async async, Context ctx, SourceState st, boolean retried) {
         long reqEpoch = ++st.fetchEpoch;
         st.loading = true;
         st.cachedSnapshot = null;
         CompletableFuture<PageResult> future = async.loader().load(ctx, st.offset, st.windowSize);
         future.whenComplete((res, err) -> bridge.runOnEntity(viewer, () -> {
             if (isClosed.getAsBoolean() || st.fetchEpoch != reqEpoch) return;
-            if (err == null && res != null) {
+            if (err != null) {
+                LOGGER.warn("Async ViewDataSource '{}' failed for viewer {}", sourceId, viewer.getUniqueId(), err);
+                st.loading = false;
+                st.result = PageResult.EMPTY;
+                st.cachedSnapshot = null;
+            } else if (res == null) {
+                LOGGER.warn("Async ViewDataSource '{}' returned null for viewer {}", sourceId, viewer.getUniqueId());
+                st.loading = false;
+                st.result = PageResult.EMPTY;
+                st.cachedSnapshot = null;
+            } else {
                 int maxOffset = maxValidOffset(res.filteredCount(), st.windowSize, st.scrollMode);
                 if (!retried && st.offset > maxOffset) {
                     st.offset = maxOffset;
-                    loadAsync(async, ctx, st, true);
+                    loadAsync(sourceId, async, ctx, st, true);
                     return;
                 }
                 st.loading = false;
                 st.result = res;
-            } else {
-                st.loading = false;
-                st.result = PageResult.EMPTY;
                 st.cachedSnapshot = null;
             }
             onAsyncReady.run();

@@ -103,19 +103,18 @@ public final class CraftEngineCompatModule implements CompatModule {
 
         @Override
         public @Nullable ItemStack buildItem(String localId, @Nullable Player viewer) {
-            return isAvailable() ? CraftEngineItemBridge.buildItem(localId, viewer) : null;
+            return CraftEngineItemBridge.buildItem(localId, viewer);
         }
 
         @Override
         public @Nullable String identifyItem(ItemStack stack) {
-            if (!isAvailable()) return null;
             Key key = CraftEngineItemBridge.customItemKey(stack);
             return key != null ? key.asString() : null;
         }
 
         @Override
         public Set<String> knownItemIds() {
-            return isAvailable() ? CraftEngineItemBridge.loadedItemIds() : Set.of();
+            return CraftEngineItemBridge.loadedItemIds();
         }
     }
 
@@ -126,21 +125,19 @@ public final class CraftEngineCompatModule implements CompatModule {
 
         @Override
         public @Nullable String identifyBlock(Block block) {
-            if (!isAvailable()) return null;
             Key key = CraftEngineBlockBridge.customBlockId(block);
             return key != null ? key.asString() : null;
         }
 
         @Override
         public @Nullable String identifyBlockData(BlockData blockData) {
-            if (!isAvailable()) return null;
             Key key = CraftEngineBlockBridge.customBlockId(blockData);
             return key != null ? key.asString() : null;
         }
 
         @Override
         public @Nullable BlockData resolveBlockData(String localId, Map<String, String> properties) {
-            if (!isAvailable() || !Key.parseable(localId)) return null;
+            if (!Key.parseable(localId)) return null;
             return CraftEngineBlockBridge.resolveBlockData(Key.key(localId), properties);
         }
 
@@ -148,18 +145,18 @@ public final class CraftEngineCompatModule implements CompatModule {
         public boolean place(
                 Location location, String localId, Map<String, String> properties, PlaceOptions options
         ) {
-            return isAvailable() && Key.parseable(localId)
+            return Key.parseable(localId)
                     && CraftEngineBlockBridge.place(location, Key.key(localId), properties, options);
         }
 
         @Override
         public boolean remove(Block block, @Nullable Player player, RemoveOptions options) {
-            return isAvailable() && CraftEngineBlockBridge.remove(block, player, options);
+            return CraftEngineBlockBridge.remove(block, player, options);
         }
 
         @Override
         public Set<String> knownBlockIds() {
-            return isAvailable() ? CraftEngineBlockBridge.loadedBlockIds() : Set.of();
+            return CraftEngineBlockBridge.loadedBlockIds();
         }
     }
 }

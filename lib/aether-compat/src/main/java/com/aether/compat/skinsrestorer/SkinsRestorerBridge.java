@@ -139,12 +139,14 @@ final class SkinsRestorerBridge implements SkinProvider {
     private void handleApplyEvent(SkinApplyEvent event, BiConsumer<UUID, ResolvedSkin> onApplied) {
         Optional<ResolvedSkin> skin = toResolvedSkin(event.getProperty());
         if (skin.isEmpty()) return;
+        Player player;
         try {
-            Player player = event.getPlayer(Player.class);
-            if (player != null) onApplied.accept(player.getUniqueId(), skin.get());
-        } catch (RuntimeException ex) {
+            player = event.getPlayer(Player.class);
+        } catch (ClassCastException | IllegalArgumentException ex) {
             LOGGER.debug("Ignoring SkinsRestorer SkinApplyEvent for non-Bukkit player ({})", ex.getMessage());
+            return;
         }
+        if (player != null) onApplied.accept(player.getUniqueId(), skin.get());
     }
 
     private @Nullable SkinsRestorer resolveApi() {

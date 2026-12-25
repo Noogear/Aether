@@ -32,7 +32,7 @@ public final class ItemSignature {
     ) {
         this.nmsSnapshot = nmsSnapshot;
         this.hash = net.minecraft.world.item.ItemStack.hashItemAndComponents(nmsSnapshot);
-        this.material = Objects.requireNonNull(material, "material");
+        this.material = material;
         this.customItemId = customItemId;
     }
 
@@ -60,7 +60,6 @@ public final class ItemSignature {
     static ItemSignature ofNms(
             net.minecraft.world.item.ItemStack nmsStack, Material material, @Nullable String customItemId
     ) {
-        Objects.requireNonNull(nmsStack, "nmsStack");
         if (nmsStack.isEmpty()) throw new IllegalArgumentException("Cannot create ItemSignature from empty NMS ItemStack");
         return new ItemSignature(nmsStack.copyWithCount(1), material, customItemId);
     }
@@ -81,7 +80,8 @@ public final class ItemSignature {
 
     /** Materializes a fresh detached Bukkit {@link ItemStack} copy with the requested stack count. */
     public ItemStack toItemStack(int amount) {
-        return CraftItemStack.asBukkitCopy(nmsSnapshot.copyWithCount(Math.max(1, amount)));
+        if (amount < 1) throw new IllegalArgumentException("Item amount must be >= 1: " + amount);
+        return CraftItemStack.asBukkitCopy(nmsSnapshot.copyWithCount(amount));
     }
 
     /** Serializes this signature using Paper 26.3's native binary {@link ItemStack#serializeAsBytes()} codec. */

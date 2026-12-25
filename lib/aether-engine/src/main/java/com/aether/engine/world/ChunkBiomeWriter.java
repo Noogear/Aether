@@ -62,7 +62,6 @@ final class ChunkBiomeWriter {
         boolean changed = false;
         for (int secIdx = startSec; secIdx <= endSec; secIdx++) {
             LevelChunkSection section = sections[secIdx];
-            if (section == null) continue;
             PalettedContainerRO<Holder<Biome>> prev = section.getBiomes();
             if (prev.bitsPerEntry() == 0 && holder.equals(prev.get(0, 0, 0))) continue;
             int secQy0 = chunk.getSectionYFromSectionIndex(secIdx) << 2;
@@ -93,7 +92,7 @@ final class ChunkBiomeWriter {
         LevelChunkSection[] sections = chunk.getSections();
         PalettedContainerRO<Holder<Biome>>[] out = (PalettedContainerRO<Holder<Biome>>[]) new PalettedContainerRO<?>[sections.length];
         for (int i = 0; i < sections.length; i++) {
-            if (sections[i] != null) out[i] = sections[i].getBiomes().copy();
+            out[i] = sections[i].getBiomes().copy();
         }
         return out;
     }
@@ -105,12 +104,9 @@ final class ChunkBiomeWriter {
         TickThread.ensureTickThread(level, chunk.getPos().x(), chunk.getPos().z(),
                 "ChunkBiomeWriter#restoreBiomeContainers must run on owning region tick thread");
         LevelChunkSection[] sections = chunk.getSections();
-        int limit = Math.min(sections.length, saved.length);
-        for (int i = 0; i < limit; i++) {
+        for (int i = 0; i < sections.length; i++) {
             PalettedContainerRO<Holder<Biome>> container = saved[i];
-            LevelChunkSection section = sections[i];
-            if (section == null || container == null) continue;
-            section.fillBiomesFromNoise((lx, ly, lz) -> container.get(lx, ly, lz), 0, 0, 0);
+            sections[i].fillBiomesFromNoise((lx, ly, lz) -> container.get(lx, ly, lz), 0, 0, 0);
         }
         chunk.markUnsaved();
         if (packets != null) ChunkSectionWriter.broadcastBiomes(level, chunk, packets);
@@ -139,10 +135,8 @@ final class ChunkBiomeWriter {
         int minQy = level.getMinY() >> 2;
         BiomeCursor cursor = new BiomeCursor();
         for (int secIdx = 0; secIdx < sections.length; secIdx++) {
-            LevelChunkSection section = sections[secIdx];
-            if (section == null) continue;
             int base = ((chunk.getSectionYFromSectionIndex(secIdx) << 2) - minQy) << 4;
-            if (base >= 0 && base + 64 <= cells.length) restoreSection(section, cells, base, cursor);
+            restoreSection(sections[secIdx], cells, base, cursor);
         }
         chunk.markUnsaved();
         if (packets != null) ChunkSectionWriter.broadcastBiomes(level, chunk, packets);

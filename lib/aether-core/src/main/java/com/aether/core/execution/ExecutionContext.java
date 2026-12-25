@@ -68,6 +68,9 @@ public final class ExecutionContext {
     @SuppressWarnings("unchecked")
     public <T> @Nullable T get(ContextKey<T> key) {
         Objects.requireNonNull(key, "key");
+        if (key.slot >= slots.length) {
+            throw new IllegalArgumentException("ContextKey does not belong to schema: " + key.id);
+        }
         return (T) readSlot(key.slot);
     }
 
@@ -101,7 +104,10 @@ public final class ExecutionContext {
     }
 
     public boolean isCancelled() {
-        return cancelled || (parent != null && parent.isCancelled());
+        for (ExecutionContext cur = this; cur != null; cur = cur.parent) {
+            if (cur.cancelled) return true;
+        }
+        return false;
     }
 
     public void cancel() {
@@ -114,8 +120,15 @@ public final class ExecutionContext {
 
     public @Nullable Object getVar(String key) {
         Objects.requireNonNull(key, "key");
-        if (vars != null && vars.containsKey(key)) return vars.get(key);
-        return parent != null ? parent.getVar(key) : null;
+        return getVarTrusted(key);
+    }
+
+    private @Nullable Object getVarTrusted(String key) {
+        for (ExecutionContext cur = this; cur != null; cur = cur.parent) {
+            Map<String, Object> local = cur.vars;
+            if (local != null && local.containsKey(key)) return local.get(key);
+        }
+        return null;
     }
 
     public @Nullable String getVarString(String key) {
@@ -132,51 +145,59 @@ public final class ExecutionContext {
     public @Nullable String resolveParam(String key) {
         Objects.requireNonNull(key, "key");
         int dot = key.indexOf('.');
+        String qualifier = null;
+        String suffix = null;
+        boolean isVar = false;
+        ContextSchema.NamespaceBinding binding = null;
         if (dot > 0 && dot < key.length() - 1) {
-            String resolved = resolveNamespacedParam(key, dot);
-            if (resolved != null) return resolved;
+            String head = key.substring(0, dot);
+            suffix = key.substring(dot + 1);
+            int at = head.indexOf('@');
+            String ns = at > 0 ? head.substring(0, at) : head;
+            qualifier = (at > 0 && at + 1 < head.length()) ? head.substring(at + 1) : null;
+            isVar = "var".equals(ns);
+            binding = schema.binding(ns);
         }
-        if (fallbackParams != null) {
-            String resolved = fallbackParams.resolve(key);
-            if (resolved != null) return resolved;
-        }
-        return parent != null ? parent.resolveParam(key) : null;
+        return walkResolveParam(key, isVar, binding, suffix, qualifier);
     }
 
     @Nullable String resolveParam(CompiledText.ParamPart param) {
-        if (param.namespace != null && param.suffix != null) {
-            if (param.isVar) {
-                String local = getVarString(param.suffix);
-                if (local != null) return local;
+        ContextSchema.NamespaceBinding binding = param.namespace != null && param.suffix != null
+                ? param.resolveBinding(schema)
+                : null;
+        return walkResolveParam(param.key, param.isVar, binding, param.suffix, param.qualifier);
+    }
+
+    private @Nullable String walkResolveParam(
+            String key,
+            boolean isVar,
+            ContextSchema.@Nullable NamespaceBinding binding,
+            @Nullable String suffix,
+            @Nullable String qualifier
+    ) {
+        for (ExecutionContext cur = this; cur != null; cur = cur.parent) {
+            if (suffix != null) {
+                String resolved = cur.resolvePreparedParam(isVar, binding, suffix, qualifier);
+                if (resolved != null) return resolved;
             }
-            ContextSchema.NamespaceBinding binding = param.resolveBinding(schema);
-            if (binding != null) {
-                String resolved = resolveBinding(binding, param.suffix, param.qualifier);
+            if (cur.fallbackParams != null) {
+                String resolved = cur.fallbackParams.resolve(key);
                 if (resolved != null) return resolved;
             }
         }
-        if (fallbackParams != null) {
-            String resolved = fallbackParams.resolve(param.key);
-            if (resolved != null) return resolved;
-        }
-        return parent != null ? parent.resolveParam(param) : null;
+        return null;
     }
 
-    private @Nullable String resolveNamespacedParam(String key, int dot) {
-        String head = key.substring(0, dot);
-        String suffix = key.substring(dot + 1);
-        int at = head.indexOf('@');
-        String ns = at > 0 ? head.substring(0, at) : head;
-        String qualifier = (at > 0 && at + 1 < head.length()) ? head.substring(at + 1) : null;
-        return resolveSplitParam(ns, qualifier, suffix);
-    }
-
-    private @Nullable String resolveSplitParam(String ns, @Nullable String qualifier, String suffix) {
-        if ("var".equals(ns)) {
-            String local = getVarString(suffix);
-            if (local != null) return local;
+    private @Nullable String resolvePreparedParam(
+            boolean isVar,
+            ContextSchema.@Nullable NamespaceBinding binding,
+            String suffix,
+            @Nullable String qualifier
+    ) {
+        if (isVar) {
+            Object local = getVarTrusted(suffix);
+            if (local != null) return local.toString();
         }
-        ContextSchema.NamespaceBinding binding = schema.binding(ns);
         return binding != null ? resolveBinding(binding, suffix, qualifier) : null;
     }
 
@@ -200,7 +221,7 @@ public final class ExecutionContext {
 
     public boolean hasPermission(String node) {
         String trimmed = node.strip();
-        if (trimmed.isEmpty()) return true;
+        if (trimmed.isEmpty()) return false;
         Predicate<String> checker = activePermissions();
         return checker != null && checker.test(trimmed);
     }
@@ -210,11 +231,11 @@ public final class ExecutionContext {
     }
 
     private @Nullable Object readSlot(int idx) {
-        if (idx < slots.length) {
-            Object local = slots[idx];
+        for (ExecutionContext cur = this; cur != null; cur = cur.parent) {
+            Object local = cur.slots[idx];
             if (local != null) return local;
         }
-        return parent != null ? parent.readSlot(idx) : null;
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -222,18 +243,21 @@ public final class ExecutionContext {
             ContextSchema.NamespaceBinding binding, String suffix, @Nullable String qualifier
     ) {
         ChainResolver<Object> resolver = (ChainResolver<Object>) binding.resolver();
-        if (resolver == null) return null;
-        int idx = binding.slot();
-        Object target = idx < slots.length ? slots[idx] : null;
-        if (target == null && parent != null) target = parent.readSlot(idx);
+        Object target = readSlot(binding.slot());
         return target != null ? resolver.resolve(target, suffix, qualifier) : null;
     }
 
     private @Nullable PlaceholderResolver activePlaceholders() {
-        return placeholderResolver != null ? placeholderResolver : (parent != null ? parent.activePlaceholders() : null);
+        for (ExecutionContext cur = this; cur != null; cur = cur.parent) {
+            if (cur.placeholderResolver != null) return cur.placeholderResolver;
+        }
+        return null;
     }
 
     private @Nullable Predicate<String> activePermissions() {
-        return permissionChecker != null ? permissionChecker : (parent != null ? parent.activePermissions() : null);
+        for (ExecutionContext cur = this; cur != null; cur = cur.parent) {
+            if (cur.permissionChecker != null) return cur.permissionChecker;
+        }
+        return null;
     }
 }

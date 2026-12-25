@@ -87,10 +87,12 @@ public record EconomyConfig(
         }
         if (failed) return null;
         if (specs.isEmpty()) {
-            specs.add(new CurrencySpec(
-                    CurrencyId.COINS, "Coins", "⛁", 2,
-                    new CurrencySpec.Rules(10_000L, DEFAULT_MAX_BALANCE, true, true, 10_000, true)
-            ));
+            diag.error(rootNode.span(), "currencies", "At least one currency must be configured");
+            return null;
+        }
+        if (primaryCount == 0) {
+            diag.error(rootNode.span(), "currencies", "Exactly one currency must set vault-primary: true");
+            return null;
         }
         try {
             return new EconomyConfig(raw.database(), raw.threshold(), new CurrencyRegistry(specs));

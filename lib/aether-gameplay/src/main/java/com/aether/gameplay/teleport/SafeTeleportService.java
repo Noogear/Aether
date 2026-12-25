@@ -93,7 +93,7 @@ public final class SafeTeleportService {
         }
     }
 
-    private static final class TeleportState {
+    static final class TeleportState {
         final UUID playerId;
         final AtomicReference<@Nullable Warmup> warmup = new AtomicReference<>();
         final AtomicReference<@Nullable Registration> platformCountdown = new AtomicReference<>();
@@ -119,8 +119,8 @@ public final class SafeTeleportService {
     public SafeTeleportService(
             AetherScheduler scheduler, ManagedBlockService blocks, @Nullable HudArbitrator hud, SessionRegistry sessions
     ) {
-        this.scheduler = scheduler;
-        this.blocks = blocks;
+        this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+        this.blocks = Objects.requireNonNull(blocks, "blocks");
         this.hud = hud;
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.stateKey = sessions.keys().register("aether:teleport_state", null, this::detachState, false);
@@ -154,8 +154,16 @@ public final class SafeTeleportService {
     }
 
     public void protectFall(Player player) {
+        markFallProtected(player, sessions, stateKey);
+    }
+
+    static SessionKey<TeleportState> registerStateKey(SessionRegistry sessions, java.util.function.Consumer<TeleportState> onDetach) {
+        return sessions.keys().register("aether:teleport_state", null, onDetach, false);
+    }
+
+    static void markFallProtected(Player player, SessionRegistry sessions, SessionKey<TeleportState> key) {
         player.setFallDistance(0);
-        TeleportState state = stateOf(player.getUniqueId());
+        TeleportState state = stateOf(sessions, key, player.getUniqueId());
         if (state != null) state.landingUntilNanos = System.nanoTime() + 4_000_000_000L;
     }
 
@@ -180,7 +188,9 @@ public final class SafeTeleportService {
     }
 
     public CompletableFuture<@Nullable Location> find(Location target, Options options, Predicate<Location> allowed) {
-        return findHit(target, options, allowed).thenApply(hit -> hit == null ? null : hit.location());
+        Location anchor = target.clone();
+        anchor.checkFinite();
+        return findHit(anchor, options, allowed).thenApply(hit -> hit == null ? null : hit.location());
     }
 
     private CompletableFuture<Result> commitTeleport(
@@ -310,6 +320,12 @@ public final class SafeTeleportService {
     }
 
     private @Nullable TeleportState stateOf(UUID playerId) {
+        return stateOf(sessions, stateKey, playerId);
+    }
+
+    private static @Nullable TeleportState stateOf(
+            SessionRegistry sessions, SessionKey<TeleportState> stateKey, UUID playerId
+    ) {
         AetherSession session = sessions.findOrAttachSynthetic(playerId);
         if (session == null) return null;
         TeleportState existing = session.get(stateKey);
@@ -324,9 +340,7 @@ public final class SafeTeleportService {
         return Math.abs(now.getY() - start.getY()) > 0.2 || (dx * dx + dz * dz) > 0.04;
     }
 
-    private CompletableFuture<@Nullable SearchHit> findHit(Location target, Options options, Predicate<Location> allowed) {
-        Location anchor = target.clone();
-        anchor.checkFinite();
+    private CompletableFuture<@Nullable SearchHit> findHit(Location anchor, Options options, Predicate<Location> allowed) {
         World world = anchor.getWorld();
         int cx = anchor.getBlockX() >> 4, cz = anchor.getBlockZ() >> 4;
         int maxRing = (options.radius() + 15) / 16;

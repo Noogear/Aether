@@ -82,7 +82,6 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
     ) {
         double maxDistSq = radius * radius;
         chunkIndex.forEachRecordInRadius(worldId, cx, cz, radius, rec -> {
-            if (rec.disconnected) return;
             double distSq = rec.distanceSquared3D(cx, cy, cz);
             if (distSq <= maxDistSq) {
                 visitor.visit(rec.playerId, rec.player, rec.connection, distSq);
@@ -91,12 +90,12 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
     }
 
     @Override
-    public double resolveX(UUID playerId, @Nullable Player fallback) {
+    public double resolveX(UUID playerId, Player fallback) {
         return PlayerSpatialRecord.resolveX(recordOf(playerId), fallback);
     }
 
     @Override
-    public double resolveZ(UUID playerId, @Nullable Player fallback) {
+    public double resolveZ(UUID playerId, Player fallback) {
         return PlayerSpatialRecord.resolveZ(recordOf(playerId), fallback);
     }
 
@@ -106,7 +105,7 @@ final class SpatialTrackBridge implements SpatialTrackAccess {
     }
 
     @Override
-    public boolean hasSentChunk(UUID playerId, @Nullable Player player, UUID worldId, long chunkKey) {
+    public boolean hasSentChunk(UUID playerId, Player player, UUID worldId, long chunkKey) {
         PlayerSpatialRecord rec = recordOf(playerId);
         return rec != null && !rec.disconnected
                 ? rec.hasSentChunk(worldId, chunkKey)

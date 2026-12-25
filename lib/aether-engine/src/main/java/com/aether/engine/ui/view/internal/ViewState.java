@@ -18,6 +18,8 @@ import com.aether.engine.ui.view.core.ViewTemplate;
 import it.unimi.dsi.fastutil.chars.CharOpenHashSet;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -33,6 +35,8 @@ import java.util.function.LongSupplier;
  * {@link ViewExecutionContext} snapshots.
  */
 public final class ViewState {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ViewState.class);
 
     /** Coalesced dirty redraw scope accumulated between view render passes. */
     public enum DirtyLevel { NONE, SYMBOLS, FULL_RENDER, FULL_RELOAD }
@@ -79,6 +83,7 @@ public final class ViewState {
     }
 
     public Player viewer() { return viewer; }
+    public String menuId() { return spec.menuId(); }
     public ViewServices services() { return spec.services(); }
     public String activeLayoutId() { return activeLayoutId; }
     public int refreshCount() { return refreshCount; }
@@ -122,16 +127,31 @@ public final class ViewState {
         markDirty(DirtyLevel.FULL_RELOAD, null);
     }
 
-    public void toggleVar(String key) {
-        String next = "true".equalsIgnoreCase(vars.getOrDefault(key, "false")) ? "false" : "true";
+    public String toggleVar(String key) {
+        String raw = vars.get(key);
+        if (raw != null && !"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw)) {
+            LOGGER.warn("toggleVar '{}' in view '{}' saw non-boolean value '{}'", key, spec.menuId(), raw);
+        }
+        String next = "true".equalsIgnoreCase(raw) ? "false" : "true";
         setVar(key, next, false);
+        return next;
     }
 
-    public void incVar(String key, double delta, boolean integerStep, double min, double max) {
-        Double cur = ConditionExpr.parseFiniteDouble(vars.getOrDefault(key, "0").strip());
-        double next = Math.max(min, Math.min(max, (cur != null ? cur : 0.0D) + delta));
+    public String incVar(String key, double delta, boolean integerStep, double min, double max) {
+        String raw = vars.get(key);
+        double base = 0.0D;
+        if (raw != null) {
+            Double cur = ConditionExpr.parseFiniteDouble(raw.strip());
+            if (cur == null) {
+                LOGGER.warn("incVar '{}' in view '{}' aborted: non-numeric value '{}'", key, spec.menuId(), raw);
+                return raw;
+            }
+            base = cur;
+        }
+        double next = Math.max(min, Math.min(max, base + delta));
         String formatted = (integerStep && next == Math.rint(next)) ? String.valueOf((long) next) : String.valueOf(next);
         setVar(key, formatted, false);
+        return formatted;
     }
 
     public boolean switchLayout(String tabId) {
@@ -184,7 +204,7 @@ public final class ViewState {
 
     private ViewExecutionContext.Snapshot buildSnapshot() {
         ViewNavHub hub = spec.services().navHub();
-        int depth = hub != null ? Math.max(1, hub.depth(viewer.getUniqueId())) : 1;
+        int depth = hub != null ? hub.depth(viewer.getUniqueId()) : 1;
         ViewTemplate tpl = spec.template();
         MenuKind kind = spec.kindLookup() != null ? spec.kindLookup().apply(activeLayoutId) : null;
         ViewMeta meta = new ViewMeta(

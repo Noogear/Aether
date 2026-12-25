@@ -3,8 +3,6 @@ package com.aether.pets.api;
 import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -32,17 +30,7 @@ public record PetDefinition(
         public AppearanceSpec {
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(entityType, "entityType");
-            if (properties == null || properties.isEmpty()) {
-                properties = Map.of();
-            } else {
-                Map<String, Object> copy = new LinkedHashMap<>(properties.size());
-                properties.forEach((k, v) -> {
-                    if (k != null && v != null) {
-                        copy.put(k, v);
-                    }
-                });
-                properties = Collections.unmodifiableMap(copy);
-            }
+            properties = Map.copyOf(Objects.requireNonNull(properties, "properties"));
         }
     }
 
@@ -65,7 +53,7 @@ public record PetDefinition(
             @Nullable String defaultAction
     ) {
         public BehaviorSpec {
-            idleActions = idleActions == null || idleActions.isEmpty() ? List.of() : List.copyOf(idleActions);
+            idleActions = List.copyOf(Objects.requireNonNull(idleActions, "idleActions"));
         }
     }
 

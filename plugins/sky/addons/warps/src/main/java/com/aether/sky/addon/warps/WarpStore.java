@@ -17,7 +17,6 @@ import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -29,6 +28,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 final class WarpStore implements Listener, AutoCloseable {
     private static final int DIRTY_RECENT = 1;
@@ -47,12 +48,17 @@ final class WarpStore implements Listener, AutoCloseable {
     private static final String FIELDS = "id,island_id," + SPOT_COLUMNS
             + ",label,category,price,secret_hash,allow_ids,locked_until,promoted_until,revision,visits,created_at";
 
+    interface VisitSink extends AutoCloseable {
+        void enqueue(UUID id);
+        @Override void close();
+    }
+
     private final SkyService sky;
     private final SharedDatabaseRegistry.Handle db;
     private final String table, stars;
     private final KeyedCoalescer.SingleFlight<UUID> favorites = new KeyedCoalescer.SingleFlight<>();
-    private final @Nullable KeyedCoalescer<String> sortCoalescer;
-    private final @Nullable WriteBehindBatcher<UUID> visitBatcher;
+    private final Consumer<Runnable> sortScheduler;
+    private final VisitSink visitSink;
     final Map<UUID, Warp> entries = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> byIsland = new ConcurrentHashMap<>();
     private final Map<String, Set<UUID>> byLowerLabel = new ConcurrentHashMap<>();
@@ -63,9 +69,25 @@ final class WarpStore implements Listener, AutoCloseable {
     private volatile List<Warp> sortedPopular = List.of();
     private volatile List<Warp> sortedPrice = List.of();
 
-    WarpStore(@Nullable WarpsPlugin plugin, SkyService sky, SharedDatabaseRegistry.Handle db) {
+    static WarpStore create(WarpsPlugin plugin, SkyService sky, SharedDatabaseRegistry.Handle db) {
+        KeyedCoalescer<String> coalescer = plugin.scheduler().asyncCoalescer(250L, KeyedCoalescer.Mode.DEBOUNCE_TRAILING);
+        return new WarpStore(sky, db, task -> coalescer.submit("plaza", task), flusher -> {
+            WriteBehindBatcher<UUID> batcher = new WriteBehindBatcher<>(
+                    plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), 128, 16, flusher,
+                    ex -> plugin.getSLF4JLogger().error("Warp visit flush failed", ex));
+            plugin.scheduler().runAsyncRepeating(5000, 5000, batcher::flushIfPending);
+            return new VisitSink() {
+                @Override public void enqueue(UUID id) { batcher.enqueue(id); }
+                @Override public void close() { batcher.close(); }
+            };
+        });
+    }
+
+    WarpStore(SkyService sky, SharedDatabaseRegistry.Handle db,
+              Consumer<Runnable> sortScheduler, Function<Consumer<List<UUID>>, VisitSink> visitSinkFactory) {
         this.sky = sky;
         this.db = db;
+        this.sortScheduler = sortScheduler;
         table = db.table("sky_warps");
         stars = db.table("sky_warp_favorites");
         db.pool().migrate("sky_warps", List.of(new SchemaMigration(1, "Warp plaza", List.of(
@@ -78,20 +100,12 @@ final class WarpStore implements Listener, AutoCloseable {
                 "CREATE TABLE " + stars + "(player_id VARCHAR(36) NOT NULL,warp_id VARCHAR(36) NOT NULL,PRIMARY KEY(player_id,warp_id),"
                         + "FOREIGN KEY(warp_id) REFERENCES " + table + "(id) ON DELETE CASCADE)",
                 "CREATE INDEX " + stars + "_warp ON " + stars + "(warp_id)"))));
-        if (plugin != null) {
-            sortCoalescer = plugin.scheduler().asyncCoalescer(250L, KeyedCoalescer.Mode.DEBOUNCE_TRAILING);
-            visitBatcher = new WriteBehindBatcher<>(plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), 128, 16,
-                    this::flushVisits, ex -> plugin.getSLF4JLogger().error("Warp visit flush failed", ex));
-            plugin.scheduler().runAsyncRepeating(5000, 5000, visitBatcher::flushIfPending);
-        } else {
-            sortCoalescer = null;
-            visitBatcher = null;
-        }
+        this.visitSink = visitSinkFactory.apply(this::flushVisits);
     }
 
     private void scheduleSort(int mask) {
         sortDirty.getAndAccumulate(mask, (cur, add) -> cur | add);
-        if (sortCoalescer != null) sortCoalescer.submit("plaza", this::rebuildSorted);
+        sortScheduler.accept(this::rebuildSorted);
     }
 
     void rebuildSorted() {
@@ -277,7 +291,7 @@ final class WarpStore implements Listener, AutoCloseable {
 
     void recordVisit(UUID id) {
         entries.computeIfPresent(id, (key, w) -> w.visited());
-        if (visitBatcher != null) visitBatcher.enqueue(id);
+        visitSink.enqueue(id);
         scheduleSort(DIRTY_POPULAR);
     }
 
@@ -319,6 +333,6 @@ final class WarpStore implements Listener, AutoCloseable {
     }
 
     @Override public void close() {
-        if (visitBatcher != null) visitBatcher.close();
+        visitSink.close();
     }
 }

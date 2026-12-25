@@ -3,6 +3,7 @@ package com.aether.core.registry;
 import com.aether.core.kernel.ResourceScope;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.NoSuchElementException;
 
@@ -126,5 +127,30 @@ final class AetherRegistryAndHubTest {
             assertEquals(0, beta.size());
         }
         assertEquals("alive", external.find("keep"));
+    }
+
+    @Test
+    void registerFailsFastOnNullsBlankOwnerDeduplicatesAliasesAndSupportsCustomDefaultNamespace() {
+        AssetKey mcSound = AssetKey.tryParse("  UI.Button.Click ", "minecraft");
+        assertEquals(AssetKey.of("minecraft", "ui.button.click"), mcSound);
+        assertEquals(AssetKey.of("custom", "sfx/hit"), AssetKey.tryParse("Custom:Sfx/Hit", "minecraft"));
+        assertNull(AssetKey.tryParse(":missing_ns", "minecraft"));
+        assertNull(AssetKey.tryParse("missing_path:", "minecraft"));
+        assertNull(AssetKey.tryParse(null, "minecraft"));
+        assertThrows(IllegalArgumentException.class, () -> AssetKey.tryParse("ok", "bad ns"));
+
+        AetherRegistry<String> registry = AetherRegistry.create("validation");
+        registry.register("Alpha", "v1", "  MyMod ", 1, List.of("alpha", "a1", "A1", "a2"));
+        AetherRegistry.Entry<String> entry = registry.entries().getFirst();
+        assertEquals("mymod", entry.owner());
+        assertEquals(List.of(AssetKey.aether("a1"), AssetKey.aether("a2")), entry.aliases());
+        assertThrows(UnsupportedOperationException.class, () -> entry.aliases().add(AssetKey.aether("x")));
+
+        assertThrows(NullPointerException.class, () -> registry.register((AssetKey) null, "v"));
+        assertThrows(NullPointerException.class, () -> registry.register("k", null));
+        assertThrows(IllegalArgumentException.class, () -> registry.register("k", "v", "   ", 0, List.of()));
+        assertThrows(NullPointerException.class, () -> registry.register("k", "v", "mod", 0, null));
+        assertThrows(NullPointerException.class, () ->
+                registry.register("k", "v", "mod", 0, Collections.singletonList((String) null)));
     }
 }

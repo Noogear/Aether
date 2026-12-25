@@ -39,16 +39,15 @@ public final class MenuRefreshBus implements AutoCloseable {
 
     /** Subscribes an open {@link MenuSession} to all supplied topics, deferring coalesced refreshes onto its entity thread. */
     public Registration subscribe(MenuSession session, Set<Key> keys, Runnable onRefresh, AetherScheduler scheduler) {
+        Objects.requireNonNull(session, "session");
+        Objects.requireNonNull(keys, "keys");
+        Objects.requireNonNull(onRefresh, "onRefresh");
         Objects.requireNonNull(scheduler, "scheduler");
         return subscribeWithDispatch(session, keys, onRefresh,
                 task -> scheduler.deferOnEntity(session.viewer(), task, null));
     }
 
     Registration subscribeWithDispatch(MenuSession session, Set<Key> keys, Runnable onRefresh, Executor dispatch) {
-        Objects.requireNonNull(session, "session");
-        Objects.requireNonNull(keys, "keys");
-        Objects.requireNonNull(onRefresh, "onRefresh");
-        Objects.requireNonNull(dispatch, "dispatch");
         Subscription sub = new Subscription(keys, session, onRefresh, dispatch);
         for (Key topic : sub.keys) {
             topics.compute(topic, (key, existing) -> {

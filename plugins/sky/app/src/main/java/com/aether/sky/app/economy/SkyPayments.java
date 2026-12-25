@@ -74,7 +74,8 @@ public final class SkyPayments implements IslandModifierService {
         CurrencyId cur = override != null ? override : currency();
         var ledger = AetherServiceHub.find(EconomyLedgerService.class);
         CurrencySpec spec = ledger == null ? null : ledger.currencies().find(cur);
-        return MoneyMath128.parseMinor(input, spec != null ? spec.scale() : 2);
+        if (ledger == null || spec == null) throw new SkyProblem("errors.economy");
+        return MoneyMath128.parseMinor(input, spec.scale());
     }
 
     @Override
@@ -87,10 +88,7 @@ public final class SkyPayments implements IslandModifierService {
         long result = base;
         Provider[] snapshot = modifiers.valuesArray(Provider[]::new);
         for (Provider provider : snapshot) {
-            long delta = provider.bonus(id, key);
-            if (delta > 0L && result > Long.MAX_VALUE - delta) return Long.MAX_VALUE;
-            if (delta < 0L && result < Long.MIN_VALUE - delta) return Long.MIN_VALUE;
-            result += delta;
+            result = MoneyMath128.saturatingAdd(result, provider.bonus(id, key));
         }
         return result;
     }
@@ -136,6 +134,7 @@ public final class SkyPayments implements IslandModifierService {
                 : CompletableFuture.completedFuture(tx);
         return gate.thenComposeAsync(id -> {
             if (amount == 0L) return invokeWork(work);
+            if (schema == null) return CompletableFuture.failedFuture(new IllegalStateException("SkyPayments schema not attached"));
             UUID islandId = island == null ? null : island.id();
             return lane.supply(() -> charge(id, payer, islandId, cur, amount, reason))
                     .thenCompose(receipt -> invokeWork(work).exceptionallyCompose(failure -> refund(receipt, failure)));
@@ -145,8 +144,7 @@ public final class SkyPayments implements IslandModifierService {
     private static <T> CompletableFuture<T> invokeWork(Supplier<CompletableFuture<T>> work) {
         try {
             return work.get();
-        } catch (RuntimeException | Error ex) {
-            if (ex instanceof Error fatal) throw fatal;
+        } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(ex);
         }
     }
@@ -175,12 +173,8 @@ public final class SkyPayments implements IslandModifierService {
                 totalRefund = Math.addExact(totalRefund, back);
             }
         }
-        if (totalRefund == 0L) {
-            AccountId fallback = island != null && paid.postBalances().containsKey(AccountId.island(island))
-                    ? AccountId.island(island) : AccountId.player(payer);
-            if (fallback.type() == AccountId.Type.ISLAND) islandAmount = amount;
-            reversalLegs.add(new LedgerTransfer.Leg(fallback, cur, amount, true, maxBal));
-            totalRefund = amount;
+        if (totalRefund != amount) {
+            throw new IllegalStateException("Committed charge debit sum " + totalRefund + " != " + amount + " for tx " + id);
         }
         reversalLegs.add(new LedgerTransfer.Leg(AccountId.SYSTEM_SINK, cur, -totalRefund, false, Long.MAX_VALUE));
         UUID refundId = UUID.nameUUIDFromBytes(("sky-refund/" + id).getBytes(StandardCharsets.UTF_8));
@@ -218,8 +212,11 @@ public final class SkyPayments implements IslandModifierService {
 
     private void persistPendingRefund(Receipt receipt, String error) {
         SkySchema s = schema;
-        if (s == null) return;
         LedgerTransfer tx = receipt.reversal();
+        if (s == null) {
+            plugin.getSLF4JLogger().error("Schema not attached during refund persistence; tx={}, legs={}", tx.txId(), tx.legs());
+            throw new IllegalStateException("Schema not attached during refund persistence");
+        }
         String legsSpec = encodeLegs(tx.legs());
         String curCode = tx.legs().getFirst().currency().code();
         s.db.writeVoidAsync(session -> session.update(
@@ -242,13 +239,33 @@ public final class SkyPayments implements IslandModifierService {
                 "SELECT tx_id,refund_id,actor_uuid,currency_code,legs_spec,day_utc FROM " + s.pendingRefunds + " WHERE attempts < 20",
                 com.aether.core.db.SqlSession.ParamBinder.NONE,
                 r -> new String[]{r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5), r.getString(6)}));
-        for (String[] row : rows) retryOne(s, ledger, row);
+        for (String[] row : rows) {
+            try {
+                retryOne(s, ledger, row);
+            } catch (IllegalStateException | IllegalArgumentException ex) {
+                plugin.getSLF4JLogger().error("Corrupt pending refund row {}: {}", row[0], ex.getMessage(), ex);
+                recordRefundFailure(s, row[0], "corrupt_row: " + ex.getMessage());
+            }
+        }
+    }
+
+    private void recordRefundFailure(SkySchema s, String txId, String error) {
+        s.db.writeVoidAsync(session -> session.update(
+                "UPDATE " + s.pendingRefunds + " SET attempts=attempts+1,last_error=? WHERE tx_id=?",
+                p -> p.setString(1, error).setString(2, txId))).exceptionally(ex -> {
+            plugin.getSLF4JLogger().error("Failed to update refund attempt {}", txId, ex);
+            return null;
+        });
     }
 
     private void retryOne(SkySchema s, EconomyLedgerService ledger, String[] row) {
         CurrencyId cur = CurrencyId.of(row[3]);
         CurrencySpec spec = ledger.currencies().find(cur);
-        if (spec == null) return;
+        if (spec == null) {
+            plugin.getSLF4JLogger().error("Pending refund {} references unknown currency {}", row[0], cur.code());
+            recordRefundFailure(s, row[0], "unknown_currency");
+            return;
+        }
         List<LedgerTransfer.Leg> legs = decodeLegs(row[4], cur, spec.rules().maxBalanceMinor());
         UUID refundId = UUID.fromString(row[1]);
         UUID actor = UUID.fromString(row[2]);
@@ -264,12 +281,7 @@ public final class SkyPayments implements IslandModifierService {
                 return null;
             });
         } else {
-            s.db.writeVoidAsync(session -> session.update(
-                    "UPDATE " + s.pendingRefunds + " SET attempts=attempts+1,last_error=? WHERE tx_id=?",
-                    p -> p.setString(1, res.toString()).setString(2, row[0]))).exceptionally(ex -> {
-                plugin.getSLF4JLogger().error("Failed to update refund attempt {}", row[0], ex);
-                return null;
-            });
+            recordRefundFailure(s, row[0], res.toString());
         }
     }
 
@@ -283,10 +295,15 @@ public final class SkyPayments implements IslandModifierService {
     }
 
     private static List<LedgerTransfer.Leg> decodeLegs(String encoded, CurrencyId cur, long maxBal) {
+        if (encoded.isEmpty()) {
+            throw new IllegalStateException("Empty pending refund legs");
+        }
         List<LedgerTransfer.Leg> legs = new ArrayList<>();
         for (String part : encoded.split(";")) {
             String[] f = part.split(":", 3);
-            if (f.length != 3) continue;
+            if (f.length != 3) {
+                throw new IllegalStateException("Corrupt pending refund leg: " + part);
+            }
             AccountId.Type type = AccountId.Type.valueOf(f[0]);
             AccountId acct = new AccountId(type, f[1]);
             long delta = Long.parseLong(f[2]);
