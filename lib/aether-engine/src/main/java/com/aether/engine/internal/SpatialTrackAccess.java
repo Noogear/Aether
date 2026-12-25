@@ -29,6 +29,8 @@ public interface SpatialTrackAccess {
 
     double resolveX(UUID playerId, @Nullable Player fallback);
 
+    double resolveY(UUID playerId, @Nullable Player fallback);
+
     double resolveZ(UUID playerId, @Nullable Player fallback);
 
     @Nullable UUID worldIdOf(UUID playerId);

@@ -1,6 +1,8 @@
 package com.aether.gameplay.managedblock;
 
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.spatial.PackedPos;
+import com.aether.engine.world.chunk.AetherWorldManager;
 import org.bukkit.ExplosionResult;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -29,29 +31,24 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Verifies {@link ManagedBlockService}, {@link ManagedBlockListener}, and {@link TempBlockJournal}.
+ * Verifies {@link ManagedBlockService}, {@link ManagedBlockListener}, {@link AetherChunk} attachment
+ * lifecycle, and {@link TempBlockWal} crash recovery.
  */
 final class ManagedBlockServiceTest {
 
     @Test
-    void managedBlockServiceProtectsBlocksHandlesTempOverlapAndWritesRecoveryJournal(@TempDir Path tempDir) {
+    void managedBlockServiceUsesAetherChunkRetiresEmptyAndWritesWal(@TempDir Path tempDir) {
         UUID worldId = UUID.randomUUID();
         AtomicReference<BlockData> stateHolder = new AtomicReference<>(stubBlockData("minecraft:stone"));
         AtomicReference<Block> stoneRef = new AtomicReference<>();
-        World world = (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "getUID" -> worldId;
-                    case "getName" -> "world";
-                    case "getBlockAt" -> stoneRef.get();
-                    case "equals" -> proxy == args[0];
-                    case "hashCode" -> worldId.hashCode();
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
+        World world = stubWorld(worldId, "world", stoneRef);
         Player player = stubPlayer(UUID.randomUUID(), world);
-        Path journal = tempDir.resolve("temp-blocks.bin");
+        Path walFile = tempDir.resolve("temp-blocks.wal");
         Plugin plugin = stubPlugin();
 
         Block stoneBlock = stubBlock(world, 10, 64, 20, Material.STONE, stateHolder, false);
@@ -60,19 +57,20 @@ final class ManagedBlockServiceTest {
         Block chestBlock = stubBlock(world, 12, 64, 20, Material.CHEST, new AtomicReference<>(stubBlockData("minecraft:chest")), true);
 
         List<Runnable> scheduledExpiries = new ArrayList<>();
-        ManagedBlockService.ChunkDispatch stubDispatch = new ManagedBlockService.ChunkDispatch() {
-            @Override public void runAtBlock(World w, int bx, int bz, Runnable task) { task.run(); }
-            @Override public ResourceScope.Registration runAtChunkDelayed(World w, int cx, int cz, long d, Runnable task) {
-                scheduledExpiries.add(task);
-                return () -> scheduledExpiries.remove(task);
-            }
-        };
+        ManagedBlockService.ChunkDispatch stubDispatch = stubDispatch(scheduledExpiries);
 
-        try (ManagedBlockService service = new ManagedBlockService(
-                plugin, stubDispatch, null, journal, ManagedBlockServiceTest::stubBlockData
-        )) {
+        try (AetherWorldManager worlds = AetherWorldManager.forStandalone();
+             ManagedBlockService service = new ManagedBlockService(
+                     plugin, stubDispatch, worlds, null, walFile, ManagedBlockServiceTest::stubBlockData
+             )) {
             var reg = service.protect("chests", world, 10, 64, 20, (p, b) -> false);
             assertTrue(service.isProtected(worldId, 10, 64, 20));
+            assertNotNull(worlds.findChunkAtBlock(worldId, 10, 20));
+
+            // Protection survives chunk unload because bucket key is persistent
+            worlds.onChunkUnload(worldId, PackedPos.packChunk(10 >> 4, 20 >> 4));
+            assertTrue(service.isProtected(worldId, 10, 64, 20));
+
             ManagedBlockListener listener = new ManagedBlockListener(service);
             BlockBreakEvent breakEv = new BlockBreakEvent(stoneBlock, player);
             listener.onBlockBreak(breakEv);
@@ -85,6 +83,7 @@ final class ManagedBlockServiceTest {
 
             reg.close();
             assertEquals(0, service.managedCount());
+            assertNull(worlds.findChunkAtBlock(worldId, 10, 20));
 
             assertEquals(0L, service.placeTemporary(bedrockBlock, stubBlockData("minecraft:ice"), 0L));
             assertEquals(0L, service.placeTemporary(chestBlock, stubBlockData("minecraft:ice"), 0L));
@@ -99,7 +98,7 @@ final class ManagedBlockServiceTest {
             assertEquals("minecraft:packed_ice", stateHolder.get().getAsString());
             assertEquals(1, scheduledExpiries.size());
 
-            List<TempBlockJournal.SavedBlock> saved = TempBlockJournal.read(journal);
+            List<TempBlockWal.SavedBlock> saved = TempBlockWal.replay(walFile);
             assertEquals(1, saved.size());
             assertEquals("minecraft:stone", saved.getFirst().blockData());
 
@@ -109,67 +108,87 @@ final class ManagedBlockServiceTest {
             assertEquals("minecraft:stone", stateHolder.get().getAsString());
             assertEquals(0, service.temporaryCount());
         }
+    }
 
-        stateHolder.set(stubBlockData("minecraft:ice"));
-        TempBlockJournal.write(journal, List.of(
-                new TempBlockJournal.SavedBlock(worldId, 10, 64, 20, "minecraft:stone")
-        ));
-        try (ManagedBlockService recovered = new ManagedBlockService(
-                plugin, stubDispatch, null, journal, ManagedBlockServiceTest::stubBlockData
-        )) {
-            assertEquals(0, recovered.recoverFromDisk());
-            assertEquals(1, recovered.pendingRecoveryCount());
-            assertTrue(Files.exists(journal));
-            assertEquals("minecraft:ice", stateHolder.get().getAsString());
+    @Test
+    void multiWorldWalRecoveryPreservesPendingWorldsAcrossPartialRestarts(@TempDir Path tempDir) {
+        UUID worldId = UUID.randomUUID();
+        UUID otherWorldId = UUID.randomUUID();
+        AtomicReference<BlockData> stateHolder = new AtomicReference<>(stubBlockData("minecraft:ice"));
+        AtomicReference<BlockData> otherState = new AtomicReference<>(stubBlockData("minecraft:glass"));
+        AtomicReference<Block> stoneRef = new AtomicReference<>();
+        AtomicReference<Block> otherRef = new AtomicReference<>();
+        World world = stubWorld(worldId, "world", stoneRef);
+        World otherWorld = stubWorld(otherWorldId, "world_nether", otherRef);
+        Block stoneBlock = stubBlock(world, 10, 64, 20, Material.STONE, stateHolder, false);
+        stoneRef.set(stoneBlock);
+        otherRef.set(stubBlock(otherWorld, 5, 60, 5, Material.NETHERRACK, otherState, false));
+        Path walFile = tempDir.resolve("temp-blocks.wal");
+        Plugin plugin = stubPlugin();
+        ManagedBlockService.ChunkDispatch stubDispatch = stubDispatch(new ArrayList<>());
 
-            assertEquals(1, recovered.recoverWorld(world));
-            assertEquals(0, recovered.pendingRecoveryCount());
-            assertEquals("minecraft:stone", stateHolder.get().getAsString());
-            assertFalse(Files.exists(journal));
+        try (TempBlockWal seed = new TempBlockWal(walFile)) {
+            seed.compact(List.of(
+                    new TempBlockWal.SavedBlock(worldId, PackedPos.packBlock(10, 64, 20), "minecraft:stone"),
+                    new TempBlockWal.SavedBlock(otherWorldId, PackedPos.packBlock(5, 60, 5), "minecraft:netherrack")
+            ));
         }
 
-        // Multi-world partial recovery: placing new temp block and closing must preserve unrecovered worlds on disk
-        UUID otherWorldId = UUID.randomUUID();
-        AtomicReference<BlockData> otherState = new AtomicReference<>(stubBlockData("minecraft:glass"));
-        AtomicReference<Block> otherRef = new AtomicReference<>();
-        World otherWorld = (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "getUID" -> otherWorldId;
-                    case "getName" -> "world_nether";
-                    case "getBlockAt" -> otherRef.get();
-                    case "equals" -> proxy == args[0];
-                    case "hashCode" -> otherWorldId.hashCode();
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
-        otherRef.set(stubBlock(otherWorld, 5, 60, 5, Material.NETHERRACK, otherState, false));
-        stateHolder.set(stubBlockData("minecraft:ice"));
-        TempBlockJournal.write(journal, List.of(
-                new TempBlockJournal.SavedBlock(worldId, 10, 64, 20, "minecraft:stone"),
-                new TempBlockJournal.SavedBlock(otherWorldId, 5, 60, 5, "minecraft:netherrack")
-        ));
-        try (ManagedBlockService partial = new ManagedBlockService(
-                plugin, stubDispatch, null, journal, ManagedBlockServiceTest::stubBlockData
-        )) {
+        try (AetherWorldManager worlds = AetherWorldManager.forStandalone();
+             ManagedBlockService partial = new ManagedBlockService(
+                     plugin, stubDispatch, worlds, null, walFile, ManagedBlockServiceTest::stubBlockData
+             )) {
             assertEquals(0, partial.recoverFromDisk());
             assertEquals(2, partial.pendingRecoveryCount());
+            assertTrue(Files.exists(walFile));
+
             ManagedBlockListener listener = new ManagedBlockListener(partial);
             listener.onWorldLoad(new WorldLoadEvent(world));
             assertEquals(1, partial.pendingRecoveryCount());
             assertEquals("minecraft:stone", stateHolder.get().getAsString());
-            // Placing a new temp block while otherWorldId is still pending must keep both in journal
+
             partial.placeTemporary(stoneBlock, stubBlockData("minecraft:ice"), 0L);
-            assertEquals(2, TempBlockJournal.read(journal).size());
+            assertEquals(2, TempBlockWal.replay(walFile).size());
         }
-        // Closing kept unrecovered world + unloaded temp block safely persisted on disk
-        List<TempBlockJournal.SavedBlock> afterClose = TempBlockJournal.read(journal);
+
+        List<TempBlockWal.SavedBlock> afterClose = TempBlockWal.replay(walFile);
         assertTrue(afterClose.stream().anyMatch(b -> b.worldId().equals(otherWorldId)));
-        try (ManagedBlockService finalRecovery = new ManagedBlockService(
-                plugin, stubDispatch, null, journal, ManagedBlockServiceTest::stubBlockData
-        )) {
+
+        try (AetherWorldManager worlds = AetherWorldManager.forStandalone();
+             ManagedBlockService finalRecovery = new ManagedBlockService(
+                     plugin, stubDispatch, worlds, null, walFile, ManagedBlockServiceTest::stubBlockData
+             )) {
             finalRecovery.recoverFromDisk();
-            new ManagedBlockListener(finalRecovery).onWorldLoad(new WorldLoadEvent(otherWorld));
+            ManagedBlockListener listener = new ManagedBlockListener(finalRecovery);
+            listener.onWorldLoad(new WorldLoadEvent(otherWorld));
             assertEquals("minecraft:netherrack", otherState.get().getAsString());
+            assertEquals(1, finalRecovery.pendingRecoveryCount());
+            listener.onWorldLoad(new WorldLoadEvent(world));
+            assertEquals(0, finalRecovery.pendingRecoveryCount());
+            assertFalse(Files.exists(walFile));
         }
+    }
+
+    private static ManagedBlockService.ChunkDispatch stubDispatch(List<Runnable> scheduledExpiries) {
+        return new ManagedBlockService.ChunkDispatch() {
+            @Override public void runAtBlock(World w, int bx, int bz, Runnable task) { task.run(); }
+            @Override public ResourceScope.Registration runAtChunkDelayed(World w, int cx, int cz, long d, Runnable task) {
+                scheduledExpiries.add(task);
+                return () -> scheduledExpiries.remove(task);
+            }
+        };
+    }
+
+    private static World stubWorld(UUID worldId, String name, AtomicReference<Block> blockRef) {
+        return (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getUID" -> worldId;
+                    case "getName" -> name;
+                    case "getBlockAt" -> blockRef.get();
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> worldId.hashCode();
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
     }
 
     private static Player stubPlayer(UUID uid, World world) {

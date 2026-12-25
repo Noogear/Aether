@@ -56,6 +56,21 @@ public interface SceneHandle extends AutoCloseable {
     void updateNode(int index, SceneSpec nextSpec);
 
     /**
+     * Morphs the scene's node list in place via three-tier entity ID reuse, dispatching removals,
+     * metadata diffs, and newly spawned nodes in one atomic packet batch.
+     */
+    void morphNodes(List<SceneSpec> nextNodes);
+
+    /** Morphs the scene's node list in place using explicit semantic keys for deterministic reuse. */
+    void morphKeyedNodes(List<SceneNodeMorpher.KeyedSpec> nextNodes);
+
+    /** Returns the viewer culling policy active for this scene. */
+    CullingPolicy cullingPolicy();
+
+    /** Updates the viewer culling policy and immediately reconciles nearby viewers. */
+    void setCullingPolicy(CullingPolicy policy);
+
+    /**
      * Atomically applies a node update and dispatches one or more {@link SceneAction} pulses in a single
      * {@code ClientboundBundlePacket} frame (eliminates cross-frame tearing between pose/equipment change and action).
      */

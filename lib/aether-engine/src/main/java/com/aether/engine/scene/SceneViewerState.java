@@ -33,6 +33,7 @@ final class SceneViewerState {
     private final ConcurrentHashMap<UUID, ManagedScene.ViewerEntry> viewers = new ConcurrentHashMap<>(8);
 
     private volatile @Nullable Predicate<Player> visibilityFilter;
+    private volatile CullingPolicy cullingPolicy = CullingPolicy.DISTANCE_ONLY;
     private double lastSyncX;
     private double lastSyncZ;
     private long lastSyncTopology = Long.MIN_VALUE;
@@ -137,12 +138,34 @@ final class SceneViewerState {
         this.visibilityFilter = filter;
     }
 
+    CullingPolicy cullingPolicy() {
+        return cullingPolicy;
+    }
+
+    void setCullingPolicy(CullingPolicy policy) {
+        this.cullingPolicy = java.util.Objects.requireNonNull(policy, "policy");
+    }
+
     boolean canSeeAt(boolean alive, double sceneX, double sceneZ, Player player, double px, double pz) {
-        return checkEligibility(alive, sceneX, sceneZ, player, px, pz, viewRadiusSq);
+        return checkEligibility(alive, sceneX, 0.0, sceneZ, player, px, Double.NaN, pz, viewRadiusSq, null, null);
     }
 
     boolean canRetainAt(boolean alive, double sceneX, double sceneZ, Player player, double px, double pz) {
-        return checkEligibility(alive, sceneX, sceneZ, player, px, pz, exitRadiusSq);
+        return checkEligibility(alive, sceneX, 0.0, sceneZ, player, px, Double.NaN, pz, exitRadiusSq, null, null);
+    }
+
+    boolean canSeeAt(
+            boolean alive, double sx, double sy, double sz, Player player,
+            double px, double py, double pz, org.bukkit.World world, SceneOcclusionCulling culling
+    ) {
+        return checkEligibility(alive, sx, sy, sz, player, px, py, pz, viewRadiusSq, world, culling);
+    }
+
+    boolean canRetainAt(
+            boolean alive, double sx, double sy, double sz, Player player,
+            double px, double py, double pz, org.bukkit.World world, SceneOcclusionCulling culling
+    ) {
+        return checkEligibility(alive, sx, sy, sz, player, px, py, pz, exitRadiusSq, world, culling);
     }
 
     void markSynced(double sceneX, double sceneZ, long topology) {
@@ -159,14 +182,23 @@ final class SceneViewerState {
     }
 
     private boolean checkEligibility(
-            boolean alive, double sceneX, double sceneZ, Player player, double px, double pz, double maxDistSq
+            boolean alive, double sx, double sy, double sz, Player player,
+            double px, double py, double pz, double maxDistSq,
+            org.bukkit.@Nullable World world, @Nullable SceneOcclusionCulling culling
     ) {
         if (!alive || !player.isOnline()) return false;
-        double dx = px - sceneX;
-        double dz = pz - sceneZ;
-        if (dx * dx + dz * dz > maxDistSq) return false;
+        CullingPolicy policy = this.cullingPolicy;
+        if (policy != CullingPolicy.NONE) {
+            double dx = px - sx;
+            double dz = pz - sz;
+            if (dx * dx + dz * dz > maxDistSq) return false;
+        }
         Predicate<Player> filter = this.visibilityFilter;
-        return filter == null || filter.test(player);
+        if (filter != null && !filter.test(player)) return false;
+        if (policy == CullingPolicy.OCCLUSION_DDA && world != null && culling != null && !Double.isNaN(py)) {
+            return !culling.isOccluded(world, px, py + SceneOcclusionCulling.PLAYER_EYE_HEIGHT, pz, sx, sy, sz);
+        }
+        return true;
     }
 
     java.util.Set<UUID> ids() { return java.util.Set.copyOf(viewers.keySet()); }

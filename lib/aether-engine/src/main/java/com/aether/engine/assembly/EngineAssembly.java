@@ -23,6 +23,7 @@ import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.world.BorderService;
 import com.aether.engine.world.ChunkTemplateImporters;
 import com.aether.engine.world.WorldEditEngine;
+import com.aether.engine.world.chunk.AetherWorldManager;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 
@@ -39,6 +40,7 @@ public final class EngineAssembly {
             PacketTransport transport,
             PlayerSpatialService spatial,
             SceneEngine scenes,
+            AetherWorldManager worlds,
             HudArbitrator hud,
             ViewNavHub navHub,
             SkinService skins
@@ -62,12 +64,13 @@ public final class EngineAssembly {
         PlayerSpatialService spatial = ctx.scope().own(new PlayerSpatialService(pipeline));
         ctx.register(PlayerSpatialService.class, spatial);
         SceneEngine scenes = installSceneAndWorld(hostPlugin, ctx, loops, scheduler, io, pipeline, transport, spatial);
+        AetherWorldManager worlds = ctx.get(AetherWorldManager.class);
         HudArbitrator hud = installUiAndItems(hostPlugin, ctx, registryHub, scheduler, sessions);
         ViewNavHub navHub = ctx.get(ViewNavHub.class);
         SkinService skins = installTextAndSkins(ctx, sessions, io);
         sessions.attachOnlinePlayers(Bukkit.getOnlinePlayers());
         spatial.attachPlayers(Bukkit.getOnlinePlayers());
-        return new Bundle(sessions, pipeline, transport, spatial, scenes, hud, navHub, skins);
+        return new Bundle(sessions, pipeline, transport, spatial, scenes, worlds, hud, navHub, skins);
     }
 
     private static SessionRegistry installSessions(Plugin hostPlugin, ComponentContext ctx) {
@@ -94,6 +97,10 @@ public final class EngineAssembly {
         SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, pipeline, spatial));
         ctx.scope().own(scenes.registerEvents(hostPlugin));
         ctx.register(SceneEngine.class, scenes);
+        AetherWorldManager worlds = ctx.scope().own(new AetherWorldManager());
+        ctx.scope().own(worlds.registerEvents(hostPlugin));
+        worlds.attachLoadedWorlds(Bukkit.getWorlds());
+        ctx.register(AetherWorldManager.class, worlds);
         ctx.register(SceneOverlayKit.class, new SceneOverlayKit(scenes, loops, spatial));
         ctx.register(ParticleFx.class, new ParticleFx(transport, spatial));
         WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler, transport));

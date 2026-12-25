@@ -127,7 +127,7 @@ public final class AetherHostPlugin extends AetherPlugin {
             ctx.register(CombatProtectionService.class, ctx.scope().own(new CombatProtectionService(protection, registryHub)));
             ctx.register(RegionQuotaService.class, ctx.scope().own(new RegionQuotaService(registryHub)));
             ManagedBlockService managedBlocks = ctx.scope().own(new ManagedBlockService(
-                    AetherHostPlugin.this, scheduler(), io, getDataPath().resolve("temp-blocks.bin")
+                    AetherHostPlugin.this, scheduler(), engine.worlds(), io, getDataPath().resolve("temp-blocks.wal")
             ));
             managedBlocks.recoverFromDisk();
             ctx.register(ManagedBlockService.class, managedBlocks);

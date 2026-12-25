@@ -8,6 +8,9 @@ import com.aether.core.registry.AssetKey;
 import com.aether.core.registry.Holder;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistryKey;
+import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.TextParams;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
@@ -26,7 +29,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Pure, plugin-agnostic central registry for {@link CustomItemProvider}s and shared named
  * {@link ItemSpec}s backed by {@link AetherRegistry}. Short-circuits plain vanilla stacks
- * via NMS empty component patches and tracks a monotonic {@link #epoch()} for prototype caching.
+ * via NMS empty component patches and exposes rebindable {@link Holder.Reference} handles
+ * for named specs.
  */
 @ThreadSafe
 public final class ItemRegistry implements AutoCloseable {
@@ -89,14 +93,39 @@ public final class ItemRegistry implements AutoCloseable {
 
     public @Nullable ItemSpec findSpec(@Nullable String id) { return specs.find(id); }
 
+    /** Returns or allocates a stable rebindable {@link Holder.Reference} for {@code id}. */
+    public Holder.Reference<ItemSpec> specHolder(String id) { return specs.holder(id); }
+
+    /** Returns or allocates a stable rebindable {@link Holder.Reference} for {@code key}. */
+    public Holder.Reference<ItemSpec> specHolder(AssetKey key) { return specs.holder(key); }
+
     /** Returns a bound rebindable {@link Holder.Reference} for {@code id}, or {@code null} if absent. */
     public Holder.@Nullable Reference<ItemSpec> findSpecHolder(@Nullable String id) { return specs.findHolder(id); }
+
+    /** Returns a bound rebindable {@link Holder.Reference} for {@code key}, or {@code null} if absent. */
+    public Holder.@Nullable Reference<ItemSpec> findSpecHolder(@Nullable AssetKey key) { return specs.findHolder(key); }
+
+    /** Builds a stack directly from a {@link Holder} without string parsing or map lookup. */
+    public @Nullable ItemStack buildSpec(Holder<ItemSpec> holder, @Nullable Player viewer) {
+        return ItemSpec.build(holder, this, null, viewer, null);
+    }
+
+    /** Builds a stack directly from a {@link Holder} with optional placeholder and parameter context. */
+    public @Nullable ItemStack buildSpec(
+            Holder<ItemSpec> holder, @Nullable PlaceholderService placeholders,
+            @Nullable Player viewer, @Nullable TextParams params, TagResolver... resolvers
+    ) {
+        return ItemSpec.build(holder, this, placeholders, viewer, params, resolvers);
+    }
 
     public int unregisterOwner(String owner) {
         int removed = providers.unregisterOwner(owner) + specs.unregisterOwner(owner);
         if (removed > 0) changed();
         return removed;
     }
+
+    /** Monotonic invalidation revision across external providers only (excludes named specs). */
+    public long providerEpoch() { return providers.epoch() + externalEpoch.get(); }
 
     /** Monotonic invalidation revision across providers, shared specs, and external reloads. */
     public long epoch() { return providers.epoch() + specs.epoch() + externalEpoch.get(); }
@@ -254,8 +283,8 @@ public final class ItemRegistry implements AutoCloseable {
 
         @Override
         public @Nullable ItemStack buildItem(String localId, @Nullable Player viewer) {
-            ItemSpec spec = specs.find(localId);
-            return spec != null ? spec.build(ItemRegistry.this, null, viewer, null) : null;
+            Holder.Reference<ItemSpec> ref = specs.findHolder(localId);
+            return ref != null ? ItemSpec.build(ref, ItemRegistry.this, null, viewer, null) : null;
         }
 
         @Override public @Nullable String identifyItem(ItemStack stack) { return null; }

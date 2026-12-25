@@ -179,9 +179,9 @@ final class SceneTracker implements PlayerPacketObserver {
         Player player = spatial.playerOf(playerId);
         Connection conn = spatial.connectionOf(playerId);
         if (player == null || !delivery.isReady(player, conn)) return;
-        double px = spatial.resolveX(playerId, player), pz = spatial.resolveZ(playerId, player);
+        double px = spatial.resolveX(playerId, player), py = spatial.resolveY(playerId, player), pz = spatial.resolveZ(playerId, player);
         if (Double.isNaN(px) || Double.isNaN(pz)) return;
-        SceneViewerState.ClaimBatch batch = collectFromBucket(scenes, playerId, state, player, conn, px, pz, null);
+        SceneViewerState.ClaimBatch batch = collectFromBucket(scenes, playerId, state, player, conn, px, py, pz, null);
         if (batch != null) flushClaimedBatch(playerId, state, player, conn, batch);
     }
 
@@ -207,21 +207,21 @@ final class SceneTracker implements PlayerPacketObserver {
         UUID worldId = spatial.worldIdOf(playerId);
         Player player = spatial.playerOf(playerId);
         if (worldId == null || player == null) return;
-        double px = spatial.resolveX(playerId, player), pz = spatial.resolveZ(playerId, player);
+        double px = spatial.resolveX(playerId, player), py = spatial.resolveY(playerId, player), pz = spatial.resolveZ(playerId, player);
         if (Double.isNaN(px) || Double.isNaN(pz)) return;
         Connection conn = spatial.connectionOf(playerId);
         boolean ready = delivery.isReady(player, conn);
-        evictOutOfRangeScenes(playerId, state, player, conn, worldId, px, pz, ready);
-        if (ready) scanNearbyChunks(playerId, state, player, conn, worldId, px, pz);
+        evictOutOfRangeScenes(playerId, state, player, conn, worldId, px, py, pz, ready);
+        if (ready) scanNearbyChunks(playerId, state, player, conn, worldId, px, py, pz);
     }
 
     private void evictOutOfRangeScenes(
             UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
-            UUID worldId, double px, double pz, boolean sendPackets
+            UUID worldId, double px, double py, double pz, boolean sendPackets
     ) {
         IntArrayList removeIds = null;
         for (ManagedScene scene : state.visibleScenes.keySet()) {
-            if (isRetainedScene(scene, playerId, player, worldId, px, pz)) continue;
+            if (isRetainedScene(scene, playerId, player, worldId, px, py, pz)) continue;
             if (dispatchCrossShard(scene, playerId, state, false)) continue;
             if (state.detach(playerId, scene) && sendPackets) {
                 if (removeIds == null) removeIds = new IntArrayList(4);
@@ -231,15 +231,15 @@ final class SceneTracker implements PlayerPacketObserver {
         if (removeIds != null && !removeIds.isEmpty()) delivery.sendSingle(player, conn, new ClientboundRemoveEntitiesPacket(removeIds));
     }
 
-    private boolean isRetainedScene(ManagedScene scene, UUID playerId, Player player, UUID worldId, double px, double pz) {
+    private boolean isRetainedScene(ManagedScene scene, UUID playerId, Player player, UUID worldId, double px, double py, double pz) {
         return scene.isAlive() && worldId.equals(scene.worldId())
                 && spatial.hasSentChunk(playerId, player, worldId, scene.chunkKey())
-                && scene.canRetainViewerAt(player, px, pz);
+                && scene.canRetainViewerAt(player, px, py, pz);
     }
 
     private void scanNearbyChunks(
             UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
-            UUID worldId, double px, double pz
+            UUID worldId, double px, double py, double pz
     ) {
         ChunkBucketGrid.WorldBuckets<ManagedScene> world = grid.world(worldId);
         if (world == null || world.isEmpty()) return;
@@ -251,22 +251,22 @@ final class SceneTracker implements PlayerPacketObserver {
                 long chunkKey = PackedPos.packChunk(centerCx + dx, centerCz + dz);
                 Set<ManagedScene> scenes = world.get(chunkKey);
                 if (scenes != null && spatial.hasSentChunk(playerId, player, worldId, chunkKey)) {
-                    batch = collectFromBucket(scenes, playerId, state, player, conn, px, pz, batch);
+                    batch = collectFromBucket(scenes, playerId, state, player, conn, px, py, pz, batch);
                 }
             }
         }
-        batch = collectLongRangeOutliers(worldId, playerId, state, player, conn, px, pz, batch);
+        batch = collectLongRangeOutliers(worldId, playerId, state, player, conn, px, py, pz, batch);
         if (batch != null) flushClaimedBatch(playerId, state, player, conn, batch);
     }
 
     private SceneViewerState.@Nullable ClaimBatch collectLongRangeOutliers(
             UUID worldId, UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
-            double px, double pz, SceneViewerState.@Nullable ClaimBatch batch
+            double px, double py, double pz, SceneViewerState.@Nullable ClaimBatch batch
     ) {
         Set<ManagedScene> outliers = longRangeScenes.get(worldId);
         if (outliers == null || outliers.isEmpty()) return batch;
         for (ManagedScene scene : outliers) {
-            if (!isClaimableOutlier(scene, worldId, playerId, player, px, pz)) continue;
+            if (!isClaimableOutlier(scene, worldId, playerId, player, px, py, pz)) continue;
             if (dispatchCrossShard(scene, playerId, state, false)) continue;
             if (batch == null) batch = new SceneViewerState.ClaimBatch();
             batch.claimLocal(scene, playerId, state.visibleScenes, player, conn);
@@ -275,19 +275,19 @@ final class SceneTracker implements PlayerPacketObserver {
     }
 
     private boolean isClaimableOutlier(
-            ManagedScene scene, UUID worldId, UUID playerId, Player player, double px, double pz
+            ManagedScene scene, UUID worldId, UUID playerId, Player player, double px, double py, double pz
     ) {
         return spatial.hasSentChunk(playerId, player, worldId, scene.chunkKey())
                 && !scene.viewers().contains(playerId)
-                && scene.canSeeAt(player, px, pz);
+                && scene.canSeeAt(player, px, py, pz);
     }
 
     private SceneViewerState.@Nullable ClaimBatch collectFromBucket(
             Set<ManagedScene> scenes, UUID playerId, ViewerVisibility state, Player player, @Nullable Connection conn,
-            double px, double pz, SceneViewerState.@Nullable ClaimBatch batch
+            double px, double py, double pz, SceneViewerState.@Nullable ClaimBatch batch
     ) {
         for (ManagedScene scene : scenes) {
-            if (scene.viewers().contains(playerId) || !scene.canSeeAt(player, px, pz)) continue;
+            if (scene.viewers().contains(playerId) || !scene.canSeeAt(player, px, py, pz)) continue;
             if (dispatchCrossShard(scene, playerId, state, false)) continue;
             if (batch == null) batch = new SceneViewerState.ClaimBatch();
             batch.claimLocal(scene, playerId, state.visibleScenes, player, conn);
@@ -322,13 +322,13 @@ final class SceneTracker implements PlayerPacketObserver {
         Player player = spatial.playerOf(id);
         UUID world = spatial.worldIdOf(id);
         if (player == null || world == null) return;
-        double x = spatial.resolveX(id, player), z = spatial.resolveZ(id, player);
+        double x = spatial.resolveX(id, player), y = spatial.resolveY(id, player), z = spatial.resolveZ(id, player);
         Connection conn = spatial.connectionOf(id);
         boolean ready = delivery.isReady(player, conn);
         IntArrayList removed = null;
         for (var scene : batch.keySet()) {
             if (!scene.viewers().contains(id)) continue;
-            if (!batch.get(scene) && isRetainedScene(scene, id, player, world, x, z)) continue;
+            if (!batch.get(scene) && isRetainedScene(scene, id, player, world, x, y, z)) continue;
             if (state.detach(id, scene) && ready) {
                 if (removed == null) removed = new IntArrayList(4);
                 scene.appendRemoveIds(removed);
@@ -367,8 +367,8 @@ final class SceneTracker implements PlayerPacketObserver {
     ) {
         if (player == null || !scene.worldId().equals(spatial.worldIdOf(playerId)) || !delivery.isReady(player, conn)) return false;
         if (!spatial.hasSentChunk(playerId, player, scene.worldId(), scene.chunkKey())) return false;
-        double px = spatial.resolveX(playerId, player), pz = spatial.resolveZ(playerId, player);
-        return !Double.isNaN(px) && !Double.isNaN(pz) && scene.canSeeAt(player, px, pz);
+        double px = spatial.resolveX(playerId, player), py = spatial.resolveY(playerId, player), pz = spatial.resolveZ(playerId, player);
+        return !Double.isNaN(px) && !Double.isNaN(pz) && scene.canSeeAt(player, px, py, pz);
     }
 
     private void flushClaimedBatch(

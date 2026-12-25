@@ -59,6 +59,7 @@ public final class SceneEngine implements AutoCloseable {
     public static final Predicate<Player> INITIALLY_HIDDEN = ignored -> false;
 
     private final SceneTracker tracker;
+    private final SceneOcclusionCulling occlusionCulling = new SceneOcclusionCulling();
     private final AtomicInteger nextVirtualEntityId = new AtomicInteger(VIRTUAL_ID_MIN | VIRTUAL_ID_MASK);
     private final ToIntFunction<World> entityIdAllocator;
     private final Set<ManagedScene> activeScenes = ConcurrentHashMap.newKeySet();
@@ -147,6 +148,8 @@ public final class SceneEngine implements AutoCloseable {
         tracker.refreshViewer(playerId);
     }
 
+    public SceneOcclusionCulling occlusionCulling() { return occlusionCulling; }
+
     public int activeSceneCount() { return activeScenes.size(); }
 
     /**
@@ -171,6 +174,7 @@ public final class SceneEngine implements AutoCloseable {
             if (worldId.equals(scene.worldId())) scene.close();
         }
         tracker.removeWorld(worldId);
+        occlusionCulling.invalidateWorld(worldId);
     }
 
     @Override
@@ -179,6 +183,7 @@ public final class SceneEngine implements AutoCloseable {
         spatial.removeInternalObserver(tracker);
         for (ManagedScene scene : List.copyOf(activeScenes)) scene.close();
         tracker.clear();
+        occlusionCulling.clear();
         activeScenes.clear();
     }
 
@@ -190,6 +195,7 @@ public final class SceneEngine implements AutoCloseable {
     SceneDelivery delivery() { return delivery; }
     ProtocolPipeline ingress() { return ingress; }
     ExternalMountAccess externalMounts() { return externalMounts; }
+    int allocateVirtualEntityId(World world) { return entityIdAllocator.applyAsInt(world); }
 
     void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) {
         tracker.relocateScene(scene, prevChunk, nextChunk);
@@ -261,10 +267,11 @@ public final class SceneEngine implements AutoCloseable {
     private boolean isViewerStillEligible(ManagedScene scene, ManagedScene.ViewerEntry entry) {
         UUID pid = entry.playerId();
         double px = spatial.resolveX(pid, entry.player());
+        double py = spatial.resolveY(pid, entry.player());
         double pz = spatial.resolveZ(pid, entry.player());
         return !Double.isNaN(px) && !Double.isNaN(pz)
                 && spatial.hasSentChunk(pid, entry.player(), scene.worldId(), scene.chunkKey())
-                && scene.canRetainViewerAt(entry.player(), px, pz);
+                && scene.canRetainViewerAt(entry.player(), px, py, pz);
     }
 
     private int[] allocateEntityIds(World world, SceneSpec[] nodes) {
@@ -294,8 +301,9 @@ public final class SceneEngine implements AutoCloseable {
     ) {
         if (scene.viewers().contains(pid) || !spatial.hasSentChunk(pid, player, scene.worldId(), scene.chunkKey())) return;
         double px = spatial.resolveX(pid, player);
+        double py = spatial.resolveY(pid, player);
         double pz = spatial.resolveZ(pid, player);
-        if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, pz)) return;
+        if (Double.isNaN(px) || Double.isNaN(pz) || !scene.canSeeAt(player, px, py, pz)) return;
         if (delivery.isReady(player, hintedConn)) {
             ManagedScene.ViewerEntry added = scene.tryAddViewer(pid, player, hintedConn, true);
             if (added != null && tracker.recordVisibleScene(added, scene)) targets.add(added);

@@ -4,11 +4,14 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.core.io.AtomicFiles;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.spatial.SpatialProbe;
+import com.aether.engine.world.chunk.AetherChunk;
+import com.aether.engine.world.chunk.AetherWorld;
+import com.aether.engine.world.chunk.AetherWorldManager;
+import com.aether.engine.world.chunk.ChunkKey;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -24,29 +27,26 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
- * Unified protection &amp; lifecycle registry for plugin-managed blocks (e.g. chests, minions, shops)
- * and timed temporary blocks (e.g. skill ice walls/barriers) with primitive chunk presence
- * filtering on high-frequency Bukkit events, monotonic overlap tokens, and crash recovery.
+ * Unified protection and lifecycle registry for plugin-managed blocks and timed temporary blocks,
+ * storing primitive-long buckets directly on {@link AetherChunk} slots with an append-only
+ * {@link TempBlockWal} crash-recovery log.
  */
 @ThreadSafe
 public final class ManagedBlockService implements AutoCloseable {
 
-    private static final int CHUNK_FILTER_MASK = 4_095;
-
     /** Callback deciding whether a player is allowed to break a managed block. */
     @FunctionalInterface
     public interface BlockBreakGuard {
-        /** Returns {@code true} to allow the player to break the managed block, {@code false} to cancel. */
+        /** Returns {@code true} to allow breaking the managed block, {@code false} to cancel. */
         boolean allowBreak(Player player, Block block);
     }
 
@@ -55,44 +55,304 @@ public final class ManagedBlockService implements AutoCloseable {
         ResourceScope.Registration runAtChunkDelayed(World world, int chunkX, int chunkZ, long delayTicks, Runnable task);
     }
 
-    private record WorldBlockKey(UUID worldId, long packedPos) {}
-    private record ManagedEntry(String ownerId, int chunkBucket, @Nullable BlockBreakGuard breakGuard) {}
-    private record TempEntry(
-            long token, UUID worldId, int x, int y, int z, String originalData,
-            AtomicReference<ResourceScope.@Nullable Registration> expiryTask
-    ) {}
-
     private final Plugin owner;
     private final ChunkDispatch dispatch;
-    private final @Nullable BackgroundIoExecutor io;
-    private final @Nullable Path journalFile;
+    private final AetherWorldManager worlds;
+    private final ChunkKey<ManagedBlockBucket> bucketKey;
+    private final TempBlockRecovery recovery;
     private final Function<String, BlockData> blockDataParser;
     private final ManagedBlockListener listener;
-    private final ConcurrentHashMap<WorldBlockKey, ManagedEntry> managedBlocks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<WorldBlockKey, TempEntry> tempBlocks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, List<TempBlockJournal.SavedBlock>> pendingRecovery = new ConcurrentHashMap<>();
-    private final AtomicIntegerArray chunkPresence = new AtomicIntegerArray(CHUNK_FILTER_MASK + 1);
+    private final Set<AetherChunk> activeChunks = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger managedCounter = new AtomicInteger();
+    private final AtomicInteger tempCounter = new AtomicInteger();
     private final AtomicInteger totalTracked = new AtomicInteger();
     private final AtomicLong tokenSeq = new AtomicLong();
     private final AtomicBoolean listenerRegistered = new AtomicBoolean(false);
-    private final AtomicBoolean journalDirty = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final Object journalLock = new Object();
 
-    public ManagedBlockService(Plugin owner, AetherScheduler scheduler, @Nullable BackgroundIoExecutor io, @Nullable Path journalFile) {
-        this(owner, wrapScheduler(Objects.requireNonNull(scheduler, "scheduler")), io, journalFile, Bukkit::createBlockData);
+    public ManagedBlockService(
+            Plugin owner, AetherScheduler scheduler, AetherWorldManager worlds,
+            @Nullable BackgroundIoExecutor io, @Nullable Path walFile
+    ) {
+        this(owner, wrapScheduler(Objects.requireNonNull(scheduler, "scheduler")),
+                Objects.requireNonNull(worlds, "worlds"), io, walFile, Bukkit::createBlockData);
     }
 
     ManagedBlockService(
-            Plugin owner, ChunkDispatch dispatch, @Nullable BackgroundIoExecutor io,
-            @Nullable Path journalFile, Function<String, BlockData> blockDataParser
+            Plugin owner, ChunkDispatch dispatch, AetherWorldManager worlds,
+            @Nullable BackgroundIoExecutor io, @Nullable Path walFile,
+            Function<String, BlockData> blockDataParser
     ) {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
-        this.io = io;
-        this.journalFile = journalFile;
+        this.worlds = Objects.requireNonNull(worlds, "worlds");
+        this.bucketKey = worlds.keys().register(
+                "aether:managed_blocks", ManagedBlockBucket::new, null, null, null, true
+        );
+        this.recovery = new TempBlockRecovery(io, walFile);
         this.blockDataParser = Objects.requireNonNull(blockDataParser, "blockDataParser");
         this.listener = new ManagedBlockListener(this);
+    }
+
+    /** Protects {@code (world, x, y, z)} from explosions, pistons, fire, fluids, and unauthorized breaks. */
+    public ResourceScope.Registration protect(
+            String ownerId, World world, int x, int y, int z, @Nullable BlockBreakGuard breakGuard
+    ) {
+        Objects.requireNonNull(ownerId, "ownerId");
+        Objects.requireNonNull(world, "world");
+        ensureListenerRegistered();
+        UUID worldId = world.getUID();
+        long chunkKey = PackedPos.packChunk(x >> 4, z >> 4);
+        long packedPos = PackedPos.packBlock(x, y, z);
+        ManagedBlockBucket.ManagedEntry entry = new ManagedBlockBucket.ManagedEntry(ownerId, breakGuard);
+        AetherChunk chunk;
+        ManagedBlockBucket bucket;
+        int putResult;
+        do {
+            chunk = acquireBucketChunk(worldId, chunkKey);
+            bucket = Objects.requireNonNull(chunk.get(bucketKey));
+            putResult = bucket.putManaged(packedPos, entry);
+        } while (putResult < 0);
+        if (putResult > 0) {
+            managedCounter.incrementAndGet();
+            totalTracked.incrementAndGet();
+        }
+        AetherChunk boundChunk = chunk;
+        ManagedBlockBucket boundBucket = bucket;
+        return () -> {
+            if (boundBucket.removeManaged(packedPos, entry)) {
+                managedCounter.decrementAndGet();
+                totalTracked.decrementAndGet();
+                retireIfBucketEmpty(boundChunk, boundBucket);
+            }
+        };
+    }
+
+    public int unprotectByOwner(String ownerId) {
+        Objects.requireNonNull(ownerId, "ownerId");
+        int removedTotal = 0;
+        for (AetherChunk chunk : List.copyOf(activeChunks)) {
+            ManagedBlockBucket bucket = chunk.get(bucketKey);
+            if (bucket == null) {
+                activeChunks.remove(chunk);
+                continue;
+            }
+            int removed = bucket.removeByOwner(ownerId);
+            if (removed > 0) {
+                removedTotal += removed;
+                managedCounter.addAndGet(-removed);
+                totalTracked.addAndGet(-removed);
+                retireIfBucketEmpty(chunk, bucket);
+            }
+        }
+        return removedTotal;
+    }
+
+    boolean isEmpty() { return totalTracked.get() == 0; }
+
+    @HotPath
+    public boolean isProtected(UUID worldId, int x, int y, int z) {
+        if (totalTracked.get() == 0) return false;
+        AetherChunk chunk = worlds.findChunk(worldId, PackedPos.packChunk(x >> 4, z >> 4));
+        if (chunk == null) return false;
+        ManagedBlockBucket bucket = chunk.get(bucketKey);
+        return bucket != null && bucket.contains(PackedPos.packBlock(x, y, z));
+    }
+
+    /** Replaces {@code block} with {@code temporaryData} for {@code durationTicks} (or until restored). */
+    @RegionThreadOnly
+    public long placeTemporary(Block block, BlockData temporaryData, long durationTicks) {
+        Objects.requireNonNull(block, "block");
+        Objects.requireNonNull(temporaryData, "temporaryData");
+        if (isUnreplaceable(block)) return 0L;
+        ensureListenerRegistered();
+        World world = block.getWorld();
+        UUID worldId = world.getUID();
+        int x = block.getX(), y = block.getY(), z = block.getZ();
+        long chunkKey = PackedPos.packChunk(x >> 4, z >> 4), packedPos = PackedPos.packBlock(x, y, z);
+        long token = tokenSeq.incrementAndGet();
+        List<ManagedBlockBucket.TempEntry> replaced = new ArrayList<>(1);
+        String original = block.getBlockData().getAsString();
+        AetherChunk chunk;
+        ManagedBlockBucket bucket;
+        ManagedBlockBucket.TempComputeResult result;
+        do {
+            replaced.clear();
+            chunk = acquireBucketChunk(worldId, chunkKey);
+            bucket = Objects.requireNonNull(chunk.get(bucketKey));
+            result = bucket.putTemp(packedPos, token, worldId, x, y, z, original, replaced);
+        } while (result == null);
+        for (int i = 0; i < replaced.size(); i++) cancelExpiry(replaced.get(i));
+        if (result.newlyTracked()) {
+            tempCounter.incrementAndGet();
+            totalTracked.incrementAndGet();
+            recovery.appendPut(worldId, packedPos, result.entry().originalData());
+        }
+        block.setBlockData(temporaryData, false);
+        if (durationTicks > 0L) scheduleExpiry(world, chunk, bucket, result.entry(), durationTicks);
+        return token;
+    }
+
+    /** Immediately restores a tracked temporary block if still active. */
+    @RegionThreadOnly
+    public boolean restoreTemporary(World world, int x, int y, int z) {
+        Objects.requireNonNull(world, "world");
+        AetherChunk chunk = worlds.findChunk(world.getUID(), PackedPos.packChunk(x >> 4, z >> 4));
+        ManagedBlockBucket bucket = chunk != null ? chunk.get(bucketKey) : null;
+        ManagedBlockBucket.TempEntry removed = bucket != null ? bucket.removeTemp(PackedPos.packBlock(x, y, z)) : null;
+        if (removed == null) return false;
+        finishTempRemoval(world, chunk, bucket, removed);
+        return true;
+    }
+
+    /** Replays persisted WAL entries from a prior crash, deferring unloaded worlds until load. */
+    public int recoverFromDisk() {
+        return recovery.recoverFromDisk(
+                this::scheduleBlockRestore, this::ensureListenerRegistered, tempCounter::get, this::snapshotLive
+        );
+    }
+
+    int recoverWorld(World world) {
+        return recovery.recoverWorld(world, this::scheduleBlockRestore, tempCounter::get, this::snapshotLive);
+    }
+
+    public int managedCount() { return managedCounter.get(); }
+    public int temporaryCount() { return tempCounter.get(); }
+    public int pendingRecoveryCount() { return recovery.pendingCount(); }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        if (listenerRegistered.compareAndSet(true, false)) HandlerList.unregisterAll(listener);
+        restoreAllOnShutdown();
+        managedCounter.set(0);
+        tempCounter.set(0);
+        totalTracked.set(0);
+        activeChunks.clear();
+        worlds.keys().unregister(bucketKey);
+        recovery.closeAndCompact();
+    }
+
+    /** Returns {@code true} if {@code player} is permitted to break {@code block}. */
+    @HotPath
+    public boolean canPlayerBreak(Player player, Block block) {
+        return allowPlayerBreak(Objects.requireNonNull(player, "player"), Objects.requireNonNull(block, "block"));
+    }
+
+    boolean allowPlayerBreak(Player player, Block block) {
+        if (totalTracked.get() == 0) return true;
+        int x = block.getX(), z = block.getZ();
+        AetherChunk chunk = worlds.findChunk(block.getWorld().getUID(), PackedPos.packChunk(x >> 4, z >> 4));
+        ManagedBlockBucket bucket = chunk != null ? chunk.get(bucketKey) : null;
+        if (bucket == null) return true;
+        ManagedBlockBucket.BreakProbe probe = bucket.probeBreak(PackedPos.packBlock(x, block.getY(), z));
+        if (probe.temporary()) return false;
+        return !probe.hasManaged() || (probe.guard() != null && probe.guard().allowBreak(player, block));
+    }
+
+    boolean isProtectedBlock(Block block) {
+        return isProtected(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ());
+    }
+
+    boolean restoreByTokenForTest(World world, int x, int y, int z, long expectedToken) {
+        return restoreIfTokenMatches(world, PackedPos.packChunk(x >> 4, z >> 4), PackedPos.packBlock(x, y, z), expectedToken);
+    }
+
+    private void scheduleExpiry(
+            World world, AetherChunk chunk, ManagedBlockBucket bucket,
+            ManagedBlockBucket.TempEntry entry, long durationTicks
+    ) {
+        ResourceScope.Registration reg = dispatch.runAtChunkDelayed(
+                world, chunk.chunkX(), chunk.chunkZ(), durationTicks,
+                () -> restoreIfTokenMatches(world, chunk.chunkKey(), entry.packedPos(), entry.token())
+        );
+        entry.expiryTask().set(reg);
+        if (!bucket.isCurrentTemp(entry.packedPos(), entry)) reg.close();
+    }
+
+    private boolean restoreIfTokenMatches(World world, long chunkKey, long packedPos, long expectedToken) {
+        AetherChunk chunk = worlds.findChunk(world.getUID(), chunkKey);
+        ManagedBlockBucket bucket = chunk != null ? chunk.get(bucketKey) : null;
+        ManagedBlockBucket.TempEntry removed = bucket != null ? bucket.removeTempIfTokenMatches(packedPos, expectedToken) : null;
+        if (removed == null) return false;
+        finishTempRemoval(world, chunk, bucket, removed);
+        return true;
+    }
+
+    private void finishTempRemoval(
+            World world, AetherChunk chunk, ManagedBlockBucket bucket, ManagedBlockBucket.TempEntry removed
+    ) {
+        tempCounter.decrementAndGet();
+        totalTracked.decrementAndGet();
+        cancelExpiry(removed);
+        retireIfBucketEmpty(chunk, bucket);
+        world.getBlockAt(removed.x(), removed.y(), removed.z())
+                .setBlockData(blockDataParser.apply(removed.originalData()), false);
+        recovery.appendRemoveAndMaybeCompact(removed.worldId(), removed.packedPos(), tempCounter::get, this::snapshotLive);
+    }
+
+    private void restoreAllOnShutdown() {
+        List<ManagedBlockBucket.TempEntry> drained = new ArrayList<>();
+        for (AetherChunk chunk : List.copyOf(activeChunks)) {
+            ManagedBlockBucket bucket = chunk.get(bucketKey);
+            if (bucket != null) bucket.drainTempAndClearAll(drained);
+        }
+        for (ManagedBlockBucket.TempEntry entry : drained) {
+            cancelExpiry(entry);
+            World world = Bukkit.getServer() != null ? Bukkit.getWorld(entry.worldId()) : null;
+            if (world == null) {
+                recovery.deferBlock(new TempBlockWal.SavedBlock(entry.worldId(), entry.packedPos(), entry.originalData()));
+                continue;
+            }
+            Runnable restore = () -> world.getBlockAt(entry.x(), entry.y(), entry.z())
+                    .setBlockData(blockDataParser.apply(entry.originalData()), false);
+            if (Bukkit.isOwnedByCurrentRegion(world, entry.x(), entry.y(), entry.z())) restore.run();
+            else dispatch.runAtBlock(world, entry.x(), entry.z(), restore);
+        }
+    }
+
+    private AetherChunk acquireBucketChunk(UUID worldId, long chunkKey) {
+        AetherWorld world = worlds.world(worldId);
+        while (true) {
+            AetherChunk chunk = world.getOrCreateChunk(chunkKey);
+            try {
+                chunk.getOrCreate(bucketKey);
+                activeChunks.add(chunk);
+                if (!chunk.isUnloaded()) return chunk;
+                activeChunks.remove(chunk);
+            } catch (IllegalStateException unloadedRace) {
+                activeChunks.remove(chunk);
+            }
+        }
+    }
+
+    private void retireIfBucketEmpty(AetherChunk chunk, ManagedBlockBucket bucket) {
+        if (!bucket.isEmpty() || !bucket.tryRetireIfEmpty()) return;
+        activeChunks.remove(chunk);
+        chunk.remove(bucketKey);
+        AetherWorld world = worlds.findWorld(chunk.worldId());
+        if (world != null) world.retireIfEmpty(chunk);
+    }
+
+    private List<TempBlockWal.SavedBlock> snapshotLive() {
+        List<TempBlockWal.SavedBlock> out = new ArrayList<>();
+        for (AetherChunk chunk : activeChunks) {
+            ManagedBlockBucket bucket = chunk.get(bucketKey);
+            if (bucket != null) bucket.collectTempSnapshots(out);
+        }
+        return out;
+    }
+
+    private void scheduleBlockRestore(World world, TempBlockWal.SavedBlock entry) {
+        dispatch.runAtBlock(world, entry.x(), entry.z(), () ->
+                world.getBlockAt(entry.x(), entry.y(), entry.z())
+                        .setBlockData(blockDataParser.apply(entry.blockData()), false));
+    }
+
+    private void ensureListenerRegistered() {
+        if (Bukkit.getServer() != null && listenerRegistered.compareAndSet(false, true)) {
+            Bukkit.getPluginManager().registerEvents(listener, owner);
+        }
     }
 
     private static ChunkDispatch wrapScheduler(AetherScheduler scheduler) {
@@ -104,295 +364,12 @@ public final class ManagedBlockService implements AutoCloseable {
         };
     }
 
-    /** Protects {@code (world, x, y, z)} from explosions, pistons, fire, fluids, and unauthorized breaks. */
-    public ResourceScope.Registration protect(
-            String ownerId, World world, int x, int y, int z, @Nullable BlockBreakGuard breakGuard
-    ) {
-        Objects.requireNonNull(ownerId, "ownerId");
-        Objects.requireNonNull(world, "world");
-        ensureListenerRegistered();
-        UUID worldId = world.getUID();
-        int bucket = chunkBucket(worldId, x, z);
-        WorldBlockKey key = keyOf(worldId, x, y, z);
-        ManagedEntry entry = new ManagedEntry(ownerId, bucket, breakGuard);
-        if (managedBlocks.put(key, entry) == null) {
-            chunkPresence.incrementAndGet(bucket);
-            totalTracked.incrementAndGet();
-        }
-        return () -> {
-            if (managedBlocks.remove(key, entry)) {
-                chunkPresence.decrementAndGet(bucket);
-                totalTracked.decrementAndGet();
-            }
-        };
-    }
-
-    public int unprotectByOwner(String ownerId) {
-        Objects.requireNonNull(ownerId, "ownerId");
-        int[] count = {0};
-        managedBlocks.entrySet().removeIf(e -> {
-            if (!ownerId.equals(e.getValue().ownerId())) return false;
-            chunkPresence.decrementAndGet(e.getValue().chunkBucket());
-            totalTracked.decrementAndGet();
-            count[0]++;
-            return true;
-        });
-        return count[0];
-    }
-
-    boolean isEmpty() {
-        return totalTracked.get() == 0;
-    }
-
-    @HotPath
-    public boolean isProtected(UUID worldId, int x, int y, int z) {
-        if (chunkPresence.get(chunkBucket(worldId, x, z)) <= 0) return false;
-        WorldBlockKey key = keyOf(worldId, x, y, z);
-        return managedBlocks.containsKey(key) || tempBlocks.containsKey(key);
-    }
-
-    /**
-     * Replaces {@code block} with {@code temporaryData} for {@code durationTicks} (or until manually restored
-     * if {@code durationTicks <= 0}). Rejects unbreakable blocks ({@code hardness < 0}) and {@link TileState}
-     * containers by returning {@code 0L}. Preserves the very first original block data across overlaps.
-     */
-    @RegionThreadOnly
-    public long placeTemporary(Block block, BlockData temporaryData, long durationTicks) {
-        Objects.requireNonNull(block, "block");
-        Objects.requireNonNull(temporaryData, "temporaryData");
-        if (isUnreplaceable(block)) return 0L;
-        ensureListenerRegistered();
-        World world = block.getWorld();
-        int x = block.getX(), y = block.getY(), z = block.getZ();
-        WorldBlockKey key = keyOf(world.getUID(), x, y, z);
-        long token = tokenSeq.incrementAndGet();
-        boolean[] newlyTracked = {false};
-        TempEntry next = tempBlocks.compute(key, (ignored, existing) -> {
-            if (existing != null) {
-                cancelExpiry(existing);
-                return new TempEntry(token, world.getUID(), x, y, z, existing.originalData(), new AtomicReference<>());
-            }
-            newlyTracked[0] = true;
-            return new TempEntry(token, world.getUID(), x, y, z, block.getBlockData().getAsString(), new AtomicReference<>());
-        });
-        if (newlyTracked[0]) {
-            bumpChunk(world.getUID(), x, z, 1);
-            totalTracked.incrementAndGet();
-        }
-        block.setBlockData(temporaryData, false);
-        if (durationTicks > 0L) {
-            ResourceScope.Registration reg = dispatch.runAtChunkDelayed(
-                    world, x >> 4, z >> 4, durationTicks, () -> restoreIfTokenMatches(key, world, token)
-            );
-            next.expiryTask().set(reg);
-            if (tempBlocks.get(key) != next) reg.close();
-        }
-        scheduleJournalFlush();
-        return token;
-    }
-
-    /** Immediately restores a tracked temporary block if still active (returns {@code true} if restored). */
-    @RegionThreadOnly
-    public boolean restoreTemporary(World world, int x, int y, int z) {
-        Objects.requireNonNull(world, "world");
-        WorldBlockKey key = keyOf(world.getUID(), x, y, z);
-        TempEntry removed = tempBlocks.remove(key);
-        if (removed == null) return false;
-        bumpChunk(world.getUID(), x, z, -1);
-        totalTracked.decrementAndGet();
-        cancelExpiry(removed);
-        world.getBlockAt(x, y, z).setBlockData(blockDataParser.apply(removed.originalData()), false);
-        scheduleJournalFlush();
-        return true;
-    }
-
-    /**
-     * Restores temporary blocks persisted in {@code journalFile} from a previous server crash.
-     * Worlds already loaded are restored immediately; unloaded worlds are queued and restored on
-     * {@code WorldLoadEvent} so {@code load: STARTUP} plugins never lose crash-recovery entries.
-     */
-    public int recoverFromDisk() {
-        if (journalFile == null) return 0;
-        List<TempBlockJournal.SavedBlock> saved = TempBlockJournal.read(journalFile);
-        if (saved.isEmpty()) return 0;
-        int scheduled = 0;
-        for (TempBlockJournal.SavedBlock entry : saved) {
-            World world = Bukkit.getServer() != null ? Bukkit.getWorld(entry.worldId()) : null;
-            if (world != null) {
-                scheduleBlockRestore(world, entry);
-                scheduled++;
-            } else {
-                pendingRecovery.compute(entry.worldId(), (ignored, list) -> appendPending(list, entry));
-            }
-        }
-        if (pendingRecovery.isEmpty() && tempBlocks.isEmpty()) {
-            AtomicFiles.deleteQuietly(journalFile);
-        } else {
-            ensureListenerRegistered();
-            scheduleJournalFlush();
-        }
-        return scheduled;
-    }
-
-    int recoverWorld(World world) {
-        List<TempBlockJournal.SavedBlock> entries = pendingRecovery.remove(world.getUID());
-        if (entries == null || entries.isEmpty()) return 0;
-        for (int i = 0, n = entries.size(); i < n; i++) {
-            scheduleBlockRestore(world, entries.get(i));
-        }
-        syncJournalAfterRecovery();
-        return entries.size();
-    }
-
-    public int managedCount() { return managedBlocks.size(); }
-    public int temporaryCount() { return tempBlocks.size(); }
-    public int pendingRecoveryCount() {
-        int total = 0;
-        for (List<TempBlockJournal.SavedBlock> list : pendingRecovery.values()) total += list.size();
-        return total;
-    }
-
-    @Override
-    public void close() {
-        if (!closed.compareAndSet(false, true)) return;
-        if (listenerRegistered.compareAndSet(true, false)) {
-            HandlerList.unregisterAll(listener);
-        }
-        restoreAllOnShutdown();
-        managedBlocks.clear();
-        totalTracked.set(0);
-        for (int i = 0; i <= CHUNK_FILTER_MASK; i++) chunkPresence.set(i, 0);
-        synchronized (journalLock) {
-            if (journalFile != null) {
-                if (pendingRecovery.isEmpty()) AtomicFiles.deleteQuietly(journalFile);
-                else writeJournalLocked();
-            }
-            pendingRecovery.clear();
-        }
-    }
-
-    /** Returns {@code true} if {@code player} is permitted to break {@code block}. */
-    @HotPath
-    public boolean canPlayerBreak(Player player, Block block) {
-        return allowPlayerBreak(Objects.requireNonNull(player, "player"), Objects.requireNonNull(block, "block"));
-    }
-
-    boolean allowPlayerBreak(Player player, Block block) {
-        UUID worldId = block.getWorld().getUID();
-        int x = block.getX(), z = block.getZ();
-        if (chunkPresence.get(chunkBucket(worldId, x, z)) <= 0) return true;
-        WorldBlockKey key = keyOf(worldId, x, block.getY(), z);
-        if (tempBlocks.containsKey(key)) return false;
-        ManagedEntry entry = managedBlocks.get(key);
-        return entry == null || (entry.breakGuard() != null && entry.breakGuard().allowBreak(player, block));
-    }
-
-    boolean isProtectedBlock(Block block) { return isProtected(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ()); }
-
-    boolean restoreIfTokenMatches(WorldBlockKey key, World world, long expectedToken) {
-        TempEntry current = tempBlocks.get(key);
-        if (current == null || current.token() != expectedToken || !tempBlocks.remove(key, current)) return false;
-        bumpChunk(current.worldId(), current.x(), current.z(), -1);
-        totalTracked.decrementAndGet();
-        world.getBlockAt(current.x(), current.y(), current.z()).setBlockData(blockDataParser.apply(current.originalData()), false);
-        scheduleJournalFlush();
-        return true;
-    }
-
-    boolean restoreByTokenForTest(World world, int x, int y, int z, long expectedToken) {
-        return restoreIfTokenMatches(keyOf(world.getUID(), x, y, z), world, expectedToken);
-    }
-
-    private void restoreAllOnShutdown() {
-        List<TempEntry> snapshot = new ArrayList<>(tempBlocks.values());
-        tempBlocks.clear();
-        for (TempEntry entry : snapshot) {
-            cancelExpiry(entry);
-            World world = Bukkit.getServer() != null ? Bukkit.getWorld(entry.worldId()) : null;
-            if (world == null) {
-                TempBlockJournal.SavedBlock deferred = new TempBlockJournal.SavedBlock(
-                        entry.worldId(), entry.x(), entry.y(), entry.z(), entry.originalData()
-                );
-                pendingRecovery.compute(entry.worldId(), (ignored, list) -> appendPending(list, deferred));
-                continue;
-            }
-            Runnable restore = () -> world.getBlockAt(entry.x(), entry.y(), entry.z())
-                    .setBlockData(blockDataParser.apply(entry.originalData()), false);
-            if (Bukkit.isOwnedByCurrentRegion(world, entry.x(), entry.y(), entry.z())) restore.run();
-            else dispatch.runAtBlock(world, entry.x(), entry.z(), restore);
-        }
-    }
-
-    private void scheduleJournalFlush() {
-        if (closed.get() || journalFile == null) return;
-        if (io == null) {
-            flushJournalNow();
-            return;
-        }
-        if (journalDirty.compareAndSet(false, true)) {
-            io.execute(() -> {
-                while (journalDirty.getAndSet(false)) {
-                    if (closed.get()) return;
-                    flushJournalNow();
-                }
-            });
-        }
-    }
-
-    private void flushJournalNow() {
-        synchronized (journalLock) {
-            if (closed.get() || journalFile == null) return;
-            writeJournalLocked();
-        }
-    }
-
-    private void writeJournalLocked() {
-        if (journalFile == null) return;
-        List<TempBlockJournal.SavedBlock> snapshot = new ArrayList<>(tempBlocks.size() + pendingRecoveryCount());
-        for (TempEntry e : tempBlocks.values()) {
-            snapshot.add(new TempBlockJournal.SavedBlock(e.worldId(), e.x(), e.y(), e.z(), e.originalData()));
-        }
-        for (List<TempBlockJournal.SavedBlock> deferred : pendingRecovery.values()) {
-            snapshot.addAll(deferred);
-        }
-        TempBlockJournal.write(journalFile, snapshot);
-    }
-
-    private void scheduleBlockRestore(World world, TempBlockJournal.SavedBlock entry) {
-        dispatch.runAtBlock(world, entry.x(), entry.z(), () ->
-                world.getBlockAt(entry.x(), entry.y(), entry.z())
-                        .setBlockData(blockDataParser.apply(entry.blockData()), false));
-    }
-
-    private void syncJournalAfterRecovery() {
-        if (journalFile == null) return;
-        if (pendingRecovery.isEmpty() && tempBlocks.isEmpty()) AtomicFiles.deleteQuietly(journalFile);
-        else scheduleJournalFlush();
-    }
-
-    private static List<TempBlockJournal.SavedBlock> appendPending(
-            @Nullable List<TempBlockJournal.SavedBlock> existing, TempBlockJournal.SavedBlock entry
-    ) {
-        List<TempBlockJournal.SavedBlock> next = existing == null ? new ArrayList<>(4) : new ArrayList<>(existing.size() + 1);
-        if (existing != null) next.addAll(existing);
-        next.add(entry);
-        return List.copyOf(next);
-    }
-
-    private void ensureListenerRegistered() {
-        if (Bukkit.getServer() != null && listenerRegistered.compareAndSet(false, true)) {
-            Bukkit.getPluginManager().registerEvents(listener, owner);
-        }
-    }
-
     private static boolean isUnreplaceable(Block block) {
         Material type = block.getType();
         if (type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR) return false;
         if (Bukkit.getServer() != null && type.getHardness() < 0.0F) return true;
         switch (type) {
-            case BEDROCK, BARRIER, END_PORTAL_FRAME, END_PORTAL, NETHER_PORTAL, END_GATEWAY -> {
-                return true;
-            }
+            case BEDROCK, BARRIER, END_PORTAL_FRAME, END_PORTAL, NETHER_PORTAL, END_GATEWAY -> { return true; }
             default -> {}
         }
         return Bukkit.getServer() != null
@@ -400,17 +377,8 @@ public final class ManagedBlockService implements AutoCloseable {
                 : block.getState() instanceof TileState;
     }
 
-    private static void cancelExpiry(TempEntry entry) {
+    private static void cancelExpiry(ManagedBlockBucket.TempEntry entry) {
         ResourceScope.Registration reg = entry.expiryTask().getAndSet(null);
         if (reg != null) reg.close();
     }
-
-    private void bumpChunk(UUID worldId, int x, int z, int delta) { chunkPresence.addAndGet(chunkBucket(worldId, x, z), delta); }
-
-    private static int chunkBucket(UUID worldId, int blockX, int blockZ) {
-        int h = worldId.hashCode() ^ ((blockX >> 4) * 73856093) ^ ((blockZ >> 4) * 19349663);
-        return (h ^ (h >>> 16)) & CHUNK_FILTER_MASK;
-    }
-
-    private static WorldBlockKey keyOf(UUID worldId, int x, int y, int z) { return new WorldBlockKey(worldId, PackedPos.packBlock(x, y, z)); }
 }

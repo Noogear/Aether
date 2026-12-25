@@ -214,6 +214,10 @@ public final class SceneOverlayKit {
         @Override public void move(double x, double y, double z, float b, float p, float h) { delegate.move(x, y, z, b, p, h); }
         @Override public void rotateHead(float headYaw) { delegate.rotateHead(headYaw); }
         @Override public void updateNode(int i, SceneSpec s) { delegate.updateNode(i, s); }
+        @Override public void morphNodes(List<SceneSpec> n) { delegate.morphNodes(n); }
+        @Override public void morphKeyedNodes(List<SceneNodeMorpher.KeyedSpec> n) { delegate.morphKeyedNodes(n); }
+        @Override public CullingPolicy cullingPolicy() { return delegate.cullingPolicy(); }
+        @Override public void setCullingPolicy(CullingPolicy p) { delegate.setCullingPolicy(p); }
         @Override public void updateAndAct(int i, SceneSpec s, SceneAction... a) { delegate.updateAndAct(i, s, a); }
         @Override public void triggerAction(int i, SceneAction a) { delegate.triggerAction(i, a); }
         @Override public void triggerActions(int i, List<SceneAction> a) { delegate.triggerActions(i, a); }

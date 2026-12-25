@@ -1,6 +1,7 @@
 package com.aether.engine.item;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.registry.Holder;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.text.PlaceholderEvalScope;
@@ -24,15 +25,40 @@ import java.util.Objects;
 /**
  * Immutable declarative item specification parsed by {@link YamlItemParser}. Unifies non-text
  * item properties into a pre-compiled MC 26.3 {@code DataComponentPatch}, supports pluggable
- * {@link ItemRegistry} sources, parameterized {@link TextParams} text, and epoch-invalidated
+ * {@link ItemRegistry} sources, parameterized {@link TextParams} text, and holder-tracked
  * static NMS prototype copying.
  */
 @ThreadSafe
 public final class ItemSpec {
 
     private static final TagResolver[] EMPTY_RESOLVERS = new TagResolver[0];
+    private static final int MAX_SPEC_CHAIN_DEPTH = 8;
 
-    private record CachedPrototype(long epoch, net.minecraft.world.item.ItemStack nms) {}
+    private record CachedPrototype(
+            @Nullable ItemRegistry registry,
+            Holder.@Nullable Reference<ItemSpec>[] specChain,
+            @Nullable ItemSpec[] specTargets,
+            long providerEpoch,
+            net.minecraft.world.item.ItemStack nms
+    ) {
+        boolean matches(@Nullable ItemRegistry items) {
+            if (registry != items) {
+                return false;
+            }
+            if (items != null && providerEpoch != items.providerEpoch()) {
+                return false;
+            }
+            if (specChain == null || specTargets == null) {
+                return true;
+            }
+            for (int i = 0; i < specChain.length; i++) {
+                if (specChain[i].valueOrNull() != specTargets[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
 
     /** Compiled name, item-name, and lore text templates for an {@link ItemSpec}. */
     public record TextPart(
@@ -149,6 +175,21 @@ public final class ItemSpec {
         return build(AetherServiceHub.find(ItemRegistry.class), null, viewer, null, resolvers);
     }
 
+    /** Materializes the bound spec inside {@code holder}, returning {@code null} when unbound. */
+    public static @Nullable ItemStack build(
+            Holder<ItemSpec> holder, @Nullable ItemRegistry items, @Nullable PlaceholderService placeholders,
+            @Nullable Player viewer, @Nullable TextParams params, TagResolver... resolvers
+    ) {
+        Objects.requireNonNull(holder, "holder");
+        ItemSpec spec = holder instanceof Holder.Reference<ItemSpec> ref ? ref.valueOrNull() : holder.value();
+        return spec != null ? spec.build(items, placeholders, viewer, params, resolvers) : null;
+    }
+
+    /** Clears the cached static NMS prototype so the next build materializes fresh data. */
+    public void invalidatePrototypeCache() {
+        this.staticPrototype = null;
+    }
+
     /** Materializes this spec using cached NMS prototype copying when static, or dynamic rendering inside {@link PlaceholderEvalScope}. */
     public ItemStack build(
             @Nullable ItemRegistry items, @Nullable PlaceholderService placeholders,
@@ -191,16 +232,58 @@ public final class ItemSpec {
     }
 
     private ItemStack buildStaticPrototype(@Nullable ItemRegistry items, @Nullable Player viewer) {
-        long currentEpoch = (customItemId == null || items == null) ? 0L : items.epoch();
+        @Nullable ItemRegistry cacheReg = customItemId == null ? null : items;
         CachedPrototype cached = staticPrototype;
-        if (cached != null && cached.epoch() == currentEpoch) {
+        if (cached != null && cached.matches(cacheReg)) {
             return NativeItemComponents.copyFromNmsPrototype(cached.nms(), amount);
         }
-        if (Bukkit.getServer() == null) return buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
+        if (Bukkit.getServer() == null) {
+            return buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
+        }
         ItemStack built = buildDirect(items, null, viewer, null, EMPTY_RESOLVERS);
-        CachedPrototype fresh = new CachedPrototype(currentEpoch, NativeItemComponents.snapshotNmsPrototype(built));
+        CachedPrototype fresh = capturePrototype(cacheReg, built);
         staticPrototype = fresh;
         return NativeItemComponents.copyFromNmsPrototype(fresh.nms(), amount);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private CachedPrototype capturePrototype(@Nullable ItemRegistry items, ItemStack built) {
+        long provEpoch = items == null ? 0L : items.providerEpoch();
+        if (customItemId == null || items == null) {
+            return new CachedPrototype(items, null, null, provEpoch, NativeItemComponents.snapshotNmsPrototype(built));
+        }
+        List<Holder.Reference<ItemSpec>> chain = null;
+        List<ItemSpec> targets = null;
+        String currentId = customItemId;
+        for (int depth = 0; depth < MAX_SPEC_CHAIN_DEPTH && currentId != null; depth++) {
+            Holder.Reference<ItemSpec> ref = resolveDirectSpecHolder(items, currentId);
+            if (ref == null) {
+                break;
+            }
+            if (chain == null) {
+                chain = new ArrayList<>(2);
+                targets = new ArrayList<>(2);
+            }
+            ItemSpec target = ref.valueOrNull();
+            chain.add(ref);
+            targets.add(target);
+            currentId = target != null ? target.customItemId() : null;
+        }
+        Holder.Reference<ItemSpec>[] chainArr = chain == null ? null : chain.toArray(new Holder.Reference[0]);
+        ItemSpec[] targetArr = targets == null ? null : targets.toArray(new ItemSpec[0]);
+        return new CachedPrototype(items, chainArr, targetArr, provEpoch, NativeItemComponents.snapshotNmsPrototype(built));
+    }
+
+    private static Holder.@Nullable Reference<ItemSpec> resolveDirectSpecHolder(ItemRegistry items, String id) {
+        int sep = BlockRegistry.separator(id);
+        if (sep < 0) {
+            return null;
+        }
+        String prefix = id.substring(0, sep).strip();
+        if (!ItemRegistry.SPEC_NAMESPACE.equalsIgnoreCase(prefix)) {
+            return null;
+        }
+        return items.specHolder(id.substring(sep + 1).strip());
     }
 
     private ItemStack buildDirect(
