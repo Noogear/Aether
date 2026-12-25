@@ -1,6 +1,6 @@
 package com.aether.core.config;
 
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -14,7 +14,7 @@ import java.util.function.Supplier;
 /**
  * Declarative functional YAML codec operating on {@link YamlNode} views with multi-error
  * {@link ConfigDiagnostics} accumulation, exact {@link SourceSpan} attribution, automatic
- * unknown-key typo hints, and direct {@link TypeRegistry} polymorphic dispatch.
+ * unknown-key typo hints, and direct {@link AetherRegistry} polymorphic dispatch.
  *
  * @param <T> decoded immutable domain type
  */
@@ -180,17 +180,17 @@ public interface YamlCodec<T> {
         return YamlCodecOps.lazy(Objects.requireNonNull(supplier, "supplier"));
     }
 
-    /** Dispatches polymorphic mapping nodes by {@code typeField} against a live {@link TypeRegistry}. */
+    /** Dispatches polymorphic mapping nodes by {@code typeField} against a live {@link AetherRegistry}. */
     static <T> YamlCodec<T> dispatch(
-            String typeField, TypeRegistry<YamlCodec<? extends T>> registry, @Nullable String defaultType
+            String typeField, AetherRegistry<YamlCodec<? extends T>> registry, @Nullable String defaultType
     ) {
         Objects.requireNonNull(typeField, "typeField");
         Objects.requireNonNull(registry, "registry");
         return (node, diag) -> YamlCodecOps.decodeDispatch(typeField, registry, defaultType, node, diag);
     }
 
-    /** Looks up a {@link TypeRegistry} entry adaptively ignoring {@code -}, {@code _}, spaces, and ASCII case. */
-    static <T> @Nullable T findAdaptive(TypeRegistry<T> registry, String rawKey) {
+    /** Looks up an {@link AetherRegistry} entry adaptively ignoring {@code -}, {@code _}, spaces, and ASCII case. */
+    static <T> @Nullable T findAdaptive(AetherRegistry<T> registry, String rawKey) {
         return YamlCodecOps.findAdaptive(Objects.requireNonNull(registry, "registry"), Objects.requireNonNull(rawKey, "rawKey"));
     }
 

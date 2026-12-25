@@ -3,7 +3,8 @@ package com.aether.gameplay.protection;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.RegistryHub;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.GameRules;
@@ -55,16 +56,35 @@ public final class CombatProtectionService implements AutoCloseable {
 
     private final @Nullable ProtectionService protectionService;
     private final Predicate<World> pvpEnabledChecker;
-    private final TypeRegistry<TeamRelationProvider> teamProviders = new TypeRegistry<>();
-    private final TypeRegistry<CombatProvider> combatProviders = new TypeRegistry<>();
+    private final AetherRegistry<TeamRelationProvider> teamProviders;
+    private final AetherRegistry<CombatProvider> combatProviders;
 
     public CombatProtectionService(@Nullable ProtectionService protectionService) {
-        this(protectionService, CombatProtectionService::isWorldPvpEnabled);
+        this(protectionService, CombatProtectionService::isWorldPvpEnabled,
+                AetherRegistry.create("team_relation_provider"), AetherRegistry.create("combat_provider"));
+    }
+
+    public CombatProtectionService(@Nullable ProtectionService protectionService, RegistryHub hub) {
+        this(protectionService, CombatProtectionService::isWorldPvpEnabled,
+                Objects.requireNonNull(hub, "hub").getOrCreate(GameplayRegistries.TEAM_RELATION_PROVIDER),
+                hub.getOrCreate(GameplayRegistries.COMBAT_PROVIDER));
     }
 
     CombatProtectionService(@Nullable ProtectionService protectionService, Predicate<World> pvpEnabledChecker) {
+        this(protectionService, pvpEnabledChecker,
+                AetherRegistry.create("team_relation_provider"), AetherRegistry.create("combat_provider"));
+    }
+
+    private CombatProtectionService(
+            @Nullable ProtectionService protectionService,
+            Predicate<World> pvpEnabledChecker,
+            AetherRegistry<TeamRelationProvider> teamProviders,
+            AetherRegistry<CombatProvider> combatProviders
+    ) {
         this.protectionService = protectionService;
         this.pvpEnabledChecker = Objects.requireNonNull(pvpEnabledChecker, "pvpEnabledChecker");
+        this.teamProviders = teamProviders;
+        this.combatProviders = combatProviders;
     }
 
     public ResourceScope.Registration registerTeamProvider(TeamRelationProvider provider) {

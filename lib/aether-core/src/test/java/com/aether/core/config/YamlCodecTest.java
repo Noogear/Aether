@@ -1,6 +1,6 @@
 package com.aether.core.config;
 
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -143,8 +143,8 @@ final class YamlCodecTest {
     }
 
     @Test
-    void dispatchCodecIntegratesWithTypeRegistryAliasesPriorityAndHints() {
-        TypeRegistry<YamlCodec<? extends Shape>> reg = new TypeRegistry<>();
+    void dispatchCodecIntegratesWithAetherRegistryAliasesPriorityAndHints() {
+        AetherRegistry<YamlCodec<? extends Shape>> reg = AetherRegistry.create("shapes");
         YamlCodec<Circle> circleCodec = YamlCodec.record(
                 YamlCodec.doubleRange(0.1, 1000.0).required("radius"),
                 YamlCodec.BOOL.optional("filled", true),
@@ -160,8 +160,8 @@ final class YamlCodecTest {
                 YamlCodec.DOUBLE.required("height"),
                 Box::new
         );
-        reg.register("circle", circleCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of("round"));
-        reg.register("box", boxCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of("rect"));
+        reg.register("circle", circleCodec, "core", AetherRegistry.DEFAULT_PRIORITY, List.of("round"));
+        reg.register("box", boxCodec, "core", AetherRegistry.DEFAULT_PRIORITY, List.of("rect"));
 
         YamlCodec<Shape> shapeCodec = YamlCodec.dispatch("type", reg, "circle");
 
@@ -175,7 +175,7 @@ final class YamlCodecTest {
         assertEquals(new Circle(3.0), shapeCodec.decode(YamlLoader.parseString("radius: 3\n"), dDefault));
         assertFalse(dDefault.hasErrors());
 
-        var overrideReg = reg.register("circle", doubledCircle, "addon", TypeRegistry.DEFAULT_PRIORITY + 10, List.of());
+        var overrideReg = reg.register("circle", doubledCircle, "addon", AetherRegistry.DEFAULT_PRIORITY + 10, List.of());
         ConfigDiagnostics dOverride = new ConfigDiagnostics();
         assertEquals(new Circle(10.0), shapeCodec.decode(YamlLoader.parseString("type: circle\nradius: 5\n"), dOverride));
         overrideReg.close();
@@ -221,17 +221,17 @@ final class YamlCodecTest {
         assertFalse(emDiag.hasErrors(), emDiag::formatReport);
         assertEquals(Map.of(Mode.FAST_TRACK, "a", Mode.SAFE, "b"), em);
 
-        TypeRegistry<YamlCodec<? extends Shape>> reg = new TypeRegistry<>();
+        AetherRegistry<YamlCodec<? extends Shape>> reg = AetherRegistry.create("adaptive-shapes");
         reg.register("fast_box", YamlCodec.record(
                 YamlCodec.DOUBLE.required("width"),
                 YamlCodec.DOUBLE.required("height"),
                 Box::new
-        ), "core", TypeRegistry.DEFAULT_PRIORITY, List.of());
+        ), "core", AetherRegistry.DEFAULT_PRIORITY, List.of());
         reg.register("fast-box", YamlCodec.record(
                 YamlCodec.DOUBLE.required("width"),
                 YamlCodec.DOUBLE.required("height"),
                 (w, h) -> new Box(w * 10.0, h * 10.0)
-        ), "addon", TypeRegistry.DEFAULT_PRIORITY + 10, List.of());
+        ), "addon", AetherRegistry.DEFAULT_PRIORITY + 10, List.of());
         YamlCodec<Shape> dispatch = YamlCodec.dispatch("type", reg, null);
         assertEquals(new Box(30.0, 40.0), dispatch.decodeOrThrow(YamlLoader.parseString("TYPE: Fast Box\nwidth: 3\nheight: 4\n").asNode()));
 

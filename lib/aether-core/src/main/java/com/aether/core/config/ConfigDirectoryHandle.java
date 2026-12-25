@@ -4,6 +4,7 @@ import com.aether.core.config.CompiledPackCache.SnapshotEntry;
 import com.aether.core.config.ConfigDirectoryScanner.ScannedFile;
 import com.aether.core.io.AtomicFiles;
 import com.aether.core.kernel.Reloadable;
+import com.aether.core.kernel.StageId;
 import org.jspecify.annotations.Nullable;
 
 import java.io.DataInput;
@@ -14,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -108,6 +110,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     private final @Nullable Consumer<Map<String, T>> onCommit;
     private final @Nullable BiConsumer<String, YamlSync.SyncResult> onSync;
     private final @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
+    private final StageId stage;
+    private final Set<StageId> dependsOn;
     private final AtomicReference<Map<String, T>> current;
     private final AtomicReference<Map<String, CachedEntry<T>>> cache = new AtomicReference<>(Map.of());
     private final AtomicReference<ConfigDiagnostics> lastDiagnostics;
@@ -132,6 +136,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         this.onCommit = b.onCommit;
         this.onSync = b.onSync;
         this.onDiagnostics = b.onDiagnostics;
+        this.stage = b.stage;
+        this.dependsOn = Set.copyOf(b.dependsOn);
         hydrateDiskCache();
         LoadOutcome<T> initial = loadFresh();
         this.current = new AtomicReference<>(initial.entries());
@@ -160,6 +166,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     public int lastCacheHits() { return lastCacheHits; }
     public int lastParsedFiles() { return lastParsedFiles; }
     @Override public String reloadName() { return name; }
+    @Override public StageId stage() { return stage; }
+    @Override public Set<StageId> dependsOn() { return dependsOn; }
 
     public void invalidateCache() {
         cache.set(Map.of());
@@ -314,6 +322,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         private @Nullable Consumer<Map<String, T>> onCommit;
         private @Nullable BiConsumer<String, YamlSync.SyncResult> onSync;
         private @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
+        private StageId stage = StageId.DOMAIN_CONTENT;
+        private Set<StageId> dependsOn = Set.of();
 
         private Builder(String name, Path directory, EntryParser<T> parser) {
             this.name = Objects.requireNonNull(name, "name");
@@ -347,6 +357,9 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         public Builder<T> onCommit(@Nullable Consumer<Map<String, T>> onCommit) { this.onCommit = onCommit; return this; }
         public Builder<T> onSync(@Nullable BiConsumer<String, YamlSync.SyncResult> onSync) { this.onSync = onSync; return this; }
         public Builder<T> onDiagnostics(@Nullable Consumer<ConfigDiagnostics> onDiagnostics) { this.onDiagnostics = onDiagnostics; return this; }
+        public Builder<T> stage(StageId stage) { this.stage = Objects.requireNonNull(stage, "stage"); return this; }
+        public Builder<T> dependsOn(StageId... stages) { this.dependsOn = Set.of(Objects.requireNonNull(stages, "stages")); return this; }
+        public Builder<T> dependsOn(Collection<StageId> stages) { this.dependsOn = Set.copyOf(Objects.requireNonNull(stages, "stages")); return this; }
         public ConfigDirectoryHandle<T> build() { return new ConfigDirectoryHandle<>(this); }
     }
 }

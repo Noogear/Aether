@@ -3,7 +3,7 @@ package com.aether.pets.app.pet;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.runtime.AetherPlugin;
@@ -81,9 +81,9 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     private final GameplayServices gameplay;
     private final PetVisibilityPolicy visibilityPolicy;
     private final PermissionCatalogCache<PetDefinition> unlockedCache;
-    private final TypeRegistry<AppearanceFactory> appearances = new TypeRegistry<>();
-    private final TypeRegistry<PetAction.Factory> actions = new TypeRegistry<>();
-    private final TypeRegistry<PetInteractionHandler> interactions = new TypeRegistry<>();
+    private final AetherRegistry<AppearanceFactory> appearances = AetherRegistry.create("pet_appearances");
+    private final AetherRegistry<PetAction.Factory> actions = AetherRegistry.create("pet_actions");
+    private final AetherRegistry<PetInteractionHandler> interactions = AetherRegistry.create("pet_interactions");
     private final ConcurrentHashMap<UUID, ActivePetImpl> activePets = new ConcurrentHashMap<>();
     private final PetLifecycleListener listener = new PetLifecycleListener(this);
     private final ResourceScope subscriptions;
@@ -292,7 +292,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     @Override
     public ResourceScope.Registration registerAction(PetAction.Factory action) {
         Objects.requireNonNull(action, "action");
-        return actions.register(action.id(), action, "pets", TypeRegistry.DEFAULT_PRIORITY, List.of());
+        return actions.register(action.id(), action, "pets", AetherRegistry.DEFAULT_PRIORITY, List.of());
     }
 
     @Override

@@ -1,6 +1,7 @@
 package com.aether.core.config;
 
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.AssetKey;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -225,7 +226,7 @@ final class YamlCodecOps {
     }
 
     static <T> @Nullable T decodeDispatch(
-            String typeField, TypeRegistry<YamlCodec<? extends T>> registry, @Nullable String defaultType,
+            String typeField, AetherRegistry<YamlCodec<? extends T>> registry, @Nullable String defaultType,
             YamlNode node, ConfigDiagnostics diag
     ) {
         if (!(node instanceof YamlNode.Mapping mapping)) {
@@ -244,24 +245,29 @@ final class YamlCodecOps {
             YamlSection stripped = rawTypeKey != null ? mapping.section().withoutKey(rawTypeKey) : mapping.section();
             return codec.decode(new YamlNode.Mapping(stripped, mapping.span(), mapping.path()), diag);
         }
-        String hint = ConfigDiagnostics.closestMatch(rawType, registry.primaryKeys());
+        String hint = ConfigDiagnostics.closestMatch(rawType, registry.primaryKeyPaths());
         SourceSpan span = typeNode != null ? typeNode.span() : node.span();
         String path = typeNode != null ? typeNode.path() : mapping.section().fullPath(typeField);
         diag.error(span, path, "Unknown type '" + rawType + "'" + (hint != null ? ". Did you mean '" + hint + "'?" : ""));
         return null;
     }
 
-    static <T> @Nullable T findAdaptive(TypeRegistry<T> registry, String rawKey) {
+    static <T> @Nullable T findAdaptive(AetherRegistry<T> registry, String rawKey) {
         T direct = registry.find(rawKey);
         if (direct != null) return direct;
         String norm = YamlKeyOps.normalize(rawKey);
-        for (TypeRegistry.Entry<T> entry : registry.entries()) {
-            if (YamlKeyOps.normalize(entry.primaryKey()).equals(norm)) return entry.value();
-            for (String alias : entry.aliases()) {
-                if (YamlKeyOps.normalize(alias).equals(norm)) return entry.value();
+        for (AetherRegistry.Entry<T> entry : registry.entries()) {
+            if (matchesAdaptive(entry.primaryKey(), norm)) return entry.value();
+            for (AssetKey alias : entry.aliases()) {
+                if (matchesAdaptive(alias, norm)) return entry.value();
             }
         }
         return null;
+    }
+
+    private static boolean matchesAdaptive(AssetKey key, String norm) {
+        return YamlKeyOps.normalize(key.shortKey()).equals(norm)
+                || YamlKeyOps.normalize(key.asString()).equals(norm);
     }
 
     static <R> YamlCodec<R> recordCodec(List<YamlCodec.Field<?>> fields, Function<@Nullable Object[], R> ctor) {

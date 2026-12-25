@@ -4,7 +4,9 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.RegistryHub;
+import com.aether.core.registry.RegistryKey;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
 import com.aether.engine.ui.view.internal.ViewSourceStore;
 import com.aether.engine.item.ItemRegistry;
@@ -43,6 +45,10 @@ import java.util.Set;
 public final class DialogTemplate implements ViewTemplate {
 
     public static final String MODE = "dialog";
+    public static final RegistryKey<YamlCodec<? extends BodyDisplay>> BODY_CODEC_KEY =
+            RegistryKey.of("aether:dialog_body_codec", codecType());
+    public static final RegistryKey<YamlCodec<? extends InputDisplay>> INPUT_CODEC_KEY =
+            RegistryKey.of("aether:dialog_input_codec", codecType());
     public static final String DEFAULT_TITLE = "Dialog";
     public static final long DEFAULT_CLICK_DELAY_MS = 150L;
     public static final long DEFAULT_LIFETIME_SECONDS = 300L;
@@ -159,8 +165,21 @@ public final class DialogTemplate implements ViewTemplate {
     }
 
     public static YamlCodec<DialogTemplate> codec() { return DialogTemplateParser.CODEC; }
-    public static TypeRegistry<YamlCodec<? extends BodyDisplay>> bodyCodecs() { return DialogElementsCodec.BODY_CODECS; }
-    public static TypeRegistry<YamlCodec<? extends InputDisplay>> inputCodecs() { return DialogElementsCodec.INPUT_CODECS; }
+    public static AetherRegistry<YamlCodec<? extends BodyDisplay>> bodyCodecs() { return DialogElementsCodec.BODY_CODECS; }
+    public static AetherRegistry<YamlCodec<? extends InputDisplay>> inputCodecs() { return DialogElementsCodec.INPUT_CODECS; }
+
+    /** Registers built-in dialog body and input codecs into {@code hub}. */
+    public static void registerCodecsInto(RegistryHub hub) {
+        Objects.requireNonNull(hub, "hub");
+        AetherRegistry<YamlCodec<? extends BodyDisplay>> bodies = hub.getOrCreate(BODY_CODEC_KEY);
+        for (var entry : DialogElementsCodec.BODY_CODECS.entries()) {
+            bodies.register(entry.primaryKey(), entry.value(), entry.owner(), entry.priority(), entry.aliases());
+        }
+        AetherRegistry<YamlCodec<? extends InputDisplay>> inputs = hub.getOrCreate(INPUT_CODEC_KEY);
+        for (var entry : DialogElementsCodec.INPUT_CODECS.entries()) {
+            inputs.register(entry.primaryKey(), entry.value(), entry.owner(), entry.priority(), entry.aliases());
+        }
+    }
 
     public static DialogTemplate parse(YamlSection root) {
         return codec().decodeOrThrow(root);
@@ -255,5 +274,10 @@ public final class DialogTemplate implements ViewTemplate {
             out.put(entry.getKey(), chosen);
         }
         return Map.copyOf(out);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Class<YamlCodec<? extends T>> codecType() {
+        return (Class<YamlCodec<? extends T>>) (Class<?>) YamlCodec.class;
     }
 }

@@ -9,6 +9,7 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.kernel.StageId;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -232,6 +234,8 @@ public final class MessageCatalog implements Reloadable {
     }
 
     @Override public String reloadName() { return handle.reloadName(); }
+    @Override public StageId stage() { return StageId.LOCALE; }
+    @Override public Set<StageId> dependsOn() { return Set.of(StageId.CORE_CONFIG); }
     @Override public Prepared prepareReload() { return handle.prepareReload(); }
 
     private void syncGlobalBinding(Snapshot snapshot) {

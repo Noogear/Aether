@@ -2,7 +2,8 @@ package com.aether.engine.ui.view.core;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.AssetKey;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.text.PlaceholderService;
@@ -19,7 +20,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Plugin-scoped private view directory backed by {@link TypeRegistry}. Enforces strict plugin
+ * Plugin-scoped private view directory backed by {@link AetherRegistry}. Enforces strict plugin
  * isolation for {@code open:} actions while hosting any {@link ViewTemplate} implementation
  * polymorphically with short IDs, aliases, priority overrides, and cross-view target validation.
  */
@@ -56,7 +57,7 @@ public final class ViewCatalog {
     }
 
     private final String namespace;
-    private final TypeRegistry<Entry> registry = new TypeRegistry<>();
+    private final AetherRegistry<Entry> registry = AetherRegistry.create("view_catalog");
 
     public ViewCatalog(String namespace) {
         String norm = Objects.requireNonNull(namespace, "namespace").strip().toLowerCase(Locale.ROOT);
@@ -65,9 +66,9 @@ public final class ViewCatalog {
     }
 
     public String namespace() { return namespace; }
-    public String qualify(String shortId) { return namespace + ":" + TypeRegistry.normalizeKey(shortId); }
+    public String qualify(String shortId) { return namespace + ":" + AssetKey.parse(shortId).shortKey(); }
     public long epoch() { return registry.epoch(); }
-    public Set<String> registeredIds() { return registry.primaryKeys(); }
+    public Set<String> registeredIds() { return registry.primaryKeyPaths(); }
     public boolean contains(@Nullable String shortId) { return registry.contains(shortId); }
     public int unregisterOwner(@Nullable String owner) { return registry.unregisterOwner(owner); }
     public void clear() { registry.clear(); }
@@ -83,7 +84,7 @@ public final class ViewCatalog {
     }
 
     public Registration register(String shortId, @Nullable ViewTemplate template, ViewOpener opener) {
-        return register(shortId, template, opener, namespace, TypeRegistry.DEFAULT_PRIORITY, List.of());
+        return register(shortId, template, opener, namespace, AetherRegistry.DEFAULT_PRIORITY, List.of());
     }
 
     public Registration register(
@@ -129,7 +130,7 @@ public final class ViewCatalog {
         Objects.requireNonNull(template, "template");
         return register(shortId, template,
                 req -> template.openStatic(req, scheduler, placeholders, items, navHub),
-                owner, TypeRegistry.DEFAULT_PRIORITY, List.of());
+                owner, AetherRegistry.DEFAULT_PRIORITY, List.of());
     }
 
     /** Opens a view registered inside this plugin's catalog, checking template permission first. */
@@ -143,7 +144,7 @@ public final class ViewCatalog {
             Map<String, String> args, @Nullable Predicate<String> permissionChecker
     ) {
         Objects.requireNonNull(viewer, "viewer");
-        String normId = TypeRegistry.normalizeKey(shortId);
+        String normId = AssetKey.parse(shortId).shortKey();
         Entry entry = registry.find(normId);
         if (entry == null) return false;
         ViewTemplate tpl = entry.template();
@@ -163,7 +164,7 @@ public final class ViewCatalog {
     public List<String> validateOpenTargets() {
         List<String> warnings = new ArrayList<>();
         List<ViewAction.OpenView> opens = new ArrayList<>();
-        for (String id : registry.primaryKeys()) {
+        for (String id : registry.primaryKeyPaths()) {
             Entry entry = registry.find(id);
             if (entry != null && entry.template() != null) {
                 validateTemplateTargets(id, entry.template(), opens, warnings);

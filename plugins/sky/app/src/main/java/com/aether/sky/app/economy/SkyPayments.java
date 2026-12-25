@@ -2,7 +2,7 @@ package com.aether.sky.app.economy;
 
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
@@ -39,7 +39,7 @@ public final class SkyPayments implements IslandModifierService {
     private final AetherSkyPlugin plugin;
     private final BackgroundIoExecutor lane;
     private final Supplier<CurrencyId> currencySupplier;
-    private final TypeRegistry<Provider> modifiers = new TypeRegistry<>();
+    private final AetherRegistry<Provider> modifiers = AetherRegistry.create("sky_modifiers");
     private volatile @Nullable SkySchema schema;
 
     public SkyPayments(AetherSkyPlugin plugin, Supplier<CurrencyId> currencySupplier) {

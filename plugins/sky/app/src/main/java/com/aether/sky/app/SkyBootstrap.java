@@ -6,7 +6,7 @@ import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.gameplay.protection.CombatProtectionService;
@@ -32,7 +32,7 @@ final class SkyBootstrap {
     private final AtomicBoolean started = new AtomicBoolean();
     private volatile @Nullable ResourceScope activeTasks;
     private SkyMaps maps;
-    final TypeRegistry<SqlSession.SqlVoidWork> loaders = new TypeRegistry<>();
+    final AetherRegistry<SqlSession.SqlVoidWork> loaders = AetherRegistry.create("sky_db_loaders");
 
     SkyBootstrap(SkyRuntime sky) {
         this.sky = sky;

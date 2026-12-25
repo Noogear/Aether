@@ -3,7 +3,7 @@ package com.aether.sky.addon.growth;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.math.CompiledFormula;
 import com.aether.core.math.FormulaEngine;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.sky.api.SkyProblem;
 import org.jspecify.annotations.Nullable;
 
@@ -17,7 +17,7 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
                    long[] prices, List<String> requires, @Nullable String title, @Nullable String description) {
     private static final AtomicLong CONFIG_EPOCH = new AtomicLong();
 
-    record Config(boolean resetKeepsUpgrades, TypeRegistry<UpgradeNode> nodes,
+    record Config(boolean resetKeepsUpgrades, AetherRegistry<UpgradeNode> nodes,
                   @Nullable UpgradeNode bankCapacityNode, @Nullable UpgradeNode machineBoostNode, long epoch) {}
 
     private record RawNode(int base, long step, int limit, int points, CompiledFormula cost,
@@ -51,7 +51,7 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
         }
     });
 
-    static TypeRegistry<UpgradeNode> parse(com.aether.core.config.YamlSection section) {
+    static AetherRegistry<UpgradeNode> parse(com.aether.core.config.YamlSection section) {
         return YamlCodec.mapOf(NODE_CODEC).decodeOrThrow(section).entrySet().stream()
                 .collect(java.util.stream.Collectors.collectingAndThen(
                         java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
@@ -59,8 +59,8 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
                         UpgradeNode::buildTree));
     }
 
-    private static TypeRegistry<UpgradeNode> buildTree(Map<String, RawNode> rawNodes) {
-        var tree = new TypeRegistry<UpgradeNode>();
+    private static AetherRegistry<UpgradeNode> buildTree(Map<String, RawNode> rawNodes) {
+        var tree = AetherRegistry.<UpgradeNode>create("sky_upgrades");
         for (var entry : rawNodes.entrySet()) {
             tree.register(entry.getKey(), toNode(entry.getKey(), entry.getValue()));
         }
@@ -85,7 +85,7 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
         return new UpgradeNode(id, r.base, r.step, r.limit, r.points, r.cost, prices, r.requires, title, desc);
     }
 
-    private void validate(TypeRegistry<UpgradeNode> tree, Set<String> path, Set<String> checked) {
+    private void validate(AetherRegistry<UpgradeNode> tree, Set<String> path, Set<String> checked) {
         if (checked.contains(id)) return;
         if (!path.add(id)) throw new IllegalArgumentException("Cycle: " + id);
         for (String parent : requires) tree.require(parent).validate(tree, path, checked);

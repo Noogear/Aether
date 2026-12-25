@@ -5,7 +5,7 @@ import com.aether.core.config.ConfigDirectoryHandle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlSection;
 import com.aether.core.config.YamlSync;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.text.MessageCatalog;
@@ -33,8 +33,8 @@ public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, 
                       ActionCoordinator actions, PetPreviewController previews, PetEquipmentController equipment) {
 
     static PetPack load(AetherPlugin owner, ConfigHandle<PetsConfig> config, PetManagerImpl.Services services,
-                        MessageCatalog messages, ViewCatalog views, TypeRegistry<PetAction.Factory> registry,
-                        TypeRegistry<PetService.AppearanceFactory> appearances, long rev) {
+                        MessageCatalog messages, ViewCatalog views, AetherRegistry<PetAction.Factory> registry,
+                        AetherRegistry<PetService.AppearanceFactory> appearances, long rev) {
         var path = owner.getDataPath();
         var cfg = config.get();
         var engine = services.engine();
@@ -72,7 +72,7 @@ public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, 
     }
 
     private static PetTemplateLoader.PetCatalog templates(AetherPlugin owner, PetsConfig cfg, long revision,
-            TypeRegistry<PetService.AppearanceFactory> appearances) {
+            AetherRegistry<PetService.AppearanceFactory> appearances) {
         var handle = ConfigDirectoryHandle.<YamlSection>builder("pets-templates",
                         owner.getDataPath().resolve("pets"), (id, root, diagnostics) -> root)
                 .defaultFile("mobs.yml", () -> owner.getResource("pets/mobs.yml"))

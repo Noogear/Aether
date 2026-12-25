@@ -1,11 +1,14 @@
 package com.aether.core.config;
 
 import com.aether.core.kernel.Reloadable;
+import com.aether.core.kernel.StageId;
 import org.jspecify.annotations.Nullable;
 
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -30,6 +33,8 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     private final @Nullable Consumer<T> onCommit;
     private final @Nullable Consumer<YamlSync.SyncResult> onSync;
     private final @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
+    private final StageId stage;
+    private final Set<StageId> dependsOn;
     private final AtomicReference<T> current;
     private final AtomicReference<ConfigDiagnostics> lastDiagnostics;
     private final AtomicReference<YamlSync.SyncResult> lastSyncResult;
@@ -45,6 +50,8 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         this.onCommit = b.onCommit;
         this.onSync = b.onSync;
         this.onDiagnostics = b.onDiagnostics;
+        this.stage = b.stage;
+        this.dependsOn = Set.copyOf(b.dependsOn);
         LoadOutcome<T> initial = loadFresh();
         this.current = new AtomicReference<>(initial.value());
         this.lastDiagnostics = new AtomicReference<>(initial.diagnostics());
@@ -69,6 +76,8 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     public ConfigDiagnostics lastDiagnostics() { return lastDiagnostics.get(); }
     public YamlSync.SyncResult lastSyncResult() { return lastSyncResult.get(); }
     @Override public String reloadName() { return name; }
+    @Override public StageId stage() { return stage; }
+    @Override public Set<StageId> dependsOn() { return dependsOn; }
 
     @Override
     public Prepared prepareReload() {
@@ -120,6 +129,8 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         private @Nullable Consumer<T> onCommit;
         private @Nullable Consumer<YamlSync.SyncResult> onSync;
         private @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
+        private StageId stage = StageId.CORE_CONFIG;
+        private Set<StageId> dependsOn = Set.of();
 
         private Builder(String name, Path file, BiFunction<YamlSection, ConfigDiagnostics, @Nullable T> mapper) {
             this.name = Objects.requireNonNull(name, "name");
@@ -159,6 +170,21 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
 
         public Builder<T> onDiagnostics(@Nullable Consumer<ConfigDiagnostics> onDiagnostics) {
             this.onDiagnostics = onDiagnostics;
+            return this;
+        }
+
+        public Builder<T> stage(StageId stage) {
+            this.stage = Objects.requireNonNull(stage, "stage");
+            return this;
+        }
+
+        public Builder<T> dependsOn(StageId... stages) {
+            this.dependsOn = Set.of(Objects.requireNonNull(stages, "stages"));
+            return this;
+        }
+
+        public Builder<T> dependsOn(Collection<StageId> stages) {
+            this.dependsOn = Set.copyOf(Objects.requireNonNull(stages, "stages"));
             return this;
         }
 

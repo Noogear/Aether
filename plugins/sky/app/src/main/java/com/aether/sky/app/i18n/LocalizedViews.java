@@ -7,6 +7,7 @@ import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
 import com.aether.core.config.YamlSync;
 import com.aether.core.kernel.Reloadable;
+import com.aether.core.kernel.StageId;
 import com.aether.engine.ui.view.ViewTemplates;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import org.bukkit.plugin.Plugin;
@@ -52,6 +53,8 @@ public final class LocalizedViews {
         }
 
         @Override public String reloadName() { return "views-" + owner.getName(); }
+        @Override public StageId stage() { return StageId.VIEWS; }
+        @Override public Set<StageId> dependsOn() { return Set.of(StageId.LOCALE); }
 
         @Override
         public Prepared prepareReload() {

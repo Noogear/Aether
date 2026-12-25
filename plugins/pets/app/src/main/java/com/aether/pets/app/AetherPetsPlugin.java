@@ -81,6 +81,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
             manager.start();
             ctx.registerReloadable(new com.aether.core.kernel.Reloadable() {
                 @Override public String reloadName() { return "pets"; }
+                @Override public com.aether.core.kernel.StageId stage() { return com.aether.core.kernel.StageId.DOMAIN_CONTENT; }
 
                 @Override public Prepared prepareReload() {
                     var next = configuration();

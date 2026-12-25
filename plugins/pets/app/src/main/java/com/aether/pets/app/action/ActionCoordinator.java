@@ -4,7 +4,7 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.ConfigDirectoryHandle;
 import com.aether.core.config.YamlSection;
 import com.aether.core.config.YamlSync;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.runtime.AetherPlugin;
@@ -34,21 +34,21 @@ import java.util.function.Consumer;
 
 /**
  * Owns reloadable {@code actions/*.yml} and {@code triggers.yml} packs, compiled trait overlays,
- * species routing lookup, and resolution against custom {@link TypeRegistry} {@link PetAction}s.
+ * species routing lookup, and resolution against custom {@link AetherRegistry} {@link PetAction}s.
  */
 public final class ActionCoordinator {
 
     /** Categorized action IDs supported by a target entity type for commands and listings. */
     public record EntityActionList(List<String> speciesActions, List<String> generalActions) {}
 
-    private final TypeRegistry<PetAction.Factory> spiRegistry;
+    private final AetherRegistry<PetAction.Factory> spiRegistry;
     private final ConfigDirectoryHandle<YamlSection> handle;
     private final com.aether.gameplay.player.PlayerVisibilityService visibility;
 
     private volatile ActionCatalog catalog = ActionCatalog.EMPTY;
     private volatile TraitPatchTable traitPatches = TraitPatchTable.EMPTY;
 
-    public ActionCoordinator(AetherPlugin owner, Path dataDir, TypeRegistry<PetAction.Factory> spiRegistry, float speed,
+    public ActionCoordinator(AetherPlugin owner, Path dataDir, AetherRegistry<PetAction.Factory> spiRegistry, float speed,
                              com.aether.gameplay.player.PlayerVisibilityService visibility) {
         this.visibility = visibility;
         this.spiRegistry = spiRegistry;
@@ -117,7 +117,7 @@ public final class ActionCoordinator {
                 general.add(action.id());
             }
         }
-        for (String spiId : spiRegistry.primaryKeys()) {
+        for (String spiId : spiRegistry.primaryKeyPaths()) {
             PetAction.Factory spi = spiRegistry.find(spiId);
             if (spi != null && spi.supports(entityType)) {
                 general.add(spiId);

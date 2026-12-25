@@ -3,7 +3,7 @@ package com.aether.sky.addon.growth;
 import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlSession;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.gameplay.protection.RegionIdentity;
@@ -63,7 +63,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
                         + db.table("sky_islands") + "(id) ON DELETE CASCADE)"))));
     }
 
-    TypeRegistry<UpgradeNode> tree() { return configSupplier.get().nodes(); }
+    AetherRegistry<UpgradeNode> tree() { return configSupplier.get().nodes(); }
 
     void load(SqlSession s) {
         UpgradeNode.Config cfg = configSupplier.get();

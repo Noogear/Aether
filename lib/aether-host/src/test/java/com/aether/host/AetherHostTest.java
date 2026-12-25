@@ -1,10 +1,17 @@
 package com.aether.host;
 
 import com.aether.core.arch.BytecodeArchGuard;
+import com.aether.core.registry.RegistryHub;
+import com.aether.core.registry.RegistrySnapshot;
+import com.aether.engine.registry.EngineRegistries;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherHostTest {
@@ -16,7 +23,7 @@ final class AetherHostTest {
         assertTrue(coords.stream().anyMatch(c -> c.startsWith("com.github.ben-manes.caffeine:caffeine:")));
         assertTrue(coords.stream().anyMatch(c -> c.startsWith("org.xerial:sqlite-jdbc:")));
 
-        BytecodeArchGuard guard = BytecodeArchGuard.scanMainClassesOf(AetherLibPlugin.class);
+        BytecodeArchGuard guard = BytecodeArchGuard.scanMainClassesOf(AetherHostPlugin.class);
         guard.assertNoPackageCycles("com.aether.host");
         guard.assertAllPackagesNullMarked();
         guard.assertNoMutableStaticFields();
@@ -65,5 +72,36 @@ final class AetherHostTest {
         guard.assertNoMethodCall("org.bukkit.Server", "getOfflinePlayer");
         guard.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
         guard.assertNoMethodCall("org.bukkit.Material", "isAir");
+    }
+
+    @Test
+    void bootstrapCreatesExpectedDefaultRegistriesOnly() {
+        try (RegistryHub hub = AetherBootstrap.createDefaultHub()) {
+            List<RegistrySnapshot> snapshots = hub.inspectAll();
+            assertEquals(10, snapshots.size());
+            Set<String> ids = snapshots.stream()
+                    .map(s -> s.id().path())
+                    .collect(Collectors.toSet());
+            assertEquals(Set.of(
+                    "item_provider",
+                    "item_spec",
+                    "block_provider",
+                    "view_mode",
+                    "dialog_body_codec",
+                    "dialog_input_codec",
+                    "protection_provider",
+                    "team_relation_provider",
+                    "combat_provider",
+                    "region_quota_provider"
+            ), ids);
+            assertEquals(2, hub.registry(EngineRegistries.VIEW_MODE).size());
+            assertEquals(2, hub.registry(EngineRegistries.DIALOG_BODY_CODEC).size());
+            assertEquals(4, hub.registry(EngineRegistries.DIALOG_INPUT_CODEC).size());
+            assertFalse(ids.contains("action_type"));
+            assertFalse(ids.contains("config_parser"));
+            assertFalse(ids.contains("template_arg"));
+            assertFalse(ids.contains("item_view_processor"));
+            assertFalse(ids.contains("item_migration"));
+        }
     }
 }

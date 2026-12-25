@@ -2,7 +2,10 @@ package com.aether.engine.item;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.AssetKey;
+import com.aether.core.registry.RegistryHub;
+import com.aether.core.registry.RegistryKey;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
@@ -16,15 +19,29 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Pure, plugin-agnostic central registry for {@link CustomBlockProvider}s hosted in
- * {@code AetherServiceHub}. External integration bridges register providers cleanly.
+ * Pure, plugin-agnostic central registry for {@link CustomBlockProvider}s backed by
+ * {@link AetherRegistry}. External integration bridges register providers cleanly.
  */
 @ThreadSafe
 public final class BlockRegistry implements AutoCloseable {
 
-    private final NamespacedRouter<CustomBlockProvider> router = new NamespacedRouter<>(CustomBlockProvider[]::new);
+    public static final RegistryKey<CustomBlockProvider> PROVIDER_KEY =
+            RegistryKey.of("aether:block_provider", CustomBlockProvider.class);
+
+    private final AetherRegistry<CustomBlockProvider> providers;
+    private final AtomicLong externalEpoch = new AtomicLong();
+
+    public BlockRegistry() {
+        this.providers = AetherRegistry.create("block_provider");
+    }
+
+    public BlockRegistry(RegistryHub hub) {
+        Objects.requireNonNull(hub, "hub");
+        this.providers = hub.getOrCreate(PROVIDER_KEY);
+    }
 
     /** Attaches plugin-disable owner cleanup for this block registry. */
     public Registration attachOwnerCleanup(Plugin hostPlugin) {
@@ -35,17 +52,26 @@ public final class BlockRegistry implements AutoCloseable {
 
     public Registration registerProvider(CustomBlockProvider provider, String owner, int priority) {
         Objects.requireNonNull(provider, "provider");
-        return router.register(provider.namespace(), provider.aliases(), provider, owner, priority);
+        return providers.register(provider.namespace(), provider, owner, priority, provider.aliases());
     }
 
     public Registration registerProvider(CustomBlockProvider provider, String owner) {
-        return registerProvider(provider, owner, TypeRegistry.DEFAULT_PRIORITY);
+        return registerProvider(provider, owner, AetherRegistry.DEFAULT_PRIORITY);
     }
 
-    public int unregisterOwner(String owner) { return router.unregisterOwner(owner); }
-    public long epoch() { return router.epoch(); }
-    public long bumpEpoch() { return router.bumpEpoch(); }
-    public String normalizeId(String rawId) { return router.normalizeId(rawId); }
+    public int unregisterOwner(String owner) { return providers.unregisterOwner(owner); }
+    public long epoch() { return providers.epoch() + externalEpoch.get(); }
+    public long bumpEpoch() { return providers.epoch() + externalEpoch.incrementAndGet(); }
+
+    public String normalizeId(String rawId) {
+        String trimmed = Objects.requireNonNull(rawId, "rawId").strip();
+        int sep = separator(trimmed);
+        if (sep < 0) return trimmed.toLowerCase(Locale.ROOT);
+        String prefix = trimmed.substring(0, sep).strip();
+        String canonical = providers.primaryKeyOf(prefix);
+        String local = trimmed.substring(sep + 1).strip().toLowerCase(Locale.ROOT);
+        return (canonical != null ? canonical : prefix.toLowerCase(Locale.ROOT)) + ":" + local;
+    }
 
     public boolean isCustomBlock(Block block) {
         return identify(Objects.requireNonNull(block, "block")) != null;
@@ -53,13 +79,13 @@ public final class BlockRegistry implements AutoCloseable {
 
     public @Nullable String identify(Block block) {
         Objects.requireNonNull(block, "block");
-        CustomBlockProvider[] arr = router.activeProviders();
+        CustomBlockProvider[] arr = providers.valuesArray(CustomBlockProvider[]::new);
         for (int i = 0, n = arr.length; i < n; i++) {
             CustomBlockProvider p = arr[i];
             if (!p.isAvailable()) continue;
             String localId = p.identifyBlock(block);
             if (localId != null && !localId.isBlank()) {
-                return TypeRegistry.normalizeKey(p.namespace()) + ":" + localId.strip().toLowerCase(Locale.ROOT);
+                return AssetKey.parse(p.namespace()).shortKey() + ":" + localId.strip().toLowerCase(Locale.ROOT);
             }
         }
         return null;
@@ -67,31 +93,31 @@ public final class BlockRegistry implements AutoCloseable {
 
     public @Nullable String identify(BlockData blockData) {
         Objects.requireNonNull(blockData, "blockData");
-        CustomBlockProvider[] arr = router.activeProviders();
+        CustomBlockProvider[] arr = providers.valuesArray(CustomBlockProvider[]::new);
         for (int i = 0, n = arr.length; i < n; i++) {
             CustomBlockProvider p = arr[i];
             if (!p.isAvailable()) continue;
             String localId = p.identifyBlockData(blockData);
             if (localId != null && !localId.isBlank()) {
-                return TypeRegistry.normalizeKey(p.namespace()) + ":" + localId.strip().toLowerCase(Locale.ROOT);
+                return AssetKey.parse(p.namespace()).shortKey() + ":" + localId.strip().toLowerCase(Locale.ROOT);
             }
         }
         return null;
     }
 
     public boolean matches(Block block, String customBlockId) {
-        int sep = NamespacedRouter.separator(customBlockId);
+        int sep = separator(customBlockId);
         if (sep < 0) return false;
-        CustomBlockProvider p = router.findProvider(customBlockId, sep);
+        CustomBlockProvider p = findProvider(customBlockId, sep);
         if (p == null || !p.isAvailable()) return false;
         String actual = p.identifyBlock(block);
         return actual != null && actual.equalsIgnoreCase(customBlockId.substring(sep + 1).strip());
     }
 
     public @Nullable BlockData resolveBlockData(String customBlockId, Map<String, String> properties) {
-        int sep = NamespacedRouter.separator(customBlockId);
+        int sep = separator(customBlockId);
         if (sep < 0) return null;
-        CustomBlockProvider p = router.findProvider(customBlockId, sep);
+        CustomBlockProvider p = findProvider(customBlockId, sep);
         if (p == null || !p.isAvailable()) return null;
         return p.resolveBlockData(customBlockId.substring(sep + 1).strip(), Objects.requireNonNull(properties, "properties"));
     }
@@ -100,9 +126,9 @@ public final class BlockRegistry implements AutoCloseable {
             Location location, String customBlockId, Map<String, String> properties,
             CustomBlockProvider.PlaceOptions options
     ) {
-        int sep = NamespacedRouter.separator(customBlockId);
+        int sep = separator(customBlockId);
         if (sep < 0) return false;
-        CustomBlockProvider p = router.findProvider(customBlockId, sep);
+        CustomBlockProvider p = findProvider(customBlockId, sep);
         if (p == null || !p.isAvailable()) return false;
         return p.place(
                 Objects.requireNonNull(location, "location"),
@@ -115,7 +141,7 @@ public final class BlockRegistry implements AutoCloseable {
     public boolean remove(Block block, @Nullable Player player, CustomBlockProvider.RemoveOptions options) {
         Objects.requireNonNull(block, "block");
         Objects.requireNonNull(options, "options");
-        CustomBlockProvider[] arr = router.activeProviders();
+        CustomBlockProvider[] arr = providers.valuesArray(CustomBlockProvider[]::new);
         for (int i = 0, n = arr.length; i < n; i++) {
             CustomBlockProvider p = arr[i];
             if (p.isAvailable() && p.identifyBlock(block) != null) {
@@ -127,14 +153,24 @@ public final class BlockRegistry implements AutoCloseable {
 
     public Map<String, Set<String>> knownBlockIds() {
         Map<String, Set<String>> out = new LinkedHashMap<>();
-        for (CustomBlockProvider p : router.activeProviders()) {
+        for (CustomBlockProvider p : providers.valuesArray(CustomBlockProvider[]::new)) {
             if (!p.isAvailable()) continue;
             Set<String> ids = p.knownBlockIds();
-            if (!ids.isEmpty()) out.put(TypeRegistry.normalizeKey(p.namespace()), Collections.unmodifiableSet(ids));
+            if (!ids.isEmpty()) out.put(AssetKey.parse(p.namespace()).shortKey(), Collections.unmodifiableSet(ids));
         }
         return Collections.unmodifiableMap(out);
     }
 
     @Override
-    public void close() { router.clear(); }
+    public void close() { providers.clear(); }
+
+    static int separator(String namespacedId) {
+        if (namespacedId.isBlank()) return -1;
+        int sep = namespacedId.indexOf(':');
+        return (sep > 0 && sep < namespacedId.length() - 1) ? sep : -1;
+    }
+
+    private @Nullable CustomBlockProvider findProvider(String namespacedId, int sep) {
+        return providers.find(namespacedId.substring(0, sep));
+    }
 }

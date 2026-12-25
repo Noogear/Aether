@@ -7,7 +7,7 @@ import com.aether.engine.ui.view.core.ViewCondition;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoadOptions;
 import com.aether.core.config.YamlLoader;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuClick;
@@ -436,7 +436,7 @@ final class ContainerViewParserTest {
         ViewCatalog shop = new ViewCatalog("aethershop");
         int[] calls = new int[2];
         pets.register("bag", bag, req -> { calls[0]++; return true; });
-        pets.register("detail", detail, req -> { calls[1]++; return true; }, "pets", TypeRegistry.DEFAULT_PRIORITY, List.of("info"));
+        pets.register("detail", detail, req -> { calls[1]++; return true; }, "pets", AetherRegistry.DEFAULT_PRIORITY, List.of("info"));
         assertEquals(List.of(), pets.validateOpenTargets());
 
         Player alice = stubPlayer(Set.of("aetherpets.menu.bag"));

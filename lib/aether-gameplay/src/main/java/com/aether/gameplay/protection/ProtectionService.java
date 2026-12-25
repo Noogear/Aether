@@ -3,7 +3,8 @@ package com.aether.gameplay.protection;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.RegistryHub;
 import com.aether.core.spatial.PackedPos;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -38,9 +39,11 @@ public final class ProtectionService implements AutoCloseable {
     }
 
     private record ProviderEntry(ProtectionProvider provider, ProtectionVerdict allowVerdict) {}
+    private record ProviderSnapshot(long epoch, ProviderEntry[] entries) {}
     private record VerdictKey(UUID playerId, long epoch, UUID worldId, long packedBlock, ProtectionAction action) {}
 
-    private final TypeRegistry<ProviderEntry> providers = new TypeRegistry<>();
+    private final AetherRegistry<ProtectionProvider> providers;
+    private volatile @Nullable ProviderSnapshot providerSnapshot;
     private final Cache<VerdictKey, ProtectionVerdict> probeCache;
     private final Cache<UUID, Long> playerInvalidations;
     private final AtomicLong invalidationSeq = new AtomicLong();
@@ -49,29 +52,40 @@ public final class ProtectionService implements AutoCloseable {
     private final ProbeRunner probeRunner;
 
     public ProtectionService(boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries) {
-        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, new ProtectionProbe());
+        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, new ProtectionProbe(),
+                AetherRegistry.create("protection_provider"));
+    }
+
+    public ProtectionService(
+            boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries, RegistryHub hub
+    ) {
+        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, new ProtectionProbe(),
+                Objects.requireNonNull(hub, "hub").getOrCreate(GameplayRegistries.PROTECTION_PROVIDER));
     }
 
     private ProtectionService(
-            boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries, ProtectionProbe probe
+            boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries,
+            ProtectionProbe probe, AetherRegistry<ProtectionProvider> providers
     ) {
-        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, probe, probe::probe);
+        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, probe, probe::probe, providers);
     }
 
     ProtectionService(
             boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries, ProbeRunner probeRunner
     ) {
-        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, null, probeRunner);
+        this(eventProbeEnabled, probeCacheTtl, probeCacheMaxEntries, null, probeRunner,
+                AetherRegistry.create("protection_provider"));
     }
 
     private ProtectionService(
             boolean eventProbeEnabled, Duration probeCacheTtl, int probeCacheMaxEntries,
-            @Nullable ProtectionProbe ownedProbe, ProbeRunner probeRunner
+            @Nullable ProtectionProbe ownedProbe, ProbeRunner probeRunner, AetherRegistry<ProtectionProvider> providers
     ) {
         Objects.requireNonNull(probeCacheTtl, "probeCacheTtl");
         this.eventProbeEnabled = eventProbeEnabled;
         this.ownedProbe = ownedProbe;
         this.probeRunner = Objects.requireNonNull(probeRunner, "probeRunner");
+        this.providers = Objects.requireNonNull(providers, "providers");
         this.probeCache = Caffeine.newBuilder()
                 .maximumSize(Math.max(256, probeCacheMaxEntries))
                 .expireAfterWrite(probeCacheTtl)
@@ -86,6 +100,10 @@ public final class ProtectionService implements AutoCloseable {
         return new ProtectionService(true, Duration.ofMillis(500), 16_384);
     }
 
+    public static ProtectionService createDefault(RegistryHub hub) {
+        return new ProtectionService(true, Duration.ofMillis(500), 16_384, hub);
+    }
+
     /** Returns {@code true} on threads currently executing a synthetic {@link ProtectionProbe}. */
     public static boolean isProbing() { return ProtectionProbe.isProbing(); }
 
@@ -93,19 +111,23 @@ public final class ProtectionService implements AutoCloseable {
     public ResourceScope.Registration registerProvider(ProtectionProvider provider) {
         Objects.requireNonNull(provider, "provider");
         ResourceScope.Registration reg = providers.register(
-                provider.id(), new ProviderEntry(provider, ProtectionVerdict.allowed(provider.id())),
-                provider.id(), provider.priority(), List.of()
+                provider.id(), provider, provider.id(), provider.priority(), List.of()
         );
+        providerSnapshot = null;
         probeCache.invalidateAll();
         return () -> {
             reg.close();
+            providerSnapshot = null;
             probeCache.invalidateAll();
         };
     }
 
     public boolean unregisterProvider(String providerId) {
         boolean removed = providers.unregister(Objects.requireNonNull(providerId, "providerId"));
-        if (removed) probeCache.invalidateAll();
+        if (removed) {
+            providerSnapshot = null;
+            probeCache.invalidateAll();
+        }
         return removed;
     }
 
@@ -145,6 +167,7 @@ public final class ProtectionService implements AutoCloseable {
     @Override
     public void close() {
         providers.clear();
+        providerSnapshot = null;
         probeCache.invalidateAll();
         playerInvalidations.invalidateAll();
         if (ownedProbe != null) ownedProbe.clearCache();
@@ -194,7 +217,7 @@ public final class ProtectionService implements AutoCloseable {
         if (ProtectionProbe.isProbing()) return ProtectionVerdict.DEFAULT_ALLOW;
         ProviderEntry firstAllow = null;
         List<ProtectionProvider> extraAllows = null;
-        ProviderEntry[] snapshot = providers.valuesArray(ProviderEntry[]::new);
+        ProviderEntry[] snapshot = providerEntries();
         for (int i = 0; i < snapshot.length; i++) {
             ProviderEntry entry = snapshot[i];
             ProtectionProvider provider = entry.provider();
@@ -213,6 +236,20 @@ public final class ProtectionService implements AutoCloseable {
         if (firstAllow == null) return null;
         if (!preCheck) notifyCommitted(firstAllow.provider(), extraAllows, playerId, world, x, y, z, action);
         return firstAllow.allowVerdict();
+    }
+
+    private ProviderEntry[] providerEntries() {
+        long rev = providers.epoch();
+        ProviderSnapshot cached = providerSnapshot;
+        if (cached != null && cached.epoch() == rev) return cached.entries();
+        ProtectionProvider[] list = providers.valuesArray(ProtectionProvider[]::new);
+        ProviderEntry[] entries = new ProviderEntry[list.length];
+        for (int i = 0; i < list.length; i++) {
+            ProtectionProvider provider = list[i];
+            entries[i] = new ProviderEntry(provider, ProtectionVerdict.allowed(provider.id()));
+        }
+        providerSnapshot = new ProviderSnapshot(rev, entries);
+        return entries;
     }
 
     private static void notifyCommitted(

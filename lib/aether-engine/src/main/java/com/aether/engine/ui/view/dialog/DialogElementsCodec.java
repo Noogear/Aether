@@ -6,7 +6,7 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlNode;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.item.YamlItemParser;
 import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.ui.view.dialog.DialogElements.BodyDisplay;
@@ -33,7 +33,7 @@ import static com.aether.engine.ui.view.internal.ViewParseSupport.PARAM_TEXT;
 import static com.aether.engine.ui.view.internal.ViewParseSupport.TEXT_LINES;
 
 /**
- * Package-private {@link YamlCodec} definitions and {@link TypeRegistry} tables for native
+ * Package-private {@link YamlCodec} definitions and {@link AetherRegistry} tables for native
  * MC 26.3 Dialog bodies, inputs, button displays, and wire keys.
  */
 final class DialogElementsCodec {
@@ -120,8 +120,8 @@ final class DialogElementsCodec {
             SingleOptionInputDisplay::new
     ).flatMap(DialogElementsCodec::validateSingleOption);
 
-    static final TypeRegistry<YamlCodec<? extends BodyDisplay>> BODY_CODECS = registerBodies();
-    static final TypeRegistry<YamlCodec<? extends InputDisplay>> INPUT_CODECS = registerInputs();
+    static final AetherRegistry<YamlCodec<? extends BodyDisplay>> BODY_CODECS = registerBodies();
+    static final AetherRegistry<YamlCodec<? extends InputDisplay>> INPUT_CODECS = registerInputs();
 
     static final YamlCodec<ButtonDisplay> BUTTON_DISPLAY_CODEC = YamlCodec.record(
             PARAM_TEXT.required("label"),
@@ -160,19 +160,19 @@ final class DialogElementsCodec {
         return out.toString();
     }
 
-    private static TypeRegistry<YamlCodec<? extends BodyDisplay>> registerBodies() {
-        TypeRegistry<YamlCodec<? extends BodyDisplay>> reg = new TypeRegistry<>();
-        reg.register("plain_message", PLAIN_MESSAGE_CODEC, "aether", TypeRegistry.DEFAULT_PRIORITY, List.of("text"));
-        reg.register("item", ITEM_BODY_CODEC, "aether", TypeRegistry.DEFAULT_PRIORITY, List.of());
+    private static AetherRegistry<YamlCodec<? extends BodyDisplay>> registerBodies() {
+        AetherRegistry<YamlCodec<? extends BodyDisplay>> reg = AetherRegistry.create("dialog_body_codec");
+        reg.register("plain_message", PLAIN_MESSAGE_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("text"));
+        reg.register("item", ITEM_BODY_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of());
         return reg;
     }
 
-    private static TypeRegistry<YamlCodec<? extends InputDisplay>> registerInputs() {
-        TypeRegistry<YamlCodec<? extends InputDisplay>> reg = new TypeRegistry<>();
-        reg.register("text", TEXT_INPUT_CODEC, "aether", TypeRegistry.DEFAULT_PRIORITY, List.of());
-        reg.register("boolean", BOOLEAN_INPUT_CODEC, "aether", TypeRegistry.DEFAULT_PRIORITY, List.of("toggle"));
-        reg.register("number_range", NUMBER_RANGE_CODEC, "aether", TypeRegistry.DEFAULT_PRIORITY, List.of("slider"));
-        reg.register("single_option", SINGLE_OPTION_CODEC, "aether", TypeRegistry.DEFAULT_PRIORITY, List.of("select"));
+    private static AetherRegistry<YamlCodec<? extends InputDisplay>> registerInputs() {
+        AetherRegistry<YamlCodec<? extends InputDisplay>> reg = AetherRegistry.create("dialog_input_codec");
+        reg.register("text", TEXT_INPUT_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of());
+        reg.register("boolean", BOOLEAN_INPUT_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("toggle"));
+        reg.register("number_range", NUMBER_RANGE_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("slider"));
+        reg.register("single_option", SINGLE_OPTION_CODEC, "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("select"));
         return reg;
     }
 

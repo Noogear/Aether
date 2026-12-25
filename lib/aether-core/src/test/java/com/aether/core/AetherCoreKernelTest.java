@@ -295,8 +295,14 @@ final class AetherCoreKernelTest {
             try (ComponentContainer container = ComponentContainer.root("MultiReload", ex -> { throw new AssertionError(ex); })) {
                 for (int i = 0; i < 3; i++) {
                     String name = "pack-" + i;
+                    com.aether.core.kernel.StageId stage = com.aether.core.kernel.StageId.of(name);
+                    java.util.Set<com.aether.core.kernel.StageId> deps = i == 0
+                            ? java.util.Set.of()
+                            : java.util.Set.of(com.aether.core.kernel.StageId.of("pack-" + (i - 1)));
                     container.registerReloadable(new Reloadable() {
                         @Override public String reloadName() { return name; }
+                        @Override public com.aether.core.kernel.StageId stage() { return stage; }
+                        @Override public java.util.Set<com.aether.core.kernel.StageId> dependsOn() { return deps; }
                         @Override public Prepared prepareReload() throws Exception {
                             int now = active.incrementAndGet();
                             maxConcurrent.accumulateAndGet(now, Math::max);

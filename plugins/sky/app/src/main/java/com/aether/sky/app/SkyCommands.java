@@ -1,7 +1,7 @@
 package com.aether.sky.app;
 
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
@@ -42,8 +42,8 @@ final class SkyCommands implements SkyCommandRegistry {
             "menu", "go", "homes", "team", "invite", "coop", "perms", "settings", "upgrade", "bank", "warp", "biome", "decor"
     );
 
-    private final TypeRegistry<BiConsumer<Player, String>> players = new TypeRegistry<>();
-    private final TypeRegistry<BiConsumer<CommandSender, String>> admins = new TypeRegistry<>();
+    private final AetherRegistry<BiConsumer<Player, String>> players = AetherRegistry.create("sky_player_cmds");
+    private final AetherRegistry<BiConsumer<CommandSender, String>> admins = AetherRegistry.create("sky_admin_cmds");
     private final Map<String, Function<Player, List<String>>> playerSuggest = new ConcurrentHashMap<>();
     private final Map<String, Function<CommandSender, List<String>>> adminSuggest = new ConcurrentHashMap<>();
     private final Cache<UUID, Pending> pending = Caffeine.newBuilder()
@@ -93,7 +93,7 @@ final class SkyCommands implements SkyCommandRegistry {
             else ctx.getSource().getSender().sendMessage(sky.text(null, "ingame"));
             return 1;
         });
-        for (String name : players.primaryKeys()) {
+        for (String name : players.primaryKeyPaths()) {
             if (HIDDEN_PLAYER_BRANCHES.contains(name)) continue;
             var arg = Commands.argument("value", StringArgumentType.greedyString());
             var suggest = playerSuggest.get(name);
@@ -118,7 +118,7 @@ final class SkyCommands implements SkyCommandRegistry {
             ctx.getSource().getSender().sendMessage(sky.adminCommands.status(ctx.getSource().getSender()));
             return 1;
         }));
-        for (String name : admins.primaryKeys()) {
+        for (String name : admins.primaryKeyPaths()) {
             var arg = Commands.argument("value", StringArgumentType.greedyString());
             var suggest = adminSuggest.get(name);
             if (suggest != null) {
@@ -291,8 +291,8 @@ final class SkyCommands implements SkyCommandRegistry {
         };
     }
 
-    @Override public Set<String> commands() { return players.primaryKeys(); }
-    Set<String> adminCommands() { return admins.primaryKeys(); }
+    @Override public Set<String> commands() { return players.primaryKeyPaths(); }
+    Set<String> adminCommands() { return admins.primaryKeyPaths(); }
 
     @Override
     public String command(String branch, String args) {

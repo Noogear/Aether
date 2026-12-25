@@ -4,17 +4,22 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.registry.RegistryHub;
 import org.bukkit.Bukkit;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 /**
- * Unified declarative base plugin for AetherLib and every V3 thin business plugin (ARCH-05).
+ * Unified declarative base plugin for AetherHost and every V4 thin business plugin (ARCH-05).
  * Eliminates raw {@code JavaPlugin} boilerplate and mutable static singletons.
  */
 public abstract class AetherPlugin extends JavaPlugin {
@@ -26,7 +31,13 @@ public abstract class AetherPlugin extends JavaPlugin {
 
     protected void onBeforeContainerStart(ComponentContainer container) {}
 
-    protected abstract List<Object> components();
+    protected List<AetherModule> modules() {
+        return List.of();
+    }
+
+    protected List<Object> components() {
+        return List.of();
+    }
 
     public final ComponentContainer container() {
         ComponentContainer active = this.container;
@@ -42,6 +53,10 @@ public abstract class AetherPlugin extends JavaPlugin {
             throw new IllegalStateException(getName() + " scheduler is not active");
         }
         return active;
+    }
+
+    public final RegistryHub registries() {
+        return container().get(RegistryHub.class);
     }
 
     public final <T> T get(Class<T> type) {
@@ -64,14 +79,16 @@ public abstract class AetherPlugin extends JavaPlugin {
         return active.scope().own(root.bulkhead(laneName, maxConcurrentOps));
     }
 
-    /** Executes non-blocking asynchronous two-phase reload on the {@code DISK} virtual-thread bulkhead. */
+    /** Executes non-blocking asynchronous DAG reload on the {@code DISK} virtual-thread bulkhead. */
     public final CompletableFuture<ReloadReport> reloadComponentsAsync() {
         ComponentContainer active = container();
-        BackgroundIoExecutor io = active.find(BackgroundIoExecutor.class);
-        if (io != null && !io.isShutdown()) {
-            return active.reloadAllAsync(io.lane(BackgroundIoExecutor.IoDomain.DISK));
-        }
-        return active.reloadAllAsync(task -> scheduler().runAsync(task));
+        return active.reloadAllAsync(resolveIoExecutor(active));
+    }
+
+    /** Reloads this plugin's container first, then cascades across registered child containers. */
+    public final CompletableFuture<ReloadReport> reloadCascadeAsync() {
+        ComponentContainer active = container();
+        return active.reloadCascadeAsync(resolveIoExecutor(active));
     }
 
     /** Registers a Bukkit {@link Listener} and guarantees automatic unregistration when this plugin unloads. */
@@ -110,6 +127,7 @@ public abstract class AetherPlugin extends JavaPlugin {
         created.register(AetherScheduler.class, this.scheduler);
         try {
             onBeforeContainerStart(created);
+            installModules(created, modules());
             List<Object> declared = components();
             created.start(declared);
             for (Object component : declared) {
@@ -135,6 +153,34 @@ public abstract class AetherPlugin extends JavaPlugin {
                 AetherServiceHub.uninstall(this);
             }
         }
+    }
+
+    private void installModules(ComponentContainer target, List<AetherModule> declared) {
+        if (declared.isEmpty()) {
+            return;
+        }
+        List<AetherModule> ordered = new ArrayList<>(declared);
+        ordered.sort(Comparator.comparingInt(AetherModule::priority));
+        for (AetherModule module : ordered) {
+            Objects.requireNonNull(module, "module");
+            for (Class<?> required : module.requiredServices()) {
+                if (target.find(required) == null) {
+                    throw new IllegalStateException(
+                            "Module '" + module.moduleId() + "' in " + getName()
+                                    + " requires missing service: " + required.getName()
+                    );
+                }
+            }
+            module.install(target);
+        }
+    }
+
+    private Executor resolveIoExecutor(ComponentContainer active) {
+        BackgroundIoExecutor io = active.find(BackgroundIoExecutor.class);
+        if (io != null && !io.isShutdown()) {
+            return io.lane(BackgroundIoExecutor.IoDomain.DISK);
+        }
+        return task -> scheduler().runAsync(task);
     }
 
     private void logFailure(Throwable failure) {

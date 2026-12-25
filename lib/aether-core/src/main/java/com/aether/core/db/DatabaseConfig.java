@@ -2,7 +2,7 @@ package com.aether.core.db;
 
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
@@ -86,10 +86,10 @@ public record DatabaseConfig(
                 SqlDialect.POSTGRESQL, "postgresql", 5432, "postgres", portCodec, poolCodec, timeoutCodec, poolName
         );
 
-        TypeRegistry<YamlCodec<? extends DatabaseConfig>> dialects = new TypeRegistry<>();
-        dialects.register("sqlite", sqliteCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of());
-        dialects.register("mariadb", mariaCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of("mysql"));
-        dialects.register("postgresql", postgresCodec, "core", TypeRegistry.DEFAULT_PRIORITY, List.of("postgres"));
+        AetherRegistry<YamlCodec<? extends DatabaseConfig>> dialects = AetherRegistry.create("database-dialects");
+        dialects.register("sqlite", sqliteCodec, "core", AetherRegistry.DEFAULT_PRIORITY, List.of());
+        dialects.register("mariadb", mariaCodec, "core", AetherRegistry.DEFAULT_PRIORITY, List.of("mysql"));
+        dialects.register("postgresql", postgresCodec, "core", AetherRegistry.DEFAULT_PRIORITY, List.of("postgres"));
         return YamlCodec.dispatch("type", dialects, "sqlite");
     }
 

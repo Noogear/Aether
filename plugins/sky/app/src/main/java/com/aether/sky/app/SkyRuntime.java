@@ -7,7 +7,7 @@ import com.aether.core.kernel.ReloadReport;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.ui.menu.MenuRefreshBus;
 import com.aether.gameplay.economy.CurrencyId;
@@ -67,7 +67,7 @@ final class SkyRuntime implements SkyService {
     final ProtectionBridge bridge;
     final SkyWorlds skyWorlds;
     final SkyBootstrap bootstrap;
-    private final TypeRegistry<Supplier<List<MapPoi>>> mapPoiSources = new TypeRegistry<>();
+    private final AetherRegistry<Supplier<List<MapPoi>>> mapPoiSources = AetherRegistry.create("sky_map_pois");
     private final AtomicReference<@Nullable GameModeProfile> active = new AtomicReference<>();
     private final Set<Runnable> readyCallbacks = ConcurrentHashMap.newKeySet();
     volatile @Nullable SkySchema tables;

@@ -3,7 +3,8 @@ package com.aether.gameplay.protection;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
-import com.aether.core.registry.TypeRegistry;
+import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.RegistryHub;
 import org.bukkit.World;
 
 import java.util.List;
@@ -26,7 +27,15 @@ public final class RegionQuotaService implements AutoCloseable {
         OVERRIDE
     }
 
-    private final TypeRegistry<RegionQuotaProvider> providers = new TypeRegistry<>();
+    private final AetherRegistry<RegionQuotaProvider> providers;
+
+    public RegionQuotaService() {
+        this.providers = AetherRegistry.create("region_quota_provider");
+    }
+
+    public RegionQuotaService(RegistryHub hub) {
+        this.providers = Objects.requireNonNull(hub, "hub").getOrCreate(GameplayRegistries.REGION_QUOTA_PROVIDER);
+    }
 
     public ResourceScope.Registration registerProvider(RegionQuotaProvider provider) {
         Objects.requireNonNull(provider, "provider");
