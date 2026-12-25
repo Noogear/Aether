@@ -1,22 +1,24 @@
 package com.aether.engine.ui.view.container;
 
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ExecutionContext;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuRefreshBus;
 import com.aether.engine.ui.menu.MenuScreen;
 import com.aether.engine.ui.menu.MenuSession;
 import com.aether.engine.ui.view.core.QueryFilterState;
-import com.aether.engine.ui.view.core.ViewAction;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
 import com.aether.engine.ui.view.core.ViewNavHub;
-import com.aether.engine.ui.view.internal.ViewActionExecutor;
+import com.aether.engine.ui.view.internal.ViewActionRunner;
 import com.aether.engine.ui.view.internal.ViewBridge;
+import com.aether.engine.ui.view.internal.ViewExecutionContext.SlotSnapshot;
 import com.aether.engine.ui.view.internal.ViewHost;
-import com.aether.engine.ui.view.internal.ViewParams.SlotSnapshot;
-import com.aether.engine.ui.view.internal.ViewParams;
 import com.aether.engine.ui.view.internal.ViewSourceStore;
 import com.aether.engine.ui.view.internal.ViewState.DirtyLevel;
 import com.aether.engine.ui.view.internal.ViewState;
@@ -42,7 +44,7 @@ public final class ContainerSession {
     private final ViewSourceStore sources;
     private final ViewState state;
     private final ContainerRenderer renderer;
-    private final ViewActionExecutor executor;
+    private final ViewActionRunner executor;
     private final ContainerRenderer.RenderHost renderHost;
     private @Nullable Registration busSubscription;
     private long sessionEpoch;
@@ -65,7 +67,7 @@ public final class ContainerSession {
         );
         this.state = new ViewState(viewer, spec, sources, prev, bridge::nanoTime);
         this.renderer = new ContainerRenderer(config, viewer, bridge, sources);
-        this.executor = new ViewActionExecutor(new HostAdapter(), bridge);
+        this.executor = new ViewActionRunner(new HostAdapter(), bridge);
         this.renderHost = new RenderAdapter();
     }
 
@@ -159,7 +161,7 @@ public final class ContainerSession {
 
     private void handleSlotClick(
             MenuClick click, @Nullable String sourceId, SlotSnapshot snap,
-            @Nullable Entry entry, ViewAction.Script script
+            @Nullable Entry entry, UiAction.Script script
     ) {
         if (closed || suspended) return;
         clearForeignArm(snap.raw());
@@ -176,7 +178,7 @@ public final class ContainerSession {
             flushDirty();
             return;
         }
-        List<ViewAction> actions = script.resolve(click.action());
+        ActionProgram actions = script.resolve(click.action());
         if (!actions.isEmpty()) executor.executeClick(actions, click, sourceId, snap, entry);
         else flushDirty();
     }
@@ -306,11 +308,14 @@ public final class ContainerSession {
         @Override public boolean isArmed(int slot) { return state.isArmed(slot); }
         @Override public void beginFrame() { state.beginFrameSnapshot(); }
         @Override public void endFrame() { state.endFrameSnapshot(); }
-        @Override public ViewParams paramsFor(@Nullable String src, @Nullable SlotSnapshot snap, @Nullable Entry entry) {
+        @Override public ExecutionContext executionContext(@Nullable String src, @Nullable SlotSnapshot snap, @Nullable Entry entry) {
+            return state.executionContext(src, snap, entry, null);
+        }
+        @Override public TextParams paramsFor(@Nullable String src, @Nullable SlotSnapshot snap, @Nullable Entry entry) {
             return state.paramsFor(src, snap, entry, null);
         }
         @Override public void handleSlotClick(
-                MenuClick click, @Nullable String src, SlotSnapshot snap, @Nullable Entry entry, ViewAction.Script script
+                MenuClick click, @Nullable String src, SlotSnapshot snap, @Nullable Entry entry, UiAction.Script script
         ) { ContainerSession.this.handleSlotClick(click, src, snap, entry, script); }
     }
 

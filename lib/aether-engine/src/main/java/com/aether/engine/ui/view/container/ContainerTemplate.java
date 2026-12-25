@@ -4,6 +4,8 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ConditionExpr;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
 import com.aether.engine.ui.view.internal.ViewSourceStore;
 import com.aether.engine.item.ItemRegistry;
@@ -13,9 +15,8 @@ import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
-import com.aether.engine.ui.view.core.ViewAction;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewCatalog;
-import com.aether.engine.ui.view.core.ViewCondition;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
@@ -59,21 +60,21 @@ public final class ContainerTemplate implements ViewTemplate {
         }
     }
 
-    /** Lifecycle open/close action lists. */
-    public record Events(List<ViewAction> open, List<ViewAction> close) {
-        public static final Events EMPTY = new Events(List.of(), List.of());
+    /** Lifecycle open/close action programs. */
+    public record Events(ActionProgram open, ActionProgram close) {
+        public static final Events EMPTY = new Events(ActionProgram.EMPTY, ActionProgram.EMPTY);
 
         public Events {
-            open = List.copyOf(Objects.requireNonNull(open, "open"));
-            close = List.copyOf(Objects.requireNonNull(close, "close"));
+            Objects.requireNonNull(open, "open");
+            Objects.requireNonNull(close, "close");
         }
     }
 
-    /** Conditional icon variant pairing a pre-compiled {@link ViewCondition}, {@link ItemSpec}, and action script. */
+    /** Conditional icon variant pairing a pre-compiled {@link ConditionExpr}, {@link ItemSpec}, and action script. */
     public record IconBranch(
-            ViewCondition condition,
+            ConditionExpr condition,
             ItemSpec display,
-            ViewAction.Script actions,
+            UiAction.Script actions,
             boolean explicitActions
     ) {
         public IconBranch {
@@ -88,7 +89,7 @@ public final class ContainerTemplate implements ViewTemplate {
             @Nullable String sourceId,
             int scrollStep,
             List<IconBranch> branches,
-            ViewAction.Script fallbackActions,
+            UiAction.Script fallbackActions,
             boolean staticSlot
     ) {
         public SlotRule {
@@ -97,16 +98,16 @@ public final class ContainerTemplate implements ViewTemplate {
             Objects.requireNonNull(fallbackActions, "fallbackActions");
         }
 
-        public static SlotRule ofStatic(ItemSpec spec, ViewAction.Script actions) {
-            IconBranch branch = new IconBranch(ViewCondition.ALWAYS_TRUE, spec, actions, !actions.isEmpty());
+        public static SlotRule ofStatic(ItemSpec spec, UiAction.Script actions) {
+            IconBranch branch = new IconBranch(ConditionExpr.ALWAYS_TRUE, spec, actions, !actions.isEmpty());
             return new SlotRule(null, 1, List.of(branch), actions, spec.isStaticFastPath());
         }
 
         public static SlotRule ofBranches(
-                @Nullable String sourceId, int scrollStep, List<IconBranch> branches, ViewAction.Script fallbackActions
+                @Nullable String sourceId, int scrollStep, List<IconBranch> branches, UiAction.Script fallbackActions
         ) {
             boolean isStatic = sourceId == null && branches.size() == 1
-                    && branches.getFirst().condition() instanceof ViewCondition.Const c && c.value()
+                    && branches.getFirst().condition() instanceof ConditionExpr.Const c && c.value()
                     && branches.getFirst().display().isStaticFastPath();
             return new SlotRule(sourceId, scrollStep, branches, fallbackActions, isStatic);
         }
@@ -187,12 +188,18 @@ public final class ContainerTemplate implements ViewTemplate {
     }
 
     @Override
-    public void collectOpenActions(List<ViewAction.OpenView> out) {
+    public void collectOpenActions(List<UiAction.OpenView> out) {
         ViewTemplate.collectOpenActions(events.open(), out);
         ViewTemplate.collectOpenActions(events.close(), out);
         for (SlotRule rule : slotRules.values()) {
-            ViewTemplate.collectOpenActions(rule.fallbackActions().flattenAllActions(), out);
-            for (IconBranch b : rule.branches()) ViewTemplate.collectOpenActions(b.actions().flattenAllActions(), out);
+            for (ActionProgram prog : rule.fallbackActions().flattenPrograms()) {
+                ViewTemplate.collectOpenActions(prog, out);
+            }
+            for (IconBranch b : rule.branches()) {
+                for (ActionProgram prog : b.actions().flattenPrograms()) {
+                    ViewTemplate.collectOpenActions(prog, out);
+                }
+            }
         }
     }
 

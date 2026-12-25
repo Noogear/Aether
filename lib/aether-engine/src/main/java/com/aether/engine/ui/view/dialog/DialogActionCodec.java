@@ -1,8 +1,8 @@
 package com.aether.engine.ui.view.dialog;
 
-import com.aether.engine.ui.view.internal.ViewActionParser;
-import com.aether.engine.ui.view.core.ViewAction;
-import com.aether.engine.ui.view.core.ViewCondition;
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.engine.ui.view.internal.UiActionParser;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
@@ -25,7 +25,7 @@ import java.util.Map;
 
 /**
  * Package-private {@link YamlCodec} parsers for dialog button actions (native client actions vs.
- * server {@link ViewAction} pipelines), callback durations, and {@code dialog_list} references.
+ * server {@link ActionProgram} pipelines), callback durations, and {@code dialog_list} references.
  */
 final class DialogActionCodec {
 
@@ -62,8 +62,8 @@ final class DialogActionCodec {
             }
             return compileNativeAction(nativeKind, sc.asString(), sc.span(), sc.path(), diag);
         }
-        List<ViewAction> serverActions = ViewActionParser.ACTION_LIST_CODEC.decode(seq, diag);
-        return serverActions == null ? null : new ServerActions(serverActions);
+        ActionProgram serverProgram = UiActionParser.ACTION_PROGRAM_CODEC.decode(seq, diag);
+        return serverProgram == null ? null : new ServerActions(serverProgram);
     }
 
     private static @Nullable NativeActionKind detectNativeKind(String raw) {
@@ -90,7 +90,7 @@ final class DialogActionCodec {
             NativeActionKind kind, String value, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
         if (kind == NativeActionKind.URL) return validateHttpUrl(value, span, path, diag);
-        if (kind == NativeActionKind.SHOW_DIALOG && ViewActionParser.parseSoundKeyOrNull(value) == null) {
+        if (kind == NativeActionKind.SHOW_DIALOG && UiActionParser.parseSoundKeyOrNull(value) == null) {
             diag.error(span, path, "Invalid dialog key '" + value + "'");
             return false;
         }
@@ -153,7 +153,7 @@ final class DialogActionCodec {
     private static @Nullable Long parseDurationString(String raw, YamlNode node, ConfigDiagnostics diag) {
         long mult = durationUnitMultiplier(raw);
         String digits = mult > 1L || raw.endsWith("s") ? raw.substring(0, raw.length() - 1) : raw;
-        if (!ViewCondition.isStrictInteger(digits)) {
+        if (!ConditionExpr.isStrictInteger(digits)) {
             diag.error(node.span(), node.path(), "Invalid duration '" + raw + "'");
             return null;
         }

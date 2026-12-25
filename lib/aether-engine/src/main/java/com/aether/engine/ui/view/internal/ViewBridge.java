@@ -4,6 +4,7 @@ import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuScreen;
 import com.aether.engine.ui.menu.MenuSession;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
@@ -37,7 +38,7 @@ public interface ViewBridge {
 
     @Nullable ItemStack renderItem(
             ItemSpec spec, @Nullable Entry entry, @Nullable ItemRegistry items,
-            @Nullable PlaceholderService placeholders, Player viewer, ViewParams params
+            @Nullable PlaceholderService placeholders, Player viewer, TextParams params
     );
 
     void runPlayerCommand(Player viewer, String command);
@@ -94,7 +95,7 @@ public interface ViewBridge {
         @Override
         public @Nullable ItemStack renderItem(
                 ItemSpec spec, @Nullable Entry entry, @Nullable ItemRegistry items,
-                @Nullable PlaceholderService placeholders, Player viewer, ViewParams params
+                @Nullable PlaceholderService placeholders, Player viewer, TextParams params
         ) {
             if (spec.isAir()) return null;
             return (entry != null && entry.prototype() != null)

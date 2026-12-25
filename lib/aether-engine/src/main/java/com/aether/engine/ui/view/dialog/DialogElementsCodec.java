@@ -1,6 +1,6 @@
 package com.aether.engine.ui.view.dialog;
 
-import com.aether.engine.ui.view.core.ViewCondition;
+import com.aether.core.execution.ConditionExpr;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
@@ -203,7 +203,7 @@ final class DialogElementsCodec {
             CompiledRichText text, String field, YamlNode node, ConfigDiagnostics diag
     ) {
         if (!text.isStatic()) return null;
-        Double parsed = ViewCondition.parseFiniteDouble(text.raw().strip());
+        Double parsed = ConditionExpr.parseFiniteDouble(text.raw().strip());
         if (parsed == null) {
             diag.error(node.span(), node.path(), "Invalid finite number for number_range " + field + ": '" + text.raw() + "'");
         }
@@ -212,7 +212,7 @@ final class DialogElementsCodec {
 
     private static boolean validateStep(@Nullable CompiledRichText stepText, YamlNode node, ConfigDiagnostics diag) {
         if (stepText == null || !stepText.isStatic()) return true;
-        Double step = ViewCondition.parseFiniteDouble(stepText.raw().strip());
+        Double step = ConditionExpr.parseFiniteDouble(stepText.raw().strip());
         if (step != null && step > 0.0D) return true;
         diag.error(node.span(), node.path(), "number_range step must be positive: '" + stepText.raw() + "'");
         return false;

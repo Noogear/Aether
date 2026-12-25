@@ -1,12 +1,14 @@
 package com.aether.engine.ui.view.dialog;
 
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.core.execution.ExecutionContext;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.internal.ViewBridge;
-import com.aether.engine.ui.view.internal.ViewParams;
-import com.aether.engine.ui.view.internal.ViewParams.SlotSnapshot;
+import com.aether.engine.ui.view.internal.ViewExecutionContext;
+import com.aether.engine.ui.view.internal.ViewExecutionContext.SlotSnapshot;
 import com.aether.engine.ui.view.internal.ViewSourceStore;
-import com.aether.engine.ui.view.core.ViewAction;
 import com.aether.engine.ui.view.core.ViewCatalog;
-import com.aether.engine.ui.view.core.ViewCondition;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 
 import com.aether.engine.text.CompiledRichText;
@@ -68,7 +70,7 @@ final class DialogRenderer {
         void onButtonClick(
                 long frameEpoch, String buttonId, boolean isCancelSlot, @Nullable String sourceId,
                 @Nullable SlotSnapshot slot, @Nullable Entry entry,
-                List<ViewAction> actions, Map<String, String> submittedInputs
+                ActionProgram actions, Map<String, String> submittedInputs
         );
     }
 
@@ -91,7 +93,7 @@ final class DialogRenderer {
             String layoutId, Page page, long frameEpoch, Map<String, String> draft,
             DialogSession host, ClickDispatcher dispatcher
     ) {
-        ViewParams rootParams = host.paramsFor(null, null, null);
+        TextParams rootParams = host.paramsFor(null, null, null);
         Component title = evalComp(config.template().titleFor(layoutId), rootParams);
         CompiledRichText extRaw = config.template().externalTitleFor(layoutId);
         Component extTitle = extRaw != null ? evalComp(extRaw, rootParams) : null;
@@ -147,16 +149,18 @@ final class DialogRenderer {
         List<BodyEntry> out = new ArrayList<>();
         for (BodyRule rule : rules) {
             if (rule.sourceId() == null) {
-                ViewParams params = host.paramsFor(null, null, null);
-                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, host.conditionContext(params));
+                ExecutionContext evalCtx = host.executionContext(null, null, null);
+                TextParams params = ViewExecutionContext.asTextParams(evalCtx);
+                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
                 if (matched != null) addBody(out, matched.display(), null, params);
                 continue;
             }
             List<Entry> entries = sources.entriesOf(rule.sourceId());
             if (entries.isEmpty()) {
                 SlotSnapshot emptySnap = new SlotSnapshot(0, 1, ' ', 1, 0, 0, false, false);
-                ViewParams params = host.paramsFor(rule.sourceId(), emptySnap, null);
-                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, host.conditionContext(params));
+                ExecutionContext evalCtx = host.executionContext(rule.sourceId(), emptySnap, null);
+                TextParams params = ViewExecutionContext.asTextParams(evalCtx);
+                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
                 if (matched != null) addBody(out, matched.display(), null, params);
                 continue;
             }
@@ -164,15 +168,16 @@ final class DialogRenderer {
             for (int i = 0, n = entries.size(); i < n; i++) {
                 Entry entry = entries.get(i);
                 SlotSnapshot snap = new SlotSnapshot(i, 1, ' ', n, i, offset + i, true, false);
-                ViewParams params = host.paramsFor(rule.sourceId(), snap, entry);
-                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, host.conditionContext(params));
+                ExecutionContext evalCtx = host.executionContext(rule.sourceId(), snap, entry);
+                TextParams params = ViewExecutionContext.asTextParams(evalCtx);
+                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
                 if (matched != null) addBody(out, matched.display(), entry, params);
             }
         }
         return out;
     }
 
-    private void addBody(List<BodyEntry> out, BodyDisplay disp, @Nullable Entry entry, ViewParams params) {
+    private void addBody(List<BodyEntry> out, BodyDisplay disp, @Nullable Entry entry, TextParams params) {
         if (disp instanceof PlainMessageDisplay pm) {
             Component text = evalLinesJoined(pm.contents(), params);
             out.add(new TextBodyEntry(text, pm.width()));
@@ -189,8 +194,9 @@ final class DialogRenderer {
     private List<InputEntry> renderInputs(List<InputRule> rules, Map<String, String> draft, DialogSession host) {
         List<InputEntry> out = new ArrayList<>();
         for (InputRule rule : rules) {
-            ViewParams params = host.paramsFor(rule.sourceId(), null, null);
-            InputBranch matched = matchFirst(rule.branches(), InputBranch::condition, host.conditionContext(params));
+            ExecutionContext evalCtx = host.executionContext(rule.sourceId(), null, null);
+            TextParams params = ViewExecutionContext.asTextParams(evalCtx);
+            InputBranch matched = matchFirst(rule.branches(), InputBranch::condition, evalCtx);
             if (matched == null) continue;
             String initial = draft.get(rule.key());
             if (initial == null && matched.display() instanceof SingleOptionInputDisplay) {
@@ -203,7 +209,7 @@ final class DialogRenderer {
     }
 
     private @Nullable InputEntry buildInputEntry(
-            InputRule rule, InputDisplay disp, @Nullable String draftVal, ViewParams params
+            InputRule rule, InputDisplay disp, @Nullable String draftVal, TextParams params
     ) {
         return switch (disp) {
             case TextInputDisplay t -> {
@@ -224,28 +230,28 @@ final class DialogRenderer {
     }
 
     private @Nullable InputEntry buildNumberRange(
-            String key, NumberRangeInputDisplay nr, @Nullable String draftVal, ViewParams params
+            String key, NumberRangeInputDisplay nr, @Nullable String draftVal, TextParams params
     ) {
-        Double s = ViewCondition.parseFiniteDouble(evalPlain(nr.start(), params).strip());
-        Double e = ViewCondition.parseFiniteDouble(evalPlain(nr.end(), params).strip());
+        Double s = ConditionExpr.parseFiniteDouble(evalPlain(nr.start(), params).strip());
+        Double e = ConditionExpr.parseFiniteDouble(evalPlain(nr.end(), params).strip());
         if (s == null || e == null || s >= e) return null;
         float start = s.floatValue(), end = e.floatValue();
         Float init = null;
         String rawInit = draftVal != null ? draftVal : (nr.initial() != null ? evalPlain(nr.initial(), params).strip() : null);
         if (rawInit != null && !rawInit.isEmpty()) {
-            Double parsed = ViewCondition.parseFiniteDouble(rawInit);
+            Double parsed = ConditionExpr.parseFiniteDouble(rawInit);
             if (parsed != null) init = Math.max(start, Math.min(end, parsed.floatValue()));
         }
         Float step = null;
         if (nr.step() != null) {
-            Double parsed = ViewCondition.parseFiniteDouble(evalPlain(nr.step(), params).strip());
+            Double parsed = ConditionExpr.parseFiniteDouble(evalPlain(nr.step(), params).strip());
             if (parsed != null && parsed > 0.0D) step = parsed.floatValue();
         }
         return new NumberRangeInputEntry(key, evalComp(nr.label(), params), start, end, nr.width(), nr.labelFormat(), init, step);
     }
 
     private @Nullable InputEntry buildSingleOption(
-            InputRule rule, SingleOptionInputDisplay so, @Nullable String draftVal, ViewParams params
+            InputRule rule, SingleOptionInputDisplay so, @Nullable String draftVal, TextParams params
     ) {
         List<OptionEntry> built = new ArrayList<>();
         if (rule.sourceId() != null) {
@@ -305,8 +311,9 @@ final class DialogRenderer {
             ButtonRule rule, boolean isCancelSlot, @Nullable SlotSnapshot snap, @Nullable Entry entry,
             long frameEpoch, DialogSession host, ClickDispatcher dispatcher, boolean[] flags
     ) {
-        ViewParams params = host.paramsFor(rule.sourceId(), snap, entry);
-        ButtonBranch matched = matchFirst(rule.branches(), ButtonBranch::condition, host.conditionContext(params));
+        ExecutionContext evalCtx = host.executionContext(rule.sourceId(), snap, entry);
+        TextParams params = ViewExecutionContext.asTextParams(evalCtx);
+        ButtonBranch matched = matchFirst(rule.branches(), ButtonBranch::condition, evalCtx);
         if (matched == null) return null;
         Component label = evalComp(matched.display().label(), params);
         Component tooltip = matched.display().tooltip().isEmpty() ? null : evalLinesJoined(matched.display().tooltip(), params);
@@ -316,7 +323,7 @@ final class DialogRenderer {
             return new ButtonEntry(rule.id(), label, tooltip, matched.display().width(),
                     new NativeClick(na.kind(), evalPlain(na.value(), params)), null);
         }
-        List<ViewAction> actions = effectiveAct instanceof ServerActions sa ? sa.actions() : List.of();
+        ActionProgram actions = effectiveAct instanceof ServerActions sa ? sa.program() : ActionProgram.EMPTY;
         if (actions.isEmpty() && !(isCancelSlot && config.template().options().backOnEsc())) {
             return new ButtonEntry(rule.id(), label, tooltip, matched.display().width(), null, null);
         }
@@ -332,7 +339,7 @@ final class DialogRenderer {
     }
 
     private static <T> @Nullable T matchFirst(
-            List<T> branches, Function<T, ViewCondition> condOf, ViewCondition.EvalContext ctx
+            List<T> branches, Function<T, ConditionExpr> condOf, ExecutionContext ctx
     ) {
         for (int i = 0, n = branches.size(); i < n; i++) {
             T branch = branches.get(i);
@@ -341,15 +348,15 @@ final class DialogRenderer {
         return null;
     }
 
-    private String evalPlain(CompiledRichText text, ViewParams params) {
+    private String evalPlain(CompiledRichText text, TextParams params) {
         return text.renderPlain(config.services().placeholders(), viewer, viewer, params);
     }
 
-    private Component evalComp(CompiledRichText text, ViewParams params) {
+    private Component evalComp(CompiledRichText text, TextParams params) {
         return text.render(config.services().placeholders(), viewer, viewer, params);
     }
 
-    private Component evalLinesJoined(List<CompiledRichText> lines, ViewParams params) {
+    private Component evalLinesJoined(List<CompiledRichText> lines, TextParams params) {
         List<Component> rendered = CompiledRichText.renderLines(lines, config.services().placeholders(), viewer, viewer, params);
         if (rendered.isEmpty()) return Component.empty();
         if (rendered.size() == 1) return rendered.getFirst();

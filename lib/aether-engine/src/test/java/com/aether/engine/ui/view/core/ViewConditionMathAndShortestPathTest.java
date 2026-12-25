@@ -3,13 +3,17 @@ package com.aether.engine.ui.view.core;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 import com.aether.core.config.YamlLoader;
+import com.aether.core.execution.ActionNode;
+import com.aether.core.execution.ActionParser;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.core.execution.ExecutionContext;
 import com.aether.core.math.CompiledFormula;
 import com.aether.core.math.FormulaEngine;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.CompiledPlaceholderTemplate;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.text.TextParams;
-import com.aether.engine.ui.view.internal.ViewActionParser;
+import com.aether.engine.ui.view.internal.ViewExecutionContext;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
@@ -50,33 +54,36 @@ final class ViewConditionMathAndShortestPathTest {
                     "var.kebab", "fire-fox",
                     "var.bad", "not_a_number"
             ));
-            ViewCondition.EvalContext ctx = new ViewCondition.EvalContext(placeholders, alice, params, Set.of("pets.use")::contains);
+            ExecutionContext ctx = ExecutionContext.create()
+                    .withFallbackParams(params::string)
+                    .withPlaceholders(ViewExecutionContext.placeholderResolver(placeholders, alice))
+                    .withPermissions(Set.of("pets.use")::contains);
 
             // Compile-time static folding collapses pure constant expressions directly to ALWAYS_TRUE / ALWAYS_FALSE
-            assertSame(ViewCondition.ALWAYS_TRUE, ViewCondition.parse("10 > 5 && 2 + 3 == 5"));
-            assertSame(ViewCondition.ALWAYS_FALSE, ViewCondition.parse("false && %eco_bal% >= 100"));
-            assertSame(ViewCondition.ALWAYS_TRUE, ViewCondition.parse("true || %eco_bal% >= 99999"));
-            assertSame(ViewCondition.ALWAYS_FALSE, ViewCondition.parse("!true"));
-            assertSame(ViewCondition.ALWAYS_TRUE, ViewCondition.parse("'fire_fox' starts_with 'fire'"));
+            assertSame(ConditionExpr.ALWAYS_TRUE, ConditionExpr.parse("10 > 5 && 2 + 3 == 5"));
+            assertSame(ConditionExpr.ALWAYS_FALSE, ConditionExpr.parse("false && %eco_bal% >= 100"));
+            assertSame(ConditionExpr.ALWAYS_TRUE, ConditionExpr.parse("true || %eco_bal% >= 99999"));
+            assertSame(ConditionExpr.ALWAYS_FALSE, ConditionExpr.parse("!true"));
+            assertSame(ConditionExpr.ALWAYS_TRUE, ConditionExpr.parse("'fire_fox' starts_with 'fire'"));
             assertEquals(0, balCalls.get());
 
             // Arithmetic comparisons, parenthesized math groups, modulo with PAPI, and math(...) calls
-            assertTrue(ViewCondition.parse("{entry.level} * 100 <= %eco_bal%").test(ctx));
-            assertTrue(ViewCondition.parse("({var.a} + {var.b}) * 2 == 20").test(ctx));
-            assertTrue(ViewCondition.parse("clamp({var.x}, 0, 10) >= 5").test(ctx));
-            assertTrue(ViewCondition.parse("%eco_level% % 10 == 0").test(ctx));
-            assertTrue(ViewCondition.parse("math({var.a} > 0 && {var.b} * 2 >= 12)").test(ctx));
-            assertTrue(ViewCondition.parse("{var.kebab} == fire-fox").test(ctx));
-            assertFalse(ViewCondition.parse("{var.bad} + 1 > 0").test(ctx));
+            assertTrue(ConditionExpr.parse("{entry.level} * 100 <= %eco_bal%").test(ctx));
+            assertTrue(ConditionExpr.parse("({var.a} + {var.b}) * 2 == 20").test(ctx));
+            assertTrue(ConditionExpr.parse("clamp({var.x}, 0, 10) >= 5").test(ctx));
+            assertTrue(ConditionExpr.parse("%eco_level% % 10 == 0").test(ctx));
+            assertTrue(ConditionExpr.parse("math({var.a} > 0 && {var.b} * 2 >= 12)").test(ctx));
+            assertTrue(ConditionExpr.parse("{var.kebab} == fire-fox").test(ctx));
+            assertFalse(ConditionExpr.parse("{var.bad} + 1 > 0").test(ctx));
 
             // Lazy short-circuit inside math(...): untaken ternary branch must never call %eco_bal%
             int beforeLazy = balCalls.get();
-            assertTrue(ViewCondition.parse("math({var.flag} ? {var.b} : %eco_bal%) >= 5").test(ctx));
+            assertTrue(ConditionExpr.parse("math({var.flag} ? {var.b} : %eco_bal%) >= 5").test(ctx));
             assertEquals(beforeLazy, balCalls.get());
 
             // Invalid math syntax reports diagnostic cleanly
             ConfigDiagnostics diag = new ConfigDiagnostics();
-            assertNull(ViewCondition.parse("math(1 + )", SourceSpan.ofSource("t"), "cond", diag));
+            assertNull(ConditionExpr.parse("math(1 + )", SourceSpan.ofSource("t"), "cond", diag));
             assertTrue(diag.hasErrors());
         }
     }
@@ -97,46 +104,46 @@ final class ViewConditionMathAndShortestPathTest {
             Player alice = stubPlayer("Alice");
 
             // Author wrote expensive PAPI first, permission second, local memory param last
-            ViewCondition andCond = ViewCondition.parse("%vault_bal% >= 1000 && perm(pets.use) && {pet.owned} == true");
+            ConditionExpr andCond = ConditionExpr.parse("%vault_bal% >= 1000 && perm(pets.use) && {pet.owned} == true");
 
             // Case 1: local param false -> BOTH perm and PAPI skipped!
-            ViewCondition.EvalContext ctx1 = new ViewCondition.EvalContext(
-                    placeholders, alice, TextParams.ofMap(Map.of("pet.owned", "false")),
-                    node -> {
+            ExecutionContext ctx1 = ExecutionContext.create()
+                    .withFallbackParams(Map.of("pet.owned", "false")::get)
+                    .withPlaceholders(ViewExecutionContext.placeholderResolver(placeholders, alice))
+                    .withPermissions(node -> {
                         permCalls.incrementAndGet();
                         return true;
-                    }
-            );
+                    });
             assertFalse(andCond.test(ctx1));
             assertEquals(0, permCalls.get(), "Permission check should be short-circuited by cheaper local param");
             assertEquals(0, papiCalls.get(), "PAPI check should be short-circuited by cheaper local param");
 
             // Case 2: local param true, perm false -> PAPI still skipped!
-            ViewCondition.EvalContext ctx2 = new ViewCondition.EvalContext(
-                    placeholders, alice, TextParams.ofMap(Map.of("pet.owned", "true")),
-                    node -> {
+            ExecutionContext ctx2 = ExecutionContext.create()
+                    .withFallbackParams(Map.of("pet.owned", "true")::get)
+                    .withPlaceholders(ViewExecutionContext.placeholderResolver(placeholders, alice))
+                    .withPermissions(node -> {
                         permCalls.incrementAndGet();
                         return false;
-                    }
-            );
+                    });
             assertFalse(andCond.test(ctx2));
             assertEquals(1, permCalls.get());
             assertEquals(0, papiCalls.get(), "PAPI check should be short-circuited by cheaper perm check");
 
             // Case 3: both local param and perm pass -> PAPI finally evaluated
-            ViewCondition.EvalContext ctx3 = new ViewCondition.EvalContext(
-                    placeholders, alice, TextParams.ofMap(Map.of("pet.owned", "true")),
-                    node -> {
+            ExecutionContext ctx3 = ExecutionContext.create()
+                    .withFallbackParams(Map.of("pet.owned", "true")::get)
+                    .withPlaceholders(ViewExecutionContext.placeholderResolver(placeholders, alice))
+                    .withPermissions(node -> {
                         permCalls.incrementAndGet();
                         return true;
-                    }
-            );
+                    });
             assertTrue(andCond.test(ctx3));
             assertEquals(2, permCalls.get());
             assertEquals(1, papiCalls.get());
 
             // Disjunction || also puts cheaper local param ahead of expensive PAPI
-            ViewCondition orCond = ViewCondition.parse("%vault_bal% >= 99999 || {pet.owned} == true");
+            ConditionExpr orCond = ConditionExpr.parse("%vault_bal% >= 99999 || {pet.owned} == true");
             assertTrue(orCond.test(ctx3));
             assertEquals(1, papiCalls.get(), "OR should short-circuit on cheaper local param before invoking PAPI");
 
@@ -150,14 +157,15 @@ final class ViewConditionMathAndShortestPathTest {
 
             // Declarative set: key math(...) compiles into SetVar.mathExpr and formats integer results cleanly
             ConfigDiagnostics actDiag = new ConfigDiagnostics();
-            ViewAction act = ViewActionParser.ACTION_CODEC.decode(
+            ActionNode act = ActionParser.core().nodeCodec().decode(
                     YamlLoader.parseString("a: \"set: total math({var.qty} * 25 + 10)\"").asNode().entries().get("a"),
                     actDiag
             );
             assertFalse(actDiag.hasErrors(), actDiag::formatReport);
-            ViewAction.SetVar setVar = (ViewAction.SetVar) act;
+            ActionNode.SetVar setVar = (ActionNode.SetVar) act;
             assertEquals("total", setVar.key());
-            assertEquals("110", setVar.mathExpr().formatValue(ViewCondition.EvalContext.of(TextParams.ofMap(Map.of("var.qty", "4")))));
+            ExecutionContext mathCtx = ExecutionContext.create().withFallbackParams(Map.of("var.qty", "4")::get);
+            assertEquals("110", setVar.mathExpr().formatValue(mathCtx));
         }
     }
 

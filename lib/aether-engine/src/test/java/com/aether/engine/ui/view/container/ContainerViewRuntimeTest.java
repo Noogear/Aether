@@ -1,7 +1,7 @@
 package com.aether.engine.ui.view.container;
 
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.internal.ViewBridge;
-import com.aether.engine.ui.view.internal.ViewParams;
 import com.aether.engine.ui.menu.MenuExtensionRegistry;
 import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.engine.ui.view.core.ViewDataSource;
@@ -574,6 +574,40 @@ final class ContainerViewRuntimeTest {
         assertEquals("A off=0/0 1-3/3", asyncBridge.currentTitle());
     }
 
+    @Test
+    void whenSwitchDispatchesLiveContainerClicks() {
+        ContainerTemplate tpl = ContainerTemplate.parse(YamlLoader.parseString("""
+                id: switch_live
+                layout: ["A########"]
+                icons:
+                  "#": { display: { material: STONE } }
+                  A:
+                    display: { material: COMPASS, name: "Switch" }
+                    actions:
+                      - when: "{click.type}"
+                        cases:
+                          LEFT, SHIFT_LEFT:
+                            - "player: cmd left"
+                          RIGHT:
+                            - "console: cmd right"
+                        default:
+                          - "message: other-{click.type}"
+                """));
+        Player alice = stubPlayer("Alice", Set.of());
+        TestBridge bridge = new TestBridge();
+        ContainerSession session = ContainerView.of(tpl).openWithBridge(alice, bridge);
+        assertNotNull(session);
+
+        bridge.click(0, MenuClick.Action.LEFT);
+        bridge.click(0, MenuClick.Action.SHIFT_LEFT);
+        bridge.click(0, MenuClick.Action.RIGHT);
+        bridge.click(0, MenuClick.Action.MIDDLE);
+
+        assertEquals(List.of("cmd left", "cmd left"), bridge.playerCommands);
+        assertEquals(List.of("cmd right"), bridge.consoleCommands);
+        assertEquals(List.of("other-MIDDLE"), bridge.messages);
+    }
+
     private static Player stubPlayer(String name, Set<String> perms) {
         UUID uid = UUID.randomUUID();
         return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
@@ -625,7 +659,7 @@ final class ContainerViewRuntimeTest {
         @Override
         public @Nullable ItemStack renderItem(
                 ItemSpec spec, @Nullable Entry entry, @Nullable ItemRegistry items,
-                @Nullable PlaceholderService placeholders, Player viewer, ViewParams params
+                @Nullable PlaceholderService placeholders, Player viewer, TextParams params
         ) {
             if (spec.isAir()) return null;
             String symStr = params.string("slot.symbol");

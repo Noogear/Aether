@@ -163,7 +163,7 @@ public final class ViewCatalog {
     /** Cross-validates all static {@code open:} actions, {@code fallback-menu} targets, and template refs. */
     public List<String> validateOpenTargets() {
         List<String> warnings = new ArrayList<>();
-        List<ViewAction.OpenView> opens = new ArrayList<>();
+        List<UiAction.OpenView> opens = new ArrayList<>();
         for (String id : registry.primaryKeyPaths()) {
             Entry entry = registry.find(id);
             if (entry != null && entry.template() != null) {
@@ -174,18 +174,18 @@ public final class ViewCatalog {
     }
 
     private void validateTemplateTargets(
-            String id, ViewTemplate tpl, List<ViewAction.OpenView> opens, List<String> warnings
+            String id, ViewTemplate tpl, List<UiAction.OpenView> opens, List<String> warnings
     ) {
         if (!tpl.fallbackMenuId().isEmpty() && registry.find(tpl.fallbackMenuId()) == null) {
             warnings.add("View '" + id + "' references unknown fallback-menu '" + tpl.fallbackMenuId() + "' in catalog '" + namespace + "'");
         }
         opens.clear();
         tpl.collectOpenActions(opens);
-        for (ViewAction.OpenView open : opens) validateOpenAction(id, open, warnings);
+        for (UiAction.OpenView open : opens) validateOpenAction(id, open, warnings);
         tpl.validateCatalogRefs(id, this, warnings);
     }
 
-    private void validateOpenAction(String id, ViewAction.OpenView open, List<String> warnings) {
+    private void validateOpenAction(String id, UiAction.OpenView open, List<String> warnings) {
         if (!open.targetId().isStatic()) return;
         String target = open.targetId().raw();
         Entry found = registry.find(target);

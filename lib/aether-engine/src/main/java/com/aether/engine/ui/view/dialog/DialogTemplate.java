@@ -4,6 +4,7 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.execution.ActionProgram;
 import com.aether.core.registry.AetherRegistry;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistryKey;
@@ -13,7 +14,7 @@ import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.text.PlaceholderService;
-import com.aether.engine.ui.view.core.ViewAction;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewTemplate;
@@ -90,14 +91,14 @@ public final class DialogTemplate implements ViewTemplate {
         }
     }
 
-    /** Lifecycle open/close/cancel action lists. */
-    public record Events(List<ViewAction> open, List<ViewAction> close, List<ViewAction> cancel) {
-        public static final Events EMPTY = new Events(List.of(), List.of(), List.of());
+    /** Lifecycle open/close/cancel action programs. */
+    public record Events(ActionProgram open, ActionProgram close, ActionProgram cancel) {
+        public static final Events EMPTY = new Events(ActionProgram.EMPTY, ActionProgram.EMPTY, ActionProgram.EMPTY);
 
         public Events {
-            open = List.copyOf(Objects.requireNonNull(open, "open"));
-            close = List.copyOf(Objects.requireNonNull(close, "close"));
-            cancel = List.copyOf(Objects.requireNonNull(cancel, "cancel"));
+            Objects.requireNonNull(open, "open");
+            Objects.requireNonNull(close, "close");
+            Objects.requireNonNull(cancel, "cancel");
         }
     }
 
@@ -217,7 +218,7 @@ public final class DialogTemplate implements ViewTemplate {
     }
 
     @Override
-    public void collectOpenActions(List<ViewAction.OpenView> out) {
+    public void collectOpenActions(List<UiAction.OpenView> out) {
         ViewTemplate.collectOpenActions(events.open(), out);
         ViewTemplate.collectOpenActions(events.close(), out);
         ViewTemplate.collectOpenActions(events.cancel(), out);
@@ -252,10 +253,10 @@ public final class DialogTemplate implements ViewTemplate {
         return b.open(req.viewer()) != null;
     }
 
-    private static void collectFromButton(ButtonRule rule, List<ViewAction.OpenView> out) {
-        if (rule.fallbackAction() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.actions(), out);
+    private static void collectFromButton(ButtonRule rule, List<UiAction.OpenView> out) {
+        if (rule.fallbackAction() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.program(), out);
         for (ButtonBranch b : rule.branches()) {
-            if (b.action() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.actions(), out);
+            if (b.action() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.program(), out);
         }
     }
 

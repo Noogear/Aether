@@ -1,12 +1,14 @@
 package com.aether.engine.ui.view.internal;
 
-import com.aether.engine.ui.view.internal.ViewParams.SlotSnapshot;
-import com.aether.engine.ui.view.internal.ViewParams.ViewMeta;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.core.execution.ExecutionContext;
+import com.aether.engine.text.TextParams;
+import com.aether.engine.ui.view.internal.ViewExecutionContext.SlotSnapshot;
+import com.aether.engine.ui.view.internal.ViewExecutionContext.ViewMeta;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.SlotConfirmTracker;
 import com.aether.engine.ui.view.core.QueryFilterState;
-import com.aether.engine.ui.view.core.ViewCondition;
 import com.aether.engine.ui.view.core.ViewDataSource.Context;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
@@ -28,7 +30,7 @@ import java.util.function.LongSupplier;
 /**
  * Engine-internal in-memory state store shared across container and dialog view sessions: owns
  * layout selection, variables, form draft inputs, dirty coalescing, slot arming, and immutable
- * {@link ViewParams} snapshots.
+ * {@link ViewExecutionContext} snapshots.
  */
 public final class ViewState {
 
@@ -61,7 +63,7 @@ public final class ViewState {
     private String activeLayoutId;
     private int refreshCount;
     private DirtyLevel dirtyLevel = DirtyLevel.NONE;
-    private ViewParams.@Nullable Snapshot frameSnapshot;
+    private ViewExecutionContext.@Nullable Snapshot frameSnapshot;
 
     public ViewState(
             Player viewer, ViewSpec spec, ViewSourceStore sources,
@@ -126,7 +128,7 @@ public final class ViewState {
     }
 
     public void incVar(String key, double delta, boolean integerStep, double min, double max) {
-        Double cur = ViewCondition.parseFiniteDouble(vars.getOrDefault(key, "0").strip());
+        Double cur = ConditionExpr.parseFiniteDouble(vars.getOrDefault(key, "0").strip());
         double next = Math.max(min, Math.min(max, (cur != null ? cur : 0.0D) + delta));
         String formatted = (integerStep && next == Math.rint(next)) ? String.valueOf((long) next) : String.valueOf(next);
         setVar(key, formatted, false);
@@ -149,7 +151,7 @@ public final class ViewState {
         return new PrevSnapshot(spec.menuId(), activeLayoutId, primary != null ? sources.pageOf(primary) : 1, spec.args(), vars);
     }
 
-    public ViewParams.Snapshot captureParamsSnapshot() {
+    public ViewExecutionContext.Snapshot captureParamsSnapshot() {
         return buildSnapshot();
     }
 
@@ -161,18 +163,22 @@ public final class ViewState {
         frameSnapshot = null;
     }
 
-    public ViewParams paramsFor(
+    public ExecutionContext executionContext(
             @Nullable String sourceId, @Nullable SlotSnapshot slot,
             @Nullable Entry entry, @Nullable MenuClick click
     ) {
-        ViewParams.Snapshot snap = frameSnapshot != null ? frameSnapshot : buildSnapshot();
-        return new ViewParams(snap, resolveSourceId(sourceId), slot, entry, click);
+        ViewExecutionContext.Snapshot snap = frameSnapshot != null ? frameSnapshot : buildSnapshot();
+        return ViewExecutionContext.create(
+                snap, resolveSourceId(sourceId), slot, entry, click,
+                spec.services().placeholders(), spec.services().permissionChecker()
+        );
     }
 
-    public ViewCondition.EvalContext conditionContext(ViewParams params) {
-        return new ViewCondition.EvalContext(
-                spec.services().placeholders(), viewer, params, spec.services().permissionChecker()
-        );
+    public TextParams paramsFor(
+            @Nullable String sourceId, @Nullable SlotSnapshot slot,
+            @Nullable Entry entry, @Nullable MenuClick click
+    ) {
+        return ViewExecutionContext.asTextParams(executionContext(sourceId, slot, entry, click));
     }
 
     public boolean canGoBack() {
@@ -180,7 +186,7 @@ public final class ViewState {
         return (hub != null && hub.canGoBack(viewer.getUniqueId())) || spec.services().onBack() != null;
     }
 
-    private ViewParams.Snapshot buildSnapshot() {
+    private ViewExecutionContext.Snapshot buildSnapshot() {
         ViewNavHub hub = spec.services().navHub();
         int depth = hub != null ? Math.max(1, hub.depth(viewer.getUniqueId())) : 1;
         ViewTemplate tpl = spec.template();
@@ -189,7 +195,7 @@ public final class ViewState {
                 spec.menuId(), kind, tpl.mode().toUpperCase(Locale.ROOT), activeLayoutId, tpl.layoutCount(),
                 refreshCount, canGoBack(), depth
         );
-        return new ViewParams.Snapshot(meta, viewer, spec.args(), vars, untrustedVars, inputs, prevSnapshot, sources::snapshot);
+        return new ViewExecutionContext.Snapshot(meta, viewer, spec.args(), vars, untrustedVars, inputs, prevSnapshot, sources::snapshot);
     }
 
     private void initVars(Map<String, String> initialVars) {

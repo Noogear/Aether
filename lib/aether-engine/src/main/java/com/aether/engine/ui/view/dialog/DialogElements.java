@@ -1,7 +1,7 @@
 package com.aether.engine.ui.view.dialog;
 
-import com.aether.engine.ui.view.core.ViewAction;
-import com.aether.engine.ui.view.core.ViewCondition;
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ConditionExpr;
 
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.text.CompiledRichText;
@@ -56,8 +56,8 @@ public final class DialogElements {
         }
     }
 
-    /** Conditional branch pairing a {@link ViewCondition} with a {@link BodyDisplay}. */
-    public record BodyBranch(ViewCondition condition, BodyDisplay display) {
+    /** Conditional branch pairing a {@link ConditionExpr} with a {@link BodyDisplay}. */
+    public record BodyBranch(ConditionExpr condition, BodyDisplay display) {
         public BodyBranch {
             Objects.requireNonNull(condition, "condition");
             Objects.requireNonNull(display, "display");
@@ -149,8 +149,8 @@ public final class DialogElements {
         }
     }
 
-    /** Conditional branch pairing a {@link ViewCondition} with an {@link InputDisplay}. */
-    public record InputBranch(ViewCondition condition, InputDisplay display) {
+    /** Conditional branch pairing a {@link ConditionExpr} with an {@link InputDisplay}. */
+    public record InputBranch(ConditionExpr condition, InputDisplay display) {
         public InputBranch {
             Objects.requireNonNull(condition, "condition");
             Objects.requireNonNull(display, "display");
@@ -173,20 +173,20 @@ public final class DialogElements {
         }
     }
 
-    /** Button interaction payload: either server-side {@link ViewAction} list or client-native static/template action. */
+    /** Button interaction payload: either server-side {@link ActionProgram} or client-native static/template action. */
     public sealed interface ButtonAction permits ServerActions, NativeAction {
         boolean isEmpty();
     }
 
-    /** Server-side {@link ViewAction} sequence executed when a dialog button is clicked. */
-    public record ServerActions(List<ViewAction> actions) implements ButtonAction {
-        public static final ServerActions EMPTY = new ServerActions(List.of());
+    /** Server-side {@link ActionProgram} executed when a dialog button is clicked. */
+    public record ServerActions(ActionProgram program) implements ButtonAction {
+        public static final ServerActions EMPTY = new ServerActions(ActionProgram.EMPTY);
 
         public ServerActions {
-            actions = List.copyOf(Objects.requireNonNull(actions, "actions"));
+            Objects.requireNonNull(program, "program");
         }
 
-        @Override public boolean isEmpty() { return actions.isEmpty(); }
+        @Override public boolean isEmpty() { return program.isEmpty(); }
     }
 
     /** Client-native dialog button action (URL, clipboard copy, chat suggestion, or command template). */
@@ -199,9 +199,9 @@ public final class DialogElements {
         @Override public boolean isEmpty() { return false; }
     }
 
-    /** Conditional branch pairing a {@link ViewCondition} with button appearance and click action. */
+    /** Conditional branch pairing a {@link ConditionExpr} with button appearance and click action. */
     public record ButtonBranch(
-            ViewCondition condition,
+            ConditionExpr condition,
             ButtonDisplay display,
             ButtonAction action,
             boolean explicitActions

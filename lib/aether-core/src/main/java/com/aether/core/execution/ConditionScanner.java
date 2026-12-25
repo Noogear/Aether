@@ -1,12 +1,12 @@
-package com.aether.engine.ui.view.core;
+package com.aether.core.execution;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 
 /**
- * Package-private lexical scanner and balanced-expression reader for {@link ViewConditionParser}.
+ * Package-private lexical scanner and balanced-expression reader for {@link ConditionParser}.
  */
-final class ViewConditionScanner {
+final class ConditionScanner {
 
     record Operand(String raw, boolean quoted, boolean arithmetic) {}
 
@@ -18,7 +18,7 @@ final class ViewConditionScanner {
     int pos;
     boolean failed;
 
-    ViewConditionScanner(String input, SourceSpan span, String path, ConfigDiagnostics diag) {
+    ConditionScanner(String input, SourceSpan span, String path, ConfigDiagnostics diag) {
         this.input = input;
         this.length = input.length();
         this.span = span;
@@ -135,31 +135,12 @@ final class ViewConditionScanner {
     }
 
     private boolean consumePlaceholderToken() {
-        int close = findPlaceholderClose(pos + 1);
+        int close = CompiledText.findPlaceholderClose(input, pos + 1);
         if (close < 0) {
             return false;
         }
         pos = close + 1;
         return true;
-    }
-
-    private int findPlaceholderClose(int from) {
-        if (from >= length || !isWordChar(input.charAt(from))) {
-            return -1;
-        }
-        boolean hasUnderscore = false;
-        for (int i = from; i < length; i++) {
-            char c = input.charAt(i);
-            if (c == '%') {
-                return hasUnderscore ? i : -1;
-            }
-            if (c == '_') {
-                hasUnderscore = true;
-            } else if (c <= ' ' || c == '<' || c == '>') {
-                return -1;
-            }
-        }
-        return -1;
     }
 
     boolean consumeBalancedParens() {
@@ -280,7 +261,7 @@ final class ViewConditionScanner {
         if (c == '+' || c == '-' || c == '*' || c == '/' || c == '^') {
             return true;
         }
-        return c == '%' && findPlaceholderClose(idx + 1) < 0;
+        return c == '%' && CompiledText.findPlaceholderClose(input, idx + 1) < 0;
     }
 
     private static boolean isTokenStop(char c) {

@@ -1,8 +1,10 @@
 package com.aether.engine.ui.view.dialog;
 
-import com.aether.engine.ui.view.internal.ViewActionParser;
+import com.aether.core.execution.ActionNode;
+import com.aether.core.execution.ActionProgram;
+import com.aether.engine.ui.view.internal.UiActionParser;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
-import com.aether.engine.ui.view.core.ViewAction;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewTemplate;
 
 import com.aether.core.config.ConfigDiagnostics;
@@ -50,9 +52,9 @@ final class DialogTemplateParser {
     );
 
     private static final YamlCodec<Events> EVENTS_CODEC = YamlCodec.record(
-            ViewActionParser.ACTION_LIST_CODEC.optional("open", List.of()),
-            ViewActionParser.ACTION_LIST_CODEC.optional("close", List.of()),
-            ViewActionParser.ACTION_LIST_CODEC.optional("cancel", List.of()),
+            UiActionParser.ACTION_PROGRAM_CODEC.optional("open", ActionProgram.EMPTY),
+            UiActionParser.ACTION_PROGRAM_CODEC.optional("close", ActionProgram.EMPTY),
+            UiActionParser.ACTION_PROGRAM_CODEC.optional("cancel", ActionProgram.EMPTY),
             Events::new
     );
 
@@ -195,9 +197,9 @@ final class DialogTemplateParser {
             diag.error(root, "options.primary-source", "Unknown primary-source '" + options.primarySource() + "'");
         }
         SourceSpan span = root.spanOf("");
-        validateActionList(events.open(), layouts, span, "events.open", diag);
-        validateActionList(events.close(), layouts, span, "events.close", diag);
-        validateActionList(events.cancel(), layouts, span, "events.cancel", diag);
+        validateProgram(events.open(), layouts, span, "events.open", diag);
+        validateProgram(events.close(), layouts, span, "events.close", diag);
+        validateProgram(events.cancel(), layouts, span, "events.cancel", diag);
         for (var e : layouts.entrySet()) {
             validatePageButtons(e.getValue(), layouts, span, "layouts." + e.getKey(), diag);
         }
@@ -216,25 +218,35 @@ final class DialogTemplateParser {
     private static void validateButtonActions(
             ButtonRule rule, Map<String, Page> layouts, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        if (rule.fallbackAction() instanceof ServerActions sa) validateActionList(sa.actions(), layouts, span, path, diag);
+        if (rule.fallbackAction() instanceof ServerActions sa) validateProgram(sa.program(), layouts, span, path, diag);
         for (ButtonBranch b : rule.branches()) {
-            if (b.action() instanceof ServerActions sa) validateActionList(sa.actions(), layouts, span, path, diag);
+            if (b.action() instanceof ServerActions sa) validateProgram(sa.program(), layouts, span, path, diag);
         }
     }
 
-    private static void validateActionList(
-            List<ViewAction> actions, Map<String, Page> layouts, SourceSpan span, String path, ConfigDiagnostics diag
+    private static void validateProgram(
+            ActionProgram program, Map<String, Page> layouts, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        for (int i = 0, n = actions.size(); i < n; i++) {
-            ViewAction act = actions.get(i);
-            if (act instanceof ViewAction.Arm) {
+        List<ActionNode> nodes = program.nodes();
+        for (int i = 0, n = nodes.size(); i < n; i++) {
+            ActionNode act = nodes.get(i);
+            if (act instanceof UiAction.Arm) {
                 diag.error(span, path, "Action 'arm' is only supported in container views");
-            } else if (act instanceof ViewAction.SwitchLayout sw && sw.layoutId().isStatic()
+            } else if (act instanceof UiAction.SwitchLayout sw && sw.layoutId().isStatic()
                     && !layouts.containsKey(sw.layoutId().raw())) {
                 diag.error(span, path, "layout action targets unknown dialog layout '" + sw.layoutId().raw() + "'");
-            } else if (act instanceof ViewAction.Branch b) {
-                validateActionList(b.actions(), layouts, span, path, diag);
-                validateActionList(b.deny(), layouts, span, path, diag);
+            } else if (act instanceof ActionNode.Sequence seq) {
+                validateProgram(ActionProgram.of(seq.nodes()), layouts, span, path, diag);
+            } else if (act instanceof ActionNode.Branch b) {
+                validateProgram(b.actions(), layouts, span, path, diag);
+                validateProgram(b.deny(), layouts, span, path, diag);
+            } else if (act instanceof ActionNode.Switch sw) {
+                for (ActionProgram branch : sw.cases().values()) {
+                    validateProgram(branch, layouts, span, path, diag);
+                }
+                if (sw.fallback() != null) {
+                    validateProgram(sw.fallback(), layouts, span, path, diag);
+                }
             }
         }
     }

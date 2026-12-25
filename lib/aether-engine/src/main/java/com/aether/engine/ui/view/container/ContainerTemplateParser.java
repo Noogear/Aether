@@ -6,7 +6,10 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
-import com.aether.engine.ui.view.internal.ViewActionParser;
+import com.aether.core.execution.ActionNode;
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.engine.ui.view.internal.UiActionParser;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.YamlItemParser;
@@ -14,8 +17,7 @@ import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuScreen;
-import com.aether.engine.ui.view.core.ViewAction;
-import com.aether.engine.ui.view.core.ViewCondition;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.chars.CharOpenHashSet;
@@ -60,8 +62,8 @@ final class ContainerTemplateParser {
     );
 
     private static final YamlCodec<ContainerTemplate.Events> EVENTS_CODEC = YamlCodec.record(
-            ViewActionParser.ACTION_LIST_CODEC.optional("open", List.of()),
-            ViewActionParser.ACTION_LIST_CODEC.optional("close", List.of()),
+            UiActionParser.ACTION_PROGRAM_CODEC.optional("open", ActionProgram.EMPTY),
+            UiActionParser.ACTION_PROGRAM_CODEC.optional("close", ActionProgram.EMPTY),
             ContainerTemplate.Events::new
     );
 
@@ -135,7 +137,7 @@ final class ContainerTemplateParser {
             diag.warn(mapping, "scroll-step", "'scroll-step' has no effect without 'source'");
         }
         YamlNode.Mapping baseDisplay = r.optMapping("display");
-        ViewAction.Script baseActions = r.opt("actions", ViewActionParser.SCRIPT_CODEC, ViewAction.Script.EMPTY);
+        UiAction.Script baseActions = r.opt("actions", UiActionParser.SCRIPT_CODEC, UiAction.Script.EMPTY);
         YamlNode.Seq branchSeq = r.optSeq("icons");
         if (!ViewParseSupport.requireBaseOrBranches(mapping, baseDisplay, branchSeq,
                 "Icon requires 'display' or non-empty 'icons' list", diag)) {
@@ -149,7 +151,7 @@ final class ContainerTemplateParser {
         if (baseDisplay != null && !closed) {
             ItemSpec baseSpec = YamlItemParser.parse(baseDisplay.section(), diag, itemOpts);
             if (baseSpec != null) {
-                branches.add(new ContainerTemplate.IconBranch(ViewCondition.ALWAYS_TRUE, baseSpec, baseActions, false));
+                branches.add(new ContainerTemplate.IconBranch(ConditionExpr.ALWAYS_TRUE, baseSpec, baseActions, false));
             }
         }
         if (r.hasErrors() || branches.isEmpty()) return null;
@@ -165,13 +167,13 @@ final class ContainerTemplateParser {
             return null;
         }
         return map.read(diag, r -> {
-            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            ConditionExpr cond = r.opt("condition", UiActionParser.CONDITION_CODEC, ConditionExpr.ALWAYS_TRUE);
             int displayErrorsBefore = diag.errorCount();
             YamlNode.Mapping effective = ViewParseSupport.overlayMaps(baseDisplay, r.optMapping("display"));
             boolean explicitActions = r.has("actions");
-            ViewAction.Script script = explicitActions
-                    ? r.opt("actions", ViewActionParser.SCRIPT_CODEC, ViewAction.Script.EMPTY)
-                    : ViewAction.Script.EMPTY;
+            UiAction.Script script = explicitActions
+                    ? r.opt("actions", UiActionParser.SCRIPT_CODEC, UiAction.Script.EMPTY)
+                    : UiAction.Script.EMPTY;
             if (effective == null) {
                 if (diag.errorCount() == displayErrorsBefore) {
                     diag.error(map.span(), map.path(), "Icon branch requires 'display' when parent has no default 'display'");
@@ -233,38 +235,71 @@ final class ContainerTemplateParser {
             diag.error(root, "options.primary-source", "Unknown primary-source '" + raw.options().primarySource() + "'");
         }
         SourceSpan rootSpan = root.spanOf("");
-        validateActions(raw.events().open(), layouts, allSymbols, false, rootSpan, "events.open", diag);
-        validateActions(raw.events().close(), layouts, allSymbols, false, rootSpan, "events.close", diag);
+        validateProgram(raw.events().open(), layouts, allSymbols, false, rootSpan, "events.open", diag);
+        validateProgram(raw.events().close(), layouts, allSymbols, false, rootSpan, "events.close", diag);
         for (var entry : raw.slotRules().entrySet()) {
             char sym = entry.getKey();
             String base = "icons." + sym;
             if (!allSymbols.contains(sym)) diag.warn(root, base, "Icon symbol '" + sym + "' is not referenced by any layout");
             ContainerTemplate.SlotRule rule = entry.getValue();
-            validateActions(rule.fallbackActions().flattenAllActions(), layouts, allSymbols, true, rootSpan, base, diag);
+            for (ActionProgram prog : rule.fallbackActions().flattenPrograms()) {
+                validateProgram(prog, layouts, allSymbols, true, rootSpan, base, diag);
+            }
             for (ContainerTemplate.IconBranch b : rule.branches()) {
-                validateActions(b.actions().flattenAllActions(), layouts, allSymbols, true, rootSpan, base, diag);
+                for (ActionProgram prog : b.actions().flattenPrograms()) {
+                    validateProgram(prog, layouts, allSymbols, true, rootSpan, base, diag);
+                }
             }
         }
     }
 
-    private static void validateActions(
-            List<ViewAction> actions, Map<String, MenuLayout> layouts, CharOpenHashSet allSymbols,
+    private static void validateProgram(
+            ActionProgram program, Map<String, MenuLayout> layouts, CharOpenHashSet allSymbols,
             boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
     ) {
-        for (int i = 0, n = actions.size(); i < n; i++) {
-            ViewAction action = actions.get(i);
-            if (action instanceof ViewAction.Arm && !allowArm) {
-                diag.error(span, path, "Action 'arm' is only valid inside slot click actions");
-            } else if (action instanceof ViewAction.SwitchLayout sw && sw.layoutId().isStatic() && !layouts.containsKey(sw.layoutId().raw())) {
-                diag.error(span, path, "layout action targets unknown tab '" + sw.layoutId().raw() + "'");
-            } else if (action instanceof ViewAction.Refresh ref && !ref.isFull()) {
-                for (char sym : ref.symbols()) {
-                    if (!allSymbols.contains(sym)) diag.error(span, path, "refresh targets unknown symbol '" + sym + "'");
-                }
-            } else if (action instanceof ViewAction.Branch b) {
-                validateActions(b.actions(), layouts, allSymbols, allowArm, span, path, diag);
-                validateActions(b.deny(), layouts, allSymbols, allowArm, span, path, diag);
+        List<ActionNode> nodes = program.nodes();
+        for (int i = 0, n = nodes.size(); i < n; i++) {
+            validateActionNode(nodes.get(i), layouts, allSymbols, allowArm, span, path, diag);
+        }
+    }
+
+    private static void validateActionNode(
+            ActionNode action, Map<String, MenuLayout> layouts, CharOpenHashSet allSymbols,
+            boolean allowArm, SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        switch (action) {
+            case UiAction.Arm ignored -> {
+                if (!allowArm) diag.error(span, path, "Action 'arm' is only valid inside slot click actions");
             }
+            case UiAction.SwitchLayout sw -> {
+                if (sw.layoutId().isStatic() && !layouts.containsKey(sw.layoutId().raw())) {
+                    diag.error(span, path, "layout action targets unknown tab '" + sw.layoutId().raw() + "'");
+                }
+            }
+            case UiAction.Refresh ref -> validateRefreshSymbols(ref, allSymbols, span, path, diag);
+            case ActionNode.Sequence seq -> validateProgram(ActionProgram.of(seq.nodes()), layouts, allSymbols, allowArm, span, path, diag);
+            case ActionNode.Branch b -> {
+                validateProgram(b.actions(), layouts, allSymbols, allowArm, span, path, diag);
+                validateProgram(b.deny(), layouts, allSymbols, allowArm, span, path, diag);
+            }
+            case ActionNode.Switch sw -> {
+                for (ActionProgram branch : sw.cases().values()) {
+                    validateProgram(branch, layouts, allSymbols, allowArm, span, path, diag);
+                }
+                if (sw.fallback() != null) {
+                    validateProgram(sw.fallback(), layouts, allSymbols, allowArm, span, path, diag);
+                }
+            }
+            default -> {}
+        }
+    }
+
+    private static void validateRefreshSymbols(
+            UiAction.Refresh ref, CharOpenHashSet allSymbols, SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        if (ref.isFull()) return;
+        for (char sym : ref.symbols()) {
+            if (!allSymbols.contains(sym)) diag.error(span, path, "refresh targets unknown symbol '" + sym + "'");
         }
     }
 

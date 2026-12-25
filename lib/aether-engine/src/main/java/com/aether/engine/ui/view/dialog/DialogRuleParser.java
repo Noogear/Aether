@@ -1,8 +1,8 @@
 package com.aether.engine.ui.view.dialog;
 
-import com.aether.engine.ui.view.internal.ViewActionParser;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.engine.ui.view.internal.UiActionParser;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
-import com.aether.engine.ui.view.core.ViewCondition;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
@@ -61,7 +61,7 @@ final class DialogRuleParser {
             CompiledRichText text = ViewParseSupport.PARAM_TEXT.decode(seq.get(i), diag);
             if (text == null) continue;
             BodyDisplay disp = new PlainMessageDisplay(List.of(text), DialogTemplate.DEFAULT_TEXT_WIDTH);
-            out.add(new BodyRule("line_" + i, null, 1, 1, List.of(new BodyBranch(ViewCondition.ALWAYS_TRUE, disp))));
+            out.add(new BodyRule("line_" + i, null, 1, 1, List.of(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp))));
         }
         return out;
     }
@@ -69,7 +69,7 @@ final class DialogRuleParser {
     private static @Nullable BodyRule decodeBodyRule(String id, YamlNode node, ConfigDiagnostics diag) {
         if (node instanceof YamlNode.Scalar sc) {
             BodyDisplay disp = new PlainMessageDisplay(List.of(CompiledRichText.compile(sc.asString())), DialogTemplate.DEFAULT_TEXT_WIDTH);
-            return new BodyRule(id, null, 1, 1, List.of(new BodyBranch(ViewCondition.ALWAYS_TRUE, disp)));
+            return new BodyRule(id, null, 1, 1, List.of(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp)));
         }
         if (!(node instanceof YamlNode.Mapping map)) {
             diag.error(node.span(), node.path(), "Dialog body entry must be a mapping or string");
@@ -92,7 +92,7 @@ final class DialogRuleParser {
             boolean closed = collectBranches(branchSeq, n -> decodeBodyBranch(n, baseType, baseDisplay, diag), BodyBranch::condition, branches);
             if (baseDisplay != null && !closed) {
                 BodyDisplay disp = decodeBodyDisplay(baseType, baseDisplay, diag);
-                if (disp != null) branches.add(new BodyBranch(ViewCondition.ALWAYS_TRUE, disp));
+                if (disp != null) branches.add(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp));
             }
             return branches.isEmpty() ? null : new BodyRule(id, sourceId, perPage, scrollStep, branches);
         });
@@ -106,7 +106,7 @@ final class DialogRuleParser {
             return null;
         }
         return map.read(diag, r -> {
-            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            ConditionExpr cond = r.opt("condition", UiActionParser.CONDITION_CODEC, ConditionExpr.ALWAYS_TRUE);
             String type = r.opt("type", YamlCodec.NON_BLANK_STRING, baseType);
             YamlNode.Mapping effective = overlayMaps(baseDisplay, r.optMapping("display"));
             if (effective == null) {
@@ -163,7 +163,7 @@ final class DialogRuleParser {
             boolean closed = collectBranches(branchSeq, n -> decodeInputBranch(n, baseType, baseDisplay, sourceId, diag), InputBranch::condition, branches);
             if (baseDisplay != null && !closed) {
                 InputDisplay disp = decodeInputDisplay(baseType, baseDisplay, sourceId, diag);
-                if (disp != null) branches.add(new InputBranch(ViewCondition.ALWAYS_TRUE, disp));
+                if (disp != null) branches.add(new InputBranch(ConditionExpr.ALWAYS_TRUE, disp));
             }
             return branches.isEmpty() ? null : new InputRule(wireKey, sourceId, branches);
         });
@@ -178,7 +178,7 @@ final class DialogRuleParser {
             return null;
         }
         return map.read(diag, r -> {
-            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            ConditionExpr cond = r.opt("condition", UiActionParser.CONDITION_CODEC, ConditionExpr.ALWAYS_TRUE);
             String type = r.opt("type", YamlCodec.NON_BLANK_STRING, baseType);
             YamlNode.Mapping effective = overlayMaps(baseDisplay, r.optMapping("display"));
             if (effective == null) {
@@ -243,7 +243,7 @@ final class DialogRuleParser {
             boolean closed = collectBranches(branchSeq, n -> decodeButtonBranch(n, baseDisplay, diag), ButtonBranch::condition, branches);
             if (baseDisplay != null && !closed) {
                 ButtonDisplay disp = DialogElementsCodec.BUTTON_DISPLAY_CODEC.decode(baseDisplay, diag);
-                if (disp != null) branches.add(new ButtonBranch(ViewCondition.ALWAYS_TRUE, disp, baseAction, false));
+                if (disp != null) branches.add(new ButtonBranch(ConditionExpr.ALWAYS_TRUE, disp, baseAction, false));
             }
             return branches.isEmpty() ? null : new ButtonRule(id, sourceId, perPage, scrollStep, branches, baseAction);
         });
@@ -257,7 +257,7 @@ final class DialogRuleParser {
             return null;
         }
         return map.read(diag, r -> {
-            ViewCondition cond = r.opt("condition", ViewActionParser.CONDITION_CODEC, ViewCondition.ALWAYS_TRUE);
+            ConditionExpr cond = r.opt("condition", UiActionParser.CONDITION_CODEC, ConditionExpr.ALWAYS_TRUE);
             YamlNode.Mapping effective = overlayMaps(baseDisplay, r.optMapping("display"));
             boolean explicit = r.has("actions");
             ButtonAction act = explicit

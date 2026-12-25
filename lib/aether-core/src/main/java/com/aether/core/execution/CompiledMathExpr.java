@@ -1,11 +1,9 @@
-package com.aether.engine.ui.view.core;
+package com.aether.core.execution;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.execution.CompiledText.PlaceholderToken;
 import com.aether.core.math.CompiledFormula;
 import com.aether.core.math.FormulaEngine;
-import com.aether.engine.text.CompiledPlaceholderTemplate;
-import com.aether.engine.text.CompiledPlaceholderTemplate.CompiledToken;
-import com.aether.engine.text.TextParams;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -15,81 +13,76 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Pre-compiled view mathematical expression uniting {@link FormulaEngine}, {@code {param:-default}}
- * {@link TextParams} slots, and pinned {@code %ns_params%} placeholders with lazy short-circuit evaluation.
+ * Pure Java mathematical expression uniting {@link FormulaEngine}, {@code {param:-default}}
+ * context slots, and {@code %ns_params%} placeholder tokens with lazy branch evaluation.
  */
 @ThreadSafe
-public final class ViewMathExpr {
+public final class CompiledMathExpr {
 
-    private sealed interface Slot permits ParamSlot, PapiSlot {}
+    private sealed interface Slot permits ParamSlot, PlaceholderSlot {}
 
     private record ParamSlot(String key, @Nullable String defaultValue) implements Slot {}
 
-    private record PapiSlot(CompiledToken token) implements Slot {}
+    private record PlaceholderSlot(PlaceholderToken token) implements Slot {}
 
     private final String raw;
     private final CompiledFormula formula;
     private final Slot[] slots;
     private final int activeParamCount;
-    private final int activePapiCount;
+    private final int activePlaceholderCount;
     private final boolean hasRand;
 
-    private ViewMathExpr(
+    private CompiledMathExpr(
             String raw,
             CompiledFormula formula,
             Slot[] slots,
             int activeParamCount,
-            int activePapiCount,
+            int activePlaceholderCount,
             boolean hasRand
     ) {
         this.raw = raw;
         this.formula = formula;
         this.slots = slots;
         this.activeParamCount = activeParamCount;
-        this.activePapiCount = activePapiCount;
+        this.activePlaceholderCount = activePlaceholderCount;
         this.hasRand = hasRand;
     }
 
-    /** Compiles a view math expression in IEEE-754 mode (NaN propagates cleanly for ordering checks). */
-    public static ViewMathExpr compile(String expression) {
+    public static CompiledMathExpr compile(String expression) {
         return compile(expression, false);
     }
 
-    /** Compiles a view math expression in NaN-safe mode (division by near-zero yields {@code 0.0}). */
-    public static ViewMathExpr compileSafe(String expression) {
+    public static CompiledMathExpr compileSafe(String expression) {
         return compile(expression, true);
     }
 
-    /** Compiles a view math expression mixing {@code {param}} and {@code %papi%} slots into {@link CompiledFormula}. */
-    public static ViewMathExpr compile(String expression, boolean safeMath) {
+    public static CompiledMathExpr compile(String expression, boolean safeMath) {
         Objects.requireNonNull(expression, "expression");
         List<String> varNames = new ArrayList<>(4);
         List<Slot> slotList = new ArrayList<>(4);
         String afterParams = extractParamSlots(expression, varNames, slotList);
-        CompiledPlaceholderTemplate.FormulaBinding papiBinding = CompiledPlaceholderTemplate.compileForFormula(afterParams);
-        for (int i = 0, n = papiBinding.variableNames().size(); i < n; i++) {
-            varNames.add(papiBinding.variableNames().get(i));
-            slotList.add(new PapiSlot(papiBinding.tokens().get(i)));
+        List<PlaceholderToken> tokens = new ArrayList<>(4);
+        String rewritten = CompiledText.extractFormulaPlaceholders(afterParams, varNames, tokens);
+        for (int i = 0, n = tokens.size(); i < n; i++) {
+            slotList.add(new PlaceholderSlot(tokens.get(i)));
         }
-        String rewritten = papiBinding.rewrittenExpression();
         CompiledFormula compiled = safeMath
                 ? FormulaEngine.compileSafe(rewritten, varNames)
                 : FormulaEngine.compile(rewritten, varNames);
         Slot[] slotArray = slotList.toArray(Slot[]::new);
         int params = 0;
-        int papis = 0;
+        int placeholders = 0;
         for (String used : compiled.referencedVariables()) {
             int idx = compiled.variableIndex(used);
             if (idx >= 0 && idx < slotArray.length) {
                 if (slotArray[idx] instanceof ParamSlot) {
                     params++;
                 } else {
-                    papis++;
+                    placeholders++;
                 }
             }
         }
-        boolean rand = containsRandCall(rewritten);
-        return new ViewMathExpr(expression, compiled, slotArray, params, papis, rand);
+        return new CompiledMathExpr(expression, compiled, slotArray, params, placeholders, containsRandCall(rewritten));
     }
 
     public String raw() { return raw; }
@@ -97,30 +90,24 @@ public final class ViewMathExpr {
     public boolean isConstant() { return formula.isConstant(); }
     public double constantValue() { return formula.constantValue(); }
     public int activeParamCount() { return activeParamCount; }
-    public int activePapiCount() { return activePapiCount; }
+    public int activePlaceholderCount() { return activePlaceholderCount; }
     public boolean hasRandom() { return hasRand; }
 
-    /** Evaluates this expression lazily against {@code ctx}; unreached branches never read their slots. */
-    public double evaluate(ViewCondition.EvalContext ctx) {
+    public double evaluate(ExecutionContext ctx) {
         if (formula.isConstant()) {
             return formula.constantValue();
         }
         return formula.evaluateLazy(idx -> resolveSlot(slots[idx], ctx));
     }
 
-    /** Evaluates this expression as a NaN-safe boolean ({@code finite && != 0.0}). */
-    public boolean evaluateBoolean(ViewCondition.EvalContext ctx) {
+    public boolean evaluateBoolean(ExecutionContext ctx) {
         double v = evaluate(ctx);
         return Double.isFinite(v) && v != 0.0D;
     }
 
-    /** Evaluates and formats the numeric result for declarative {@code set:} view variables. */
-    public String formatValue(ViewCondition.EvalContext ctx) {
+    public String formatValue(ExecutionContext ctx) {
         double v = evaluate(ctx);
-        if (!Double.isFinite(v)) {
-            return "0";
-        }
-        if (v == 0.0D) {
+        if (!Double.isFinite(v) || v == 0.0D) {
             return "0";
         }
         if (v == Math.rint(v) && Math.abs(v) < 1.0e15D) {
@@ -129,35 +116,23 @@ public final class ViewMathExpr {
         return Double.toString(v);
     }
 
-    private static double resolveSlot(Slot slot, ViewCondition.EvalContext ctx) {
+    private static double resolveSlot(Slot slot, ExecutionContext ctx) {
         return switch (slot) {
-            case ParamSlot p -> resolveParam(p, ctx.params());
-            case PapiSlot p -> resolvePapi(p.token(), ctx);
+            case ParamSlot p -> resolveParam(p, ctx);
+            case PlaceholderSlot p -> ctx.resolvePlaceholderNumberOrNaN(p.token());
         };
     }
 
-    private static double resolveParam(ParamSlot slot, @Nullable TextParams params) {
-        String rawVal = params != null ? params.string(slot.key()) : null;
+    private static double resolveParam(ParamSlot slot, ExecutionContext ctx) {
+        String rawVal = ctx.resolveParam(slot.key());
         if (rawVal == null) {
             rawVal = slot.defaultValue();
         }
         if (rawVal == null || rawVal.isBlank()) {
             return Double.NaN;
         }
-        Double parsed = ViewCondition.parseFiniteDouble(rawVal.strip());
+        Double parsed = ConditionExpr.parseFiniteDouble(rawVal.strip());
         return parsed != null ? parsed : Double.NaN;
-    }
-
-    private static double resolvePapi(CompiledToken token, ViewCondition.EvalContext ctx) {
-        if (ctx.placeholders() == null) {
-            String def = token.defaultValue();
-            if (def == null || def.isBlank()) {
-                return Double.NaN;
-            }
-            Double parsed = ViewCondition.parseFiniteDouble(def.strip());
-            return parsed != null ? parsed : Double.NaN;
-        }
-        return token.resolveNumberOrNaN(ctx.placeholders(), ctx.viewer(), ctx.viewer());
     }
 
     private static String extractParamSlots(String expr, List<String> varNames, List<Slot> slots) {
@@ -166,8 +141,8 @@ public final class ViewMathExpr {
         }
         StringBuilder out = new StringBuilder(expr.length());
         Map<String, String> dedup = new LinkedHashMap<>();
-        int len = expr.length();
         int i = 0;
+        int len = expr.length();
         while (i < len) {
             int open = expr.indexOf('{', i);
             if (open < 0) {
@@ -179,8 +154,7 @@ public final class ViewMathExpr {
                 throw new IllegalArgumentException("Unclosed '{' in math expression at index " + open);
             }
             out.append(expr, i, open);
-            String body = expr.substring(open + 1, close);
-            out.append(registerParamSlot(body, dedup, varNames, slots));
+            out.append(registerParamSlot(expr.substring(open + 1, close), dedup, varNames, slots));
             i = close + 1;
         }
         return out.toString();
@@ -224,8 +198,8 @@ public final class ViewMathExpr {
     }
 
     @Override
-    public boolean equals(Object obj) {
-        return obj instanceof ViewMathExpr other
+    public boolean equals(@Nullable Object obj) {
+        return obj instanceof CompiledMathExpr other
                 && formula.isSafeMath() == other.formula.isSafeMath()
                 && raw.equals(other.raw);
     }

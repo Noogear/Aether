@@ -1,17 +1,17 @@
 package com.aether.engine.ui.view.dialog;
 
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
-import com.aether.engine.ui.view.internal.ViewActionExecutor;
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ExecutionContext;
+import com.aether.engine.text.TextParams;
+import com.aether.engine.ui.view.internal.ViewActionRunner;
 import com.aether.engine.ui.view.internal.ViewBridge;
+import com.aether.engine.ui.view.internal.ViewExecutionContext.SlotSnapshot;
 import com.aether.engine.ui.view.internal.ViewHost;
-import com.aether.engine.ui.view.internal.ViewParams;
-import com.aether.engine.ui.view.internal.ViewParams.SlotSnapshot;
 import com.aether.engine.ui.view.internal.ViewSourceStore;
 import com.aether.engine.ui.view.internal.ViewState;
 import com.aether.engine.ui.view.internal.ViewState.DirtyLevel;
 import com.aether.engine.ui.view.core.QueryFilterState;
-import com.aether.engine.ui.view.core.ViewAction;
-import com.aether.engine.ui.view.core.ViewCondition;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
 import com.aether.engine.ui.view.core.ViewNavHub;
@@ -38,7 +38,7 @@ public final class DialogSession {
     private final ViewSourceStore sources;
     private final ViewState state;
     private final DialogRenderer renderer;
-    private final ViewActionExecutor executor;
+    private final ViewActionRunner executor;
     private long sessionEpoch;
     private long lastClickNanos;
     private boolean suspended;
@@ -61,7 +61,7 @@ public final class DialogSession {
         );
         this.state = new ViewState(viewer, spec, sources, prev, bridge::nanoTime);
         this.renderer = new DialogRenderer(config, viewer, bridge, sources);
-        this.executor = new ViewActionExecutor(new HostAdapter(), bridge);
+        this.executor = new ViewActionRunner(new HostAdapter(), bridge);
     }
 
     public Player viewer() { return viewer; }
@@ -99,12 +99,12 @@ public final class DialogSession {
         return !closed;
     }
 
-    ViewParams paramsFor(@Nullable String sourceId, @Nullable SlotSnapshot slot, @Nullable Entry entry) {
-        return state.paramsFor(sourceId, slot, entry, null);
+    ExecutionContext executionContext(@Nullable String sourceId, @Nullable SlotSnapshot slot, @Nullable Entry entry) {
+        return state.executionContext(sourceId, slot, entry, null);
     }
 
-    ViewCondition.EvalContext conditionContext(ViewParams params) {
-        return state.conditionContext(params);
+    TextParams paramsFor(@Nullable String sourceId, @Nullable SlotSnapshot slot, @Nullable Entry entry) {
+        return state.paramsFor(sourceId, slot, entry, null);
     }
 
     private void flushDirty() {
@@ -179,7 +179,7 @@ public final class DialogSession {
     private void onButtonClick(
             long frameEpoch, String buttonId, boolean isCancelSlot, @Nullable String sourceId,
             @Nullable SlotSnapshot snap, @Nullable Entry entry,
-            List<ViewAction> actions, Map<String, String> submittedInputs
+            ActionProgram actions, Map<String, String> submittedInputs
     ) {
         bridge.runOnEntity(viewer, () -> handleClickOnEntity(
                 frameEpoch, isCancelSlot, sourceId, snap, entry, actions, submittedInputs
@@ -189,7 +189,7 @@ public final class DialogSession {
     private void handleClickOnEntity(
             long frameEpoch, boolean isCancelSlot, @Nullable String sourceId,
             @Nullable SlotSnapshot snap, @Nullable Entry entry,
-            List<ViewAction> actions, Map<String, String> submittedInputs
+            ActionProgram actions, Map<String, String> submittedInputs
     ) {
         if (closed || suspended || frameEpoch != sessionEpoch) return;
         if (isClickThrottled()) {
@@ -211,7 +211,7 @@ public final class DialogSession {
         return false;
     }
 
-    private boolean handleCancelSlot(boolean isCancelSlot, List<ViewAction> actions) {
+    private boolean handleCancelSlot(boolean isCancelSlot, ActionProgram actions) {
         if (!isCancelSlot) return false;
         if (!config.template().events().cancel().isEmpty()) {
             executor.executeLifecycle(config.template().events().cancel(), false);

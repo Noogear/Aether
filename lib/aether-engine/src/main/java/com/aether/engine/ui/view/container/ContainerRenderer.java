@@ -1,16 +1,17 @@
 package com.aether.engine.ui.view.container;
 
+import com.aether.core.execution.ExecutionContext;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.internal.ViewBridge;
-import com.aether.engine.ui.view.internal.ViewParams;
-import com.aether.engine.ui.view.internal.ViewParams.SlotSnapshot;
+import com.aether.engine.ui.view.internal.ViewExecutionContext;
+import com.aether.engine.ui.view.internal.ViewExecutionContext.SlotSnapshot;
 import com.aether.engine.ui.view.internal.ViewSourceStore;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.text.PlaceholderEvalScope;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.engine.ui.menu.MenuSession;
-import com.aether.engine.ui.view.core.ViewAction;
-import com.aether.engine.ui.view.core.ViewCondition;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
@@ -31,10 +32,11 @@ final class ContainerRenderer {
         boolean isArmed(int slot);
         default void beginFrame() {}
         default void endFrame() {}
-        ViewParams paramsFor(@Nullable String sourceId, @Nullable SlotSnapshot slot, @Nullable Entry entry);
+        ExecutionContext executionContext(@Nullable String sourceId, @Nullable SlotSnapshot slot, @Nullable Entry entry);
+        TextParams paramsFor(@Nullable String sourceId, @Nullable SlotSnapshot slot, @Nullable Entry entry);
         void handleSlotClick(
                 MenuClick click, @Nullable String sourceId, SlotSnapshot snap,
-                @Nullable Entry entry, ViewAction.Script script
+                @Nullable Entry entry, UiAction.Script script
         );
     }
 
@@ -46,7 +48,7 @@ final class ContainerRenderer {
     private boolean[] lastArmed = new boolean[0];
     private @Nullable ItemStack[] lastItems = new ItemStack[0];
     private @Nullable Entry[] lastEntries = new Entry[0];
-    private ViewAction.@Nullable Script[] lastScripts = new ViewAction.Script[0];
+    private UiAction.@Nullable Script[] lastScripts = new UiAction.Script[0];
     private @Nullable Component lastTitle;
 
     ContainerRenderer(
@@ -63,7 +65,7 @@ final class ContainerRenderer {
         lastArmed = new boolean[size];
         lastItems = new ItemStack[size];
         lastEntries = new Entry[size];
-        lastScripts = new ViewAction.Script[size];
+        lastScripts = new UiAction.Script[size];
     }
 
     Component resetFrameAndRenderTitle(int size, RenderHost host) {
@@ -123,10 +125,8 @@ final class ContainerRenderer {
     private void paintSingleSlot(
             MenuSession live, ContainerTemplate.SlotRule rule, SlotSnapshot snap, @Nullable Entry entry, RenderHost host
     ) {
-        ViewParams params = host.paramsFor(rule.sourceId(), snap, entry);
-        ViewCondition.EvalContext evalCtx = new ViewCondition.EvalContext(
-                config.services().placeholders(), viewer, params, config.services().permissionChecker()
-        );
+        ExecutionContext evalCtx = host.executionContext(rule.sourceId(), snap, entry);
+        TextParams params = ViewExecutionContext.asTextParams(evalCtx);
         ContainerTemplate.IconBranch matched = matchBranch(rule.branches(), evalCtx);
         int rawSlot = snap.raw();
         if (matched == null) {
@@ -134,7 +134,7 @@ final class ContainerRenderer {
             return;
         }
         ItemStack icon = renderBranchItem(matched.display(), entry, params);
-        ViewAction.Script script = resolveSlotScript(rule, matched, snap.hasItem());
+        UiAction.Script script = resolveSlotScript(rule, matched, snap.hasItem());
         if (isSlotUnchanged(rawSlot, snap.armed(), script, entry, icon)) return;
         storeSlotCache(rawSlot, snap.armed(), icon, entry, script);
         boolean hasNative = entry != null && entry.nativeClick() != null;
@@ -152,7 +152,7 @@ final class ContainerRenderer {
     }
 
     private boolean isSlotUnchanged(
-            int rawSlot, boolean armed, ViewAction.Script script, @Nullable Entry entry, @Nullable ItemStack icon
+            int rawSlot, boolean armed, UiAction.Script script, @Nullable Entry entry, @Nullable ItemStack icon
     ) {
         if (rawSlot >= lastItems.length
                 || lastArmed[rawSlot] != armed
@@ -166,7 +166,7 @@ final class ContainerRenderer {
     }
 
     private void storeSlotCache(
-            int rawSlot, boolean armed, @Nullable ItemStack icon, @Nullable Entry entry, ViewAction.@Nullable Script script
+            int rawSlot, boolean armed, @Nullable ItemStack icon, @Nullable Entry entry, UiAction.@Nullable Script script
     ) {
         if (rawSlot >= lastItems.length) return;
         lastArmed[rawSlot] = armed;
@@ -175,22 +175,22 @@ final class ContainerRenderer {
         lastScripts[rawSlot] = script;
     }
 
-    private @Nullable ItemStack renderBranchItem(ItemSpec spec, @Nullable Entry entry, ViewParams params) {
+    private @Nullable ItemStack renderBranchItem(ItemSpec spec, @Nullable Entry entry, TextParams params) {
         if (spec.isAir()) return null;
         var svc = config.services();
         return bridge.renderItem(spec, entry, svc.items(), svc.placeholders(), viewer, params);
     }
 
-    private static ViewAction.Script resolveSlotScript(
+    private static UiAction.Script resolveSlotScript(
             ContainerTemplate.SlotRule rule, ContainerTemplate.IconBranch matched, boolean hasItem
     ) {
         if (matched.explicitActions()) return matched.actions();
         if (!matched.actions().isEmpty()) return matched.actions();
-        return (rule.isDataSource() && !hasItem) ? ViewAction.Script.EMPTY : rule.fallbackActions();
+        return (rule.isDataSource() && !hasItem) ? UiAction.Script.EMPTY : rule.fallbackActions();
     }
 
     private static ContainerTemplate.@Nullable IconBranch matchBranch(
-            List<ContainerTemplate.IconBranch> branches, ViewCondition.EvalContext ctx
+            List<ContainerTemplate.IconBranch> branches, ExecutionContext ctx
     ) {
         for (int i = 0, n = branches.size(); i < n; i++) {
             ContainerTemplate.IconBranch branch = branches.get(i);

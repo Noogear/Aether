@@ -1,7 +1,7 @@
 package com.aether.engine.ui.view.dialog;
 
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.internal.ViewBridge;
-import com.aether.engine.ui.view.internal.ViewParams;
 import com.aether.engine.ui.view.ViewTemplates;
 import com.aether.engine.ui.view.container.ContainerTemplate;
 import com.aether.engine.ui.view.core.ViewCatalog;
@@ -711,7 +711,7 @@ final class DialogViewTest {
         @Override
         public @Nullable ItemStack renderItem(
                 ItemSpec spec, @Nullable Entry entry, @Nullable ItemRegistry items,
-                @Nullable PlaceholderService ph, Player viewer, ViewParams params
+                @Nullable PlaceholderService ph, Player viewer, TextParams params
         ) {
             if (spec.isAir()) return null;
             return new StubItem(spec.material());

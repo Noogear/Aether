@@ -4,7 +4,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Engine-internal view-specific lifecycle contract implemented by container and dialog session
- * adapters so all declarative views share one {@link ViewActionExecutor}, {@link ViewState},
+ * adapters so all declarative views share one {@link ViewActionRunner}, {@link ViewState},
  * and {@link ViewSourceStore}.
  */
 public interface ViewHost {

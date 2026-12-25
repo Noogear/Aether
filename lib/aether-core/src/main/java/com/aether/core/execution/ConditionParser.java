@@ -1,11 +1,10 @@
-package com.aether.engine.ui.view.core;
+package com.aether.core.execution;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
-import com.aether.engine.text.CompiledRichText;
-import com.aether.engine.ui.view.core.ViewCondition.CompareOp;
-import com.aether.engine.ui.view.core.ViewCondition.StringOpKind;
-import com.aether.engine.ui.view.core.ViewConditionScanner.Operand;
+import com.aether.core.execution.ConditionExpr.CompareOp;
+import com.aether.core.execution.ConditionExpr.StringOpKind;
+import com.aether.core.execution.ConditionScanner.Operand;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
@@ -13,9 +12,9 @@ import java.util.Objects;
 
 /**
  * Package-private recursive-descent parser compiling condition strings into optimized
- * {@link ViewCondition} ASTs with integrated {@link ViewMathExpr} arithmetic support.
+ * {@link ConditionExpr} ASTs with integrated {@link CompiledMathExpr} arithmetic support.
  */
-final class ViewConditionParser {
+final class ConditionParser {
 
     private static final Map<String, StringOpKind> STRING_OPS = Map.of(
             "contains", StringOpKind.CONTAINS,
@@ -23,79 +22,79 @@ final class ViewConditionParser {
             "ends_with", StringOpKind.ENDS_WITH
     );
 
-    private final ViewConditionScanner scan;
+    private final ConditionScanner scan;
 
-    private ViewConditionParser(ViewConditionScanner scan) {
+    private ConditionParser(ConditionScanner scan) {
         this.scan = scan;
     }
 
-    static @Nullable ViewCondition parse(String raw, SourceSpan span, String path, ConfigDiagnostics diag) {
+    static @Nullable ConditionExpr parse(String raw, SourceSpan span, String path, ConfigDiagnostics diag) {
         Objects.requireNonNull(raw, "raw");
         if (raw.isBlank()) {
-            return ViewCondition.ALWAYS_TRUE;
+            return ConditionExpr.ALWAYS_TRUE;
         }
-        ViewConditionScanner scanner = new ViewConditionScanner(raw, span, path, diag);
-        ViewConditionParser parser = new ViewConditionParser(scanner);
-        ViewCondition expr = parser.parseOr();
+        ConditionScanner scanner = new ConditionScanner(raw, span, path, diag);
+        ConditionParser parser = new ConditionParser(scanner);
+        ConditionExpr expr = parser.parseOr();
         scanner.skipSpaces();
         if (!scanner.failed && scanner.pos < scanner.length) {
             scanner.error("Unexpected trailing token at index " + scanner.pos + ": '" + raw.substring(scanner.pos) + "'");
         }
-        return scanner.failed ? null : ViewConditionOptimizer.optimize(expr);
+        return scanner.failed ? null : ConditionOptimizer.optimize(expr);
     }
 
-    private ViewCondition parseOr() {
-        ViewCondition left = parseAnd();
+    private ConditionExpr parseOr() {
+        ConditionExpr left = parseAnd();
         while (!scan.failed && scan.consume("||")) {
-            left = new ViewCondition.Or(left, parseAnd());
+            left = new ConditionExpr.Or(left, parseAnd());
         }
         return left;
     }
 
-    private ViewCondition parseAnd() {
-        ViewCondition left = parseUnary();
+    private ConditionExpr parseAnd() {
+        ConditionExpr left = parseUnary();
         while (!scan.failed && scan.consume("&&")) {
-            left = new ViewCondition.And(left, parseUnary());
+            left = new ConditionExpr.And(left, parseUnary());
         }
         return left;
     }
 
-    private ViewCondition parseUnary() {
+    private ConditionExpr parseUnary() {
         scan.skipSpaces();
         if (scan.pos < scan.length && scan.input.charAt(scan.pos) == '!' && !scan.peek("!=")) {
             scan.pos++;
-            return new ViewCondition.Not(parseUnary());
+            return new ConditionExpr.Not(parseUnary());
         }
         return parsePrimary();
     }
 
-    private ViewCondition parsePrimary() {
+    private ConditionExpr parsePrimary() {
         scan.skipSpaces();
         if (scan.pos >= scan.length) {
             scan.error("Unexpected end of condition expression");
-            return ViewCondition.ALWAYS_FALSE;
+            return ConditionExpr.ALWAYS_FALSE;
         }
         if (scan.input.charAt(scan.pos) == '(' && !scan.looksLikeMathGroup()) {
             scan.pos++;
-            ViewCondition inner = parseOr();
+            ConditionExpr inner = parseOr();
             if (!scan.consume(")")) {
                 scan.error("Expected closing ')' in condition expression");
             }
             return inner;
         }
-        ViewCondition fn = tryParseCall();
+        ConditionExpr fn = tryParseCall();
         return fn != null ? fn : parseOperandOrComparison();
     }
 
-    private @Nullable ViewCondition tryParseCall() {
+    private @Nullable ConditionExpr tryParseCall() {
         if (consumeWordCall("perm")) {
-            return new ViewCondition.Perm(parseCallArg("perm"));
+            return new ConditionExpr.Perm(parseCallArg("perm"));
         }
         if (consumeWordCall("is_int")) {
-            return new ViewCondition.NumCheck(parseCallArg("is_int"), true);
+            return new ConditionExpr.NumCheck(parseCallArg("is_int"), true);
         }
         if (consumeWordCall("is_num")) {
-            return new ViewCondition.NumCheck(parseCallArg("is_num"), false);
+            return new ConditionExpr.NumCheck(parseCallArg("is_num"), false);
         }
         if (consumeWordCall("math")) {
             return parseMathCallOrComparison();
@@ -103,10 +102,10 @@ final class ViewConditionParser {
         return null;
     }
 
-    private ViewCondition parseMathCallOrComparison() {
+    private ConditionExpr parseMathCallOrComparison() {
         String body = readBalancedParenBody("math");
         if (scan.failed) {
-            return ViewCondition.ALWAYS_FALSE;
+            return ConditionExpr.ALWAYS_FALSE;
         }
         CompareOp cmp = tryConsumeCompareOp();
         if (cmp != null) {
@@ -115,10 +114,10 @@ final class ViewConditionParser {
         return compileMathExpr(body);
     }
 
-    private ViewCondition parseOperandOrComparison() {
+    private ConditionExpr parseOperandOrComparison() {
         Operand left = scan.readOperand();
         if (scan.failed) {
-            return ViewCondition.ALWAYS_FALSE;
+            return ConditionExpr.ALWAYS_FALSE;
         }
         CompareOp cmp = tryConsumeCompareOp();
         if (cmp != null) {
@@ -127,60 +126,60 @@ final class ViewConditionParser {
         StringOpKind strOp = tryConsumeStringOp();
         if (strOp != null) {
             Operand right = scan.readOperand();
-            return new ViewCondition.StringOp(
-                    CompiledRichText.compile(left.raw()), strOp, CompiledRichText.compile(right.raw())
+            return new ConditionExpr.StringOp(
+                    CompiledText.compile(left.raw()), strOp, CompiledText.compile(right.raw())
             );
         }
         return buildSingleOperand(left);
     }
 
-    private ViewCondition buildSingleOperand(Operand left) {
+    private ConditionExpr buildSingleOperand(Operand left) {
         if (left.arithmetic()) {
             return compileMathExpr(left.raw());
         }
         if (!left.quoted() && "true".equalsIgnoreCase(left.raw())) {
-            return ViewCondition.ALWAYS_TRUE;
+            return ConditionExpr.ALWAYS_TRUE;
         }
         if (!left.quoted() && "false".equalsIgnoreCase(left.raw())) {
-            return ViewCondition.ALWAYS_FALSE;
+            return ConditionExpr.ALWAYS_FALSE;
         }
-        return new ViewCondition.Truthy(CompiledRichText.compile(left.raw()));
+        return new ConditionExpr.Truthy(CompiledText.compile(left.raw()));
     }
 
-    private ViewCondition buildComparison(Operand left, CompareOp cmp, Operand right) {
+    private ConditionExpr buildComparison(Operand left, CompareOp cmp, Operand right) {
         if (scan.failed) {
-            return ViewCondition.ALWAYS_FALSE;
+            return ConditionExpr.ALWAYS_FALSE;
         }
         boolean ordering = cmp != CompareOp.EQ && cmp != CompareOp.NEQ;
         if (!left.quoted() && !right.quoted() && (left.arithmetic() || right.arithmetic() || ordering)) {
             return compileMathExpr("(" + left.raw() + ") " + opSymbol(cmp) + " (" + right.raw() + ")");
         }
-        return new ViewCondition.Compare(
-                CompiledRichText.compile(left.raw()), cmp, CompiledRichText.compile(right.raw())
+        return new ConditionExpr.Compare(
+                CompiledText.compile(left.raw()), cmp, CompiledText.compile(right.raw())
         );
     }
 
-    private ViewCondition compileMathExpr(String expression) {
+    private ConditionExpr compileMathExpr(String expression) {
         try {
-            return new ViewCondition.MathTest(ViewMathExpr.compile(expression, false));
+            return new ConditionExpr.MathTest(CompiledMathExpr.compile(expression, false));
         } catch (IllegalArgumentException ex) {
             scan.error("Invalid math condition '" + expression + "': " + ex.getMessage());
-            return ViewCondition.ALWAYS_FALSE;
+            return ConditionExpr.ALWAYS_FALSE;
         }
     }
 
-    private CompiledRichText parseCallArg(String fnName) {
+    private CompiledText parseCallArg(String fnName) {
         scan.skipSpaces();
         if (scan.pos >= scan.length) {
             scan.error("Missing argument for " + fnName + "(...)");
-            return CompiledRichText.compile("");
+            return CompiledText.empty();
         }
-        String arg = ViewConditionScanner.isQuote(scan.input.charAt(scan.pos))
+        String arg = ConditionScanner.isQuote(scan.input.charAt(scan.pos))
                 ? scan.readQuoted() : readCallBareArg();
         if (!scan.consume(")")) {
             scan.error("Expected ')' closing " + fnName + "(...)");
         }
-        return CompiledRichText.compile(arg);
+        return CompiledText.compile(arg);
     }
 
     private String readBalancedParenBody(String fnName) {
@@ -237,7 +236,7 @@ final class ViewConditionParser {
     private @Nullable StringOpKind tryConsumeStringOp() {
         scan.skipSpaces();
         int saved = scan.pos;
-        while (scan.pos < scan.length && ViewConditionScanner.isWordChar(scan.input.charAt(scan.pos))) {
+        while (scan.pos < scan.length && ConditionScanner.isWordChar(scan.input.charAt(scan.pos))) {
             scan.pos++;
         }
         if (scan.pos == saved) {
@@ -257,7 +256,7 @@ final class ViewConditionParser {
             return false;
         }
         int after = scan.pos + word.length();
-        if (after < scan.length && ViewConditionScanner.isWordChar(scan.input.charAt(after))) {
+        if (after < scan.length && ConditionScanner.isWordChar(scan.input.charAt(after))) {
             return false;
         }
         scan.pos = after;

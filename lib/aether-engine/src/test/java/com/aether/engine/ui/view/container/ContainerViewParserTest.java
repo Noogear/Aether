@@ -1,8 +1,10 @@
 package com.aether.engine.ui.view.container;
 
-import com.aether.engine.ui.view.core.ViewAction;
+import com.aether.core.execution.ActionNode;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.core.execution.ExecutionContext;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewCatalog;
-import com.aether.engine.ui.view.core.ViewCondition;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoadOptions;
@@ -321,16 +323,16 @@ final class ContainerViewParserTest {
         assertTrue(bag.slotRule('#').staticSlot());
         assertFalse(bag.slotRule('A').staticSlot());
         assertEquals(7, bag.slotRule('P').branches().size());
-        assertInstanceOf(ViewAction.Sound.class, bag.events().open().getFirst());
-        ViewAction.Sound openSound = (ViewAction.Sound) bag.events().open().getFirst();
-        assertEquals("minecraft:block.chest.open", openSound.staticKey().asString());
+        assertInstanceOf(ActionNode.Sound.class, bag.events().open().nodes().getFirst());
+        ActionNode.Sound openSound = (ActionNode.Sound) bag.events().open().nodes().getFirst();
+        assertEquals("minecraft:block.chest.open", openSound.staticKey().toString());
         assertEquals(0.6F, openSound.staticVolume(), 0.001F);
         assertEquals(1.2F, openSound.staticPitch(), 0.001F);
 
-        List<ViewAction> shiftLeft = bag.slotRule('A').branches().getFirst().actions().resolve(MenuClick.Action.SHIFT_LEFT);
+        List<ActionNode> shiftLeft = bag.slotRule('A').branches().getFirst().actions().resolve(MenuClick.Action.SHIFT_LEFT).nodes();
         assertEquals(5, shiftLeft.size());
-        assertInstanceOf(ViewAction.Prompt.class, shiftLeft.get(0));
-        assertInstanceOf(ViewAction.Branch.class, shiftLeft.get(1));
+        assertInstanceOf(UiAction.Prompt.class, shiftLeft.get(0));
+        assertInstanceOf(ActionNode.Branch.class, shiftLeft.get(1));
 
         ConfigDiagnostics detailDiag = new ConfigDiagnostics();
         ContainerTemplate detail = ContainerTemplate.parse(YamlLoader.parseString("detail.yml", DETAIL_YAML, YamlLoadOptions.DEFAULT, detailDiag), detailDiag);
@@ -391,21 +393,23 @@ final class ContainerViewParserTest {
                 "var.flag", "true",
                 "var.perm", "pets.vip"
         ));
-        ViewCondition.EvalContext ctx = new ViewCondition.EvalContext(null, null, params, Set.of("pets.vip")::contains);
+        ExecutionContext ctx = ExecutionContext.create()
+                .withFallbackParams(params::string)
+                .withPermissions(Set.of("pets.vip")::contains);
 
-        assertTrue(ViewCondition.parse("is_int({var.qty}) && {var.qty} >= 1 && {var.qty} <= 64").test(ctx));
-        assertFalse(ViewCondition.parse("is_int({var.dec})").test(ctx));
-        assertTrue(ViewCondition.parse("is_num({var.dec}) && {var.dec} > 3.0").test(ctx));
-        assertFalse(ViewCondition.parse("is_num({var.bad})").test(ctx));
-        assertFalse(ViewCondition.parse("{var.bad} > 0").test(ctx));
-        assertFalse(ViewCondition.parse("{var.bad} < 999").test(ctx));
-        assertTrue(ViewCondition.parse("perm({var.perm}) && !perm(pets.admin)").test(ctx));
-        assertTrue(ViewCondition.parse("{var.flag} && ({var.empty} == '' || {var.qty} == 99)").test(ctx));
-        assertFalse(ViewCondition.parse("{var.empty} != ''").test(ctx));
-        assertTrue(ViewCondition.parse("{var.name} starts_with 'fire' && {var.name} contains '_' && {var.name} ends_with 'fox'").test(ctx));
+        assertTrue(ConditionExpr.parse("is_int({var.qty}) && {var.qty} >= 1 && {var.qty} <= 64").test(ctx));
+        assertFalse(ConditionExpr.parse("is_int({var.dec})").test(ctx));
+        assertTrue(ConditionExpr.parse("is_num({var.dec}) && {var.dec} > 3.0").test(ctx));
+        assertFalse(ConditionExpr.parse("is_num({var.bad})").test(ctx));
+        assertFalse(ConditionExpr.parse("{var.bad} > 0").test(ctx));
+        assertFalse(ConditionExpr.parse("{var.bad} < 999").test(ctx));
+        assertTrue(ConditionExpr.parse("perm({var.perm}) && !perm(pets.admin)").test(ctx));
+        assertTrue(ConditionExpr.parse("{var.flag} && ({var.empty} == '' || {var.qty} == 99)").test(ctx));
+        assertFalse(ConditionExpr.parse("{var.empty} != ''").test(ctx));
+        assertTrue(ConditionExpr.parse("{var.name} starts_with 'fire' && {var.name} contains '_' && {var.name} ends_with 'fox'").test(ctx));
 
         ConfigDiagnostics badCond = new ConfigDiagnostics();
-        assertNull(ViewCondition.parse("({var.qty} >= 1", com.aether.core.config.SourceSpan.ofSource("t"), "cond", badCond));
+        assertNull(ConditionExpr.parse("({var.qty} >= 1", com.aether.core.config.SourceSpan.ofSource("t"), "cond", badCond));
         assertTrue(badCond.hasErrors());
     }
 
@@ -560,11 +564,11 @@ final class ContainerViewParserTest {
         assertEquals(0, diag.warningCount(), diag::formatReport);
         assertNotNull(tpl);
         assertEquals(2, tpl.slotRule('S').scrollStep());
-        List<ViewAction> upActs = tpl.slotRule('U').branches().getFirst().actions().all();
-        assertEquals(new ViewAction.Scroll(null, ViewAction.ScrollOp.PREV, null), upActs.get(0));
-        ViewAction.Scroll qualifiedPrev = assertInstanceOf(ViewAction.Scroll.class, upActs.get(1));
+        List<ActionNode> upActs = tpl.slotRule('U').branches().getFirst().actions().all().nodes();
+        assertEquals(new UiAction.Scroll(null, UiAction.ScrollOp.PREV, null), upActs.get(0));
+        UiAction.Scroll qualifiedPrev = assertInstanceOf(UiAction.Scroll.class, upActs.get(1));
         assertEquals("logs", qualifiedPrev.sourceId());
-        assertEquals(ViewAction.ScrollOp.PREV, qualifiedPrev.op());
+        assertEquals(UiAction.ScrollOp.PREV, qualifiedPrev.op());
         assertEquals("3", qualifiedPrev.stepExpr().raw());
 
         ConfigDiagnostics bad = new ConfigDiagnostics();
@@ -619,6 +623,39 @@ final class ContainerViewParserTest {
                 """), dupDiag));
         assertTrue(dupDiag.hasErrors(), dupDiag::formatReport);
         assertTrue(dupDiag.errors().stream().anyMatch(e -> e.message().contains("Duplicate key")));
+    }
+
+    @Test
+    void parsesWhenSwitchWithMultiValueCasesAndValidatesNestedOpenTargets() {
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        ContainerTemplate tpl = ContainerTemplate.parse(YamlLoader.parseString("""
+                id: switch_menu
+                layout: ["A########"]
+                icons:
+                  "#": { display: { material: STONE } }
+                  A:
+                    display: { material: COMPASS }
+                    actions:
+                      - when: "{click.type}"
+                        cases:
+                          LEFT, SHIFT_LEFT:
+                            - "open: missing_target"
+                          RIGHT:
+                            - "close"
+                        default:
+                          - "message: fallback"
+                """), diag);
+        assertFalse(diag.hasErrors(), diag::formatReport);
+        assertNotNull(tpl);
+        ActionNode.Switch sw = assertInstanceOf(ActionNode.Switch.class,
+                tpl.slotRule('A').branches().getFirst().actions().all().nodes().getFirst());
+        assertEquals(3, sw.cases().size());
+        assertNotNull(sw.fallback());
+
+        ViewCatalog catalog = new ViewCatalog("test");
+        catalog.registerStatic("switch_menu", tpl, null, null, null, null);
+        List<String> warnings = catalog.validateOpenTargets();
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("missing_target")), warnings.toString());
     }
 
     private static List<String> plainLines(List<Component> lines) {

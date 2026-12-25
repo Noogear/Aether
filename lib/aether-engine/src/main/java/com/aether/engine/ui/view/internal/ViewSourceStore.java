@@ -1,8 +1,8 @@
 package com.aether.engine.ui.view.internal;
 
-import com.aether.engine.ui.view.internal.ViewParams.SourceSnapshot;
+import com.aether.engine.ui.view.internal.ViewExecutionContext.SourceSnapshot;
 import com.aether.engine.ui.view.core.QueryFilterState;
-import com.aether.engine.ui.view.core.ViewAction;
+import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Context;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
@@ -113,7 +113,7 @@ public final class ViewSourceStore {
         return created;
     }
 
-    public boolean navigatePage(@Nullable String sourceId, ViewAction.PageOp op, int exactPage) {
+    public boolean navigatePage(@Nullable String sourceId, UiAction.PageOp op, int exactPage) {
         SourceState st = sourceId != null ? states.get(sourceId) : null;
         if (st == null) return false;
         int curPage = st.offset / st.windowSize;
@@ -133,7 +133,7 @@ public final class ViewSourceStore {
         return true;
     }
 
-    public boolean scroll(@Nullable String sourceId, ViewAction.ScrollOp op, int explicitStep) {
+    public boolean scroll(@Nullable String sourceId, UiAction.ScrollOp op, int explicitStep) {
         SourceState st = sourceId != null ? states.get(sourceId) : null;
         if (st == null) return false;
         int step = explicitStep > 0 ? explicitStep : st.scrollStep;
@@ -152,7 +152,7 @@ public final class ViewSourceStore {
         return true;
     }
 
-    public boolean applyFilter(@Nullable String sourceId, ViewAction.FilterOp op, @Nullable String key, @Nullable String val) {
+    public boolean applyFilter(@Nullable String sourceId, UiAction.FilterOp op, @Nullable String key, @Nullable String val) {
         SourceState st = sourceId != null ? states.get(sourceId) : null;
         if (st == null) return false;
         st.filter = mutateFilter(st.filter, op, key, val);
@@ -233,15 +233,15 @@ public final class ViewSourceStore {
     }
 
     private static QueryFilterState mutateFilter(
-            QueryFilterState cur, ViewAction.FilterOp op, @Nullable String key, @Nullable String val
+            QueryFilterState cur, UiAction.FilterOp op, @Nullable String key, @Nullable String val
     ) {
-        if (op == ViewAction.FilterOp.TAG) return (key != null && val != null) ? cur.withTag(key, val) : cur;
-        if (op == ViewAction.FilterOp.TAG_CLEAR) return key != null ? cur.withoutTag(key) : cur;
+        if (op == UiAction.FilterOp.TAG) return (key != null && val != null) ? cur.withTag(key, val) : cur;
+        if (op == UiAction.FilterOp.TAG_CLEAR) return key != null ? cur.withoutTag(key) : cur;
         return mutateSimpleFilter(cur, op, val);
     }
 
     private static QueryFilterState mutateSimpleFilter(
-            QueryFilterState cur, ViewAction.FilterOp op, @Nullable String val
+            QueryFilterState cur, UiAction.FilterOp op, @Nullable String val
     ) {
         return switch (op) {
             case CLEAR -> QueryFilterState.EMPTY;

@@ -3,8 +3,8 @@ package com.aether.engine.ui.view.internal;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlNode;
+import com.aether.core.execution.ConditionExpr;
 import com.aether.engine.text.CompiledRichText;
-import com.aether.engine.ui.view.core.ViewCondition;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import org.jspecify.annotations.Nullable;
 
@@ -64,7 +64,7 @@ public final class ViewParseSupport {
 
     public static <B> boolean collectBranches(
             YamlNode.@Nullable Seq seq, Function<YamlNode, @Nullable B> decoder,
-            Function<B, ViewCondition> condOf, List<B> out
+            Function<B, ConditionExpr> condOf, List<B> out
     ) {
         if (seq == null) return false;
         boolean unconditional = false;
@@ -72,7 +72,7 @@ public final class ViewParseSupport {
             B branch = decoder.apply(seq.get(i));
             if (branch == null) continue;
             out.add(branch);
-            if (condOf.apply(branch) instanceof ViewCondition.Const c && c.value()) unconditional = true;
+            if (condOf.apply(branch) instanceof ConditionExpr.Const c && c.value()) unconditional = true;
         }
         return unconditional;
     }
