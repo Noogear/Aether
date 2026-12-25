@@ -58,11 +58,17 @@ final class AetherGameplayTest {
                 "org.snakeyaml.",
                 "com.github.retrooper.packetevents.",
                 "io.github.retrooper.packetevents.",
-                "net.momirealms.sparrow."
+                "net.momirealms.sparrow.",
+                "net.milkbowl.vault.",
+                "me.clip.placeholderapi.",
+                "net.luckperms.",
+                "de.bluecolored.bluemap.",
+                "com.flowpowered.",
+                "net.momirealms.craftengine.",
+                "net.skinsrestorer."
         ));
         guard.assertNoDependencyOn("com.aether.gameplay.command", List.of(
                 "com.aether.gameplay.common.",
-                "com.aether.gameplay.integration.",
                 "com.aether.gameplay.permission.",
                 "com.aether.gameplay.map.",
                 "com.aether.gameplay.economy.",
@@ -72,17 +78,6 @@ final class AetherGameplayTest {
         ));
         guard.assertNoDependencyOn("com.aether.gameplay.common", List.of(
                 "com.aether.gameplay.command.",
-                "com.aether.gameplay.integration.",
-                "com.aether.gameplay.permission.",
-                "com.aether.gameplay.map.",
-                "com.aether.gameplay.economy.",
-                "com.aether.gameplay.protection.",
-                "com.aether.gameplay.managedblock.",
-                "com.aether.gameplay.player."
-        ));
-        guard.assertNoDependencyOn("com.aether.gameplay.integration", List.of(
-                "com.aether.gameplay.command.",
-                "com.aether.gameplay.common.",
                 "com.aether.gameplay.permission.",
                 "com.aether.gameplay.map.",
                 "com.aether.gameplay.economy.",
@@ -118,7 +113,6 @@ final class AetherGameplayTest {
                 "com.aether.gameplay.player."
         ));
         guard.assertNoDependencyOn("com.aether.gameplay.protection", List.of(
-                "com.aether.gameplay.integration.",
                 "com.aether.gameplay.managedblock.",
                 "com.aether.gameplay.economy.",
                 "com.aether.gameplay.permission.",
@@ -126,7 +120,6 @@ final class AetherGameplayTest {
                 "com.aether.gameplay.player."
         ));
         guard.assertNoDependencyOn("com.aether.gameplay.managedblock", List.of(
-                "com.aether.gameplay.integration.",
                 "com.aether.gameplay.protection.",
                 "com.aether.gameplay.economy.",
                 "com.aether.gameplay.permission.",
@@ -134,7 +127,6 @@ final class AetherGameplayTest {
                 "com.aether.gameplay.player."
         ));
         guard.assertNoDependencyOn("com.aether.gameplay.player", List.of(
-                "com.aether.gameplay.integration.",
                 "com.aether.gameplay.protection.",
                 "com.aether.gameplay.managedblock.",
                 "com.aether.gameplay.economy.",

@@ -4,14 +4,12 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherScheduler;
-import com.aether.gameplay.integration.SoftPluginBinder;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissionAttachmentInfo;
-import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
@@ -32,27 +30,43 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
- * Classloader-safe permission, metadata, numeric limit, and batch catalog filtering service backed
- * by LuckPerms 5.5 when present (event-driven invalidation, single-snapshot batch checks, and
- * Folia-safe {@link Player#updateCommands()}) with graceful Bukkit fallback.
+ * Permission, metadata, numeric limit, and batch catalog filtering service with pluggable
+ * {@link Backend} adapters (such as LuckPerms in {@code aether-compat}) and Bukkit fallback.
  */
 @ThreadSafe
 public final class PermissionService implements AutoCloseable {
 
-    interface Backend extends AutoCloseable {
+    /** Pluggable permission backend installed via {@link #installBackend(Backend)}. */
+    public interface Backend extends AutoCloseable {
+        /** Returns {@code true} when backed by LuckPerms event-driven permissions. */
         boolean isLuckPerms();
+
+        /** Checks whether {@code player} holds {@code permission}. */
         boolean hasPermission(Player player, String permission);
+
+        /** Captures a reusable permission predicate for batch catalog checks. */
         default Predicate<String> batchChecker(Player player) { return perm -> hasPermission(player, perm); }
+
+        /** Checks a permission asynchronously for online or offline players. */
         CompletableFuture<Boolean> hasPermissionAsync(UUID playerId, String permission);
+
+        /** Reads group and metadata snapshot for an online player. */
         UserMeta userMeta(Player player);
+
+        /** Reads group and metadata snapshot asynchronously for online or offline players. */
         CompletableFuture<UserMeta> userMetaAsync(UUID playerId);
+
+        /** Returns the effective permission map for {@code player}. */
         Map<String, Boolean> effectivePermissions(Player player);
-        @Override void close();
+
+        @Override
+        void close();
     }
 
     private static final long LUCKPERMS_TTL_NANOS = Duration.ofMinutes(10).toNanos();
     private static final long FALLBACK_TTL_NANOS = Duration.ofSeconds(5).toNanos();
 
+    private final Object backendLock = new Object();
     private volatile Backend backend;
     private final long fixedTtlNanos;
     private final BiConsumer<Player, Runnable> entityDispatch;
@@ -61,22 +75,15 @@ public final class PermissionService implements AutoCloseable {
     private final ConcurrentHashMap<Object, Consumer<UUID>> changeListeners = new ConcurrentHashMap<>();
     private final AtomicLong globalInvalidationEpoch = new AtomicLong();
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final ResourceScope.Registration binderReg;
 
-    public PermissionService(Plugin owner, AetherScheduler scheduler) {
-        Objects.requireNonNull(owner, "owner");
+    /** Creates a permission service defaulting to Bukkit fallback until a backend is installed. */
+    public PermissionService(AetherScheduler scheduler) {
         Objects.requireNonNull(scheduler, "scheduler");
         this.entityDispatch = (player, task) -> scheduler.runOnEntity(player, task, null);
         this.backend = BukkitFallbackBackend.INSTANCE;
         this.fixedTtlNanos = 0L;
         this.metaCache = Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).build();
         this.limitCache = Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).build();
-        this.binderReg = SoftPluginBinder.bind(
-                owner,
-                SoftPluginBinder.LUCK_PERMS,
-                () -> attachLuckPerms(owner),
-                null
-        );
     }
 
     PermissionService(Backend backend, BiConsumer<Player, Runnable> entityDispatch, Duration cacheTtl) {
@@ -85,7 +92,6 @@ public final class PermissionService implements AutoCloseable {
         this.entityDispatch = Objects.requireNonNull(entityDispatch, "entityDispatch");
         this.metaCache = Caffeine.newBuilder().maximumSize(4_096).expireAfter(dynamicExpiry()).build();
         this.limitCache = Caffeine.newBuilder().maximumSize(4_096).expireAfter(dynamicExpiry()).build();
-        this.binderReg = () -> {};
     }
 
     public boolean isLuckPermsBacked() { return backend.isLuckPerms(); }
@@ -217,39 +223,61 @@ public final class PermissionService implements AutoCloseable {
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
-        binderReg.close();
+        Backend prev;
+        synchronized (backendLock) {
+            prev = this.backend;
+            this.backend = BukkitFallbackBackend.INSTANCE;
+        }
         changeListeners.clear();
-        backend.close();
-        backend = BukkitFallbackBackend.INSTANCE;
+        prev.close();
         metaCache.invalidateAll();
         limitCache.invalidateAll();
     }
 
-    void upgradeBackend(Backend nextBackend) {
-        if (closed.get()) {
-            nextBackend.close();
-            return;
-        }
-        Backend prev = this.backend;
-        this.backend = Objects.requireNonNull(nextBackend, "nextBackend");
-        prev.close();
-        invalidateAll();
-    }
-
-    private ResourceScope.@Nullable Registration attachLuckPerms(Plugin owner) {
-        Backend lp = LuckPermsBridge.tryCreate(owner, this::handleUserRecalculate);
-        if (lp == null) return null;
-        upgradeBackend(lp);
-        return () -> {
-            if (this.backend == lp) {
-                this.backend = BukkitFallbackBackend.INSTANCE;
-                lp.close();
-                invalidateAll();
+    /**
+     * Installs {@code nextBackend} and invalidates all cached permission snapshots.
+     * Closing the returned handle restores the Bukkit fallback only if {@code nextBackend} is still active.
+     */
+    public ResourceScope.Registration installBackend(Backend nextBackend) {
+        Objects.requireNonNull(nextBackend, "nextBackend");
+        Backend prev;
+        boolean accepted;
+        synchronized (backendLock) {
+            accepted = !closed.get();
+            if (accepted) {
+                prev = this.backend;
+                this.backend = nextBackend;
+            } else {
+                prev = null;
             }
-        };
+        }
+        if (!accepted) {
+            nextBackend.close();
+            return () -> {};
+        }
+        if (prev != nextBackend) {
+            prev.close();
+        }
+        invalidateAll();
+        return () -> detachBackend(nextBackend);
     }
 
-    void handleUserRecalculate(UUID playerId) {
+    private void detachBackend(Backend expected) {
+        boolean detached;
+        synchronized (backendLock) {
+            detached = this.backend == expected;
+            if (detached) {
+                this.backend = BukkitFallbackBackend.INSTANCE;
+            }
+        }
+        if (detached) {
+            expected.close();
+            invalidateAll();
+        }
+    }
+
+    /** Invalidates cached data for {@code playerId} and refreshes the player's command tree on-entity. */
+    public void notifyUserRecalculated(UUID playerId) {
         invalidate(playerId);
         Player online = Bukkit.getServer() != null ? Bukkit.getPlayer(playerId) : null;
         if (online != null && online.isOnline()) entityDispatch.accept(online, online::updateCommands);

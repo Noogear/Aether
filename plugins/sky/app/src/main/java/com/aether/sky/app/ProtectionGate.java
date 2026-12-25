@@ -3,7 +3,6 @@ package com.aether.sky.app;
 import com.aether.engine.item.InventoryOps;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.common.CooldownStore;
-import com.aether.gameplay.integration.CraftEngineHook;
 import com.aether.sky.api.Island;
 import net.kyori.adventure.key.Key;
 import org.bukkit.Location;
@@ -182,19 +181,6 @@ final class ProtectionGate implements Listener {
                     sky.message(player, "protection", island == null ? role : sky.roleName(player, role), text), 1500L);
         }
         return false;
-    }
-
-    boolean custom(Player actor, Location pos, CraftEngineHook.Action action) {
-        String key = switch (action) {
-            case CUSTOM_PLACE, CUSTOM_BREAK, CUSTOM_USE -> "custom";
-            case FURNITURE_PLACE, FURNITURE_BREAK, FURNITURE_USE -> "furniture";
-        };
-        String base = switch (action) {
-            case CUSTOM_PLACE, FURNITURE_PLACE -> "place";
-            case CUSTOM_BREAK, FURNITURE_BREAK -> "break";
-            default -> key;
-        };
-        return allow(actor, pos.getWorld(), pos.getBlockX(), pos.getBlockZ(), base, base.equals(key) ? null : key, true, true);
     }
 
     private void check(Cancellable event, Player player, Block block, String key) {

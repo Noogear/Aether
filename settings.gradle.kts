@@ -22,6 +22,7 @@ include(
     ":lib:aether-core",
     ":lib:aether-engine",
     ":lib:aether-gameplay",
+    ":lib:aether-compat",
     ":lib:aether-host",
     ":lib:aether-benchmarks",
 )

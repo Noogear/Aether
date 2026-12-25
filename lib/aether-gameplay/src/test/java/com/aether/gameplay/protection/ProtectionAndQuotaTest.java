@@ -98,6 +98,49 @@ final class ProtectionAndQuotaTest {
     }
 
     @Test
+    void authorizeProvidersSeparatesPreCheckAndCommittedActionsWithoutEventProbe() {
+        World world = stubWorld(UUID.randomUUID(), "sky");
+        UUID playerId = UUID.randomUUID();
+        Player onlinePlayer = stubPlayer(playerId, world, GameMode.SURVIVAL, false);
+        AtomicInteger probeCalls = new AtomicInteger();
+        AtomicInteger committedCalls = new AtomicInteger();
+        AtomicReference<ProviderDecision> decision = new AtomicReference<>(ProviderDecision.ALLOW);
+        Location loc = new Location(world, 3, 64, 5);
+
+        try (ProtectionService service = new ProtectionService(
+                true, Duration.ofSeconds(5), 128,
+                (p, w, x, y, z, a) -> {
+                    probeCalls.incrementAndGet();
+                    return ProtectionVerdict.EVENT_PROBE_DENY;
+                }
+        )) {
+            assertTrue(service.evaluateProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE).allowed());
+            assertEquals(0, probeCalls.get());
+
+            service.registerProvider(new ProtectionProvider() {
+                @Override public String id() { return "island"; }
+                @Override public int priority() { return 10; }
+                @Override public ProviderDecision evaluate(UUID p, World w, int x, int y, int z, ProtectionAction a) {
+                    return decision.get();
+                }
+                @Override public void onCommittedAction(UUID p, World w, int x, int y, int z, ProtectionAction a) {
+                    committedCalls.incrementAndGet();
+                }
+            });
+
+            assertTrue(service.authorizeProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE, true).allowed());
+            assertEquals(0, committedCalls.get());
+            assertTrue(service.authorizeProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE, false).allowed());
+            assertEquals(1, committedCalls.get());
+
+            decision.set(ProviderDecision.DENY);
+            assertFalse(service.authorizeProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE, false).allowed());
+            assertEquals(1, committedCalls.get());
+            assertEquals(0, probeCalls.get());
+        }
+    }
+
+    @Test
     void combatServiceHandlesPvpGameRulePetsProjectilesTeamsAndFallback() {
         World pvpOn = stubWorld(UUID.randomUUID(), "arena");
         World pvpOff = stubWorld(UUID.randomUUID(), "hub");

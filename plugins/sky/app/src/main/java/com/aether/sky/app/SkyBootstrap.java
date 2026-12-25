@@ -9,7 +9,6 @@ import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.TypeRegistry;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.PlaceholderService;
-import com.aether.gameplay.integration.CraftEngineHook;
 import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
@@ -44,7 +43,6 @@ final class SkyBootstrap {
         sky.menus.install(scope);
         sky.presence.install(scope);
         sky.plugin.registerListener(sky.gate);
-        scope.own(CraftEngineHook.protect(sky.plugin, sky.gate::custom));
         sky.plugin.registerListener(new WorldRules(sky));
         if (sky.config.crossIslandHoppers()) sky.plugin.registerListener(new WorldRules.HopperGuard(sky));
         sky.plugin.registerListener(sky.blueprints);

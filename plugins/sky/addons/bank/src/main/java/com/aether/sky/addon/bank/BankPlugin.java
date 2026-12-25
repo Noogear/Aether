@@ -21,7 +21,7 @@ import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
-import com.aether.gameplay.integration.SoftPluginBinder;
+import com.aether.engine.runtime.SoftPluginBinder;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;

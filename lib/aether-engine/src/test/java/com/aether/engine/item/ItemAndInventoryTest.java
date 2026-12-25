@@ -516,15 +516,21 @@ final class ItemAndInventoryTest {
                 @Override public String namespace() { return "machines"; }
                 @Override public List<String> aliases() { return List.of("m"); }
                 @Override public @Nullable String identifyBlock(Block b) { return b == fakeBlock ? "crusher" : null; }
-                @Override public boolean place(Location l, String id, Map<String, String> props, boolean s) { return "crusher".equals(id); }
-                @Override public boolean remove(Block b, @Nullable Player p, boolean brk, boolean drop, boolean s) { return b == fakeBlock; }
+                @Override public boolean place(Location l, String id, Map<String, String> props, CustomBlockProvider.PlaceOptions opts) {
+                    return "crusher".equals(id) && opts == CustomBlockProvider.PlaceOptions.DEFAULT;
+                }
+                @Override public boolean remove(Block b, @Nullable Player p, CustomBlockProvider.RemoveOptions opts) {
+                    return b == fakeBlock && opts == CustomBlockProvider.RemoveOptions.PLAYER_BREAK;
+                }
                 @Override public Set<String> knownBlockIds() { return Set.of("crusher"); }
             }, "AetherMachines"));
             assertTrue(blocks.epoch() > be0);
             assertTrue(blocks.isCustomBlock(fakeBlock));
             assertEquals("machines:crusher", blocks.identify(fakeBlock));
             assertTrue(blocks.matches(fakeBlock, "m:crusher"));
-            assertTrue(blocks.remove(fakeBlock, null, true, true, false));
+            Location fakeLoc = new Location(null, 0, 64, 0);
+            assertTrue(blocks.place(fakeLoc, "m:crusher", Map.of(), CustomBlockProvider.PlaceOptions.DEFAULT));
+            assertTrue(blocks.remove(fakeBlock, null, CustomBlockProvider.RemoveOptions.PLAYER_BREAK));
             assertEquals(Set.of("crusher"), blocks.knownBlockIds().get("machines"));
         }
     }

@@ -2,7 +2,7 @@ package com.aether.gameplay.map;
 
 import java.util.Objects;
 
-/** Immutable specification of a web-map marker layer ({@link BlueMapHook}). */
+/** Immutable specification of a web-map marker layer ({@link WebMapService}). */
 public record MapMarkerSetSpec(
         String id,
         String label,

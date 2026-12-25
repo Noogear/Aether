@@ -16,6 +16,24 @@ import java.util.Set;
  */
 public interface CustomBlockProvider {
 
+    /** Placement options controlling block update flags, placement sound, and survival checks. */
+    record PlaceOptions(int updateFlags, boolean playSound, boolean checkCanSurvive) {
+        /** Default placement options using standard neighbor/client update flag {@code 3} with sound. */
+        public static final PlaceOptions DEFAULT = new PlaceOptions(3, true, false);
+        /** Silent placement options using standard update flag {@code 3} without sound. */
+        public static final PlaceOptions SILENT = new PlaceOptions(3, false, false);
+    }
+
+    /** Removal options separating piston motion, loot drops, and break particles/sounds. */
+    record RemoveOptions(boolean movedByPiston, boolean dropLoot, boolean sendLevelEvent) {
+        /** Standard player break removal: not piston-moved, drops loot, sends break level event. */
+        public static final RemoveOptions PLAYER_BREAK = new RemoveOptions(false, true, true);
+        /** Silent removal without piston semantics, loot drops, or break level event. */
+        public static final RemoveOptions SILENT = new RemoveOptions(false, false, false);
+        /** Piston-driven removal without loot drops or break level event. */
+        public static final RemoveOptions PISTON = new RemoveOptions(true, false, false);
+    }
+
     /** Canonical lowercase namespace prefix (e.g. {@code "craftengine"}). */
     String namespace();
 
@@ -34,11 +52,11 @@ public interface CustomBlockProvider {
     /** Resolves Bukkit {@link BlockData} for provider-local {@code localId} and block properties. */
     default @Nullable BlockData resolveBlockData(String localId, Map<String, String> properties) { return null; }
 
-    /** Places the custom block at {@code location} with optional block state properties. */
-    boolean place(Location location, String localId, Map<String, String> properties, boolean playSound);
+    /** Places the custom block at {@code location} with optional block state properties and {@code options}. */
+    boolean place(Location location, String localId, Map<String, String> properties, PlaceOptions options);
 
-    /** Removes a custom block owned by this provider. */
-    boolean remove(Block block, @Nullable Player player, boolean isBreak, boolean dropLoot, boolean playSound);
+    /** Removes a custom block owned by this provider according to {@code options}. */
+    boolean remove(Block block, @Nullable Player player, RemoveOptions options);
 
     /** Optional enumeration of provider-local block IDs (without prefix). */
     default Set<String> knownBlockIds() { return Set.of(); }

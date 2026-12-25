@@ -116,7 +116,7 @@ final class PermissionServiceTest {
             assertEquals(2, batchSnapshots.get());
 
             alicePerms.set(Set.of("pets.cat", "pets.wolf", "pets.dragon"));
-            perms.handleUserRecalculate(aliceId);
+            perms.notifyUserRecalculated(aliceId);
             List<PetDef> alice3 = petCache.getOrFilter(alice, 1L, catalog, PetDef::perm);
             assertEquals(List.of("free", "cat", "wolf", "dragon"), alice3.stream().map(PetDef::id).toList());
             assertEquals(3, batchSnapshots.get());
@@ -131,6 +131,12 @@ final class PermissionServiceTest {
             perms.invalidateAll();
             petCache.getOrFilter(alice, 2L, catalog, PetDef::perm);
             assertEquals(5, batchSnapshots.get());
+
+            // installBackend swaps in a custom backend and detaching restores Bukkit fallback
+            var reg = perms.installBackend(fakeBackend);
+            assertTrue(perms.isLuckPermsBacked());
+            reg.close();
+            assertEquals(false, perms.isLuckPermsBacked());
         }
     }
 

@@ -11,8 +11,11 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Hierarchical component container for AetherLib (root) and business plugins (children).
@@ -25,6 +28,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     private final Consumer<Throwable> errorHandler;
     private final ResourceScope scope;
     private final Map<Class<?>, Object> services = new ConcurrentHashMap<>();
+    private final Map<Class<?>, ConcurrentHashMap<Object, ServiceWatcher<?>>> serviceWatchers = new ConcurrentHashMap<>();
     private final List<ComponentLifecycle> started = new ArrayList<>();
     private final List<Reloadable> reloadables = new ArrayList<>();
     private final ReentrantLock reloadLock = new ReentrantLock();
@@ -69,6 +73,34 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         if (instance instanceof Reloadable reloadable) {
             addReloadableUnique(reloadable);
         }
+        notifyWatchersAttached(type, instance);
+    }
+
+    /**
+     * Watches registrations of {@code type} and invokes {@code binder} when present or later published.
+     * Closing the returned handle or removing the watched service detaches the active binding.
+     */
+    public <T> ResourceScope.Registration watchService(
+            Class<T> type,
+            Function<T, ResourceScope.@Nullable Registration> binder
+    ) {
+        ensureActive();
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(binder, "binder");
+        ServiceWatcher<T> watcher = new ServiceWatcher<>(type, binder);
+        Object token = new Object();
+        serviceWatchers.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>()).put(token, watcher);
+        Object existing = services.get(type);
+        if (existing != null) {
+            watcher.attach(existing, services);
+        }
+        return () -> {
+            ConcurrentHashMap<Object, ServiceWatcher<?>> map = serviceWatchers.get(type);
+            if (map != null) {
+                map.remove(token, watcher);
+            }
+            watcher.close();
+        };
     }
 
     @Override
@@ -82,7 +114,9 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     public <T> ResourceScope.Registration registerScoped(Class<T> type, T instance, ResourceScope ownerScope) {
         register(type, instance);
         return ownerScope.register(() -> {
-            services.remove(type, instance);
+            if (services.remove(type, instance)) {
+                notifyWatchersDetached(type, instance);
+            }
             if (instance instanceof Reloadable reloadable) {
                 removeReloadable(reloadable);
             }
@@ -216,9 +250,84 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
             started.clear();
         }
         for (int i = toStop.size() - 1; i >= 0; i--) stopQuietly(toStop.get(i));
+        closeAllWatchers();
         scope.close();
         services.clear();
         synchronized (reloadables) { reloadables.clear(); }
+    }
+
+    private void notifyWatchersAttached(Class<?> type, Object instance) {
+        ConcurrentHashMap<Object, ServiceWatcher<?>> map = serviceWatchers.get(type);
+        if (map == null || map.isEmpty()) return;
+        for (ServiceWatcher<?> watcher : map.values()) {
+            watcher.attach(instance, services);
+        }
+    }
+
+    private void notifyWatchersDetached(Class<?> type, Object instance) {
+        ConcurrentHashMap<Object, ServiceWatcher<?>> map = serviceWatchers.get(type);
+        if (map == null || map.isEmpty()) return;
+        for (ServiceWatcher<?> watcher : map.values()) {
+            watcher.detach(instance);
+        }
+    }
+
+    private void closeAllWatchers() {
+        List<ServiceWatcher<?>> toClose = new ArrayList<>();
+        for (ConcurrentHashMap<Object, ServiceWatcher<?>> map : serviceWatchers.values()) {
+            toClose.addAll(map.values());
+            map.clear();
+        }
+        serviceWatchers.clear();
+        for (int i = toClose.size() - 1; i >= 0; i--) {
+            toClose.get(i).close();
+        }
+    }
+
+    private record ActiveBinding(Object instance, ResourceScope.Registration registration) {}
+
+    private static final class ServiceWatcher<T> implements AutoCloseable {
+        private final Class<T> type;
+        private final Function<T, ResourceScope.@Nullable Registration> binder;
+        private final AtomicReference<@Nullable ActiveBinding> active = new AtomicReference<>();
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        ServiceWatcher(Class<T> type, Function<T, ResourceScope.@Nullable Registration> binder) {
+            this.type = type;
+            this.binder = binder;
+        }
+
+        void attach(Object instance, Map<Class<?>, Object> services) {
+            if (closed.get() || services.get(type) != instance) return;
+            ActiveBinding current = active.get();
+            if (current != null && current.instance() == instance) return;
+            ResourceScope.Registration reg = binder.apply(type.cast(instance));
+            if (reg == null) return;
+            ActiveBinding next = new ActiveBinding(instance, reg);
+            if (!active.compareAndSet(null, next)) {
+                reg.close();
+                return;
+            }
+            if ((closed.get() || services.get(type) != instance) && active.compareAndSet(next, null)) {
+                reg.close();
+            }
+        }
+
+        void detach(Object instance) {
+            ActiveBinding current = active.get();
+            if (current != null && current.instance() == instance && active.compareAndSet(current, null)) {
+                current.registration().close();
+            }
+        }
+
+        @Override
+        public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            ActiveBinding prev = active.getAndSet(null);
+            if (prev != null) {
+                prev.registration().close();
+            }
+        }
     }
 
     private void startSingle(ComponentLifecycle lifecycle) {

@@ -1,5 +1,7 @@
 package com.aether.host;
 
+import com.aether.compat.binder.CompatContext;
+import com.aether.compat.bootstrap.CompatBootstrap;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContainer;
@@ -32,12 +34,8 @@ import com.aether.gameplay.common.SignBinding;
 import com.aether.gameplay.teleport.SafeTeleportService;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
-import com.aether.gameplay.integration.CraftEngineHook;
-import com.aether.gameplay.integration.PlaceholderApiHook;
-import com.aether.gameplay.integration.SkinsRestorerHook;
-import com.aether.gameplay.integration.SoftPluginBinder;
 import com.aether.gameplay.managedblock.ManagedBlockService;
-import com.aether.gameplay.map.BlueMapHook;
+import com.aether.gameplay.map.WebMapService;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.gameplay.protection.CombatProtectionService;
@@ -196,19 +194,15 @@ public final class AetherLibPlugin extends AetherPlugin {
         }
 
         private void registerExternalHooks(ComponentContext ctx, BackgroundIoExecutor io) {
-            CraftEngineHook.install(
-                    AetherLibPlugin.this, ctx.get(ItemRegistry.class), ctx.get(BlockRegistry.class), ctx.scope()
-            );
             SkinService skins = ctx.scope().own(new SkinService(AetherLibPlugin.this, io));
             ctx.register(SkinService.class, skins);
-            SkinsRestorerHook.install(AetherLibPlugin.this, skins, ctx.scope());
             PlaceholderService placeholders = ctx.scope().own(new PlaceholderService());
             ctx.register(PlaceholderService.class, placeholders);
-            PlaceholderApiHook.install(AetherLibPlugin.this, placeholders, ctx.scope());
-            PermissionService permissions = ctx.scope().own(new PermissionService(AetherLibPlugin.this, scheduler()));
+            PermissionService permissions = ctx.scope().own(new PermissionService(scheduler()));
             this.permissionService = permissions;
             ctx.register(PermissionService.class, permissions);
-            ctx.register(BlueMapHook.class, ctx.scope().own(new BlueMapHook(AetherLibPlugin.this)));
+            ctx.register(WebMapService.class, ctx.scope().own(new WebMapService()));
+            CompatBootstrap.installAll(new CompatContext(AetherLibPlugin.this, container(), ctx.scope()));
         }
     }
 
@@ -251,6 +245,6 @@ public final class AetherLibPlugin extends AetherPlugin {
     }
 
     private static String formatHookSummary() {
-        return SoftPluginBinder.formatStatusSummary();
+        return CompatBootstrap.formatStatusSummary();
     }
 }

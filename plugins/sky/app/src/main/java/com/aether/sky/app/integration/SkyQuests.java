@@ -2,7 +2,7 @@ package com.aether.sky.app.integration;
 
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherServiceHub;
-import com.aether.gameplay.integration.SoftPluginBinder;
+import com.aether.engine.runtime.SoftPluginBinder;
 import com.aether.gameplay.quest.IslandQuestBridge;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandGrowthService;

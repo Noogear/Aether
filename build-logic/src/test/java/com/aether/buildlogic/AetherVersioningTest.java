@@ -59,6 +59,7 @@ final class AetherVersioningTest {
         assertEquals(ReleaseUnit.AETHER_LIB, ReleaseUnit.forProjectPath(":lib:aether-core"));
         assertEquals(ReleaseUnit.AETHER_LIB, ReleaseUnit.forProjectPath(":lib:aether-engine"));
         assertEquals(ReleaseUnit.AETHER_LIB, ReleaseUnit.forProjectPath(":lib:aether-gameplay"));
+        assertEquals(ReleaseUnit.AETHER_LIB, ReleaseUnit.forProjectPath(":lib:aether-compat"));
         assertEquals(ReleaseUnit.AETHER_LIB, ReleaseUnit.forProjectPath(":lib:aether-host"));
         assertEquals(ReleaseUnit.AETHER_LIB, ReleaseUnit.forProjectPath(":lib:aether-bom"));
 

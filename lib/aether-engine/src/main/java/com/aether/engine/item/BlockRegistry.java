@@ -96,7 +96,10 @@ public final class BlockRegistry implements AutoCloseable {
         return p.resolveBlockData(customBlockId.substring(sep + 1).strip(), Objects.requireNonNull(properties, "properties"));
     }
 
-    public boolean place(Location location, String customBlockId, Map<String, String> properties, boolean playSound) {
+    public boolean place(
+            Location location, String customBlockId, Map<String, String> properties,
+            CustomBlockProvider.PlaceOptions options
+    ) {
         int sep = NamespacedRouter.separator(customBlockId);
         if (sep < 0) return false;
         CustomBlockProvider p = router.findProvider(customBlockId, sep);
@@ -105,19 +108,18 @@ public final class BlockRegistry implements AutoCloseable {
                 Objects.requireNonNull(location, "location"),
                 customBlockId.substring(sep + 1).strip(),
                 Objects.requireNonNull(properties, "properties"),
-                playSound
+                Objects.requireNonNull(options, "options")
         );
     }
 
-    public boolean remove(
-            Block block, @Nullable Player player, boolean isBreak, boolean dropLoot, boolean playSound
-    ) {
+    public boolean remove(Block block, @Nullable Player player, CustomBlockProvider.RemoveOptions options) {
         Objects.requireNonNull(block, "block");
+        Objects.requireNonNull(options, "options");
         CustomBlockProvider[] arr = router.activeProviders();
         for (int i = 0, n = arr.length; i < n; i++) {
             CustomBlockProvider p = arr[i];
             if (p.isAvailable() && p.identifyBlock(block) != null) {
-                return p.remove(block, player, isBreak, dropLoot, playSound);
+                return p.remove(block, player, options);
             }
         }
         return false;

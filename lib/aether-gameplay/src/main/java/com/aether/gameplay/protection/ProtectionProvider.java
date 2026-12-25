@@ -2,6 +2,7 @@ package com.aether.gameplay.protection;
 
 import net.kyori.adventure.text.Component;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.UUID;
@@ -22,6 +23,22 @@ public interface ProtectionProvider {
 
     /** Evaluates whether {@code action} is permitted at the target block coordinate. */
     ProviderDecision evaluate(UUID playerId, World world, int blockX, int blockY, int blockZ, ProtectionAction action);
+
+    /** Evaluates {@code action} with an optional online {@link Player} reference for bypass checks. */
+    default ProviderDecision evaluate(
+            @Nullable Player onlinePlayer, UUID playerId, World world,
+            int blockX, int blockY, int blockZ, ProtectionAction action
+    ) {
+        return evaluate(playerId, world, blockX, blockY, blockZ, action);
+    }
+
+    /**
+     * Invoked only when an actual (non-pre-check) world mutation is permitted by protection checks.
+     * Must never be triggered during pre-check validation or read-only queries.
+     */
+    default void onCommittedAction(
+            UUID playerId, World world, int blockX, int blockY, int blockZ, ProtectionAction action
+    ) {}
 
     /** Optional localized denial reason queried only when {@link #evaluate} returns {@link ProviderDecision#DENY}. */
     default @Nullable Component denyReason(

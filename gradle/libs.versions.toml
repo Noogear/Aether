@@ -18,7 +18,7 @@ slf4j = "2.0.17"
 jspecify = "1.0.0"
 jetbrainsAnnotations = "26.0.2"
 
-# Confirmed external server hooks (compileOnly soft bridges inside aether-gameplay)
+# Confirmed external server hooks (compileOnly soft bridges inside aether-compat)
 craftEngine = "26.10"
 placeholderApi = "2.11.6"
 luckperms = "5.5"

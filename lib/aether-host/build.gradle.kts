@@ -9,6 +9,7 @@ aetherPlugin {
         ":lib:aether-core",
         ":lib:aether-engine",
         ":lib:aether-gameplay",
+        ":lib:aether-compat",
     ))
 }
 
@@ -17,12 +18,14 @@ dependencies {
     compileOnly(project(":lib:aether-core"))
     compileOnly(project(":lib:aether-engine"))
     compileOnly(project(":lib:aether-gameplay"))
+    compileOnly(project(":lib:aether-compat"))
 
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)
     testImplementation(project(":lib:aether-core"))
     testImplementation(project(":lib:aether-engine"))
     testImplementation(project(":lib:aether-gameplay"))
+    testImplementation(project(":lib:aether-compat"))
 }
 
 val runtimeLibraryCoords = listOf(

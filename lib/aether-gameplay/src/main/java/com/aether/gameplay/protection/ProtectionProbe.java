@@ -60,9 +60,9 @@ final class ProtectionProbe {
         }
         Block block = world.getBlockAt(blockX, blockY, blockZ);
         return ScopedValue.where(PROBING, Boolean.TRUE).call(() -> switch (action) {
-            case BREAK -> probeBreak(player, block);
-            case PLACE, CREATE_SHOP -> probePlace(player, world, block, blockX, blockY, blockZ);
-            case OPEN_CONTAINER, INTERACT, TRADE_SHOP -> probeInteract(player, block);
+            case BREAK, CUSTOM_BLOCK_BREAK, FURNITURE_BREAK -> probeBreak(player, block);
+            case PLACE, CUSTOM_BLOCK_PLACE, FURNITURE_PLACE, CREATE_SHOP -> probePlace(player, world, block, blockX, blockY, blockZ);
+            case OPEN_CONTAINER, INTERACT, CUSTOM_BLOCK_INTERACT, FURNITURE_INTERACT, TRADE_SHOP -> probeInteract(player, block);
             case DAMAGE_ENTITY, DAMAGE_PLAYER -> ProtectionVerdict.DEFAULT_ALLOW;
         });
     }

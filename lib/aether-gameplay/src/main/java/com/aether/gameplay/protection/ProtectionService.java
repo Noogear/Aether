@@ -13,6 +13,7 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -149,26 +150,80 @@ public final class ProtectionService implements AutoCloseable {
         if (ownedProbe != null) ownedProbe.clearCache();
     }
 
+    /** Evaluates Layer 1 protection providers without invoking fallback Bukkit event probes. */
+    @HotPath
+    public ProtectionVerdict evaluateProviders(Player player, Location location, ProtectionAction action) {
+        return authorizeProviders(player, location, action, true);
+    }
+
+    /**
+     * Evaluates Layer 1 protection providers without invoking fallback Bukkit event probes.
+     * Invokes {@link ProtectionProvider#onCommittedAction} on allowing providers only when
+     * {@code preCheck} is {@code false} and no provider vetoes the action.
+     */
+    @HotPath
+    public ProtectionVerdict authorizeProviders(
+            Player player, Location location, ProtectionAction action, boolean preCheck
+    ) {
+        Objects.requireNonNull(player, "player");
+        Objects.requireNonNull(location, "location");
+        Objects.requireNonNull(action, "action");
+        World world = Objects.requireNonNull(location.getWorld(), "location.world");
+        ProtectionVerdict verdict = runProviders(
+                player, player.getUniqueId(), world,
+                location.getBlockX(), location.getBlockY(), location.getBlockZ(), action, preCheck
+        );
+        return verdict != null ? verdict : ProtectionVerdict.DEFAULT_ALLOW;
+    }
+
     private ProtectionVerdict evaluate(
             UUID playerId, @Nullable Player onlinePlayer, World world,
             int x, int y, int z, ProtectionAction action
     ) {
         Objects.requireNonNull(action, "action");
+        ProtectionVerdict spiVerdict = runProviders(onlinePlayer, playerId, world, x, y, z, action, true);
+        if (spiVerdict != null) return spiVerdict;
+        if (!eventProbeEnabled || onlinePlayer == null) return ProtectionVerdict.DEFAULT_ALLOW;
+        return evaluateProbeCached(playerId, onlinePlayer, world, x, y, z, action);
+    }
+
+    private @Nullable ProtectionVerdict runProviders(
+            @Nullable Player onlinePlayer, UUID playerId, World world,
+            int x, int y, int z, ProtectionAction action, boolean preCheck
+    ) {
         if (ProtectionProbe.isProbing()) return ProtectionVerdict.DEFAULT_ALLOW;
         ProviderEntry firstAllow = null;
+        List<ProtectionProvider> extraAllows = null;
         ProviderEntry[] snapshot = providers.valuesArray(ProviderEntry[]::new);
         for (int i = 0; i < snapshot.length; i++) {
             ProviderEntry entry = snapshot[i];
             ProtectionProvider provider = entry.provider();
-            ProviderDecision decision = provider.evaluate(playerId, world, x, y, z, action);
+            ProviderDecision decision = provider.evaluate(onlinePlayer, playerId, world, x, y, z, action);
             if (decision == ProviderDecision.DENY) {
                 return ProtectionVerdict.denied(provider.id(), provider.denyReason(playerId, world, x, y, z, action));
             }
-            if (decision == ProviderDecision.ALLOW && firstAllow == null) firstAllow = entry;
+            if (decision == ProviderDecision.ALLOW) {
+                if (firstAllow == null) firstAllow = entry;
+                else if (!preCheck) {
+                    if (extraAllows == null) extraAllows = new ArrayList<>(2);
+                    extraAllows.add(provider);
+                }
+            }
         }
-        if (firstAllow != null) return firstAllow.allowVerdict();
-        if (!eventProbeEnabled || onlinePlayer == null) return ProtectionVerdict.DEFAULT_ALLOW;
-        return evaluateProbeCached(playerId, onlinePlayer, world, x, y, z, action);
+        if (firstAllow == null) return null;
+        if (!preCheck) notifyCommitted(firstAllow.provider(), extraAllows, playerId, world, x, y, z, action);
+        return firstAllow.allowVerdict();
+    }
+
+    private static void notifyCommitted(
+            ProtectionProvider first, @Nullable List<ProtectionProvider> extras,
+            UUID playerId, World world, int x, int y, int z, ProtectionAction action
+    ) {
+        first.onCommittedAction(playerId, world, x, y, z, action);
+        if (extras == null) return;
+        for (int i = 0, n = extras.size(); i < n; i++) {
+            extras.get(i).onCommittedAction(playerId, world, x, y, z, action);
+        }
     }
 
     private ProtectionVerdict evaluateProbeCached(

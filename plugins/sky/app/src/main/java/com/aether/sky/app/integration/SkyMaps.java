@@ -2,10 +2,10 @@ package com.aether.sky.app.integration;
 
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherServiceHub;
-import com.aether.gameplay.map.BlueMapHook;
 import com.aether.gameplay.map.MapColor;
 import com.aether.gameplay.map.MapMarkerSetSpec;
 import com.aether.gameplay.map.MapMarkerSpec;
+import com.aether.gameplay.map.WebMapService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandGrowthService;
 import com.aether.sky.api.SkyEvents;
@@ -28,7 +28,7 @@ public final class SkyMaps {
     private final Supplier<SkyConfig.Integrations> cfgSupplier;
     private final java.util.function.BiFunction<String, Object[], String> localizer;
     private final Supplier<List<SkyService.MapPoi>> poiSupplier;
-    private final @Nullable BlueMapHook hook;
+    private final @Nullable WebMapService hook;
     private volatile java.util.Set<String> lastPoiIds = java.util.Set.of();
 
     public SkyMaps(
@@ -41,7 +41,7 @@ public final class SkyMaps {
         this.cfgSupplier = cfgSupplier;
         this.localizer = localizer;
         this.poiSupplier = poiSupplier;
-        this.hook = AetherServiceHub.find(BlueMapHook.class);
+        this.hook = AetherServiceHub.find(WebMapService.class);
     }
 
     private SkyConfig.Integrations cfg() { return cfgSupplier.get(); }

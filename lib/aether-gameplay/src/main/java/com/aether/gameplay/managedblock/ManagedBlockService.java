@@ -271,6 +271,12 @@ public final class ManagedBlockService implements AutoCloseable {
         }
     }
 
+    /** Returns {@code true} if {@code player} is permitted to break {@code block}. */
+    @HotPath
+    public boolean canPlayerBreak(Player player, Block block) {
+        return allowPlayerBreak(Objects.requireNonNull(player, "player"), Objects.requireNonNull(block, "block"));
+    }
+
     boolean allowPlayerBreak(Player player, Block block) {
         UUID worldId = block.getWorld().getUID();
         int x = block.getX(), z = block.getZ();

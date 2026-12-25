@@ -343,4 +343,38 @@ final class AetherCoreKernelTest {
             assertEquals(1, lateAborts.get());
         }
     }
+
+    @Test
+    void watchServiceSupportsBothRegistrationOrdersAndDetachesOnScopeOrWatcherClose() {
+        List<String> events = new ArrayList<>();
+        try (ComponentContainer root = ComponentContainer.root("WatchTest", ex -> {
+            throw new AssertionError(ex);
+        })) {
+            // 1. Watch before registerScoped
+            ResourceScope.Registration earlyWatch = root.watchService(String.class, val -> {
+                events.add("attach:" + val);
+                return () -> events.add("detach:" + val);
+            });
+            try (ResourceScope ownerScope = new ResourceScope(ex -> { throw new AssertionError(ex); })) {
+                root.registerScoped(String.class, "svc-a", ownerScope);
+                assertEquals(List.of("attach:svc-a"), events);
+            }
+            assertEquals(List.of("attach:svc-a", "detach:svc-a"), events);
+
+            // 2. Register before watch, then close watcher directly
+            try (ResourceScope ownerScope = new ResourceScope(ex -> { throw new AssertionError(ex); })) {
+                root.registerScoped(String.class, "svc-b", ownerScope);
+                assertEquals(List.of("attach:svc-a", "detach:svc-a", "attach:svc-b"), events);
+                ResourceScope.Registration lateWatch = root.watchService(String.class, val -> {
+                    events.add("late-attach:" + val);
+                    return () -> events.add("late-detach:" + val);
+                });
+                assertEquals("late-attach:svc-b", events.getLast());
+                lateWatch.close();
+                assertEquals("late-detach:svc-b", events.getLast());
+            }
+            assertEquals("detach:svc-b", events.getLast());
+            earlyWatch.close();
+        }
+    }
 }

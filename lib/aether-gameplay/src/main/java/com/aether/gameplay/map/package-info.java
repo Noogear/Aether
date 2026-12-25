@@ -1,5 +1,5 @@
 /**
- * Web-map marker management with optional BlueMap integration and desired-state snapshot replay.
+ * Pure web-map marker SPI with desired-state snapshot replay for optional map integrations.
  */
 @NullMarked
 package com.aether.gameplay.map;

@@ -6,7 +6,7 @@ import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * Sealed, immutable domain models for web-map markers managed by {@link BlueMapHook}
+ * Sealed, immutable domain models for web-map markers managed by {@link WebMapService}
  * (zero {@code de.bluecolored.*} or {@code com.flowpowered.*} leakage on public API).
  */
 public sealed interface MapMarkerSpec permits

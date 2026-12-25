@@ -12,7 +12,6 @@ import com.aether.engine.text.MessageCatalog;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
-import com.aether.gameplay.economy.VaultHook;
 import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
 import net.kyori.adventure.key.Key;
 import org.bukkit.Bukkit;
@@ -69,7 +68,6 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             this.ledger = startLedger(ctx, config);
             publishService(EconomyLedgerService.class, ledger);
             publishService(EconomyReportService.class, ledger);
-            VaultHook.install(AetherEconomyPlugin.this, ledger, ctx.scope());
 
             scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPendingAsync);
             registerCommands(config, ledger, messages);
