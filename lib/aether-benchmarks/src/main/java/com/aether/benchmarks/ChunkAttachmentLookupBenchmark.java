@@ -7,7 +7,6 @@ import com.aether.engine.world.chunk.AetherChunk;
 import com.aether.engine.world.chunk.AetherWorld;
 import com.aether.engine.world.chunk.AetherWorldManager;
 import com.aether.engine.world.chunk.ChunkKey;
-import com.aether.engine.world.chunk.ConcurrentLongTable;
 import com.aether.gameplay.managedblock.ManagedBlockService;
 import org.bukkit.World;
 import org.bukkit.plugin.Plugin;
@@ -31,7 +30,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Measures slot read latency on {@link AetherChunk}, world lookup latency on {@link AetherWorldManager},
- * lock-free {@link ConcurrentLongTable} lookups, and {@link ManagedBlockService#isProtected} hits.
+ * and {@link ManagedBlockService#isProtected} hits.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
@@ -46,12 +45,10 @@ public class ChunkAttachmentLookupBenchmark {
     private static final int BLOCK_X = 68;
     private static final int BLOCK_Y = 64;
     private static final int BLOCK_Z = -44;
-    private static final long BLOCK_POS = PackedPos.packBlock(BLOCK_X, BLOCK_Y, BLOCK_Z);
 
     private @Nullable AetherWorldManager manager;
     private @Nullable AetherChunk chunk;
     private @Nullable ChunkKey<String> key;
-    private @Nullable ChunkKey<ConcurrentLongTable<String>> tableKey;
     private @Nullable ResourceScope scope;
     private @Nullable ManagedBlockService managedBlocks;
 
@@ -59,13 +56,9 @@ public class ChunkAttachmentLookupBenchmark {
     public void setUp() {
         AetherWorldManager mgr = new AetherWorldManager();
         ChunkKey<String> slotKey = mgr.keys().register("bench:bucket", () -> "active", null, null, null, true);
-        ChunkKey<ConcurrentLongTable<String>> longTableKey = mgr.keys().register(
-                "bench:long_table", () -> ConcurrentLongTable.withCapacity(4), null, null, null, true
-        );
         AetherWorld world = mgr.world(WORLD_ID);
         AetherChunk target = world.getOrCreateChunk(CHUNK_KEY);
         target.getOrCreate(slotKey);
-        target.getOrCreate(longTableKey).put(BLOCK_POS, "present");
 
         Plugin plugin = (Plugin) Proxy.newProxyInstance(
                 Plugin.class.getClassLoader(), new Class<?>[]{Plugin.class},
@@ -90,7 +83,6 @@ public class ChunkAttachmentLookupBenchmark {
         this.manager = mgr;
         this.chunk = target;
         this.key = slotKey;
-        this.tableKey = longTableKey;
         this.scope = resScope;
         this.managedBlocks = service;
     }
@@ -117,16 +109,6 @@ public class ChunkAttachmentLookupBenchmark {
     public @Nullable String worldFindAndGetSlot() {
         AetherChunk found = manager.findChunk(WORLD_ID, CHUNK_KEY);
         return found != null ? found.get(key) : null;
-    }
-
-    @Benchmark
-    public @Nullable String worldFindAndLongTableHit() {
-        AetherChunk found = manager.findChunk(WORLD_ID, CHUNK_KEY);
-        if (found == null) {
-            return null;
-        }
-        ConcurrentLongTable<String> table = found.get(tableKey);
-        return table != null ? table.get(BLOCK_POS) : null;
     }
 
     @Benchmark

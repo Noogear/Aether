@@ -8,12 +8,13 @@ dependencies {
     compileOnly(libs.paper.api)
     compileOnly(libs.caffeine)
     compileOnly(libs.fastutil)
+    compileOnly(libs.concurrentutil)
 
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)
     testImplementation(libs.caffeine)
     testImplementation(libs.fastutil)
-    testRuntimeOnly(libs.concurrentutil)
+    testImplementation(libs.concurrentutil)
     testRuntimeOnly(libs.hikaricp)
     testRuntimeOnly(libs.sqlite.jdbc)
 }

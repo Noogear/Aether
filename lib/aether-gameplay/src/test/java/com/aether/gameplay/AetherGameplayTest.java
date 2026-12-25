@@ -43,13 +43,13 @@ final class AetherGameplayTest {
                 "net.momirealms.craftengine.",
                 "net.skinsrestorer.",
                 "it.unimi.dsi.fastutil.",
-                "com.github.benmanes.caffeine."
+                "com.github.benmanes.caffeine.",
+                "ca.spottedleaf.concurrentutil."
         ));
         guard.assertNoDependencyOn(List.of(
                 "net.minecraft.",
                 "org.bukkit.craftbukkit.",
                 "ca.spottedleaf.moonrise.",
-                "ca.spottedleaf.concurrentutil.",
                 "com.aether.engine.internal.",
                 "com.aether.engine.ui.view.internal.",
                 "io.netty.",
