@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,7 +41,8 @@ final class BankBooksTest {
                 @Override public String table(String logicalName) { return logicalName; }
             };
             var books = new BankBooks(handle, () -> java.util.Map.of("default", 1000L),
-                    (island, player) -> "default", io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
+                    (island, player) -> "default", (island, player) -> 0,
+                    io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
             books.markSettledDay(9L).join();
             pool.writeTransactionVoid(s -> s.execute("ALTER TABLE sky_bank_state RENAME TO offline_state"));
             assertThrows(java.util.concurrent.CompletionException.class, () -> books.markSettledDay(10L).join());
@@ -71,7 +74,8 @@ final class BankBooksTest {
             assertEquals(1, books.flush().join());
             assertEquals(0, books.flush().join());
             var copy = new BankBooks(handle, () -> java.util.Map.of("default", 1000L),
-                    (island, player) -> "default", io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
+                    (island, player) -> "default", (island, player) -> 0,
+                    io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
             pool.read(s -> { copy.load(s); return true; });
             copy.get(islandId, actor).refund(refund, 50L, 10L);
             assertEquals(100L, copy.get(islandId, actor).currentSpent());
@@ -97,6 +101,42 @@ final class BankBooksTest {
             mA.commitWithdrawal(mA.reserve(100L, 10L), 100L, 25L);
             books.purgeIsland(islandA);
             assertEquals(0L, books.get(islandA, UUID.randomUUID()).contribution());
+        }
+    }
+
+    @Test
+    void customRolesInheritDailyBudgetsByPriorityTier(@TempDir Path dir) {
+        var budgets = java.util.Map.of("owner", Long.MAX_VALUE, "manager", 200_000L, "member", 10_000L, "default", 0L);
+        assertEquals(Long.MAX_VALUE, BankBooks.resolveDailyLimit(budgets, "owner", 1000));
+        assertEquals(200_000L, BankBooks.resolveDailyLimit(budgets, "manager", 500));
+        assertEquals(10_000L, BankBooks.resolveDailyLimit(budgets, "member", 100));
+        assertEquals(200_000L, BankBooks.resolveDailyLimit(budgets, "treasurer", 600));
+        assertEquals(10_000L, BankBooks.resolveDailyLimit(budgets, "artisan", 150));
+        assertEquals(0L, BankBooks.resolveDailyLimit(budgets, "coop", 10));
+        assertEquals(0L, BankBooks.resolveDailyLimit(budgets, "builder", 50));
+        assertEquals(0L, BankBooks.resolveDailyLimit(budgets, "visitor", 0));
+
+        var withExplicitCustom = java.util.Map.of("manager", 200_000L, "member", 10_000L, "treasurer", 500_000L, "default", 0L);
+        assertEquals(500_000L, BankBooks.resolveDailyLimit(withExplicitCustom, "treasurer", 50));
+
+        try (var io = new BackgroundIoExecutor("bank-custom-role", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("custom.db"), "bank"), io)) {
+            pool.writeTransactionVoid(s -> s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)"));
+            var handle = new SharedDatabaseRegistry.Handle() {
+                @Override public DatabasePool pool() { return pool; }
+                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
+                @Override public String table(String logicalName) { return logicalName; }
+            };
+            UUID islandId = UUID.randomUUID(), artisan = UUID.randomUUID(), coop = UUID.randomUUID(), treasurer = UUID.randomUUID();
+            var books = new BankBooks(handle, () -> budgets,
+                    (i, p) -> p.equals(treasurer) ? "treasurer" : p.equals(coop) ? "coop" : "artisan",
+                    (i, p) -> p.equals(treasurer) ? 600 : p.equals(coop) ? 10 : 150,
+                    io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
+            assertNull(books.get(islandId, coop).reserve(1L, 1L));
+            assertNotNull(books.get(islandId, artisan).reserve(10_000L, 1L));
+            assertNull(books.get(islandId, artisan).reserve(1L, 1L));
+            assertNotNull(books.get(islandId, treasurer).reserve(200_000L, 1L));
+            assertNull(books.get(islandId, treasurer).reserve(1L, 1L));
         }
     }
 }

@@ -94,13 +94,13 @@ public final class BankPlugin extends AetherPlugin {
             Treasury active = bank;
             if (active != null) active.refreshVip(id);
         }));
-        scheduler().runAsyncRepeating(60_000, 3_600_000, this::daily);
+        scope.own(scheduler().runAsyncRepeating(60_000, 3_600_000, this::daily));
     }
 
     private CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
         return lane.run(() -> {
             var scope = ctx.scope();
-            BankBooks created = scope.own(BankBooks.create(this, sky, db, () -> configHandle.get().daily()));
+            BankBooks created = scope.own(BankBooks.create(this, sky, scope, db, () -> configHandle.get().daily()));
             books = created;
             scope.own(db.registerTable("sky_bank_members", List.of(), created::load));
             scope.own(db.registerTable("sky_bank_state", List.of(), created::loadState));

@@ -45,7 +45,7 @@ final class WarpStoreTest {
     void deliveredFeesSurviveRejectionAndNotificationFailure(@TempDir Path dir) {
         var log = org.slf4j.LoggerFactory.getLogger(WarpStoreTest.class);
         var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "home",
-                new Island.Area(0, 0, 32, 3, 31, 80), "classic", false, 1);
+                new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
         var payment = new WarpPayouts.Payment(UUID.randomUUID(), island.id(), island.owner(), UUID.randomUUID(),
                 CurrencyId.COINS, 100L, 100_000);
         var fee = IslandBankService.VisitorFee.of(payment.tx(), payment.actor(), payment.coin(), payment.fee(), payment.tax());
@@ -140,7 +140,7 @@ final class WarpStoreTest {
             };
             try (WarpStore store = new WarpStore(sky, handle, ignored -> {}, ignored -> noOpSink)) {
                 Island island = new Island(islandId, UUID.randomUUID(), "home",
-                        new Island.Area(0, 0, 32, 3, 31, 80), "classic", false, 1);
+                        new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
                 IslandSpot spot = new IslandSpot("world", 0, 64, 0, 0, 0);
                 Warp a = new Warp(UUID.randomUUID(), islandId, spot, new Warp.Listing("Alpha", "shop", 200),
                         new Warp.Access("", Set.of(), 0), 0, 1, 0, 100L);

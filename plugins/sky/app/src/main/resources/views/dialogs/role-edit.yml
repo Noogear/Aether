@@ -1,0 +1,51 @@
+id: role-edit
+mode: dialog
+title: '${roleedit-manage-role}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  name:
+    inputs:
+      - condition: '{arg.is_custom}'
+        type: text
+        display:
+          label: '${roleedit-new-name}'
+          initial: '{arg.role}'
+          max-length: 24
+  priority:
+    type: text
+    display:
+      label: '${newrole-priority}'
+      initial: '{arg.priority}'
+      max-length: 3
+buttons:
+  action_0:
+    buttons:
+      - condition: '{arg.is_custom}'
+        display:
+          label: '${homeedit-rename}'
+        actions:
+          - 'open: submit_roleedit op=rename role={arg.role} name={input.name}'
+  action_1:
+    display:
+      label: '${roleedit-priority}'
+    actions:
+      - 'open: submit_roleedit op=priority role={arg.role} priority={input.priority}'
+  action_2:
+    display:
+      label: '${advanced-role-templates}'
+    actions:
+      - 'player: is template for {arg.role}'
+  action_3:
+    buttons:
+      - condition: '{arg.is_custom}'
+        display:
+          label: '${homeedit-delete}'
+        actions:
+          - 'open: submit_roleedit op=delete role={arg.role}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['back']

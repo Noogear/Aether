@@ -48,17 +48,15 @@ public final class Island {
     private final String name;
     private final Area area;
     private final String blueprint;
-    private final boolean locked;
     private final long version;
     private final RegionIdentity region;
 
-    public Island(UUID id, UUID owner, String name, Area area, String blueprint, boolean locked, long version) {
+    public Island(UUID id, UUID owner, String name, Area area, String blueprint, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.owner = Objects.requireNonNull(owner, "owner");
         this.name = Objects.requireNonNull(name, "name");
         this.area = Objects.requireNonNull(area, "area");
         this.blueprint = Objects.requireNonNull(blueprint, "blueprint");
-        this.locked = locked;
         this.version = version;
         this.region = new RegionIdentity("island", id.toString(), owner);
     }
@@ -68,7 +66,6 @@ public final class Island {
     public String name() { return name; }
     public Area area() { return area; }
     public String blueprint() { return blueprint; }
-    public boolean locked() { return locked; }
     public long version() { return version; }
 
     /** Compares island identity without failing on concurrent version or metadata updates. */
@@ -81,7 +78,7 @@ public final class Island {
     @Override
     public boolean equals(Object obj) {
         return this == obj || (obj instanceof Island o
-                && locked == o.locked && version == o.version
+                && version == o.version
                 && id.equals(o.id) && owner.equals(o.owner)
                 && name.equals(o.name) && area.equals(o.area)
                 && blueprint.equals(o.blueprint));
@@ -89,7 +86,7 @@ public final class Island {
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, owner, name, area, blueprint, locked, version);
+        return Objects.hash(id, owner, name, area, blueprint, version);
     }
 
     @Override

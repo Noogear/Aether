@@ -4,6 +4,7 @@ import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.AetherRegistry;
@@ -32,10 +33,16 @@ final class SkyBootstrap {
     private volatile @Nullable ResourceScope activeTasks;
     private volatile @Nullable Throwable startupError;
     private SkyMaps maps;
+    private SkyPolicyBundle policies;
     final AetherRegistry<SqlSession.SqlVoidWork> loaders = AetherRegistry.create("sky_db_loaders");
 
     SkyBootstrap(SkyRuntime sky) {
         this.sky = sky;
+    }
+
+    void initPolicies(ComponentContext context) {
+        sky.messages.flagLabelResolver(sky::flagLabel);
+        policies = new SkyPolicyBundle(sky, context);
     }
 
     void install(ResourceScope scope) {
@@ -44,9 +51,9 @@ final class SkyBootstrap {
         sky.presence.install(scope);
         sky.plugin.registerListener(sky.gate);
         sky.plugin.registerListener(new WorldRules(sky));
-        if (sky.config.crossIslandHoppers()) sky.plugin.registerListener(new WorldRules.HopperGuard(sky));
+        if (sky.config.crossIslandHoppers()) sky.plugin.registerListener(new HopperGuard(sky));
         sky.plugin.registerListener(sky.blueprints);
-        sky.plugin.registerListener(sky.team);
+        sky.plugin.registerListener(sky.team.chat);
         scope.own(sky.plugin.get(ProtectionService.class).registerProvider(sky.bridge));
         scope.own(sky.plugin.get(CombatProtectionService.class).registerTeamProvider(sky.bridge));
         scope.own(sky.plugin.get(RegionQuotaService.class).registerProvider(sky.bridge));
@@ -120,6 +127,7 @@ final class SkyBootstrap {
 
     synchronized void resetStarted() {
         sky.setReady(false);
+        sky.skyWorlds.clear();
         startupError = null;
         ResourceScope previous = activeTasks;
         activeTasks = null;
@@ -159,6 +167,7 @@ final class SkyBootstrap {
                     String token = archive.restoreRequested(s);
                     sky.skyWorlds.readSpawn(s);
                     repo.start(s, sky.config.preload());
+                    policies.validateStartupPermissions();
                     for (var loader : loaders.values()) loader.execute(s);
                     return token;
                 })).thenAccept(token -> archive.completeRestore(token, retain))
@@ -174,6 +183,7 @@ final class SkyBootstrap {
 
     private @Nullable Void recordStartupFailure(Throwable ex) {
         sky.repo = null;
+        sky.skyWorlds.clear();
         startupError = ex;
         sky.plugin.getSLF4JLogger().error(
                 "Sky startup failed; inspect database/archive/world configuration and resolve before rebinding", ex);

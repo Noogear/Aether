@@ -9,6 +9,7 @@ import com.aether.gameplay.protection.ProviderDecision;
 import com.aether.gameplay.protection.RegionIdentity;
 import com.aether.gameplay.protection.RegionQuotaProvider;
 import com.aether.sky.api.Island;
+import com.aether.sky.app.policy.ProtectionRuleConfig.FlagPair;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
@@ -21,25 +22,9 @@ import java.util.UUID;
 /** Adapts Sky island protection, team relations, and quotas into AetherLib gameplay SPIs. */
 final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider, CombatProtectionService.TeamRelationProvider {
 
-    private record FlagPair(String primary, @Nullable String secondary) {}
-
-    private static final FlagPair BREAK_DEFAULT = new FlagPair("break", null);
-    private static final FlagPair BREAK_SPAWNER = new FlagPair("spawner", null);
-    private static final FlagPair BREAK_BEACON = new FlagPair("beacon", null);
-    private static final FlagPair BREAK_HOPPER = new FlagPair("hopper", null);
-    private static final FlagPair PLACE_FLAG = new FlagPair("place", null);
-    private static final FlagPair INTERACT_FLAG = new FlagPair("interact", null);
-    private static final FlagPair CONTAINER_FLAG = new FlagPair("container", null);
-    private static final FlagPair CUSTOM_PLACE = new FlagPair("place", "custom");
-    private static final FlagPair CUSTOM_BREAK = new FlagPair("break", "custom");
-    private static final FlagPair CUSTOM_INTERACT = new FlagPair("custom", null);
-    private static final FlagPair FURNITURE_PLACE = new FlagPair("place", "furniture");
-    private static final FlagPair FURNITURE_BREAK = new FlagPair("break", "furniture");
-    private static final FlagPair FURNITURE_INTERACT = new FlagPair("furniture", null);
-    private static final FlagPair MANAGE_FLAG = new FlagPair("manage", null);
-    private static final FlagPair TRADE_FLAG = new FlagPair("trade", null);
-    private static final FlagPair DAMAGE_ENTITY_FLAG = new FlagPair("damage_entity", null);
-    private static final FlagPair PVP_FLAG = new FlagPair("pvp", null);
+    private static final FlagPair MANAGE_FLAG = FlagPair.of("manage");
+    private static final FlagPair TRADE_FLAG = FlagPair.of("trade");
+    private static final FlagPair PVP_FLAG = FlagPair.of("pvp");
 
     private final SkyRuntime sky;
     private final ProtectionGate gate;
@@ -82,16 +67,17 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     public ProviderDecision evaluate(
             @Nullable Player onlinePlayer, UUID player, World world, int x, int y, int z, ProtectionAction action
     ) {
-        if (!sky.skyWorlds.managed(world)) return ProviderDecision.ABSTAIN;
+        String worldKey = sky.skyWorlds.canonicalKey(world);
+        if (worldKey == null) return ProviderDecision.ABSTAIN;
         Island island = gate.active(x, z);
         if (island == null) return ProviderDecision.DENY;
-        FlagPair pair = resolveFlags(world, x, y, z, action);
+        FlagPair pair = resolveFlags(onlinePlayer, world, x, y, z, action);
         if (pair == null) return ProviderDecision.DENY;
         IslandData data = sky.repo.cached(island.id());
         if (data == null) return ProviderDecision.DENY;
-        String denied = sky.flags.denied(data, player, pair.primary(), pair.secondary());
+        String denied = sky.flags.denied(data, worldKey, player, pair.primary(), pair.secondary());
         if (denied == null) return ProviderDecision.ALLOW;
-        return (onlinePlayer != null && gate.bypass(onlinePlayer, data, denied))
+        return (onlinePlayer != null && gate.bypass(onlinePlayer, data, worldKey, denied))
                 ? ProviderDecision.ALLOW : ProviderDecision.DENY;
     }
 
@@ -110,7 +96,8 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     public @Nullable Component denyReason(
             UUID playerId, World world, int x, int y, int z, ProtectionAction action
     ) {
-        if (!sky.skyWorlds.managed(world)) return null;
+        String worldKey = sky.skyWorlds.canonicalKey(world);
+        if (worldKey == null) return null;
         Player viewer = Bukkit.getServer() != null ? Bukkit.getPlayer(playerId) : null;
         if (viewer == null) return null;
         var entry = sky.ready() ? sky.repo.directory.atEntry(x, z) : null;
@@ -121,29 +108,32 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
             return sky.message(viewer, "access.frozen");
         }
         Island island = entry.island;
-        FlagPair pair = resolveFlags(world, x, y, z, action);
+        FlagPair pair = resolveFlags(viewer, world, x, y, z, action);
         String key = pair == null ? "break" : pair.primary();
         IslandData data = sky.repo.cached(island.id());
-        String denied = data == null ? key : sky.flags.denied(data, playerId, key, pair == null ? null : pair.secondary());
+        String denied = data == null ? key
+                : sky.flags.denied(data, worldKey, playerId, key, pair == null ? null : pair.secondary());
         String role = sky.roleName(viewer, sky.role(island.id(), playerId));
-        return sky.message(viewer, "protection", role, sky.text(viewer, "permission", denied == null ? key : denied));
+        String flagText = sky.flagLabel(viewer, denied == null ? key : denied);
+        return sky.message(viewer, "protection", role, sky.text(viewer, "permission", flagText));
     }
 
-    private @Nullable FlagPair resolveFlags(World world, int x, int y, int z, ProtectionAction action) {
+    private @Nullable FlagPair resolveFlags(
+            @Nullable Player onlinePlayer, World world, int x, int y, int z, ProtectionAction action
+    ) {
+        var vanilla = sky.classifier.defaults().vanilla();
         return switch (action) {
             case BREAK -> resolveBreak(world, x, y, z);
-            case PLACE -> PLACE_FLAG;
-            case INTERACT -> INTERACT_FLAG;
-            case OPEN_CONTAINER -> CONTAINER_FLAG;
-            case CUSTOM_BLOCK_PLACE -> CUSTOM_PLACE;
-            case CUSTOM_BLOCK_BREAK -> CUSTOM_BREAK;
-            case CUSTOM_BLOCK_INTERACT -> CUSTOM_INTERACT;
-            case FURNITURE_PLACE -> FURNITURE_PLACE;
-            case FURNITURE_BREAK -> FURNITURE_BREAK;
-            case FURNITURE_INTERACT -> FURNITURE_INTERACT;
+            case PLACE -> vanilla.placeBlock();
+            case INTERACT -> resolveInteract(world, x, y, z);
+            case OPEN_CONTAINER -> vanilla.openContainer();
+            case CUSTOM_BLOCK_PLACE, FURNITURE_PLACE ->
+                    sky.classifier.classifyCustomBlockAction(action, identifyHandCustom(onlinePlayer));
+            case CUSTOM_BLOCK_BREAK, CUSTOM_BLOCK_INTERACT, FURNITURE_BREAK, FURNITURE_INTERACT ->
+                    sky.classifier.classifyCustomBlockAction(action, identifyCustom(world, x, y, z));
             case CREATE_SHOP -> MANAGE_FLAG;
             case TRADE_SHOP -> TRADE_FLAG;
-            case DAMAGE_ENTITY -> DAMAGE_ENTITY_FLAG;
+            case DAMAGE_ENTITY -> vanilla.damageEntity();
             case DAMAGE_PLAYER -> PVP_FLAG;
         };
     }
@@ -155,11 +145,40 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
         }
         var type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
         if (type == null) return null;
-        return switch (type) {
-            case SPAWNER, TRIAL_SPAWNER -> BREAK_SPAWNER;
-            case BEACON -> BREAK_BEACON;
-            case HOPPER -> BREAK_HOPPER;
-            default -> BREAK_DEFAULT;
-        };
+        if (sky.classifier.hasCustomBlockRules()) {
+            return sky.classifier.classifyBreak(world.getBlockAt(x, y, z), gate.blocks);
+        }
+        return sky.classifier.classifyBreakMaterial(type);
+    }
+
+    private FlagPair resolveInteract(World world, int x, int y, int z) {
+        if (y < world.getMinHeight() || y >= world.getMaxHeight()
+                || !sky.plugin.scheduler().isOnBlockThread(world, x, z)) {
+            return sky.classifier.defaults().vanilla().interactBlock();
+        }
+        var type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
+        if (type == null) return sky.classifier.defaults().vanilla().interactBlock();
+        if (sky.classifier.hasCustomBlockRules()) {
+            return sky.classifier.classifyInteractBlock(world.getBlockAt(x, y, z), gate.blocks);
+        }
+        return sky.classifier.classifyInteractMaterial(type);
+    }
+
+    private @Nullable String identifyHandCustom(@Nullable Player onlinePlayer) {
+        if (onlinePlayer == null || !sky.classifier.hasCustomBlockRules()) return null;
+        if (!sky.plugin.scheduler().isOnEntityThread(onlinePlayer)) return null;
+        var inv = onlinePlayer.getInventory();
+        String main = gate.items.identify(inv.getItemInMainHand());
+        return main != null ? main : gate.items.identify(inv.getItemInOffHand());
+    }
+
+    private @Nullable String identifyCustom(World world, int x, int y, int z) {
+        if (!sky.classifier.hasCustomBlockRules()) return null;
+        if (y < world.getMinHeight() || y >= world.getMaxHeight()
+                || !sky.plugin.scheduler().isOnBlockThread(world, x, z)) {
+            return null;
+        }
+        if (SpatialProbe.blockTypeIfLoaded(world, x, y, z) == null) return null;
+        return gate.blocks.identify(world.getBlockAt(x, y, z));
     }
 }

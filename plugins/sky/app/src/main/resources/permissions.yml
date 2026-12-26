@@ -1,0 +1,82 @@
+# AetherSky 权限策略与多世界模板配置（支持 /asky reload 两阶段原子热重载）
+# - 所有内置世界名与内置预设名/描述统一由 lang/<locale>/messages.yml 管理（单一语言真源）
+# - 仅在新增自定义世界/自定义预设/自定义权限，或需要按语种精确覆写时，再填写 display-name / labels / descriptions
+# - worlds.* 默认自动继承 global 的 forced / defaults / exposure 安全基线；亦可通过 extends 继承自定义抽象模板
+
+# 服主自定义权限声明（自动注册进入 sky_permission_registry，可配合 protection.yml 绑定自定义方块/物品/实体）
+# 示例：
+# custom-flags:
+#   custom_machines:
+#     parent: build
+#     domain: world        # world（按世界独立生效）| island（全岛通用）
+#     members-only: false
+#     member-default: false
+#     labels:
+#       zh_cn: "自定义机器"
+#       en_us: "Custom machines"
+custom-flags: {}
+
+# 全局策略基线
+global:
+  # 全局强制覆盖（优先级最高，压过岛主、角色、模板与个人设置）：ALLOW | DENY
+  forced: {}
+  # 全局兜底默认值（当所有层均为 INHERIT 时的回落值，未列项默认 DENY）：ALLOW | DENY
+  defaults: {}
+  # 权限暴露控制：
+  #   mode: EDITABLE（默认）| READONLY（玩家可见不可改）| HIDDEN（对玩家完全隐藏）
+  #   scopes: 可选，限制可编辑作用域 [ROLE, MEMBER, VISITOR, RULE]
+  exposure: {}
+
+  # 新岛默认初始化角色（coop / member / manager 三大内置角色须保留）
+  initial-roles:
+    coop:
+      priority: 10
+      allow: [build, interact, entities, items, travel]
+      deny: [spawner, beacon, hopper, sethome, fly]
+    member:
+      priority: 100
+      allow: [build, interact, entities, items, travel, sethome]
+      deny: [spawner, beacon, hopper]
+    manager:
+      priority: 500
+      allow: [build, interact, entities, items, travel, sethome, team, settings]
+      deny: [spawner, beacon, hopper]
+
+  # 新岛默认开启的环境规则
+  initial-rules: [pistons, fluid, spawn, visitor_safe, visitor_keep]
+
+  # 新岛默认应用的安全预设
+  default-preset: private
+
+  # 安全预设目录（支持按世界覆写，动态驱动 /is perms 面板与 /is preset 命令）
+  # 内置预设名称/描述由 lang/*/messages.yml 的 presets.<id>.{name,desc} 提供；自定义预设可按需填写 labels / descriptions
+  presets:
+    private:
+      icon: IRON_DOOR
+      locked: true
+      allow: []
+      deny: []
+    tour:
+      icon: OAK_DOOR
+      locked: false
+      allow: [door, button]
+      deny: []
+    market:
+      icon: EMERALD
+      locked: false
+      allow: [door, button, trade, sign]
+      deny: []
+    friends:
+      icon: BRICKS
+      locked: false
+      allow: [place, break, door, button, items, custom, furniture]
+      deny: []
+
+# 各世界独立权限模板（自动继承 global 的 forced / defaults / exposure，世界段仅需声明差异覆盖）
+worlds:
+  sky_islands:
+    extends: global
+  sky_nether:
+    extends: global
+  sky_end:
+    extends: global

@@ -10,6 +10,7 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.app.policy.CompiledWorldPolicy;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
@@ -26,65 +27,117 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
-/** Manages bound sky dimensions, world lookups, resizing, and expansion previews. */
+/** Manages bound sky dimensions, canonical world keys, resizing, and expansion previews. */
 final class SkyWorlds {
-    record WorldEntry(World world, UUID uid, int voidY, String name, GameModeProfile.Dimension dim, int index) {}
+    record WorldEntry(
+            World world, UUID uid, int voidY, String key, String worldName,
+            String fullKey, GameModeProfile.Dimension dim, int index
+    ) {}
 
     private final SkyRuntime sky;
     private final Map<String, IslandSpot> savedSpawn = new HashMap<>();
     private volatile WorldEntry[] entries = new WorldEntry[0];
     private volatile List<World> worldList = List.of();
+    private volatile List<String> canonicalKeys = List.of();
+    private volatile String primaryKey = "";
 
     SkyWorlds(SkyRuntime sky) {
         this.sky = sky;
     }
 
     Collection<World> all() { return worldList; }
+    List<String> keys() { return canonicalKeys; }
     int worldCount() { return entries.length; }
+    String primaryName() { return primaryKey; }
 
-    boolean managed(World world) {
-        WorldEntry[] arr = entries;
-        for (WorldEntry e : arr) {
-            if (e.world == world) return true;
-        }
-        return false;
+    void clear() {
+        entries = new WorldEntry[0];
+        worldList = List.of();
+        canonicalKeys = List.of();
+        primaryKey = "";
     }
 
-    boolean managed(UUID id) {
+    /** Resolves a bound Bukkit {@link World} to its canonical dimension key (e.g. {@code sky_nether}), or {@code null} if unmanaged. */
+    @Nullable String canonicalKey(@Nullable World world) {
+        if (world == null) return null;
         WorldEntry[] arr = entries;
         for (WorldEntry e : arr) {
+            if (e.world == world) return e.key;
+        }
+        return null;
+    }
+
+    /** Resolves a dimension key, Bukkit world name, or {@code IslandSpot} namespaced key to the canonical key, or {@code null}. */
+    @Nullable String canonicalKey(@Nullable String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        WorldEntry[] arr = entries;
+        for (WorldEntry e : arr) {
+            if (e.key.equals(raw) || e.worldName.equals(raw) || e.fullKey.equals(raw)) return e.key;
+        }
+        return null;
+    }
+
+    String requireCanonicalKey(String raw) {
+        String resolved = canonicalKey(raw);
+        if (resolved == null) throw new SkyProblem("errors.world");
+        return resolved;
+    }
+
+    World.@Nullable Environment environmentOf(String worldKey) {
+        String key = canonicalKey(worldKey);
+        if (key == null) return null;
+        for (WorldEntry e : entries) {
+            if (e.key.equals(key)) return e.dim.environment();
+        }
+        return null;
+    }
+
+    String label(@Nullable Player viewer, String rawWorld) {
+        String key = canonicalKey(rawWorld);
+        String resolved = key != null ? key : rawWorld;
+        String locale = viewer == null ? sky.config.defaultLocale() : sky.language(viewer.getUniqueId());
+        CompiledWorldPolicy wp = sky.flags.worldPolicy(resolved);
+        String exact = wp.exactDisplayName(locale);
+        if (exact != null) return exact;
+        if (sky.messages.hasKey(locale, "worlds." + resolved)) return sky.text(viewer, "worlds." + resolved);
+        World.Environment env = environmentOf(resolved);
+        if (env != null) return sky.text(viewer, "worlds." + env.name());
+        String fallback = wp.fallbackDisplayName(sky.config.defaultLocale());
+        return fallback != null ? fallback : resolved;
+    }
+
+    boolean managed(World world) { return canonicalKey(world) != null; }
+
+    boolean managed(UUID id) {
+        for (WorldEntry e : entries) {
             if (e.uid.equals(id)) return true;
         }
         return false;
     }
 
     int worldIndex(World world) {
-        WorldEntry[] arr = entries;
-        for (WorldEntry e : arr) {
+        for (WorldEntry e : entries) {
             if (e.world == world) return e.index;
         }
         return -1;
     }
 
-    int worldIndex(String name) {
-        WorldEntry[] arr = entries;
-        for (WorldEntry e : arr) {
-            if (e.name.equals(name)) return e.index;
+    int worldIndex(String raw) {
+        for (WorldEntry e : entries) {
+            if (e.key.equals(raw) || e.worldName.equals(raw) || e.fullKey.equals(raw)) return e.index;
         }
         return -1;
     }
 
     GameModeProfile.@Nullable Dimension dimension(World world) {
-        WorldEntry[] arr = entries;
-        for (WorldEntry e : arr) {
+        for (WorldEntry e : entries) {
             if (e.world == world) return e.dim;
         }
         return null;
     }
 
     boolean belowVoid(UUID id, double y) {
-        WorldEntry[] arr = entries;
-        for (WorldEntry e : arr) {
+        for (WorldEntry e : entries) {
             if (e.uid.equals(id)) return y < e.voidY;
         }
         return false;
@@ -94,15 +147,17 @@ final class SkyWorlds {
         var specs = sky.mode().dimensions();
         WorldEntry[] next = new WorldEntry[specs.size()];
         World[] list = new World[specs.size()];
+        String[] keys = new String[specs.size()];
+        String normalKey = null;
         for (int i = 0; i < specs.size(); i++) {
             var spec = specs.get(i);
-            var key = new NamespacedKey(sky.plugin, spec.name());
-            World world = Bukkit.getWorld(key);
+            var nsk = new NamespacedKey(sky.plugin, spec.name());
+            World world = Bukkit.getWorld(nsk);
             if (world == null) {
-                world = WorldCreator.ofKey(key).environment(spec.environment())
+                world = WorldCreator.ofKey(nsk).environment(spec.environment())
                         .generateStructures(false).generator(new VoidWorldGenerator(spec.biome())).createWorld();
             }
-            if (world == null || !world.key().equals(key) || !VoidWorldGenerator.isEmptyGenerator(world)) {
+            if (world == null || !world.key().equals(nsk) || !VoidWorldGenerator.isEmptyGenerator(world)) {
                 throw new IllegalStateException(sky.text(null, "generator-log", spec.name()));
             }
             if (world.equals(sky.spawn.getWorld())) throw new IllegalStateException(sky.text(null, "spawn-log"));
@@ -111,19 +166,24 @@ final class SkyWorlds {
             for (int j = 0; j < i; j++) {
                 if (next[j].uid.equals(uid)) throw new IllegalStateException("Duplicate dimensions");
             }
-            next[i] = new WorldEntry(world, uid, world.getMinHeight() - 2, world.getName(), spec, i);
+            next[i] = new WorldEntry(world, uid, world.getMinHeight() - 2, spec.name(),
+                    world.getName(), world.key().toString(), spec, i);
             list[i] = world;
+            keys[i] = spec.name();
+            if (spec.environment() == World.Environment.NORMAL && normalKey == null) normalKey = spec.name();
         }
+        if (normalKey == null) throw new SkyProblem("dimension-log", World.Environment.NORMAL);
         entries = next;
         worldList = List.of(list);
-        byEnvironment(World.Environment.NORMAL);
+        canonicalKeys = List.of(keys);
+        primaryKey = normalKey;
     }
 
-    World byName(String name) {
+    World byName(String raw) {
         for (WorldEntry e : entries) {
-            if (e.name.equals(name)) return e.world;
+            if (e.key.equals(raw) || e.worldName.equals(raw) || e.fullKey.equals(raw)) return e.world;
         }
-        throw new IllegalArgumentException(sky.text(null, "world-log", name));
+        throw new IllegalArgumentException(sky.text(null, "world-log", raw));
     }
 
     World byEnvironment(World.Environment env) {

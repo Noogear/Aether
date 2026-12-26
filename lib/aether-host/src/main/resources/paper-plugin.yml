@@ -6,7 +6,7 @@ loader: com.aether.host.AetherLibLoader
 api-version: '26.3'
 folia-supported: true
 load: STARTUP
-description: 'Aether V4 Native Platform Engine & Gameplay Foundation'
+description: 'Aether Native Platform Engine & Gameplay Foundation'
 authors:
   - Aether
 dependencies:

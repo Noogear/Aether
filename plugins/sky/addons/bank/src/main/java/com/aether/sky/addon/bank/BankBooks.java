@@ -5,6 +5,7 @@ import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
@@ -21,8 +22,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.function.ToIntBiFunction;
 
 final class BankBooks implements AutoCloseable {
+    static final int MANAGER_TIER_PRIORITY = 500;
+    static final int MEMBER_TIER_PRIORITY = 100;
     record Interest(long threshold, int basePpm, int excessPpm) {}
 
     record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Long> daily,
@@ -58,34 +62,37 @@ final class BankBooks implements AutoCloseable {
     private final String stateTable;
     private final SharedDatabaseRegistry.Handle db;
     private final BiFunction<UUID, UUID, String> roleResolver;
+    private final ToIntBiFunction<UUID, UUID> priorityResolver;
     private final Supplier<Map<String, Long>> budgetsSupplier;
     private final Logger log;
     private final BackgroundIoExecutor io;
     private final Map<Key, Row> dirty = new ConcurrentHashMap<>();
     private volatile long lastSettledDay = Long.MIN_VALUE;
 
-    static BankBooks create(BankPlugin plugin, SkyService sky,
+    static BankBooks create(BankPlugin plugin, SkyService sky, ResourceScope scope,
                             SharedDatabaseRegistry.Handle db, Supplier<Map<String, Long>> budgetsSupplier) {
         Logger log = plugin.getSLF4JLogger();
-        var books = new BankBooks(db, budgetsSupplier, sky::role,
+        var books = new BankBooks(db, budgetsSupplier, sky::role, sky::rolePriority,
                 plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), log);
-        plugin.scheduler().runAsyncRepeating(5000, 5000, () -> {
+        scope.own(plugin.scheduler().runAsyncRepeating(5000, 5000, () -> {
             if (!books.dirty.isEmpty()) books.flush().exceptionally(ex -> {
                 log.error("Cannot persist contribution totals", ex);
                 return 0;
             });
-        });
+        }));
         return books;
     }
 
     BankBooks(SharedDatabaseRegistry.Handle db,
               Supplier<Map<String, Long>> budgetsSupplier,
               BiFunction<UUID, UUID, String> roleResolver,
+              ToIntBiFunction<UUID, UUID> priorityResolver,
               BackgroundIoExecutor io,
               Logger log) {
         this.db = db;
         this.budgetsSupplier = budgetsSupplier;
         this.roleResolver = roleResolver;
+        this.priorityResolver = priorityResolver;
         this.log = log;
         table = db.table("sky_bank_members");
         stateTable = db.table("sky_bank_state");
@@ -190,7 +197,8 @@ final class BankBooks implements AutoCloseable {
             rollover(period);
             Map<String, Long> budgets = budgetsSupplier.get();
             String role = roleResolver.apply(key.island, key.member);
-            long limit = budgets.getOrDefault(role, budgets.getOrDefault("default", 0L));
+            int priority = priorityResolver.applyAsInt(key.island, key.member);
+            long limit = resolveDailyLimit(budgets, role, priority);
             if (limit < spent || amount > limit - spent - reserved) return null;
             reserved += amount;
             return new Reservation(period, amount);
@@ -255,5 +263,19 @@ final class BankBooks implements AutoCloseable {
 
         long currentDay() { return day; }
         long currentSpent() { return spent; }
+    }
+
+    static long resolveDailyLimit(Map<String, Long> budgets, String role, int priority) {
+        Long exact = budgets.get(role);
+        if (exact != null) return exact;
+        if (priority >= MANAGER_TIER_PRIORITY) {
+            Long manager = budgets.get("manager");
+            if (manager != null) return manager;
+        }
+        if (priority >= MEMBER_TIER_PRIORITY) {
+            Long member = budgets.get("member");
+            if (member != null) return member;
+        }
+        return budgets.getOrDefault("default", 0L);
     }
 }

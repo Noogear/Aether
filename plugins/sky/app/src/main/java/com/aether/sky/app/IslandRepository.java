@@ -49,7 +49,7 @@ final class IslandRepository {
 
     void start(SqlSession s, boolean preload) {
         store.init(s);
-        sky.flags.persist(store.t, s, sky.config.autoMigratePermissionParents());
+        sky.flags.persist(store.t, s);
         store.index(s, directory);
         directory.publish();
         s.forEachRow("SELECT c.island_id,c.player_uuid,c.expires_at,c.until_logout FROM " + store.t.coops
@@ -175,7 +175,7 @@ final class IslandRepository {
         boolean active = next.status == IslandStatus.ACTIVE;
         if (active) hot.put(next.id, CompletableFuture.completedFuture(next));
         else hot.invalidate(next.id);
-        directory.update(view, old.members.keySet(), next.members.keySet(), next.bans, active);
+        directory.update(view, old.members.keySet(), next.members.keySet(), next.bans, next.worldLocks(), active);
         if (active) {
             IslandGridDirectory.Entry entry = directory.entry(next.id);
             if (entry != null) entry.hot = next;

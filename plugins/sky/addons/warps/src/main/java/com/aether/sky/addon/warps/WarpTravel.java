@@ -42,7 +42,7 @@ final class WarpTravel {
         Island island = sky.island(w.island());
         if (island == null || sky.banned(island.id(), actor)) return false;
         if (w.island().equals(ownIslandId)) return true;
-        return !island.locked() && w.access().open(actor, now);
+        return !sky.locked(island.id(), w.spot().world()) && w.access().open(actor, now);
     }
 
     void offer(Player player, Warp w) {

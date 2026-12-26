@@ -24,19 +24,12 @@ inputs:
       label: '${profile-welcome-message}'
       initial: '{arg.welcome}'
       max-length: 80
-  visible:
-    type: boolean
-    display:
-      label: '${perms-open-house}'
-      initial: '{arg.public}'
-      on-true: 'true'
-      on-false: 'false'
 buttons:
   action_0:
     display:
       label: '${profile-save-profile}'
     actions:
-      - 'open: submit_profile name={input.name} description={input.description} welcome={input.welcome} visible={input.visible}'
+      - 'open: submit_profile name={input.name} description={input.description} welcome={input.welcome}'
 exit-action:
   display:
     label: '${addhome-cancel}'

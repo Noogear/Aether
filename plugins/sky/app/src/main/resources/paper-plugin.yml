@@ -4,7 +4,7 @@ main: com.aether.sky.app.AetherSkyPlugin
 api-version: '26.3'
 folia-supported: true
 load: STARTUP
-description: 'High-performance Folia-native skyblock platform for Aether V3.'
+description: 'Folia-native skyblock platform for Aether.'
 authors:
   - Aether
 dependencies:

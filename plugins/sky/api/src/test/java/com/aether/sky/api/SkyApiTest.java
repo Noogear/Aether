@@ -18,8 +18,8 @@ final class SkyApiTest {
         UUID id = UUID.randomUUID();
         UUID owner = UUID.randomUUID();
         var area = new Island.Area(1, -1, 32, 4, 16, 80);
-        var a = new Island(id, owner, "One", area, "classic", false, 1L);
-        var b = new Island(id, owner, "Two", area.resize(6), "classic", true, 9L);
+        var a = new Island(id, owner, "One", area, "classic", 1L);
+        var b = new Island(id, owner, "Two", area.resize(6), "classic", 9L);
         assertTrue(a.sameIsland(b));
         assertFalse(a.sameIsland(null));
         assertEquals(30, area.minChunkX());
@@ -37,8 +37,8 @@ final class SkyApiTest {
         assertEquals("build", problem.values()[0]);
 
         UUID owner = UUID.randomUUID();
-        var island = new Island(UUID.randomUUID(), owner, "I", new Island.Area(0, 0, 32, 3, 25, 80), "classic", false, 1L);
-        var before = new Island(UUID.randomUUID(), owner, "Old", new Island.Area(0, 0, 32, 3, 25, 80), "classic", false, 0L);
+        var island = new Island(UUID.randomUUID(), owner, "I", new Island.Area(0, 0, 32, 3, 25, 80), "classic", 1L);
+        var before = new Island(UUID.randomUUID(), owner, "Old", new Island.Area(0, 0, 32, 3, 25, 80), "classic", 0L);
         var changed = new SkyEvents.Changed(before, island, SkyEvents.Changed.Kind.CREATE, owner);
         assertEquals(owner, changed.actor());
         assertEquals(before, changed.before());

@@ -28,13 +28,7 @@ public interface SkyService {
     boolean ready();
     /** Invokes {@code action} immediately if already ready, otherwise once startup completes. */
     Registration onReady(Runnable action);
-    default Island require(Player player, String permission) {
-        UUID id = player.getUniqueId();
-        Island island = member(id);
-        if (island == null) throw new SkyProblem("errors.membership");
-        if (!permission.isEmpty() && !allowed(island.id(), id, permission)) throw new SkyProblem("errors.denied", permission);
-        return island;
-    }
+    Island require(Player player, String permission);
     /** Cold-cache safe variant loading the member's island if evicted from the hot cache. */
     CompletableFuture<Island> requireAsync(Player player, String permission);
     SkyCommandRegistry commands();
@@ -52,6 +46,8 @@ public interface SkyService {
     void previewExpansion(Player viewer, Island island, int nextSizeChunks);
     Collection<Island> islands();
     Collection<World> worlds();
+    /** Canonical dimension key of the primary (NORMAL) sky world. */
+    String primaryWorld();
     GameModeProfile.@Nullable Dimension dimension(World world);
     @Nullable Island island(UUID id);
     @Nullable Island member(UUID player);
@@ -63,21 +59,41 @@ public interface SkyService {
     CompletableFuture<Set<UUID>> membersAsync(UUID island);
     /** Hot-cache lookup returning {@code "visitor"} if the island is currently evicted. */
     String role(UUID island, UUID player);
+    /** Hot-cache lookup returning the player's role priority (0 if visitor or evicted). */
+    int rolePriority(UUID island, UUID player);
     /** Cold-cache safe role lookup loading the island when evicted. */
     CompletableFuture<String> roleAsync(UUID island, UUID player);
     boolean banned(UUID island, UUID player);
-    /** Hot-cache lookup returning {@code false} if the island is currently evicted. */
+    /** Returns whether visitor access is locked in {@code worldKey} (dimension key, world name, or namespaced key). */
+    boolean locked(UUID island, String worldKey);
+    /** Returns whether visitor access is locked in {@code world}. */
+    boolean locked(UUID island, World world);
+    /** Hot-cache check for an island-wide permission (fails fast if {@code permission} is world-scoped). */
     boolean allowed(UUID island, UUID player, String permission);
-    /** Cold-cache safe permission check loading the island when evicted. */
+    /** Hot-cache check for a world-scoped or island-wide permission in {@code world}. */
+    boolean allowed(UUID island, World world, UUID player, String permission);
+    /** Hot-cache check for a world-scoped or island-wide permission in {@code worldKey}. */
+    boolean allowed(UUID island, String worldKey, UUID player, String permission);
+    /** Cold-cache safe check for an island-wide permission (fails fast if {@code permission} is world-scoped). */
     CompletableFuture<Boolean> allowedAsync(UUID island, UUID player, String permission);
+    /** Cold-cache safe check for a world-scoped or island-wide permission in {@code world}. */
+    CompletableFuture<Boolean> allowedAsync(UUID island, World world, UUID player, String permission);
     void permission(String key, String parent);
+    /** Registers a spatial world-scoped permission under {@code parent}. */
+    void worldPermission(String key, String parent);
     void memberPermission(String key, String parent, boolean grantedByDefault);
     int cap(Island island, String key, int fallback);
     default CompletableFuture<Boolean> visit(Player player, Island island, Location target) {
         return visit(player, island, target, () -> true);
     }
     CompletableFuture<Boolean> visit(Player player, Island island, Location target, BooleanSupplier eligible);
+    /** Runs an exclusive island operation verifying an island-wide permission (or empty permission for membership). */
     <T> CompletableFuture<T> exclusive(Island expected, UUID actor, String permission, Supplier<CompletableFuture<T>> task);
+    /** Runs an exclusive island operation verifying a world-scoped permission in {@code worldKey}. */
+    <T> CompletableFuture<T> exclusive(Island expected, String worldKey, UUID actor, String permission,
+                                       Supplier<CompletableFuture<T>> task);
+    /** Runs an exclusive island operation under the island lock without player membership checks (admin/system tasks). */
+    <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task);
     CompletableFuture<Void> dirty(UUID island, World world, long[] chunks, boolean biomes);
     CurrencyId currency();
     String formatMoney(long minor);

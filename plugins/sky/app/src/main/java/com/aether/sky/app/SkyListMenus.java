@@ -3,6 +3,7 @@ package com.aether.sky.app;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.view.core.QueryFilterState;
 import com.aether.engine.ui.view.core.ViewDataSource;
@@ -10,7 +11,9 @@ import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.app.policy.CompiledWorldPolicy.CompiledPreset;
 import com.aether.sky.domain.RoleLadder;
+import io.papermc.paper.datacomponent.DataComponentTypes;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Material;
@@ -47,7 +50,38 @@ final class SkyListMenus {
 
     private String label(Player p, String value) {
         if ("custom".equals(value)) return sky.text(p, "custom");
-        return sky.text(p, value);
+        String locale = sky.language(p.getUniqueId());
+        return sky.messages.hasKey(locale, value) ? sky.messages.text(locale, value) : value;
+    }
+
+    List<Entry> presets(Player p) {
+        Island own = sky.member(p.getUniqueId());
+        IslandData data = own == null ? null : sky.repo.cached(own.id());
+        Island standing = sky.at(p.getLocation());
+        String worldKey = sky.skyWorlds.canonicalKey(p.getWorld());
+        if (data == null || worldKey == null || standing == null || !standing.id().equals(data.id)) {
+            return List.of();
+        }
+        IslandData.WorldAccess wa = data.world(worldKey);
+        var policy = sky.flags.worldPolicy(worldKey);
+        String activeId = wa != null ? wa.preset : policy.seed().defaultPreset();
+        String worldLabel = sky.skyWorlds.label(p, worldKey);
+        List<Entry> out = new ArrayList<>();
+        for (CompiledPreset preset : policy.seed().presets().values()) {
+            out.add(presetEntry(p, worldKey, preset, activeId, worldLabel));
+        }
+        return out;
+    }
+
+    private Entry presetEntry(Player p, String worldKey, CompiledPreset preset, String activeId, String worldLabel) {
+        String presetId = preset.id();
+        String title = sky.presetLabel(p, worldKey, presetId);
+        String desc = sky.presetDescription(p, worldKey, presetId);
+        var builder = ItemFactory.of(preset.icon()).name(Component.text(title, NamedTextColor.AQUA));
+        if (desc != null && !desc.isBlank()) builder.lore(Component.text(desc, NamedTextColor.GRAY));
+        builder.lore(Component.text(sky.text(p, "access.scope-world", worldLabel), NamedTextColor.GOLD));
+        if (presetId.equals(activeId)) builder.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
+        return Entry.extension(builder.build(), click -> sky.commands.run(p, "preset", presetId));
     }
 
     List<Entry> gallery(Player p) {
@@ -97,7 +131,11 @@ final class SkyListMenus {
             Island island = sky.member(target);
             if (island == null) return false;
             IslandData data = sky.repo.cached(island.id());
-            return data != null && sky.enter(data, viewer.getUniqueId());
+            if (data == null) return false;
+            String primaryHome = data.meta.getOrDefault("primary", "main");
+            var spot = data.homes.get(primaryHome);
+            String destWorld = spot != null ? sky.skyWorlds.canonicalKey(spot.world()) : sky.skyWorlds.primaryName();
+            return destWorld != null && sky.enter(data, destWorld, viewer.getUniqueId());
         }
         return true;
     }
@@ -129,6 +167,42 @@ final class SkyListMenus {
             menus.liveSlicedList(p, sky.text(p, "actions." + branch),
                     (ctx, offset, limit) -> candidatesPaged(p, "", branch, offset, limit), data.id);
         }
+    }
+
+    List<Entry> coopRoles(Player p, @Nullable IslandData data) {
+        if (data == null) return List.of();
+        int actorPriority = data.priority(p.getUniqueId());
+        return data.roles.entrySet().stream()
+                .filter(e -> e.getValue().priority() < actorPriority)
+                .sorted(Comparator.<Map.Entry<String, IslandData.Role>>comparingInt(
+                                e -> "coop".equals(e.getKey()) ? 0 : 1)
+                        .thenComparing(Map.Entry.<String, IslandData.Role>comparingByValue(
+                                Comparator.comparingInt(IslandData.Role::priority).reversed()))
+                        .thenComparing(Map.Entry::getKey))
+                .map(e -> optionEntry(e.getKey(),
+                        sky.text(p, "access.role-priority-option", sky.roleName(p, e.getKey()), e.getValue().priority())))
+                .toList();
+    }
+
+    String initialCoopRole(List<Entry> roles) {
+        for (Entry entry : roles) {
+            if ("coop".equals(entry.params().string("id"))) return "coop";
+        }
+        if (roles.isEmpty()) return "";
+        String first = roles.getFirst().params().string("id");
+        return first == null ? "" : first;
+    }
+
+    private static Entry optionEntry(String id, String label) {
+        Component display = Component.text(label);
+        return Entry.of(null, new TextParams() {
+            @Override public @Nullable String string(String key) {
+                return "id".equals(key) ? id : "label".equals(key) ? label : null;
+            }
+            @Override public @Nullable Component component(String key) {
+                return "label".equals(key) ? display : null;
+            }
+        });
     }
 
     void roles(Player p, UUID target, IslandData data) {
@@ -216,7 +290,7 @@ final class SkyListMenus {
     }
 
     void homes(Player p) {
-        var data = sky.commands.require(p, "home");
+        var data = sky.commands.require(p, "");
         menus.liveList(p, sky.text(p, "menus.homes"), () -> {
             var current = sky.repo.cached(data.id);
             if (current == null) return List.of();
@@ -225,7 +299,9 @@ final class SkyListMenus {
             current.homes.forEach((name, h) -> {
                 String text = "main".equals(name) ? sky.text(p, "main-home") : name;
                 if (name.equals(primary)) text = sky.text(p, "primary-label", text);
-                String coords = h.world() + " (" + (int) Math.floor(h.x()) + ", " + (int) Math.floor(h.y()) + ", " + (int) Math.floor(h.z()) + ")";
+                String worldLabel = sky.skyWorlds.label(p, h.world());
+                String coords = sky.text(p, "menus.home-coords", worldLabel,
+                        (int) Math.floor(h.x()), (int) Math.floor(h.y()), (int) Math.floor(h.z()));
                 entries.add(Entry.extension(SkyMenus.icon(Material.ENDER_PEARL, text, sky.text(p, "menus.home", coords)),
                         click -> sky.commands.run(p, click.action() == MenuClick.Action.RIGHT ? "homeedit" : "go", name)));
             });

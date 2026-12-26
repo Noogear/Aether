@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 public record SkyConfig(
         DatabaseConfig database, String defaultLocale, CurrencyId currency,
         Costs costs, Teleport teleport, Limits limits, Storage storage,
-        boolean crossIslandHoppers, boolean autoMigratePermissionParents,
+        boolean crossIslandHoppers,
         boolean chat, boolean weather, boolean welcome,
         boolean entitySnapshots, Integrations integrations
 ) {
@@ -89,8 +89,6 @@ public record SkyConfig(
             Storage::new);
     private static final YamlCodec<Boolean> PROTECTION_CODEC = YamlCodec.mapping(
             "Expected protection mapping", r -> r.opt("cross-island-hoppers", YamlCodec.BOOL, false));
-    private static final YamlCodec<Boolean> PERMISSIONS_CODEC = YamlCodec.mapping(
-            "Expected permissions mapping", r -> r.opt("auto-migrate-parents", YamlCodec.BOOL, false));
     private static final YamlCodec<RawFeatures> FEATURES_CODEC = YamlCodec.record(
             YamlCodec.BOOL.optional("team-chat", true),
             YamlCodec.BOOL.optional("time-weather", true),
@@ -124,13 +122,12 @@ public record SkyConfig(
             Limits lim = r.opt("limits", LIMITS_CODEC, new Limits(4, 16, 16, 300, 30));
             Storage st = r.opt("storage", STORAGE_CODEC, new Storage(false, 4096, 15, 5, 10, 90, 4));
             boolean crossIslandHoppers = r.opt("protection", PROTECTION_CODEC, false);
-            boolean autoMigrateParents = r.opt("permissions", PERMISSIONS_CODEC, false);
             RawFeatures feat = r.opt("features", FEATURES_CODEC, new RawFeatures(true, true, true, true));
             Integrations ints = r.opt("integrations", INTEGRATIONS_CODEC,
                     new Integrations(true, "aethersky-islands", "#38BDF8", "#0EA5E9", 0.16, "zh_cn", false, true, true));
             Costs costs = new Costs(rc.resetMinor, rc.rescueMinor, cd.createSeconds, cd.resetSeconds, cd.snapshotSeconds);
             return new SkyConfig(db, loc, econ, costs, tp, lim, st,
-                    crossIslandHoppers, autoMigrateParents,
+                    crossIslandHoppers,
                     feat.teamChat, feat.timeWeather, feat.welcome, feat.entitySnapshots, ints);
         });
         ConfigHandle<SkyConfig> handle = ConfigHandle.ofCodec("sky-config", dataPath.resolve("config.yml"), rootCodec)

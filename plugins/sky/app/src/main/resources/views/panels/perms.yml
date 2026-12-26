@@ -4,8 +4,8 @@ title: '${perms-security-presets}'
 options:
   min-click-delay: 150
 layout:
-  - '#########'
-  - '#P#T#M#F#'
+  - '####I####'
+  - '#PPPPPPP#'
   - '##A#B#O##'
 icons:
   '#':
@@ -13,54 +13,22 @@ icons:
       material: GRAY_STAINED_GLASS_PANE
       name: ' '
       hide-tooltip: true
+  'I':
+    display:
+      material: COMPASS
+      name: '${perms-world-context}'
+      lore: ['${perms-world-context-lore}', '${perms-world-summary}']
   'P':
+    source: 'sky:presets'
+    display: {}
     icons:
-      - condition: '{arg.is_preset_private}'
-        display: { glint: true }
-    display:
-      material: IRON_DOOR
-      name: '${perms-private-fortress}'
-      lore: ['${perms-members-and-invited-collaborators-only}']
-    actions:
-      all:
-        - 'player: is preset private'
-  'T':
-    icons:
-      - condition: '{arg.is_preset_tour}'
-        display: { glint: true }
-    display:
-      material: OAK_DOOR
-      name: '${perms-open-house}'
-      lore: ['${perms-visitors-may-open-doors-no-breaking-bl}']
-    actions:
-      all:
-        - 'player: is preset tour'
-  'M':
-    icons:
-      - condition: '{arg.is_preset_market}'
-        display: { glint: true }
-    display:
-      material: EMERALD
-      name: '${perms-market}'
-      lore: ['${perms-allow-trade-and-warp-signs-protect-bui}']
-    actions:
-      all:
-        - 'player: is preset market'
-  'F':
-    icons:
-      - condition: '{arg.is_preset_friends}'
-        display: { glint: true }
-    display:
-      material: BRICKS
-      name: '${perms-shared-building}'
-      lore: ['${perms-visitors-can-build-no-explosions-or-tr}']
-    actions:
-      all:
-        - 'player: is preset friends'
+      - condition: '!{slot.has_item}'
+        display: { material: AIR }
   'A':
     display:
       material: COMPARATOR
       name: '${perms-advanced-settings}'
+      lore: ['${perms-world-context-lore}']
     actions:
       all:
         - 'player: is advanced'
@@ -75,7 +43,7 @@ icons:
     display:
       material: TRIPWIRE_HOOK
       name: '${perms-visitor-lock}'
-      lore: ['<aqua>{arg.access}', '<gold>{arg.preset_id}', '${perms-left-lock-right-open}']
+      lore: ['${perms-world-context-lore}', '<aqua>{arg.access}', '<gold>{arg.preset_id}', '${perms-left-lock-right-open}']
     actions:
       left:
         - 'player: is lock'

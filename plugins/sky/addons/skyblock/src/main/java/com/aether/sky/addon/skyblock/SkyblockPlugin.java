@@ -293,8 +293,8 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             var island = sky.at(block.getWorld().getUID(), block.getX(), block.getZ());
             if (island == null) return false;
             return player.hasPermission("aethersky.bypass")
-                    || (sky.allowed(island.id(), player.getUniqueId(), "bucket")
-                    && sky.allowed(island.id(), player.getUniqueId(), "break"));
+                    || (sky.allowed(island.id(), block.getWorld(), player.getUniqueId(), "bucket")
+                    && sky.allowed(island.id(), block.getWorld(), player.getUniqueId(), "break"));
         }
 
         private void exchange(Player player, Block block, EquipmentSlot hand, ItemStack bucket) {

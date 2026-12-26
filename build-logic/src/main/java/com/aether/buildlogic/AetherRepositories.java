@@ -5,7 +5,7 @@ import org.gradle.api.Project;
 import java.util.List;
 
 /**
- * Single centralized repository configuration shared across all V3 subprojects (BUILD-05).
+ * Single centralized repository configuration shared across all Aether subprojects (BUILD-05).
  * Ensures modules applying {@code io.papermc.paperweight.userdev} (which registers project-level
  * repositories under {@code PREFER_PROJECT}) retain access to external hook repositories without
  * repeating {@code repositories {}} blocks in leaf build scripts.

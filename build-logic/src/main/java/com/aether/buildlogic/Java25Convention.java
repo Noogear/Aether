@@ -13,7 +13,7 @@ import org.gradle.jvm.toolchain.JavaLanguageVersion;
 import java.util.List;
 
 /**
- * Aether V3 Java 25 strict compilation and JUnit 5 convention (BUILD-03).
+ * Aether Java 25 strict compilation and JUnit 5 convention (BUILD-03).
  */
 public final class Java25Convention implements Plugin<Project> {
 

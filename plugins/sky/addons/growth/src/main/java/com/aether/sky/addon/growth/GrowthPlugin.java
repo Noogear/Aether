@@ -268,11 +268,13 @@ public final class GrowthPlugin extends AetherPlugin {
     private void top(Player p) {
         sky.views().list(p, sky.text(p, "addons.top"), () -> {
             List<Entry> entries = new ArrayList<>();
+            String primaryWorld = sky.primaryWorld();
             for (var row : requireGrowth().top(100)) {
                 Island island = sky.island(row.island());
                 if (island == null) continue;
-                String lore = island.locked() ? sky.text(p, "menus.private") : sky.text(p, "menus.public");
-                entries.add(sky.views().button(island.locked() ? Material.IRON_INGOT : Material.GOLD_INGOT,
+                boolean locked = sky.locked(island.id(), primaryWorld);
+                String lore = locked ? sky.text(p, "menus.private") : sky.text(p, "menus.public");
+                entries.add(sky.views().button(locked ? Material.IRON_INGOT : Material.GOLD_INGOT,
                         rank(p, island), lore, () -> sky.commands().run(p, "visit", island.id().toString())));
             }
             return entries;

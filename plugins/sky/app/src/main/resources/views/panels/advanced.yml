@@ -4,6 +4,7 @@ title: '${advanced-advanced-permissions}'
 options:
   min-click-delay: 150
 layout:
+  - '####I####'
   - '#R#V#E#M#'
   - '#AN#B#T##'
 icons:
@@ -12,6 +13,11 @@ icons:
       material: GRAY_STAINED_GLASS_PANE
       name: ' '
       hide-tooltip: true
+  'I':
+    display:
+      material: COMPASS
+      name: '${perms-world-context}'
+      lore: ['${perms-world-context-lore}', '${perms-world-summary}']
   'A':
     display:
       material: NAME_TAG
@@ -23,6 +29,7 @@ icons:
     display:
       material: BOOK
       name: '${advanced-role-permissions}'
+      lore: ['${perms-world-context-lore}']
     actions:
       all:
         - 'player: is expert'
@@ -30,6 +37,7 @@ icons:
     display:
       material: SPYGLASS
       name: '${advanced-visitor-permissions}'
+      lore: ['${perms-world-context-lore}']
     actions:
       all:
         - 'player: is expert visitor'
@@ -37,6 +45,7 @@ icons:
     display:
       material: GRASS_BLOCK
       name: '${advanced-environment-rules}'
+      lore: ['${perms-world-context-lore}']
     actions:
       all:
         - 'player: is expert rule'
@@ -44,6 +53,7 @@ icons:
     display:
       material: PLAYER_HEAD
       name: '${advanced-member-overrides-right-click-a-head}'
+      lore: ['${perms-world-context-lore}']
     actions:
       all:
         - 'player: is members team'
@@ -65,6 +75,7 @@ icons:
     display:
       material: BOOKSHELF
       name: '${advanced-role-templates}'
+      lore: ['${perms-world-context-lore}']
     actions:
       all:
         - 'player: is template'

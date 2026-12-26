@@ -130,7 +130,7 @@ public final class BiomesPlugin extends AetherPlugin {
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
-        sky.permission(CHANGE, "manage");
+        sky.worldPermission(CHANGE, "manage");
         configHandle = ConfigHandle.ofCodec("sky-biomes", getDataPath().resolve("config.yml"), CONFIG_CODEC)
                 .defaultResource(() -> getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
@@ -301,7 +301,7 @@ public final class BiomesPlugin extends AetherPlugin {
         UUID actor = p.getUniqueId();
         var edits = get(WorldEditEngine.class);
         sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, () ->
-                sky.commands().done(p, sky.exclusive(island, actor, CHANGE, () ->
+                sky.commands().done(p, sky.exclusive(island, world.getName(), actor, CHANGE, () ->
                         sky.spend(actor, island.id(), cost, "biome", () ->
                                 sky.dirty(island.id(), world, chunks, true)
                                         .thenCompose(v -> edits.fillBiomes(world, box, target, SAFE_FILL)))
@@ -339,7 +339,7 @@ public final class BiomesPlugin extends AetherPlugin {
 
         private boolean canEditWandAt(Player p, World world, int bx, int bz) {
             Island island = sky.at(world.getUID(), bx, bz);
-            return island != null && sky.allowed(island.id(), p.getUniqueId(), CHANGE);
+            return island != null && sky.allowed(island.id(), world, p.getUniqueId(), CHANGE);
         }
 
         private void finishWandSelection(Player p, UUID uid, BiomeWandState state, World world, int bx, int bz) {

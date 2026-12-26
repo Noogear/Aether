@@ -50,6 +50,7 @@ public final class IslandGridDirectory {
     private final Map<UUID, Island> islands = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> members = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> bans = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<String, Boolean>> worldLocks = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> online = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> positions = new ConcurrentHashMap<>();
     private volatile boolean live;
@@ -108,12 +109,29 @@ public final class IslandGridDirectory {
         if (entries.containsKey(island)) bans.computeIfAbsent(island, ignored -> new HashSet<>()).add(player);
     }
 
+    public void indexWorldLock(UUID island, String worldKey, boolean locked) {
+        if (live) throw new IllegalStateException("Directory already published");
+        if (entries.containsKey(island)) {
+            worldLocks.computeIfAbsent(island, ignored -> new java.util.HashMap<>()).put(worldKey, locked);
+        }
+    }
+
+    public boolean locked(UUID island, String worldKey, boolean defaultLocked) {
+        Map<String, Boolean> locks = worldLocks.get(island);
+        if (locks == null) return defaultLocked;
+        Boolean state = locks.get(worldKey);
+        return state != null ? state : defaultLocked;
+    }
+
     public boolean banned(UUID island, UUID player) {
         var blocked = bans.get(island);
         return blocked != null && blocked.contains(player);
     }
 
-    public void update(Island island, Set<UUID> previous, Set<UUID> current, Set<UUID> blocked, boolean active) {
+    public void update(
+            Island island, Set<UUID> previous, Set<UUID> current,
+            Set<UUID> blocked, Map<String, Boolean> locks, boolean active
+    ) {
         UUID id = island.id();
         for (UUID player : previous) {
             if (!active || !current.contains(player)) members.remove(player, id);
@@ -121,12 +139,15 @@ public final class IslandGridDirectory {
         if (active) {
             if (blocked.isEmpty()) bans.remove(id);
             else bans.put(id, Set.copyOf(blocked));
+            if (locks.isEmpty()) worldLocks.remove(id);
+            else worldLocks.put(id, Map.copyOf(locks));
             put(island);
             current.forEach(player -> member(player, id));
         } else {
             Entry removed = entries.remove(id);
             islands.remove(id);
             bans.remove(id);
+            worldLocks.remove(id);
             if (removed != null) {
                 removed.hot = null;
                 long key = PackedPos.packChunk(island.area().gridX(), island.area().gridZ());

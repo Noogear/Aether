@@ -29,11 +29,9 @@ inputs:
       on-false: 'false'
   role:
     type: single_option
+    source: sky:coop_roles
     display:
       label: '${coop-role}'
-      options:
-        - { id: 'coop', display: '${coop-cooperator}', initial: true }
-        - { id: 'member', display: '${coop-member-permissions}' }
 buttons:
   action_0:
     display:

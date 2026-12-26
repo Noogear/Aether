@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Aether V3 thin business-plugin packaging and Paper 26.3 / Folia / AetherLib contract guard (BUILD-02, BUILD-04).
+ * Aether thin business-plugin packaging and Paper 26.3 / Folia / AetherLib contract guard (BUILD-02, BUILD-04).
  */
 public final class PluginConvention implements Plugin<Project> {
 

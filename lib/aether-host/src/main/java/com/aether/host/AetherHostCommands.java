@@ -50,7 +50,7 @@ final class AetherHostCommands {
                                                 plugin, StringArgumentType.getString(ctx, "target"), ctx.getSource()
                                         ))))
                         .build(),
-                "AetherLib V4 diagnostics, registry inspection, and reload"
+                "AetherLib diagnostics, registry inspection, and reload"
         ));
     }
 

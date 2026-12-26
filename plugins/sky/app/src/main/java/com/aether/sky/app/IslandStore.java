@@ -26,7 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import static com.aether.core.db.SqlSession.ParamBinder.NONE;
 
 final class IslandStore {
-    private static final String HEAD = "id,owner_uuid,name,grid_x,grid_z,size_chunks,blueprint,locked,version";
+    private static final String HEAD = "id,owner_uuid,name,grid_x,grid_z,size_chunks,blueprint,version";
     final SkySchema t;
     final GameModeProfile profile;
     final SpiralGrid grid;
@@ -62,13 +62,16 @@ final class IslandStore {
         s.forEachRow("SELECT b.island_id,b.player_uuid FROM " + t.bans + " b JOIN " + t.islands
                 + " i ON i.id=b.island_id WHERE i.game_mode=? AND i.status='ACTIVE'",
                 byMode, row -> directory.indexBan(UUID.fromString(row.getString(1)), UUID.fromString(row.getString(2))));
+        s.forEachRow("SELECT w.island_id,w.world_key,w.locked FROM " + t.worldAccess + " w JOIN " + t.islands
+                + " i ON i.id=w.island_id WHERE i.game_mode=? AND i.status='ACTIVE'",
+                byMode, row -> directory.indexWorldLock(UUID.fromString(row.getString(1)), row.getString(2), row.getInt(3) != 0));
     }
 
-    /** Loads all active islands for this mode in 6 streamed bulk queries instead of 6N per-island queries. */
+    /** Loads all active islands for this mode in 9 streamed bulk queries instead of 9N per-island queries. */
     Map<UUID, IslandData> loadAllActive(SqlSession s, int limit) {
         SqlSession.ParamBinder byMode = p -> p.setString(1, profile.id());
         Map<UUID, IslandData> map = new HashMap<>();
-        String headSql = "SELECT " + HEAD + ",status,spiral_index,game_mode,created_at,preset_id,visitor_bits,rule_bits,homes_blob FROM "
+        String headSql = "SELECT " + HEAD + ",status,spiral_index,game_mode,created_at,homes_blob FROM "
                 + t.islands + " WHERE game_mode=? AND status='ACTIVE'";
         s.forEachRow(headSql, byMode, row -> {
             if (map.size() >= limit) return;
@@ -82,7 +85,7 @@ final class IslandStore {
 
     private void loadAllChildren(SqlSession s, SqlSession.ParamBinder byMode, Map<UUID, IslandData> map) {
         String join = " JOIN " + t.islands + " i ON i.id=c.island_id WHERE i.game_mode=? AND i.status='ACTIVE'";
-        s.forEachRow("SELECT c.island_id,c.role_id,c.priority,c.override_bits,c.template_id FROM " + t.roles + " c" + join, byMode, r -> {
+        s.forEachRow("SELECT c.island_id,c.role_id,c.priority,c.override_bits FROM " + t.roles + " c" + join, byMode, r -> {
             var d = map.get(UUID.fromString(r.getString(1)));
             if (d != null) putRole(d, r, 2);
         });
@@ -102,11 +105,12 @@ final class IslandStore {
             var d = map.get(UUID.fromString(r.getString(1)));
             if (d != null) d.meta.put(r.getString(2), r.getString(3));
         });
+        IslandWorldStore.loadAll(s, t, byMode, map);
         map.values().forEach(IslandData::validate);
     }
 
     private static void putRole(IslandData d, SqlRow r, int c) {
-        d.roles.put(r.getString(c), new IslandData.Role(r.getInt(c + 1), decodeBits(r.getBytes(c + 2)), r.nullableString(c + 3)));
+        d.roles.put(r.getString(c), new IslandData.Role(r.getInt(c + 1), decodeBits(r.getBytes(c + 2))));
     }
 
     private static void putMember(IslandData d, SqlRow r, int c) {
@@ -120,15 +124,12 @@ final class IslandStore {
     private Island header(SqlRow row) {
         var area = new Island.Area(row.getInt(4), row.getInt(5), grid.spacing(), row.getInt(6), grid.maximum(), profile.grid().baseY());
         return new Island(UUID.fromString(row.getString(1)), UUID.fromString(row.getString(2)), row.getString(3),
-                area, row.getString(7), row.getInt(8) != 0, row.getLong(9));
+                area, row.getString(7), row.getLong(8));
     }
 
     private IslandData mapHeader(SqlRow row) {
-        var state = new IslandData(header(row), IslandStatus.valueOf(row.getString(10)), row.getLong(11), row.getString(12), row.getLong(13));
-        state.preset = row.getString(14);
-        state.visitors = decodeBits(row.getBytes(15));
-        state.rules = decodeBits(row.getBytes(16));
-        IslandBinary.homes(row.getBytes(17), state.homes);
+        var state = new IslandData(header(row), IslandStatus.valueOf(row.getString(9)), row.getLong(10), row.getString(11), row.getLong(12));
+        IslandBinary.homes(row.getBytes(13), state.homes);
         return state;
     }
 
@@ -137,7 +138,7 @@ final class IslandStore {
     }
 
     @Nullable IslandData load(SqlSession s, UUID id) {
-        String sql = "SELECT " + HEAD + ",status,spiral_index,game_mode,created_at,preset_id,visitor_bits,rule_bits,homes_blob FROM "
+        String sql = "SELECT " + HEAD + ",status,spiral_index,game_mode,created_at,homes_blob FROM "
                 + t.islands + " WHERE id=? AND game_mode=?";
         var data = s.queryOne(sql, p -> p.setString(1, id.toString()).setString(2, profile.id()), this::mapHeader);
         if (data != null) children(s, data);
@@ -146,22 +147,23 @@ final class IslandStore {
 
     private void children(SqlSession s, IslandData d) {
         SqlSession.ParamBinder bind = p -> p.setString(1, d.id.toString());
-        s.forEachRow("SELECT role_id,priority,override_bits,template_id FROM " + t.roles + " WHERE island_id=?", bind, r -> putRole(d, r, 1));
+        s.forEachRow("SELECT role_id,priority,override_bits FROM " + t.roles + " WHERE island_id=?", bind, r -> putRole(d, r, 1));
         s.forEachRow("SELECT player_uuid,role_id,override_bits FROM " + t.members + " WHERE island_id=?", bind, r -> putMember(d, r, 1));
         s.forEachRow("SELECT player_uuid,expires_at,until_logout,role_id FROM " + t.coops + " WHERE island_id=?", bind, r -> putCoop(d, r, 1));
         s.forEachRow("SELECT player_uuid FROM " + t.bans + " WHERE island_id=?", bind,
                 r -> d.bans.add(UUID.fromString(r.getString(1))));
         s.forEachRow("SELECT meta_key,meta_value FROM " + t.meta + " WHERE island_id=?", bind,
                 r -> d.meta.put(r.getString(1), r.getString(2)));
+        IslandWorldStore.loadOne(s, t, d);
         d.validate();
     }
 
     void insert(SqlSession s, IslandData d) {
         d.validate();
-        s.update("INSERT INTO " + t.islands + " (owner_uuid,name,size_chunks,blueprint,locked,status,version,preset_id,visitor_bits,"
-                + "rule_bits,homes_blob,id,game_mode,grid_x,grid_z,spiral_index,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                p -> fields(p, d, d.version).setString(13, d.mode).setInt(14, d.area.gridX())
-                        .setInt(15, d.area.gridZ()).setLong(16, d.slot).setLong(17, d.created));
+        s.update("INSERT INTO " + t.islands + " (owner_uuid,name,size_chunks,blueprint,status,version,"
+                + "homes_blob,id,game_mode,grid_x,grid_z,spiral_index,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                p -> fields(p, d, d.version).setString(9, d.mode).setInt(10, d.area.gridX())
+                        .setInt(11, d.area.gridZ()).setLong(12, d.slot).setLong(13, d.created));
         sync(s, new IslandData(d.view(), d.status, d.slot, d.mode, d.created), d);
     }
 
@@ -179,9 +181,9 @@ final class IslandStore {
         d.validate();
         if (d.version != previous.version || !previous.id.equals(d.id)) throw new IllegalStateException("Stale island");
         long nextVersion = previous.version + 1;
-        int written = s.update("UPDATE " + t.islands + " SET owner_uuid=?,name=?,size_chunks=?,blueprint=?,locked=?,status=?,"
-                + "version=?,preset_id=?,visitor_bits=?,rule_bits=?,homes_blob=? WHERE id=? AND version=?",
-                p -> fields(p, d, nextVersion).setLong(13, previous.version));
+        int written = s.update("UPDATE " + t.islands + " SET owner_uuid=?,name=?,size_chunks=?,blueprint=?,status=?,"
+                + "version=?,homes_blob=? WHERE id=? AND version=?",
+                p -> fields(p, d, nextVersion).setLong(9, previous.version));
         if (written != 1) throw new SkyProblem("errors.stale");
         d.version = nextVersion;
         sync(s, previous, d);
@@ -189,17 +191,15 @@ final class IslandStore {
 
     private static SqlParams fields(SqlParams p, IslandData d, long version) {
         return p.setString(1, d.owner.toString()).setString(2, d.name).setInt(3, d.area.sizeChunks()).setString(4, d.blueprint)
-                .setInt(5, d.locked ? 1 : 0).setString(6, d.status.name()).setLong(7, version).setString(8, d.preset)
-                .setBytes(9, d.visitors.encode()).setBytes(10, d.rules.encode()).setBytes(11, IslandBinary.homes(d.homes)).setString(12, d.id.toString());
+                .setString(5, d.status.name()).setLong(6, version).setBytes(7, IslandBinary.homes(d.homes)).setString(8, d.id.toString());
     }
 
     private void sync(SqlSession s, IslandData old, IslandData d) {
         String id = d.id.toString();
         diffBatch(s, id, t.roles, "role_id", old.roles, d.roles,
-                "INSERT INTO " + t.roles + "(island_id,role_id,priority,override_bits,template_id,binding_mode) VALUES(?,?,?,?,?,?)",
+                "INSERT INTO " + t.roles + "(island_id,role_id,priority,override_bits) VALUES(?,?,?,?)",
                 (p, e) -> p.setString(1, id).setString(2, e.getKey()).setInt(3, e.getValue().priority())
-                        .setBytes(4, e.getValue().bits().encode()).setString(5, e.getValue().template())
-                        .setString(6, e.getValue().template() == null ? "SNAPSHOT" : "LINKED"));
+                        .setBytes(4, e.getValue().bits().encode()));
         if (old.status.locksMembers() != d.status.locksMembers()) {
             String lock = d.status.locksMembers() ? "player_uuid" : "NULL";
             s.update("UPDATE " + t.members + " SET active_member_lock=" + lock + " WHERE island_id=?", p -> p.setString(1, id));
@@ -217,6 +217,7 @@ final class IslandStore {
                 "INSERT INTO " + t.meta + "(island_id,meta_key,meta_value) VALUES(?,?,?)",
                 (p, e) -> p.setString(1, id).setString(2, e.getKey()).setString(3, e.getValue()));
         syncBans(s, id, old.bans, d.bans);
+        IslandWorldStore.sync(s, t, old, d);
     }
 
     private void syncBans(SqlSession s, String id, java.util.Set<UUID> oldBans, java.util.Set<UUID> nextBans) {
@@ -259,7 +260,8 @@ final class IslandStore {
                         .setString(3, actor == null ? null : actor.toString()).setString(4, action).setString(5, detail).setLong(6, System.currentTimeMillis()));
     }
 
-    UUID reserve(SqlSession s, UUID owner, String name, String blueprint, IslandPermissions permissions) {
+    UUID reserve(SqlSession s, UUID owner, String name, String blueprint, IslandPermissions permissions, List<String> worldKeys) {
+        if (worldKeys.isEmpty()) throw new IllegalArgumentException("Managed world keys must not be empty");
         String mode = profile.id();
         Long next = s.queryOne("SELECT next_spiral_index FROM " + t.grid + " WHERE game_mode=?" + t.rowLock(),
                 p -> p.setString(1, mode), r -> r.getLong(1));
@@ -276,9 +278,9 @@ final class IslandStore {
         long cell = grid.slot(index);
         var cfg = profile.grid();
         var area = new Island.Area(PackedPos.chunkX(cell), PackedPos.chunkZ(cell), cfg.spacing(), cfg.initial(), cfg.maximum(), cfg.baseY());
-        var view = new Island(UUID.randomUUID(), owner, name, area, blueprint, true, 0);
+        var view = new Island(UUID.randomUUID(), owner, name, area, blueprint, 0);
         var d = new IslandData(view, IslandStatus.CREATING, index, mode, System.currentTimeMillis());
-        permissions.initialize(d);
+        permissions.initialize(d, worldKeys);
         insert(s, d);
         return d.id;
     }

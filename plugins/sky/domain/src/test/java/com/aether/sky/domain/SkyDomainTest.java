@@ -35,16 +35,26 @@ final class SkyDomainTest {
         var empty = TriStateBitSet.EMPTY;
         var template = empty.with(31, ALLOW).with(32, DENY).with(64, ALLOW);
         var role = empty.with(32, ALLOW);
-        assertTrue(TriStateBitSet.allows(32, 31, empty, role, template));
-        assertFalse(TriStateBitSet.allows(32, 31, role, empty.with(31, DENY), template));
-        assertFalse(TriStateBitSet.allows(32, 31, empty.with(32, DENY), role, template));
+        assertTrue(TriStateBitSet.allows(
+                TriStateBitSet.resolve(32, empty, empty, role, template, empty),
+                TriStateBitSet.resolve(31, empty, empty, role, template, empty)));
+        assertFalse(TriStateBitSet.allows(
+                TriStateBitSet.resolve(32, empty, role, empty.with(31, DENY), template, empty),
+                TriStateBitSet.resolve(31, empty, role, empty.with(31, DENY), template, empty)));
+        assertFalse(TriStateBitSet.allows(
+                TriStateBitSet.resolve(32, empty, empty.with(32, DENY), role, template, empty),
+                TriStateBitSet.resolve(31, empty, empty.with(32, DENY), role, template, empty)));
+        // Server forced layer overrides personal, role, template, and defaults
+        assertEquals(DENY, TriStateBitSet.resolve(32, empty.with(32, DENY), empty.with(32, ALLOW), role, template, empty.with(32, ALLOW)));
+        assertEquals(ALLOW, TriStateBitSet.resolve(32, empty, empty, empty, empty, empty.with(32, ALLOW)));
         assertEquals(template, TriStateBitSet.decode(template.encode()));
         assertEquals(template.hashCode(), TriStateBitSet.decode(template.encode()).hashCode());
         assertEquals(empty, template.with(31, INHERIT).with(32, INHERIT).with(64, INHERIT));
         assertEquals(0, empty.with(200, ALLOW).with(200, INHERIT).encode().length);
         assertThrows(IllegalArgumentException.class, () -> TriStateBitSet.decode(new byte[]{0, 0, 0, 0, 0, 0, 0, 3}));
         assertThrows(IllegalArgumentException.class, () -> empty.value(-1));
-        assertTrue(TriStateBitSet.allows(5, TriStateBitSet.NO_PARENT, empty.with(5, ALLOW), empty, empty));
+        assertTrue(TriStateBitSet.allows(
+                TriStateBitSet.resolve(5, empty, empty.with(5, ALLOW), empty, empty, empty), INHERIT));
         assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 100, 5));
         assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 1, 100));
         assertEquals(RoleLadder.Violation.PRIORITY, RoleLadder.checkCustom(1000));

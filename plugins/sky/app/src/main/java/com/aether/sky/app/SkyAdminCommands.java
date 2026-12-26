@@ -47,7 +47,15 @@ final class SkyAdminCommands {
         cmd.admin("info", this::info, this::onlineNames);
         cmd.admin("tp", this::tp, this::onlineNames);
         cmd.admin("size", this::size, this::onlineNames);
-        cmd.admin("why", this::why, sender -> new ArrayList<>(sky.flags.keys()));
+        cmd.admin("why", this::why, this::whySuggestions);
+    }
+
+    private List<String> whySuggestions(CommandSender sender) {
+        List<String> out = new ArrayList<>(onlineNames(sender));
+        for (String key : sky.flags.keys()) {
+            if (!"environment".equals(key)) out.add(key);
+        }
+        return out;
     }
 
     String status(CommandSender sender) {
@@ -207,9 +215,18 @@ final class SkyAdminCommands {
             sender.sendMessage(Component.text(sky.text(p, "admin-info",
                     island.name(), island.id(), sky.team.playerName(island.owner()), island.blueprint(),
                     a.sizeChunks(), sky.members(island.id()).size(),
-                    sky.text(p, island.locked() ? "menus.private" : "menus.public"),
+                    worldAccessSummary(p, island.id()),
                     a.centerX(), a.centerZ()), NamedTextColor.AQUA));
         }, sky.plugin.scheduler().replies(sender));
+    }
+
+    private String worldAccessSummary(@org.jspecify.annotations.Nullable Player viewer, UUID islandId) {
+        List<String> parts = new ArrayList<>();
+        for (String worldKey : sky.skyWorlds.keys()) {
+            String state = sky.text(viewer, sky.locked(islandId, worldKey) ? "menus.private" : "menus.public");
+            parts.add(sky.skyWorlds.label(viewer, worldKey) + "=" + state);
+        }
+        return String.join(", ", parts);
     }
 
     private void tp(CommandSender sender, String arg) {
@@ -272,29 +289,53 @@ final class SkyAdminCommands {
     private void evaluateWhy(Player viewer, Player subject, String key) {
         Island at = sky.at(viewer.getLocation());
         if (at == null) throw new SkyProblem("errors.stand");
-        var data = sky.repo.cached(at.id());
-        if (data == null) throw new SkyProblem("loading");
+        String worldKey = sky.skyWorlds.canonicalKey(viewer.getWorld());
+        if (worldKey == null) throw new SkyProblem("errors.world");
         sky.flags.id(key);
         if ("environment".equals(key)) throw new SkyProblem("errors.invalid");
-        UUID actor = subject.getUniqueId();
-        boolean frozen = sky.lifecycle.frozen.contains(at.id());
-        boolean allowed = !frozen && sky.flags.allowed(data, actor, key);
-        boolean bypass = !frozen && !allowed && sky.gate.physical(key) && sky.gate.bypass(subject, data, key);
-        String reason = frozen ? sky.text(viewer, "access.frozen")
-                : bypass ? sky.text(viewer, "access.bypass") : diagnoseReason(viewer, subject, data, key);
-        allowed |= bypass;
-        viewer.sendMessage(sky.text(viewer, "access.diagnosis", sky.roleName(viewer, data.role(actor)),
-                PermissionActions.Scope.label(sky, viewer, key), sky.text(viewer, allowed ? "yes" : "no"), reason, at.id()));
+        IslandData cached = sky.repo.cached(at.id());
+        if (cached != null) {
+            renderWhy(viewer, subject, at, cached, worldKey, key);
+            return;
+        }
+        sky.repo.load(at.id()).whenCompleteAsync((loaded, ex) -> {
+            if (ex != null) reportFailure(viewer, ex);
+            else renderWhy(viewer, subject, at, loaded, worldKey, key);
+        }, sky.plugin.scheduler().replies(viewer));
     }
 
-    private String diagnoseReason(Player viewer, Player subject, IslandData data, String key) {
+    private void renderWhy(Player viewer, Player subject, Island at, IslandData data, String worldKey, String key) {
         UUID actor = subject.getUniqueId();
-        if (!data.mayEnter(actor)) return sky.text(viewer, data.bans.contains(actor) ? "access.banned" : "access.from-lock");
-        if (sky.flags.environment(key)) return sky.text(viewer, "access.from-rule");
+        boolean frozen = sky.lifecycle.frozen.contains(at.id());
+        boolean worldScoped = sky.flags.isWorldScoped(key);
+        boolean allowed = !frozen && sky.flags.allowed(data, worldScoped ? worldKey : null, actor, key);
+        boolean bypass = !frozen && !allowed && worldScoped && sky.gate.bypass(subject, data, worldKey, key);
+        String reason = frozen ? sky.text(viewer, "access.frozen")
+                : bypass ? sky.text(viewer, "access.bypass") : diagnoseReason(viewer, subject, data, worldKey, key);
+        allowed |= bypass;
+        viewer.sendMessage(sky.text(viewer, "access.diagnosis",
+                sky.roleName(viewer, data.role(actor)),
+                sky.flagLabel(viewer, key),
+                sky.text(viewer, allowed ? "yes" : "no"),
+                reason,
+                sky.skyWorlds.label(viewer, worldKey),
+                at.id()));
+    }
+
+    private String diagnoseReason(Player viewer, Player subject, IslandData data, String worldKey, String key) {
+        UUID actor = subject.getUniqueId();
+        if (sky.flags.isServerDenied(worldKey, key)) return sky.text(viewer, "access.from-server");
+        if (!data.mayEnter(worldKey, actor, sky.flags)) {
+            return sky.text(viewer, data.bans.contains(actor) ? "access.banned" : "access.from-lock");
+        }
+        if (sky.flags.environment(key)) {
+            var scope = PermissionScope.of(sky.flags, data, worldKey, "rule");
+            return scope.origin(sky, viewer, scope.explain(key));
+        }
         if (!data.members.containsKey(actor) && sky.flags.restricted(key)) return sky.text(viewer, "access.formal");
         if (data.owner.equals(actor)) return sky.roleName(viewer, "owner");
         String target = data.members.containsKey(actor) ? actor.toString() : data.role(actor);
-        var scope = PermissionActions.Scope.of(sky.flags, data, target);
+        var scope = PermissionScope.of(sky.flags, data, worldKey, target);
         return scope.origin(sky, viewer, scope.explain(key));
     }
 

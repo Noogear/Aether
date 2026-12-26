@@ -1,0 +1,89 @@
+# AetherSky 保护动作与方块/实体/自定义内容权限映射（支持 /asky reload 热重载）
+# 编译期自动打平为 O(1) 原生数组与自定义前缀表，热路径零分配。
+# 目标语法（按列表顺序先匹配生效）：
+#   - 原版材质 / 实体：SPAWNER、minecraft:beacon、VILLAGER
+#   - 原版/数据包标签：#minecraft:doors、#minecraft:shulker_boxes
+#   - 材质通配符：*_SIGN、*CHEST、*_SPAWN_EGG
+#   - 自定义方块 / 物品（对接 AetherLib BlockRegistry / ItemRegistry）：
+#       block:craftengine:my_machine、block:craftengine:machine_*
+#       item:craftengine:wrench、item:craftengine:tool_*
+#   - 语义实体类：@villager、@vehicle、@hanging
+
+defaults:
+  break: break
+  place: place
+  interact-block: interact
+  physical: button
+  interact-entity: interact
+  damage-entity: damage_entity
+  open-container: container
+  custom-block-place: [place, custom]
+  custom-block-break: [break, custom]
+  custom-block-interact: custom
+  furniture-place: [place, furniture]
+  furniture-break: [break, furniture]
+  furniture-interact: furniture
+
+break:
+  - targets: [SPAWNER, TRIAL_SPAWNER]
+    permission: spawner
+  - targets: [BEACON]
+    permission: beacon
+  - targets: [HOPPER]
+    permission: hopper
+
+place: []
+
+interact-block:
+  - targets: [DRAGON_EGG]
+    permission: dragon_egg
+  - targets: ["*_SIGN"]
+    permission: sign
+  - targets: ["*_BUTTON", "*_PRESSURE_PLATE", LEVER]
+    permission: button
+  - targets: [REPEATER, COMPARATOR, REDSTONE_WIRE, DAYLIGHT_DETECTOR]
+    permission: redstone
+  - targets:
+      - "*SHULKER_BOX"
+      - "*CHEST"
+      - "*FURNACE"
+      - BARREL
+      - HOPPER
+      - DISPENSER
+      - DROPPER
+      - SMOKER
+      - BREWING_STAND
+      - CRAFTER
+      - CHISELED_BOOKSHELF
+      - DECORATED_POT
+      - LECTERN
+      - JUKEBOX
+      - "*CAMPFIRE"
+    permission: container
+  - targets: ["*_DOOR", "*_TRAPDOOR", "*_FENCE_GATE"]
+    permission: door
+
+physical:
+  - targets: [FARMLAND, TURTLE_EGG]
+    permission: farmland
+    rule: trample
+
+use-item:
+  - targets: ["*_SPAWN_EGG"]
+    permission: egg
+  - targets: [LEAD]
+    permission: leash
+
+interact-entity:
+  - targets: ["@villager"]
+    permission: trade
+  - targets: ["@vehicle"]
+    permission: vehicle
+
+damage-entity:
+  - targets: ["@hanging"]
+    permission: entity_break
+
+open-container:
+  - targets: ["@villager"]
+    permission: trade

@@ -4,6 +4,7 @@ import com.aether.core.db.SqlSession;
 import com.aether.core.registry.AetherRegistry;
 import com.aether.sky.api.SkyService.ResetChange;
 import com.aether.engine.ui.hud.HudArbitrator;
+import com.aether.gameplay.teleport.SafeTeleportService;
 import com.aether.sky.api.GameModeProfile.Blueprint;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 final class SkyLifecycle {
@@ -49,7 +51,7 @@ final class SkyLifecycle {
             hudProgress(player, "progress-paste");
             return sky.payments.purchase(actor, null, blueprint.priceMinor(), blueprint.currency(), "create", delivered ->
                     sky.db().writeAsync(s -> {
-                        UUID id = sky.repo.store.reserve(s, actor, name, blueprint.id(), sky.flags);
+                        UUID id = sky.repo.store.reserve(s, actor, name, blueprint.id(), sky.flags, sky.skyWorlds.keys());
                         return sky.repo.required(s, id);
                     }).thenCompose(data -> sky.repo.locked(data.id, () -> activate(data, blueprint, Kind.CREATE, delivered)
                             .exceptionallyCompose(error -> abandon(data).thenCompose(v -> CompletableFuture.failedFuture(error))))))
@@ -270,26 +272,59 @@ final class SkyLifecycle {
                         .thenRun(() -> sky.plugin.getSLF4JLogger().error("Quarantined island {} after recovery failure", id, ex)));
     }
 
+    CompletableFuture<Boolean> travel(
+            Player player, IslandData data, Location target, boolean warmup, BooleanSupplier eligible
+    ) {
+        UUID actor = player.getUniqueId();
+        boolean bypass = player.hasPermission("aethersky.bypass");
+        String targetWorldKey = sky.skyWorlds.canonicalKey(target.getWorld());
+        if (targetWorldKey == null) throw new SkyProblem("errors.world");
+        if (!bypass && !sky.enter(data, targetWorldKey, actor)) throw new SkyProblem("errors.locked");
+        var options = warmup ? new SafeTeleportService.Options(16, sky.config.warmupTicks(), sky.config.teleport().platform())
+                : SafeTeleportService.Options.IMMEDIATE;
+        return sky.teleports.teleport(player, target, options, pos -> {
+            var latest = sky.repo.cached(data.id);
+            if (latest == null || frozen.contains(data.id)) throw new SkyProblem("errors.stale");
+            String posKey = sky.skyWorlds.canonicalKey(pos.getWorld());
+            if (posKey == null) return false;
+            if (!player.hasPermission("aethersky.bypass") && !sky.enter(latest, posKey, actor)) {
+                throw new SkyProblem("errors.locked");
+            }
+            return data.area.contains(pos.getBlockX(), pos.getBlockZ()) && eligible.getAsBoolean();
+        });
+    }
+
     CompletableFuture<Boolean> home(Player player, IslandData data, String name, boolean warmup) {
         UUID actor = player.getUniqueId();
-        if (data.members.containsKey(actor) && !sky.flags.allowed(data, actor, "home")) throw new SkyProblem("errors.return");
         String key = name.isBlank() ? data.meta.getOrDefault("primary", "main") : name;
         var home = data.homes.get(key);
         if (home == null) throw new SkyProblem("errors.unknown-home", key);
         Location target = home.location(sky);
-        return sky.travel(player, data, target, warmup, () -> true);
+        String targetWorldKey = sky.skyWorlds.canonicalKey(target.getWorld());
+        if (targetWorldKey == null) throw new SkyProblem("errors.world");
+        if (data.members.containsKey(actor) && !player.hasPermission("aethersky.bypass")
+                && !sky.flags.allowed(data, targetWorldKey, actor, "home")) {
+            throw new SkyProblem("errors.return");
+        }
+        return travel(player, data, target, warmup, () -> true);
     }
 
     CompletableFuture<Boolean> dimension(Player player, Island island, World.Environment env) {
         World world = sky.world(env);
+        String fromKey = sky.skyWorlds.canonicalKey(player.getWorld());
+        String toKey = sky.skyWorlds.canonicalKey(world);
+        if (fromKey == null || toKey == null) return CompletableFuture.failedFuture(new SkyProblem("errors.world"));
+        UUID actor = player.getUniqueId();
+        boolean bypass = player.hasPermission("aethersky.bypass");
         return sky.repo.locked(island.id(), () -> sky.repo.load(island.id()).thenCompose(old -> {
-            if (!sky.flags.allowed(old, player.getUniqueId(), "portal")) throw new SkyProblem("errors.portal");
+            if (!bypass && !sky.flags.allowed(old, fromKey, actor, "portal")) throw new SkyProblem("errors.portal");
+            if (!bypass && !sky.enter(old, toKey, actor)) throw new SkyProblem("errors.locked");
             if (old.meta.getOrDefault("dimensions", "").contains("|" + env.name() + "|")) {
                 return CompletableFuture.completedFuture(old);
             }
             IslandData next = old.copy();
             return sky.blueprints.paste(next, world)
-                    .thenCompose(v -> sky.repo.save(old, next, player.getUniqueId(), Kind.PORTAL));
-        })).thenCompose(data -> sky.travel(player, data, SkyBlueprints.anchor(data.view(), world), false, () -> true));
+                    .thenCompose(v -> sky.repo.save(old, next, actor, Kind.PORTAL));
+        })).thenCompose(data -> travel(player, data, SkyBlueprints.anchor(data.view(), world), false, () -> true));
     }
 }

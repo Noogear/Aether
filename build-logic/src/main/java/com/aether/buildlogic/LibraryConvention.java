@@ -5,7 +5,7 @@ import org.gradle.api.Project;
 import org.gradle.api.plugins.JavaPluginExtension;
 
 /**
- * Aether V3 library convention: Java 25 strict compilation, Javadoc validation, and sources JAR.
+ * Aether library convention: Java 25 strict compilation, Javadoc validation, and sources JAR.
  */
 public final class LibraryConvention implements Plugin<Project> {
 

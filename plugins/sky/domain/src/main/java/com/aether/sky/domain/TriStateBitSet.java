@@ -45,26 +45,23 @@ public final class TriStateBitSet {
 
     @HotPath
     @ZeroAlloc
-    public static boolean allows(int id, int parent, TriStateBitSet member, TriStateBitSet role, TriStateBitSet template) {
-        if (parent == NO_PARENT) return resolve(id, member, role, template) == Value.ALLOW;
-        Value group = resolve(parent, member, role, template);
-        if (group == Value.DENY) return false;
-        return allows(resolve(id, member, role, template), group);
-    }
-
-    @HotPath
-    @ZeroAlloc
     public static boolean allows(Value child, Value group) {
         return group != Value.DENY && (child == Value.ALLOW || child == Value.INHERIT && group == Value.ALLOW);
     }
 
-    /** Selects the first explicit flag, from personal overrides through the role and linked template. */
+    /** Selects the first explicit flag from server forced overrides down to server defaults. */
     @HotPath
     @ZeroAlloc
-    public static Value resolve(int id, TriStateBitSet member, TriStateBitSet role, TriStateBitSet template) {
-        Value value = member.value(id);
+    public static Value resolve(
+            int id, TriStateBitSet forced, TriStateBitSet member,
+            TriStateBitSet role, TriStateBitSet template, TriStateBitSet defaults
+    ) {
+        Value value = forced.value(id);
+        if (value != Value.INHERIT) return value;
+        value = member.value(id);
         if (value == Value.INHERIT) value = role.value(id);
-        return value == Value.INHERIT ? template.value(id) : value;
+        if (value == Value.INHERIT) value = template.value(id);
+        return value == Value.INHERIT ? defaults.value(id) : value;
     }
 
     public byte[] encode() {

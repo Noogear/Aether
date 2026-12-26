@@ -16,7 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
 /**
- * Unified declarative base plugin for AetherHost and every V4 thin business plugin (ARCH-05).
+ * Unified declarative base plugin for AetherHost and every thin business plugin (ARCH-05).
  * Eliminates raw {@code JavaPlugin} boilerplate and mutable static singletons.
  */
 public abstract class AetherPlugin extends JavaPlugin {

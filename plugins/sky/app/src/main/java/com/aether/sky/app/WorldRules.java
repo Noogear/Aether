@@ -1,7 +1,6 @@
 package com.aether.sky.app;
 
 import com.aether.core.spatial.PackedPos;
-import com.aether.engine.item.InventoryOps;
 import com.aether.sky.api.Island;
 import com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent;
 import org.bukkit.Location;
@@ -13,7 +12,6 @@ import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.ExperienceOrb;
-import org.bukkit.entity.Hanging;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -43,7 +41,6 @@ import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntitySpawnEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.entity.PotionSplashEvent;
-import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.world.PortalCreateEvent;
 import org.bukkit.event.world.StructureGrowEvent;
 import org.bukkit.potion.PotionEffect;
@@ -66,68 +63,6 @@ final class WorldRules implements Listener {
     WorldRules(SkyRuntime sky) {
         this.sky = sky;
         gate = sky.gate;
-    }
-
-    /** Optional hopper listener registered only when cross-island hoppers protection is enabled. */
-    static final class HopperGuard implements Listener {
-        private final SkyRuntime sky;
-        private final ProtectionGate gate;
-
-        HopperGuard(SkyRuntime sky) {
-            this.sky = sky;
-            gate = sky.gate;
-        }
-
-        @EventHandler(ignoreCancelled = true)
-        public void hopper(InventoryMoveItemEvent e) {
-            var src = e.getSource();
-            var dst = e.getDestination();
-            if (InventoryOps.isSameChunk(src, dst)) return;
-            HopperState state = new HopperState();
-            if (!InventoryOps.forEachPosition(src, state::visitSource)) return;
-            if (state.bad) {
-                e.setCancelled(true);
-                return;
-            }
-            InventoryOps.forEachPosition(dst, state::visitDest);
-            if (state.hasDst && state.bad) e.setCancelled(true);
-        }
-
-        private final class HopperState {
-            @Nullable World srcWorld;
-            @Nullable Island island;
-            boolean srcManaged;
-            boolean hasDst;
-            boolean bad;
-
-            void visitSource(World w, int x, int z) {
-                if (bad) return;
-                if (srcWorld == null) {
-                    srcWorld = w;
-                    srcManaged = sky.skyWorlds.managed(w);
-                    if (srcManaged) {
-                        island = gate.active(x, z);
-                        if (island == null) bad = true;
-                    }
-                } else if (srcManaged && !insideSource(w, x, z)) {
-                    bad = true;
-                }
-            }
-
-            void visitDest(World w, int x, int z) {
-                hasDst = true;
-                if (bad) return;
-                if (!srcManaged) {
-                    if (sky.skyWorlds.managed(w)) bad = true;
-                } else if (!insideSource(w, x, z)) {
-                    bad = true;
-                }
-            }
-
-            private boolean insideSource(World w, int x, int z) {
-                return w == srcWorld && island != null && island.area().contains(x, z);
-            }
-        }
     }
 
     static @Nullable Player player(@Nullable Entity entity) {
@@ -159,7 +94,7 @@ final class WorldRules implements Listener {
         Block from = event.getBlock();
         if (!sky.skyWorlds.managed(from.getWorld())) return;
         Island island = origin(from);
-        if (island == null || !gate.rule(island, sky.flags.fluidFlag)
+        if (island == null || !gate.rule(from.getWorld(), island, sky.flags.fluidFlag)
                 || !markSameOrContained(island, from, event.getToBlock())) event.setCancelled(true);
     }
 
@@ -241,7 +176,7 @@ final class WorldRules implements Listener {
         Island island = origin(piston);
         int dx = face.getModX(), dz = face.getModZ();
         long[] last = {Long.MIN_VALUE};
-        if (island == null || !gate.rule(island, sky.flags.pistonsFlag)
+        if (island == null || !gate.rule(w, island, sky.flags.pistonsFlag)
                 || !markDedup(island, w, piston.getX() + dx, piston.getZ() + dz, last)) return false;
         for (Block block : moved) {
             int bx = block.getX(), bz = block.getZ();
@@ -262,7 +197,7 @@ final class WorldRules implements Listener {
         World w = block.getWorld();
         if (!sky.skyWorlds.managed(w)) return true;
         Island island = origin(block);
-        return island != null && gate.rule(island, flag) && mark(island, w, block.getX(), block.getZ());
+        return island != null && gate.rule(w, island, flag) && mark(island, w, block.getX(), block.getZ());
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -285,7 +220,7 @@ final class WorldRules implements Listener {
     private void explosion(@Nullable World w, int ox, int oz, List<Block> blocks) {
         if (w == null || !sky.skyWorlds.managed(w)) return;
         Island island = gate.active(ox, oz);
-        if (island == null || !gate.rule(island, sky.flags.explosionFlag)) {
+        if (island == null || !gate.rule(w, island, sky.flags.explosionFlag)) {
             blocks.clear();
             return;
         }
@@ -319,7 +254,7 @@ final class WorldRules implements Listener {
         World w = loc.getWorld();
         if (w == null || !sky.skyWorlds.managed(w)) return;
         Island island = gate.active(loc.getBlockX(), loc.getBlockZ());
-        if (island == null || !gate.rule(island, sky.flags.spawnFlag)) {
+        if (island == null || !gate.rule(w, island, sky.flags.spawnFlag)) {
             e.setCancelled(true);
             e.setShouldAbortSpawn(true);
         }
@@ -342,7 +277,7 @@ final class WorldRules implements Listener {
     private boolean allowEntitySpawn(EntitySpawnEvent e, Entity ent, @Nullable Island island) {
         if (island == null || ent instanceof EnderDragon) return false;
         if (e instanceof CreatureSpawnEvent cs && NATURAL_SPAWNS.contains(cs.getSpawnReason())) {
-            return gate.rule(island, sky.flags.spawnFlag);
+            return gate.rule(ent.getWorld(), island, sky.flags.spawnFlag);
         }
         return true;
     }
@@ -357,15 +292,16 @@ final class WorldRules implements Listener {
         World w = block.getWorld();
         if (!sky.skyWorlds.managed(w)) return;
         Material type = block.getType();
-        boolean farmland = type == Material.FARMLAND || type == Material.TURTLE_EGG;
-        if (farmland && !gate.rule(w, block.getX(), block.getZ(), sky.flags.trampleFlag)) {
+        String physRule = sky.classifier.physicalRule(type);
+        if (physRule != null && !gate.rule(w, block.getX(), block.getZ(), sky.flags.flag(physRule))) {
             e.setCancelled(true);
             return;
         }
         Player actor = player(e.getEntity());
         if (actor != null) {
-            String key = farmland ? "farmland" : ProtectionGate.breakKey(type);
-            if (!gate.allow(actor, w, block.getX(), block.getZ(), key, true)) e.setCancelled(true);
+            var pair = physRule != null ? sky.classifier.classifyPhysical(block, gate.blocks)
+                    : sky.classifier.classifyBreak(block, gate.blocks);
+            if (!gate.allow(actor, w, block.getX(), block.getZ(), pair, true)) e.setCancelled(true);
         } else if (!natural(block, sky.flags.mobGriefFlag)) e.setCancelled(true);
     }
 
@@ -380,7 +316,7 @@ final class WorldRules implements Listener {
         if (!blast && victim == null && actor == null) return;
         int tx = NumberConversions.floor(target.getX()), tz = NumberConversions.floor(target.getZ());
         Island island = gate.active(tx, tz);
-        if (isBlockedDamage(blast, victim, island)) {
+        if (isBlockedDamage(blast, victim, w, island)) {
             e.setCancelled(true);
             return;
         }
@@ -398,20 +334,22 @@ final class WorldRules implements Listener {
         return actor == null || actor.equals(target) ? null : actor;
     }
 
-    private boolean isBlockedDamage(boolean blast, @Nullable Player victim, @Nullable Island island) {
-        if (blast && (island == null || !gate.rule(island, sky.flags.explosionDamageFlag))) return true;
-        return victim != null && island != null && protectedVisitor(victim, island, sky.flags.visitorSafeFlag);
+    private boolean isBlockedDamage(boolean blast, @Nullable Player victim, World w, @Nullable Island island) {
+        if (blast && (island == null || !gate.rule(w, island, sky.flags.explosionDamageFlag))) return true;
+        return victim != null && island != null && protectedVisitor(victim, w, island, sky.flags.visitorSafeFlag);
     }
 
     private boolean allowAttack(Player actor, @Nullable Player victim, Entity target, World w, int tx, int tz) {
         if (victim != null) return gate.pvp(actor, target);
-        String key = target instanceof Hanging ? "entity_break" : "damage_entity";
-        return gate.allow(actor, w, tx, tz, key, false);
+        return gate.allow(actor, w, tx, tz, sky.classifier.classifyDamageEntity(target), false);
     }
 
-    private boolean protectedVisitor(Player p, Island island, IslandPermissions.@Nullable Flag flag) {
+    private boolean protectedVisitor(Player p, World w, Island island, IslandPermissions.@Nullable Flag flag) {
+        String worldKey = sky.skyWorlds.canonicalKey(w);
+        if (worldKey == null) return false;
         IslandData data = sky.repo.cached(island.id());
-        return data == null || (!data.members.containsKey(p.getUniqueId()) && !data.coop(p.getUniqueId()) && sky.flags.rule(data, flag));
+        return data == null || (!data.members.containsKey(p.getUniqueId()) && !data.coop(p.getUniqueId())
+                && sky.flags.rule(data, worldKey, flag));
     }
 
     @EventHandler
@@ -419,7 +357,7 @@ final class WorldRules implements Listener {
         Player p = e.getPlayer();
         if (!sky.skyWorlds.managed(p.getWorld())) return;
         Island island = gate.active(NumberConversions.floor(p.getX()), NumberConversions.floor(p.getZ()));
-        if (island == null || !protectedVisitor(p, island, sky.flags.visitorKeepFlag)) return;
+        if (island == null || !protectedVisitor(p, p.getWorld(), island, sky.flags.visitorKeepFlag)) return;
         e.setKeepInventory(true);
         e.setKeepLevel(true);
         e.getDrops().clear();
@@ -435,7 +373,7 @@ final class WorldRules implements Listener {
             if (target.equals(actor)) continue;
             boolean allowed = target instanceof Player ? gate.pvp(actor, target)
                     : gate.allow(actor, target.getWorld(), NumberConversions.floor(target.getX()),
-                            NumberConversions.floor(target.getZ()), "damage_entity", false);
+                            NumberConversions.floor(target.getZ()), sky.classifier.classifyDamageEntity(target), false);
             if (!allowed) e.setIntensity(target, 0);
         }
     }
@@ -449,7 +387,7 @@ final class WorldRules implements Listener {
         e.getAffectedEntities().removeIf(entity -> !entity.equals(actor)
                 && (entity instanceof Player ? !gate.pvp(actor, entity)
                 : !gate.allow(actor, entity.getWorld(), NumberConversions.floor(entity.getX()),
-                        NumberConversions.floor(entity.getZ()), "damage_entity", false)));
+                        NumberConversions.floor(entity.getZ()), sky.classifier.classifyDamageEntity(entity), false)));
     }
 
     private static boolean harmful(Collection<PotionEffect> effects) {

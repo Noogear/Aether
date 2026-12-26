@@ -2,6 +2,8 @@ package com.aether.sky.app.i18n;
 
 import com.aether.core.config.YamlSync;
 import com.aether.core.kernel.ComponentContext;
+import com.aether.core.kernel.Reloadable;
+import com.aether.core.kernel.StageId;
 import com.aether.engine.text.MessageCatalog;
 import com.aether.engine.text.SafeMiniMessage;
 import net.kyori.adventure.text.Component;
@@ -12,6 +14,7 @@ import org.bukkit.plugin.Plugin;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -20,27 +23,37 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
-/** Reloadable per-locale {@link MessageCatalog} wrapper backed by a single consolidated {@code messages.yml}. */
-public final class SkyMessages {
+/** Reloadable per-locale {@link MessageCatalog} bundle supporting dynamic locale discovery on reload. */
+public final class SkyMessages implements Reloadable {
     private static final List<String> DEFAULT_LOCALES = List.of("zh_cn", "en_us");
-    private final Map<String, MessageCatalog> catalogs = new LinkedHashMap<>();
-    private final Set<String> locales = new LinkedHashSet<>();
+
+    private final Plugin plugin;
     private final Supplier<String> defaultLocale;
+    private volatile Map<String, MessageCatalog> catalogs;
+    private volatile BiFunction<String, String, String> flagLabelResolver = (locale, key) -> key;
 
     public SkyMessages(Plugin plugin, ComponentContext context, Supplier<String> defaultLocale) {
+        this.plugin = plugin;
         this.defaultLocale = defaultLocale;
-        locales.addAll(discoverLocales(plugin));
-        for (String locale : locales) {
-            String file = "lang/" + locale + "/messages.yml";
-            MessageCatalog catalog = MessageCatalog.builder("sky-" + locale, plugin.getDataPath().resolve(file))
-                    .defaultResource(() -> plugin.getResource(file))
-                    .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                    .build();
-            catalogs.put(locale, catalog);
-            context.registerReloadable(catalog);
-        }
+        this.catalogs = buildCatalogs(discoverLocales(plugin));
+        context.registerReloadable(this);
+    }
+
+    private Map<String, MessageCatalog> buildCatalogs(Set<String> discovered) {
+        Map<String, MessageCatalog> map = new LinkedHashMap<>(discovered.size() * 2);
+        for (String locale : discovered) map.put(locale, openCatalog(locale));
+        return Collections.unmodifiableMap(map);
+    }
+
+    private MessageCatalog openCatalog(String locale) {
+        String file = "lang/" + locale + "/messages.yml";
+        return MessageCatalog.builder("sky-" + locale, plugin.getDataPath().resolve(file))
+                .defaultResource(() -> plugin.getResource(file))
+                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
+                .build();
     }
 
     static Set<String> discoverLocales(Plugin plugin) {
@@ -59,28 +72,80 @@ public final class SkyMessages {
         return discovered;
     }
 
-    public Set<String> locales() {
-        return Collections.unmodifiableSet(locales);
+    @Override public String reloadName() { return "sky-messages"; }
+    @Override public StageId stage() { return StageId.LOCALE; }
+    @Override public Set<StageId> dependsOn() { return Set.of(StageId.CORE_CONFIG); }
+
+    @Override
+    public Prepared prepareReload() throws Exception {
+        Map<String, MessageCatalog> prev = catalogs;
+        Set<String> discovered = discoverLocales(plugin);
+        Map<String, MessageCatalog> next = new LinkedHashMap<>(discovered.size() * 2);
+        List<Prepared> prepared = new ArrayList<>(discovered.size());
+        for (String locale : discovered) {
+            MessageCatalog existing = prev.get(locale);
+            if (existing != null) {
+                prepared.add(existing.prepareReload());
+                next.put(locale, existing);
+            } else {
+                next.put(locale, openCatalog(locale));
+            }
+        }
+        Map<String, MessageCatalog> immutableNext = Collections.unmodifiableMap(next);
+        return new Prepared() {
+            @Override public void commit() throws Exception {
+                for (Prepared p : prepared) p.commit();
+                catalogs = immutableNext;
+            }
+
+            @Override public void rollback() {
+                catalogs = prev;
+                for (int i = prepared.size() - 1; i >= 0; i--) prepared.get(i).rollback();
+            }
+
+            @Override public void abort() {
+                for (Prepared p : prepared) p.abort();
+            }
+
+            @Override public void afterCommit() {
+                for (Prepared p : prepared) p.afterCommit();
+            }
+        };
     }
 
-    private String effectiveLocale(String locale) {
-        if (catalogs.containsKey(locale)) return locale;
+    public Set<String> locales() { return catalogs.keySet(); }
+
+    /** Registers the unified permission label resolver {@code (locale, flagKey) -> displayLabel}. */
+    public void flagLabelResolver(BiFunction<String, String, String> resolver) {
+        flagLabelResolver = Objects.requireNonNull(resolver, "resolver");
+    }
+
+    public boolean hasKey(String locale, String key) {
+        Map<String, MessageCatalog> map = catalogs;
+        MessageCatalog catalog = map.get(effectiveLocale(map, locale));
+        return catalog != null && catalog.contains(key);
+    }
+
+    private String effectiveLocale(Map<String, MessageCatalog> map, String locale) {
+        if (map.containsKey(locale)) return locale;
         String def = defaultLocale.get();
-        if (catalogs.containsKey(def)) return def;
-        return catalogs.containsKey("zh_cn") ? "zh_cn" : catalogs.keySet().iterator().next();
+        if (map.containsKey(def)) return def;
+        return map.containsKey("zh_cn") ? "zh_cn" : map.keySet().iterator().next();
     }
 
     public Component rich(String locale, String key, Object... args) {
-        String effective = effectiveLocale(locale);
-        MessageCatalog catalog = Objects.requireNonNull(catalogs.get(effective));
+        Map<String, MessageCatalog> map = catalogs;
+        String effective = effectiveLocale(map, locale);
+        MessageCatalog catalog = Objects.requireNonNull(map.get(effective));
         if (args.length == 0) return catalog.render(key);
         Object[] resolved = translateArgs(effective, key, args);
         return catalog.render(key, toResolvers(resolved));
     }
 
     public String text(String locale, String key, Object... args) {
-        String effective = effectiveLocale(locale);
-        MessageCatalog catalog = Objects.requireNonNull(catalogs.get(effective));
+        Map<String, MessageCatalog> map = catalogs;
+        String effective = effectiveLocale(map, locale);
+        MessageCatalog catalog = Objects.requireNonNull(map.get(effective));
         if (args.length == 0) return catalog.plain(key);
         return SafeMiniMessage.plainText(catalog.render(key, toResolvers(translateArgs(effective, key, args))));
     }
@@ -106,8 +171,8 @@ public final class SkyMessages {
         if (prefix.isEmpty() || index >= args.length) return args;
         Object[] copy = args.clone();
         String raw = String.valueOf(args[index]);
-        copy[index] = prefix.equals("permissions.") && raw.equals("coop")
-                ? text(locale, "access.manage-coop")
+        copy[index] = prefix.equals("permissions.")
+                ? flagLabelResolver.apply(locale, raw)
                 : text(locale, prefix + raw.replace(':', '-'));
         return copy;
     }

@@ -71,7 +71,7 @@ public final class AetherHostPlugin extends AetherPlugin {
             return Prepared.notification(() -> {
                 container().get(ProtectionService.class).invalidateAll();
                 container().get(PermissionService.class).invalidateAll();
-                getSLF4JLogger().info("AetherLib V4 host caches refreshed (hooks={})", hookSummary);
+                getSLF4JLogger().info("AetherLib host caches refreshed (hooks={})", hookSummary);
             });
         }
 

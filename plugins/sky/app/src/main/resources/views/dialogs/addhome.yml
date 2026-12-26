@@ -10,7 +10,7 @@ inputs:
     type: text
     display:
       label: '${addhome-home-name}'
-      initial: 'home'
+      initial: ''
       max-length: 24
 buttons:
   action_0:

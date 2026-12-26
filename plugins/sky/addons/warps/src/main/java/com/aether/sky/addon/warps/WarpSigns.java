@@ -29,7 +29,7 @@ record WarpSigns(SkyService sky, Supplier<@Nullable WarpStore> storeSupplier, Si
         if (!DEFAULT_HEADER.equals(header) && !header.equalsIgnoreCase(sky.text(p, "addons.sign"))) return;
         var b = e.getBlock();
         var island = sky.at(b.getWorld().getUID(), b.getX(), b.getZ());
-        if (island == null || !sky.allowed(island.id(), p.getUniqueId(), WarpsPlugin.MANAGE)) return;
+        if (island == null || !sky.allowed(island.id(), b.getWorld(), p.getUniqueId(), WarpsPlugin.MANAGE)) return;
         String label = SafeMiniMessage.plainText(e.line(1)).strip();
         for (Warp w : store.ofIsland(island.id())) {
             if (!w.listing().label().equalsIgnoreCase(label)) continue;

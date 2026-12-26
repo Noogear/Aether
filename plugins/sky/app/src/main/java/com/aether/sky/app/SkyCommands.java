@@ -37,7 +37,7 @@ import java.util.function.Function;
 final class SkyCommands implements SkyCommandRegistry {
     private record Pending(UUID bound, String token, Consumer<Player> action) {}
     private static final Key RETURN_HUD = Key.key("aethersky", "return_home");
-    private static final Set<String> HIDDEN_PLAYER_BRANCHES = Set.of("search", "coopselect", "homeedit", "addhome");
+    private static final Set<String> HIDDEN_PLAYER_BRANCHES = Set.of("search", "coopselect", "homeedit", "addhome", "roleedit");
     private static final List<String> HELP_BRANCHES = List.of(
             "menu", "go", "homes", "team", "invite", "coop", "perms", "settings", "upgrade", "bank", "warp", "biome", "decor"
     );
@@ -82,7 +82,7 @@ final class SkyCommands implements SkyCommandRegistry {
         player("rollback", this::rollback);
         player("snapshots", (p, arg) -> sky.menus.snapshots(p));
         for (String name : List.of("settings", "perms", "economy", "danger", "homes", "team", "advanced")) {
-            player(name, (p, args) -> sky.menus.open(p, name, Map.of("filter", args)));
+            player(name, (p, args) -> sky.menus.open(p, name));
         }
     }
 
@@ -228,7 +228,7 @@ final class SkyCommands implements SkyCommandRegistry {
     }
 
     private void home(Player p, String name) {
-        var data = require(p, "home");
+        var data = require(p, "");
         sky.lifecycle.home(p, data, name, true).thenAccept(ok -> {
             if (ok) {
                 sky.plugin.get(HudArbitrator.class).setActionBar(p.getUniqueId(), RETURN_HUD, 60,
@@ -255,10 +255,16 @@ final class SkyCommands implements SkyCommandRegistry {
 
     IslandData require(Player p, String key) {
         IslandData data = sky.repo.cached(island(p).id());
+        if (data == null) throw new SkyProblem("loading");
         UUID actor = p.getUniqueId();
-        if (data == null || !data.members.containsKey(actor) || !sky.flags.allowed(data, actor, key)) {
-            throw new SkyProblem("errors.denied", key);
+        if (!data.members.containsKey(actor)) throw new SkyProblem("errors.membership");
+        if (key.isEmpty()) return data;
+        String worldKey = null;
+        if (sky.flags.isWorldScoped(key)) {
+            worldKey = sky.skyWorlds.canonicalKey(p.getWorld());
+            if (worldKey == null) throw new SkyProblem("errors.world");
         }
+        if (!sky.flags.allowed(data, worldKey, actor, key)) throw new SkyProblem("errors.denied", key);
         return data;
     }
 

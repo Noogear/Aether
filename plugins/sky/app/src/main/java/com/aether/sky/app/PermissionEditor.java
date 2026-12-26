@@ -6,8 +6,11 @@ import com.aether.engine.ui.view.container.ContainerSession;
 import com.aether.engine.ui.view.core.QueryFilterState;
 import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
-import com.aether.sky.app.PermissionActions.Scope;
+import com.aether.sky.app.PermissionActions.EditContext;
+import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
+import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
 import com.aether.sky.domain.TriStateBitSet;
 import com.aether.sky.domain.TriStateBitSet.Value;
 import io.papermc.paper.datacomponent.DataComponentTypes;
@@ -23,7 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Stateful permission editor with inlined draft staging, binary rule toggling, and persistent conflict focus. */
+/** Stateful world-scoped permission editor with draft staging, exposure locks, and conflict focus. */
 final class PermissionEditor {
 
     static final class Draft {
@@ -46,10 +49,16 @@ final class PermissionEditor {
             else changes.put(id, next);
         }
 
-        TriStateBitSet preview(TriStateBitSet baseline) {
-            TriStateBitSet result = baseline;
-            for (var entry : changes.int2ObjectEntrySet()) result = result.with(entry.getIntKey(), entry.getValue());
-            return result;
+        PermissionScope applyTo(IslandPermissions flags, PermissionScope base) {
+            TriStateBitSet wLocal = base.localFor(FlagDomain.WORLD);
+            TriStateBitSet iLocal = base.localFor(FlagDomain.ISLAND);
+            for (var entry : changes.int2ObjectEntrySet()) {
+                int id = entry.getIntKey();
+                Value value = entry.getValue();
+                if (flags.flagById(id).domain() == FlagDomain.ISLAND) iLocal = iLocal.with(id, value);
+                else wLocal = wLocal.with(id, value);
+            }
+            return base.withLocal(wLocal, iLocal);
         }
     }
 
@@ -57,27 +66,35 @@ final class PermissionEditor {
     private final PermissionActions actions;
     private final Player p;
     private final UUID island;
+    private final String worldKey;
     private final String target;
+    private final TargetScope kind;
     private final String stashKey;
     private final Draft draft;
     private @Nullable ContainerSession session;
     private String focus = "";
     private String returnFocus = "";
 
-    PermissionEditor(SkyRuntime sky, PermissionActions actions, Player p, UUID island, String target) {
+    PermissionEditor(
+            SkyRuntime sky, PermissionActions actions, Player p, UUID island,
+            String worldKey, String target, TargetScope kind
+    ) {
         this.sky = sky;
         this.actions = actions;
         this.p = p;
         this.island = island;
+        this.worldKey = worldKey;
         this.target = target;
-        stashKey = p.getUniqueId() + "|" + island + "|" + target;
+        this.kind = kind;
+        stashKey = p.getUniqueId() + "|" + island + "|" + worldKey + "|" + target;
         Draft stashed = actions.stash.getIfPresent(stashKey);
         draft = stashed != null ? stashed : new Draft();
     }
 
-    void open(Scope scope) {
-        if (draft.size() > 0) p.sendMessage(sky.text(p, "access.draft-restored", draft.size()));
-        session = sky.menus.editor(p, sky.text(p, "menus.flags", scope.title(sky, p)))
+    void open(PermissionScope scope, String islandName, String worldLabel) {
+        if (draft.size() > 0) p.sendMessage(sky.message(p, "access.draft-restored", draft.size()));
+        String title = sky.text(p, "menus.flags-world", scope.title(sky, p), islandName, worldLabel);
+        session = sky.menus.editor(p, title)
                 .source("groups", ViewDataSource.sync(ctx -> groups()))
                 .source("flags", ViewDataSource.sync(ctx -> entries(ctx.filter())))
                 .source("tools", ViewDataSource.sync(ctx -> tools()))
@@ -86,8 +103,15 @@ final class PermissionEditor {
 
     private @Nullable IslandData current() {
         var d = sky.repo.cached(island);
-        if (d == null || !d.members.containsKey(p.getUniqueId()) || !sky.flags.allowed(d, p.getUniqueId(), "permissions")) return null;
-        if (target.length() == 36 && (!d.members.containsKey(UUID.fromString(target)) || d.owner.toString().equals(target))) return null;
+        if (d == null || !d.members.containsKey(p.getUniqueId()) || !sky.flags.allowed(d, worldKey, p.getUniqueId(), "permissions")) {
+            return null;
+        }
+        if (!worldKey.equals(sky.skyWorlds.canonicalKey(p.getWorld()))) return null;
+        Island standing = sky.at(p.getLocation());
+        if (standing == null || !standing.id().equals(island)) return null;
+        if (kind == TargetScope.MEMBER && (!d.members.containsKey(UUID.fromString(target)) || d.owner.toString().equals(target))) {
+            return null;
+        }
         return d;
     }
 
@@ -95,35 +119,44 @@ final class PermissionEditor {
         List<Entry> items = new ArrayList<>();
         for (String key : sky.flags.keys()) {
             if (!sky.flags.parent(key).isEmpty()) continue;
-            if (!sky.flags.editable(target, key) && !("rule".equals(target) && "environment".equals(key))) continue;
-            var icon = SkyMenus.icon(Material.BOOK, Scope.label(sky, p, key), sky.text(p, "access.category"));
+            if (!hasVisibleInGroup(key)) continue;
+            var icon = SkyMenus.icon(Material.BOOK, sky.flagLabel(p, key), sky.text(p, "access.category"));
             items.add(Entry.of(icon, Map.of("permission.group", key)));
         }
         return items;
     }
 
+    private boolean hasVisibleInGroup(String groupKey) {
+        if (sky.flags.visible(worldKey, kind, groupKey)) return true;
+        for (String key : sky.flags.keys()) {
+            if (groupKey.equals(sky.flags.parent(key)) && sky.flags.visible(worldKey, kind, key)) return true;
+        }
+        return false;
+    }
+
     private List<Entry> entries(QueryFilterState filter) {
         var data = current();
         if (data == null) return List.of();
-        Scope base = Scope.of(sky.flags, data, target);
-        Scope scope = base.with(draft.preview(base.local()));
+        PermissionScope base = PermissionScope.of(sky.flags, data, worldKey, target);
+        PermissionScope scope = draft.applyTo(sky.flags, base);
         List<Entry> entries = new ArrayList<>();
         boolean owner = data.owner.equals(p.getUniqueId());
+        String worldLabel = sky.skyWorlds.label(p, worldKey);
         for (String key : sky.flags.keys()) {
-            if (!sky.flags.editable(target, key)) continue;
+            if (!sky.flags.visible(worldKey, kind, key)) continue;
             if (!focus.isEmpty() && !key.equals(focus)) continue;
-            String label = Scope.label(sky, p, key);
-            Scope.Result result = scope.explain(key);
+            String label = sky.flagLabel(p, key);
+            PermissionScope.Result result = scope.explain(key);
             int id = sky.flags.id(key);
-            Value local = scope.local().value(id);
+            Value local = scope.localValue(key);
             if (focus.isEmpty() && !matches(filter, key, label, result, local, id)) continue;
-            var item = item(scope, label, result, id, local, owner, sky.flags.parent(key).isEmpty());
+            var item = item(scope, label, result, id, local, owner, sky.flags.parent(key).isEmpty(), worldLabel);
             entries.add(Entry.extension(item, c -> click(c, key, result)));
         }
         return entries;
     }
 
-    private boolean matches(QueryFilterState filter, String key, String label, Scope.Result result, Value local, int id) {
+    private boolean matches(QueryFilterState filter, String key, String label, PermissionScope.Result result, Value local, int id) {
         String group = sky.flags.parent(key);
         if (filter.hasCategory() && !filter.category().equals(group.isEmpty() ? key : group)) return false;
         if (!filter.matchesText(label) && !filter.matchesText(key)) return false;
@@ -131,33 +164,55 @@ final class PermissionEditor {
         return !"conflict".equals(filter.tag("mode")) || !result.conflict().isEmpty();
     }
 
-    private ItemStack item(Scope scope, String label, Scope.Result result, int id, Value value, boolean owner, boolean parent) {
+    private ItemStack item(
+            PermissionScope scope, String label, PermissionScope.Result result,
+            int id, Value value, boolean owner, boolean parent, String worldLabel
+    ) {
         String prefix = parent ? "access.group" : "access.key";
-        String stateText = "rule".equals(target)
+        String stateText = kind == TargetScope.RULE
                 ? sky.text(p, value == Value.ALLOW ? "yes" : "no")
                 : sky.text(p, "permissions." + value.name());
         String name = sky.text(p, prefix, label, stateText);
         String actual = sky.text(p, "access.effective", sky.text(p, result.allowed() ? "yes" : "no"), scope.origin(sky, p, result));
-        String conflict = result.conflict();
-        String hint = sky.text(p, owner ? "access.cycle" : "access.readonly");
-        if (owner && !conflict.isEmpty()) hint = sky.text(p, "access.blocked", Scope.label(sky, p, conflict));
+        String domainLine = result.domain() == FlagDomain.ISLAND
+                ? sky.text(p, "access.scope-island")
+                : sky.text(p, "access.scope-world", worldLabel);
+        String hint = hintText(owner, result);
         if (draft.changed(id)) name = sky.text(p, "access.draft", name);
-        var material = !conflict.isEmpty() ? Material.YELLOW_DYE : result.allowed() ? Material.LIME_DYE : Material.RED_DYE;
+        Material material = iconMaterial(result);
         return ItemFactory.of(material).name(Component.text(name))
-                .lore(Component.text(actual), Component.text(hint))
+                .lore(Component.text(domainLine), Component.text(actual), Component.text(hint))
                 .set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, draft.changed(id)).build();
     }
 
-    private void click(MenuClick click, String key, Scope.Result result) {
+    private String hintText(boolean owner, PermissionScope.Result result) {
+        if (result.readOnly()) return sky.text(p, "access.server-locked");
+        if (!owner) return sky.text(p, "access.readonly");
+        String conflict = result.conflict();
+        if (!conflict.isEmpty() && !"server".equals(conflict)) {
+            return sky.text(p, "access.blocked", sky.flagLabel(p, conflict));
+        }
+        return sky.text(p, "access.cycle");
+    }
+
+    private static Material iconMaterial(PermissionScope.Result result) {
+        if (result.readOnly()) return result.allowed() ? Material.LIGHT_BLUE_DYE : Material.GRAY_DYE;
+        if (!result.conflict().isEmpty()) return Material.YELLOW_DYE;
+        return result.allowed() ? Material.LIME_DYE : Material.RED_DYE;
+    }
+
+    private void click(MenuClick click, String key, PermissionScope.Result result) {
         var d = current();
         if (d == null || !d.owner.equals(p.getUniqueId())) return;
-        if (click.action() == MenuClick.Action.RIGHT && !result.conflict().isEmpty()) {
+        if (click.action() == MenuClick.Action.RIGHT && !result.conflict().isEmpty() && !"server".equals(result.conflict())) {
             reveal(key, result.conflict());
             return;
         }
+        if (result.readOnly() || !sky.flags.editable(worldKey, kind, key)) return;
         if (click.action() == MenuClick.Action.LEFT) {
-            Scope base = Scope.of(sky.flags, d, target);
-            draft.cycle(base.local(), sky.flags.id(key), "rule".equals(target));
+            PermissionScope base = PermissionScope.of(sky.flags, d, worldKey, target);
+            var flag = sky.flags.requireFlag(key);
+            draft.cycle(base.localFor(flag.domain()), flag.id(), kind == TargetScope.RULE);
             if (draft.size() > 0) actions.stash.put(stashKey, draft);
             else actions.stash.invalidate(stashKey);
             if (focus.equals(key)) {
@@ -173,7 +228,7 @@ final class PermissionEditor {
             p.sendMessage(sky.commands.link(p, sky.text(p, "access.lock-hint"), "perms", ""));
             return;
         }
-        p.sendMessage(sky.text(p, "access.parent-hint", Scope.label(sky, p, conflict)));
+        p.sendMessage(sky.text(p, "access.parent-hint", sky.flagLabel(p, conflict)));
         returnFocus = originKey;
         focus = conflict;
         refresh();
@@ -191,7 +246,7 @@ final class PermissionEditor {
             if (dirty) save();
         }));
         if (!focus.isEmpty()) {
-            list.add(Entry.extension(SkyMenus.icon(Material.COMPASS, sky.text(p, "access.category"), ""), c -> {
+            list.add(Entry.extension(SkyMenus.icon(Material.COMPASS, sky.text(p, "access.exit-focus"), ""), c -> {
                 focus = returnFocus;
                 returnFocus = "";
                 refresh();
@@ -213,11 +268,11 @@ final class PermissionEditor {
 
     private void save() {
         try {
-            var data = actions.owner(p, "permissions");
-            if (!island.equals(data.id)) throw new SkyProblem("errors.stale");
+            EditContext ctx = actions.ownerContext(p, "permissions");
+            if (!island.equals(ctx.data().id) || !worldKey.equals(ctx.worldKey())) throw new SkyProblem("errors.stale");
             if (draft.size() == 0) return;
-            Scope scope = Scope.of(sky.flags, data, target);
-            actions.review(p, data, scope, scope.with(draft.preview(scope.local())), () -> {
+            PermissionScope scope = PermissionScope.of(sky.flags, ctx.data(), worldKey, target);
+            actions.review(p, ctx, scope, draft.applyTo(sky.flags, scope), () -> {
                 draft.clear();
                 actions.stash.invalidate(stashKey);
                 refresh();

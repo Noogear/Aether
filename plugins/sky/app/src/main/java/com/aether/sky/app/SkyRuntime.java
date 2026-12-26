@@ -8,7 +8,6 @@ import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.AetherRegistry;
-import com.aether.core.spatial.PackedPos;
 import com.aether.engine.ui.menu.MenuRefreshBus;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.protection.RegionQuotaService;
@@ -25,6 +24,7 @@ import com.aether.sky.app.config.SkyConfig;
 import com.aether.sky.app.economy.SkyPayments;
 import com.aether.sky.app.i18n.SkyMessages;
 import com.aether.sky.app.player.SkyPlayers;
+import com.aether.sky.app.policy.ActionTargetClassifier;
 import com.aether.sky.app.storage.SkyArchive;
 import com.aether.sky.app.storage.SkySchema;
 import net.kyori.adventure.text.Component;
@@ -47,13 +47,12 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class SkyRuntime implements SkyService {
-    private static final Set<String> BUILTIN_ROLES = Set.of("owner", "manager", "member", "visitor", "coop", "rule");
-
     final AetherSkyPlugin plugin;
     private final ConfigHandle<SkyConfig> configHandle;
     volatile SkyConfig config;
     final SkyMessages messages;
     final IslandPermissions flags = new IslandPermissions();
+    volatile ActionTargetClassifier classifier;
     final SkyPayments payments;
     final IslandSnapshots snapshots;
     final SkyCommands commands;
@@ -68,6 +67,8 @@ final class SkyRuntime implements SkyService {
     final ProtectionBridge bridge;
     final SkyWorlds skyWorlds;
     final SkyBootstrap bootstrap;
+    final SkyLabels labels;
+    final SkyAccess access;
     private final AetherRegistry<Supplier<List<MapPoi>>> mapPoiSources = AetherRegistry.create("sky_map_pois");
     private final AtomicReference<@Nullable GameModeProfile> active = new AtomicReference<>();
     private final Set<Runnable> readyCallbacks = ConcurrentHashMap.newKeySet();
@@ -97,6 +98,9 @@ final class SkyRuntime implements SkyService {
         bridge = new ProtectionBridge(this, gate);
         skyWorlds = new SkyWorlds(this);
         bootstrap = new SkyBootstrap(this);
+        labels = new SkyLabels(this);
+        access = new SkyAccess(this);
+        bootstrap.initPolicies(context);
     }
 
     void install(ResourceScope scope) {
@@ -161,6 +165,7 @@ final class SkyRuntime implements SkyService {
     @Override public IslandModifierService modifiers() { return payments; }
     @Override public Collection<Island> islands() { return ready ? repo.directory.all() : List.of(); }
     @Override public Collection<World> worlds() { return skyWorlds.all(); }
+    @Override public String primaryWorld() { return skyWorlds.primaryName(); }
     @Override public @Nullable Island island(UUID id) { return ready ? repo.directory.get(id) : null; }
     @Override public @Nullable Island member(UUID player) { return ready ? repo.directory.member(player) : null; }
     @Override public CurrencyId currency() { return payments.currency(); }
@@ -175,36 +180,19 @@ final class SkyRuntime implements SkyService {
     @Override public String formatPlainMoney(long minor, @Nullable CurrencyId cur) { return payments.formatPlain(minor, cur); }
     @Override public long parseMoney(String input) { return payments.parse(input); }
     @Override public long parseMoney(String input, @Nullable CurrencyId cur) { return payments.parse(input, cur); }
-    @Override public CompletableFuture<@Nullable UUID> findPlayerByName(String name) {
+    private <T> CompletableFuture<T> withPlayers(Function<SkyPlayers, CompletableFuture<T>> fn) {
         SkyPlayers p = players();
-        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.byName(name);
-    }
-    @Override public @Nullable String playerName(UUID player) { return storage == null ? null : storage.players.cachedName(player); }
-    @Override public CompletableFuture<Integer> playerStat(UUID player, String key) {
-        SkyPlayers p = players();
-        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.stat(player, key);
-    }
-    @Override public CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta) {
-        SkyPlayers p = players();
-        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.incrementStat(player, key, delta);
-    }
-    @Override public CompletableFuture<Void> clearPlayerStat(UUID player, String key) {
-        SkyPlayers p = players();
-        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.clearStat(player, key);
+        return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : fn.apply(p);
     }
 
-    @Override
-    public CompletableFuture<Island> requireAsync(Player player, String permission) {
-        IslandRepository r = repo;
-        if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
-        UUID id = player.getUniqueId();
-        Island m = member(id);
-        if (m == null) return CompletableFuture.failedFuture(new SkyProblem("errors.membership"));
-        return r.load(m.id()).thenApply(data -> {
-            if (!permission.isEmpty() && !flags.allowed(data, id, permission)) throw new SkyProblem("errors.denied", permission);
-            return data.view();
-        });
-    }
+    @Override public CompletableFuture<@Nullable UUID> findPlayerByName(String name) { return withPlayers(p -> p.byName(name)); }
+    @Override public @Nullable String playerName(UUID player) { return storage == null ? null : storage.players.cachedName(player); }
+    @Override public CompletableFuture<Integer> playerStat(UUID player, String key) { return withPlayers(p -> p.stat(player, key)); }
+    @Override public CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta) { return withPlayers(p -> p.incrementStat(player, key, delta)); }
+    @Override public CompletableFuture<Void> clearPlayerStat(UUID player, String key) { return withPlayers(p -> p.clearStat(player, key)); }
+
+    @Override public Island require(Player player, String permission) { return access.require(player, permission); }
+    @Override public CompletableFuture<Island> requireAsync(Player player, String permission) { return access.requireAsync(player, permission); }
 
     @Override
     public CompletableFuture<Island> resize(UUID islandId, int newSizeChunks, @Nullable UUID actor) {
@@ -213,7 +201,7 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public CompletableFuture<Island> expand(Island expected, UUID actor, int size, long price, SqlSession.SqlVoidWork tier, Runnable committed) {
-        return withAccess(expected, actor, "upgrade", old -> skyWorlds.expand(old, actor, size, price, tier, committed));
+        return access.withAccess(expected, null, actor, "upgrade", old -> skyWorlds.expand(old, actor, size, price, tier, committed));
     }
 
     @Override
@@ -237,9 +225,11 @@ final class SkyRuntime implements SkyService {
         }
     }
 
-    String roleName(Player p, String role) {
-        return BUILTIN_ROLES.contains(role) ? text(p, "permissions." + role) : role;
-    }
+    String roleName(@Nullable Player p, String role) { return labels.roleName(p, role); }
+    String flagLabel(@Nullable Player viewer, String key) { return labels.flagLabel(viewer, key); }
+    String flagLabel(String locale, String key) { return labels.flagLabel(locale, key); }
+    String presetLabel(@Nullable Player viewer, String worldKey, String presetId) { return labels.presetLabel(viewer, worldKey, presetId); }
+    @Nullable String presetDescription(@Nullable Player viewer, String worldKey, String presetId) { return labels.presetDescription(viewer, worldKey, presetId); }
 
     @Override
     public Component message(@Nullable Player viewer, String key, Object... args) {
@@ -277,10 +267,7 @@ final class SkyRuntime implements SkyService {
         return pos.getWorld() == null ? null : at(pos.getWorld().getUID(), pos.getBlockX(), pos.getBlockZ());
     }
 
-    @Override public CompletableFuture<Island> load(UUID id) {
-        IslandRepository r = repo;
-        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : r.load(id).thenApply(IslandData::view);
-    }
+    @Override public CompletableFuture<Island> load(UUID id) { return access.withRepo(r -> r.load(id).thenApply(IslandData::view)); }
 
     @Override
     public Set<UUID> members(UUID id) {
@@ -288,12 +275,7 @@ final class SkyRuntime implements SkyService {
         return data == null ? Set.of() : Set.copyOf(data.members.keySet());
     }
 
-    @Override
-    public CompletableFuture<Set<UUID>> membersAsync(UUID id) {
-        IslandRepository r = repo;
-        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading"))
-                : r.load(id).thenApply(data -> Set.copyOf(data.members.keySet()));
-    }
+    @Override public CompletableFuture<Set<UUID>> membersAsync(UUID id) { return access.withRepo(r -> r.load(id).thenApply(d -> Set.copyOf(d.members.keySet()))); }
 
     @Override
     public String role(UUID id, UUID player) {
@@ -302,28 +284,29 @@ final class SkyRuntime implements SkyService {
     }
 
     @Override
-    public CompletableFuture<String> roleAsync(UUID id, UUID player) {
-        IslandRepository r = repo;
-        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading"))
-                : r.load(id).thenApply(data -> data.role(player));
-    }
-
-    @Override
-    public boolean allowed(UUID id, UUID player, String permission) {
+    public int rolePriority(UUID id, UUID player) {
         var data = ready ? repo.cached(id) : null;
-        return data != null && !lifecycle.frozen.contains(id) && flags.allowed(data, player, permission);
+        return data == null ? 0 : data.priority(player);
     }
 
-    @Override
-    public CompletableFuture<Boolean> allowedAsync(UUID id, UUID player, String permission) {
-        IslandRepository r = repo;
-        return !ready || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading"))
-                : r.load(id).thenApply(data -> !lifecycle.frozen.contains(id) && flags.allowed(data, player, permission));
-    }
+    @Override public CompletableFuture<String> roleAsync(UUID id, UUID player) { return access.withRepo(r -> r.load(id).thenApply(d -> d.role(player))); }
+    @Override public boolean locked(UUID id, World world) { return access.locked(id, skyWorlds.canonicalKey(world)); }
+    @Override public boolean locked(UUID id, String worldKey) { return access.locked(id, skyWorlds.canonicalKey(worldKey)); }
+    @Override public boolean allowed(UUID id, UUID player, String permission) { return access.allowed(id, player, permission); }
+    @Override public boolean allowed(UUID id, World world, UUID player, String permission) { return access.allowed(id, world, player, permission); }
+    @Override public boolean allowed(UUID id, String worldKey, UUID player, String permission) { return access.allowed(id, worldKey, player, permission); }
+    @Override public CompletableFuture<Boolean> allowedAsync(UUID id, UUID player, String permission) { return access.allowedAsync(id, player, permission); }
+    @Override public CompletableFuture<Boolean> allowedAsync(UUID id, World world, UUID player, String permission) { return access.allowedAsync(id, world, player, permission); }
 
     @Override
     public void memberPermission(String key, String parent, boolean grantedByDefault) {
         flags.registerMember(key, parent, grantedByDefault);
+        persistFlags();
+    }
+
+    @Override
+    public void worldPermission(String key, String parent) {
+        flags.registerWorld(key, parent);
         persistFlags();
     }
 
@@ -333,9 +316,9 @@ final class SkyRuntime implements SkyService {
         persistFlags();
     }
 
-    private void persistFlags() {
+    void persistFlags() {
         if (ready && storage != null) {
-            db().writeVoidAsync(s -> flags.persist(storage().tables, s, config.autoMigratePermissionParents())).exceptionally(this::log);
+            db().writeVoidAsync(s -> flags.persist(storage().tables, s)).exceptionally(this::log);
         }
     }
 
@@ -346,60 +329,39 @@ final class SkyRuntime implements SkyService {
 
     @Override public boolean banned(UUID island, UUID player) { return ready && repo.directory.banned(island, player); }
 
-    boolean enter(IslandData data, UUID player) {
-        return data.mayEnter(player) || (!data.bans.contains(player) && team.invited(data, player));
+    boolean enter(IslandData data, String worldKey, UUID player) {
+        return data.mayEnter(worldKey, player, flags) || (!data.bans.contains(player) && team.invited(data, player));
     }
 
     @Override
     public CompletableFuture<Boolean> visit(Player player, Island island, Location target, BooleanSupplier eligible) {
-        IslandRepository r = repo;
-        if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
-        return r.load(island.id()).thenCompose(data -> travel(player, data, target, true, eligible));
+        return access.withRepo(r -> r.load(island.id()).thenCompose(data -> lifecycle.travel(player, data, target, true, eligible)));
     }
 
     CompletableFuture<Boolean> travel(Player player, IslandData data, Location target, boolean warmup, BooleanSupplier eligible) {
-        UUID actor = player.getUniqueId();
-        if (!enter(data, actor)) throw new SkyProblem("errors.locked");
-        var options = warmup ? new SafeTeleportService.Options(16, config.warmupTicks(), config.teleport().platform())
-                : SafeTeleportService.Options.IMMEDIATE;
-        return teleports.teleport(player, target, options, pos -> {
-            var latest = repo.cached(data.id);
-            if (latest == null || lifecycle.frozen.contains(data.id)) throw new SkyProblem("errors.stale");
-            if (!enter(latest, actor)) throw new SkyProblem("errors.locked");
-            return data.area.contains(pos.getBlockX(), pos.getBlockZ()) && managed(pos.getWorld().getUID()) && eligible.getAsBoolean();
-        });
+        return lifecycle.travel(player, data, target, warmup, eligible);
     }
 
     @Override
     public <T> CompletableFuture<T> exclusive(Island expected, UUID actor, String permission, Supplier<CompletableFuture<T>> task) {
-        return withAccess(expected, actor, permission, ignored -> task.get());
+        return access.withAccess(expected, null, actor, permission, ignored -> task.get());
     }
 
-    private <T> CompletableFuture<T> withAccess(Island expected, UUID actor, String permission,
-                                                 Function<IslandData, CompletableFuture<T>> task) {
-        IslandRepository r = repo;
-        if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
-        UUID id = expected.id();
-        return r.locked(id, () -> r.load(id).thenCompose(data -> {
-            if (!expected.equals(data.view()) || !data.members.containsKey(actor)) throw new SkyProblem("errors.stale");
-            if (!flags.allowed(data, actor, permission)) throw new SkyProblem("errors.denied", permission);
-            return task.apply(data);
-        }));
+    @Override
+    public <T> CompletableFuture<T> exclusive(
+            Island expected, String worldKey, UUID actor, String permission, Supplier<CompletableFuture<T>> task
+    ) {
+        return access.withAccess(expected, skyWorlds.requireCanonicalKey(worldKey), actor, permission, ignored -> task.get());
+    }
+
+    @Override
+    public <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task) {
+        return access.exclusiveSystem(expected, task);
     }
 
     @Override
     public CompletableFuture<Void> dirty(UUID id, World world, long[] keys, boolean biomes) {
-        ChunkJournal j = storage == null ? null : storage.journal;
-        if (j == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
-        Island island = island(id);
-        if (island == null) throw new SkyProblem("errors.stale");
-        if (!managed(world.getUID())) throw new SkyProblem("errors.world");
-        for (long key : keys) {
-            if (!island.area().contains(PackedPos.chunkX(key) << 4, PackedPos.chunkZ(key) << 4)) {
-                throw new SkyProblem("errors.outside");
-            }
-        }
-        return j.record(id, world, keys, biomes);
+        return access.dirty(id, world, keys, biomes);
     }
 
     @Override

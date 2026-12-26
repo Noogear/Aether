@@ -67,7 +67,7 @@ public final class DecorPlugin extends AetherPlugin {
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
-        sky.permission(MANAGE, "manage");
+        sky.worldPermission(MANAGE, "manage");
         configHandle = ConfigHandle.ofCodec("sky-decor", getDataPath().resolve("config.yml"), CONFIG_CODEC)
                 .defaultResource(() -> getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
@@ -122,13 +122,14 @@ public final class DecorPlugin extends AetherPlugin {
     private Map<UUID, Element> group(UUID island) { return elements.computeIfAbsent(island, k -> new ConcurrentHashMap<>()); }
 
     private void command(Player p, String args) {
-        var island = sky.require(p, MANAGE);
+        var island = sky.require(p, "");
         if (args.isBlank()) {
             openDecorList(p, island);
             return;
         }
         var parts = args.split(" +");
         if ("add".equals(parts[0])) {
+            sky.require(p, MANAGE);
             editor(p, null, parts.length > 1 && "guide".equalsIgnoreCase(parts[1]));
             return;
         }
@@ -136,13 +137,22 @@ public final class DecorPlugin extends AetherPlugin {
     }
 
     private void openDecorList(Player p, Island island) {
+        UUID actor = p.getUniqueId();
+        boolean canPlaceHere = sky.allowed(island.id(), p.getWorld(), actor, MANAGE);
+        var grp = elements.get(island.id());
+        boolean hasManageable = grp != null && grp.values().stream()
+                .anyMatch(e -> sky.allowed(island.id(), e.spot.world(), actor, MANAGE));
+        if (!canPlaceHere && !hasManageable) throw new SkyProblem("errors.denied", MANAGE);
         sky.views().list(p, sky.text(p, "addons.decor"), () -> {
             List<Entry> entries = new ArrayList<>();
-            entries.add(sky.views().button(Material.OAK_SIGN, sky.text(p, "addons.ornament-add"), "", () -> editor(p, null, false)));
-            entries.add(sky.views().button(Material.PLAYER_HEAD, sky.text(p, "addons.guide"), "", () -> editor(p, null, true)));
-            var grp = elements.get(island.id());
-            if (grp != null) {
-                for (var e : grp.values()) {
+            if (sky.allowed(island.id(), p.getWorld(), actor, MANAGE)) {
+                entries.add(sky.views().button(Material.OAK_SIGN, sky.text(p, "addons.ornament-add"), "", () -> editor(p, null, false)));
+                entries.add(sky.views().button(Material.PLAYER_HEAD, sky.text(p, "addons.guide"), "", () -> editor(p, null, true)));
+            }
+            var current = elements.get(island.id());
+            if (current != null) {
+                for (var e : current.values()) {
+                    if (!sky.allowed(island.id(), e.spot.world(), actor, MANAGE)) continue;
                     entries.add(sky.views().button(e.action == Action.TEXT ? Material.OAK_SIGN : Material.PLAYER_HEAD,
                             e.label, sky.text(p, "addons.ornament-edit"), () -> editor(p, e, e.action != Action.TEXT)));
                 }
@@ -154,9 +164,16 @@ public final class DecorPlugin extends AetherPlugin {
     private void handleElementCommand(Player p, Island island, String[] parts) {
         if (parts.length < 2 || "new".equals(parts[1])) throw new SkyProblem("errors.invalid");
         var old = required(island, parts[1]);
+        if (!sky.allowed(island.id(), old.spot.world(), p.getUniqueId(), MANAGE)) {
+            throw new SkyProblem("errors.denied", MANAGE);
+        }
         if (parts.length > 2 && !old.revision.toString().equals(parts[2])) throw new SkyProblem("addons.stale");
         if ("move".equals(parts[0])) {
-            save(p, island, old, new Element(old.id, old.island, IslandSpot.capture(sky, island, p),
+            IslandSpot destination = IslandSpot.capture(sky, island, p);
+            if (!sky.allowed(island.id(), destination.world(), p.getUniqueId(), MANAGE)) {
+                throw new SkyProblem("errors.denied", MANAGE);
+            }
+            save(p, island, old, new Element(old.id, old.island, destination,
                     old.action, old.label, old.display, old.skin, old.target, UUID.randomUUID()));
         } else if ("delete".equals(parts[0])) {
             sky.commands().confirm(p, sky.text(p, "addons.ornament-remove", old.label), old.label, () -> save(p, island, old, null));
@@ -197,12 +214,15 @@ public final class DecorPlugin extends AetherPlugin {
     }
 
     private void apply(Player p, Map<String, String> args) {
-        var island = sky.require(p, MANAGE);
+        var island = sky.require(p, "");
         Config cfg = configHandle.get();
         String id = args.getOrDefault("id", "new");
         Element old = "new".equals(id) ? null : required(island, id);
         if (old != null && !old.revision.toString().equals(args.get("version"))) throw new SkyProblem("addons.stale");
         var spot = old == null ? IslandSpot.capture(sky, island, p) : old.spot;
+        if (!sky.allowed(island.id(), spot.world(), p.getUniqueId(), MANAGE)) {
+            throw new SkyProblem("errors.denied", MANAGE);
+        }
         Action action = parseAction(args.getOrDefault("kind", "text"), cfg);
         String label = args.getOrDefault("text", "").strip();
         String skin = args.getOrDefault("skin", "").strip();
@@ -235,7 +255,8 @@ public final class DecorPlugin extends AetherPlugin {
         String tbl = table;
         if (handle == null || tbl == null) throw new SkyProblem("loading");
         UUID id = old == null ? Objects.requireNonNull(next).id : old.id;
-        sky.commands().done(p, sky.exclusive(island, p.getUniqueId(), MANAGE, () -> {
+        String worldKey = (next != null ? next.spot : Objects.requireNonNull(old).spot).world();
+        sky.commands().done(p, sky.exclusive(island, worldKey, p.getUniqueId(), MANAGE, () -> {
             var grp = next != null ? group(island.id()) : Objects.requireNonNull(elements.get(island.id()));
             verifyMutable(island, grp, id, old);
             return handle.pool().writeVoidAsync(s -> persistChange(s, tbl, id, old, next))
@@ -288,7 +309,7 @@ public final class DecorPlugin extends AetherPlugin {
         double dx = pos.getX() - p.getX(), dy = pos.getY() - p.getY(), dz = pos.getZ() - p.getZ();
         var grp = elements.get(e.island);
         if (dx * dx + dy * dy + dz * dz > 36 || grp == null || grp.get(e.id) != e) return;
-        if (p.isSneaking() && sky.allowed(e.island, p.getUniqueId(), MANAGE)) {
+        if (p.isSneaking() && sky.allowed(e.island, pos.getWorld(), p.getUniqueId(), MANAGE)) {
             editor(p, e, e.action != Action.TEXT);
             return;
         }

@@ -1,4 +1,4 @@
-# AetherSky V3 单服配置（支持 /asky reload 热重载，敏感凭证支持 ${ENV_VAR} 插值）
+# AetherSky 单服配置（支持 /asky reload 热重载，敏感凭证支持 ${ENV_VAR} 插值）
 
 database:
   # 可选: sqlite | mariadb | postgresql
@@ -44,7 +44,7 @@ limits:
   max-coop-days: 30
 
 storage:
-  # 仅小型服建议开启；开启后启动期使用 6 条批量查询预载全部活跃岛
+  # 仅小型服建议开启；开启后启动期使用 9 条批量查询预载全部活跃岛
   preload-all: false
   hot-cache-size: 4096
   hot-cache-minutes: 15
@@ -60,10 +60,6 @@ storage:
 protection:
   # 默认关闭全局 InventoryMoveItemEvent 以保护大型漏斗服 TPS（岛间已由间距物理隔离）
   cross-island-hoppers: false
-
-permissions:
-  # 权限父组变更时是否自动迁移数据库记录并告警（默认 false 防止误改）
-  auto-migrate-parents: false
 
 features:
   team-chat: true

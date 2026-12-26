@@ -25,7 +25,7 @@ evaluationDependsOn(":lib:aether-engine")
 
 val runJmhBenchmarks by tasks.registering(JavaExec::class) {
     group = "benchmark"
-    description = "Executes Aether V4 L4 JMH + -prof gc microbenchmark suite and writes JSON report."
+    description = "Executes Aether L4 JMH + -prof gc microbenchmark suite and writes JSON report."
     dependsOn(tasks.named("classes"), ":lib:aether-engine:paperweightUserdevSetup")
     mainClass.set("org.openjdk.jmh.Main")
     classpath = sourceSets.main.get().runtimeClasspath +

@@ -100,10 +100,6 @@ public final class SkyMaps {
     private void syncOne(Island island) {
         SkyConfig.Integrations c = cfg();
         if (!c.bluemap()) return;
-        if (c.hidePrivate() && island.locked()) {
-            remove(island.id());
-            return;
-        }
         String ownerName = resolveOwnerName(island.owner());
         var growth = AetherServiceHub.find(IslandGrowthService.class);
         long level = growth == null ? 0L : growth.rank(island.id()).level();
@@ -112,9 +108,14 @@ public final class SkyMaps {
         MapColor fill = parseHex(c.mapFill(), (float) c.mapOpacity());
         var style = new MapMarkerSpec.ShapeStyle(stroke, fill, 2, false);
         var a = island.area();
+        String markerId = island.id().toString();
         for (World world : sky.worlds()) {
+            if (c.hidePrivate() && sky.locked(island.id(), world)) {
+                hook.removeMarker(world.getUID(), c.mapLayerId(), markerId);
+                continue;
+            }
             var marker = MapMarkerSpec.ShapeMarkerSpec.rect(
-                    island.id().toString(), island.name(), detail,
+                    markerId, island.name(), detail,
                     a.minX(), a.minZ(), a.maxX() + 1, a.maxZ() + 1,
                     (float) (a.baseY() + 1.0), style
             );

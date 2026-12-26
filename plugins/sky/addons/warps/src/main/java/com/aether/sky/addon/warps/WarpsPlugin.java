@@ -13,7 +13,6 @@ import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.SignBinding;
 import com.aether.sky.api.Island;
-import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
@@ -28,21 +27,19 @@ import org.bukkit.event.Listener;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
 
 /** Connects the visual warp plaza, player-friendly forms and verified signs to island travel. */
 public final class WarpsPlugin extends AetherPlugin {
     static final String MANAGE = "sky_warps:manage";
 
-    private enum Mode { LIST, FILTER, CATEGORY, POPULAR, PRICE, FAVORITES, RANDOM, MANAGE, GO, STAR, NEW, EDIT, ALLOW, MOVE, PROMOTE, DELETE }
-    private record Config(int taxPpm, long promoCost, long promoMinutes, int promotedSlots) {
+    enum Mode { LIST, FILTER, CATEGORY, POPULAR, PRICE, FAVORITES, RANDOM, MANAGE, GO, STAR, NEW, EDIT, ALLOW, MOVE, PROMOTE, DELETE }
+    record Config(int taxPpm, long promoCost, long promoMinutes, int promotedSlots) {
         long promoDurationMs() { return Math.multiplyExact(60_000L, promoMinutes); }
     }
 
@@ -59,18 +56,17 @@ public final class WarpsPlugin extends AetherPlugin {
     private WarpEditors editors;
     private volatile @Nullable WarpStore store;
     private volatile @Nullable WarpTravel travel;
-    private final Set<UUID> reserving = new HashSet<>();
 
     @Override protected List<Object> components() { return List.of((ComponentLifecycle) this::install); }
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
-        editors = new WarpEditors(this, sky);
-        sky.permission(MANAGE, "manage");
+        sky.worldPermission(MANAGE, "manage");
         configHandle = ConfigHandle.ofCodec("sky-warps", getDataPath().resolve("config.yml"), CONFIG_CODEC)
                 .defaultResource(() -> getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
                 .build();
+        editors = new WarpEditors(this, sky, configHandle::get);
         ctx.registerReloadable(configHandle);
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
@@ -129,7 +125,8 @@ public final class WarpsPlugin extends AetherPlugin {
         List<SkyService.MapPoi> out = new ArrayList<>();
         for (Warp w : s.entries.values()) {
             Island island = sky.island(w.island());
-            if (island == null || island.locked() || w.access().hasPassword() || !w.access().allowed().isEmpty()) continue;
+            if (island == null || sky.locked(island.id(), w.spot().world())
+                    || w.access().hasPassword() || !w.access().allowed().isEmpty()) continue;
             var sp = w.spot();
             out.add(new SkyService.MapPoi(w.id().toString(), sp.world(), sp.x(), sp.y(), sp.z(),
                     w.listing().label(), w.listing().category()));
@@ -146,8 +143,7 @@ public final class WarpsPlugin extends AetherPlugin {
         Island island = sky.island(target.island());
         if (island == null) throw new SkyProblem("errors.unknown");
         Warp updated = target.promote(0L);
-        UUID actor = sender instanceof Player p ? p.getUniqueId() : island.owner();
-        sky.exclusive(island, actor, MANAGE, () -> s.save(island, updated))
+        sky.exclusiveSystem(island, () -> s.save(island, updated))
                 .whenComplete((v, ex) -> {
                     Player viewer = sender instanceof Player p ? p : null;
                     if (ex != null) {
@@ -236,7 +232,7 @@ public final class WarpsPlugin extends AetherPlugin {
             case GO -> t.offer(p, requireVisible(p.getUniqueId(), s, t, key));
             case STAR -> sky.commands().done(p, s.star(p.getUniqueId(), requireVisible(p.getUniqueId(), s, t, key).id()));
             case LIST, CATEGORY, POPULAR, PRICE, FAVORITES, RANDOM -> browse(p, mode, key);
-            default -> manage(p, mode, key);
+            default -> editors.manage(p, mode, key);
         }
     }
 
@@ -333,46 +329,6 @@ public final class WarpsPlugin extends AetherPlugin {
                 sky.text(p, "addons.warp-info", w.listing().category(), w.visits(), fee), () -> open(p, "go " + w.id()));
     }
 
-    private void manage(Player p, Mode mode, String arg) {
-        Island island = sky.require(p, MANAGE);
-        WarpStore s = requireStore();
-        if (mode == Mode.MANAGE) {
-            sky.views().list(p, sky.text(p, "addons.waypoints"), () -> {
-                var entries = new ArrayList<Entry>();
-                entries.add(sky.views().button(Material.COMPASS, sky.text(p, "addons.place"), "", () -> open(p, "new")));
-                for (Warp w : s.ofIsland(island.id())) {
-                    entries.add(sky.views().button(Material.MAP, w.listing().label(),
-                            w.listing().category(), () -> open(p, "edit " + w.id())));
-                }
-                return entries;
-            }, island.id());
-            return;
-        }
-        if (mode == Mode.NEW) {
-            editors.editor(p, null);
-            return;
-        }
-        String[] fields = arg.split(" +");
-        Warp w = owned(island, fields[0]);
-        if (mode == Mode.ALLOW) {
-            editors.allowPicker(p, island, w, fields.length > 1 ? fields[1] : null);
-            return;
-        }
-        if (fields.length > 1) w.checkRevision(fields[1]);
-        UUID actor = p.getUniqueId();
-        switch (mode) {
-            case EDIT -> editors.editor(p, w);
-            case DELETE -> sky.commands().confirm(p, sky.text(p, "addons.remove-warp", w.listing().label()), w.listing().category(),
-                    () -> sky.commands().done(p, sky.exclusive(island, actor, MANAGE, () -> s.remove(w))));
-            case MOVE -> {
-                var next = w.move(IslandSpot.capture(sky, island, p));
-                sky.commands().done(p, sky.exclusive(island, actor, MANAGE, () -> s.save(island, next)));
-            }
-            case PROMOTE -> promote(p, island, w);
-            default -> throw new SkyProblem("errors.invalid");
-        }
-    }
-
     Warp owned(Island island, String key) {
         WarpStore s = requireStore();
         Warp w = tryUuidLookup(s, key);
@@ -388,37 +344,4 @@ public final class WarpsPlugin extends AetherPlugin {
         if (!w.island().equals(island.id())) throw new SkyProblem("errors.denied", MANAGE);
         return w;
     }
-
-    private void promote(Player p, Island island, Warp w) {
-        if (island.locked() || !w.access().allowed().isEmpty() || w.access().hasPassword()
-                || w.access().lockedUntil() > System.currentTimeMillis()) {
-            throw new SkyProblem("addons.access");
-        }
-        WarpStore s = requireStore();
-        Config cfg = configHandle.get();
-        String title = sky.text(p, "addons.promote", w.listing().label(), sky.formatMoney(cfg.promoCost()));
-        UUID actor = p.getUniqueId();
-        sky.commands().confirm(p, title, w.listing().label(), () -> {
-            long until = Math.addExact(Math.max(w.promoted(), System.currentTimeMillis()), cfg.promoDurationMs());
-            sky.commands().done(p, sky.exclusive(island, actor, MANAGE, () -> {
-                reserve(w, cfg.promotedSlots());
-                return CompletableFuture.completedFuture(w)
-                        .thenCompose(value -> s.save(island, value.promote(until),
-                                update -> sky.purchase(actor, island, cfg.promoCost(), "promote", update)))
-                        .whenComplete((v, error) -> release(w.id()));
-            }));
-        });
-    }
-
-    private synchronized void reserve(Warp w, int slots) {
-        WarpStore s = requireStore();
-        long now = System.currentTimeMillis();
-        if (s.require(w.id()).revision() != w.revision()) throw new SkyProblem("addons.stale");
-        long active = s.entries.values().stream()
-                .filter(entry -> entry.promoted() > now && !reserving.contains(entry.id()) && !w.id().equals(entry.id())).count();
-        if (active + reserving.size() >= slots) throw new SkyProblem("addons.promo-full");
-        if (!reserving.add(w.id())) throw new SkyProblem("addons.stale");
-    }
-
-    private synchronized void release(UUID id) { reserving.remove(id); }
 }

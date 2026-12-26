@@ -17,7 +17,8 @@ import java.util.Set;
 public final class SkySchema {
     public static final String PLAYER_COLUMNS = "player_uuid,last_name,last_name_lower,language,is_mode,border_color,flight,"
             + "create_until,reset_until,resets,uses_blob,pending,clear_pending,evict_pending";
-    public final String permissions, templates, grid, recycled, islands, roles, members, coops, bans, meta, players, stats, audit, system, pendingRefunds;
+    public final String permissions, templates, grid, recycled, islands, roles, members, coops, bans, meta,
+            worldAccess, worldRoles, worldMembers, players, stats, audit, system, pendingRefunds;
     public final DatabasePool db;
     private final Map<String, List<String>> extensionDeps = new LinkedHashMap<>();
 
@@ -33,6 +34,9 @@ public final class SkySchema {
         coops = table("sky_island_coops");
         bans = table("sky_island_bans");
         meta = table("sky_island_meta");
+        worldAccess = table("sky_island_world_access");
+        worldRoles = table("sky_island_world_roles");
+        worldMembers = table("sky_island_world_members");
         players = table("sky_players");
         stats = table("sky_player_stats");
         audit = table("sky_audit_log");
@@ -92,17 +96,24 @@ public final class SkySchema {
     }
 
     public List<String> all() {
-        return List.of(permissions, templates, grid, recycled, islands, roles, members, coops, bans, meta, players, stats, audit, system, pendingRefunds);
+        return List.of(permissions, templates, grid, recycled, islands, roles, members, coops, bans, meta,
+                worldAccess, worldRoles, worldMembers, players, stats, audit, system, pendingRefunds);
     }
 
     public void migrate() {
-        if (all().stream().distinct().count() != 15) throw new IllegalArgumentException("Duplicate Sky table names");
+        if (all().stream().distinct().count() != 18) throw new IllegalArgumentException("Duplicate Sky table names");
         String binary = switch (db.dialect()) {
             case POSTGRESQL -> "BYTEA";
             case MARIADB -> "LONGBLOB";
             case SQLITE -> "BLOB";
         };
-        db.migrate("aether_sky_v3", List.of(new SchemaMigration(1, "Island lifecycle, stats and player state", List.of(
+        db.migrate("aether_sky", List.of(
+                new SchemaMigration(1, "Multi-world island permissions, lifecycle, stats and player state", schemaV1(binary))
+        ));
+    }
+
+    private List<String> schemaV1(String binary) {
+        return List.of(
                 "CREATE TABLE " + permissions + " (kind VARCHAR(20), key_str VARCHAR(128) NOT NULL UNIQUE, parent_key VARCHAR(128) NOT NULL, id INT NOT NULL UNIQUE, PRIMARY KEY(kind,key_str))",
                 "CREATE TABLE " + templates + " (id VARCHAR(128) PRIMARY KEY, scope VARCHAR(20), source VARCHAR(64), entries_bits " + binary + " NOT NULL)",
                 "CREATE TABLE " + grid + " (game_mode VARCHAR(64) PRIMARY KEY, next_spiral_index BIGINT NOT NULL, spacing INT NOT NULL)",
@@ -110,19 +121,27 @@ public final class SkySchema {
                         + ", dirty_biomes " + binary + ", drain_lease_until BIGINT NOT NULL, PRIMARY KEY(game_mode,spiral_index))",
                 islandTable(binary),
                 child(roles, "role_id VARCHAR(64), priority INT NOT NULL, override_bits " + binary
-                        + " NOT NULL, template_id VARCHAR(128), binding_mode VARCHAR(16) NOT NULL, PRIMARY KEY(island_id,role_id), FOREIGN KEY(template_id) REFERENCES " + templates + "(id) ON DELETE SET NULL"),
+                        + " NOT NULL, PRIMARY KEY(island_id,role_id)"),
                 child(members, "player_uuid VARCHAR(36), active_member_lock VARCHAR(36) UNIQUE, role_id VARCHAR(64) NOT NULL, override_bits " + binary
                         + " NOT NULL, PRIMARY KEY(island_id,player_uuid), CHECK(active_member_lock IS NULL OR active_member_lock=player_uuid)"),
                 child(coops, "player_uuid VARCHAR(36), expires_at BIGINT NOT NULL, until_logout INT NOT NULL, role_id VARCHAR(64), PRIMARY KEY(island_id,player_uuid)"),
                 child(bans, "player_uuid VARCHAR(36), PRIMARY KEY(island_id,player_uuid)"),
                 child(meta, "meta_key VARCHAR(128), meta_value TEXT NOT NULL, PRIMARY KEY(island_id,meta_key)"),
+                child(worldAccess, "world_key VARCHAR(64) NOT NULL, locked INT NOT NULL, preset_id VARCHAR(32) NOT NULL,"
+                        + " visitor_bits " + binary + " NOT NULL, rule_bits " + binary + " NOT NULL, PRIMARY KEY(island_id,world_key)"),
+                child(worldRoles, "world_key VARCHAR(64) NOT NULL, role_id VARCHAR(64) NOT NULL, override_bits " + binary
+                        + " NOT NULL, template_id VARCHAR(128), PRIMARY KEY(island_id,world_key,role_id),"
+                        + " FOREIGN KEY(template_id) REFERENCES " + templates + "(id) ON DELETE SET NULL"),
+                child(worldMembers, "world_key VARCHAR(64) NOT NULL, player_uuid VARCHAR(36) NOT NULL, override_bits " + binary
+                        + " NOT NULL, PRIMARY KEY(island_id,world_key,player_uuid)"),
                 playerTable(),
                 "CREATE TABLE " + stats + " (player_uuid VARCHAR(36) NOT NULL, stat_key VARCHAR(64) NOT NULL, stat_value INT NOT NULL, PRIMARY KEY(player_uuid,stat_key))",
                 "CREATE TABLE " + audit + " (id VARCHAR(36) PRIMARY KEY, island_id VARCHAR(36), actor_uuid VARCHAR(36), action VARCHAR(64), detail TEXT, created_at BIGINT NOT NULL)",
                 "CREATE TABLE " + system + " (meta_key VARCHAR(128) PRIMARY KEY, meta_value TEXT NOT NULL)",
                 "CREATE TABLE " + pendingRefunds + " (tx_id VARCHAR(64) PRIMARY KEY, refund_id VARCHAR(36) NOT NULL,"
                         + " actor_uuid VARCHAR(36) NOT NULL, currency_code VARCHAR(64) NOT NULL, legs_spec TEXT NOT NULL,"
-                        + " day_utc VARCHAR(16) NOT NULL, attempts INT NOT NULL, last_error TEXT, created_at BIGINT NOT NULL)",
+                        + " day_utc VARCHAR(16) NOT NULL, attempts INT NOT NULL, last_error TEXT, created_at BIGINT NOT NULL,"
+                        + " stage VARCHAR(16) NOT NULL DEFAULT 'REFUND', reason VARCHAR(128))",
                 index(islands, "owner_uuid"),
                 index(islands, "game_mode,status"),
                 index(templates, "source"),
@@ -132,18 +151,15 @@ public final class SkySchema {
                 index(audit, "created_at"),
                 index(audit, "island_id,created_at DESC"),
                 index(recycled, "drain_lease_until")
-        )), new SchemaMigration(2, "Track debit and delivery before refund", List.of(
-                "ALTER TABLE " + pendingRefunds + " ADD COLUMN stage VARCHAR(16) NOT NULL DEFAULT 'REFUND'",
-                "ALTER TABLE " + pendingRefunds + " ADD COLUMN reason VARCHAR(128)"
-        ))));
+        );
     }
 
     private String islandTable(String binary) {
         return "CREATE TABLE " + islands + " (id VARCHAR(36) PRIMARY KEY, owner_uuid VARCHAR(36) NOT NULL, name VARCHAR(96) NOT NULL,"
                 + " game_mode VARCHAR(64) NOT NULL, grid_x INT NOT NULL, grid_z INT NOT NULL, spiral_index BIGINT NOT NULL,"
-                + " size_chunks INT NOT NULL CHECK(size_chunks>0), status VARCHAR(20) NOT NULL, version BIGINT NOT NULL, preset_id VARCHAR(32),"
-                + " blueprint VARCHAR(64) NOT NULL, locked INT NOT NULL, homes_blob " + binary + ", visitor_bits " + binary
-                + " NOT NULL, rule_bits " + binary + " NOT NULL, dirty_chunks_blob " + binary + ", dirty_biomes " + binary + ", created_at BIGINT NOT NULL,"
+                + " size_chunks INT NOT NULL CHECK(size_chunks>0), status VARCHAR(20) NOT NULL, version BIGINT NOT NULL,"
+                + " blueprint VARCHAR(64) NOT NULL, homes_blob " + binary
+                + ", dirty_chunks_blob " + binary + ", dirty_biomes " + binary + ", created_at BIGINT NOT NULL,"
                 + " UNIQUE(game_mode,grid_x,grid_z), UNIQUE(game_mode,spiral_index))";
     }
 

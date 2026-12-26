@@ -149,6 +149,13 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         if (sky.ready()) sky.repo.directory.onlinePlayersOnIsland(island).forEach(this::refreshPlayer);
     }
 
+    void refreshAll() {
+        if (!sky.ready()) return;
+        for (Player player : players()) {
+            sky.plugin.scheduler().runOnEntity(player, () -> update(player, true), null);
+        }
+    }
+
     void update(Player player, boolean force) {
         if (!sky.ready()) return;
         UUID id = player.getUniqueId();
@@ -185,7 +192,9 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
     private void enter(Player player, IslandData data, @Nullable UUID old, boolean force) {
         UUID id = player.getUniqueId();
         Island at = data.view();
-        if (!sky.enter(data, id) && !player.hasPermission("aethersky.bypass")) {
+        String worldKey = sky.skyWorlds.canonicalKey(player.getWorld());
+        if (worldKey == null) return;
+        if (!sky.enter(data, worldKey, id) && !player.hasPermission("aethersky.bypass")) {
             evict(player, at.id()).exceptionally(sky::log);
             return;
         }
@@ -223,7 +232,8 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
     }
 
     boolean canFly(Player player, IslandData data) {
-        if (!sky.flags.allowed(data, player.getUniqueId(), "fly")) return false;
+        String worldKey = sky.skyWorlds.canonicalKey(player.getWorld());
+        if (worldKey == null || !sky.flags.allowed(data, worldKey, player.getUniqueId(), "fly")) return false;
         boolean permitted = permissions.hasPermission(player, "aethersky.fly");
         return permitted && sky.cap(data.view(), "island_fly", 1) > 0;
     }
@@ -285,6 +295,7 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
 
     @EventHandler(ignoreCancelled = true)
     public void portal(PlayerPortalEvent e) {
+        if (!sky.ready()) return;
         World fromWorld = e.getFrom().getWorld();
         if (fromWorld == null || !sky.skyWorlds.managed(fromWorld)) return;
         e.setCancelled(true);
@@ -306,8 +317,10 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void teleport(PlayerTeleportEvent e) {
+        if (!sky.ready()) return;
         World toWorld = e.getTo().getWorld();
-        if (toWorld == null || !sky.skyWorlds.managed(toWorld)) return;
+        String worldKey = sky.skyWorlds.canonicalKey(toWorld);
+        if (worldKey == null) return;
         var entry = sky.repo.directory.atEntry(e.getTo().getBlockX(), e.getTo().getBlockZ());
         if (entry == null) {
             if (!e.getPlayer().hasPermission("aethersky.bypass")) e.setCancelled(true);
@@ -329,7 +342,7 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
                     });
             return;
         }
-        if (!sky.enter(data, e.getPlayer().getUniqueId()) && !e.getPlayer().hasPermission("aethersky.bypass")) {
+        if (!sky.enter(data, worldKey, e.getPlayer().getUniqueId()) && !e.getPlayer().hasPermission("aethersky.bypass")) {
             e.setCancelled(true);
             e.getPlayer().sendMessage(sky.message(e.getPlayer(), "errors.locked"));
             return;
@@ -342,8 +355,12 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         Player p = event.getPlayer();
         if (!sky.ready() || !sky.managed(p.getWorld().getUID())) return;
         if (event.isBedSpawn() || event.isAnchorSpawn()) {
-            Island bedIsland = sky.at(event.getRespawnLocation());
-            if (bedIsland != null && !sky.lifecycle.frozen.contains(bedIsland.id())) return;
+            Location bed = event.getRespawnLocation();
+            Island bedIsland = sky.at(bed);
+            if (bedIsland != null && !sky.lifecycle.frozen.contains(bedIsland.id())
+                    && canRespawnAt(p, bedIsland, bed.getWorld())) {
+                return;
+            }
         }
         Island island = sky.member(p.getUniqueId());
         IslandData data = island == null ? null : sky.repo.cached(island.id());
@@ -356,5 +373,14 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
             }
         }
         event.setRespawnLocation(sky.spawn);
+    }
+
+    private boolean canRespawnAt(Player player, Island island, @Nullable World world) {
+        if (player.hasPermission("aethersky.bypass")) return true;
+        String worldKey = sky.skyWorlds.canonicalKey(world);
+        if (worldKey == null || sky.banned(island.id(), player.getUniqueId())) return false;
+        IslandData data = sky.repo.cached(island.id());
+        if (data != null) return sky.enter(data, worldKey, player.getUniqueId());
+        return island.sameIsland(sky.member(player.getUniqueId())) || !sky.locked(island.id(), worldKey);
     }
 }

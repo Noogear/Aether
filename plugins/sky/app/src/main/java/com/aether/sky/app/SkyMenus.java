@@ -46,8 +46,8 @@ final class SkyMenus implements SkyViews {
     static final Key HUB = Key.key("aethersky:hub");
     private static final Key GROWTH = Key.key("sky_growth:growth");
     private static final Set<String> NO_PROFILE_VIEWS = Set.of(
-            "confirm", "create-role", "template-name", "filter", "addhome", "gallery", "invite", "permission-editor");
-    private static final Set<String> STATS_VIEWS = Set.of("hub", "economy", "settings");
+            "confirm", "create-role", "role-edit", "template-name", "filter", "addhome", "gallery", "invite", "permission-editor");
+    private static final Set<String> STATS_VIEWS = Set.of("hub");
 
     private record OwnerEntry(LocalizedViews.OwnerBundle bundle, Registration reloadReg) {}
 
@@ -79,8 +79,8 @@ final class SkyMenus implements SkyViews {
 
     void install(ResourceScope scope) {
         for (String name : List.of("hub", "list", "gallery", "invite", "team", "settings", "economy", "danger", "perms",
-                "advanced", "confirm", "profile", "rename", "coop", "homeedit", "create-role", "template-name",
-                "permission-editor", "filter", "addhome")) {
+                "advanced", "confirm", "profile", "rename", "coop", "homeedit", "create-role", "role-edit",
+                "template-name", "permission-editor", "filter", "addhome")) {
             scope.own(register(sky.plugin, name));
         }
         registerSubmissions(scope);
@@ -90,7 +90,7 @@ final class SkyMenus implements SkyViews {
     private void registerSubmissions(ResourceScope scope) {
         scope.own(submission("submit_profile", (p, a) -> sky.commands.run(p, "profile",
                 a.getOrDefault("name", "") + "|" + a.getOrDefault("description", "")
-                        + "|" + a.getOrDefault("welcome", "") + "|" + a.getOrDefault("visible", "false"))));
+                        + "|" + a.getOrDefault("welcome", ""))));
         scope.own(submission("submit_coop", (p, a) -> sky.commands.run(p, "coop",
                 a.getOrDefault("target", "") + " " + a.getOrDefault("minutes", "30") + "m "
                         + a.getOrDefault("logout", "true") + " " + a.getOrDefault("role", "coop"))));
@@ -103,7 +103,14 @@ final class SkyMenus implements SkyViews {
         }));
         scope.own(submission("submit_create_role", (p, a) -> sky.commands.run(p, "newrole",
                 a.getOrDefault("role", "") + " " + a.getOrDefault("priority", "50"))));
-        scope.own(submission("submit_addhome", (p, a) -> sky.commands.run(p, "addhome", a.getOrDefault("name", "home"))));
+        scope.own(submission("submit_roleedit", (p, a) -> {
+            String op = a.getOrDefault("op", "");
+            String role = a.getOrDefault("role", "");
+            if ("rename".equals(op)) sky.commands.run(p, "renamerole", role + " " + a.getOrDefault("name", ""));
+            else if ("priority".equals(op)) sky.commands.run(p, "roleprio", role + " " + a.getOrDefault("priority", ""));
+            else if ("delete".equals(op)) sky.commands.run(p, "delrole", role);
+        }));
+        scope.own(submission("submit_addhome", (p, a) -> sky.commands.run(p, "addhome", a.getOrDefault("name", ""))));
         scope.own(submission("submit_template_name", (p, a) -> sky.commands.run(p, "template",
                 "save " + a.getOrDefault("role", "") + " " + a.getOrDefault("name", ""))));
         scope.own(submission("submit_rename", (p, a) -> sky.commands.run(p, "rename", a.getOrDefault("name", ""))));
@@ -170,22 +177,30 @@ final class SkyMenus implements SkyViews {
         populateStateArgs(p, name, args);
         var island = sky.member(p.getUniqueId());
         var d = island == null ? null : sky.repo.cached(island.id());
+        if (inspectOnly(name, p)) return true;
         if (d != null && !NO_PROFILE_VIEWS.contains(name)) profile(p, name, args, d);
-        if (inspectOnly(name, p, d)) return true;
-        if (template instanceof DialogTemplate dialog) return openDialog(p, dialog, args);
+        if (template instanceof DialogTemplate dialog) return openDialog(p, dialog, args, d);
         var view = view((ContainerTemplate) template, args, d == null ? null : d.id);
         attachSources(view, p, name, template.sourceIds(), args, branch);
         return view.open(p) != null;
     }
 
-    private boolean openDialog(Player p, DialogTemplate dialog, Map<String, String> args) {
-        return DialogView.of(dialog).args(args).catalog(catalog).items(items).placeholders(placeholders)
-                .navHub(nav).scheduler(sky.plugin.scheduler()).open(p) != null;
+    private boolean openDialog(Player p, DialogTemplate dialog, Map<String, String> args, @Nullable IslandData d) {
+        var view = DialogView.of(dialog).args(args).catalog(catalog).items(items).placeholders(placeholders)
+                .navHub(nav).scheduler(sky.plugin.scheduler());
+        if (dialog.sourceIds().contains("sky:coop_roles")) {
+            List<Entry> roles = listsHelper.coopRoles(p, d);
+            view.source("sky:coop_roles", ViewDataSource.sync(ctx -> roles));
+            String initial = listsHelper.initialCoopRole(roles);
+            if (!initial.isEmpty()) view.var("initial.role", initial);
+        }
+        return view.open(p) != null;
     }
 
     private void attachSources(ContainerView view, Player p, String name, Set<String> sources,
                                Map<String, String> args, String branch) {
         if (sources.contains("sky:gallery")) view.source("sky:gallery", ViewDataSource.sync(ctx -> listsHelper.gallery(p)));
+        if (sources.contains("sky:presets")) view.source("sky:presets", ViewDataSource.sync(ctx -> listsHelper.presets(p)));
         if (sources.contains("sky:online")) {
             String filter = args.getOrDefault("filter", "");
             String mode = "coopselect".equals(branch) ? "coop" : "invite";
@@ -214,10 +229,10 @@ final class SkyMenus implements SkyViews {
         }
     }
 
-    private boolean inspectOnly(String name, Player p, @Nullable IslandData d) {
+    private boolean inspectOnly(String name, Player p) {
         if (!"perms".equals(name) && !"advanced".equals(name)) return false;
-        if (d == null) throw new SkyProblem("errors.membership");
-        if (d.owner.equals(p.getUniqueId())) return false;
+        var ctx = PermissionActions.requireStandingContext(sky, p, "permissions");
+        if (ctx.data().owner.equals(p.getUniqueId())) return false;
         sky.commands.run(p, "expert", "");
         return true;
     }
@@ -236,16 +251,7 @@ final class SkyMenus implements SkyViews {
         args.put("owner", sky.team.playerName(d.owner));
         args.put("size", String.valueOf(d.area.sizeChunks()));
         args.put("count", String.valueOf(d.members.size()));
-        args.put("public", String.valueOf(!d.locked));
-        args.put("is_visitor_open", String.valueOf(!d.locked));
-        args.put("access", d.locked ? sky.text(p, "menus.private") : sky.text(p, "menus.public"));
-        args.put("is_owner", String.valueOf(owner));
-        String presetId = d.preset;
-        args.put("preset_id", sky.text(p, "access.preset-" + presetId));
-        args.put("is_preset_private", String.valueOf("private".equals(presetId)));
-        args.put("is_preset_tour", String.valueOf("tour".equals(presetId)));
-        args.put("is_preset_market", String.valueOf("market".equals(presetId)));
-        args.put("is_preset_friends", String.valueOf("friends".equals(presetId)));
+        populateWorldArgs(p, args, d, owner);
         String timeState = d.meta.getOrDefault("time", "auto");
         String weatherState = d.meta.getOrDefault("weather", "auto");
         args.put("time_state", sky.text(p, "actions." + timeState));
@@ -268,6 +274,20 @@ final class SkyMenus implements SkyViews {
     }
 
     void open(Player p, String name) { open(p, name, Map.of()); }
+
+    private void populateWorldArgs(Player p, Map<String, String> args, IslandData d, boolean owner) {
+        String currentWorld = sky.skyWorlds.canonicalKey(p.getWorld());
+        if (currentWorld == null) currentWorld = sky.skyWorlds.primaryName();
+        boolean worldLocked = d.lockedIn(currentWorld, sky.flags);
+        IslandData.WorldAccess wa = d.world(currentWorld);
+        String presetId = wa != null ? wa.preset : sky.flags.worldPolicy(currentWorld).seed().defaultPreset();
+        args.put("world", currentWorld);
+        args.put("world_label", sky.skyWorlds.label(p, currentWorld));
+        args.put("access", worldLocked ? sky.text(p, "menus.private") : sky.text(p, "menus.public"));
+        args.put("is_visitor_open", String.valueOf(!worldLocked));
+        args.put("is_owner", String.valueOf(owner));
+        args.put("preset_id", sky.presetLabel(p, currentWorld, presetId));
+    }
 
     @Override
     public void open(Player p, String name, Map<String, String> args) {

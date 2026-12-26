@@ -130,6 +130,11 @@ public final class MessageCatalog implements Reloadable {
         });
     }
 
+    /** Returns whether {@code key} is present in the active message snapshot without logging missing-key warnings. */
+    public boolean contains(String key) {
+        return handle.get().rendered().containsKey(key);
+    }
+
     /** Returns a precompiled single-line message without formatting, or its key when absent. */
     public String plain(String key) {
         var value = handle.get().rendered().get(key);
