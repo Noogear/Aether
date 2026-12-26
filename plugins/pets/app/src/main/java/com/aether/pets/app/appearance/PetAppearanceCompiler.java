@@ -7,15 +7,14 @@ import com.aether.engine.scene.DisplayStyle;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.skin.ResolvedSkin;
-import com.aether.pets.api.PetDefinition;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.appearance.PetTemplateLoader.PetCatalog;
 import com.aether.pets.app.config.PetsVisualConfig;
+import java.util.Arrays;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.block.data.BlockData;
-import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Pose;
 import org.bukkit.inventory.EquipmentSlot;
@@ -41,9 +40,9 @@ public final class PetAppearanceCompiler {
     /** Compiled immutable patch bundle tied to a {@link PetCatalog} revision. */
     public record CompiledPatchSet(
             Map<String, EntityStatePatch> basePatches,
-            Map<String, EntityStatePatch> sittingPatches
+            Map<String, EntityStatePatch> sittingPatches,
+            Map<EntityType, EntityStatePatch> babyPreviews
     ) {
-        public static final CompiledPatchSet EMPTY = new CompiledPatchSet(Map.of(), Map.of());
 
         public @Nullable EntityStatePatch baseFor(String petId) {
             return basePatches.get(petId);
@@ -95,15 +94,14 @@ public final class PetAppearanceCompiler {
     /** Builds the base {@link EntityStatePatch.Builder} for a {@code MOB} template. */
     public static EntityStatePatch.Builder buildBaseBuilder(CompiledPetTemplate template) {
         var app = template.definition().appearance();
-        EntityStatePatch.Builder builder = EntityStatePatch.builder(app.entityType())
-                .silent(true)
-                .noGravity(true)
-                .invulnerable(true);
-        if (app.baby() && EntityCapabilityTable.supportsBaby(app.entityType())) {
-            builder.baby(true);
-        }
+        EntityStatePatch.Builder builder = baseBuilder(app.entityType(), app.baby());
         SpeciesTraitCatalog.applyProperties(builder, app.entityType(), app.properties());
         return builder;
+    }
+
+    private static EntityStatePatch.Builder baseBuilder(EntityType type, boolean baby) {
+        var builder = EntityStatePatch.builder(type).silent(true).noGravity(true).invulnerable(true);
+        return baby && EntityCapabilityTable.supportsBaby(type) ? builder.baby(true) : builder;
     }
 
     private record PatchSlot(@Nullable String basePetId, @Nullable String sittingPetId) {}
@@ -114,6 +112,9 @@ public final class PetAppearanceCompiler {
     ) {
         int offset = requests.size();
         List<PatchSlot> slots = new ArrayList<>();
+        EntityType[] types = EntityType.values();
+        int[] previews = new int[types.length];
+        Arrays.fill(previews, -1);
         for (var entry : catalog.byId().entrySet()) {
             CompiledPetTemplate tpl = entry.getValue();
             if (tpl.kind() != AppearanceKind.MOB) {
@@ -122,6 +123,10 @@ public final class PetAppearanceCompiler {
             String petId = entry.getKey();
             EntityType type = tpl.definition().appearance().entityType();
             EntityStatePatch.Builder base = buildBaseBuilder(tpl).onWarning(warningSink);
+            var appearance = tpl.definition().appearance();
+            if (appearance.baby() && appearance.properties().isEmpty() && EntityCapabilityTable.supportsBaby(type)) {
+                previews[type.ordinal()] = requests.size();
+            }
             requests.add(base.toRequest());
             slots.add(new PatchSlot(petId, null));
             var sitFn = SpeciesTraitCatalog.sittingOverlay(type);
@@ -132,7 +137,19 @@ public final class PetAppearanceCompiler {
                 slots.add(new PatchSlot(null, petId));
             }
         }
-        return patches -> indexCompiledPatches(patches.subList(offset, offset + slots.size()), slots);
+        for (var type : types) {
+            if (!EntityCapabilityTable.supportsBaby(type) || previews[type.ordinal()] >= 0) continue;
+            previews[type.ordinal()] = requests.size();
+            requests.add(baseBuilder(type, true).onWarning(warningSink).toRequest());
+        }
+        return patches -> {
+            var babies = new EnumMap<EntityType, EntityStatePatch>(EntityType.class);
+            for (var type : types) {
+                int index = previews[type.ordinal()];
+                if (index >= 0) babies.put(type, patches.get(index));
+            }
+            return indexCompiledPatches(patches.subList(offset, offset + slots.size()), slots, babies);
+        };
     }
 
     /** Builds the primary {@link SceneSpec} node for {@code template} with active overrides applied. */
@@ -163,7 +180,8 @@ public final class PetAppearanceCompiler {
         return EntityStatePatch.defaultDimensions(app.entityType(), app.baby()).eyeHeight();
     }
 
-    private static CompiledPatchSet indexCompiledPatches(List<EntityStatePatch> patches, List<PatchSlot> slots) {
+    private static CompiledPatchSet indexCompiledPatches(List<EntityStatePatch> patches, List<PatchSlot> slots,
+                                                         Map<EntityType, EntityStatePatch> previews) {
         if (patches.size() != slots.size()) {
             throw new IllegalArgumentException("Patch count mismatch: patches=" + patches.size() + ", slots=" + slots.size());
         }
@@ -178,7 +196,7 @@ public final class PetAppearanceCompiler {
                 sitMap.put(slot.sittingPetId(), patch);
             }
         }
-        return new CompiledPatchSet(Map.copyOf(baseMap), Map.copyOf(sitMap));
+        return new CompiledPatchSet(Map.copyOf(baseMap), Map.copyOf(sitMap), Map.copyOf(previews));
     }
 
     private static SceneSpec buildMannequin(

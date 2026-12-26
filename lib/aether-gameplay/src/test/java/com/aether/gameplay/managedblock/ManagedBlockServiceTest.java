@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -61,16 +60,16 @@ final class ManagedBlockServiceTest {
              var service = new ManagedBlockService(stubPlugin(), stubDispatch(expiries), worlds, null, file,
                      ManagedBlockServiceTest::stubBlockData)) {
             service.protect("test", world, 11, 64, 20, null);
-            service.placeTemporary(block, stubBlockData("minecraft:ice"), 20L);
+            service.placeTemporary(List.of(block), stubBlockData("minecraft:ice"), 20L);
             worlds.unloadWorld(id);
             assertEquals(0, service.managedCount());
             assertEquals(0, service.temporaryCount());
             assertEquals(1, service.pendingRecoveryCount());
             assertTrue(expiries.isEmpty());
-            assertEquals(0L, service.placeTemporary(block, stubBlockData("minecraft:sand"), 0L));
+            assertFalse(service.placeTemporary(List.of(block), stubBlockData("minecraft:sand"), 0L));
             assertEquals(1, service.recoverWorld(world));
             assertEquals("minecraft:stone", state.get().getAsString());
-            service.placeTemporary(block, stubBlockData("minecraft:ice"), 10L);
+            service.placeTemporary(List.of(block), stubBlockData("minecraft:ice"), 10L);
             worlds.unloadWorld(id);
         }
         assertEquals("minecraft:stone", TempBlockJournal.read(file).getFirst().blockData());
@@ -120,16 +119,15 @@ final class ManagedBlockServiceTest {
             assertEquals(0, service.managedCount());
             assertNull(worlds.findChunkAtBlock(worldId, 10, 20));
 
-            assertEquals(0L, service.placeTemporary(bedrockBlock, stubBlockData("minecraft:ice"), 0L));
-            assertEquals(0L, service.placeTemporary(chestBlock, stubBlockData("minecraft:ice"), 0L));
+            assertFalse(service.placeTemporary(List.of(bedrockBlock), stubBlockData("minecraft:ice"), 0L));
+            assertFalse(service.placeTemporary(List.of(chestBlock), stubBlockData("minecraft:ice"), 0L));
 
-            long tok1 = service.placeTemporary(stoneBlock, stubBlockData("minecraft:ice"), 20L);
-            assertNotEquals(0L, tok1);
+            assertTrue(service.placeTemporary(List.of(stoneBlock), stubBlockData("minecraft:ice"), 20L));
             assertEquals("minecraft:ice", stateHolder.get().getAsString());
             assertEquals(1, scheduledExpiries.size());
 
-            long tok2 = service.placeTemporary(stoneBlock, stubBlockData("minecraft:packed_ice"), 40L);
-            assertTrue(tok2 > tok1);
+            var stale = scheduledExpiries.getFirst();
+            assertTrue(service.placeTemporary(List.of(stoneBlock), stubBlockData("minecraft:packed_ice"), 40L));
             assertEquals("minecraft:packed_ice", stateHolder.get().getAsString());
             assertEquals(1, scheduledExpiries.size());
 
@@ -144,7 +142,7 @@ final class ManagedBlockServiceTest {
             assertEquals(1, service.temporaryCount());
             assertEquals(saved, TempBlockJournal.read(journalFile));
             stoneRef.set(stoneBlock);
-            assertFalse(service.restoreByTokenForTest(world, 10, 64, 20, tok1));
+            stale.run();
             assertEquals("minecraft:packed_ice", stateHolder.get().getAsString());
             scheduledExpiries.removeFirst().run();
             assertEquals("minecraft:stone", stateHolder.get().getAsString());
@@ -187,7 +185,7 @@ final class ManagedBlockServiceTest {
             assertEquals(1, partial.pendingRecoveryCount());
             assertEquals("minecraft:stone", stateHolder.get().getAsString());
 
-            partial.placeTemporary(stoneBlock, stubBlockData("minecraft:ice"), 0L);
+            partial.placeTemporary(List.of(stoneBlock), stubBlockData("minecraft:ice"), 0L);
             assertEquals(2, TempBlockJournal.read(journalFile).size());
         }
 
@@ -410,5 +408,55 @@ final class ManagedBlockServiceTest {
     private static Plugin stubPlugin() {
         return (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(), new Class<?>[]{Plugin.class},
                 (p, m, a) -> "getName".equals(m.getName()) ? "AetherTest" : null);
+    }
+
+    @Test
+    void batchUsesOneTimerAndReplacingTheCenterKeepsTheRemainingExpiry() {
+        UUID id = UUID.randomUUID();
+        var blocks = new java.util.HashMap<Integer, Block>();
+        World world = (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
+                (p, method, args) -> switch (method.getName()) {
+                    case "getUID" -> id;
+                    case "getBlockAt" -> blocks.get((Integer) args[0]);
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        var first = new AtomicReference<>(stubBlockData("minecraft:stone"));
+        var second = new AtomicReference<>(stubBlockData("minecraft:dirt"));
+        var center = stubBlock(world, 1, 64, 0, Material.STONE, first, false);
+        var side = stubBlock(world, 2, 64, 0, Material.DIRT, second, false);
+        blocks.put(1, center);
+        blocks.put(2, side);
+        var timers = new ArrayList<Runnable>();
+        var ice = stubBlockData("minecraft:ice");
+        try (var worlds = new AetherWorldManager();
+             var service = new ManagedBlockService(stubPlugin(), stubDispatch(timers), worlds, null, null,
+                     ManagedBlockServiceTest::stubBlockData)) {
+            var outside = stubBlock(world, 16, 64, 0, Material.DIRT, second, false);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> service.placeTemporary(List.of(center, outside), ice, 10));
+            var denied = stubBlock(world, 1, 64, 0, Material.BEDROCK, first, false);
+            assertFalse(service.placeTemporary(List.of(denied, side), ice, 10));
+            assertEquals("minecraft:dirt", second.get().getAsString());
+            assertTrue(service.placeTemporary(List.of(center, side), ice, 10));
+            assertEquals(1, timers.size());
+            assertEquals(2, service.temporaryCount());
+            service.placeTemporary(List.of(center), stubBlockData("minecraft:glass"), 20);
+            assertEquals(2, timers.size());
+            timers.removeFirst().run();
+            assertEquals("minecraft:dirt", second.get().getAsString());
+            assertEquals("minecraft:glass", first.get().getAsString());
+            timers.removeFirst().run();
+            assertEquals("minecraft:stone", first.get().getAsString());
+            assertEquals(0, service.temporaryCount());
+        }
+        try (var worlds = new AetherWorldManager();
+             var service = new ManagedBlockService(stubPlugin(), stubDispatch(List.of()), worlds, null, null,
+                     ManagedBlockServiceTest::stubBlockData)) {
+            org.junit.jupiter.api.Assertions.assertThrows(UnsupportedOperationException.class,
+                    () -> service.placeTemporary(List.of(center, side), ice, 5));
+            assertEquals("minecraft:stone", first.get().getAsString());
+            assertEquals("minecraft:dirt", second.get().getAsString());
+            assertEquals(0, service.temporaryCount());
+        }
     }
 }

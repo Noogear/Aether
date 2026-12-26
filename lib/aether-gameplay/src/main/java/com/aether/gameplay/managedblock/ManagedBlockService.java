@@ -157,43 +157,59 @@ public final class ManagedBlockService implements AutoCloseable {
         return bucket != null && bucket.contains(PackedPos.packBlock(x, y, z));
     }
 
-    /** Replaces {@code block} with {@code temporaryData} for {@code durationTicks} (or until restored). */
+    /** The first block is required. Eligible neighbours in the same chunk share its expiry task. */
     @RegionThreadOnly
-    public long placeTemporary(Block block, BlockData temporaryData, long durationTicks) {
-        Objects.requireNonNull(block, "block");
+    public boolean placeTemporary(List<Block> blocks, BlockData temporaryData, long durationTicks) {
         Objects.requireNonNull(temporaryData, "temporaryData");
-        if (durationTicks < 0L) {
-            throw new IllegalArgumentException("durationTicks must be >= 0: " + durationTicks);
+        if (durationTicks < 0L || blocks.isEmpty()) throw new IllegalArgumentException("Invalid temporary placement");
+        var first = blocks.getFirst();
+        var world = first.getWorld();
+        int cx = first.getX() >> 4, cz = first.getZ() >> 4;
+        for (var block : blocks) {
+            if (block.getWorld() != world || block.getX() >> 4 != cx || block.getZ() >> 4 != cz) {
+                throw new IllegalArgumentException("Temporary placement crosses chunk boundary");
+            }
         }
-        if (isUnreplaceable(block)) return 0L;
         ensureListenerRegistered();
-        World world = block.getWorld();
-        UUID worldId = world.getUID();
-        int x = block.getX(), y = block.getY(), z = block.getZ();
-        long chunkKey = PackedPos.packChunk(x >> 4, z >> 4), packedPos = PackedPos.packBlock(x, y, z);
-        if (journal.isPending(worldId, packedPos)) return 0L;
+        long key = PackedPos.packChunk(cx, cz);
+        var entries = new ArrayList<ManagedBlockBucket.TempEntry>(blocks.size());
+        try {
+            for (var block : blocks) {
+                place(block, temporaryData, key, entries);
+                if (entries.isEmpty()) return false;
+            }
+            if (durationTicks > 0) scheduleExpiry(world, key, entries, durationTicks);
+            return true;
+        } catch (RuntimeException | Error failure) {
+            try {
+                restoreBatch(world, key, entries);
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
+    private void place(Block block, BlockData temporaryData, long chunkKey, List<ManagedBlockBucket.TempEntry> entries) {
+        if (isUnreplaceable(block)) return;
+        UUID worldId = block.getWorld().getUID();
+        long packedPos = PackedPos.packBlock(block.getX(), block.getY(), block.getZ());
+        if (journal.isPending(worldId, packedPos)) return;
         long token = tokenSeq.incrementAndGet();
-        List<ManagedBlockBucket.TempEntry> replaced = new ArrayList<>(1);
         String original = block.getBlockData().getAsString();
-        AetherChunk chunk;
-        ManagedBlockBucket bucket;
         ManagedBlockBucket.TempComputeResult result;
         do {
-            replaced.clear();
-            var binding = acquireBucket(worldId, chunkKey);
-            chunk = binding.chunk;
-            bucket = binding.bucket;
-            result = bucket.putTemp(packedPos, token, worldId, original, replaced);
+            var bucket = acquireBucket(worldId, chunkKey).bucket;
+            result = bucket.putTemp(packedPos, token, worldId, original);
         } while (result == null);
-        for (int i = 0; i < replaced.size(); i++) cancelExpiry(replaced.get(i));
-        if (result.newlyTracked()) {
+        entries.add(result.entry());
+        if (result.replaced() != null) cancelExpiry(result.replaced());
+        else {
             tempCounter.incrementAndGet();
             totalTracked.incrementAndGet();
             journal.scheduleFlush(this::snapshotLive);
         }
         block.setBlockData(temporaryData, false);
-        if (durationTicks > 0L) scheduleExpiry(world, chunk, bucket, result.entry(), durationTicks);
-        return token;
     }
 
     /** Immediately restores a tracked temporary block if still active. */
@@ -254,20 +270,32 @@ public final class ManagedBlockService implements AutoCloseable {
         return isProtected(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ());
     }
 
-    boolean restoreByTokenForTest(World world, int x, int y, int z, long expectedToken) {
-        return restoreIfTokenMatches(world, PackedPos.packChunk(x >> 4, z >> 4), PackedPos.packBlock(x, y, z), expectedToken);
+    private void scheduleExpiry(World world, long key, List<ManagedBlockBucket.TempEntry> entries, long ticks) {
+        var handle = dispatch.runAtChunkDelayed(world, PackedPos.chunkX(key), PackedPos.chunkZ(key), ticks,
+                () -> restoreBatch(world, key, entries));
+        var remaining = new AtomicInteger(entries.size());
+        ResourceScope.Registration release = () -> {
+            if (remaining.decrementAndGet() == 0) handle.close();
+        };
+        var chunk = worlds.findChunk(world.getUID(), key);
+        var bucket = chunk == null ? null : chunk.get(bucketKey);
+        for (var entry : entries) {
+            entry.expiryTask().set(release);
+            if (bucket == null || bucket.currentTemp(entry.packedPos()) != entry) cancelExpiry(entry);
+        }
     }
 
-    private void scheduleExpiry(
-            World world, AetherChunk chunk, ManagedBlockBucket bucket,
-            ManagedBlockBucket.TempEntry entry, long durationTicks
-    ) {
-        ResourceScope.Registration reg = dispatch.runAtChunkDelayed(
-                world, chunk.chunkX(), chunk.chunkZ(), durationTicks,
-                () -> restoreIfTokenMatches(world, chunk.chunkKey(), entry.packedPos(), entry.token())
-        );
-        entry.expiryTask().set(reg);
-        if (bucket.currentTemp(entry.packedPos()) != entry) reg.close();
+    private void restoreBatch(World world, long key, List<ManagedBlockBucket.TempEntry> entries) {
+        RuntimeException failed = null;
+        for (var entry : entries) {
+            try {
+                restoreIfTokenMatches(world, key, entry.packedPos(), entry.token());
+            } catch (RuntimeException error) {
+                if (failed == null) failed = error;
+                else if (failed != error) failed.addSuppressed(error);
+            }
+        }
+        if (failed != null) throw failed;
     }
 
     private boolean restoreIfTokenMatches(World world, long chunkKey, long packedPos, long expectedToken) {

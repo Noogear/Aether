@@ -9,8 +9,6 @@ import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
-import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -75,16 +73,6 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
         return new BatchedPlayerNotifier<>(NumericSummary::merge, formatter, delivery);
     }
 
-    /** Delivery target sending formatted messages to the online player's chat. */
-    public static BiConsumer<UUID, Component> chatDelivery() {
-        return (playerId, message) -> {
-            Player player = Bukkit.getServer() == null ? null : Bukkit.getPlayer(playerId);
-            if (player != null) {
-                player.sendMessage(message);
-            }
-        };
-    }
-
     /** Delivery target routing formatted notifications into {@link HudArbitrator}'s prioritized ActionBar. */
     public static BiConsumer<UUID, Component> actionBarDelivery(
             HudArbitrator hud,
@@ -121,6 +109,7 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
     public Registration bindSessions(SessionRegistry sessions, com.aether.core.kernel.ResourceScope scope, boolean deliverPending) {
         Objects.requireNonNull(sessions, "sessions");
         Objects.requireNonNull(scope, "scope");
+        if (deliverPending) scope.onClose(this::flushAll);
         return sessions.addListener(new SessionListener() {
             @Override
             public void onQuit(AetherSession session) {

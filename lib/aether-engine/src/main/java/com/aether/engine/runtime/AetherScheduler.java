@@ -7,6 +7,7 @@ import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.kyori.adventure.text.Component;
 import net.minecraft.server.level.ServerLevel;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
@@ -25,6 +26,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -36,6 +39,7 @@ import java.util.function.Supplier;
 @ThreadSafe
 public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
 
+    private static final Registration FINISHED = () -> {};
     private final Plugin owner;
     private final ResourceScope scope;
 
@@ -77,16 +81,16 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         runAtChunk(world, blockX >> 4, blockZ >> 4, task);
     }
 
-    /** Terminal feedback only. A departed player must never be a prerequisite for another operation. */
-    public Executor replies(CommandSender sender) {
-        if (sender instanceof Player player) {
-            var server = player.getServer();
-            var id = player.getUniqueId();
-            return action -> {
-                if (server.getPlayer(id) == player) action.run();
-            };
-        }
-        return senderThread(sender);
+    /** Capture at command entry. Players receive replies directly on the original connection. Other senders require their owner thread. */
+    public Consumer<Component> replyTo(CommandSender sender) {
+        Consumer<Component> send = message -> {
+            if (!scope.isClosed()) sender.sendMessage(message);
+        };
+        if (sender instanceof Player) return send;
+        var thread = senderThread(sender);
+        return message -> {
+            if (!scope.isClosed()) thread.execute(() -> send.accept(message));
+        };
     }
 
     /** Capture the command origin before starting work that must return to its owner. */
@@ -110,6 +114,10 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
             else if (retired != null) retired.run();
             return;
         }
+        enqueueEntity(entity, task, retired);
+    }
+
+    private void enqueueEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
         ScheduledTask scheduled = entity.getScheduler().run(owner, ignored -> task.run(), retired);
         if (scheduled == null && retired != null) retired.run();
     }
@@ -124,14 +132,13 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         Objects.requireNonNull(task, "task");
         requirePositive(delayTicks, "delayTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        AtomicBoolean finished = new AtomicBoolean(false);
-        ScheduledTask handle = entity.getScheduler().runDelayed(owner, ignored -> runOneShotBody(task, ref, finished),
-                () -> runOneShotRetired(retired, ref, finished), delayTicks);
+        ScheduledTask handle = entity.getScheduler().runDelayed(owner, ignored -> finish(ref, task),
+                () -> finish(ref, retired), delayTicks);
         if (handle == null) {
-            if (retired != null) retired.run();
-            return () -> {};
+            finish(ref, retired);
+            return FINISHED;
         }
-        return bindOneShot(handle, ref, finished);
+        return bind(handle, ref);
     }
 
     public Registration runOnEntityRepeating(
@@ -142,16 +149,17 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         requirePositive(initialDelayTicks, "initialDelayTicks");
         requirePositive(periodTicks, "periodTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = entity.getScheduler().runAtFixedRate(
-                owner, ignored -> task.run(), () -> runOneShotRetired(retired, ref, finished),
+                owner, ignored -> {
+                    if (ref.get() != FINISHED) task.run();
+                }, () -> finish(ref, retired),
                 initialDelayTicks, periodTicks
         );
         if (handle == null) {
-            if (retired != null) retired.run();
-            return () -> {};
+            finish(ref, retired);
+            return FINISHED;
         }
-        return bindOneShot(handle, ref, finished);
+        return bind(handle, ref);
     }
 
     public Registration runAtChunkDelayed(World world, int chunkX, int chunkZ, long delayTicks, Runnable task) {
@@ -159,25 +167,10 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         Objects.requireNonNull(task, "task");
         requirePositive(delayTicks, "delayTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = Bukkit.getRegionScheduler().runDelayed(
-                owner, world, chunkX, chunkZ, ignored -> runOneShotBody(task, ref, finished), delayTicks
+                owner, world, chunkX, chunkZ, ignored -> finish(ref, task), delayTicks
         );
-        return bindOneShot(handle, ref, finished);
-    }
-
-    public Registration runAtChunkRepeating(
-            World world, int chunkX, int chunkZ, long initialDelayTicks, long periodTicks, Runnable task
-    ) {
-        Objects.requireNonNull(world, "world");
-        Objects.requireNonNull(task, "task");
-        requirePositive(initialDelayTicks, "initialDelayTicks");
-        requirePositive(periodTicks, "periodTicks");
-        ScheduledTask handle = Bukkit.getRegionScheduler().runAtFixedRate(
-                owner, world, chunkX, chunkZ, ignored -> task.run(),
-                initialDelayTicks, periodTicks
-        );
-        return scope.register(handle::cancel);
+        return bind(handle, ref);
     }
 
     /** Runs inline if already on the global region tick thread; otherwise dispatches to GlobalRegionScheduler. */
@@ -190,30 +183,52 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         Bukkit.getGlobalRegionScheduler().execute(owner, task);
     }
 
-    /** Executes {@code supplier} on the entity's tick thread; cancels the returned future if the entity retires. */
+    /** Retiring before the inventory operation starts cancels it. Failures inside it remain failures. */
     public <T> CompletableFuture<T> supplyOnEntity(Entity entity, Supplier<T> supplier) {
         Objects.requireNonNull(entity, "entity");
-        Objects.requireNonNull(supplier, "supplier");
-        CompletableFuture<T> future = new CompletableFuture<>();
-        runOnEntity(entity, () -> completeFrom(future, supplier), () -> future.cancel(false));
-        return future;
+        if (!isOnEntityThread(entity)) return dispatch((task, retired) -> enqueueEntity(entity, task, retired), supplier);
+        if (entity.isValid()) return inline(supplier);
+        return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Entity retired"));
     }
 
-    /** Executes {@code supplier} on the chunk's owning region thread and completes the returned future. */
+    /** Executes on the owning region, including rejection in the returned completion. */
     public <T> CompletableFuture<T> supplyAtChunk(World world, int chunkX, int chunkZ, Supplier<T> supplier) {
-        Objects.requireNonNull(world, "world");
-        Objects.requireNonNull(supplier, "supplier");
-        CompletableFuture<T> future = new CompletableFuture<>();
-        runAtChunk(world, chunkX, chunkZ, () -> completeFrom(future, supplier));
-        return future;
+        if (isOnBlockThread(world, chunkX << 4, chunkZ << 4)) return inline(supplier);
+        return dispatch((task, retired) -> Bukkit.getRegionScheduler().execute(owner, world, chunkX, chunkZ, task), supplier);
     }
 
-    /** Executes {@code supplier} on the global region thread and completes the returned future. */
     public <T> CompletableFuture<T> supplyGlobal(Supplier<T> supplier) {
-        Objects.requireNonNull(supplier, "supplier");
-        CompletableFuture<T> future = new CompletableFuture<>();
-        runGlobal(() -> completeFrom(future, supplier));
-        return future;
+        if (Bukkit.isGlobalTickThread()) return inline(supplier);
+        return dispatch((task, retired) -> Bukkit.getGlobalRegionScheduler().execute(owner, task), supplier);
+    }
+
+    private <T> CompletableFuture<T> inline(Supplier<T> supplier) {
+        var result = new CompletableFuture<T>();
+        if (scope.isClosed()) result.cancel(false);
+        else completeFrom(result, supplier);
+        return result;
+    }
+
+    <T> CompletableFuture<T> dispatch(BiConsumer<Runnable, Runnable> schedule, Supplier<T> supplier) {
+        var result = new CompletableFuture<T>();
+        var claimed = new AtomicBoolean();
+        Runnable retire = () -> {
+            if (claimed.compareAndSet(false, true)) result.cancel(false);
+        };
+        try {
+            Registration ticket = scope.onClose(retire);
+            result.whenComplete((value, error) -> ticket.close());
+            if (!result.isDone()) schedule.accept(() -> {
+                if (claimed.compareAndSet(false, true)) completeFrom(result, supplier);
+            }, retire);
+        } catch (RuntimeException rejection) {
+            if (claimed.compareAndSet(false, true)) {
+                var cancelled = new java.util.concurrent.CancellationException("Dispatch rejected before execution");
+                cancelled.initCause(rejection);
+                result.completeExceptionally(cancelled);
+            }
+        }
+        return result;
     }
 
     /** Creates an async {@link KeyedCoalescer} bound to this scheduler's {@link ResourceScope}. */
@@ -235,11 +250,10 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         Objects.requireNonNull(task, "task");
         requirePositive(delayTicks, "delayTicks");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = Bukkit.getGlobalRegionScheduler().runDelayed(
-                owner, ignored -> runOneShotBody(task, ref, finished), delayTicks
+                owner, ignored -> finish(ref, task), delayTicks
         );
-        return bindOneShot(handle, ref, finished);
+        return bind(handle, ref);
     }
 
     @Override
@@ -257,11 +271,10 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         Objects.requireNonNull(task, "task");
         requirePositive(delayMs, "delayMs");
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        AtomicBoolean finished = new AtomicBoolean(false);
         ScheduledTask handle = Bukkit.getAsyncScheduler().runDelayed(
-                owner, ignored -> runOneShotBody(task, ref, finished), delayMs, TimeUnit.MILLISECONDS
+                owner, ignored -> finish(ref, task), delayMs, TimeUnit.MILLISECONDS
         );
-        return bindOneShot(handle, ref, finished);
+        return bind(handle, ref);
     }
 
     private static void requirePositive(long value, String name) {
@@ -287,44 +300,28 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         try {
             future.complete(supplier.get());
         } catch (Throwable ex) {
-            future.completeExceptionally(ex);
+            future.completeExceptionally(ex instanceof java.util.concurrent.CancellationException
+                ? new java.util.concurrent.CompletionException(ex) : ex);
             if (ex instanceof Error err) throw err;
         }
     }
 
-    private static void runOneShotBody(Runnable task, AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
+    private static void finish(AtomicReference<@Nullable Registration> ref, @Nullable Runnable action) {
+        var registration = ref.getAndSet(FINISHED);
+        if (registration == FINISHED) return;
         try {
-            task.run();
+            if (action != null) action.run();
         } finally {
-            detachOneShot(ref, finished);
+            if (registration != null) registration.close();
         }
     }
 
-    private static void runOneShotRetired(@Nullable Runnable retired, AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
-        try {
-            if (retired != null) retired.run();
-        } finally {
-            detachOneShot(ref, finished);
-        }
-    }
-
-    private static void detachOneShot(AtomicReference<@Nullable Registration> ref, AtomicBoolean finished) {
-        finished.set(true);
-        Registration reg = ref.getAndSet(null);
-        if (reg != null) reg.close();
-    }
-
-    private Registration bindOneShot(
-            ScheduledTask handle,
-            AtomicReference<@Nullable Registration> ref,
-            AtomicBoolean finished
-    ) {
-        Registration reg = scope.register(handle::cancel);
-        ref.set(reg);
-        if (finished.get()) {
-            Registration pending = ref.getAndSet(null);
-            if (pending != null) pending.close();
-        }
-        return reg;
+    private Registration bind(ScheduledTask task, AtomicReference<@Nullable Registration> ref) {
+        var registration = scope.onClose(() -> {
+            ref.set(FINISHED);
+            task.cancel();
+        });
+        if (!ref.compareAndSet(null, registration)) registration.close();
+        return registration;
     }
 }

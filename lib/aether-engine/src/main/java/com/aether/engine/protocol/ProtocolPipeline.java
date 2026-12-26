@@ -239,12 +239,22 @@ public final class ProtocolPipeline implements AutoCloseable {
         if (!channel.isActive()) {
             return;
         }
-        channel.eventLoop().execute(() -> {
+        Runnable remove = () -> {
             var pipeline = channel.pipeline();
             if (pipeline.get(HANDLER_NAME) instanceof ProtocolDuplexHandler handler && handler.belongsTo(duplexShared)) {
                 pipeline.remove(handler);
             }
-        });
+        };
+        var loop = channel.eventLoop();
+        if (loop.inEventLoop()) remove.run();
+        else {
+            try {
+                loop.execute(remove);
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                org.slf4j.LoggerFactory.getLogger(ProtocolPipeline.class)
+                    .warn("Channel loop stopped before protocol cleanup for {}", channel.id(), rejected);
+            }
+        }
     }
 
     private final class PipelineSessionListener implements SessionListener {

@@ -27,13 +27,14 @@ import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 /** Searches for a standable location on owning regions and commits teleportation on the player's scheduler. */
 @ThreadSafe
@@ -70,63 +71,67 @@ public final class SafeTeleportService {
     private static final Result.Failed FAILED_NO_SPOT = new Result.Failed(Result.Reason.NO_SAFE_SPOT);
     private static final Result.Failed FAILED_OFFLINE = new Result.Failed(Result.Reason.OFFLINE);
 
-    private record SearchHit(Location location, boolean temporaryPlatform) {}
+    private static final List<? extends Component> PLATFORM_SECONDS = IntStream.rangeClosed(1, 30)
+            .mapToObj(i -> Component.text(i + "s", NamedTextColor.AQUA)).toList();
 
-    private static final class Warmup {
+    private record SearchHit(Location location, long platformDeadline) {}
+
+    static final class Warmup {
         final Location origin;
         final CompletableFuture<Result> ready = new CompletableFuture<>();
-        final AtomicBoolean done = new AtomicBoolean();
-        final AtomicReference<@Nullable Registration> ticker = new AtomicReference<>();
-        final AtomicReference<@Nullable Registration> timer = new AtomicReference<>();
+        volatile @Nullable Registration ticker;
+        int left;
 
-        Warmup(Location origin) { this.origin = origin; }
-
-        void setHandle(AtomicReference<@Nullable Registration> slot, Registration handle) {
-            if (!slot.compareAndSet(null, handle) || done.get()) handle.close();
+        Warmup(Location origin, int ticks) {
+            this.origin = origin;
+            left = ticks - firstDelay(ticks);
         }
 
-        void closeHandles() {
-            Registration t = ticker.getAndSet(null);
-            if (t != null) t.close();
-            Registration d = timer.getAndSet(null);
-            if (d != null) d.close();
-        }
+        static int firstDelay(int ticks) { return (ticks - 1) % 5 + 1; }
     }
 
     static final class TeleportState {
         final UUID playerId;
         final AtomicReference<@Nullable Warmup> warmup = new AtomicReference<>();
-        final AtomicReference<@Nullable Registration> platformCountdown = new AtomicReference<>();
-        volatile long landingUntilNanos;
+        final AtomicReference<@Nullable Long> landingUntilNanos = new AtomicReference<>();
 
         TeleportState(UUID playerId) { this.playerId = playerId; }
+
+        Long protectFall(Player player) {
+            player.setFallDistance(0);
+            Long deadline = System.nanoTime() + 4_000_000_000L;
+            landingUntilNanos.set(deadline);
+            return deadline;
+        }
+
+        CompletableFuture<Boolean> teleport(Player player, Location target) {
+            Long protection = protectFall(player);
+            try {
+                return player.teleportAsync(target).whenComplete((ok, failure) -> {
+                    if (!Boolean.TRUE.equals(ok)) landingUntilNanos.compareAndSet(protection, null);
+                });
+            } catch (RuntimeException | Error failure) {
+                landingUntilNanos.compareAndSet(protection, null);
+                throw failure;
+            }
+        }
     }
 
     private final AetherScheduler scheduler;
     private final ManagedBlockService blocks;
-    private final @Nullable HudArbitrator hud;
+    private final HudArbitrator hud;
     private final SessionRegistry sessions;
     private final SessionKey<TeleportState> stateKey;
 
-    public SafeTeleportService(AetherScheduler scheduler, ManagedBlockService blocks) {
-        this(scheduler, blocks, null, SessionRegistry.forStandalone());
-    }
-
-    public SafeTeleportService(AetherScheduler scheduler, ManagedBlockService blocks, @Nullable HudArbitrator hud) {
-        this(scheduler, blocks, hud, SessionRegistry.forStandalone());
-    }
-
     public SafeTeleportService(
-            AetherScheduler scheduler, ManagedBlockService blocks, @Nullable HudArbitrator hud, SessionRegistry sessions
+            AetherScheduler scheduler, ManagedBlockService blocks, HudArbitrator hud, SessionRegistry sessions
     ) {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
         this.blocks = Objects.requireNonNull(blocks, "blocks");
-        this.hud = hud;
+        this.hud = Objects.requireNonNull(hud, "hud");
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.stateKey = sessions.keys().register("aether:teleport_state", null, this::detachState, false);
     }
-
-    static boolean isUnsafeFloorName(String name) { return SafeFloorProbe.isUnsafeFloorName(name); }
 
     public Registration registerEvents(Plugin owner) {
         Listener listener = new Listener() {
@@ -136,9 +141,8 @@ public final class SafeTeleportService {
                 TeleportState state = findState(player.getUniqueId());
                 if (state == null) return;
                 if (event.getCause() == EntityDamageEvent.DamageCause.FALL) {
-                    long until = state.landingUntilNanos;
-                    state.landingUntilNanos = 0L;
-                    if (until != 0L && (until - System.nanoTime()) > 0L) {
+                    Long until = state.landingUntilNanos.getAndSet(null);
+                    if (until != null && (until - System.nanoTime()) > 0L) {
                         event.setCancelled(true);
                         return;
                     }
@@ -154,17 +158,8 @@ public final class SafeTeleportService {
     }
 
     public void protectFall(Player player) {
-        markFallProtected(player, sessions, stateKey);
-    }
-
-    static SessionKey<TeleportState> registerStateKey(SessionRegistry sessions, java.util.function.Consumer<TeleportState> onDetach) {
-        return sessions.keys().register("aether:teleport_state", null, onDetach, false);
-    }
-
-    static void markFallProtected(Player player, SessionRegistry sessions, SessionKey<TeleportState> key) {
-        player.setFallDistance(0);
-        TeleportState state = stateOf(sessions, key, player.getUniqueId());
-        if (state != null) state.landingUntilNanos = System.nanoTime() + 4_000_000_000L;
+        var state = stateOf(player.getUniqueId());
+        if (state != null) state.protectFall(player);
     }
 
     public CompletableFuture<Boolean> teleport(Player player, Location target, Options options) {
@@ -200,65 +195,22 @@ public final class SafeTeleportService {
         return scheduler.<CompletableFuture<Result>>supplyOnEntity(player, () -> {
             if (!player.isOnline()) return CompletableFuture.completedFuture(FAILED_OFFLINE);
             if (!allowed.test(hit.location())) return CompletableFuture.completedFuture(FAILED_DENIED);
-            protectFall(player);
-            return player.teleportAsync(hit.location()).thenApply(ok -> {
-                if (ok) {
-                    if (hit.temporaryPlatform()) scheduler.runOnEntity(player, () -> startPlatformCountdown(player), null);
-                    return new Result.Success(hit.location(), hit.temporaryPlatform());
+            var state = findState(player.getUniqueId());
+            if (state == null) return CompletableFuture.completedFuture(FAILED_OFFLINE);
+            return state.teleport(player, hit.location()).thenApply(ok -> {
+                if (!ok) return FAILED_DENIED;
+                boolean temporary = hit.platformDeadline() != 0;
+                if (findState(state.playerId) == state) {
+                    if (temporary) hud.setCountdown(state.playerId, PLATFORM_HUD, 60, PLATFORM_SECONDS, hit.platformDeadline());
+                    else hud.clearActionBar(state.playerId, PLATFORM_HUD);
                 }
-                TeleportState st = findState(player.getUniqueId());
-                if (st != null) st.landingUntilNanos = 0L;
-                return FAILED_DENIED;
+                return new Result.Success(hit.location(), temporary);
             });
         }).thenCompose(result -> result);
     }
 
-    private void startPlatformCountdown(Player player) {
-        if (hud == null || !player.isOnline()) return;
-        UUID id = player.getUniqueId();
-        TeleportState state = stateOf(id);
-        if (state == null) return;
-        stopPlatformCountdown(state);
-        int[] left = {30};
-        AtomicBoolean stopped = new AtomicBoolean();
-        AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        showPlatformHud(id, left[0]);
-        Runnable finish = () -> {
-            if (!stopped.compareAndSet(false, true)) return;
-            Registration r = ref.getAndSet(null);
-            if (r != null) {
-                r.close();
-                state.platformCountdown.compareAndSet(r, null);
-            }
-            hud.clearActionBar(id, PLATFORM_HUD);
-        };
-        Registration handle = scheduler.runOnEntityRepeating(player, 20, 20, () -> {
-            if (stopped.get() || --left[0] <= 0) {
-                finish.run();
-                return;
-            }
-            showPlatformHud(id, left[0]);
-        }, finish);
-        ref.set(handle);
-        Registration prev = state.platformCountdown.getAndSet(handle);
-        if (prev != null) prev.close();
-        if (stopped.get() && state.platformCountdown.compareAndSet(handle, null)) handle.close();
-    }
-
     private void detachState(TeleportState state) {
         cancel(state.playerId, state, FAILED_OFFLINE);
-        stopPlatformCountdown(state);
-        state.landingUntilNanos = 0L;
-    }
-
-    private void stopPlatformCountdown(TeleportState state) {
-        Registration prev = state.platformCountdown.getAndSet(null);
-        if (prev != null) prev.close();
-        if (hud != null) hud.clearActionBar(state.playerId, PLATFORM_HUD);
-    }
-
-    private void showPlatformHud(UUID id, int seconds) {
-        if (hud != null) hud.setActionBar(id, PLATFORM_HUD, 60, Component.text(seconds + "s", NamedTextColor.AQUA), 1500L);
     }
 
     private CompletableFuture<Result> warmup(Player player, int ticks) {
@@ -267,35 +219,28 @@ public final class SafeTeleportService {
         if (state == null) return CompletableFuture.completedFuture(FAILED_OFFLINE);
         cancel(id, state, FAILED_MOVED);
         if (ticks == 0) return CompletableFuture.completedFuture(new Result.Success(player.getLocation(), false));
-        Warmup wait = new Warmup(player.getLocation());
+        Warmup wait = new Warmup(player.getLocation(), ticks);
         state.warmup.set(wait);
-        showWarmupHud(id, ticks);
-        if (ticks > 5) {
-            int[] left = {ticks};
-            Registration ticker = scheduler.runOnEntityRepeating(player, 5, 5, () -> {
-                if (state.warmup.get() != wait || wait.done.get()) {
-                    wait.closeHandles();
-                    return;
+        try {
+            showWarmupHud(id, ticks);
+            wait.ticker = scheduler.runOnEntityRepeating(player, Warmup.firstDelay(ticks), 5, () -> {
+                if (state.warmup.get() != wait) return;
+                if (hasMoved(wait.origin, player.getLocation())) finish(id, state, wait, FAILED_MOVED);
+                else if (wait.left == 0) finish(id, state, wait, new Result.Success(wait.origin, false));
+                else {
+                    showWarmupHud(id, wait.left);
+                    wait.left -= 5;
                 }
-                if (hasMoved(wait.origin, player.getLocation())) {
-                    finish(id, state, wait, FAILED_MOVED);
-                    return;
-                }
-                left[0] = Math.max(0, left[0] - 5);
-                if (left[0] > 0) showWarmupHud(id, left[0]);
             }, () -> finish(id, state, wait, FAILED_OFFLINE));
-            wait.setHandle(wait.ticker, ticker);
+            if (state.warmup.get() != wait) wait.ticker.close();
+        } catch (RuntimeException | Error failure) {
+            finish(id, state, wait, FAILED_OFFLINE);
+            throw failure;
         }
-        Registration timer = scheduler.runOnEntityDelayed(player, ticks, () -> {
-            if (hasMoved(wait.origin, player.getLocation())) finish(id, state, wait, FAILED_MOVED);
-            else finish(id, state, wait, new Result.Success(wait.origin, false));
-        }, () -> finish(id, state, wait, FAILED_OFFLINE));
-        wait.setHandle(wait.timer, timer);
         return wait.ready;
     }
 
     private void showWarmupHud(UUID id, int remainingTicks) {
-        if (hud == null) return;
         double secs = Math.max(0.1, remainingTicks / 20.0);
         hud.setActionBar(id, WARMUP_HUD, 80, Component.text(String.format(Locale.ROOT, "%.1fs", secs), NamedTextColor.GOLD), 1000L);
     }
@@ -310,9 +255,8 @@ public final class SafeTeleportService {
     }
 
     private void completeWait(UUID id, Warmup wait, Result result) {
-        if (!wait.done.compareAndSet(false, true)) return;
-        wait.closeHandles();
-        if (hud != null) hud.clearActionBar(id, WARMUP_HUD);
+        if (wait.ticker != null) wait.ticker.close();
+        hud.clearActionBar(id, WARMUP_HUD);
         wait.ready.complete(result);
     }
 
@@ -322,12 +266,6 @@ public final class SafeTeleportService {
     }
 
     private @Nullable TeleportState stateOf(UUID playerId) {
-        return stateOf(sessions, stateKey, playerId);
-    }
-
-    private static @Nullable TeleportState stateOf(
-            SessionRegistry sessions, SessionKey<TeleportState> stateKey, UUID playerId
-    ) {
         AetherSession session = sessions.findOrAttachSynthetic(playerId);
         if (session == null) return null;
         TeleportState existing = session.get(stateKey);
@@ -353,11 +291,11 @@ public final class SafeTeleportService {
                     ? CompletableFuture.completedFuture(found)
                     : probeRing(anchor, cx, cz, r, options.radius(), allowed));
         }
-        if (!options.platform()) return result.thenApply(found -> found == null ? null : new SearchHit(found, false));
-        return result.thenCompose(found -> found != null ? CompletableFuture.completedFuture(new SearchHit(found, false))
+        if (!options.platform()) return result.thenApply(found -> found == null ? null : new SearchHit(found, 0L));
+        return result.thenCompose(found -> found != null ? CompletableFuture.completedFuture(new SearchHit(found, 0L))
                 : world.getChunkAtAsync(cx, cz).thenCompose(chunk -> scheduler.supplyAtChunk(world, cx, cz, () -> {
                     Location placed = platform(anchor, allowed);
-                    return placed == null ? null : new SearchHit(placed, true);
+                    return placed == null ? null : new SearchHit(placed, System.nanoTime() + PLATFORM_SECONDS.size() * 1_000_000_000L);
                 })));
     }
 
@@ -411,10 +349,6 @@ public final class SafeTeleportService {
                 (bx, floorY, bz) -> allowed.test(new Location(world, bx + 0.5, floorY, bz + 0.5, anchor.getYaw(), anchor.getPitch())));
     }
 
-    static double standableFloorTopY(World world, int x, int y, int z) {
-        return SafeFloorProbe.standableFloorTopY(world, x, y, z);
-    }
-
     private @Nullable Location platform(Location target, Predicate<Location> allowed) {
         World world = target.getWorld();
         int x = target.getBlockX(), z = target.getBlockZ();
@@ -424,21 +358,23 @@ public final class SafeTeleportService {
             Block center = world.getBlockAt(x, y - 1, z);
             Location safe = new Location(world, x + 0.5, y, z + 0.5, target.getYaw(), target.getPitch());
             if (!center.isEmpty() || !allowed.test(safe)) continue;
-            if (placePlatform3x3(world, x, y - 1, z) > 0) return safe;
+            if (placePlatform(center, safe, allowed)) return safe;
         }
         return null;
     }
 
-    private int placePlatform3x3(World world, int cx, int y, int cz) {
-        int count = 0;
-        var glass = Material.GLASS.createBlockData();
+    private boolean placePlatform(Block center, Location safe, Predicate<Location> allowed) {
+        var platform = new ArrayList<Block>(9);
+        platform.add(center);
+        int cx = center.getX(), cz = center.getZ();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (((cx + dx) >> 4) != (cx >> 4) || ((cz + dz) >> 4) != (cz >> 4)) continue;
-                Block b = world.getBlockAt(cx + dx, y, cz + dz);
-                if (b.isEmpty() && blocks.placeTemporary(b, glass, 600) > 0L) count++;
+                if (dx == 0 && dz == 0) continue;
+                Block b = center.getRelative(dx, 0, dz);
+                if (b.isEmpty() && allowed.test(safe.clone().add(dx, 0, dz))) platform.add(b);
             }
         }
-        return count;
+        return blocks.placeTemporary(platform, Material.GLASS.createBlockData(), PLATFORM_SECONDS.size() * 20L);
     }
 }

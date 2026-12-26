@@ -35,6 +35,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class MenuToolkitTest {
+    @org.junit.jupiter.api.BeforeAll
+    static void bootstrap() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
 
     @Test
     void backgroundRefreshCannotReplaceConfirmation() {
@@ -114,7 +120,7 @@ final class MenuToolkitTest {
         Key topic = Key.key("aether", "shop/prices");
         try (MenuRefreshBus bus = new MenuRefreshBus()) {
             Key inventory = Key.key("aether", "shop/inventory");
-            bus.subscribeWithDispatch(s, Set.of(topic, inventory), refreshes::incrementAndGet, queued::add);
+            bus.subscribeWithDispatch(s, Set.of(topic, inventory), refreshes::incrementAndGet, (task, retire) -> queued.add(task));
             assertEquals(1, bus.publish(topic));
             assertEquals(0, bus.publish(inventory));
             assertEquals(0, bus.publish(topic));
@@ -235,5 +241,29 @@ final class MenuToolkitTest {
         @Override public Material getType() { return material; }
         @Override public boolean isEmpty() { return false; }
         @Override public int getAmount() { return 1; }
+    }
+
+    @Test
+    void asyncNavigationReleasesOnThrowCancellationFailureAndOverlap() {
+        var hub = new ViewNavHub();
+        var id = UUID.randomUUID();
+        assertThrows(IllegalStateException.class, () -> hub.duringTransition(id, () -> {
+            throw new IllegalStateException("not submitted");
+        }));
+        assertFalse(hub.isInTransition(id));
+        var first = hub.duringTransition(id, CompletableFuture::new);
+        var second = hub.duringTransition(id, CompletableFuture::new);
+        first.cancel(false);
+        assertTrue(hub.isInTransition(id));
+        second.completeExceptionally(new IllegalStateException("load"));
+        assertFalse(hub.isInTransition(id));
+        var abandoned = hub.duringTransition(id, CompletableFuture::new);
+        hub.clear(id);
+        var replacement = hub.duringTransition(id, CompletableFuture::new);
+        abandoned.complete(null);
+        assertTrue(hub.isInTransition(id));
+        replacement.complete(null);
+        assertFalse(hub.isInTransition(id));
+        hub.close();
     }
 }

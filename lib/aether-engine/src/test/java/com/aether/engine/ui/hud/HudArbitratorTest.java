@@ -151,4 +151,26 @@ final class HudArbitratorTest {
             assertEquals(0, hud.trackedPlayerCount());
         }
     }
+
+    @Test
+    void sharedHeartbeatSkipsMissedCountdownFramesAndRestoresTheCoveredLayer() {
+        var clock = new AtomicLong();
+        var sink = new RecordingSink();
+        var id = UUID.randomUUID();
+        var key = Key.key("test", "countdown");
+        var frames = List.of(Component.text("1"), Component.text("2"), Component.text("3"));
+        var base = Component.text("base");
+        try (var hud = new HudArbitrator(1, clock::get, sink)) {
+            hud.setActionBar(id, Key.key("test", "base"), 1, base, 0);
+            hud.setCountdown(id, key, 2, frames, 3_000_000_000L);
+            clock.set(400_000_000L);
+            hud.tick();
+            clock.set(2_000_000_000L);
+            hud.tick();
+            clock.set(3_000_000_000L);
+            hud.tick();
+            hud.setCountdown(id, key, 2, frames, 1_000_000_000L);
+            assertEquals(List.of(base, frames.getLast(), frames.getFirst(), base), sink.actionBars);
+        }
+    }
 }

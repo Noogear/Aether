@@ -55,7 +55,7 @@ final class SkyMenus implements SkyViews {
     private final ViewCatalog catalog = new ViewCatalog("aethersky");
     private final MenuExtensionRegistry extensions;
     private final MenuRefreshBus refresh;
-    private final ViewNavHub nav;
+    final ViewNavHub nav;
     private final PlaceholderService placeholders;
     private final ItemRegistry items;
 
@@ -116,10 +116,6 @@ final class SkyMenus implements SkyViews {
     public void register(Plugin owner, ResourceScope scope, String... names) {
         var views = ViewTemplates.registerLocalized(catalog, owner, scope, this::render, names);
         scope.own(sky.plugin.container().registerReloadable(views));
-    }
-
-    Registration beginAsyncTransition(UUID playerId) {
-        return nav.beginAsyncTransition(playerId);
     }
 
     @Override

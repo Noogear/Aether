@@ -2,6 +2,7 @@ package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoop;
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -93,12 +94,14 @@ final class SceneViewerState {
 
     record PendingUnpinned(ManagedScene scene, ViewerEntry entry, long epochBefore) {}
 
+    enum Reconcile { CHECK, FORGET, EVICT }
+
     static final class ViewerVisibility {
         volatile @Nullable UUID ownerId;
         volatile long syncedPolicyVersion;
         final Map<ManagedScene, ViewerEntry> visibleScenes = new ConcurrentHashMap<>();
-        final Map<ShardedEventLoop, Map<ManagedScene, Boolean>> pending = new IdentityHashMap<>(2);
-        final AtomicBoolean reconcilePending = new AtomicBoolean(false);
+        final Map<ShardedEventLoop, Map<ManagedScene, Reconcile>> pending = new IdentityHashMap<>(2);
+        final Refresh reconcile = new Refresh();
         private final Object quotaLock = new Object();
         private final Object2IntOpenHashMap<String> groupCounts = new Object2IntOpenHashMap<>(4);
 
@@ -170,22 +173,22 @@ final class SceneViewerState {
             return scene.viewers().remove(id, expected);
         }
 
-        boolean enqueuePending(ShardedEventLoop shard, ManagedScene scene, boolean forgotten) {
+        boolean enqueuePending(ShardedEventLoop shard, ManagedScene scene, Reconcile request) {
             synchronized (pending) {
                 var batch = pending.get(shard);
                 if (batch != null) {
-                    if (forgotten) batch.put(scene, true);
-                    else batch.putIfAbsent(scene, false);
+                    var previous = batch.get(scene);
+                    if (previous == null || request.ordinal() > previous.ordinal()) batch.put(scene, request);
                     return false;
                 }
                 batch = new IdentityHashMap<>(4);
-                batch.put(scene, forgotten);
+                batch.put(scene, request);
                 pending.put(shard, batch);
                 return true;
             }
         }
 
-        @Nullable Map<ManagedScene, Boolean> takePending(ShardedEventLoop shard) {
+        @Nullable Map<ManagedScene, Reconcile> takePending(ShardedEventLoop shard) {
             synchronized (pending) {
                 return pending.remove(shard);
             }

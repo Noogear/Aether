@@ -1,11 +1,11 @@
 package com.aether.pets.app.pet;
 
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.common.CooldownStore;
 import org.bukkit.GameMode;
-import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -21,8 +21,8 @@ final class PetSessionState {
     final UUID playerId;
     final AtomicReference<@Nullable ActivePetImpl> activePet = new AtomicReference<>();
     final AtomicReference<@Nullable GameMode> gameMode = new AtomicReference<>();
-    final AtomicReference<@Nullable Player> respawning = new AtomicReference<>();
-    final AtomicReference<@Nullable Player> checkingPermissions = new AtomicReference<>();
+    final Refresh respawning = new Refresh();
+    final Refresh checkingPermissions = new Refresh();
     volatile boolean showOthers;
 
     PetSessionState(UUID playerId) {
@@ -59,8 +59,8 @@ final class PetSessionState {
     }
 
     static @Nullable ActivePetImpl detachState(PetSessionState state, CooldownStore cooldowns) {
-        state.respawning.set(null);
-        state.checkingPermissions.set(null);
+        state.respawning.cancel();
+        state.checkingPermissions.cancel();
         state.showOthers = false;
         state.gameMode.set(null);
         cooldowns.reset(state.playerId, PetVisibilityPolicy.COMBAT_HIDE_KEY);

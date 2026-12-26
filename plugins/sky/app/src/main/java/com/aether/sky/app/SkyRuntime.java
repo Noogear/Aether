@@ -113,9 +113,7 @@ final class SkyRuntime implements SkyService {
     private @Nullable SkyPlayers players() { return storage == null ? null : storage.players; }
 
     void fireReadyCallbacks() {
-        for (Runnable callback : readyCallbacks) {
-            if (readyCallbacks.remove(callback)) callback.run();
-        }
+        for (Runnable callback : readyCallbacks) deliverReady(callback);
     }
 
 
@@ -135,9 +133,24 @@ final class SkyRuntime implements SkyService {
     @Override
     public Registration onReady(Runnable action) {
         Objects.requireNonNull(action);
-        readyCallbacks.add(action);
-        if (ready && readyCallbacks.remove(action)) plugin.scheduler().runGlobal(action);
-        return () -> readyCallbacks.remove(action);
+        Runnable callback = action::run;
+        readyCallbacks.add(callback);
+        try {
+            if (ready) plugin.scheduler().runGlobal(() -> deliverReady(callback));
+            return () -> readyCallbacks.remove(callback);
+        } catch (RuntimeException | Error failure) {
+            readyCallbacks.remove(callback);
+            throw failure;
+        }
+    }
+
+    private void deliverReady(Runnable callback) {
+        if (!ready || !readyCallbacks.remove(callback)) return;
+        try {
+            callback.run();
+        } catch (RuntimeException failure) {
+            log(failure);
+        }
     }
 
     @Override

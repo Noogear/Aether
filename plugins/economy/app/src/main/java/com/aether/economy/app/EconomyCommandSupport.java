@@ -8,6 +8,7 @@ import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.MoneyMath128;
 import io.papermc.paper.command.brigadier.argument.CustomArgumentType;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -17,7 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Shared command parsing and resolution utilities used unidirectionally by
@@ -38,26 +39,23 @@ record EconomyCommandSupport(
         );
     }
 
-    int resolve(CommandSender sender, String name, Consumer<UUID> found) {
+    int resolve(CommandSender sender, String name, Function<UUID, CompletableFuture<@Nullable Component>> operation) {
         Player online = Bukkit.getPlayerExact(name);
-        if (online != null) {
-            found.accept(online.getUniqueId());
-            return 1;
-        }
-        return reply(sender, ledger.lookup(name), id -> {
-            if (id == null) messages.send(sender, "common.unknown-player", TextTags.of("player", name));
-            else found.accept(id);
-        });
+        var lookup = online == null ? ledger.lookup(name) : CompletableFuture.completedFuture(online.getUniqueId());
+        return reply(sender, lookup.thenCompose(id -> id == null
+                ? CompletableFuture.completedFuture(messages.render("common.unknown-player", TextTags.of("player", name)))
+                : operation.apply(id)));
     }
 
-    <T> int reply(CommandSender sender, CompletableFuture<T> stage, Consumer<T> report) {
-        var feedback = plugin.scheduler().replies(sender);
-        stage.whenComplete((value, error) -> {
-            if (error != null) plugin.getSLF4JLogger().error("Economy command failed", error);
-            feedback.execute(() -> {
-                if (error == null) report.accept(value);
-                else messages.send(sender, "common.unconfirmed");
-            });
+    int reply(CommandSender sender, CompletableFuture<@Nullable Component> result) {
+        var reply = plugin.scheduler().replyTo(sender);
+        result.whenComplete((message, error) -> {
+            if (error != null) {
+                plugin.getSLF4JLogger().error("Economy command failed", error);
+                reply.accept(messages.render("common.unconfirmed"));
+            } else if (message != null) {
+                reply.accept(message);
+            }
         });
         return 1;
     }

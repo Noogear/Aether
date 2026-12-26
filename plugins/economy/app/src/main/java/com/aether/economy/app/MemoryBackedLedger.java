@@ -47,6 +47,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     private final WriteBehindBatcher<PersistOp> batcher;
     private final LedgerCaches caches;
     private final BackgroundIoExecutor io;
+    private final Consumer<Throwable> errorHandler;
     private final ConcurrentHashMap<UUID, Runnable> notifications = new ConcurrentHashMap<>();
     private final AccountStripes stripes = new AccountStripes();
     private final AtomicReference<@Nullable LedgerRoutingPolicy> routingPolicy = new AtomicReference<>();
@@ -68,6 +69,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
             Consumer<Throwable> errorHandler
     ) {
         this.io = io;
+        this.errorHandler = errorHandler;
         names = new KeyedCoalescer.Loads<>(io);
         loads = new KeyedCoalescer.Loads<>(io);
         this.currencySupplier = Objects.requireNonNull(currencySupplier, "currencySupplier");
@@ -251,7 +253,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     @Override public @Nullable Long balanceIfReady(AccountId account, CurrencyId currency) {
         BalanceKey key = new BalanceKey(account, currency);
         Long balance = cachedBalance(key);
-        if (balance == null) loads.async(account, () -> loadBalances(account, key));
+        if (balance == null) loads.preload(account, () -> loadBalances(account, key), errorHandler);
         return balance;
     }
 
@@ -259,16 +261,21 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
         UUID id = caches.cachedPlayer(name);
         if (id != null) return CompletableFuture.completedFuture(id);
         String key = name.toLowerCase(java.util.Locale.ROOT);
-        return names.async(key, () -> {
-            UUID found = findPlayerByName(key);
-            if (found != null) warm(AccountId.player(found));
-            return found;
-        });
+        return names.async(key, () -> loadPlayer(key));
+    }
+
+    private @Nullable UUID loadPlayer(String key) {
+        UUID found = findPlayerByName(key);
+        if (found != null) warm(AccountId.player(found));
+        return found;
     }
 
     @Override public @Nullable UUID playerIfReady(String name) {
         UUID id = caches.cachedPlayer(name);
-        if (id == null) lookup(name);
+        if (id == null) {
+            String key = name.toLowerCase(java.util.Locale.ROOT);
+            names.preload(key, () -> loadPlayer(key), errorHandler);
+        }
         return id;
     }
 

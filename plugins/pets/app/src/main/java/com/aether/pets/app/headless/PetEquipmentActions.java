@@ -178,7 +178,7 @@ public final class PetEquipmentActions {
         }).thenCompose(ready -> deliverAll(target, ready).thenAccept(delivered -> {
             int remaining = ready.size() - delivered;
             if (remaining > 0) {
-                new Feedback(manager, target, false).send("pet.claim-pending", TextTags.of("count", Integer.toString(remaining)));
+                manager.messages().send(target, "pet.claim-pending", TextTags.of("count", Integer.toString(remaining)));
             }
         }));
     }
@@ -206,10 +206,11 @@ public final class PetEquipmentActions {
         UUID uid = target.getUniqueId();
         if (!busy.add(uid)) return 0;
         try {
+            var feedback = new Feedback(manager, target, false);
             ledger.readyForOwner(uid).thenCompose(tickets -> deliverAll(target, tickets)).whenComplete((count, error) -> {
                 busy.remove(uid);
-                if (error != null) report(new Feedback(manager, target, false), error);
-                else new Feedback(manager, target, silent).send("pet.claimed", TextTags.of("count", count.toString()));
+                if (error != null) report(feedback, error);
+                else if (!silent) feedback.send("pet.claimed", TextTags.of("count", count.toString()));
             });
             return 1;
         } catch (RuntimeException | Error failure) {
@@ -271,11 +272,10 @@ public final class PetEquipmentActions {
     }
 
     private void auditResult(CommandSender sender, CompletableFuture<Component> result) {
-        var feedback = new Feedback(manager, sender, false);
-        result.whenComplete((value, ex) -> {
-            if (ex != null) report(feedback, ex);
-            else feedback.dispatch().execute(() -> sender.sendMessage(value));
-        });
+        result.exceptionally(error -> {
+            manager.plugin().getSLF4JLogger().error("Pet transfer audit failed", error);
+            return manager.messages().render("common.operation-failed");
+        }).thenAccept(manager.plugin().scheduler().replyTo(sender));
     }
 
     private void report(Feedback feedback, Throwable error) {
@@ -311,6 +311,7 @@ public final class PetEquipmentActions {
         var data = manager.userStore().getOnline(uid);
         if (data == null || !busy.add(uid)) return;
         try {
+            var feedback = new Feedback(manager, player, false);
             ItemStack copy = hand.asOne();
             Slot slot = new Slot(pet.definition().id(), "feed");
             String encoded = manager.equipmentController().encodeItem(copy);
@@ -335,9 +336,9 @@ public final class PetEquipmentActions {
                                     }))))
                     .whenComplete((pendingCount, failure) -> {
                         busy.remove(uid);
-                        if (failure != null) report(new Feedback(manager, player, false), failure);
+                        if (failure != null) report(feedback, failure);
                         else if (pendingCount != null && pendingCount > 0) {
-                            new Feedback(manager, player, false).send("pet.claim-pending", TextTags.of("count", pendingCount.toString()));
+                            feedback.send("pet.claim-pending", TextTags.of("count", pendingCount.toString()));
                         }
                     });
         } catch (RuntimeException | Error failure) {
@@ -348,10 +349,13 @@ public final class PetEquipmentActions {
 
     private void detail(CommandSender sender, UUID id) {
         var dispatch = manager.plugin().scheduler().senderThread(sender);
-        var feedback = new Feedback(manager.messages(), sender, dispatch, false);
         ledger.findById(id).whenComplete((ticket, error) -> {
-            if (error != null) report(feedback, error);
-            else dispatch.execute(() -> {
+            if (error != null) manager.plugin().getSLF4JLogger().error("Failed to load pet transfer {}", id, error);
+            dispatch.execute(() -> {
+                if (error != null) {
+                    manager.messages().send(sender, "common.operation-failed");
+                    return;
+                }
                 if (ticket == null) {
                     sender.sendMessage(manager.messages().render("audit.unknown", id));
                     return;

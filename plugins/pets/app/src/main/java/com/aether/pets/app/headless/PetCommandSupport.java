@@ -28,8 +28,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * Shared Brigadier argument helpers, command results, mode/toggle parsing,
@@ -51,13 +51,13 @@ public record PetCommandSupport(PetManagerImpl manager, PetMenuCoordinator menus
     );
     private static final List<String> SPAWNABLE_ENTITIES = buildSpawnableEntities();
 
-    record Feedback(MessageBundle messages, CommandSender sender, Executor dispatch, boolean silent) {
+    record Feedback(MessageBundle messages, @Nullable Consumer<Component> reply) {
         Feedback(PetManagerImpl manager, CommandSender sender, boolean silent) {
-            this(manager.messages(), sender, manager.plugin().scheduler().replies(sender), silent);
+            this(manager.messages(), silent ? null : manager.plugin().scheduler().replyTo(sender));
         }
 
         void send(String key, TagResolver... tags) {
-            if (!silent) dispatch.execute(() -> messages.send(sender, key, tags));
+            if (reply != null) reply.accept(messages.render(key, (Object[]) tags));
         }
 
         void result(boolean ok, String key, TagResolver... tags) {
@@ -305,17 +305,6 @@ public record PetCommandSupport(PetManagerImpl manager, PetMenuCoordinator menus
                     TextTags.of("entity", Component.translatable(spec.type().translationKey()), "action", actionOrAll, "command", cmd));
         }
         return 1;
-    }
-
-    void diagnostics(CommandSender sender) {
-        sender.sendMessage(manager.diagnostics());
-        var feedback = manager.plugin().scheduler().replies(sender);
-        manager.sampleDiagnostics().thenAccept(sample -> {
-            if (sample.isEmpty()) return;
-            feedback.execute(() -> sample.forEach((pet, state) ->
-                    manager.messages().send(sender, "info.line", TextTags.of("key", pet.ownerUuid() + "/" + pet.definition().id(),
-                            "value", state.display() + " " + state.navigation() + " viewers=" + state.observers().size()))));
-        });
     }
 
     @Nullable ActivePet actionTarget(Player player) {

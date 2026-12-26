@@ -1,7 +1,6 @@
 package com.aether.sky.app;
 
 import com.aether.core.db.SqlSession;
-import com.aether.engine.scene.SceneOverlayKit;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
 import com.aether.engine.world.VoidWorldGenerator;
 import com.aether.gameplay.teleport.SafeTeleportService;
@@ -221,8 +220,7 @@ final class SkyWorlds {
         Island.Area expanded = island.area().resize(checked);
         int y = viewer.getLocation().getBlockY();
         RegionBox box = new RegionBox(expanded.minX(), y - 2, expanded.minZ(), expanded.maxX(), y + 6, expanded.maxZ());
-        var scene = sky.plugin.get(SceneOverlayKit.class).selection(viewer.getUniqueId(), viewer.getWorld(), box);
-        sky.blueprints.showOverlay(viewer, scene::close, 200);
+        sky.blueprints.selection(viewer, box, 200);
     }
 
     void readSpawn(SqlSession s) {

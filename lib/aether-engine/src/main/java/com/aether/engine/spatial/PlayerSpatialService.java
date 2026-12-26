@@ -148,6 +148,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         UUID worldId = (player instanceof CraftPlayer craft) ? craft.getHandle().level().uuid : player.getWorld().getUID();
         Connection conn = (player instanceof CraftPlayer craft) ? craft.getHandle().connection.connection : null;
         PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+        if (rec == null) return;
         rec.seedFromOnlinePlayer(player);
         PlayerSpatialSnapshot snap = rec.readSnapshot();
         if (snap != null) {
@@ -156,14 +157,15 @@ public final class PlayerSpatialService implements AutoCloseable {
         }
     }
 
-    private PlayerSpatialRecord getOrCreate(
+    private @Nullable PlayerSpatialRecord getOrCreate(
             UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId
     ) {
         AetherSession session = sessions.find(playerId);
         if (session == null) {
-            sessionInternal.bindChannel(playerId, player, conn, worldId);
-            session = sessions.require(playerId);
+            sessionInternal.prebind(playerId, player, conn, worldId);
+            session = sessions.find(playerId);
         }
+        if (session == null || !session.matches(player, conn)) return null;
         PlayerSpatialRecord rec = session.get(spatialKey);
         if (rec == null) {
             PlayerSpatialRecord created = new PlayerSpatialRecord(playerId, player, conn, worldId);
@@ -193,16 +195,13 @@ public final class PlayerSpatialService implements AutoCloseable {
     }
 
     private void schedulePublicPosition(PlayerSpatialRecord rec) {
-        if (positionObservers.isEmpty()) return;
-        if (rec.positionNotifyPending.compareAndSet(false, true)) {
-            loops.executeFor(rec.playerId, () -> {
-                rec.positionNotifyPending.set(false);
-                PlayerSpatialSnapshot snap = rec.readSnapshot();
-                if (!rec.disconnected && snap != null) {
-                    for (Consumer<PlayerSpatialSnapshot> listener : positionObservers) listener.accept(snap);
-                }
-            });
-        }
+        if (positionObservers.isEmpty() || rec.positionRefresh.pending()) return;
+        rec.positionRefresh.submit(loops.shardFor(rec.playerId), () -> {
+            PlayerSpatialSnapshot snap = rec.readSnapshot();
+            if (!rec.disconnected && snap != null) {
+                for (Consumer<PlayerSpatialSnapshot> listener : positionObservers) listener.accept(snap);
+            }
+        });
     }
 
     private final class NettyObserverBridge implements PlayerPacketObserver {
@@ -214,6 +213,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         @Override
         public void onPlayerWorldReset(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+            if (rec == null) return;
             chunkIndex.removePlayer(rec);
             rec.resetWorld(worldId);
             for (SpatialTrackAccess.SpatialObserver obs : internalObservers) obs.onWorldReset(playerId, worldId);
@@ -222,13 +222,15 @@ public final class PlayerSpatialService implements AutoCloseable {
         @Override
         public void onPlayerChunkSent(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId, int cx, int cz) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+            if (rec == null) return;
             rec.sentChunks.put(PackedPos.packChunk(cx, cz), Boolean.TRUE);
             for (SpatialTrackAccess.SpatialObserver obs : internalObservers) obs.onChunkSent(playerId, worldId, cx, cz);
         }
 
         @Override
         public void onPlayerChunkForgotten(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID worldId, int cx, int cz) {
-            PlayerSpatialRecord rec = findRecord(playerId);
+            var session = sessions.find(playerId);
+            var rec = session != null && session.matches(player, conn) ? session.get(spatialKey) : null;
             if (rec == null || !worldId.equals(rec.worldId)) return;
             rec.sentChunks.remove(PackedPos.packChunk(cx, cz));
             for (SpatialTrackAccess.SpatialObserver obs : internalObservers) obs.onChunkForgotten(playerId, worldId, cx, cz);
@@ -246,6 +248,7 @@ public final class PlayerSpatialService implements AutoCloseable {
                 boolean hasPosition, boolean emitCoarse
         ) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+            if (rec == null) return;
             rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
             if (hasPosition || rec.indexedWorldId == null) {
                 chunkIndex.syncPosition(rec, worldId, x, z);
@@ -256,8 +259,9 @@ public final class PlayerSpatialService implements AutoCloseable {
         }
 
         @Override
-        public void onPlayerInput(UUID playerId, byte inputFlags, boolean jumpEdge) {
-            PlayerSpatialRecord rec = findRecord(playerId);
+        public void onPlayerInput(UUID playerId, @Nullable Connection conn, byte inputFlags, boolean jumpEdge) {
+            var session = sessions.find(playerId);
+            var rec = session != null && session.matches(null, conn) ? session.get(spatialKey) : null;
             if (rec != null && !rec.disconnected) {
                 rec.updateInput(inputFlags, jumpEdge);
             }

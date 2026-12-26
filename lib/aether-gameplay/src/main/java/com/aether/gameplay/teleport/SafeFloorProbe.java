@@ -57,12 +57,6 @@ final class SafeFloorProbe {
         return false;
     }
 
-    static double standableFloorTopY(World world, int x, int y, int z) {
-        Material type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
-        if (type == null || DANGER.contains(type) || UNSAFE_FLOOR.contains(type)) return Double.NaN;
-        return SpatialProbe.blockMaxYIfLoaded(world, x, y, z);
-    }
-
     static boolean clear(World world, int x, int y, int z) {
         if (SpatialProbe.probePassability(world, x, y, z) != SpatialProbe.BlockPassability.PASSABLE) return false;
         Material type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);

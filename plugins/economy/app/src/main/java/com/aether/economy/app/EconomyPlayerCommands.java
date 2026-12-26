@@ -18,8 +18,10 @@ import io.papermc.paper.registry.data.dialog.DialogBase;
 import io.papermc.paper.registry.data.dialog.action.DialogAction;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.event.ClickCallback;
-import org.bukkit.Bukkit;
+import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -77,8 +79,8 @@ final class EconomyPlayerCommands {
                             UUID id = player.getUniqueId();
                             String name = player.getName();
                             return support.reply(player, support.lane().supply(() -> support.ledger().togglePayBlocked(id, name))
-                                    .thenCompose(value -> support.ledger().flush().thenApply(v -> value)),
-                                    blocked -> support.messages().send(player, blocked ? "pay.toggle-on" : "pay.toggle-off"));
+                                    .thenCompose(blocked -> support.ledger().flush().thenApply(v ->
+                                            support.messages().render(blocked ? "pay.toggle-on" : "pay.toggle-off"))));
                         }))
                         .then(Commands.argument("target", StringArgumentType.word())
                                 .suggests(AetherBrigadier.suggestOnlinePlayers())
@@ -120,7 +122,7 @@ final class EconomyPlayerCommands {
 
     private int showBalance(CommandSender sender, @Nullable String targetArg, @Nullable CurrencySpec chosen) {
         if (targetArg == null) {
-            if (sender instanceof Player p) return balances(sender, p.getUniqueId(), p.getName(), chosen);
+            if (sender instanceof Player p) return support.reply(sender, balances(p.getUniqueId(), p.getName(), chosen));
             support.messages().send(sender, "common.player-only");
             return 0;
         }
@@ -128,17 +130,17 @@ final class EconomyPlayerCommands {
             support.messages().send(sender, "common.no-permission");
             return 0;
         }
-        return support.resolve(sender, targetArg, id -> balances(sender, id, targetArg, chosen));
+        return support.resolve(sender, targetArg, id -> balances(id, targetArg, chosen));
     }
 
-    private int balances(CommandSender sender, UUID id, String name, @Nullable CurrencySpec chosen) {
+    private CompletableFuture<Component> balances(UUID id, String name, @Nullable CurrencySpec chosen) {
         var specs = chosen == null ? support.ledger().currencies().all() : List.of(chosen);
         var account = AccountId.player(id);
-        var rows = specs.stream().map(spec -> support.ledger().balanceAsync(account, spec.id())
-                .thenApply(amount -> TextTags.of("target", name, "currency", spec.displayName(),
-                        "balance", spec.format(amount)))).toList();
-        return support.reply(sender, CompletableFuture.allOf(rows.toArray(CompletableFuture[]::new)),
-                ignored -> rows.forEach(row -> support.messages().send(sender, "money.balance", row.resultNow())));
+        var rows = specs.stream().map(spec -> support.ledger().balanceAsync(account, spec.id()).thenApply(amount ->
+                support.messages().render("money.balance", TextTags.of("target", name, "currency", spec.displayName(),
+                        "balance", spec.format(amount))))).toList();
+        return CompletableFuture.allOf(rows.toArray(CompletableFuture[]::new)).thenApply(ignored ->
+                Component.join(JoinConfiguration.newlines(), rows.stream().map(CompletableFuture::resultNow).toList()));
     }
 
     static java.util.OptionalLong payableTax(long gross, int rate) {
@@ -159,20 +161,19 @@ final class EconomyPlayerCommands {
             support.messages().send(sender, "pay.zero-net");
             return 0;
         }
-        return support.resolve(sender, targetName, id -> {
-            if (id.equals(sender.getUniqueId())) support.messages().send(sender, "pay.self-forbidden");
-            else dispatchPay(sender, id, targetName, spec, gross, tax.getAsLong());
-        });
-    }
-
-    private void dispatchPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
+        UUID payerId = sender.getUniqueId();
+        String payer = sender.getName();
         long threshold = configSupplier.get().payConfirmThresholdMinor();
-        if (threshold > 0L && gross >= threshold) {
-            support.plugin().scheduler().runOnEntity(sender, () ->
-                    sender.showDialog(buildPayConfirmDialog(sender, targetId, targetName, spec, gross, tax)), null);
-            return;
-        }
-        commitPay(sender, targetId, targetName, spec, gross, tax);
+        return support.resolve(sender, targetName, id -> {
+            if (id.equals(payerId)) return CompletableFuture.completedFuture(support.messages().render("pay.self-forbidden"));
+            if (threshold > 0L && gross >= threshold) {
+                support.plugin().scheduler().runOnEntity(sender, () ->
+                        sender.showDialog(buildPayConfirmDialog(sender, id, targetName, spec, gross, tax.getAsLong())), null);
+                // The confirmation click starts its own payment and reply.
+                return CompletableFuture.completedFuture(null);
+            }
+            return commitPay(payerId, payer, id, targetName, spec, gross, tax.getAsLong());
+        });
     }
 
     private Dialog buildPayConfirmDialog(
@@ -189,17 +190,20 @@ final class EconomyPlayerCommands {
                 .build();
         ActionButton yes = ActionButton.builder(support.messages().render("pay.confirm-yes"))
                 .action(DialogAction.customClick((view, aud) -> {
-                    if (!consumed.compareAndSet(false, true) || !sender.isOnline()) return;
-                    commitPay(sender, targetId, targetName, spec, gross, tax);
+                    if (aud != sender || !sender.isOnline() || !consumed.compareAndSet(false, true)) return;
+                    support.reply(sender, commitPay(sender.getUniqueId(), sender.getName(), targetId, targetName, spec, gross, tax));
                 }, opts))
                 .build();
         ActionButton no = ActionButton.builder(support.messages().render("pay.confirm-no")).build();
         return Dialog.create(factory -> factory.empty().base(base).type(DialogType.confirmation(yes, no)));
     }
 
-    private void commitPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
-        LedgerTransfer tx = LedgerTransfer.pay(UUID.randomUUID(), "AetherEconomy", sender.getUniqueId(), targetId, spec, gross, tax, "pay");
-        String payer = sender.getName();
+    private CompletableFuture<Component> commitPay(
+            UUID payerId, String payer, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax
+    ) {
+        LedgerTransfer tx = LedgerTransfer.pay(UUID.randomUUID(), "AetherEconomy", payerId, targetId, spec, gross, tax, "pay");
+        var messages = support.messages();
+        var receipt = messages.render("pay.received", TextTags.of("sender", payer, "amount", spec.format(gross - tax)));
         var payment = support.ledger().submit(() -> {
             if (!spec.equals(support.ledger().currencies().find(spec.id()))) {
                 return new TransferResult.Rejected(tx.txId(), EconomyError.UNKNOWN_CURRENCY, spec.id().code());
@@ -209,19 +213,24 @@ final class EconomyPlayerCommands {
             }
             return support.ledger().executeAtomic(tx);
         });
-        notifyPayee(payment, () -> {
-            Player receiver = Bukkit.getPlayer(targetId);
-            if (receiver != null) support.messages().send(receiver, "pay.received",
-                    TextTags.of("sender", payer, "amount", spec.format(gross - tax)));
+        notifyPayee(payment, support.plugin().getServer(), targetId, receipt);
+        return payment.thenApply(result -> switch (result) {
+            case TransferResult.Committed ignored -> messages.render("pay.sent",
+                    TextTags.of("target", targetName, "amount", spec.format(gross), "tax", spec.format(tax)));
+            case TransferResult.Rejected rej -> switch (rej.error()) {
+                case PAY_BLOCKED -> messages.render("pay.target-blocked", TextTags.of("target", targetName));
+                case UNKNOWN_CURRENCY -> messages.render("common.changed");
+                default -> messages.render("pay.rejected", TextTags.of("reason", rej.error().message()));
+            };
         });
-        support.reply(sender, payment, result -> reportPayOutcome(sender, targetName, spec, gross, tax, result));
     }
 
-    static void notifyPayee(CompletableFuture<TransferResult> payment, Runnable deliver) {
+    static void notifyPayee(CompletableFuture<TransferResult> payment, Server server, UUID target, Component receipt) {
         payment.thenAccept(result -> {
             if (result instanceof TransferResult.Committed paid && !paid.idempotentReplay()) {
                 try {
-                    deliver.run();
+                    var receiver = server.getPlayer(target);
+                    if (receiver != null) receiver.sendMessage(receipt);
                 } catch (RuntimeException failure) {
                     org.slf4j.LoggerFactory.getLogger(EconomyPlayerCommands.class)
                             .error("Failed to deliver payment receipt {}", paid.txId(), failure);
@@ -230,38 +239,20 @@ final class EconomyPlayerCommands {
         });
     }
 
-    private void reportPayOutcome(
-            Player sender, String targetName, CurrencySpec spec, long gross, long tax, TransferResult result
-    ) {
-        switch (result) {
-            case TransferResult.Committed ignored -> {
-                support.messages().send(sender, "pay.sent", TextTags.of("target", targetName, "amount", spec.format(gross), "tax", spec.format(tax)));
-            }
-            case TransferResult.Rejected rej -> {
-                switch (rej.error()) {
-                    case PAY_BLOCKED -> support.messages().send(sender, "pay.target-blocked", TextTags.of("target", targetName));
-                    case UNKNOWN_CURRENCY -> support.messages().send(sender, "common.changed");
-                    default -> support.messages().send(sender, "pay.rejected", TextTags.of("reason", rej.error().message()));
-                }
-            }
-        }
-    }
-
     private int showBaltop(CommandSender sender, @Nullable CurrencySpec explicit, int page) {
         CurrencySpec spec = explicit != null ? explicit : support.ledger().currencies().primaryVault();
-        return support.reply(sender, support.reports().leaderboard(spec.id(), page, 10), rows -> {
-            if (rows.isEmpty()) {
-                support.messages().send(sender, "baltop.empty");
-                return;
-            }
-            support.messages().send(sender, "baltop.header", TextTags.of("currency", spec.displayName(), "page", page));
+        return support.reply(sender, support.reports().leaderboard(spec.id(), page, 10).thenApply(rows -> {
+            var messages = support.messages();
+            if (rows.isEmpty()) return messages.render("baltop.empty");
+            var out = Component.text().append(messages.render("baltop.header", TextTags.of("currency", spec.displayName(), "page", page)));
             int rankBase = (page - 1) * 10 + 1;
             for (int i = 0; i < rows.size(); i++) {
                 EconomyReportService.BalanceRow row = rows.get(i);
                 String name = row.playerName() != null ? row.playerName() : row.playerId().toString().substring(0, 8);
-                support.messages().send(sender, "baltop.entry",
-                        TextTags.of("rank", rankBase + i, "player", name, "balance", spec.format(row.balanceMinor())));
+                out.appendNewline().append(messages.render("baltop.entry",
+                        TextTags.of("rank", rankBase + i, "player", name, "balance", spec.format(row.balanceMinor()))));
             }
-        });
+            return out.build();
+        }));
     }
 }

@@ -444,4 +444,28 @@ final class AetherCoreKernelTest {
             assertThrows(NullPointerException.class, () -> root.reloadPluginAsync(null, Runnable::run));
         }
     }
+
+    @Test
+    void queuedWorkersDrainBeforeStoreAndConnectionPool() throws Exception {
+        var steps = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        var container = ComponentContainer.root("shutdown", error -> { throw new AssertionError(error); });
+        var lane = container.workScope().own(new BackgroundIoExecutor("drain", 1));
+        container.scope().onClose(() -> steps.add("pool"));
+        container.scope().onClose(() -> steps.add("store"));
+        var wait = new CountDownLatch(1);
+        lane.run(() -> {
+            try {
+                if (wait.await(3, TimeUnit.SECONDS)) steps.add("write");
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        container.workScope().onClose(() -> {
+            steps.add("retire");
+            wait.countDown();
+        });
+        container.close();
+        assertEquals(List.of("retire", "write", "store", "pool"), List.copyOf(steps));
+        assertTrue(lane.isShutdown());
+    }
 }

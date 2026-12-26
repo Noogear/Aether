@@ -375,4 +375,28 @@ final class BankBooksTest {
             }
         }
     }
+
+    @Test
+    void shutdownOnOnlyDatabaseWorkerClaimsQueuedPostingsInOrder(@TempDir Path dir) throws Exception {
+        try (var io = new BackgroundIoExecutor("bank-shutdown", 1);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("one.db"), "bank"), io)) {
+            var db = handle(pool);
+            var island = UUID.randomUUID();
+            var player = UUID.randomUUID();
+            var books = new BankBooks(db, Map::of, (i, p) -> "member", (i, p) -> 0, io);
+            var member = books.get(island, player);
+            io.run(() -> {
+                var deposit = books.flush(() -> member.recordDeposit(35));
+                var failed = books.flush(() -> { throw new IllegalStateException("bad receipt"); });
+                var deduction = books.flush(() -> member.deductContribution(5));
+                books.close();
+                assertEquals(1, deposit.resultNow());
+                assertTrue(failed.isCompletedExceptionally());
+                assertEquals(1, deduction.resultNow());
+            }).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            try (var reopened = new BankBooks(db, Map::of, (i, p) -> "member", (i, p) -> 0, io)) {
+                assertEquals(30, reopened.get(island, player).contribution());
+            }
+        }
+    }
 }

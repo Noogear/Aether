@@ -18,7 +18,7 @@ public final class ResourceScope implements AutoCloseable {
 
     private final LinkedHashSet<Handle> handles = new LinkedHashSet<>();
     private final Consumer<Throwable> errorHandler;
-    private boolean closed;
+    private volatile boolean closed;
 
     public ResourceScope(Consumer<Throwable> errorHandler) {
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
@@ -63,7 +63,7 @@ public final class ResourceScope implements AutoCloseable {
         return register(action::run);
     }
 
-    public synchronized boolean isClosed() {
+    public boolean isClosed() {
         return closed;
     }
 

@@ -13,6 +13,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -94,6 +95,15 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(sourceKey, "sourceKey");
         Objects.requireNonNull(message, "message");
         publish(playerId, state -> state.setActionBar(sourceKey, priority, message, nanoClock.getAsLong(), ttlMillis));
+    }
+
+    /** Frames for 1, 2, ... seconds remaining, evaluated by the shared heartbeat against a nanoTime deadline. */
+    public void setCountdown(UUID playerId, Key sourceKey, int priority, List<? extends Component> frames, long deadlineNanos) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(sourceKey, "sourceKey");
+        List<Component> seconds = List.copyOf(frames);
+        if (seconds.isEmpty()) throw new IllegalArgumentException("Countdown needs at least one frame");
+        publish(playerId, state -> state.setCountdown(sourceKey, priority, seconds, nanoClock.getAsLong(), deadlineNanos));
     }
 
     public void clearActionBar(UUID playerId, Key sourceKey) {

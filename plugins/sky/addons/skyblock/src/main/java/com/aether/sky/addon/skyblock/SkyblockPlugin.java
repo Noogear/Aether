@@ -176,15 +176,14 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             sender.sendMessage(sky.message("player-only"));
             return;
         }
-        var feedback = scheduler().replies(sender);
         resolvePlayer(targetName).thenCompose(uid -> {
             if (uid == null) return CompletableFuture.completedFuture(sky.message("errors.player", targetName));
             return (clear ? resets.clear(uid) : resets.read(uid)).thenApply(count ->
                     clear ? sky.message("done") : sky.message("addons.resets", count));
-        }).whenComplete((message, error) -> {
-            if (error != null) getSLF4JLogger().warn("Failed to run resets command for {}", targetName, error);
-            feedback.execute(() -> sender.sendMessage(error == null ? message : sky.message("errors.failed")));
-        });
+        }).exceptionally(error -> {
+            getSLF4JLogger().warn("Failed to run resets command for {}", targetName, error);
+            return sky.message("errors.failed");
+        }).thenAccept(scheduler().replyTo(sender));
     }
 
     private CompletableFuture<@Nullable UUID> resolvePlayer(String name) {

@@ -174,11 +174,14 @@ final class ProtocolPipelineTest {
             pipeline.stopIngress();
             var owner = next.createDuplexHandler(id, null, null);
             next.install(channel, owner);
+            var ring = channel.attr(ContainerClickRing.CHANNEL_KEY).get();
             channel.runPendingTasks();
+            assertSame(ring, channel.attr(ContainerClickRing.CHANNEL_KEY).get());
             assertSame(owner, channel.pipeline().get(ProtocolPipeline.HANDLER_NAME));
             next.stopIngress();
             channel.runPendingTasks();
             assertNull(channel.pipeline().get(ProtocolPipeline.HANDLER_NAME));
+            assertNull(channel.attr(ContainerClickRing.CHANNEL_KEY).get());
         } finally {
             channel.finishAndReleaseAll();
         }

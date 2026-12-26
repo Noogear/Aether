@@ -33,6 +33,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -121,12 +122,13 @@ public final class SceneEngine implements AutoCloseable {
         if (nodeList.isEmpty()) {
             throw new IllegalArgumentException("Scene group requires at least one SceneSpec node");
         }
+        UUID owner = options.ownerId();
+        var shard = owner == null ? spatial.eventLoops().currentShard() : spatial.eventLoops().shardFor(owner);
+        if (shard != null && !shard.isRunning()) throw new RejectedExecutionException("Scene shard stopped");
         SceneSpec[] nodes = nodeList.toArray(SceneSpec[]::new);
         int[] entityIds = allocateEntityIds(world, nodes);
-        UUID owner = options.ownerId();
         ManagedScene scene = new ManagedScene(
-                this,
-                owner == null ? spatial.eventLoops().currentShard() : spatial.eventLoops().shardFor(owner),
+                this, shard,
                 world,
                 new SceneAnchorState(x, y, z, yaw, pitch),
                 entityIds,
@@ -137,6 +139,7 @@ public final class SceneEngine implements AutoCloseable {
         if (visibilityFilter != null) scene.viewers().setFilter(visibilityFilter);
         activeScenes.add(scene);
         tracker.addScene(scene);
+        scene.bindOwner();
         if (visibilityFilter == INITIALLY_HIDDEN) return scene;
         long topo = spatial.topologyVersion();
         spawnToNearbyViewers(scene, options.viewRadiusBlocks());

@@ -14,7 +14,8 @@ public interface SessionInternalAccess {
 
     @Nullable Connection connectionOf(UUID playerId);
 
-    void bindChannel(UUID playerId, @Nullable Player player, @Nullable Connection connection, @Nullable UUID worldId);
+    /** Allows a first world packet to establish a channel before the join event. */
+    void prebind(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID initialWorld);
 
     void endPlaySession(UUID playerId, @Nullable Connection connection);
 

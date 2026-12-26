@@ -1,18 +1,23 @@
 package com.aether.engine.ui.view.core;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
+import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Managed per-player cross-plugin and cross-view navigation stack stored inside
@@ -31,16 +36,11 @@ public final class ViewNavHub implements AutoCloseable {
         }
     }
 
-    private static final long ASYNC_TRANSITION_TTL_NANOS = 5_000_000_000L;
-
     private static final class PlayerNav {
         final Deque<NavFrame> stack = new ArrayDeque<>();
         int transitionDepth;
-        int asyncTransitionDepth;
-        long asyncTransitionExpiresNanos;
-        long epoch;
         volatile int cachedDepth;
-        volatile long cachedEpoch;
+        volatile long epoch;
     }
 
     private final SessionRegistry sessions;
@@ -61,7 +61,7 @@ public final class ViewNavHub implements AutoCloseable {
         PlayerNav nav = getOrCreateNav(playerId);
         if (nav == null) return 0;
         synchronized (nav) {
-            nav.cachedEpoch = ++nav.epoch;
+            ++nav.epoch;
             while (nav.stack.size() >= MAX_DEPTH) nav.stack.removeLast();
             nav.stack.push(frame);
             int size = nav.stack.size();
@@ -112,16 +112,14 @@ public final class ViewNavHub implements AutoCloseable {
 
     public long epoch(UUID playerId) {
         PlayerNav nav = findNav(Objects.requireNonNull(playerId, "playerId"));
-        return nav == null ? 0L : nav.cachedEpoch;
+        return nav == null ? 0L : nav.epoch;
     }
 
     public long bumpEpoch(UUID playerId) {
         PlayerNav nav = getOrCreateNav(Objects.requireNonNull(playerId, "playerId"));
         if (nav == null) return 0L;
         synchronized (nav) {
-            long next = ++nav.epoch;
-            nav.cachedEpoch = next;
-            return next;
+            return ++nav.epoch;
         }
     }
 
@@ -134,10 +132,10 @@ public final class ViewNavHub implements AutoCloseable {
         synchronized (nav) {
             if (nav.stack.peek() != expected) return false;
             nav.stack.pop();
-            nav.cachedEpoch = ++nav.epoch;
+            ++nav.epoch;
             int size = nav.stack.size();
             nav.cachedDepth = size;
-            if (size == 0 && nav.transitionDepth == 0 && nav.asyncTransitionDepth == 0) {
+            if (size == 0 && nav.transitionDepth == 0) {
                 session.update(navKey, cur -> cur == nav ? null : cur);
             }
             return true;
@@ -153,13 +151,13 @@ public final class ViewNavHub implements AutoCloseable {
             if (nav.stack.size() <= 1) {
                 nav.stack.clear();
                 nav.cachedDepth = 0;
-                nav.cachedEpoch = ++nav.epoch;
+                ++nav.epoch;
                 return false;
             }
             nav.stack.pop();
             parent = Objects.requireNonNull(nav.stack.peek());
             nav.cachedDepth = nav.stack.size();
-            nav.cachedEpoch = ++nav.epoch;
+            ++nav.epoch;
         }
         runInTransition(playerId, parent.reopen());
         return true;
@@ -168,53 +166,66 @@ public final class ViewNavHub implements AutoCloseable {
     public void runInTransition(UUID playerId, Runnable action) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(action, "action");
-        PlayerNav nav = getOrCreateNav(playerId);
-        if (nav == null) {
-            action.run();
-            return;
-        }
+        var session = sessions.findOrAttachSynthetic(playerId);
+        if (session == null) return;
+        var nav = session.getOrCreate(navKey);
         synchronized (nav) { nav.transitionDepth++; }
         try {
             action.run();
         } finally {
-            synchronized (nav) { nav.transitionDepth--; }
+            finishTransition(session, nav);
         }
     }
 
-    public Registration beginAsyncTransition(UUID playerId) {
-        Objects.requireNonNull(playerId, "playerId");
-        AetherSession session = sessions.findOrAttachSynthetic(playerId);
-        if (session == null) return () -> {};
-        PlayerNav nav = session.getOrCreate(navKey);
-        synchronized (nav) {
-            nav.asyncTransitionDepth++;
-            nav.asyncTransitionExpiresNanos = System.nanoTime() + ASYNC_TRANSITION_TTL_NANOS;
+    /** Keeps navigation alive only while the underlying operation owns the transition. */
+    public CompletableFuture<Void> duringTransition(UUID playerId, Supplier<CompletableFuture<Void>> operation) {
+        return transition(playerId, nav -> operation.get());
+    }
+
+    private CompletableFuture<Void> transition(UUID playerId, Function<PlayerNav, CompletableFuture<Void>> operation) {
+        var session = sessions.findOrAttachSynthetic(playerId);
+        if (session == null) return CompletableFuture.failedFuture(new CancellationException("Viewer disconnected"));
+        var nav = session.getOrCreate(navKey);
+        synchronized (nav) { nav.transitionDepth++; }
+        try {
+            var result = operation.apply(nav);
+            result.whenComplete((value, failure) -> finishTransition(session, nav));
+            return result;
+        } catch (RuntimeException | Error failure) {
+            finishTransition(session, nav);
+            throw failure;
         }
-        AtomicBoolean closed = new AtomicBoolean();
-        return () -> {
-            if (!closed.compareAndSet(false, true)) return;
+    }
+
+    private void finishTransition(AetherSession session, PlayerNav nav) {
+        synchronized (nav) {
+            if (--nav.transitionDepth == 0 && nav.stack.isEmpty()) session.remove(navKey, nav);
+        }
+    }
+
+    /** Only the latest requested view may open. Commands with independent effects use duringTransition. */
+    public <T> CompletableFuture<Void> openAfter(Player viewer, AetherScheduler scheduler,
+                                                CompletableFuture<T> data, Consumer<T> open) {
+        UUID id = viewer.getUniqueId();
+        return transition(id, nav -> {
+            long epoch;
             synchronized (nav) {
-                nav.asyncTransitionDepth = Math.max(0, nav.asyncTransitionDepth - 1);
-                if (nav.asyncTransitionDepth == 0) nav.asyncTransitionExpiresNanos = 0L;
-                if (nav.stack.isEmpty() && nav.transitionDepth == 0 && nav.asyncTransitionDepth == 0) {
-                    session.update(navKey, cur -> cur == nav ? null : cur);
-                }
+                epoch = ++nav.epoch;
             }
-        };
+            return data.thenCompose(value -> {
+                if (nav.epoch != epoch) return CompletableFuture.completedFuture(null);
+                return scheduler.<Void>supplyOnEntity(viewer, () -> {
+                    if (nav.epoch == epoch && nav == findNav(id)) open.accept(value);
+                    return null;
+                });
+            });
+        });
     }
 
     public boolean isInTransition(UUID playerId) {
-        PlayerNav nav = findNav(Objects.requireNonNull(playerId, "playerId"));
+        PlayerNav nav = findNav(playerId);
         if (nav == null) return false;
-        synchronized (nav) {
-            if (nav.transitionDepth > 0) return true;
-            if (nav.asyncTransitionDepth > 0) {
-                if ((nav.asyncTransitionExpiresNanos - System.nanoTime()) > 0L) return true;
-                nav.asyncTransitionDepth = 0;
-                nav.asyncTransitionExpiresNanos = 0L;
-            }
-            return false;
-        }
+        synchronized (nav) { return nav.transitionDepth > 0; }
     }
 
     public void clear(UUID playerId) {
@@ -246,7 +257,7 @@ public final class ViewNavHub implements AutoCloseable {
         synchronized (nav) {
             nav.stack.clear();
             nav.cachedDepth = 0;
-            nav.cachedEpoch = ++nav.epoch;
+            ++nav.epoch;
         }
     }
 }

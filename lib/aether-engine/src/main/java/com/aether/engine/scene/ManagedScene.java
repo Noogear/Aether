@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoop;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.VirtualInteraction;
@@ -15,7 +16,6 @@ import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -47,6 +47,7 @@ final class ManagedScene implements SceneHandle {
     private final SceneAnchorState anchor;
     private final SceneViewerState viewerState;
     private final AtomicBoolean alive = new AtomicBoolean(true);
+    private volatile @Nullable Registration ownerLifetime;
     private final AtomicLong mutationEpoch = new AtomicLong();
     private final Object morphLock = new Object();
     private volatile SceneNodeLayout.NodeGroup nodeState;
@@ -123,9 +124,18 @@ final class ManagedScene implements SceneHandle {
         return viewerState.contains(viewer) && ns.layout().isVisibleEntity(ns.entityIds(), entityId);
     }
 
+    void bindOwner() {
+        if (ownerShard == null) return;
+        var lifetime = ownerShard.onStop(this::close);
+        ownerLifetime = lifetime;
+        if (!alive.get()) lifetime.close();
+    }
+
     @Override
     public void close() {
         if (alive.compareAndSet(true, false)) {
+            var lifetime = ownerLifetime;
+            if (lifetime != null) lifetime.close();
             synchronized (morphLock) { nodeState.layout().closeExternalMount(); }
             bumpMutation();
             engine.destroyScene(this);
@@ -171,8 +181,8 @@ final class ManagedScene implements SceneHandle {
     @Override
     public void refreshVisibility() {
         if (!alive.get()) return;
-        if (ownerShard != null && ownerShard.isRunning() && !ownerShard.inEventLoop()) {
-            ownerShard.execute(() -> { if (alive.get()) engine.refreshVisibility(this); });
+        if (ownerShard != null && !ownerShard.inEventLoop()) {
+            ownerShard.tryExecute(() -> { if (alive.get()) engine.refreshVisibility(this); });
             return;
         }
         engine.refreshVisibility(this);

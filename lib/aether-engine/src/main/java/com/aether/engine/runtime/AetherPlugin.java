@@ -21,8 +21,8 @@ import java.util.concurrent.Executor;
  */
 public abstract class AetherPlugin extends JavaPlugin {
 
-    private @Nullable ComponentContainer container;
-    private @Nullable AetherScheduler scheduler;
+    private volatile @Nullable ComponentContainer container;
+    private volatile @Nullable AetherScheduler scheduler;
 
     protected void onBeforeContainerStart(ComponentContainer container) {}
 
@@ -71,7 +71,7 @@ public abstract class AetherPlugin extends JavaPlugin {
     public final BackgroundIoExecutor createIoBulkhead(String laneName, int maxConcurrentOps) {
         ComponentContainer active = container();
         BackgroundIoExecutor root = active.get(BackgroundIoExecutor.class);
-        return active.scope().own(root.bulkhead(laneName, maxConcurrentOps));
+        return active.workScope().own(root.bulkhead(laneName, maxConcurrentOps));
     }
 
     /** Executes non-blocking asynchronous DAG reload on the {@code DISK} virtual-thread bulkhead. */
@@ -89,7 +89,7 @@ public abstract class AetherPlugin extends JavaPlugin {
     /** Registers a Bukkit {@link Listener} and guarantees automatic unregistration when this plugin unloads. */
     public final ResourceScope.Registration registerListener(Listener listener) {
         Bukkit.getPluginManager().registerEvents(listener, this);
-        return container().scope().onClose(() -> HandlerList.unregisterAll(listener));
+        return container().workScope().onClose(() -> HandlerList.unregisterAll(listener));
     }
 
     /**
@@ -113,7 +113,7 @@ public abstract class AetherPlugin extends JavaPlugin {
                 : ComponentContainer.root(getName(), this::logFailure);
 
         this.container = created;
-        this.scheduler = new AetherScheduler(this, created.scope());
+        this.scheduler = new AetherScheduler(this, created.workScope());
         created.register(AetherScheduler.class, this.scheduler);
         try {
             onBeforeContainerStart(created);

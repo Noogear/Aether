@@ -17,6 +17,7 @@ import java.util.function.Supplier;
 
 /** Orders reads, increments and clears by account, including work accepted while offline. */
 final class ResetStats implements SessionListener {
+    private static final int UNLOADED = -1, LOADING = -2;
     private static final String STAT = "skyblock_resets";
     private final SessionRegistry sessions;
     private final SkyService sky;
@@ -26,7 +27,7 @@ final class ResetStats implements SessionListener {
     ResetStats(SessionRegistry sessions, SkyService sky, ResourceScope scope) {
         this.sessions = sessions;
         this.sky = sky;
-        key = sessions.keys().register("aethersky_skyblock:resets", ignored -> new AtomicInteger(), null, false, scope);
+        key = sessions.keys().register("aethersky_skyblock:resets", ignored -> new AtomicInteger(UNLOADED), null, false, scope);
         sessions.addListener(this, scope);
         scope.own(sky.onReady(() -> {
             for (var session : sessions.onlineSnapshot()) {
@@ -41,16 +42,20 @@ final class ResetStats implements SessionListener {
 
     private void load(AetherSession session) {
         UUID id = session.playerId();
-        if (sessions.find(id) != session || session.get(key) != null) return;
+        if (sessions.find(id) != session) return;
+        var cached = session.getOrCreate(key);
+        if (!cached.compareAndSet(UNLOADED, LOADING)) return;
         read(id).whenComplete((count, error) -> {
-            if (error != null) LoggerFactory.getLogger(ResetStats.class).warn("Failed to load resets for {}", id, error);
+            if (error == null) return;
+            cached.compareAndSet(LOADING, UNLOADED);
+            LoggerFactory.getLogger(ResetStats.class).warn("Failed to load resets for {}", id, error);
         });
     }
 
     int cached(UUID id) {
         var session = sessions.find(id);
         var count = session == null ? null : session.get(key);
-        return count == null ? 0 : count.get();
+        return count == null ? 0 : Math.max(0, count.get());
     }
 
     CompletableFuture<Integer> read(UUID id) {

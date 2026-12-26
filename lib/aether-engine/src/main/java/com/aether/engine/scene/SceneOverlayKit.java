@@ -1,18 +1,16 @@
 package com.aether.engine.scene;
 
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
 import com.aether.engine.world.ChunkTemplate;
-import net.kyori.adventure.sound.Sound;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.data.BlockData;
-import org.bukkit.entity.Player;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
 
@@ -21,11 +19,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Predicate;
+import java.util.concurrent.RejectedExecutionException;
 
 /** Builds viewer-local rotating surface models and 12-edge wireframe selection prisms. */
 public final class SceneOverlayKit {
@@ -40,11 +35,40 @@ public final class SceneOverlayKit {
         this.spatial = Objects.requireNonNull(spatial, "spatial");
     }
 
-    private boolean isViewerGone(UUID viewer) {
-        return !spatial.isTracked(viewer);
+    /** One replaceable overlay per owning session. Closing also invalidates unfinished previews. */
+    public static final class Slot implements Registration {
+        private @Nullable ResourceScope current;
+        private boolean closed;
+
+        public ResourceScope replace() {
+            var next = new ResourceScope(error -> org.slf4j.LoggerFactory.getLogger(SceneOverlayKit.class)
+                    .error("Overlay cleanup failed", error));
+            swap(next, false);
+            return next;
+        }
+
+        public synchronized boolean owns(ResourceScope scope) { return current == scope; }
+        public void clear() { swap(null, false); }
+        @Override public void close() { swap(null, true); }
+
+        private void swap(@Nullable ResourceScope next, boolean retire) {
+            ResourceScope previous;
+            synchronized (this) {
+                if (closed) {
+                    if (next == null) return;
+                    throw new IllegalStateException("Overlay slot retired");
+                }
+                closed = retire;
+                previous = current;
+                current = next;
+            }
+            if (previous != null) previous.close();
+        }
     }
 
-    public Registration preview(UUID viewer, Location at, ChunkTemplate template) {
+    public void preview(ResourceScope scope, UUID viewer, Location at, ChunkTemplate template, int ticks) {
+        if (ticks < 1) throw new IllegalArgumentException("ticks must be positive");
+        if (scope.isClosed()) return;
         List<SceneSpec> nodes = new ArrayList<>();
         Map<String, BlockData> palette = new HashMap<>();
         float scale = 2.2f / Math.max(template.sizeX(), Math.max(template.sizeY(), template.sizeZ()));
@@ -62,28 +86,28 @@ public final class SceneOverlayKit {
         SceneHandle scene = scenes.spawn(at.getWorld(), x, y, z, 0, 0, nodes,
                 SceneOptions.DEFAULT.withOwner(viewer).withViewRadius(12)
                         .withVisibilityFilter(player -> player.getUniqueId().equals(viewer)));
-        AtomicBoolean closed = new AtomicBoolean();
-        AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        Runnable stop = () -> {
-            if (!closed.compareAndSet(false, true)) return;
-            Registration r = ref.getAndSet(null);
-            if (r != null) r.close();
-            scene.close();
-        };
-        Registration tick = loops.registerTick(viewer, PREVIEW_INTERVAL, new Runnable() {
+        track(scope, viewer, scene, ticks, PREVIEW_INTERVAL, new Runnable() {
             private int yaw;
             @Override public void run() {
-                if (closed.get() || !scene.isAlive() || isViewerGone(viewer)) {
-                    stop.run();
-                    return;
-                }
                 yaw = (yaw + PREVIEW_INTERVAL) % 360;
                 scene.move(x, y, z, yaw, 0);
             }
         });
-        ref.set(tick);
-        if (closed.get() && ref.compareAndSet(tick, null)) tick.close();
-        return stop::run;
+    }
+
+    private void track(ResourceScope scope, UUID viewer, SceneHandle scene, int ticks, int period, @Nullable Runnable frame) {
+        scope.own(scene);
+        long deadline = System.nanoTime() + ticks * 50_000_000L;
+        var loop = loops.shardFor(viewer);
+        boolean accepted = loop.tryStart(() -> {
+            if (scope.isClosed()) return;
+            scope.own(loop.registerTick(period, () -> {
+                if (scope.isClosed()) return;
+                if (!scene.isAlive() || !spatial.isTracked(viewer) || System.nanoTime() - deadline >= 0) scope.close();
+                else if (frame != null) frame.run();
+            }));
+        }, scope::close);
+        if (!accepted) throw new RejectedExecutionException("Overlay shard stopped");
     }
 
     static int[] surface(ChunkTemplate template, int limit) {
@@ -153,13 +177,13 @@ public final class SceneOverlayKit {
         };
     }
 
-    public SceneHandle selection(UUID viewer, World world, RegionBox box) {
-        return selection(viewer, world, box, Material.LIGHT_BLUE_CONCRETE, 0x55FFFF, true);
+    public void selection(Slot slot, UUID viewer, World world, RegionBox box, int ticks) {
+        selection(slot, viewer, world, box, ticks, Material.LIGHT_BLUE_CONCRETE, 0x55FFFF, true);
     }
 
-    public SceneHandle selection(
-            UUID viewer, World world, RegionBox box, Material material, int glowColor, boolean wireframe
-    ) {
+    public void selection(Slot slot, UUID viewer, World world, RegionBox box, int ticks,
+                          Material material, int glowColor, boolean wireframe) {
+        if (ticks < 1) throw new IllegalArgumentException("ticks must be positive");
         int minY = Math.max(world.getMinHeight(), box.minY());
         int maxY = Math.min(world.getMaxHeight() - 1, box.maxY());
         if (maxY < minY) {
@@ -170,61 +194,12 @@ public final class SceneOverlayKit {
         BlockData block = material.createBlockData();
         var style = DisplayStyle.DEFAULT.withFullBright().withGlowing(true).withGlowColor(glowColor);
         List<SceneSpec> nodes = wireframe ? wireframeNodes(size, block, style) : faceNodes(size, block, style);
+        var scope = slot.replace();
         SceneHandle handle = scenes.spawn(world, box.minX() + size.x / 2, minY + size.y / 2,
                 box.minZ() + size.z / 2, 0, 0, nodes,
                 SceneOptions.DEFAULT.withOwner(viewer).withViewRadius(size.length() + 32)
                         .withVisibilityFilter(player -> player.getUniqueId().equals(viewer)));
-        AtomicBoolean closed = new AtomicBoolean();
-        AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
-        Runnable stop = () -> {
-            if (!closed.compareAndSet(false, true)) return;
-            Registration r = ref.getAndSet(null);
-            if (r != null) r.close();
-            handle.close();
-        };
-        Registration watch = loops.registerTick(viewer, 20, () -> {
-            if (closed.get() || !handle.isAlive() || isViewerGone(viewer)) stop.run();
-        });
-        ref.set(watch);
-        if (closed.get() && ref.compareAndSet(watch, null)) watch.close();
-        return new ClosingSceneHandle(handle, stop);
-    }
-
-    private record ClosingSceneHandle(SceneHandle delegate, Runnable onClose) implements SceneHandle {
-        @Override public World world() { return delegate.world(); }
-        @Override public double x() { return delegate.x(); }
-        @Override public double y() { return delegate.y(); }
-        @Override public double z() { return delegate.z(); }
-        @Override public float yaw() { return delegate.yaw(); }
-        @Override public float pitch() { return delegate.pitch(); }
-        @Override public float headYaw() { return delegate.headYaw(); }
-        @Override public int nodeCount() { return delegate.nodeCount(); }
-        @Override public int[] entityIds() { return delegate.entityIds(); }
-        @Override public boolean acceptsInteraction(UUID v, int id) { return delegate.acceptsInteraction(v, id); }
-        @Override public int viewerCount() { return delegate.viewerCount(); }
-        @Override public Set<UUID> viewerIds() { return delegate.viewerIds(); }
-        @Override public boolean isAlive() { return delegate.isAlive(); }
-        @Override public void move(double x, double y, double z, float yaw, float pitch) { delegate.move(x, y, z, yaw, pitch); }
-        @Override public void move(double x, double y, double z, float b, float p, float h) { delegate.move(x, y, z, b, p, h); }
-        @Override public void rotateHead(float headYaw) { delegate.rotateHead(headYaw); }
-        @Override public void updateNode(int i, SceneSpec s) { delegate.updateNode(i, s); }
-        @Override public void morphNodes(List<SceneSpec> n) { delegate.morphNodes(n); }
-        @Override public void updateAndAct(int i, SceneSpec s, SceneAction... a) { delegate.updateAndAct(i, s, a); }
-        @Override public void triggerAction(int i, SceneAction a) { delegate.triggerAction(i, a); }
-        @Override public void triggerActions(int i, List<SceneAction> a) { delegate.triggerActions(i, a); }
-        @Override public void mountNodes(int v, int... p) { delegate.mountNodes(v, p); }
-        @Override public void mountOnExternalEntity(int v, int... n) { delegate.mountOnExternalEntity(v, n); }
-        @Override public void unmountFromExternalEntity() { delegate.unmountFromExternalEntity(); }
-        @Override public int externalVehicleEntityId() { return delegate.externalVehicleEntityId(); }
-        @Override public void moveNode(int i, double x, double y, double z) { delegate.moveNode(i, x, y, z); }
-        @Override public void resetNodeToAnchor(int i) { delegate.resetNodeToAnchor(i); }
-        @Override public void setNodeVisible(int i, boolean v) { delegate.setNodeVisible(i, v); }
-        @Override public boolean isNodeVisible(int i) { return delegate.isNodeVisible(i); }
-        @Override public void emitParticle(double x, double y, double z, ParticleFx.ParticleSpec s, ParticleFx.BurstStyle b) { delegate.emitParticle(x, y, z, s, b); }
-        @Override public void emitSound(double x, double y, double z, Sound s) { delegate.emitSound(x, y, z, s); }
-        @Override public void setVisibilityFilter(@Nullable Predicate<Player> f) { delegate.setVisibilityFilter(f); }
-        @Override public void refreshVisibility() { delegate.refreshVisibility(); }
-        @Override public void close() { onClose.run(); }
+        track(scope, viewer, handle, ticks, 20, null);
     }
 
     private static List<SceneSpec> wireframeNodes(Vector3f size, BlockData block, DisplayStyle style) {

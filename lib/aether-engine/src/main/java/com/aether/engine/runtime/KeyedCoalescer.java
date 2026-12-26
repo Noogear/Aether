@@ -13,6 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -24,6 +26,40 @@ import java.util.function.Supplier;
  */
 @ThreadSafe
 public final class KeyedCoalescer<K> implements AutoCloseable {
+
+    /** One queued refresh per owner. The callback re-reads current state when its turn starts. */
+    public static final class Refresh {
+        private final AtomicReference<@Nullable Delivery> pending = new AtomicReference<>();
+
+        public boolean pending() { return pending.get() != null; }
+        public void cancel() { pending.set(null); }
+
+        public boolean submit(Executor executor, Runnable update) {
+            return submit((run, retired) -> executor.execute(run), update);
+        }
+
+        /** Release on retirement or rejection. An inline callback may already have queued its successor. */
+        public boolean submit(BiConsumer<Runnable, Runnable> dispatch, Runnable update) {
+            if (pending()) return false;
+            var delivery = new Delivery(update);
+            if (!pending.compareAndSet(null, delivery)) return false;
+            try {
+                dispatch.accept(delivery, delivery::release);
+                return true;
+            } catch (RuntimeException | Error failure) {
+                delivery.release();
+                throw failure;
+            }
+        }
+
+        private final class Delivery implements Runnable {
+            private final Runnable update;
+
+            Delivery(Runnable update) { this.update = update; }
+            boolean release() { return pending.compareAndSet(this, null); }
+            @Override public void run() { if (release()) update.run(); }
+        }
+    }
 
     /** Rejects overlapping operations until the underlying future completes, including after client cancellation. */
     public static final class SingleFlight<K> {
@@ -54,16 +90,30 @@ public final class KeyedCoalescer<K> implements AutoCloseable {
         public Loads(Executor executor) { this.executor = Objects.requireNonNull(executor); }
 
         public CompletableFuture<V> async(K key, Supplier<V> work) {
+            return start(key, work, null).result.copy();
+        }
+
+        /** Fire-and-forget cache warming. Only the initiating read reports a failure. */
+        public void preload(K key, Supplier<V> work, Consumer<Throwable> failure) {
+            start(key, work, Objects.requireNonNull(failure));
+        }
+
+        private Read start(K key, Supplier<V> work, @Nullable Consumer<Throwable> onFailure) {
+            Read current = pending.get(key);
+            if (current != null) return current;
             Read candidate = new Read(key, work);
-            Read current = pending.putIfAbsent(key, candidate);
-            if (current != null) return current.result.copy();
+            current = pending.putIfAbsent(key, candidate);
+            if (current != null) return current;
+            if (onFailure != null) candidate.result.whenComplete((value, error) -> {
+                if (error != null) onFailure.accept(error);
+            });
             try {
                 executor.execute(candidate);
             } catch (RuntimeException | Error failure) {
                 if (candidate.claimed.compareAndSet(false, true)) candidate.fail(failure);
                 if (failure instanceof Error fatal) throw fatal;
             }
-            return candidate.result.copy();
+            return candidate;
         }
 
         /** For callers already on the backing I/O lane only. */

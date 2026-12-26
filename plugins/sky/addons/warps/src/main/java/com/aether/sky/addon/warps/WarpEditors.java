@@ -1,7 +1,5 @@
 package com.aether.sky.addon.warps;
 
-import net.kyori.adventure.text.Component;
-import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.common.PasswordHash;
@@ -10,6 +8,7 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -209,20 +208,10 @@ final class WarpEditors {
                 new Warp.Access(warp.access().hash(), Set.copyOf(nextAllowed), warp.access().lockedUntil()),
                 warp.promoted(), warp.revision() + 1, warp.visits(), warp.createdAtMs());
         WarpStore store = plugin.requireStore();
-        Registration guard = plugin.get(ViewNavHub.class).beginAsyncTransition(p.getUniqueId());
-        sky.commands().done(p, sky.exclusive(island, warp.spot().world(), p.getUniqueId(), WarpsPlugin.MANAGE,
-                () -> store.save(island, next)).whenComplete((v, ex) -> {
-            if (ex != null) {
-                guard.close();
-                return;
-            }
-            plugin.scheduler().runOnEntity(p, () -> {
-                try {
-                    allowPicker(p, island, next, null);
-                } finally {
-                    guard.close();
-                }
-            }, guard::close);
+        var saved = sky.exclusive(island, warp.spot().world(), p.getUniqueId(), WarpsPlugin.MANAGE,
+            () -> store.save(island, next));
+        sky.commands().done(p, plugin.get(ViewNavHub.class).openAfter(p, plugin.scheduler(), saved, ignored -> {
+            if (island.sameIsland(sky.member(p.getUniqueId()))) allowPicker(p, island, next, null);
         }));
     }
 
@@ -242,13 +231,14 @@ final class WarpEditors {
         long until = System.currentTimeMillis() + parseLockMinutes(args.getOrDefault("lock", "0")) * 60_000L;
         CompletableFuture<String> hash = resolvePasswordHash(old, args.getOrDefault("password", ""));
         CompletableFuture<Set<UUID>> allowedFuture = resolveAllowList(args.getOrDefault("allow", ""));
-        sky.commands().done(p, CompletableFuture.allOf(hash, allowedFuture).thenCompose(v -> {
-            var next = new Warp(old == null ? UUID.randomUUID() : old.id(), island.id(), spot, listing,
-                    new Warp.Access(hash.join(), allowedFuture.join(), until), old == null ? 0 : old.promoted(),
-                    old == null ? 1 : old.revision() + 1, old == null ? 0 : old.visits(),
-                    old == null ? System.currentTimeMillis() : old.createdAtMs());
-            return sky.exclusive(island, spot.world(), actor, WarpsPlugin.MANAGE, () -> store.save(island, next));
-        }));
+        sky.commands().done(p, hash.thenCombine(allowedFuture, (secret, allowed) -> new Warp.Access(secret, allowed, until))
+                .thenCompose(access -> {
+                    var next = new Warp(old == null ? UUID.randomUUID() : old.id(), island.id(), spot, listing,
+                            access, old == null ? 0 : old.promoted(),
+                            old == null ? 1 : old.revision() + 1, old == null ? 0 : old.visits(),
+                            old == null ? System.currentTimeMillis() : old.createdAtMs());
+                    return sky.exclusive(island, spot.world(), actor, WarpsPlugin.MANAGE, () -> store.save(island, next));
+                }));
     }
 
     private long parsePrice(String raw) {
@@ -287,7 +277,7 @@ final class WarpEditors {
         List<CompletableFuture<UUID>> lookups = new ArrayList<>(names.size());
         for (String name : names) lookups.add(resolveOneAllow(name));
         return CompletableFuture.allOf(lookups.toArray(CompletableFuture[]::new))
-                .thenApply(v -> lookups.stream().map(CompletableFuture::join).collect(Collectors.toUnmodifiableSet()));
+                .thenApply(v -> lookups.stream().map(CompletableFuture::resultNow).collect(Collectors.toUnmodifiableSet()));
     }
 
     private CompletableFuture<UUID> resolveOneAllow(String name) {

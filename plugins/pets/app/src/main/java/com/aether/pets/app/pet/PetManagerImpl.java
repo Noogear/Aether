@@ -435,11 +435,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
             return null;
         }
         var filter = visibilityPolicy.buildFilter(uid, pet::mode, () -> configHandle().get());
-        if (!pet.bindTick(filter, visibilityPolicy)) {
-            st.activePet.compareAndSet(pet, null);
-            pet.close();
-            throw new IllegalStateException("Pet shard stopped");
-        }
+        if (!pet.bindTick(filter, visibilityPolicy, st)) throw new IllegalStateException("Pet shard stopped");
         PetSceneFactory.resolveDeferredSkinAsync(engine.skins(), pet, tpl, player);
         return pet;
     }

@@ -112,7 +112,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             EconomySchema.initialize(pool);
             return ctx.scope().own(new MemoryBackedLedger(
                     () -> config.get().currencies(), pool, lane,
-                    ex -> getSLF4JLogger().error("Economy write-behind persistence error", ex)
+                    ex -> getSLF4JLogger().error("Economy persistence error", ex)
             ));
         }
     }

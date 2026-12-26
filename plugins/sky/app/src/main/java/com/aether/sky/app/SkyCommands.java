@@ -176,14 +176,11 @@ final class SkyCommands implements SkyCommandRegistry {
             return;
         }
         var task = member == null ? CompletableFuture.completedFuture(null) : sky.repo.load(member.id());
-        Registration guard = sky.menus.beginAsyncTransition(player.getUniqueId());
-        task.thenCompose(v -> sky.plugin.scheduler().supplyOnEntity(player, () -> {
-            invokePlayer(player, branch, args);
-            return (Void) null;
-        })).whenComplete((v, ex) -> {
-            guard.close();
-            if (ex != null) failure(player, ex);
-        });
+        sky.menus.nav.duringTransition(player.getUniqueId(), () ->
+            task.thenCompose(v -> sky.plugin.scheduler().<Void>supplyOnEntity(player, () -> {
+                invokePlayer(player, branch, args);
+                return null;
+            }))).exceptionally(ex -> failure(player, ex));
     }
 
     private void smart(Player p) {
@@ -330,6 +327,11 @@ final class SkyCommands implements SkyCommandRegistry {
     }
 
     @Nullable Void failure(CommandSender sender, Throwable ex) {
+        sender.sendMessage(errorMessage(sender, ex));
+        return null;
+    }
+
+    Component errorMessage(CommandSender sender, Throwable ex) {
         while (ex instanceof CompletionException && ex.getCause() != null) ex = ex.getCause();
         boolean known = ex instanceof IllegalArgumentException || ex instanceof SkyProblem;
         if (!known && !(ex instanceof java.util.concurrent.CancellationException)) sky.log(ex);
@@ -346,8 +348,7 @@ final class SkyCommands implements SkyCommandRegistry {
         if (viewer != null) {
             message = message.append(link(viewer, sky.message("help"), "help", ""));
         }
-        sender.sendMessage(message);
-        return null;
+        return message;
     }
 
     private void snapshot(Player p, String args) {

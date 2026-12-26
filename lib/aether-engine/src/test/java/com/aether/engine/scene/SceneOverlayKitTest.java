@@ -26,4 +26,28 @@ final class SceneOverlayKitTest {
         int[] bounded = SceneOverlayKit.surface(large.build(), 10);
         assertTrue(bounded.length > 0 && bounded.length <= 10);
     }
+
+    @Test
+    void replacingOrRetiringAnOverlayInvalidatesAllLateHandles() {
+        var slot = new SceneOverlayKit.Slot();
+        var closed = new java.util.concurrent.atomic.AtomicInteger();
+        var first = slot.replace();
+        first.onClose(closed::incrementAndGet);
+        var second = slot.replace();
+        assertTrue(first.isClosed());
+        assertThrows(IllegalStateException.class, () -> first.onClose(closed::incrementAndGet));
+        assertFalse(second.isClosed());
+        assertEquals(2, closed.get());
+        second.onClose(closed::incrementAndGet);
+        assertTrue(slot.owns(second));
+        slot.clear();
+        assertFalse(slot.owns(second));
+        assertTrue(second.isClosed());
+        var third = slot.replace();
+        slot.close();
+        assertTrue(third.isClosed());
+        slot.close();
+        assertEquals(3, closed.get());
+        assertThrows(IllegalStateException.class, slot::replace);
+    }
 }

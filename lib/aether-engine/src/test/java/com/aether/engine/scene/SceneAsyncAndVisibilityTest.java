@@ -281,7 +281,7 @@ final class SceneAsyncAndVisibilityTest {
     }
 
     @Test
-    void stoppedOwnerShardFallsBackToUnpinnedResyncInsteadOfSkipping() throws Exception {
+    void unpinnedSceneResynchronizesWhenMutatedWhileSpawning() throws Exception {
         UUID worldId = UUID.randomUUID();
         World world = stubWorld(worldId);
         AtomicInteger idSeq = new AtomicInteger(65_000);
@@ -303,23 +303,16 @@ final class SceneAsyncAndVisibilityTest {
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            UUID ownerId = UUID.randomUUID();
-            var ownerShard = loops.shardFor(ownerId);
             UUID viewerId = UUID.randomUUID();
-            while (loops.shardFor(viewerId) == ownerShard) viewerId = UUID.randomUUID();
             Player viewer = stubPlayer(viewerId, world);
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             SceneHandle handle = engine.spawn(
                     world, 8.0, 64.0, 8.0, 0.0F, 0.0F,
                     List.of(SceneSpec.TextNode.simple(Component.text("Initial-v1"))),
-                    SceneOptions.DEFAULT.withOwner(ownerId).withViewRadius(32.0D)
+                    SceneOptions.DEFAULT.withViewRadius(32.0D)
             );
             handleRef.set(handle);
-
-            ownerShard.close();
-            ownerShard.termination().get(3, TimeUnit.SECONDS);
-            assertFalse(ownerShard.isRunning());
 
             obs.onPlayerPose(viewerId, viewer, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
             obs.onPlayerChunkSent(viewerId, viewer, null, worldId, 0, 0);
@@ -327,7 +320,7 @@ final class SceneAsyncAndVisibilityTest {
 
             assertEquals(1, handle.viewerCount());
             assertEquals(2, sendBundles.get(),
-                    "Stopped ownerShard fallback must run unpinned resync when mutated during spawn");
+                    "An unpinned spawn must replay concurrent changes before publication");
             long metaPackets = delivery.packetsFor(viewerId).stream()
                     .filter(ClientboundSetEntityDataPacket.class::isInstance)
                     .count();
@@ -405,6 +398,19 @@ final class SceneAsyncAndVisibilityTest {
             drainShards(loops, ownerId);
             assertEquals(1, handle.viewerCount());
 
+            var resend = new java.util.concurrent.CompletableFuture<Void>();
+            ownerShard.execute(() -> resend.orTimeout(5, TimeUnit.SECONDS).join());
+            try {
+                obs.onPlayerChunkForgotten(viewerId, viewer, null, worldId, 0, 0);
+                drainShards(loops, viewerId);
+                obs.onPlayerChunkSent(viewerId, viewer, null, worldId, 0, 0);
+                drainShards(loops, viewerId);
+            } finally {
+                resend.complete(null);
+            }
+            drainShards(loops, ownerId);
+            assertEquals(1, handle.viewerCount(), "Resent chunk must reclaim a stationary viewer");
+
             // Viewer moves far out of range -> eviction routes cleanly to ownerShard and removes viewer
             obs.onPlayerPose(viewerId, viewer, null, worldId, 200.0, 64.0, 200.0, 0.0F, 0.0F, true, true, true);
             drainShards(loops, viewerId, ownerId);
@@ -475,5 +481,30 @@ final class SceneAsyncAndVisibilityTest {
             }
         }
         @Override void runInFrame(Runnable work) { work.run(); }
+    }
+
+    @Test
+    void stoppedShardReleasesItsScenesAndRejectsNewOwners() throws Exception {
+        var world = stubWorld(UUID.randomUUID());
+        var ids = new AtomicInteger(75_000);
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> { throw new AssertionError(ex); });
+             var ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
+             var spatial = new PlayerSpatialService(ingress);
+             var engine = new SceneEngine(new RecordingDelivery(), ingress, spatial, null, w -> ids.incrementAndGet())) {
+            var owner = UUID.randomUUID();
+            var shard = loops.shardFor(owner);
+            var spec = SceneSpec.TextNode.simple(Component.text("owned"));
+            var options = SceneOptions.DEFAULT.withOwner(owner);
+            var pinned = engine.spawn(world, 0, 64, 0, 0, 0, List.of(spec), options);
+            var unpinned = engine.spawn(world, 0, 64, 0, spec);
+            shard.close();
+            shard.termination().get(3, TimeUnit.SECONDS);
+            assertFalse(pinned.isAlive());
+            assertTrue(unpinned.isAlive());
+            assertEquals(1, engine.activeSceneCount());
+            assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                    () -> engine.spawn(world, 0, 64, 0, 0, 0, List.of(spec), options));
+            assertEquals(1, engine.activeSceneCount());
+        }
     }
 }

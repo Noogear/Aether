@@ -2,7 +2,6 @@ package com.aether.sky.addon.warps;
 
 import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
-import com.aether.sky.api.storage.IslandSpotColumns;
 import com.aether.core.db.SqlSession;
 import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
@@ -11,6 +10,7 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
+import com.aether.sky.api.storage.IslandSpotColumns;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import org.bukkit.event.EventHandler;
@@ -21,6 +21,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 final class WarpStore implements Listener, AutoCloseable {
     private static final int DIRTY_RECENT = 1;
@@ -60,12 +62,12 @@ final class WarpStore implements Listener, AutoCloseable {
     private final Map<UUID, Set<UUID>> starred = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> fansByWarp = new ConcurrentHashMap<>();
     private final AtomicInteger sortDirty = new AtomicInteger();
-    private volatile List<Warp> sortedRecent = List.of();
-    private volatile List<Warp> sortedPopular = List.of();
-    private volatile List<Warp> sortedPrice = List.of();
+    private volatile List<UUID> sortedRecent = List.of();
+    private volatile List<UUID> sortedPopular = List.of();
+    private volatile List<UUID> sortedPrice = List.of();
 
     static WarpStore create(WarpsPlugin plugin, SkyService sky, SharedDatabaseRegistry.Handle db) {
-        KeyedCoalescer<String> coalescer = plugin.scheduler().asyncCoalescer(250L, KeyedCoalescer.Mode.DEBOUNCE_TRAILING);
+        KeyedCoalescer<String> coalescer = plugin.scheduler().asyncCoalescer(250L, KeyedCoalescer.Mode.COALESCE_LEADING);
         return new WarpStore(sky, db, task -> coalescer.submit("plaza", task), flusher -> {
             WriteBehindBatcher<UUID> batcher = new WriteBehindBatcher<>(
                     plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), 128, 16, flusher,
@@ -107,27 +109,28 @@ final class WarpStore implements Listener, AutoCloseable {
         sortScheduler.accept(this::rebuildSorted);
     }
 
-    void rebuildSorted() {
+    synchronized void rebuildSorted() {
         int mask = sortDirty.getAndSet(0);
-        if (mask == 0 && !sortedRecent.isEmpty()) return;
-        if (mask == 0) mask = DIRTY_ALL;
+        if (mask == 0) return;
         ArrayList<Warp> base = new ArrayList<>(entries.values());
         if ((mask & DIRTY_RECENT) != 0) sortedRecent = sortedCopy(base, BY_RECENT);
         if ((mask & DIRTY_POPULAR) != 0) sortedPopular = sortedCopy(base, BY_POPULAR);
         if ((mask & DIRTY_PRICE) != 0) sortedPrice = sortedCopy(base, BY_PRICE);
     }
 
-    private static List<Warp> sortedCopy(ArrayList<Warp> base, Comparator<Warp> order) {
+    private static List<UUID> sortedCopy(ArrayList<Warp> base, Comparator<Warp> order) {
         base.sort(order);
-        return List.copyOf(base);
+        return base.stream().map(Warp::id).toList();
     }
 
-    List<Warp> sortedSnapshot(String order) {
-        return switch (order) {
+    /** Ordering may lag one refresh window. Access rules and deletions must always be live. */
+    Stream<Warp> sorted(String order) {
+        var ids = switch (order) {
             case "POPULAR" -> sortedPopular;
             case "PRICE" -> sortedPrice;
             default -> sortedRecent;
         };
+        return ids.stream().map(entries::get).filter(Objects::nonNull);
     }
 
     void load(SqlSession s) {

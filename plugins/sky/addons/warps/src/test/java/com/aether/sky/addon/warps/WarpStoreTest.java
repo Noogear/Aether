@@ -5,28 +5,28 @@ import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ComponentContainer;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.TransferResult;
-import com.aether.sky.api.IslandBankService;
-import org.bukkit.plugin.Plugin;
-import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicInteger;
 import com.aether.sky.api.Island;
+import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyService;
+import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -161,8 +161,8 @@ final class WarpStoreTest {
                 assertEquals("", category);
                 store.rebuildSorted();
                 assertEquals(1, store.byLabel("ALPHA").size());
-                assertEquals(b.id(), store.sortedSnapshot("RECENT").getFirst().id());
-                assertEquals(b.id(), store.sortedSnapshot("PRICE").getFirst().id());
+                assertEquals(b.id(), store.sorted("RECENT").findFirst().orElseThrow().id());
+                assertEquals(b.id(), store.sorted("PRICE").findFirst().orElseThrow().id());
 
                 UUID fan = UUID.randomUUID();
                 store.star(fan, a.id()).join();
@@ -172,12 +172,14 @@ final class WarpStoreTest {
                 store.recordVisit(a.id());
                 store.flushVisits(List.of(a.id(), a.id()));
                 store.rebuildSorted();
-                assertEquals(a.id(), store.sortedSnapshot("POPULAR").getFirst().id());
+                assertEquals(a.id(), store.sorted("POPULAR").findFirst().orElseThrow().id());
                 long persisted = pool.read(s -> s.queryOne("SELECT visits FROM sky_warps WHERE id=?",
                         p -> p.setString(1, a.id().toString()), r -> r.getLong(1)));
                 assertEquals(2L, persisted);
 
-                store.forget(a.id());
+                assertEquals(2L, store.sorted("PRICE").filter(w -> w.id().equals(a.id())).findFirst().orElseThrow().visits());
+            store.forget(a.id());
+            assertTrue(store.sorted("POPULAR").noneMatch(w -> w.id().equals(a.id())));
                 assertTrue(store.byLabel("alpha").isEmpty());
                 assertFalse(store.favorite(fan, a.id()));
             }

@@ -43,7 +43,7 @@ final class ManagedBlockBucket {
         static final BreakProbe MANAGED_DENY = new BreakProbe(false, true, null);
     }
 
-    record TempComputeResult(TempEntry entry, boolean newlyTracked) {}
+    record TempComputeResult(TempEntry entry, @Nullable TempEntry replaced) {}
 
     private volatile @Nullable ConcurrentChainedLong2ObjectHashTable<ManagedEntry> managed;
     private volatile @Nullable ConcurrentChainedLong2ObjectHashTable<TempEntry> temp;
@@ -142,8 +142,7 @@ final class ManagedBlockBucket {
     }
 
     synchronized @Nullable TempComputeResult putTemp(
-            long packedPos, long token, UUID worldId, String originalData,
-            List<TempEntry> replacedOut
+            long packedPos, long token, UUID worldId, String originalData
     ) {
         if (retired) {
             return null;
@@ -154,18 +153,11 @@ final class ManagedBlockBucket {
             temp = map;
         }
         TempEntry existing = map.get(packedPos);
-        if (existing != null) {
-            replacedOut.add(existing);
-            TempEntry next = new TempEntry(
-                    token, worldId, packedPos, existing.originalData(), new AtomicReference<>()
-            );
-            map.put(packedPos, next);
-            return new TempComputeResult(next, false);
-        }
-        TempEntry created = new TempEntry(token, worldId, packedPos, originalData, new AtomicReference<>());
-        map.put(packedPos, created);
-        totalCount++;
-        return new TempComputeResult(created, true);
+        var next = new TempEntry(token, worldId, packedPos,
+                existing == null ? originalData : existing.originalData(), new AtomicReference<>());
+        map.put(packedPos, next);
+        if (existing == null) totalCount++;
+        return new TempComputeResult(next, existing);
     }
 
     @Nullable TempEntry currentTemp(long packedPos) {

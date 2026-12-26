@@ -1,15 +1,14 @@
 package com.aether.sky.addon.growth;
 
-import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlSync;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
-import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
@@ -174,27 +173,17 @@ public final class GrowthPlugin extends AetherPlugin {
 
     private void menu(Player p, Growth g, Island island) {
         UUID actor = p.getUniqueId();
-        Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
-        computeAvailableFunds(actor, island).whenComplete((funds, ex) -> {
-            if (ex != null) {
-                getSLF4JLogger().error("Failed to query available funds for {}", actor, ex);
-                guard.close();
-                if (p.isOnline()) sky.commands().done(p, CompletableFuture.failedFuture(ex));
-                return;
-            }
-            long available = funds;
-            scheduler().runOnEntity(p, () -> {
-                try {
-                    sky.views().list(p, MessageBundle.plain(p, rank(island)), () -> {
-                        List<Entry> entries = new ArrayList<>();
-                        entries.add(sky.views().button(Material.NETHER_STAR, sky.text(p, "addons.top"), MessageBundle.plain(p, rank(island)), () -> top(p)));
-                        for (var node : g.tree().values()) entries.add(buildNodeEntry(p, g, island, node, available));
-                        return entries;
-                    }, island.id());
-                } finally {
-                    guard.close();
-                }
-            }, guard::close);
+        get(ViewNavHub.class).openAfter(p, scheduler(), computeAvailableFunds(actor, island), available -> {
+            if (g != growth || !island.sameIsland(sky.member(actor))) return;
+            sky.views().list(p, MessageBundle.plain(p, rank(island)), () -> {
+                List<Entry> entries = new ArrayList<>();
+                entries.add(sky.views().button(Material.NETHER_STAR, sky.text(p, "addons.top"), MessageBundle.plain(p, rank(island)), () -> top(p)));
+                for (var node : g.tree().values()) entries.add(buildNodeEntry(p, g, island, node, available));
+                return entries;
+            }, island.id());
+        }).exceptionally(failure -> {
+            sky.commands().done(p, CompletableFuture.failedFuture(failure));
+            return null;
         });
     }
 

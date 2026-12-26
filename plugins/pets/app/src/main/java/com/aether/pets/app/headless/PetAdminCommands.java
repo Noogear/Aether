@@ -1,5 +1,6 @@
 package com.aether.pets.app.headless;
 
+import com.aether.core.kernel.ReloadReport;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.pets.api.PetAction;
@@ -283,35 +284,41 @@ public final class PetAdminCommands {
     }
 
     private int reloadAll(CommandSender sender, boolean silent) {
-        var feedback = support.manager().plugin().scheduler().replies(sender);
-        support.manager().plugin().reloadComponentsAsync().whenComplete((report, error) -> {
-            if (error != null) {
-                support.manager().plugin().getSLF4JLogger().error("Pet reload failed", error);
-            }
+        var manager = support.manager();
+        var reply = manager.plugin().scheduler().replyTo(sender);
+        manager.plugin().reloadComponentsAsync().whenComplete((report, error) -> {
+            if (error != null) manager.plugin().getSLF4JLogger().error("Pet reload failed", error);
             if (silent) return;
-            feedback.execute(() -> {
-                if (report instanceof com.aether.core.kernel.ReloadReport.Failure failure) {
-                    support.manager().messages().send(sender, "info.line", TextTags.of("key", failure.phase(),
-                            "value", String.join(" | ", failure.errors())));
-                }
-                boolean ok = error == null && report instanceof com.aether.core.kernel.ReloadReport.Success;
-                support.manager().messages().send(sender, ok ? "common.reload-success" : "common.reload-partial-failure",
-                        TextTags.of("count", Integer.toString(support.manager().definitions().size())));
-            });
+            var messages = manager.messages();
+            var out = Component.text();
+            if (report instanceof ReloadReport.Failure failure) {
+                out.append(messages.render("info.line", TextTags.of("key", failure.phase(),
+                        "value", String.join(" | ", failure.errors())))).appendNewline();
+            }
+            boolean ok = error == null && report instanceof ReloadReport.Success;
+            reply.accept(out.append(messages.render(ok ? "common.reload-success" : "common.reload-partial-failure",
+                    TextTags.of("count", Integer.toString(manager.definitions().size())))).build());
         });
         return 1;
     }
 
     int showStatus(CommandSender sender, boolean silent) {
-        var feedback = support.feedback(sender, silent);
-        feedback.send("debug.header");
-        feedback.send("debug.summary", TextTags.of(
-                "active_pets", Integer.toString(support.manager().activeCount()),
-                "tracked_players", Integer.toString(support.manager().userStore().onlineCount()),
-                "definitions", Integer.toString(support.manager().definitions().size())
-        ));
-        if (!silent) support.diagnostics(sender);
-        feedback.send("debug.footer");
+        if (silent) return 1;
+        var manager = support.manager();
+        var messages = manager.messages();
+        var reply = manager.plugin().scheduler().replyTo(sender);
+        var out = Component.text().append(messages.render("debug.header"))
+                .appendNewline().append(messages.render("debug.summary", TextTags.of(
+                        "active_pets", Integer.toString(manager.activeCount()),
+                        "tracked_players", Integer.toString(manager.userStore().onlineCount()),
+                        "definitions", Integer.toString(manager.definitions().size()))))
+                .appendNewline().append(Component.text(manager.diagnostics()));
+        manager.sampleDiagnostics().thenAccept(sample -> {
+            sample.forEach((pet, state) -> out.appendNewline().append(messages.render("info.line",
+                    TextTags.of("key", pet.ownerUuid() + "/" + pet.definition().id(),
+                            "value", state.display() + " " + state.navigation() + " viewers=" + state.observers().size()))));
+            reply.accept(out.appendNewline().append(messages.render("debug.footer")).build());
+        });
         return 1;
     }
 

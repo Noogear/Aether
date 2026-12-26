@@ -11,11 +11,12 @@ import com.aether.sky.api.SkyService;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
@@ -195,35 +196,63 @@ final class BankBooks implements AutoCloseable {
         return entries.computeIfAbsent(island, ignored -> new ConcurrentHashMap<>())
                 .computeIfAbsent(player, p -> new Member(new Key(island, p)));
     }
-    private CompletableFuture<Integer> writer = CompletableFuture.completedFuture(0);
+    private final ArrayDeque<Runnable> writes = new ArrayDeque<>();
+    private @Nullable Thread writer;
+    private boolean scheduled;
     private boolean closed;
 
     private synchronized boolean needsFlush() {
-        return !closed && writer.isDone() && (!dirty.isEmpty() || !consumed.isEmpty());
+        return !closed && !scheduled && (!dirty.isEmpty() || !consumed.isEmpty());
     }
 
     CompletableFuture<Integer> flush() { return flush(null); }
 
     synchronized CompletableFuture<Integer> flush(@Nullable Runnable posting) {
         if (closed) return CompletableFuture.failedFuture(new IllegalStateException("Bank books closed"));
-        if (posting == null && dirty.isEmpty() && consumed.isEmpty() && writer.isDone()) {
-            return CompletableFuture.completedFuture(0);
+        if (!scheduled) {
+            if (posting == null && dirty.isEmpty() && consumed.isEmpty()) return CompletableFuture.completedFuture(0);
+            try {
+                io.execute(this::drain);
+            } catch (RuntimeException rejected) {
+                return CompletableFuture.failedFuture(rejected);
+            }
+            scheduled = true;
         }
-        writer = writer.handleAsync((previous, failure) -> {
+        return CompletableFuture.supplyAsync(() -> {
             if (posting != null) posting.run();
             return persist();
-        }, io);
-        return writer.copy();
+        }, writes::addLast).copy();
+    }
+
+    private void drain() {
+        synchronized (this) {
+            if (writer != null && writer != Thread.currentThread()) return;
+            writer = Thread.currentThread();
+        }
+        for (;;) {
+            Runnable next;
+            synchronized (this) {
+                next = writes.pollFirst();
+                if (next == null) {
+                    writer = null;
+                    scheduled = false;
+                    return;
+                }
+            }
+            next.run();
+        }
     }
 
     @Override public void close() {
-        CompletableFuture<Integer> drain;
+        CompletableFuture<Integer> last;
         synchronized (this) {
             if (closed) return;
-            drain = flush();
             closed = true;
+            last = CompletableFuture.supplyAsync(this::persist, writes::addLast);
         }
-        drain.join();
+        // The closing thread can hold the last database permit. Claim queued work before waiting.
+        drain();
+        last.join();
     }
 
     final class Member {

@@ -38,6 +38,13 @@ final class AetherSessionImpl implements AetherSession {
     @Override public @Nullable Player bukkitPlayer() { return bukkitPlayer; }
 
     @Override
+    public boolean matches(@Nullable Player player, @Nullable Object connectionIdentity) {
+        Player current = bukkitPlayer;
+        return !closed && (player == null || current == null || current == player)
+                && (connectionIdentity == null || connection == connectionIdentity);
+    }
+
+    @Override
     @SuppressWarnings("unchecked")
     public <T> @Nullable T get(SessionKey<T> key) {
         int idx = key.slot();

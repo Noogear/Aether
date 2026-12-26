@@ -20,6 +20,9 @@ public interface AetherSession {
 
     @Nullable Player bukkitPlayer();
 
+    /** Tests the supplied player and channel identities without exposing the underlying connection. */
+    boolean matches(@Nullable Player player, @Nullable Object connectionIdentity);
+
     <T> @Nullable T get(SessionKey<T> key);
 
     <T> T getOrCreate(SessionKey<T> key);

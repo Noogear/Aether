@@ -52,7 +52,7 @@ public interface PlayerPacketObserver {
      * {@code inputFlags} uses {@code PlayerPose.INPUT_*} bitmasks; {@code jumpEdge} is {@code true}
      * strictly on rising edge ({@code jump && !prevJump}).
      */
-    default void onPlayerInput(UUID playerId, byte inputFlags, boolean jumpEdge) {}
+    default void onPlayerInput(UUID playerId, @Nullable Connection conn, byte inputFlags, boolean jumpEdge) {}
 
     default void onScaleChanged(Player player) {}
 }

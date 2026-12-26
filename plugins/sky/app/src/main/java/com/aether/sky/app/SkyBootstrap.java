@@ -62,14 +62,14 @@ final class SkyBootstrap {
                 sky, () -> sky.config.integrations(), sky::collectMapPois));
         sky.plugin.registerListener(maps);
         new SkyQuests(sky.plugin, sky, () -> sky.config.integrations()).install(scope);
+        sky.plugin.container().workScope().onClose(() -> {
+            sky.installed = false;
+            resetStarted();
+        });
         sky.installed = true;
         archiveIo.supply(() -> initStorage(scope))
                 .thenRun(() -> sky.plugin.scheduler().runGlobalDelayed(1, this::tryStart))
                 .exceptionally(this::recordStartupFailure);
-        scope.onClose(() -> {
-            sky.installed = false;
-            resetStarted();
-        });
     }
 
     private Void initStorage(ResourceScope scope) {
@@ -177,6 +177,7 @@ final class SkyBootstrap {
 
     private synchronized @Nullable Void failed(ResourceScope tasks, Throwable error) {
         if (activeTasks != tasks) return null;
+        activeTasks = null;
         sky.setReady(false);
         tasks.close();
         return recordStartupFailure(error);

@@ -1,26 +1,26 @@
 package com.aether.sky.addon.bank;
 
-import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.ConfigInterpolator;
 import com.aether.core.config.YamlSync;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
-import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.MoneyMath128;
-import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
@@ -41,6 +41,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /** Hosts treasury controls, daily settlement, and the island economy routing policy. */
 public final class BankPlugin extends AetherPlugin {
@@ -188,7 +189,6 @@ public final class BankPlugin extends AetherPlugin {
 
     private void overview(Treasury active, Player player, Island island) {
         var actor = player.getUniqueId();
-        Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
         var funds = active.balanceAsync(island.id());
         var wallet = active.wallet(actor);
         var vip = active.isVipAsync(island.owner());
@@ -198,10 +198,9 @@ public final class BankPlugin extends AetherPlugin {
                 "is_owner", String.valueOf(island.owner().equals(actor)),
                 "wallet", sky.formatMoney(wallet.resultNow())
         ));
-        dispatch(player, guard, view.thenCompose(args -> scheduler().supplyOnEntity(player, () -> {
+        dispatch(player, view, args -> {
             if (island.sameIsland(sky.member(actor))) sky.views().open(player, "treasury", args);
-            return true;
-        })));
+        });
     }
 
     private void transaction(Treasury active, Player p, Island island, String[] parts) {
@@ -214,14 +213,12 @@ public final class BankPlugin extends AetherPlugin {
         String token = parts[1].toLowerCase(Locale.ROOT);
         if ("half".equals(token) || "all".equals(token)) {
             boolean all = "all".equals(token);
-            Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
             var base = op == Action.DEPOSIT ? active.wallet(actor) : active.balanceAsync(island.id());
-            dispatch(p, guard, base.thenCompose(total -> scheduler().supplyOnEntity(p, () -> {
+            dispatch(p, base, total -> {
                 long amount = all ? total : total / 2L;
                 if (amount <= 0L) throw new SkyProblem("addons.amount");
                 confirmTx(active, p, island, op, amount);
-                return true;
-            })));
+            });
             return;
         }
         long amount = sky.parseMoney(parts[1]);
@@ -251,32 +248,29 @@ public final class BankPlugin extends AetherPlugin {
 
     private void history(Player p, Island island, int page) {
         var reports = get(EconomyReportService.class);
-        Registration guard = get(ViewNavHub.class).beginAsyncTransition(p.getUniqueId());
-        dispatch(p, guard, reports.accountHistory(AccountId.island(island.id()), page, 25).thenCompose(rows ->
-                scheduler().supplyOnEntity(p, () -> {
-                    if (!island.sameIsland(sky.member(p.getUniqueId()))) return false;
-                    List<Entry> items = new ArrayList<>();
-                    items.add(overviewButton(p));
-                    if (page > 1) {
-                        items.add(sky.views().button(Material.ARROW, sky.text(p, "addons.prev"), "",
-                                () -> sky.commands().run(p, "bank", "history " + (page - 1))));
-                    }
-                    for (var row : rows) {
-                        var meta = row.meta();
-                        String title = sky.text(p, "addons.entry", sky.formatMoney(row.deltaMinor()), sky.formatMoney(row.balanceAfterMinor()));
-                        String actor = meta.actorId() == null ? "-" : resolveName(meta.actorId());
-                        String lore = sky.text(p, "addons.entry-details", LOCAL_TS.format(Instant.ofEpochMilli(meta.timestampMs())),
-                                actor, meta.channel().message(), meta.note());
-                        items.add(sky.views().button(Material.PAPER, title, lore,
-                                () -> p.sendMessage(sky.message("transaction", meta.txId()))));
-                    }
-                    if (rows.size() == 25) {
-                        items.add(sky.views().button(Material.ARROW, sky.text(p, "addons.more"), "",
-                                () -> sky.commands().run(p, "bank", "history " + (page + 1))));
-                    }
-                    sky.views().list(p, sky.text(p, "addons.history"), items);
-                    return true;
-                })));
+        dispatch(p, reports.accountHistory(AccountId.island(island.id()), page, 25), rows -> {
+            if (!island.sameIsland(sky.member(p.getUniqueId()))) return;
+            List<Entry> items = new ArrayList<>();
+            items.add(overviewButton(p));
+            if (page > 1) {
+                items.add(sky.views().button(Material.ARROW, sky.text(p, "addons.prev"), "",
+                        () -> sky.commands().run(p, "bank", "history " + (page - 1))));
+            }
+            for (var row : rows) {
+                var meta = row.meta();
+                String title = sky.text(p, "addons.entry", sky.formatMoney(row.deltaMinor()), sky.formatMoney(row.balanceAfterMinor()));
+                String actor = meta.actorId() == null ? "-" : resolveName(meta.actorId());
+                String lore = sky.text(p, "addons.entry-details", LOCAL_TS.format(Instant.ofEpochMilli(meta.timestampMs())),
+                        actor, meta.channel().message(), meta.note());
+                items.add(sky.views().button(Material.PAPER, title, lore,
+                        () -> p.sendMessage(sky.message("transaction", meta.txId()))));
+            }
+            if (rows.size() == 25) {
+                items.add(sky.views().button(Material.ARROW, sky.text(p, "addons.more"), "",
+                        () -> sky.commands().run(p, "bank", "history " + (page + 1))));
+            }
+            sky.views().list(p, sky.text(p, "addons.history"), items);
+        });
     }
 
     private Entry overviewButton(Player p) {
@@ -312,10 +306,10 @@ public final class BankPlugin extends AetherPlugin {
         return name != null && !name.isBlank() ? name : id.toString().substring(0, 8);
     }
 
-    private void dispatch(Player p, Registration guard, CompletableFuture<?> future) {
-        future.whenComplete((v, failure) -> {
-            guard.close();
-            if (failure != null) sky.commands().done(p, CompletableFuture.failedFuture(failure));
+    private <T> void dispatch(Player p, CompletableFuture<T> data, Consumer<T> show) {
+        get(ViewNavHub.class).openAfter(p, scheduler(), data, show).exceptionally(failure -> {
+            sky.commands().done(p, CompletableFuture.failedFuture(failure));
+            return null;
         });
     }
 }

@@ -198,14 +198,9 @@ final class SkyTeams {
         String[] parts = arg.split(" +");
         if ("role".equals(action) && parts.length > 2) throw new SkyProblem("errors.invalid");
         if ("role".equals(action) && parts.length == 1) {
-            var guard = sky.menus.beginAsyncTransition(p.getUniqueId());
-            resolve(parts[0]).thenCompose(target -> sky.plugin.scheduler().supplyOnEntity(p, () -> {
-                sky.menus.roles(p, target, sky.access.require(p, key));
-                return (Void) null;
-            })).whenComplete((v, ex) -> {
-                guard.close();
-                if (ex != null) sky.commands.failure(p, ex);
-            });
+            sky.menus.nav.openAfter(p, sky.plugin.scheduler(), resolve(parts[0]),
+                target -> sky.menus.roles(p, target, sky.access.require(p, key)))
+                .exceptionally(ex -> sky.commands.failure(p, ex));
             return;
         }
         applyChange(p, action, parts, key, data);

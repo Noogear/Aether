@@ -1,6 +1,7 @@
 package com.aether.pets.app.pet;
 
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.skin.ResolvedSkin;
@@ -50,7 +51,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private final ImpulseRules impulses;
     private final OwnerGestureDetector gestureDetector = new OwnerGestureDetector();
     private final OwnerGestureDetector.TriggerSignal triggerSignal = new OwnerGestureDetector.TriggerSignal();
-    private final @Nullable AtomicBoolean nametagSampleInFlight;
+    private final @Nullable Refresh nametagSample;
     private final AtomicBoolean active = new AtomicBoolean(true);
     private final boolean isDisplay;
 
@@ -60,7 +61,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private volatile @Nullable ResolvedSkin desiredSkin;
     private volatile PetEquipmentController.ResolvedEquipment desiredEquipment;
     private final AtomicBoolean combatHidden = new AtomicBoolean();
-    private final AtomicBoolean modelPending = new AtomicBoolean();
+    private final Refresh modelRefresh = new Refresh();
     private volatile @Nullable String currentActionId;
     private volatile int currentActionPriority;
     private PetEquipmentController.ResolvedEquipment currentEquipment;
@@ -73,7 +74,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
             PetSceneFactory.InitialVisuals initVisuals, SceneSpec initialPrimary, PetMode initialMode
     ) {
         this.ctx = ctx;
-        nametagSampleInFlight = ctx.nametag().requiresPlaceholderSampling() ? new AtomicBoolean() : null;
+        nametagSample = ctx.nametag().requiresPlaceholderSampling() ? new Refresh() : null;
         this.deps = deps;
         impulses = deps.actionCoordinator().triggers().reactions().activeImpulses();
         this.initVisuals = initVisuals;
@@ -96,18 +97,21 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         }
     }
 
-    boolean bindTick(java.util.function.Predicate<Player> filter, PetVisibilityPolicy policy) {
+    boolean bindTick(java.util.function.Predicate<Player> filter, PetVisibilityPolicy policy, PetSessionState state) {
         var loop = deps.loops().shardFor(ownerUuid());
-        return loop.tryExecute(() -> {
+        return loop.tryStart(() -> {
             if (!active.get()) return;
             if (policy.isCombatHidden(ownerUuid())) combatHidden.set(true);
             tickRegistration = loop.registerTick(1, () -> onShardTick(policy));
-            if (nametagSampleInFlight != null) {
+            if (nametagSample != null) {
                 nametagRegistration = loop.registerTick(20, () -> {
-                    if (readOwnerPose()) PetSceneFactory.refreshDynamicNametagAsync(ctx, deps, nametagSampleInFlight, active);
+                    if (ctx.nametag().isVisible() && readOwnerPose()) refreshNametag();
                 });
             }
             ctx.scene().setVisibilityFilter(filter);
+        }, () -> {
+            state.activePet.compareAndSet(this, null);
+            close();
         });
     }
 
@@ -241,22 +245,24 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     @Override
     public void refreshNametag() {
         if (!active.get()) return;
-        if (nametagSampleInFlight == null) {
+        if (nametagSample == null) {
             ctx.nametag().refresh(ctx, deps, active);
             return;
         }
+        if (nametagSample.pending()) return;
         Player owner = Bukkit.getPlayer(ownerUuid());
         if (owner == null) return;
-        deps.scheduler().runOnEntity(owner, () -> {
-            if (active.get()) updateNametagState(ctx.nametag().nickname(), ctx.nametag().isVisible(), owner);
-        }, null);
+        nametagSample.submit((task, retired) -> deps.scheduler().runOnEntity(owner, task, retired), () -> {
+            if (active.get() && ctx.nametag().sampleOnOwnerThread(owner, deps.placeholders())) {
+                ctx.nametag().publish(ctx, deps, active);
+            }
+        });
     }
 
     @Override
     public void refreshEquipment() {
-        if (!active.get() || !modelPending.compareAndSet(false, true)) return;
-        deps.loops().executeFor(ownerUuid(), () -> {
-            modelPending.set(false);
+        if (!active.get()) return;
+        modelRefresh.submit(deps.loops().shardFor(ownerUuid()), () -> {
             if (!active.get()) return;
             currentSkin = desiredSkin;
             currentEquipment = desiredEquipment;

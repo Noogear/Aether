@@ -1,5 +1,6 @@
 package com.aether.pets.app.pet;
 
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetEvents;
 import com.aether.pets.api.PetUserData;
@@ -44,7 +45,7 @@ final class PetLifecycleListener implements Listener {
     void handleWorldChange(Player p) {
         manager.previewController().clearPreview(p.getUniqueId());
         PetSessionState st = manager.findSessionState(p.getUniqueId());
-        if (st != null && st.respawning.get() == p) return;
+        if (st != null && st.respawning.pending()) return;
         PetUserData data = manager.userStore().getOnline(p.getUniqueId());
         if (data != null) {
             manager.spawnForPlayerIfAllowed(p, data);
@@ -63,10 +64,10 @@ final class PetLifecycleListener implements Listener {
         Player p = event.getPlayer();
         UUID id = p.getUniqueId();
         PetSessionState st = manager.sessionState(id);
-        if (st == null || st.respawning.getAndSet(p) == p) return;
-        manager.plugin().scheduler().deferOnEntity(p, () -> {
-            if (st.respawning.compareAndSet(p, null) && !manager.closed()) restoreAfterRespawn(p);
-        }, () -> st.respawning.compareAndSet(p, null));
+        if (st == null) return;
+        st.respawning.submit((run, retired) -> manager.plugin().scheduler().deferOnEntity(p, run, retired), () -> {
+            if (!manager.closed()) restoreAfterRespawn(p);
+        });
     }
 
     private void restoreAfterRespawn(Player p) {
@@ -284,20 +285,13 @@ final class PetLifecycleListener implements Listener {
         }
     }
 
-    private final java.util.concurrent.atomic.AtomicBoolean refreshing = new java.util.concurrent.atomic.AtomicBoolean();
+    private final Refresh refreshing = new Refresh();
 
     void itemsChanged() {
-        if (!refreshing.compareAndSet(false, true)) return;
-        try {
-            manager.plugin().scheduler().runGlobalDelayed(1, this::refreshItems);
-        } catch (RuntimeException failure) {
-            refreshing.set(false);
-            throw failure;
-        }
+        refreshing.submit(task -> manager.plugin().scheduler().runGlobalDelayed(1, task), this::refreshItems);
     }
 
     private void refreshItems() {
-        refreshing.set(false);
         if (manager.closed()) return;
         try {
             manager.actionCoordinator().prepareItems(manager.items());
@@ -326,20 +320,13 @@ final class PetLifecycleListener implements Listener {
     void permissionsChanged(UUID id) {
         var player = Bukkit.getPlayer(id);
         PetSessionState st = manager.findSessionState(id);
-        if (player == null || st == null || manager.closed() || st.checkingPermissions.getAndSet(player) == player) {
-            return;
-        }
-        manager.plugin().scheduler().runOnEntity(
-                player,
-                () -> reconcilePermissionsOnEntity(player, id, st),
-                () -> st.checkingPermissions.compareAndSet(player, null)
-        );
+        if (player == null || st == null || manager.closed()) return;
+        st.checkingPermissions.submit((run, retired) -> manager.plugin().scheduler().runOnEntity(player, run, retired),
+            () -> reconcilePermissionsOnEntity(player, id));
     }
 
-    private void reconcilePermissionsOnEntity(Player player, UUID id, PetSessionState st) {
-        if (!st.checkingPermissions.compareAndSet(player, null) || manager.closed() || !player.isOnline()) {
-            return;
-        }
+    private void reconcilePermissionsOnEntity(Player player, UUID id) {
+        if (manager.closed() || !player.isOnline()) return;
         var data = manager.userStore().getOnline(id);
         var pet = manager.livePet(id);
         if (data != null && needsPermissionRespawn(player, pet)) {

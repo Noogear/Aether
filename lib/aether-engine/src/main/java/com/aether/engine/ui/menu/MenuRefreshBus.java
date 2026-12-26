@@ -3,13 +3,13 @@ package com.aether.engine.ui.menu;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import net.kyori.adventure.key.Key;
 
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 /**
  * Event-driven, topic-keyed {@link MenuSession} refresh bus.
@@ -23,11 +23,11 @@ public final class MenuRefreshBus implements AutoCloseable {
         final Set<Key> keys;
         final MenuSession session;
         final Runnable callback;
-        final Executor dispatch;
-        final AtomicBoolean scheduled = new AtomicBoolean(false);
+        final BiConsumer<Runnable, Runnable> dispatch;
+        final Refresh refresh = new Refresh();
         volatile boolean cancelled;
 
-        Subscription(Set<Key> keys, MenuSession session, Runnable callback, Executor dispatch) {
+        Subscription(Set<Key> keys, MenuSession session, Runnable callback, BiConsumer<Runnable, Runnable> dispatch) {
             this.keys = Set.copyOf(keys);
             this.session = session;
             this.callback = callback;
@@ -44,10 +44,10 @@ public final class MenuRefreshBus implements AutoCloseable {
         Objects.requireNonNull(onRefresh, "onRefresh");
         Objects.requireNonNull(scheduler, "scheduler");
         return subscribeWithDispatch(session, keys, onRefresh,
-                task -> scheduler.deferOnEntity(session.viewer(), task, null));
+                (task, retired) -> scheduler.deferOnEntity(session.viewer(), task, retired));
     }
 
-    Registration subscribeWithDispatch(MenuSession session, Set<Key> keys, Runnable onRefresh, Executor dispatch) {
+    Registration subscribeWithDispatch(MenuSession session, Set<Key> keys, Runnable onRefresh, BiConsumer<Runnable, Runnable> dispatch) {
         Subscription sub = new Subscription(keys, session, onRefresh, dispatch);
         for (Key topic : sub.keys) {
             topics.compute(topic, (key, existing) -> {
@@ -72,17 +72,10 @@ public final class MenuRefreshBus implements AutoCloseable {
                 removeSubscription(sub);
                 continue;
             }
-            if (sub.scheduled.compareAndSet(false, true)) {
-                notified++;
-                sub.dispatch.execute(() -> {
-                    sub.scheduled.set(false);
-                    if (sub.cancelled || sub.session.isClosed()) {
-                        removeSubscription(sub);
-                        return;
-                    }
-                    sub.callback.run();
-                });
-            }
+            if (sub.refresh.submit(sub.dispatch, () -> {
+                if (sub.cancelled || sub.session.isClosed()) removeSubscription(sub);
+                else sub.callback.run();
+            })) notified++;
         }
         return notified;
     }

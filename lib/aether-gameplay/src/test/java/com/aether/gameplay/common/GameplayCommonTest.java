@@ -1,5 +1,7 @@
 package com.aether.gameplay.common;
 
+import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.economy.MoneyMath128;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -152,5 +154,30 @@ final class GameplayCommonTest {
         }
         assertTrue(timers.isEmpty());
         assertEquals(1, delivered.size());
+    }
+
+    @Test
+    void pendingNoticesDrainOnceOnQuitAndShutdownEvenWithALateTimer() {
+        var sessions = SessionRegistry.forStandalone();
+        var delivered = new ArrayList<Component>();
+        var timers = new ArrayList<Runnable>();
+        try (var scope = new ResourceScope(e -> { throw new AssertionError(e); })) {
+            var notifier = scope.own(new BatchedPlayerNotifier<Integer>(Integer::sum, Component::text,
+                    (id, message) -> delivered.add(message)));
+            notifier.bindSessions(sessions, scope, true);
+            notifier.start((delay, task) -> {
+                timers.add(task);
+                return () -> {};
+            }, 1500);
+            var id = UUID.randomUUID();
+            sessions.attachSynthetic(id, null);
+            notifier.record(id, 1);
+            notifier.record(id, 2);
+            sessions.detachPlayer(id);
+            assertEquals(List.of(Component.text(3)), delivered);
+            notifier.record(UUID.randomUUID(), 4);
+        }
+        timers.forEach(Runnable::run);
+        assertEquals(List.of(Component.text(3), Component.text(4)), delivered);
     }
 }

@@ -144,15 +144,13 @@ public final class WarpsPlugin extends AetherPlugin {
         Island island = sky.island(target.island());
         if (island == null) throw new SkyProblem("errors.unknown");
         Warp updated = target.promote(0L);
-        sky.exclusiveSystem(island, () -> s.save(island, updated))
-                .whenCompleteAsync((v, ex) -> {
-                    if (ex != null) {
-                        getSLF4JLogger().warn("Admin unpromote failed for {}", updated.id(), ex);
-                        sender.sendMessage(sky.message("errors.failed"));
-                    } else {
-                        sender.sendMessage(sky.message("admin-warp-unpromoted", updated.listing().label()));
-                    }
-                }, scheduler().replies(sender));
+        sky.exclusiveSystem(island, () -> s.save(island, updated)).handle((v, ex) -> {
+            if (ex != null) {
+                getSLF4JLogger().warn("Admin unpromote failed for {}", updated.id(), ex);
+                return sky.message("errors.failed");
+            }
+            return sky.message("admin-warp-unpromoted", updated.listing().label());
+        }).thenAccept(scheduler().replyTo(sender));
     }
 
     private static @Nullable Warp findAny(WarpStore s, String key) {
@@ -298,13 +296,11 @@ public final class WarpsPlugin extends AetherPlugin {
         Set<UUID> favs = mode == Mode.FAVORITES ? s.favoritesOf(actor) : null;
         if (favs != null && favs.isEmpty()) return List.of();
         long now = System.currentTimeMillis();
-        var items = new ArrayList<Warp>();
-        for (Warp w : s.sortedSnapshot(mode.name())) {
-            if (favs != null && !favs.contains(w.id())) continue;
-            if (!t.visible(actor, ownIslandId, now, w)) continue;
-            if (w.listing().matches(filter, defaultName)) items.add(w);
-        }
-        return items;
+        return s.sorted(mode.name())
+            .filter(w -> favs == null || favs.contains(w.id()))
+            .filter(w -> t.visible(actor, ownIslandId, now, w))
+            .filter(w -> w.listing().matches(filter, defaultName))
+            .toList();
     }
 
     private void appendWarpEntries(Player p, List<Entry> result, List<Warp> items, String defaultName) {

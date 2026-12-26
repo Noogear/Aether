@@ -151,4 +151,50 @@ final class KeyedCoalescerTest {
         gate.complete(0);
         assertEquals(4096, end.resultNow());
     }
+
+    @Test
+    void refreshRetiresExactlyItsOwnDeliveryAcrossReentryAndCancellation() {
+        var gate = new KeyedCoalescer.Refresh();
+        var pending = new java.util.ArrayDeque<Runnable>();
+        var calls = new AtomicInteger();
+        Runnable work = calls::incrementAndGet;
+        gate.submit(pending::add, work);
+        gate.cancel();
+        assertTrue(gate.submit(pending::add, work));
+        pending.removeFirst().run();
+        assertTrue(gate.pending());
+        pending.removeFirst().run();
+        assertEquals(1, calls.get());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () ->
+            gate.submit(Runnable::run, () -> {
+                gate.submit(pending::add, work);
+                throw new IllegalStateException("after reentry");
+            }));
+        assertFalse(gate.submit(pending::add, work));
+        pending.removeFirst().run();
+        assertEquals(2, calls.get());
+        assertFalse(gate.pending());
+    }
+
+    @Test
+    void preloadSharesWorkAndReportsEachFailureOnlyOnce() {
+        var jobs = new ArrayList<Runnable>();
+        var failures = new ArrayList<Throwable>();
+        var loads = new KeyedCoalescer.Loads<String, Integer>(jobs::add);
+        var failure = new IllegalStateException("offline");
+        for (int i = 0; i < 100; i++) loads.preload("p", () -> { throw failure; }, failures::add);
+        var observer = loads.async("p", () -> 2);
+        assertEquals(1, jobs.size());
+        jobs.removeFirst().run();
+        assertTrue(observer.isCompletedExceptionally());
+        assertEquals(java.util.List.of(failure), failures);
+        loads.preload("p", () -> 7, failures::add);
+        assertEquals(7, loads.claim("p", () -> 0));
+        jobs.removeFirst().run();
+        assertEquals(1, failures.size());
+
+        var closed = new KeyedCoalescer.Loads<String, Integer>(r -> { throw failure; });
+        closed.preload("p", () -> 1, failures::add);
+        assertEquals(2, failures.size());
+    }
 }

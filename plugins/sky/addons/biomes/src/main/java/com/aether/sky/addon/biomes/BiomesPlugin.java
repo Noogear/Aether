@@ -1,20 +1,18 @@
 package com.aether.sky.addon.biomes;
 
-import com.aether.engine.text.TextParams;
-import net.kyori.adventure.text.Component;
-import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSync;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
-import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemCustomData;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.SceneOverlayKit;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
+import com.aether.engine.text.MessageBundle;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
 import com.aether.engine.world.WorldEditEngine;
@@ -29,6 +27,7 @@ import io.papermc.paper.registry.RegistryKey;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
@@ -51,7 +50,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -115,12 +113,7 @@ public final class BiomesPlugin extends AetherPlugin {
     private static final class BiomeWandState {
         volatile @Nullable StartPos start;
         volatile @Nullable Selection selection;
-        final AtomicReference<@Nullable Registration> overlay = new AtomicReference<>();
-
-        void closeOverlay() {
-            Registration prev = overlay.getAndSet(null);
-            if (prev != null) prev.close();
-        }
+        final SceneOverlayKit.Slot overlay = new SceneOverlayKit.Slot();
     }
 
     private SessionRegistry sessions;
@@ -149,7 +142,7 @@ public final class BiomesPlugin extends AetherPlugin {
         ctx.scope().own(sky.views().extension(this, CHANGE, Material.GRASS_BLOCK, "addons.biomes", "biome"));
         sessions = get(SessionRegistry.class);
         wandKey = sessions.keys().register("aethersky_biomes:wand_state",
-                ignored -> new BiomeWandState(), BiomeWandState::closeOverlay, false, ctx.scope());
+                ignored -> new BiomeWandState(), state -> state.overlay.close(), true, ctx.scope());
         registerListener(new WandListener());
     }
 
@@ -359,12 +352,7 @@ public final class BiomesPlugin extends AetherPlugin {
             state.selection = new Selection(world.getUID(), area);
             int y = NumberConversions.floor(p.getY());
             var box = new RegionBox(area.x(), y - 1, area.z(), area.endX(), y + 4, area.endZ());
-            Registration reg = get(SceneOverlayKit.class).selection(uid, world, box)::close;
-            Registration prev = state.overlay.getAndSet(reg);
-            if (prev != null) prev.close();
-            scheduler().runAsyncDelayed(10_000L, () -> {
-                if (state.overlay.compareAndSet(reg, null)) reg.close();
-            });
+            get(SceneOverlayKit.class).selection(state.overlay, uid, world, box, 200);
         }
     }
 }

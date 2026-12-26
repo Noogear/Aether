@@ -43,7 +43,14 @@ final class HudPlayerState {
         boolean isEmpty() { return actionBar == null && barsToHide.isEmpty() && barsToApply.isEmpty(); }
     }
 
-    private record ActionLayer(Key key, int priority, Component message, boolean persistent, long expiresAtNanos, long seq) {
+    private record ActionLayer(Key key, int priority, Component message, @Nullable List<Component> countdown,
+                               boolean persistent, long expiresAtNanos, long seq) {
+        Component frame(long now) {
+            if (countdown == null) return message;
+            long index = (expiresAtNanos - now - 1) / 1_000_000_000L;
+            return countdown.get((int) Math.min(index, countdown.size() - 1));
+        }
+
         boolean isExpired(long now) { return !persistent && (now - expiresAtNanos) >= 0L; }
     }
 
@@ -88,7 +95,12 @@ final class HudPlayerState {
     synchronized void setActionBar(Key key, int priority, Component message, long now, long ttlMillis) {
         boolean persistent = ttlMillis <= 0L;
         long expiry = persistent ? 0L : now + ttlMillis * 1_000_000L;
-        actionLayers.put(key, new ActionLayer(key, priority, message, persistent, expiry, ++sequence));
+        actionLayers.put(key, new ActionLayer(key, priority, message, null, persistent, expiry, ++sequence));
+        enqueueAction(computeActionBar(now));
+    }
+
+    synchronized void setCountdown(Key key, int priority, List<Component> frames, long now, long deadline) {
+        actionLayers.put(key, new ActionLayer(key, priority, frames.getLast(), frames, false, deadline, ++sequence));
         enqueueAction(computeActionBar(now));
     }
 
@@ -211,12 +223,13 @@ final class HudPlayerState {
             activeActionMessage = null;
             return Component.empty();
         }
-        boolean changed = !winner.key.equals(activeActionKey) || !winner.message.equals(activeActionMessage);
+        Component message = winner.frame(now);
+        boolean changed = !winner.key.equals(activeActionKey) || !message.equals(activeActionMessage);
         if (changed || (now - lastActionSentNanos) >= ACTION_BAR_REFRESH_NANOS) {
             activeActionKey = winner.key;
-            activeActionMessage = winner.message;
+            activeActionMessage = message;
             lastActionSentNanos = now;
-            return winner.message;
+            return message;
         }
         return null;
     }

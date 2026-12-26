@@ -3,6 +3,7 @@ package com.aether.engine.scene;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoop;
 import com.aether.engine.internal.SpatialTrackAccess;
+import com.aether.engine.scene.SceneViewerState.Reconcile;
 import com.aether.engine.scene.SceneViewerState.ViewerEntry;
 import com.aether.engine.scene.SceneViewerState.ViewerVisibility;
 import com.aether.engine.session.AetherSession;
@@ -137,10 +138,10 @@ final class SceneQuotaTracker {
     }
 
     /** Dispatches a cross-shard claim or eviction task onto {@code scene}'s owning shard. */
-    boolean dispatchCrossShard(ManagedScene scene, UUID id, ViewerVisibility state, boolean forceEvict) {
+    boolean dispatchCrossShard(ManagedScene scene, UUID id, ViewerVisibility state, Reconcile request) {
         ShardedEventLoop shard = scene.ownerShard();
-        if (shard == null || !shard.isRunning() || shard.inEventLoop()) return false;
-        if (state.enqueuePending(shard, scene, forceEvict)) shard.execute(() -> reconcileBatch(id, state, shard));
+        if (shard == null || shard.inEventLoop()) return false;
+        enqueue(shard, scene, request, id, state);
         return true;
     }
 
@@ -159,7 +160,7 @@ final class SceneQuotaTracker {
             if (outcome != SwapOutcome.EVICTED_LOCAL) return outcome == SwapOutcome.SCHEDULED_REMOTE;
             swapped = true;
         }
-        if (state.enqueuePending(shard, scene, false)) shard.execute(() -> reconcileBatch(playerId, state, shard));
+        enqueue(shard, scene, Reconcile.CHECK, playerId, state);
         return swapped;
     }
 
@@ -173,7 +174,7 @@ final class SceneQuotaTracker {
         ManagedScene victim = findFartherSwapVictim(state, candidate, group, px, pz);
         if (victim == null) return SwapOutcome.NONE;
         ShardedEventLoop victimShard = victim.ownerShard();
-        if (victimShard != null && victimShard.isRunning() && !victimShard.inEventLoop()) {
+        if (victimShard != null && !victimShard.inEventLoop()) {
             scheduleCrossShardSwap(victim, victimShard, candidate, playerId, state);
             return SwapOutcome.SCHEDULED_REMOTE;
         }
@@ -194,23 +195,23 @@ final class SceneQuotaTracker {
             ManagedScene victim, ShardedEventLoop victimShard, ManagedScene candidate,
             UUID playerId, ViewerVisibility state
     ) {
-        if (state.enqueuePending(victimShard, victim, true)) {
-            victimShard.execute(() -> {
-                reconcileBatch(playerId, state, victimShard);
-                enqueueCandidateAfterSwap(candidate, playerId, state);
-            });
-        } else {
-            victimShard.execute(() -> enqueueCandidateAfterSwap(candidate, playerId, state));
-        }
+        boolean first = state.enqueuePending(victimShard, victim, Reconcile.EVICT);
+        if (!victimShard.tryExecute(() -> {
+            if (first) reconcileBatch(playerId, state, victimShard);
+            enqueueCandidateAfterSwap(candidate, playerId, state);
+        }) && first) state.takePending(victimShard);
+    }
+
+    private void enqueue(ShardedEventLoop shard, ManagedScene scene, Reconcile request, UUID id, ViewerVisibility state) {
+        if (!state.enqueuePending(shard, scene, request)) return;
+        if (!shard.tryExecute(() -> reconcileBatch(id, state, shard))) state.takePending(shard);
     }
 
     private void enqueueCandidateAfterSwap(ManagedScene candidate, UUID playerId, ViewerVisibility state) {
         if (currentViewerState(playerId) != state || !candidate.isAlive()) return;
         ShardedEventLoop candShard = candidate.ownerShard();
-        if (candShard != null && candShard.isRunning()) {
-            if (state.enqueuePending(candShard, candidate, false)) {
-                candShard.execute(() -> reconcileBatch(playerId, state, candShard));
-            }
+        if (candShard != null) {
+            enqueue(candShard, candidate, Reconcile.CHECK, playerId, state);
             return;
         }
         spatial.eventLoops().executeFor(playerId, () -> claimUnpinnedAfterSwap(candidate, playerId, state));
@@ -229,7 +230,7 @@ final class SceneQuotaTracker {
     }
 
     private void reconcileBatch(UUID id, ViewerVisibility state, ShardedEventLoop shard) {
-        Map<ManagedScene, Boolean> batch = state.takePending(shard);
+        Map<ManagedScene, Reconcile> batch = state.takePending(shard);
         if (batch == null || currentViewerState(id) != state) return;
         Player player = spatial.playerOf(id);
         UUID world = spatial.worldIdOf(id);
@@ -240,7 +241,7 @@ final class SceneQuotaTracker {
         for (var entry : batch.entrySet()) {
             ManagedScene scene = entry.getKey();
             if (!scene.viewers().contains(id)) continue;
-            if (!entry.getValue() && isRetainedScene(scene, id, player, world, x, z)) continue;
+            if (entry.getValue() == Reconcile.CHECK && isRetainedScene(scene, id, player, world, x, z)) continue;
             if (state.detach(id, scene) && readyConn != null) {
                 if (removed == null) removed = new IntArrayList(4);
                 scene.appendRemoveIds(removed);
@@ -250,7 +251,7 @@ final class SceneQuotaTracker {
     }
 
     private void finishBatch(
-            UUID id, ViewerVisibility state, Map<ManagedScene, Boolean> batch,
+            UUID id, ViewerVisibility state, Map<ManagedScene, Reconcile> batch,
             Player player, @Nullable Object readyConn, UUID worldId, double px, double pz,
             @Nullable IntArrayList removed
     ) {
@@ -258,7 +259,7 @@ final class SceneQuotaTracker {
         if (removed != null) delivery.sendSingle(player, readyConn, new ClientboundRemoveEntitiesPacket(removed));
         if (Double.isNaN(px) || Double.isNaN(pz)) return;
         for (var entry : batch.entrySet()) {
-            if (!entry.getValue()) claimOnOwnerShard(entry.getKey(), id, state, player, readyConn, worldId, px, pz);
+            if (entry.getValue() != Reconcile.EVICT) claimOnOwnerShard(entry.getKey(), id, state, player, readyConn, worldId, px, pz);
         }
     }
 

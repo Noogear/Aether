@@ -125,6 +125,11 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     }
 
     @Override
+    public void handlerRemoved(ChannelHandlerContext ctx) {
+        ctx.channel().attr(ContainerClickRing.CHANNEL_KEY).compareAndSet(clickRing, null);
+    }
+
+    @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         int tag = PacketTags.tagOf(msg.getClass());
         if (tag == PacketTags.NONE || tag >= PacketTags.OUT_BUNDLE) {
@@ -185,7 +190,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
                 yield false;
             }
             case PacketTags.IN_INPUT -> {
-                pose.observeInput(sessions.packetObserver(), resolvePlayerId(), (ServerboundPlayerInputPacket) msg);
+                pose.observeInput(sessions.packetObserver(), resolvePlayerId(), connection, (ServerboundPlayerInputPacket) msg);
                 yield false;
             }
             case PacketTags.IN_CLICK -> {
@@ -233,7 +238,10 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             }
         } else {
             var event = new VirtualInteraction(playerId, entityId, kind, hand, sneaking);
-            loops.executeFor(playerId, () -> target.accept(event));
+            loops.executeFor(playerId, () -> {
+                if (connection != null && sessions.connectionOf(playerId) != connection) return;
+                if (routes.get(entityId) == target) target.accept(event);
+            });
         }
     }
 

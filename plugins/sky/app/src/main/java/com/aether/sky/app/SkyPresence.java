@@ -168,7 +168,7 @@ final class SkyPresence implements Listener {
         if (player == null) return;
         var state = session.getOrCreate(stateKey);
         var scheduler = sky.plugin.scheduler();
-        state.refresh((dispatch, retired) -> {
+        state.refresh.submit((dispatch, retired) -> {
             if (nextTick) scheduler.deferOnEntity(player, dispatch, retired);
             else scheduler.runOnEntity(player, dispatch, retired);
         }, () -> {

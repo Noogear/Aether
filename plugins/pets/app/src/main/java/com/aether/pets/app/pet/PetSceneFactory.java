@@ -26,7 +26,6 @@ import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.config.PetsConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Pose;
 import org.bukkit.inventory.EquipmentSlot;
@@ -39,7 +38,6 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -220,30 +218,6 @@ final class PetSceneFactory {
             }
             ctx.scene().setNodeVisible(ctx.hitboxNodeIndex(), !mounted);
         }
-    }
-
-    static void refreshDynamicNametagAsync(
-            SpawnContext ctx, RuntimeDeps deps,
-            AtomicBoolean inFlight, AtomicBoolean active
-    ) {
-        if (!ctx.nametag().isVisible()
-                || !inFlight.compareAndSet(false, true)) {
-            return;
-        }
-        Player owner = Bukkit.getPlayer(ctx.owner().uuid());
-        if (owner == null || !owner.isOnline()) {
-            inFlight.set(false);
-            return;
-        }
-        deps.scheduler().runOnEntity(owner, () -> {
-            try {
-                if (active.get() && ctx.nametag().sampleOnOwnerThread(owner, deps.placeholders())) {
-                    ctx.nametag().publish(ctx, deps, active);
-                }
-            } finally {
-                inFlight.set(false);
-            }
-        }, () -> inFlight.set(false));
     }
 
     private static @Nullable EntityStatePatch resolveOverlay(

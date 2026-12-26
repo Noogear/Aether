@@ -1,5 +1,6 @@
 package com.aether.pets.app.pet;
 
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.scene.DisplayStyle;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.text.CompiledRichText;
@@ -44,7 +45,7 @@ public final class PetNametagController {
     private @Nullable TextParams params;
     private SceneSpec.@Nullable TextNode prepared;
     private volatile SceneSpec.@Nullable TextNode desired;
-    private final AtomicBoolean queued = new AtomicBoolean();
+    private final Refresh refresh = new Refresh();
     private volatile @Nullable Component cachedComponent;
 
     public PetNametagController(
@@ -57,7 +58,6 @@ public final class PetNametagController {
         this.allowMiniMessage = allowMiniMessage;
     }
 
-    public @Nullable String nickname() { return nickname; }
     boolean allowsColor() { return allowMiniMessage; }
     public boolean isVisible() { return visible; }
     public boolean requiresPlaceholderSampling() { return parseExternalPlaceholders && format.hasPlaceholders(); }
@@ -246,9 +246,7 @@ public final class PetNametagController {
     }
 
     void refresh(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, AtomicBoolean active) {
-        if (!queued.compareAndSet(false, true)) return;
-        deps.loops().executeFor(ctx.owner().uuid(), () -> {
-            queued.set(false);
+        refresh.submit(deps.loops().shardFor(ctx.owner().uuid()), () -> {
             if (!active.get()) return;
             var node = desired;
             if (node != null) ctx.scene().updateNode(1, node);

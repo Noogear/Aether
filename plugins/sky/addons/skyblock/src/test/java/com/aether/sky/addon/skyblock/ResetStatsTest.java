@@ -52,4 +52,30 @@ final class ResetStatsTest {
             assertEquals(0, stats.cached(id));
         }
     }
+
+    @Test
+    void failedLoginReadCanRetryWithoutDuplicatingOverlappingLoads() {
+        var first = new CompletableFuture<Integer>();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var sky = (SkyService) Proxy.newProxyInstance(SkyService.class.getClassLoader(),
+            new Class<?>[]{SkyService.class}, (p, method, args) -> switch (method.getName()) {
+                case "onReady" -> (ResourceScope.Registration) () -> {};
+                case "ready" -> true;
+                case "playerStat" -> calls.incrementAndGet() == 1 ? first : CompletableFuture.completedFuture(7);
+                default -> throw new AssertionError(method);
+            });
+        try (var sessions = SessionRegistry.forStandalone();
+             var scope = new ResourceScope(e -> { throw new AssertionError(e); })) {
+            var stats = new ResetStats(sessions, sky, scope);
+            var session = sessions.attachSynthetic(UUID.randomUUID(), null);
+            stats.onJoin(session, null);
+            stats.onJoin(session, null);
+            assertEquals(1, calls.get());
+            first.completeExceptionally(new IllegalStateException("read failed"));
+            assertEquals(0, stats.cached(session.playerId()));
+            stats.onJoin(session, null);
+            assertEquals(7, stats.cached(session.playerId()));
+            assertEquals(2, calls.get());
+        }
+    }
 }

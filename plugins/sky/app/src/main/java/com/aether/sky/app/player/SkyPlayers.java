@@ -15,10 +15,12 @@ import net.kyori.adventure.text.serializer.json.JSONComponentSerializer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -26,6 +28,7 @@ import java.util.stream.Collectors;
 public final class SkyPlayers {
     public final PlayerDataStore<SkyPlayerData> store;
     private final AetherPlugin plugin;
+    private final SessionRegistry sessions;
     private final SkySchema t;
     private static final JSONComponentSerializer JSON = JSONComponentSerializer.json();
     private final BatchedPlayerNotifier<Component> messages;
@@ -35,16 +38,16 @@ public final class SkyPlayers {
         t = tables;
         store = scope.own(new PlayerDataStore<>(new Codec(tables), plugin.io(BackgroundIoExecutor.IoDomain.DATABASE),
                 PlayerDataStore.Options.DEFAULT, ex -> plugin.getSLF4JLogger().error("Sky player data", ex)));
-        SessionRegistry sessions = plugin.get(SessionRegistry.class);
+        sessions = plugin.get(SessionRegistry.class);
         scope.own(store.registerEvents(plugin));
         store.attachSessions(sessions, scope);
         scope.own(store.enableAutoFlush(plugin.scheduler(), 3000));
         messages = scope.own(new BatchedPlayerNotifier<>(
                 (a, b) -> a.append(Component.newline()).append(b),
                 message -> message,
-                BatchedPlayerNotifier.chatDelivery()
+                this::deliver
         ));
-        messages.bindSessions(sessions, scope, false);
+        messages.bindSessions(sessions, scope, true);
         messages.start(plugin.scheduler()::runAsyncDelayed, 1500);
     }
 
@@ -59,29 +62,46 @@ public final class SkyPlayers {
     }
 
     public void notify(UUID id, Component message) {
-        if (queueOnline(id, message)) return;
-        String fallback = cachedName(id);
-        // Recheck under the store's per-player lock in case the player joined during the cold load.
-        store.mutateAsync(id, fallback == null ? "" : fallback, data -> queueOnline(id, message) ? data : data.notify(message))
-                .exceptionally(ex -> {
-                    plugin.getSLF4JLogger().warn("Failed to queue offline notification for {}", id, ex);
-                    return null;
-                });
+        if (store.getOnline(id) != null) messages.record(id, message);
+        else deliver(id, message);
     }
 
-    private boolean queueOnline(UUID id, Component message) {
-        if (store.getOnline(id) == null) return false;
-        messages.record(id, message);
-        return true;
+    private @Nullable Player online(UUID id) {
+        var session = sessions.find(id);
+        return session != null && store.getOnline(id) != null ? session.bukkitPlayer() : null;
+    }
+
+    private void deliver(UUID id, Component message) {
+        Player player = online(id);
+        if (player != null) {
+            player.sendMessage(message);
+            return;
+        }
+        // A cold load can overlap join. Choose the destination under the store lock, send outside it.
+        var joined = new AtomicReference<Player>();
+        String fallback = cachedName(id);
+        store.mutateAsync(id, fallback == null ? "" : fallback, data -> {
+            Player current = online(id);
+            if (current == null) return data.notify(message);
+            joined.set(current);
+            return data;
+        }).thenAccept(data -> {
+            Player current = joined.get();
+            if (current != null) current.sendMessage(message);
+        }).exceptionally(ex -> {
+            plugin.getSLF4JLogger().warn("Failed to deliver Sky notification for {}", id, ex);
+            return null;
+        });
     }
 
     public void finishJoin(Player player) {
-        UUID id = player.getUniqueId();
-        SkyPlayerData data = current(player);
-        if (!data.pending().isEmpty()) {
-            player.sendMessage(Component.join(JoinConfiguration.newlines(), data.pending()));
-        }
-        store.mutateLoaded(id, old -> old.entered(player.getName()));
+        var pending = new ArrayList<Component>();
+        String name = player.getName();
+        store.mutateLoaded(player.getUniqueId(), old -> {
+            pending.addAll(old.pending());
+            return old.entered(name);
+        });
+        if (!pending.isEmpty()) player.sendMessage(Component.join(JoinConfiguration.newlines(), pending));
     }
 
     public CompletableFuture<@Nullable UUID> byName(String name) {

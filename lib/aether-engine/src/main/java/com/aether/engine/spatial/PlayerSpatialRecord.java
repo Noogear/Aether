@@ -4,6 +4,7 @@ import ca.spottedleaf.concurrentutil.map.concurrent.longs.ConcurrentChainedLong2
 import ca.spottedleaf.moonrise.patches.chunk_system.player.RegionizedPlayerChunkLoader;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.network.Connection;
@@ -14,7 +15,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.lang.invoke.VarHandle;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -28,7 +28,7 @@ final class PlayerSpatialRecord {
 
     final UUID playerId;
     final ConcurrentChainedLong2ObjectHashTable<Boolean> sentChunks = new ConcurrentChainedLong2ObjectHashTable<>();
-    final AtomicBoolean positionNotifyPending = new AtomicBoolean(false);
+    final Refresh positionRefresh = new Refresh();
     private final AtomicLong poseVersion = new AtomicLong(0L);
 
     volatile @Nullable Player player;

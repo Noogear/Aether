@@ -21,11 +21,10 @@ import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
-import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetAppearanceCompiler;
-import com.aether.pets.app.appearance.PetTemplateLoader;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
+import com.aether.pets.app.appearance.PetTemplateLoader;
 import com.aether.pets.app.config.PetsConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
 import net.kyori.adventure.key.Key;
@@ -66,7 +65,7 @@ public final class PetPreviewController implements AutoCloseable {
             SceneEngine scenes, PlayerSpatialService spatial,
             ShardedEventLoopGroup loops, ActionCoordinator actions,
             HudArbitrator hud, Supplier<PetsConfig> configSupplier,
-            SessionRegistry sessions, SessionKey<PreviewSlot> previewSlot
+            SessionRegistry sessions, SessionKey<PreviewSlot> previewSlot, Map<EntityType, EntityStatePatch> babyPreviews
     ) {}
 
     private final Deps deps;
@@ -89,9 +88,7 @@ public final class PetPreviewController implements AutoCloseable {
     private int createPreview(Player viewer, EntityType entityType, boolean baby, UUID uid, List<String> queue) {
         CompiledPetTemplate tpl = previewTemplate(entityType, baby);
         PetsVisualConfig vis = deps.configSupplier().get().visual();
-        EntityStatePatch basePatch = (baby && tpl.kind() == AppearanceKind.MOB && EntityCapabilityTable.supportsBaby(entityType))
-                ? PetAppearanceCompiler.buildBaseBuilder(tpl).compile(viewer.getWorld())
-                : null;
+        EntityStatePatch basePatch = baby ? deps.babyPreviews().get(entityType) : null;
         SceneSpec primary = PetAppearanceCompiler.buildPrimaryNode(
                 tpl, new PetAppearanceCompiler.AppearanceRenderInput(
                         basePatch, null, null, Map.of(), null, 1.0D,
@@ -226,10 +223,13 @@ public final class PetPreviewController implements AutoCloseable {
 
         boolean bind() {
             var loop = deps.loops().shardFor(ownerUuid());
-            return loop.tryExecute(() -> {
+            return loop.tryStart(() -> {
                 if (closed.get()) return;
                 tickReg = loop.registerTick(1, this::onTick);
                 handle.setVisibilityFilter(player -> player.getUniqueId().equals(ownerUuid()));
+            }, () -> {
+                removeIfSame(ownerUuid(), this);
+                close();
             });
         }
 

@@ -3,6 +3,7 @@ package com.aether.core.loop;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardTicker.TickSlot;
 import io.netty.util.internal.PlatformDependent;
 import org.jspecify.annotations.Nullable;
@@ -34,6 +35,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
     private final ShardedEventLoopGroup.Scheduler scheduler;
     private final Consumer<Throwable> errorHandler;
     private final ShardTicker ticker;
+    private final ResourceScope lifetime;
     private final Queue<Runnable> queue = PlatformDependent.newMpscQueue();
     private final AtomicInteger pending = new AtomicInteger();
     private final AtomicLong pulse = new AtomicLong();
@@ -50,6 +52,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         this.index = index;
         this.scheduler = scheduler;
         this.errorHandler = errorHandler;
+        this.lifetime = new ResourceScope(errorHandler);
         this.ticker = new ShardTicker(index, shardCount, scheduler, this::onPulse);
     }
 
@@ -111,6 +114,26 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         return startBatch(task);
     }
 
+    /** Roll back a published resource if dispatch fails or its initial shard work cannot finish. */
+    public boolean tryStart(Runnable setup, Runnable rollback) {
+        Objects.requireNonNull(setup, "setup");
+        Objects.requireNonNull(rollback, "rollback");
+        if (tryExecute(() -> {
+            if (closed) {
+                rollback.run();
+                return;
+            }
+            try {
+                setup.run();
+            } catch (RuntimeException | Error failure) {
+                rollback.run();
+                throw failure;
+            }
+        })) return true;
+        rollback.run();
+        return false;
+    }
+
     private boolean startBatch(Runnable task) {
         try {
             synchronized (this) {
@@ -129,24 +152,36 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         }
     }
 
+    /** Releases shard-owned resources after the final frame. Closing a registration releases it early. */
+    public Registration onStop(Runnable release) {
+        return lifetime.onClose(release);
+    }
+
     /** Queues cleanup, or runs it after the final flush if shutdown already owns the queue. */
     public void dispose(Runnable cleanup) {
         if (!tryExecute(cleanup)) stopped.whenComplete((ignored, failure) -> runTask(cleanup));
     }
 
-    /** Always ordered, including submissions made from this shard's callbacks. */
+    /** FIFO even on this shard. Only queued work can expire. A claimed mutation reports its actual outcome. */
     public <T> CompletableFuture<T> submit(Supplier<T> action, long timeout, TimeUnit unit) {
+        Objects.requireNonNull(action, "action");
+        Objects.requireNonNull(unit, "unit");
+        var queued = new CompletableFuture<Void>();
         var result = new CompletableFuture<T>();
         if (!tryExecute(() -> {
-            if (result.isDone()) return;
+            if (!queued.complete(null) || result.isDone()) return;
             try {
                 result.complete(action.get());
             } catch (Throwable failure) {
                 result.completeExceptionally(failure);
                 if (failure instanceof Error fatal) throw fatal;
             }
-        })) result.completeExceptionally(rejected());
-        return result.orTimeout(timeout, unit);
+        })) return CompletableFuture.failedFuture(rejected());
+        if (!queued.isDone()) queued.orTimeout(timeout, unit).exceptionally(failure -> {
+            result.completeExceptionally(failure);
+            return null;
+        });
+        return result;
     }
 
     private RejectedExecutionException rejected() {
@@ -204,6 +239,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             return true;
         }
         ticker.clear();
+        lifetime.close();
         stopped.complete(null);
         return false;
     }
@@ -251,6 +287,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         }
         try {
             ticker.clear();
+            lifetime.close();
         } finally {
             stopped.completeExceptionally(failure);
         }

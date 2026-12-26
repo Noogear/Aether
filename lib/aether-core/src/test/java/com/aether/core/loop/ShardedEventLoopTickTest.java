@@ -26,6 +26,7 @@ final class ShardedEventLoopTickTest {
         Runnable pulse;
         int clocks;
         boolean reject;
+        boolean rejectClock;
 
         @Override
         public void runAsync(Runnable task) {
@@ -35,6 +36,7 @@ final class ShardedEventLoopTickTest {
 
         @Override
         public Registration runAsyncRepeating(long delay, long period, Runnable task) {
+            if (rejectClock) throw new RejectedExecutionException();
             assertEquals(50, delay);
             assertEquals(50, period);
             assertNull(pulse);
@@ -381,6 +383,58 @@ final class ShardedEventLoopTickTest {
         assertThrows(IllegalArgumentException.class, () -> new ShardedEventLoopGroup(scheduler, 65, ex -> {}));
         try (var group = new ShardedEventLoopGroup(scheduler, 3, ex -> fail(ex))) {
             assertEquals(4, group.shardCount());
+        }
+    }
+
+    @Test
+    void timeoutCannotReverseAnAlreadyClaimedMutation() throws Exception {
+        try (var group = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> fail(ex))) {
+            var entered = new CountDownLatch(1);
+            var commit = new CompletableFuture<Integer>();
+            var work = group.shardFor(0).submit(() -> {
+                entered.countDown();
+                return commit.orTimeout(5, TimeUnit.SECONDS).join();
+            }, 200, TimeUnit.MILLISECONDS);
+            try {
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                assertThrows(TimeoutException.class, () -> work.get(250, TimeUnit.MILLISECONDS));
+            } finally {
+                commit.complete(1);
+            }
+            assertEquals(1, work.get(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void cancelledRequestNeverStartsAndFailurePreservesItsCause() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> fail(ex))) {
+            var loop = group.shardFor(0);
+            var cancelled = loop.submit(() -> fail("cancelled"), 3, TimeUnit.SECONDS);
+            assertTrue(cancelled.cancel(false));
+            var failure = new IllegalStateException("action failed");
+            var rejected = loop.submit(() -> { throw failure; }, 3, TimeUnit.SECONDS);
+            scheduler.dispatch();
+            assertTrue(cancelled.isCancelled());
+            assertSame(failure, rejected.exceptionNow());
+        }
+    }
+
+    @Test
+    void failedClockBindingAndRetiredStartupReleasePublishedResourcesOnce() {
+        var released = new AtomicInteger();
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> errors.incrementAndGet())) {
+            var loop = group.shardFor(0);
+            scheduler.rejectClock = true;
+            assertTrue(loop.tryStart(() -> loop.registerTick(5, () -> fail()), released::incrementAndGet));
+            scheduler.dispatch();
+            assertEquals(1, released.get());
+            assertEquals(1, errors.get());
+            assertEquals(0, loop.registeredTickCount());
+            scheduler.rejectClock = false;
+            assertTrue(loop.tryStart(() -> fail("retired setup ran"), released::incrementAndGet));
+            loop.close();
+            assertFalse(loop.tryStart(() -> fail(), released::incrementAndGet));
+            assertEquals(3, released.get());
         }
     }
 }

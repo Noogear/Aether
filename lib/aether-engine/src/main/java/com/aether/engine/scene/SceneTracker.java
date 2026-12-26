@@ -7,6 +7,7 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.scene.SceneViewerState.ClaimBatch;
+import com.aether.engine.scene.SceneViewerState.Reconcile;
 import com.aether.engine.scene.SceneViewerState.ViewerEntry;
 import com.aether.engine.scene.SceneViewerState.ViewerVisibility;
 import com.aether.engine.session.AetherSession;
@@ -168,12 +169,8 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
 
     void refreshViewer(UUID playerId) {
         ViewerVisibility state = viewerState(playerId);
-        if (state != null && state.reconcilePending.compareAndSet(false, true)) {
-            loops.executeFor(playerId, () -> {
-                state.reconcilePending.set(false);
-                reconcilePlayerPosition(playerId, state);
-            });
-        }
+        if (state == null || state.reconcile.pending()) return;
+        state.reconcile.submit(loops.shardFor(playerId), () -> reconcilePlayerPosition(playerId, state));
     }
 
     @Override
@@ -186,7 +183,7 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
     private void detachVisibilityState(ViewerVisibility state) {
         UUID ownerId = state.ownerId;
         if (ownerId != null && !state.visibleScenes.isEmpty()) {
-            loops.executeFor(ownerId, () -> {
+            loops.shardFor(ownerId).dispose(() -> {
                 for (ManagedScene scene : state.visibleScenes.keySet()) state.detach(ownerId, scene);
             });
         }
@@ -214,7 +211,7 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
         if (!worldId.equals(spatial.worldIdOf(playerId))) return;
         IntArrayList removeIds = null;
         for (ManagedScene scene : scenes) {
-            if (!scene.viewers().contains(playerId) || quotas.dispatchCrossShard(scene, playerId, state, true)) continue;
+            if (!scene.viewers().contains(playerId) || quotas.dispatchCrossShard(scene, playerId, state, Reconcile.FORGET)) continue;
             if (state.detach(playerId, scene)) {
                 if (removeIds == null) removeIds = new IntArrayList(4);
                 scene.appendRemoveIds(removeIds);
@@ -260,7 +257,7 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
             ManagedScene scene, UUID playerId, ViewerVisibility state, @Nullable Object readyConn,
             boolean forceEvict, @Nullable IntArrayList removeIds
     ) {
-        if (quotas.dispatchCrossShard(scene, playerId, state, forceEvict)) return removeIds;
+        if (quotas.dispatchCrossShard(scene, playerId, state, forceEvict ? Reconcile.EVICT : Reconcile.CHECK)) return removeIds;
         if (state.detach(playerId, scene) && readyConn != null) {
             IntArrayList ids = removeIds != null ? removeIds : new IntArrayList(4);
             scene.appendRemoveIds(ids);
@@ -316,29 +313,29 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
         Object readyConn = scan.readyConn;
         if (playerId == null || state == null || player == null || readyConn == null) return;
         ShardedEventLoop shard = scene.ownerShard();
-        boolean running = shard != null && shard.isRunning();
-        if (running && !shard.inEventLoop()) {
+        if (shard != null && !shard.isRunning()) return;
+        if (shard != null && !shard.inEventLoop()) {
             if (quotas.claimCrossShard(scene, shard, playerId, state, player, readyConn, scan.px, scan.pz, scan.swapsLeft > 0)) {
                 scan.swapsLeft--;
             }
             return;
         }
-        claimLocalWithSwap(scene, scan, playerId, state, player, readyConn, running);
+        claimLocalWithSwap(scene, scan, playerId, state, player, readyConn, shard != null);
     }
 
     private void claimLocalWithSwap(
             ManagedScene scene, RingScanScratch scan, UUID playerId, ViewerVisibility state,
-            Player player, Object readyConn, boolean running
+            Player player, Object readyConn, boolean pinned
     ) {
         if (scan.batch == null) scan.batch = new ClaimBatch();
-        if (scan.batch.claimLocal(scene, playerId, state, quotas, player, readyConn, scan.px, scan.pz, running)) return;
+        if (scan.batch.claimLocal(scene, playerId, state, quotas, player, readyConn, scan.px, scan.pz, pinned)) return;
         if (scan.swapsLeft <= 0) return;
         String group = quotas.resolveCountedGroup(scene, playerId);
         if (group == null) return;
         var outcome = quotas.trySwapFartherVictim(scene, group, playerId, state, player, readyConn, scan.px, scan.pz);
         if (outcome != SceneQuotaTracker.SwapOutcome.NONE) scan.swapsLeft--;
         if (outcome == SceneQuotaTracker.SwapOutcome.EVICTED_LOCAL) {
-            scan.batch.claimLocal(scene, playerId, state, quotas, player, readyConn, scan.px, scan.pz, running);
+            scan.batch.claimLocal(scene, playerId, state, quotas, player, readyConn, scan.px, scan.pz, pinned);
         }
     }
 

@@ -14,6 +14,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
+import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -81,16 +82,16 @@ final class EconomyAdminCommands {
         Long minor = support.parseNonNegativeMinor(sender, rawAmount, spec, op == AdjustOp.SET);
         if (minor == null) return 0;
         UUID actorId = sender instanceof Player p ? p.getUniqueId() : null;
-        return support.resolve(sender, targetName, targetId -> {
-            AccountId account = AccountId.player(targetId);
-            support.reply(sender, support.ledger().submit(() -> adjust(op, actorId, account, spec, minor)), result -> {
-                if (result instanceof TransferResult.Committed paid) {
+        return support.resolve(sender, targetName, id -> {
+            AccountId account = AccountId.player(id);
+            return support.ledger().submit(() -> adjust(op, actorId, account, spec, minor)).thenApply(result -> switch (result) {
+                case TransferResult.Committed paid -> {
                     long bal = paid.postBalances().get(new TransferResult.BalanceKey(account, spec.id()));
-                    support.messages().send(sender, "eco.updated",
+                    yield support.messages().render("eco.updated",
                             TextTags.of("target", targetName, "currency", spec.displayName(), "balance", spec.format(bal)));
-                } else if (result instanceof TransferResult.Rejected rej) {
-                    support.messages().send(sender, "eco.rejected", TextTags.of("reason", rej.error().message()));
                 }
+                case TransferResult.Rejected rej ->
+                        support.messages().render("eco.rejected", TextTags.of("reason", rej.error().message()));
             });
         });
     }
@@ -108,39 +109,35 @@ final class EconomyAdminCommands {
     }
 
     private int showLog(CommandSender sender, String targetName, int page) {
-        return support.resolve(sender, targetName, id -> support.reply(sender, support.reports().playerHistory(id, page, 10), rows -> {
-            if (rows.isEmpty()) {
-                support.messages().send(sender, "eco.log-empty");
-                return;
-            }
-            support.messages().send(sender, "eco.log-header", TextTags.of("target", targetName, "page", page));
+        return support.resolve(sender, targetName, id -> support.reports().playerHistory(id, page, 10).thenApply(rows -> {
+            var messages = support.messages();
+            if (rows.isEmpty()) return messages.render("eco.log-empty");
+            var out = Component.text().append(messages.render("eco.log-header", TextTags.of("target", targetName, "page", page)));
             for (EconomyReportService.LedgerRecord rec : rows) {
                 var currency = support.ledger().currencies().find(rec.currency());
                 var name = currency == null ? rec.currency().code() : currency.displayName();
                 String deltaStr = rec.deltaMinor() >= 0 ? "+" + rec.deltaMinor() : Long.toString(rec.deltaMinor());
-                support.messages().send(sender, "eco.log-entry",
+                out.appendNewline().append(messages.render("eco.log-entry",
                         TextTags.of("channel", rec.meta().channel().message(), "currency", name, "delta", deltaStr),
-                        TextTags.of("after", rec.balanceAfterMinor(), "note", rec.meta().note()));
+                        TextTags.of("after", rec.balanceAfterMinor(), "note", rec.meta().note())));
             }
+            return out.build();
         }));
     }
 
     private int executeReload(CommandSender sender) {
-        support.plugin().reloadComponentsAsync().whenCompleteAsync((report, error) -> {
+        var messages = support.messages();
+        return support.reply(sender, support.plugin().reloadComponentsAsync().handle((report, error) -> {
             if (error != null) {
                 support.plugin().getSLF4JLogger().error("Async economy reload failed", error);
-                support.messages().send(sender, "common.reload-failed",
+                return messages.render("common.reload-failed",
                         TextTags.of("phase", "async", "errors", String.valueOf(error.getMessage())));
-                return;
             }
-            switch (report) {
-                case ReloadReport.Success ok ->
-                        support.messages().send(sender, "common.reloaded", TextTags.of("count", ok.reloadedCount()));
-                case ReloadReport.Failure fail ->
-                        support.messages().send(sender, "common.reload-failed",
-                                TextTags.of("phase", fail.phase(), "errors", String.join("; ", fail.errors())));
-            }
-        }, support.plugin().scheduler().replies(sender));
-        return 1;
+            return switch (report) {
+                case ReloadReport.Success ok -> messages.render("common.reloaded", TextTags.of("count", ok.reloadedCount()));
+                case ReloadReport.Failure fail -> messages.render("common.reload-failed",
+                        TextTags.of("phase", fail.phase(), "errors", String.join("; ", fail.errors())));
+            };
+        }));
     }
 }

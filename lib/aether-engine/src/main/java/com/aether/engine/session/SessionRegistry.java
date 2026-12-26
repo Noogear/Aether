@@ -117,7 +117,9 @@ public final class SessionRegistry implements AutoCloseable {
         Connection conn = NativeSessionBridge.connectionOf(player);
         var previous = sessions.get(playerId);
         Player current = previous == null ? null : previous.bukkitPlayer();
+        Connection prior = previous == null ? null : previous.connection();
         if (current != null && current != player) detachPlayer(current);
+        else if (prior != null && prior != conn) detach(playerId, null, prior);
         AetherSessionImpl session = bindSession(playerId, player, conn, worldId);
         if (session.beginJoin()) notifyJoin(session, player);
         return session;
@@ -126,8 +128,9 @@ public final class SessionRegistry implements AutoCloseable {
     public void onWorldChanged(Player player, @Nullable UUID previousWorldId) {
         Objects.requireNonNull(player, "player");
         UUID playerId = player.getUniqueId();
+        var session = sessions.get(playerId);
+        if (session == null || session.bukkitPlayer() != player) return;
         UUID newWorldId = Objects.requireNonNull(NativeSessionBridge.worldIdOf(player), "newWorldId");
-        AetherSessionImpl session = bindSession(playerId, player, NativeSessionBridge.connectionOf(player), newWorldId);
         session.onWorldSwitch(newWorldId, keys.snapshot());
         notifyWorldSwitch(session, player, previousWorldId, newWorldId);
     }
@@ -266,8 +269,10 @@ public final class SessionRegistry implements AutoCloseable {
         }
 
         @Override
-        public void bindChannel(UUID playerId, @Nullable Player player, @Nullable Connection conn, @Nullable UUID worldId) {
-            bindSession(playerId, player, conn, worldId);
+        public void prebind(UUID playerId, @Nullable Player player, @Nullable Connection conn, UUID initialWorld) {
+            synchronized (snapshotLock) {
+                if (!sessions.containsKey(playerId)) bindSession(playerId, player, conn, initialWorld);
+            }
         }
 
         @Override

@@ -27,6 +27,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     private final @Nullable ComponentContainer parent;
     private final Consumer<Throwable> errorHandler;
     private final ResourceScope scope;
+    private final ResourceScope workScope;
     private final ReentrantLock reloadLock;
     private final Map<Class<?>, Object> services = new ConcurrentHashMap<>();
     private final ServiceWatcherRegistry watchers = new ServiceWatcherRegistry();
@@ -42,6 +43,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         this.parent = parent;
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
         this.scope = new ResourceScope(errorHandler);
+        this.workScope = new ResourceScope(errorHandler);
         this.commitCloseGate = parent != null ? parent.commitCloseGate : new Object();
         this.reloadLock = parent != null ? parent.reloadLock : new ReentrantLock();
         this.activeRevisionScope = new AtomicReference<>(new ResourceScope(errorHandler));
@@ -79,6 +81,9 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     public ResourceScope activeRevisionScope() {
         return activeRevisionScope.get();
     }
+
+    /** Stops scheduled work and drains plugin workers before their stores and connection pools close. */
+    public ResourceScope workScope() { return workScope; }
 
     @Override public String ownerName() { return ownerName; }
     @Override public ResourceScope scope() { return scope; }
@@ -270,8 +275,15 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         }
         for (int i = toStop.size() - 1; i >= 0; i--) stopQuietly(toStop.get(i));
         watchers.closeAll();
-        activeRevisionScope.get().close();
-        scope.close();
+        try {
+            activeRevisionScope.get().close();
+        } finally {
+            try {
+                workScope.close();
+            } finally {
+                scope.close();
+            }
+        }
         services.clear();
     }
 

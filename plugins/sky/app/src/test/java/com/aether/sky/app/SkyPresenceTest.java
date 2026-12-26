@@ -13,16 +13,16 @@ final class SkyPresenceTest {
         var calls = new java.util.ArrayList<Integer>();
         var latest = new java.util.concurrent.atomic.AtomicInteger(1);
         java.util.function.BiConsumer<Runnable, Runnable> dispatch = (run, retire) -> queue.add(run);
-        state.refresh((run, retire) -> retire.run(), () -> fail("retired"));
-        assertThrows(IllegalStateException.class, () -> state.refresh((run, retire) -> {
+        state.refresh.submit((run, retire) -> retire.run(), () -> fail("retired"));
+        assertThrows(IllegalStateException.class, () -> state.refresh.submit((run, retire) -> {
             throw new IllegalStateException("stopped");
         }, () -> fail("rejected")));
-        state.refresh(dispatch, () -> {
+        state.refresh.submit(dispatch, () -> {
             calls.add(latest.get());
-            state.refresh(dispatch, () -> calls.add(3));
+            state.refresh.submit(dispatch, () -> calls.add(3));
         });
         latest.set(2);
-        state.refresh(dispatch, () -> fail("superseded"));
+        state.refresh.submit(dispatch, () -> fail("superseded"));
         assertEquals(1, queue.size());
         queue.removeFirst().run();
         queue.removeFirst().run();

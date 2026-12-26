@@ -96,7 +96,7 @@ final class IngressPoseState {
     }
 
     void observeInput(
-            @Nullable PlayerPacketObserver observer, @Nullable UUID playerId, ServerboundPlayerInputPacket packet
+            @Nullable PlayerPacketObserver observer, @Nullable UUID playerId, @Nullable Connection conn, ServerboundPlayerInputPacket packet
     ) {
         Input in = packet.input();
         byte next = (byte) ((in.forward() ? PlayerPacketObserver.INPUT_FORWARD : 0)
@@ -111,7 +111,7 @@ final class IngressPoseState {
                 && ((this.lastInputFlags & PlayerPacketObserver.INPUT_JUMP) == 0);
         this.lastInputFlags = next;
         if (observer != null && playerId != null) {
-            observer.onPlayerInput(playerId, next, jumpEdge);
+            observer.onPlayerInput(playerId, conn, next, jumpEdge);
         }
     }
 

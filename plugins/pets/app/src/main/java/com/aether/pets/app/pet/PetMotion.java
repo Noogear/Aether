@@ -3,6 +3,7 @@ package com.aether.pets.app.pet;
 import com.aether.core.loop.ShardedEventLoop;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.math.FastTrig;
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.scene.SceneInterpolation;
 import com.aether.engine.spatial.FlightSpace;
 import com.aether.engine.spatial.PlayerPose;
@@ -27,7 +28,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** Shard-owned navigation output, interpolation and scene movement thresholds. */
@@ -43,7 +43,7 @@ final class PetMotion {
     private static final long SAMPLE_TIMEOUT_TICKS = 40L;
     private long sampleRequestedTick;
     private boolean sampling;
-    private final AtomicBoolean readingSize = new AtomicBoolean();
+    private final Refresh readingSize = new Refresh();
     private final int phaseSeed;
     private final int idleInterval;
     private final double heightOffset;
@@ -243,12 +243,9 @@ final class PetMotion {
     }
 
     void requestEyeHeight(Player player, ActivePetImpl pet) {
-        if (!readingSize.compareAndSet(false, true)) return;
-        deps.scheduler().deferOnEntity(player, () -> {
-            readingSize.set(false);
-            if (!pet.isActive()) return;
-            eyeHeight = player.getEyeHeight();
-        }, () -> readingSize.set(false));
+        readingSize.submit((run, retired) -> deps.scheduler().deferOnEntity(player, run, retired), () -> {
+            if (pet.isActive()) eyeHeight = player.getEyeHeight();
+        });
     }
 
     ActivePet.State snapshot(ActivePet pet, org.bukkit.entity.@Nullable Pose pose, java.util.Set<EquipmentSlot> equipped) {

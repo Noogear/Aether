@@ -1,31 +1,34 @@
 package com.aether.gameplay.teleport;
 
-import com.aether.engine.session.SessionRegistry;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class SafeTeleportServiceTest {
     @Test
     void unsafeFloorClassifierRejectsPermeableHazardsAndAcceptsSolidShapes() {
-        assertTrue(SafeTeleportService.isUnsafeFloorName("OAK_FENCE"));
-        assertTrue(SafeTeleportService.isUnsafeFloorName("COBBLESTONE_WALL"));
-        assertTrue(SafeTeleportService.isUnsafeFloorName("GLASS_PANE"));
-        assertTrue(SafeTeleportService.isUnsafeFloorName("WHITE_CARPET"));
-        assertTrue(SafeTeleportService.isUnsafeFloorName("IRON_BARS"));
-        assertTrue(SafeTeleportService.isUnsafeFloorName("SCAFFOLDING"));
-        assertFalse(SafeTeleportService.isUnsafeFloorName("STONE_SLAB"));
-        assertFalse(SafeTeleportService.isUnsafeFloorName("OAK_STAIRS"));
-        assertFalse(SafeTeleportService.isUnsafeFloorName("GLASS"));
-        assertFalse(SafeTeleportService.isUnsafeFloorName("STONE"));
+        assertTrue(SafeFloorProbe.isUnsafeFloorName("OAK_FENCE"));
+        assertTrue(SafeFloorProbe.isUnsafeFloorName("COBBLESTONE_WALL"));
+        assertTrue(SafeFloorProbe.isUnsafeFloorName("GLASS_PANE"));
+        assertTrue(SafeFloorProbe.isUnsafeFloorName("WHITE_CARPET"));
+        assertTrue(SafeFloorProbe.isUnsafeFloorName("IRON_BARS"));
+        assertTrue(SafeFloorProbe.isUnsafeFloorName("SCAFFOLDING"));
+        assertFalse(SafeFloorProbe.isUnsafeFloorName("STONE_SLAB"));
+        assertFalse(SafeFloorProbe.isUnsafeFloorName("OAK_STAIRS"));
+        assertFalse(SafeFloorProbe.isUnsafeFloorName("GLASS"));
+        assertFalse(SafeFloorProbe.isUnsafeFloorName("STONE"));
     }
 
     @Test
@@ -51,10 +54,55 @@ final class SafeTeleportServiceTest {
                     case "getUniqueId" -> id;
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
-        SessionRegistry sessions = SessionRegistry.forStandalone();
-        var stateKey = SafeTeleportService.registerStateKey(sessions, s -> {});
-        SafeTeleportService.markFallProtected(player, sessions, stateKey);
+        var state = new SafeTeleportService.TeleportState(id);
+        state.protectFall(player);
         assertEquals(0.0F, fall.get());
-        sessions.keys().unregister(stateKey);
+        assertTrue(state.landingUntilNanos.get() != null);
+    }
+
+    @Test
+    void warmupUsesOneFiveTickClockAndFinishesExactlyAtTheRequestedTick() {
+        var origin = new Location(null, 0, 0, 0);
+        for (int ticks = 1; ticks <= 201; ticks++) {
+            var wait = new SafeTeleportService.Warmup(origin, ticks);
+            int first = SafeTeleportService.Warmup.firstDelay(ticks);
+            assertTrue(first >= 1 && first <= 5);
+            assertEquals(0, wait.left % 5);
+            assertEquals(ticks, first + wait.left);
+        }
+    }
+
+    @Test
+    void failedTeleportRevokesOnlyItsOwnFallProtection() {
+        var state = new SafeTeleportService.TeleportState(UUID.randomUUID());
+        var next = new AtomicReference<CompletableFuture<Boolean>>();
+        Player player = (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "setFallDistance" -> null;
+                    case "teleportAsync" -> {
+                        if (next.get() == null) throw new IllegalStateException("dispatch rejected");
+                        yield next.get();
+                    }
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        var to = new Location(null, 1, 2, 3);
+        assertThrows(IllegalStateException.class, () -> state.teleport(player, to));
+        assertNull(state.landingUntilNanos.get());
+        next.set(CompletableFuture.completedFuture(false));
+        assertFalse(state.teleport(player, to).resultNow());
+        assertNull(state.landingUntilNanos.get());
+        next.set(CompletableFuture.failedFuture(new IllegalArgumentException()));
+        assertTrue(state.teleport(player, to).isCompletedExceptionally());
+        assertNull(state.landingUntilNanos.get());
+
+        var stale = new CompletableFuture<Boolean>();
+        next.set(stale);
+        var first = state.teleport(player, to);
+        next.set(CompletableFuture.completedFuture(true));
+        assertTrue(state.teleport(player, to).resultNow());
+        Long latest = state.landingUntilNanos.get();
+        stale.complete(false);
+        assertFalse(first.resultNow());
+        assertSame(latest, state.landingUntilNanos.get());
     }
 }

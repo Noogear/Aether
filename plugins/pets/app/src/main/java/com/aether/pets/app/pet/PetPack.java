@@ -49,7 +49,7 @@ public record PetPack(ConfigHandle<PetsConfig> config, ViewCatalog views,
         equipment.prepare(cfg.visual().interaction(), engine.items(), global.soundEnabled() ? global.soundVolumeScale() : 0);
         var patches = compileModels(owner, catalog, actions);
         var preview = new PetPreviewController(new PetPreviewController.Deps(engine.scenes(), engine.spatial(),
-                engine.loops(), actions, services.hud(), config::get, engine.sessions(), previewSlot), messages);
+                engine.loops(), actions, services.hud(), config::get, engine.sessions(), previewSlot, patches.babyPreviews()), messages);
         return new PetPack(config, views, catalog, patches, actions, preview, equipment);
     }
 

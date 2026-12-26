@@ -41,6 +41,14 @@ final class AetherSessionLifecycleTest {
             stale.set(key, "old");
             var active = registry.attachPlayer(replacement);
             active.set(key, "current");
+            var ingress = registry.requireCapability(SessionInternalAccess.class);
+            ingress.prebind(id, old, null, world.get());
+            assertFalse(stale.matches(old, null));
+            assertFalse(active.matches(old, null));
+            assertFalse(active.matches(replacement, new Object()));
+            assertTrue(active.matches(replacement, null));
+        registry.onWorldChanged(old, world.get());
+        assertSame(replacement, active.bukkitPlayer());
             registry.detachPlayer(old);
             assertSame(active, registry.find(id));
             stale.getAndSet(key, "late");
@@ -126,7 +134,7 @@ final class AetherSessionLifecycleTest {
                 }
             });
 
-            registry.requireCapability(SessionInternalAccess.class).bindChannel(playerId, player, null, worldA);
+            registry.requireCapability(SessionInternalAccess.class).prebind(playerId, player, null, worldA);
             assertTrue(events.isEmpty());
             AetherSession session = registry.attachPlayer(player);
             assertSame(session, registry.attachPlayer(player));

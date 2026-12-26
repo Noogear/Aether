@@ -287,4 +287,19 @@ final class AetherPetsPhase2Test {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                 () -> SpeciesTraitCatalog.applyProperties(wolf, EntityType.WOLF, Map.of("fox-type", "SNOW")));
     }
+
+    @Test
+    void babyPreviewRequestsShareTheCatalogBatchEvenWithoutAPetDefinition() {
+        var requests = new java.util.ArrayList<EntityStatePatch.CompileRequest>();
+        requests.add(EntityStatePatch.builder(EntityType.ALLAY).toRequest());
+        var empty = new PetTemplateLoader.PetCatalog(Map.of(), java.util.List.of(), 1L);
+        PetAppearanceCompiler.prepareCatalog(requests, empty, org.junit.jupiter.api.Assertions::fail);
+        var cow = requests.stream().filter(r -> r.entityType() == EntityType.COW).findFirst().orElseThrow();
+        assertEquals(true, cow.nbt().get("IsBaby"));
+        assertEquals(EntityType.ALLAY, requests.getFirst().entityType());
+        for (var type : EntityType.values()) {
+            long models = requests.stream().skip(1).filter(r -> r.entityType() == type).count();
+            assertEquals(EntityCapabilityTable.supportsBaby(type) ? 1L : 0L, models, type.name());
+        }
+    }
 }
