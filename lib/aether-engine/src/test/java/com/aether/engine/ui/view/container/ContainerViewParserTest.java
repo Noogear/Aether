@@ -490,14 +490,14 @@ final class ContainerViewParserTest {
         ViewCatalog shop = new ViewCatalog("aethershop");
         int[] calls = new int[2];
         pets.register("bag", bag, req -> { calls[0]++; return true; });
-        pets.register("detail", detail, req -> { calls[1]++; return true; }, "pets", AetherRegistry.DEFAULT_PRIORITY, List.of("info"));
+        pets.register("detail", ignored -> detail, req -> { calls[1]++; return true; }, "pets", AetherRegistry.DEFAULT_PRIORITY, List.of("info"));
         assertEquals(List.of(), pets.validateOpenTargets());
 
         Player alice = stubPlayer(Set.of("aetherpets.menu.bag"));
         assertTrue(pets.open(alice, "bag", null, Map.of()));
         assertFalse(pets.open(alice, "detail", null, Map.of()));
-        assertTrue(pets.open(alice, "info", null, Map.of(), p -> true));
-        assertFalse(shop.open(alice, "bag", null, Map.of(), p -> true));
+        assertTrue(pets.open(alice, "info", null, Map.of(), TextParams.EMPTY, p -> true));
+        assertFalse(shop.open(alice, "bag", null, Map.of(), TextParams.EMPTY, p -> true));
         assertEquals(1, calls[0]);
         assertEquals(1, calls[1]);
 

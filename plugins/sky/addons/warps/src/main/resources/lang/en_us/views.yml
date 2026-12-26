@@ -1,5 +1,5 @@
 waypoint-title: "Landmark name"
-waypoint-category: "Category"
+waypoint-category: "Category (blank for default)"
 waypoint-price: "Price (decimals or k/m/b)"
 waypoint-password: "New key (blank keeps, - removes)"
 waypoint-allow: "Allowed player names, comma separated"

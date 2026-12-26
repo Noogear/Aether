@@ -8,7 +8,8 @@ import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.FlightSpace;
 import com.aether.engine.text.CompiledRichText;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.api.PetUserData;
@@ -43,6 +44,7 @@ public class PetsBenchmark {
     private final ActionStateMachine.FrameOutput frame = new ActionStateMachine.FrameOutput();
     private final ActionMotion.MotionOutput motion = new ActionMotion.MotionOutput();
     private final org.joml.Vector3f scratch = new org.joml.Vector3f();
+    private final ResourceScope scope = new ResourceScope(ex -> { throw new AssertionError(ex); });
     private final PlaceholderService service = new PlaceholderService();
     private final CompiledRichText label = CompiledRichText.compile("%aetherpets_pet_id%");
     private final String[] values = new String[label.placeholderCount()];
@@ -70,8 +72,8 @@ public class PetsBenchmark {
                         new PetUserData.Equipment("test", false, "diamond_helmet")));
         var src = new AetherPetsPhase4Test.StubPlaceholderSource(id, data, Map.of(def.id(), def),
                 AetherPetsPhase4Test.fakeActivePet(id, def, "idle"));
-        var lang = MessageCatalog.builder("bench", Files.createTempDirectory("pets-bench").resolve("zh_CN.yml"))
-                .defaultResource(() -> AetherPetsPlugin.class.getResourceAsStream("/lang/zh_CN.yml")).build();
+        var lang = new MessageBundle("pets", Files.createTempDirectory("pets-bench"),
+                path -> AetherPetsPlugin.class.getResourceAsStream("/" + path), scope);
         service.registerNamespace(new PetPlaceholders(src, service, lang).buildNamespace());
         labelSample();
         if (!def.id().equals(values[0]) || labelSample()) throw new IllegalStateException("Unexpected label " + values[0]);
@@ -97,7 +99,10 @@ public class PetsBenchmark {
     }
 
     @TearDown
-    public void close() { service.close(); }
+    public void close() {
+        service.close();
+        scope.close();
+    }
 
     @Benchmark public double hover() { return step(0); }
     @Benchmark public double moving() { return step((ticks & 128) == 0 ? 1.8 : -1.8); }

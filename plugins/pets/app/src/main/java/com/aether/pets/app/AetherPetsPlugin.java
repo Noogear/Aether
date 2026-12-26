@@ -16,7 +16,7 @@ import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.PlayerSpatialService;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuRefreshBus;
@@ -39,13 +39,10 @@ import com.aether.pets.app.headless.PetPlayerCommands;
 import com.aether.pets.app.pet.PetManagerImpl;
 import com.aether.pets.app.pet.PetPack;
 import com.aether.pets.app.storage.PetDatabaseCodec;
-import net.kyori.adventure.key.Key;
 import org.bukkit.Bukkit;
-import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -83,7 +80,8 @@ public final class AetherPetsPlugin extends AetherPlugin {
             var config = configuration();
             activeConfig.set(config);
             var store = startUserStore(ctx, config);
-            manager = ctx.scope().own(new PetManagerImpl(AetherPetsPlugin.this, store, resolveServices(ctx)));
+            var messages = new MessageBundle("pets", AetherPetsPlugin.this, ctx);
+            manager = ctx.scope().own(new PetManagerImpl(AetherPetsPlugin.this, store, resolveServices(ctx), messages));
             menus = new PetMenuCoordinator(manager, ctx.find(ViewNavHub.class));
             publish(container().activeRevisionScope(), prepare(config), false);
             wireHeadless(ctx);
@@ -92,6 +90,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
             ctx.registerReloadable(new com.aether.core.kernel.Reloadable() {
                 @Override public String reloadName() { return "pets"; }
                 @Override public com.aether.core.kernel.StageId stage() { return com.aether.core.kernel.StageId.DOMAIN_CONTENT; }
+                @Override public java.util.Set<com.aether.core.kernel.StageId> dependsOn() { return java.util.Set.of(com.aether.core.kernel.StageId.LOCALE); }
 
                 @Override public Prepared prepareReload(ResourceScope nextScope) {
                     var next = configuration();
@@ -126,12 +125,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
 
         private PetPack prepare(ConfigHandle<PetsConfig> config) {
             long revision = revisions.incrementAndGet();
-            boolean english = "en_US".equalsIgnoreCase(config.get().locale());
-            String resource = english ? "lang/en_US.yml" : "lang/zh_CN.yml";
-            var messages = MessageCatalog.builder("pets-lang", getDataPath().resolve(resource))
-                    .defaultResource(() -> getResource(resource))
-                    .syncMode(YamlSync.SyncMode.MERGE_MISSING).build();
-            return manager.prepare(config, messages, menus.prepare(getDataPath(), config.get()), revision);
+            return manager.prepare(config, menus.prepare(getDataPath(), config.get()), revision);
         }
 
         private void publish(ResourceScope targetScope, PetPack pack, boolean reload) {
@@ -139,11 +133,8 @@ public final class AetherPetsPlugin extends AetherPlugin {
                 throw new IllegalStateException("Pet revision expired");
             }
             var cfg = pack.config().get();
-            Locale locale = "en_US".equalsIgnoreCase(cfg.locale()) ? Locale.US : Locale.SIMPLIFIED_CHINESE;
             long period = cfg.runtime().performance().autoSaveIntervalMs();
             if (period > 0) targetScope.own(manager.userStore().enableAutoFlush(scheduler(), period));
-            pack.messages().registerGlobalTranslations(Key.key("aether", "pets/" + pack.catalog().revision()),
-                    "aether.pets", locale, targetScope);
             bind(pack, reload);
         }
 

@@ -1,5 +1,5 @@
 waypoint-title: "地标名"
-waypoint-category: "分类"
+waypoint-category: "分类（留空使用默认分类）"
 waypoint-price: "价格（支持小数或 k/m/b）"
 waypoint-password: "新口令（留空保留，- 清除）"
 waypoint-allow: "白名单（玩家名，逗号分隔）"

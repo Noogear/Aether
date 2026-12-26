@@ -1,6 +1,7 @@
 package com.aether.engine.text;
 
 import com.aether.core.config.YamlLoader;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.YamlItemParser;
 import com.aether.engine.ui.view.container.ContainerTemplate;
@@ -11,10 +12,8 @@ import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
-import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -24,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -104,7 +104,7 @@ final class CompiledRichTextTest {
     }
 
     @Test
-    void messageCatalogContainerTemplateAndItemSpecDeduplicatePerFrame(@TempDir Path tempDir) {
+    void compiledListsContainerTemplateAndItemSpecDeduplicatePerFrame() {
         Player alice = stubPlayer("Alice");
         AtomicInteger extCalls = new AtomicInteger();
 
@@ -119,18 +119,11 @@ final class CompiledRichTextTest {
                 @Override public @Nullable String resolve(@Nullable OfflinePlayer p, String n, String params) { return null; }
             });
 
-            // 1. MessageCatalog multi-line list deduplicates repeated %ext_rank% across all lines + bakes <prefix>
-            String langYaml = """
-                    prefix: "<gold>[Aether]</gold> "
-                    profile:
-                      - "<prefix>Line 1: %ext_rank%"
-                      - "<gray>Line 2: %ext_rank%"
-                      - "<green>Line 3: %ext_rank%"
-                    """;
-            MessageCatalog catalog = MessageCatalog.builder("test", tempDir.resolve("msg.yml"))
-                    .defaultResource(() -> new ByteArrayInputStream(langYaml.getBytes(StandardCharsets.UTF_8)))
-                    .build();
-            List<Component> lines = catalog.renderList("profile", service, alice, alice);
+            var prefix = TextTags.of("prefix", Component.text("[Aether] "));
+            var profile = List.of(CompiledRichText.compile("<prefix>Line 1: %ext_rank%", prefix),
+                    CompiledRichText.compile("<gray>Line 2: %ext_rank%"),
+                    CompiledRichText.compile("<green>Line 3: %ext_rank%"));
+            List<Component> lines = CompiledRichText.renderLines(profile, service, alice, alice, null);
             assertEquals(3, lines.size());
             assertEquals("[Aether] Line 1: EmeraldRank", PlainTextComponentSerializer.plainText().serialize(lines.get(0)));
             assertEquals(1, extCalls.get());
@@ -219,12 +212,36 @@ final class CompiledRichTextTest {
         for (Component child : root.children()) assertNoClickEvents(child);
     }
 
+    @Test
+    void translatedItemComponentsNeverLeakBetweenViewers(@TempDir Path dir) {
+        try (var scope = new ResourceScope(error -> { throw new AssertionError(error); })) {
+            new MessageBundle("itemtest", dir, path -> new ByteArrayInputStream(
+                    (path.contains("en_us") ? "next: 'Next'" : "next: '下一页'").getBytes(StandardCharsets.UTF_8)), scope);
+            var text = ItemSpec.TextPart.compile("<green><lang:aether.itemtest.next></green>", null,
+                    List.of("→ <lang:aether.itemtest.next>"));
+            assertTrue(text.isDynamic());
+            assertTrue(ItemSpec.TextPart.compile(null, "<lang:aether.itemtest.next>", List.of()).isDynamic());
+            assertFalse(ItemSpec.TextPart.compile("Title", null, List.of("Lore")).isDynamic());
+            var english = stubPlayer("English");
+            var chinese = stubPlayer("Chinese");
+            assertEquals("Next", SafeMiniMessage.plainText(text.resolveName(null, english, null)));
+            assertEquals("下一页", SafeMiniMessage.plainText(text.resolveName(null, chinese, null)));
+            assertEquals("→ 下一页", SafeMiniMessage.plainText(text.resolveLore(null, chinese, null).getFirst()));
+            assertEquals("→ Next", SafeMiniMessage.plainText(text.resolveLore(null, english, null).getFirst()));
+            var dynamic = ItemSpec.TextPart.compile("<label>", null, List.of("<label>"));
+            var label = TextTags.of("label", Component.translatable("aether.itemtest.next"));
+            assertEquals("Next", SafeMiniMessage.plainText(dynamic.resolveName(null, english, null, label)));
+            assertEquals("下一页", SafeMiniMessage.plainText(dynamic.resolveLore(null, chinese, null, label).getFirst()));
+        }
+    }
+
     private static Player stubPlayer(String name) {
         UUID uid = UUID.randomUUID();
         return (Player) java.lang.reflect.Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
                 (p, m, a) -> switch (m.getName()) {
                     case "getUniqueId" -> uid;
                     case "getName" -> name;
+                    case "locale" -> name.equals("Chinese") ? Locale.CHINA : Locale.US;
                     case "equals" -> p == a[0];
                     case "hashCode" -> uid.hashCode();
                     default -> throw new UnsupportedOperationException(m.getName());

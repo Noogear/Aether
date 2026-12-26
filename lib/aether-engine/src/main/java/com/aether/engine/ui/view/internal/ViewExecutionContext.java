@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view.internal;
 
+import com.aether.engine.ui.view.core.ViewServices;
 import com.aether.core.execution.CompiledText;
 import com.aether.core.execution.ContextKey;
 import com.aether.core.execution.ContextSchema;
@@ -24,7 +25,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.function.Predicate;
 
 /**
  * Engine-internal single-slot {@link ContextSchema} and {@link ExecutionContext} factory exposing
@@ -182,12 +182,14 @@ public final class ViewExecutionContext {
     public static ExecutionContext create(
             Snapshot view, @Nullable String defaultSourceId, @Nullable SlotSnapshot slot,
             @Nullable Entry entry, @Nullable MenuClick click,
-            @Nullable PlaceholderService placeholders,
-            @Nullable Predicate<String> permissionChecker
+            ViewServices services
     ) {
         TextParams itemParams = (entry != null && entry.prototype() != null)
                 ? ItemSpec.itemParams(entry.prototype(), entry.customId()) : null;
-        TextParams entryParams = entry != null ? entry.params() : null;
+        var placeholders = services.placeholders();
+        var permissionChecker = services.permissionChecker();
+        TextParams entryParams = entry == null ? null : entry.params();
+        if (services.params() != TextParams.EMPTY) entryParams = TextParams.layered(entryParams, services.params());
         ExecutionContext ctx = ExecutionContext.create(SCHEMA);
         ctx.set(HOLDER_KEY, new ViewStateHolder(view, defaultSourceId, slot, itemParams, entryParams, click));
         if (entryParams != null) ctx.withFallbackParams(entryParams::string);

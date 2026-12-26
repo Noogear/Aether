@@ -1,6 +1,6 @@
 package com.aether.pets.app.headless;
 
-import com.aether.engine.text.MessageCatalog;
+import net.kyori.adventure.text.Component;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.pets.api.ActivePet;
@@ -29,10 +29,10 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Shared Brigadier argument helpers, silent-flag message routing, mode/toggle parsing,
+ * Shared Brigadier argument helpers, command results, mode/toggle parsing,
  * nickname validation, and contextual tab-completion providers for {@code AetherPets}.
  */
-public final class PetCommandSupport {
+public record PetCommandSupport(PetManagerImpl manager, PetMenuCoordinator menus, PetEquipmentActions equipActions) {
 
     public static final String PERM_ADMIN = "aetherpets.admin";
     public static final String PERM_RENAME = "aetherpets.rename";
@@ -48,47 +48,23 @@ public final class PetCommandSupport {
     );
     private static final List<String> SPAWNABLE_ENTITIES = buildSpawnableEntities();
 
-    private final PetManagerImpl manager;
-    private final PetMenuCoordinator menus;
-    private final PetEquipmentActions equipActions;
-
-    public PetCommandSupport(
-            PetManagerImpl manager,
-            PetMenuCoordinator menus, PetEquipmentActions equipActions
-    ) {
-        this.manager = manager;
-        this.menus = menus;
-        this.equipActions = equipActions;
-    }
-
-    PetManagerImpl manager() { return manager; }
-    MessageCatalog messages() { return manager.messages(); }
-    PetMenuCoordinator menus() { return menus; }
-    PetEquipmentActions equipActions() { return equipActions; }
-
-    void send(CommandSender sender, boolean silent, String key, TagResolver... tags) {
-        if (!silent) {
-            feedback(manager, sender, () -> manager.messages().send(sender, key, tags));
-        }
-    }
-
     void result(CommandSender sender, boolean silent, boolean ok, String key, TagResolver... tags) {
-        if (ok) send(sender, silent, key, tags);
-        else send(sender, silent, "common.operation-failed");
+        if (ok) manager.send(sender, silent, key, tags);
+        else manager.send(sender, silent, "common.operation-failed");
     }
 
     @Nullable Player requirePlayer(CommandSender sender, boolean silent) {
         if (sender instanceof Player player) {
             return player;
         }
-        send(sender, silent, "common.player-only");
+        manager.send(sender, silent, "common.player-only");
         return null;
     }
 
     @Nullable Player findOnlineTarget(CommandSender sender, String name, boolean silent) {
         Player target = Bukkit.getPlayerExact(name);
         if (target == null) {
-            send(sender, silent, "common.invalid-player", TextTags.of("player", name));
+            manager.send(sender, silent, "common.invalid-player", TextTags.of("player", name));
         }
         return target;
     }
@@ -96,19 +72,19 @@ public final class PetCommandSupport {
     boolean applyRename(CommandSender feedback, Player target, String rawName, boolean adminBypass, boolean silent) {
         if ("clear".equalsIgnoreCase(rawName.trim())) {
             manager.setNickname(target, null);
-            send(feedback, silent, "pet.rename-cleared");
+            manager.send(feedback, silent, "pet.rename-cleared");
             return true;
         }
         var nickCfg = manager.configHandle().get().core().nickname();
         if (!adminBypass && rawName.indexOf('<') >= 0
                 && (!nickCfg.allowMiniMessage() || !target.hasPermission("aetherpets.rename.color"))) {
-            send(feedback, silent, "common.no-permission");
+            manager.send(feedback, silent, "common.no-permission");
             return false;
         }
         if (!adminBypass && nickCfg.cooldownSeconds() > 0) {
             long remMs = manager.cooldowns().remainingMillis(target.getUniqueId(), RENAME_COOLDOWN_KEY);
             if (remMs > 0L) {
-                send(feedback, silent, "pet.rename-cooldown", TextTags.of("seconds", Long.toString((remMs + 999L) / 1_000L)));
+                manager.send(feedback, silent, "pet.rename-cooldown", TextTags.of("seconds", Long.toString((remMs + 999L) / 1_000L)));
                 return false;
             }
         }
@@ -123,7 +99,7 @@ public final class PetCommandSupport {
             }
         }
         manager.setNickname(target, rawName.trim());
-        send(feedback, silent, "pet.renamed", TextTags.of("nickname", rawName.trim()));
+        manager.send(feedback, silent, "pet.renamed", TextTags.of("nickname", rawName.trim()));
         return true;
     }
 
@@ -131,13 +107,13 @@ public final class PetCommandSupport {
             CommandSender sender, boolean silent, String reason, int min, int max
     ) {
         if ("VISIBLE_TOO_SHORT".equals(reason)) {
-            send(sender, silent, "pet.rename-too-short", TextTags.of("min", Integer.toString(min)));
+            manager.send(sender, silent, "pet.rename-too-short", TextTags.of("min", Integer.toString(min)));
         } else if ("VISIBLE_TOO_LONG".equals(reason) || "RAW_TOO_LONG".equals(reason)) {
-            send(sender, silent, "pet.rename-too-long", TextTags.of("max", Integer.toString(max)));
+            manager.send(sender, silent, "pet.rename-too-long", TextTags.of("max", Integer.toString(max)));
         } else if ("BLOCKED_WORD".equals(reason)) {
-            send(sender, silent, "pet.rename-blocked-word");
+            manager.send(sender, silent, "pet.rename-blocked-word");
         } else {
-            send(sender, silent, "pet.rename-invalid-chars");
+            manager.send(sender, silent, "pet.rename-invalid-chars");
         }
     }
 
@@ -146,10 +122,6 @@ public final class PetCommandSupport {
             return current.cycle();
         }
         return PetMode.parse(raw);
-    }
-
-    String localizedMode(PetMode mode) {
-        return manager.messages().plain("mode." + mode.id());
     }
 
     private static final Map<String, Boolean> TOGGLE_TOKENS = Map.ofEntries(
@@ -176,7 +148,7 @@ public final class PetCommandSupport {
     @Nullable PetUserData requireOnlineUser(CommandSender sender, Player target, boolean silent) {
         PetUserData data = manager.userStore().getOnline(target.getUniqueId());
         if (data == null) {
-            send(sender, silent, "common.operation-failed");
+            manager.send(sender, silent, "common.operation-failed");
         }
         return data;
     }
@@ -299,21 +271,21 @@ public final class PetCommandSupport {
         }
         var spec = PetCommandSupport.parseEntitySpec(entityRaw);
         if (spec == null || !spec.type().isSpawnable()) {
-            send(p, silent, "action.test-unsupported", TextTags.of("entity", entityRaw));
+            manager.send(p, silent, "action.test-unsupported", TextTags.of("entity", entityRaw));
             return 0;
         }
-        int count = manager().previewController().startPreview(p, spec.type(), spec.baby(), actionOrAll);
+        int count = manager.previewController().startPreview(p, spec.type(), spec.baby(), actionOrAll);
         if (count == 0) {
-            send(p, silent, "action.not-found", TextTags.of("action", actionOrAll));
+            manager.send(p, silent, "action.not-found", TextTags.of("action", actionOrAll));
             return 0;
         }
         if ("all".equalsIgnoreCase(actionOrAll) || "special".equalsIgnoreCase(actionOrAll)) {
-            send(p, silent, "action.test-showcase",
-                    TextTags.of("entity", spec.type().name(), "count", Integer.toString(count)));
+            manager.send(p, silent, "action.test-showcase",
+                    TextTags.of("entity", Component.translatable(spec.type().translationKey()), "count", Integer.toString(count)));
         } else {
-            String cmd = manager().configHandle().get().core().commands().primary();
-            send(p, silent, "action.test-started",
-                    TextTags.of("entity", spec.type().name(), "action", actionOrAll, "command", cmd));
+            String cmd = manager.configHandle().get().core().commands().primary();
+            manager.send(p, silent, "action.test-started",
+                    TextTags.of("entity", Component.translatable(spec.type().translationKey()), "action", actionOrAll, "command", cmd));
         }
         return 1;
     }
@@ -322,19 +294,10 @@ public final class PetCommandSupport {
         sender.sendMessage(manager.diagnostics());
         manager.sampleDiagnostics().thenAccept(sample -> {
             if (sample.isEmpty()) return;
-            feedback(manager, sender, () -> sample.forEach((pet, state) ->
-                    messages().send(sender, "info.line", TextTags.of("key", pet.ownerUuid() + "/" + pet.definition().id(),
+            manager.plugin().scheduler().replies(sender).execute(() -> sample.forEach((pet, state) ->
+                    manager.messages().send(sender, "info.line", TextTags.of("key", pet.ownerUuid() + "/" + pet.definition().id(),
                             "value", state.display() + " " + state.navigation() + " viewers=" + state.observers().size()))));
         });
-    }
-
-    static void feedback(PetManagerImpl manager, CommandSender sender, Runnable task) {
-        var scheduler = manager.plugin().scheduler();
-        if (sender instanceof org.bukkit.entity.Entity entity) scheduler.runOnEntity(entity, task, null);
-        else if (sender instanceof org.bukkit.command.BlockCommandSender command) {
-            var block = command.getBlock();
-            scheduler.runAtBlock(block.getWorld(), block.getX(), block.getZ(), task);
-        } else scheduler.runGlobal(task);
     }
 
     @Nullable ActivePet actionTarget(Player player) {
@@ -346,7 +309,7 @@ public final class PetCommandSupport {
     int onTarget(CommandSender sender, String name, boolean silent, java.util.function.Consumer<Player> operation) {
         var target = findOnlineTarget(sender, name, silent);
         if (target == null) return 0;
-        Runnable failed = () -> send(sender, silent, "common.operation-failed");
+        Runnable failed = () -> manager.send(sender, silent, "common.operation-failed");
         manager.plugin().scheduler().runOnEntity(target, () -> {
             if (manager.closed() || !target.isOnline() || manager.userStore().getOnline(target.getUniqueId()) == null) {
                 failed.run();

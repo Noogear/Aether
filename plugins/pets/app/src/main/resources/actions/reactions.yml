@@ -8,7 +8,6 @@
 actions:
   react_rest:
     category: REACTION
-    description: '响应主人潜行/骑乘：进入休息/坐下姿态'
     duration: 0
     suppress-bobbing: true
     timeline:
@@ -22,7 +21,6 @@ actions:
 
   react_sleep:
     category: REACTION
-    description: '响应主人入睡：同步小憩/躺卧/倒挂'
     duration: 0
     suppress-bobbing: true
     timeline:
@@ -39,7 +37,6 @@ actions:
 
   react_sprint:
     category: REACTION
-    description: '响应主人疾跑：轻盈前倾贴地伴跑'
     duration: 0
     repeat:
       - every: 10
@@ -52,7 +49,6 @@ actions:
 
   react_boost:
     category: REACTION
-    description: '响应主人滑翔/游泳：流线加速追随'
     duration: 0
     repeat:
       - every: 5
@@ -64,7 +60,6 @@ actions:
 
   react_boost_elytra:
     category: REACTION
-    description: '响应主人滑翔：人形宠物展开鞘翅滑行'
     duration: 0
     timeline:
       0:
@@ -80,7 +75,6 @@ actions:
   react_alarm:
     category: REACTION
     priority: 25
-    description: '响应主人受伤：受惊跳跃高举警戒'
     duration: 24
     timeline:
       0:
@@ -101,7 +95,6 @@ actions:
 
   react_strike:
     category: REACTION
-    description: '响应主人战斗攻击：协同前冲挥击'
     duration: 16
     timeline:
       0:
@@ -118,7 +111,6 @@ actions:
 
   react_beg:
     category: REACTION
-    description: '响应主人进食：撒娇仰首乞食回应'
     duration: 30
     timeline:
       0:
@@ -134,7 +126,6 @@ actions:
 
   react_beg_wolf:
     category: REACTION
-    description: '小狼独占歪头乞食姿态'
     duration: 36
     timeline:
       0:
@@ -147,7 +138,6 @@ actions:
 
   react_nod:
     category: REACTION
-    description: '响应主人点头：同步点头音符赞同'
     duration: 20
     timeline:
       0:
@@ -162,7 +152,6 @@ actions:
 
   react_shake:
     category: REACTION
-    description: '响应主人摇头：摇摆叹气否定'
     duration: 20
     timeline:
       0:
@@ -176,7 +165,6 @@ actions:
 
   react_hop:
     category: REACTION
-    description: '响应主人跳跃：同步轻盈欢跳'
     duration: 14
     motion:
       - type: hop

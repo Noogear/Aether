@@ -6,7 +6,6 @@ import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.execution.ActionProgram;
-import com.aether.core.registry.AetherRegistry;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistryKey;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
@@ -29,8 +28,6 @@ import com.aether.engine.ui.view.dialog.DialogElements.InputRule;
 import com.aether.engine.ui.view.dialog.DialogElements.RefKind;
 import com.aether.engine.ui.view.dialog.DialogElements.ServerActions;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -48,7 +45,6 @@ import java.util.Set;
 @ThreadSafe
 public final class DialogTemplate implements ViewTemplate {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(DialogTemplate.class);
 
     public static final String MODE = "dialog";
     public static final RegistryKey<YamlCodec<? extends BodyDisplay>> BODY_CODEC_KEY =
@@ -240,7 +236,7 @@ public final class DialogTemplate implements ViewTemplate {
         for (Page page : layouts.values()) {
             for (DialogRef ref : page.dialogs()) {
                 if (ref.kind() != RefKind.DIALOG) continue;
-                DialogTemplate target = catalog.templateAs(ref.id(), DialogTemplate.class);
+                DialogTemplate target = catalog.templateAs(ref.id(), null, DialogTemplate.class);
                 if (target == null) {
                     warnings.add("Dialog '" + viewId + "' references unknown dialog '" + ref.id() + "' in catalog '" + catalog.namespace() + "'");
                 } else if (target.defaultPage().resolvedKind() == Kind.DIALOG_LIST) {
@@ -250,29 +246,13 @@ public final class DialogTemplate implements ViewTemplate {
         }
     }
 
-    @Nullable DialogView buildStaticView(
-            ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
-            @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
-    ) {
-        String layout = req.layoutId();
-        if (layout != null && !layout.isEmpty() && !hasLayout(layout)) {
-            LOGGER.warn("Ignoring open for dialog '{}': unknown layout '{}'", req.qualifiedId(), layout);
-            return null;
-        }
-        DialogView b = DialogView.of(this).catalog(req.catalog()).menuId(req.qualifiedId())
-                .frozenArgs(req.args()).permissionChecker(req.permissionChecker()).markPermissionVerified()
-                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
-        if (layout != null && !layout.isEmpty()) b.initialLayoutTrusted(layout);
-        return b;
-    }
-
     @Override
     public boolean openStatic(
             ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
     ) {
-        DialogView b = buildStaticView(req, scheduler, placeholders, items, navHub);
-        return b != null && b.open(req.viewer()) != null;
+        return DialogView.from(req).scheduler(scheduler).placeholders(placeholders)
+                .items(items).navHub(navHub).open(req.viewer()) != null;
     }
 
     private static void collectFromButton(ButtonRule rule, List<UiAction.OpenView> out) {

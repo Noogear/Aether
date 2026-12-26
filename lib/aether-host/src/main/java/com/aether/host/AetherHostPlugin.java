@@ -1,5 +1,6 @@
 package com.aether.host;
 
+import com.aether.engine.text.MessageBundle;
 import com.aether.compat.binder.CompatContext;
 import com.aether.compat.bootstrap.CompatBootstrap;
 import com.aether.core.db.SharedDatabaseRegistry;
@@ -94,7 +95,8 @@ public final class AetherHostPlugin extends AetherPlugin {
             );
             registerGameplayServices(ctx, io, engine);
             registerExternalHooks(ctx);
-            AetherHostCommands.register(AetherHostPlugin.this, loops, CompatBootstrap::formatStatusSummary);
+            new AetherHostCommands(AetherHostPlugin.this, new MessageBundle("host", AetherHostPlugin.this, ctx))
+                    .register(loops, CompatBootstrap::formatStatusSummary);
             getSLF4JLogger().info(
                     "AetherLib {} online (engine shards={}, registries={}, hooks={})",
                     getPluginMeta().getVersion(),

@@ -26,20 +26,17 @@ public final class SkyMaps {
     private final AetherPlugin plugin;
     private final SkyService sky;
     private final Supplier<SkyConfig.Integrations> cfgSupplier;
-    private final java.util.function.BiFunction<String, Object[], String> localizer;
     private final Supplier<List<SkyService.MapPoi>> poiSupplier;
     private final @Nullable WebMapService hook;
     private volatile java.util.Set<String> lastPoiIds = java.util.Set.of();
 
     public SkyMaps(
             AetherPlugin plugin, SkyService sky, Supplier<SkyConfig.Integrations> cfgSupplier,
-            java.util.function.BiFunction<String, Object[], String> localizer,
             Supplier<List<SkyService.MapPoi>> poiSupplier
     ) {
         this.plugin = plugin;
         this.sky = sky;
         this.cfgSupplier = cfgSupplier;
-        this.localizer = localizer;
         this.poiSupplier = poiSupplier;
         this.hook = AetherServiceHub.find(WebMapService.class);
     }
@@ -57,8 +54,8 @@ public final class SkyMaps {
         SkyConfig.Integrations c = cfg();
         List<Island> snapshot = List.copyOf(sky.islands());
         plugin.scheduler().runAsync(() -> {
-            String layerLabel = text("addons.map-label");
-            String poiLabel = text("addons.poi-layer");
+            String layerLabel = sky.text(null, "addons.map-label");
+            String poiLabel = sky.text(null, "addons.poi-layer");
             for (World world : sky.worlds()) {
                 hook.defineMarkerSet(world.getUID(), new MapMarkerSetSpec(c.mapLayerId(), layerLabel, true, false, 0));
                 if (c.showWarps()) {
@@ -103,7 +100,7 @@ public final class SkyMaps {
         String ownerName = resolveOwnerName(island.owner());
         var growth = AetherServiceHub.find(IslandGrowthService.class);
         long level = growth == null ? 0L : growth.rank(island.id()).level();
-        String detail = text("addons.map-detail", ownerName, level);
+        String detail = sky.text(null, "addons.map-detail", ownerName, level);
         MapColor stroke = parseHex(c.mapStroke(), 0.85F);
         MapColor fill = parseHex(c.mapFill(), (float) c.mapOpacity());
         var style = new MapMarkerSpec.ShapeStyle(stroke, fill, 2, false);
@@ -124,10 +121,6 @@ public final class SkyMaps {
     }
 
     private static String poiLayerId(SkyConfig.Integrations c) { return c.mapLayerId() + "-warps"; }
-
-    private String text(String key, Object... args) {
-        return localizer.apply(key, args);
-    }
 
     private static MapColor parseHex(String hex, float alpha) {
         String clean = hex.startsWith("#") ? hex.substring(1) : hex;

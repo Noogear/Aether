@@ -104,6 +104,6 @@ final class PetVisibilityPolicyTest {
                 new PetsRuntimeConfig.HeadMountConfig(oldHead.scaleMultiplier(), hideFromOwner),
                 oldRun.performance()
         );
-        return new PetsConfig(base.locale(), base.database(), nextCore, nextRun, base.visual());
+        return new PetsConfig(base.database(), nextCore, nextRun, base.visual());
     }
 }

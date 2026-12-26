@@ -21,7 +21,6 @@
 actions:
   custom_star_vortex:
     category: EMOTE
-    description: '双叶玫瑰线星芒漩涡（数学表达式示例动作）'
     duration: 48
     timeline:
       0:

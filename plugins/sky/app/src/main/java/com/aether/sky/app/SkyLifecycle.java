@@ -63,7 +63,7 @@ final class SkyLifecycle {
     }
 
     private void hudProgress(Player player, String key) {
-        hud.setActionBar(player.getUniqueId(), PROGRESS_HUD, 70, sky.message(player, key), 10_000L);
+        hud.setActionBar(player.getUniqueId(), PROGRESS_HUD, 70, sky.message(key), 10_000L);
     }
 
     private CompletableFuture<IslandData> activate(IslandData before, Blueprint blueprint, Kind kind, SqlSession.SqlVoidWork delivered) {
@@ -99,12 +99,12 @@ final class SkyLifecycle {
     private void created(Player player, IslandData data) {
         home(player, data, "main", false).thenAccept(ok -> {
             if (!ok) {
-                player.sendMessage(sky.commands.link(player, sky.text(player, "retry"), "go", ""));
+                player.sendMessage(sky.commands.link(player, sky.message("retry"), "go", ""));
                 return;
             }
-            Component links = sky.commands.link(player, sky.text(player, "home"), "go", "")
-                    .append(sky.commands.link(player, sky.text(player, "invite-more"), "invite", ""))
-                    .append(sky.commands.link(player, sky.text(player, "manage"), "menu", ""));
+            Component links = sky.commands.link(player, sky.message("home"), "go", "")
+                    .append(sky.commands.link(player, sky.message("invite-more"), "invite", ""))
+                    .append(sky.commands.link(player, sky.message("manage"), "menu", ""));
             player.sendMessage(links);
         }).exceptionally(ex -> sky.commands.failure(player, ex));
     }

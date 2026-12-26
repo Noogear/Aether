@@ -1,5 +1,7 @@
 package com.aether.pets.app.appearance;
 
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.Component;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.WeightedPool;
 import com.aether.core.config.YamlCodec;
@@ -10,7 +12,6 @@ import com.aether.core.config.YamlSection;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.YamlItemParser;
 import com.aether.engine.skin.SkinSource;
-import com.aether.engine.text.SafeMiniMessage;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetService;
 import com.aether.pets.app.config.PetsConfig;
@@ -166,7 +167,9 @@ public final class PetTemplateLoader {
             Function<String, PetService.AppearanceFactory> factories
     ) {
         YamlFieldReader r = node.reader(diag);
-        String displayName = r.opt("display-name", YamlCodec.STRING, id);
+        String customName = r.opt("display-name", YamlCodec.STRING, "");
+        Component displayName = customName.isBlank() ? Component.translatable("aether.pets.names." + id).fallback(id)
+                : MiniMessage.miniMessage().deserialize(customName);
         String permission = r.opt("permission", YamlCodec.STRING, "aetherpets.pet." + id.toLowerCase(Locale.ROOT));
         YamlNode.Mapping appMap = r.optMapping("appearance");
         if (appMap == null) {
@@ -186,7 +189,7 @@ public final class PetTemplateLoader {
                 r.optMapping("interaction"), r.optMapping("actions"), config, diag
         );
         PetDefinition def = new PetDefinition(
-                id, displayName, plainName(displayName), permission,
+                id, displayName, permission,
                 app.spec,
                 new PetDefinition.VisualSpec(app.scale, move.heightOffset(), move.sx(), move.sy(), move.sz(), tagOffset),
                 behavior, move.override()
@@ -379,10 +382,6 @@ public final class PetTemplateLoader {
                 r.opt("arms", YamlCodec.BOOL, true),
                 r.optNullable("marker", YamlCodec.BOOL)
         );
-    }
-
-    private static String plainName(String name) {
-        return SafeMiniMessage.plainText(SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, name));
     }
 
     private static Display.Billboard parseBillboard(@Nullable Object raw, YamlNode.Mapping appNode, ConfigDiagnostics diag) {

@@ -255,10 +255,10 @@ final class PermissionScope {
     String origin(SkyRuntime sky, Player p, Result result) {
         String tpl = result.domain() == FlagDomain.ISLAND ? "" : worldLayers.templateName();
         String src = sky.text(p, "access.from-" + result.source(), tpl);
-        return result.parent().isEmpty() ? src : sky.text(p, "access.parent", sky.flagLabel(p, result.parent()), src);
+        return result.parent().isEmpty() ? src : sky.text(p, "access.parent", sky.labels.flagLabel(p, result.parent()), src);
     }
 
     String title(SkyRuntime sky, Player p) {
-        return member == null ? sky.roleName(p, target) : sky.team.playerName(member);
+        return member == null ? sky.labels.roleName(p, target) : sky.team.playerName(member);
     }
 }

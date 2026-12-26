@@ -12,17 +12,15 @@ import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.engine.text.MessageBundle;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.player.PlayerDataStore;
-import net.kyori.adventure.key.Key;
 import org.bukkit.entity.Player;
 
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Declarative entry point for {@code AetherEconomy}.
@@ -55,14 +53,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                     .build();
             ctx.registerReloadable(config);
 
-            MessageCatalog messages = MessageCatalog.builder("economy-lang", dataDir.resolve("lang/zh_CN.yml"))
-                    .defaultResource(() -> getResource("lang/zh_CN.yml"))
-                    .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                    .build();
-            messages.registerGlobalTranslations(
-                    Key.key("aether", "economy"), "aether.economy", Locale.SIMPLIFIED_CHINESE, ctx.scope()
-            );
-            ctx.registerReloadable(messages);
+            var messages = new MessageBundle("economy", AetherEconomyPlugin.this, ctx);
 
             DatabaseConfig dbConfig = config.get().database();
             BackgroundIoExecutor lane = createIoBulkhead("economy-db", Math.max(4, dbConfig.readPoolSize() + 2));
@@ -100,7 +91,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         private void registerCommands(
                 ConfigHandle<EconomyConfig> config,
                 MemoryBackedLedger activeLedger,
-                MessageCatalog messages, BackgroundIoExecutor lane
+                MessageBundle messages, BackgroundIoExecutor lane
         ) {
             EconomyCommandSupport cmdSupport = new EconomyCommandSupport(
                     AetherEconomyPlugin.this, activeLedger, activeLedger.reports(), messages, lane

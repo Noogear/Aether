@@ -1,8 +1,11 @@
 package com.aether.pets.app.headless;
 
+import com.aether.engine.text.SafeMiniMessage;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.Component;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.text.CompiledNamespace;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetDefinition;
@@ -20,7 +23,6 @@ import org.jspecify.annotations.Nullable;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 /**
  * Exports all 34 {@code aetherpets} placeholder routes via {@link PlaceholderService} and
@@ -38,7 +40,7 @@ public final class PetPlaceholders {
         int unlockedCount(@Nullable OfflinePlayer player);
         boolean hasPermission(@Nullable OfflinePlayer player, String permission);
         @Nullable ActivePet activePet(UUID playerId);
-        @Nullable String actionDescription(String actionId);
+        @Nullable Component actionDescription(String actionId);
         boolean canAction(String actionId, EntityType entityType);
     }
 
@@ -52,20 +54,16 @@ public final class PetPlaceholders {
 
     private final Source source;
     private final PlaceholderService service;
-    private final Supplier<MessageCatalog> messagesSupplier;
+    private final MessageBundle messages;
 
     public PetPlaceholders(PetManagerImpl manager, PlaceholderService service) {
-        this(new ManagerSource(manager), service, manager::messages);
+        this(new ManagerSource(manager), service, manager.messages());
     }
 
-    public PetPlaceholders(Source source, PlaceholderService service, MessageCatalog messages) {
-        this(source, service, () -> messages);
-    }
-
-    private PetPlaceholders(Source source, PlaceholderService service, Supplier<MessageCatalog> messagesSupplier) {
+    public PetPlaceholders(Source source, PlaceholderService service, MessageBundle messages) {
         this.source = source;
         this.service = service;
-        this.messagesSupplier = messagesSupplier;
+        this.messages = messages;
     }
 
     /** Registers the {@code aetherpets} namespace for internal views and optionally for external expansion and binds it to {@code scope}. */
@@ -90,8 +88,8 @@ public final class PetPlaceholders {
                 .exact("pet", this::selectedPetId)
                 .exact("pet_id", this::selectedPetId)
                 .exact("selected_pet", this::selectedPetId)
-                .exact("pet_name", p -> petDisplayPlain(selectedDef(p)))
-                .exact("pet_display", p -> petDisplayRaw(selectedDef(p)))
+                .exact("pet_name", p -> petDisplay(p, selectedDef(p), false))
+                .exact("pet_display", p -> petDisplay(p, selectedDef(p), true))
                 .exact("nickname", this::effectiveNickname)
                 .exact("nickname_raw", this::rawNickname)
                 .exact("has_nickname", p -> Boolean.toString(hasNickname(p)))
@@ -104,12 +102,12 @@ public final class PetPlaceholders {
 
     private void registerFlagRoutes(CompiledNamespace.Builder b) {
         b.exact("enabled", p -> Boolean.toString(isFlag(p, PetUserData::enabled)))
-                .exact("enabled_status", p -> plainLang(isFlag(p, PetUserData::enabled) ? "status.enabled" : "status.disabled"))
+                .exact("enabled_status", p -> plainLang(p, isFlag(p, PetUserData::enabled) ? "status.enabled" : "status.disabled"))
                 .exact("active", p -> Boolean.toString(p != null && source.activePet(p.getUniqueId()) != null))
                 .exact("nametag_visible", p -> Boolean.toString(isFlag(p, PetUserData::nicknameVisible)))
-                .exact("nametag_status", p -> plainLang(isFlag(p, PetUserData::nicknameVisible) ? "status.shown" : "status.hidden"))
+                .exact("nametag_status", p -> plainLang(p, isFlag(p, PetUserData::nicknameVisible) ? "status.shown" : "status.hidden"))
                 .exact("random", p -> Boolean.toString(isFlag(p, PetUserData::randomOnRespawn)))
-                .exact("random_status", p -> plainLang(isFlag(p, PetUserData::randomOnRespawn) ? "status.enabled" : "status.disabled"))
+                .exact("random_status", p -> plainLang(p, isFlag(p, PetUserData::randomOnRespawn) ? "status.enabled" : "status.disabled"))
                 .exact("mode", this::modeId)
                 .exact("mode_display", this::modeDisplay)
                 .exact("hide_others", p -> Boolean.toString(isFlag(p, PetUserData::hideOthers)));
@@ -123,8 +121,8 @@ public final class PetPlaceholders {
         }
         b.prefix("has_pet_", this::hasPet)
                 .prefix("is_selected_", this::isSelected)
-                .prefix("pet_name_", (p, id) -> petDisplayPlain(source.findDefinition(id)))
-                .prefix("pet_display_", (p, id) -> petDisplayRaw(source.findDefinition(id)))
+                .prefix("pet_name_", (p, id) -> petDisplay(p, source.findDefinition(id), false))
+                .prefix("pet_display_", (p, id) -> petDisplay(p, source.findDefinition(id), true))
                 .prefix("pet_entity_", (p, id) -> petEntity(id))
                 .prefix("pet_archetype_", (p, id) -> petArchetype(id))
                 .prefix("equipped_", this::equippedSlot)
@@ -132,8 +130,8 @@ public final class PetPlaceholders {
                 .prefix("can_action_", this::canAction);
     }
 
-    private String plainLang(String key) {
-        return messagesSupplier.get().plain(key);
+    private String plainLang(@Nullable OfflinePlayer player, String key) {
+        return messages.text(player == null ? null : player.getPlayer(), key);
     }
 
     private boolean isFlag(@Nullable OfflinePlayer player, Predicate<PetUserData> pred) {
@@ -156,7 +154,7 @@ public final class PetPlaceholders {
 
     private String modeDisplay(@Nullable OfflinePlayer player) {
         String mode = modeId(player);
-        return mode.isEmpty() ? "" : plainLang(MODE_KEYS.get(mode));
+        return mode.isEmpty() ? "" : plainLang(player, MODE_KEYS.get(mode));
     }
 
     private @Nullable PetUserData dataOf(@Nullable OfflinePlayer player) {
@@ -173,12 +171,10 @@ public final class PetPlaceholders {
         return data != null ? data.selectedPetId() : "";
     }
 
-    private static String petDisplayRaw(@Nullable PetDefinition def) {
-        return def != null ? def.displayName() : "";
-    }
-
-    private static String petDisplayPlain(@Nullable PetDefinition def) {
-        return def != null ? def.plainName() : "";
+    private static String petDisplay(@Nullable OfflinePlayer player, @Nullable PetDefinition def, boolean formatted) {
+        if (def == null) return "";
+        var name = MessageBundle.localized(player == null ? null : player.getPlayer(), def.displayName());
+        return formatted ? MiniMessage.miniMessage().serialize(name) : SafeMiniMessage.plainText(name);
     }
 
     private boolean hasNickname(@Nullable OfflinePlayer player) {
@@ -191,7 +187,7 @@ public final class PetPlaceholders {
         if (data != null && data.nickname() != null) {
             return data.nickname();
         }
-        return petDisplayPlain(selectedDef(player));
+        return petDisplay(player, selectedDef(player), false);
     }
 
     private String currentActionId(@Nullable OfflinePlayer player) {
@@ -207,8 +203,8 @@ public final class PetPlaceholders {
         if (id.isEmpty()) {
             return "";
         }
-        String desc = source.actionDescription(id);
-        return desc != null && !desc.isEmpty() ? desc : id;
+        Component desc = source.actionDescription(id);
+        return desc == null ? id : MessageBundle.plain(player.getPlayer(), desc);
     }
 
     private String equippedCount(@Nullable OfflinePlayer player) {
@@ -275,7 +271,7 @@ public final class PetPlaceholders {
             return p instanceof Player online && manager.permissions().hasPermission(online, perm);
         }
         @Override public @Nullable ActivePet activePet(UUID id) { return manager.livePet(id); }
-        @Override public @Nullable String actionDescription(String id) {
+        @Override public @Nullable Component actionDescription(String id) {
             ActionDslCompiler.CompiledAction act = manager.actionCoordinator().catalog().find(id);
             return act != null ? act.description() : null;
         }

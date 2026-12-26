@@ -283,7 +283,7 @@ public final class ViewActionRunner {
             ViewNavHub hub = viewState.services().navHub();
             var perm = viewState.services().permissionChecker();
             boolean[] opened = new boolean[1];
-            Runnable openCall = () -> opened[0] = catalog.open(viewer, target, layout, resolvedArgs, perm);
+            Runnable openCall = () -> opened[0] = catalog.open(viewer, target, layout, resolvedArgs, TextParams.EMPTY, perm);
             if (hub != null) {
                 hub.runInTransition(viewer.getUniqueId(), openCall);
             } else {
@@ -297,7 +297,7 @@ public final class ViewActionRunner {
                     prevCloser.run();
                 }
                 if (session.isDialogView()) {
-                    ViewTemplate targetTpl = catalog.viewTemplate(target);
+                    ViewTemplate targetTpl = catalog.viewTemplate(target, viewer);
                     if (targetTpl != null && !targetTpl.isDialogOverlay()) {
                         bridge.closeDialog(viewer);
                     }

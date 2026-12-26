@@ -56,7 +56,7 @@ final class WarpTravel {
                 "id", w.id().toString(),
                 "label", w.listing().label(),
                 "version", String.valueOf(w.revision()),
-                "category", w.listing().category(),
+                "category", w.listing().category(sky.text(player, "addons.category")),
                 "price", member || w.listing().price() == 0L ? sky.text(player, "menus.free") : sky.formatMoney(w.listing().price()),
                 "has_password", String.valueOf(needPassword),
                 "fav_state", sky.text(player, fav ? "addons.warp-fav-on" : "addons.warp-fav-off")

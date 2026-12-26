@@ -1,11 +1,11 @@
 package com.aether.engine.ui.view.core;
 
+import com.aether.engine.text.TextParams;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.menu.MenuRefreshBus;
-import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.function.Predicate;
@@ -22,7 +22,8 @@ public record ViewServices(
         @Nullable ViewNavHub navHub,
         @Nullable MenuRefreshBus refreshBus,
         @Nullable Predicate<String> permissionChecker,
-        @Nullable Runnable onBack
+        @Nullable Runnable onBack,
+        TextParams params
 ) {
     /** Resolves optional hub-backed defaults when {@code hubDefaults} is {@code true}. */
     public static ViewServices resolve(ViewServices raw, boolean hubDefaults) {
@@ -35,14 +36,9 @@ public record ViewServices(
                 raw.navHub() != null ? raw.navHub() : AetherServiceHub.find(ViewNavHub.class),
                 raw.refreshBus() != null ? raw.refreshBus() : AetherServiceHub.find(MenuRefreshBus.class),
                 raw.permissionChecker(),
-                raw.onBack()
+                raw.onBack(),
+                raw.params()
         );
-    }
-
-    public boolean isPermitted(Player viewer, ViewTemplate template) {
-        String perm = template.permission();
-        if (perm.isEmpty()) return true;
-        return permissionChecker != null ? permissionChecker.test(perm) : viewer.hasPermission(perm);
     }
 
     public static String resolveViewId(

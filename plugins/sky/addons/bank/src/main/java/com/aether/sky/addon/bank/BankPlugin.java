@@ -1,5 +1,6 @@
 package com.aether.sky.addon.bank;
 
+import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.ConfigInterpolator;
 import com.aether.core.config.YamlSync;
@@ -11,9 +12,6 @@ import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.session.AetherSession;
-import com.aether.engine.session.SessionListener;
-import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
@@ -69,26 +67,14 @@ public final class BankPlugin extends AetherPlugin {
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
         lane = io(BackgroundIoExecutor.IoDomain.DATABASE);
-        get(SessionRegistry.class).addListener(new SessionListener() {
-            @Override
-            public void onJoin(AetherSession session, Player player) {
-                Treasury active = bank;
-                if (active != null) active.refreshVip(session.playerId());
-            }
-        }, scope);
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         sky.memberPermission("sky_bank:funds", "", false);
         for (String flag : List.of("withdraw", "spend", "deposit")) {
             sky.memberPermission("sky_bank:" + flag, "sky_bank:funds", "deposit".equals(flag));
         }
         scope.own(sky.commands().player("bank", this::command));
-        scope.own(sky.views().register(this, "treasury"));
-        scope.own(sky.views().register(this, "dividends"));
+        sky.views().register(this, scope, "treasury", "dividends");
         scope.own(sky.views().extension(this, "sky_bank:bank", Material.GOLD_BLOCK, "addons.bank", "bank"));
-        scope.own(get(PermissionService.class).onUserChanged(id -> {
-            Treasury active = bank;
-            if (active != null) active.refreshVip(id);
-        }));
         scope.own(scheduler().runAsyncRepeating(60_000, 3_600_000, this::daily));
     }
 
@@ -102,7 +88,9 @@ public final class BankPlugin extends AetherPlugin {
     }
 
     private Registration attachEconomy(AetherServiceHub hub, ResourceScope scope, BankBooks loaded, EconomyLedgerService ledger) {
-        Treasury created = new Treasury(this, sky, ledger, get(PermissionService.class), loaded, configHandle);
+        var permissions = get(PermissionService.class);
+        Treasury created = new Treasury(lane, sky, ledger,
+                owner -> permissions.hasPermissionAsync(owner, "aethersky.bank.vip"), loaded, configHandle);
         var routing = ledger.registerRoutingPolicy(created);
         try {
             var service = hub.rootContainer().registerScoped(IslandBankService.class, created, scope);
@@ -199,12 +187,12 @@ public final class BankPlugin extends AetherPlugin {
     private void overview(Treasury active, Player player, Island island) {
         var actor = player.getUniqueId();
         Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
-        var view = lane.supply(() -> Map.of(
+        var view = active.isVipAsync(island.owner()).thenApplyAsync(vip -> Map.of(
                 "balance", sky.formatMoney(active.balance(island.id())),
-                "capacity", sky.formatMoney(active.capacity(island)),
+                "capacity", sky.formatMoney(active.capacity(island, vip)),
                 "wallet", sky.formatMoney(active.wallet(actor)),
                 "is_owner", String.valueOf(island.owner().equals(actor))
-        ));
+        ), lane);
         dispatch(player, guard, view.thenCompose(args -> scheduler().supplyOnEntity(player, () -> {
             if (island.sameIsland(sky.member(actor))) sky.views().open(player, "treasury", args);
             return true;
@@ -241,13 +229,14 @@ public final class BankPlugin extends AetherPlugin {
         String opKey = op.name().toLowerCase(Locale.ROOT);
         String title = sky.text(p, "addons.money", sky.text(p, "addons." + opKey), sky.formatMoney(amount));
         String permission = op == Action.DEPOSIT ? "sky_bank:deposit" : "sky_bank:withdraw";
-        sky.commands().confirm(p, title, sky.formatMoney(amount), () ->
+        sky.commands().confirm(p, title, Component.text(sky.formatMoney(amount)), () ->
                 sky.commands().done(p, sky.exclusive(island, actor, permission, () -> {
                     if (active != requireBank()) throw new SkyProblem("errors.stale");
-                    return lane.supply(() -> switch (op) {
+                    var receipt = switch (op) {
                         case DEPOSIT, WITHDRAW -> active.transfer(island, actor, amount, op == Action.DEPOSIT);
-                        case DIVIDE, WEIGHTED -> active.dividends(island, actor, amount, op == Action.WEIGHTED);
-                    }).thenCompose(active::confirm).thenRun(() -> {
+                        case DIVIDE, WEIGHTED -> lane.supply(() -> active.dividends(island, actor, amount, op == Action.WEIGHTED));
+                    };
+                    return receipt.thenCompose(active::confirm).thenRun(() -> {
                         if (op == Action.DEPOSIT && amount >= configHandle.get().notifyAbove()) {
                             sky.notifyPlayer(island.owner(), "addons.deposit-alert", sky.formatMoney(amount));
                         }
@@ -271,10 +260,10 @@ public final class BankPlugin extends AetherPlugin {
                         var meta = row.meta();
                         String title = sky.text(p, "addons.entry", sky.formatMoney(row.deltaMinor()), sky.formatMoney(row.balanceAfterMinor()));
                         String actor = meta.actorId() == null ? "-" : resolveName(meta.actorId());
-                        String lore = LOCAL_TS.format(Instant.ofEpochMilli(meta.timestampMs()))
-                                + " | " + actor + " | " + meta.channel().name() + " | " + meta.note();
+                        String lore = sky.text(p, "addons.entry-details", LOCAL_TS.format(Instant.ofEpochMilli(meta.timestampMs())),
+                                actor, meta.channel().message(), meta.note());
                         items.add(sky.views().button(Material.PAPER, title, lore,
-                                () -> p.sendMessage(sky.text(p, "transaction", meta.txId()))));
+                                () -> p.sendMessage(sky.message("transaction", meta.txId()))));
                     }
                     if (rows.size() == 25) {
                         items.add(sky.views().button(Material.ARROW, sky.text(p, "addons.more"), "",
@@ -301,12 +290,13 @@ public final class BankPlugin extends AetherPlugin {
             for (UUID member : sky.members(island.id())) {
                 String name = resolveName(member);
                 long net = active.books.get(island.id(), member).contribution();
+                var line = sky.message("addons.net", sky.formatMoney(net));
                 var head = ItemFactory.of(Material.PLAYER_HEAD)
                         .name(Component.text(name))
-                        .lore(Component.text(sky.text(p, "addons.net", sky.formatMoney(net))))
+                        .lore(Component.text(MessageBundle.plain(p, line)))
                         .build();
                 skins.resolveSync(new SkinSource.PlayerId(member, name), null).ifPresent(s -> s.applyTo(head));
-                items.add(Entry.extension(head, click -> p.sendMessage(sky.text(p, "addons.net", sky.formatMoney(net)))));
+                items.add(Entry.extension(head, click -> p.sendMessage(line)));
             }
             return items;
         }, island.id());

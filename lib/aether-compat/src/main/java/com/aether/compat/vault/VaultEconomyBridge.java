@@ -1,5 +1,6 @@
 package com.aether.compat.vault;
 
+import com.aether.engine.text.MessageBundle;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencySpec;
@@ -63,8 +64,8 @@ final class VaultEconomyBridge extends AbstractEconomy {
         }
     }
 
-    @Override public String currencyNamePlural() { return primary().displayName(); }
-    @Override public String currencyNameSingular() { return primary().displayName(); }
+    @Override public String currencyNamePlural() { return MessageBundle.plain(null, primary().displayName()); }
+    @Override public String currencyNameSingular() { return currencyNamePlural(); }
 
     @Override public boolean hasAccount(@Nullable OfflinePlayer player) { return player != null; }
     @Override public boolean hasAccount(@Nullable OfflinePlayer player, @Nullable String worldName) { return hasAccount(player); }

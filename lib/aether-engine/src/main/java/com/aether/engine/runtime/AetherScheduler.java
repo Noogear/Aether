@@ -10,7 +10,6 @@ import net.minecraft.server.level.ServerLevel;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
-import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
@@ -75,6 +74,10 @@ public final class AetherScheduler {
     /** Routes terminal command replies to the sender's owner thread. */
     public java.util.concurrent.Executor replies(org.bukkit.command.CommandSender sender) {
         if (sender instanceof Entity entity) return task -> runOnEntity(entity, task, null);
+        if (sender instanceof org.bukkit.command.BlockCommandSender command) {
+            var block = command.getBlock();
+            return task -> runAtBlock(block.getWorld(), block.getX(), block.getZ(), task);
+        }
         return this::runGlobal;
     }
 

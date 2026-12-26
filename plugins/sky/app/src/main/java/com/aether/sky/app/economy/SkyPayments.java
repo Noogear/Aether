@@ -245,7 +245,7 @@ public final class SkyPayments implements IslandModifierService {
                     .thenCompose(result -> {
                         if (result instanceof TransferResult.Rejected denied) {
                             return row.acknowledge(s, session -> {}, pendingWrites)
-                                    .thenCompose(ignored -> CompletableFuture.failedFuture(new SkyProblem("errors.charge", denied.error())));
+                                    .thenCompose(ignored -> CompletableFuture.failedFuture(new SkyProblem("errors.charge", denied.error().message())));
                         }
                         var paid = (TransferResult.Committed) result;
                         boolean treasury = paid.deltas().keySet().stream().anyMatch(key -> key.account().type() == AccountId.Type.ISLAND);
@@ -308,7 +308,7 @@ public final class SkyPayments implements IslandModifierService {
     private static CompletableFuture<Void> settle(SkySchema s, EconomyLedgerService ledger, Receipt receipt) {
         var transfer = receipt.reversal();
         return ledger.submit(transfer).thenCompose(result -> {
-            if (result instanceof TransferResult.Rejected denied) throw new SkyProblem("errors.charge", denied.error());
+            if (result instanceof TransferResult.Rejected denied) throw new SkyProblem("errors.charge", denied.error().message());
             if (receipt.islandRefundMinor() > 0L) {
                 var bank = AetherServiceHub.find(IslandBankService.class);
                 if (bank == null) throw new SkyProblem("errors.economy");

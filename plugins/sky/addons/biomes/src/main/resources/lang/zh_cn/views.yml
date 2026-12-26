@@ -1,4 +1,4 @@
-biome-title: "改造 · {arg.biome}"
+biome-title: "改造 · {biome.name}"
 biome-summary: "自定义范围使用方块坐标，群系按 4 格对齐。"
 biome-minx: "起点 X"
 biome-minz: "起点 Z"

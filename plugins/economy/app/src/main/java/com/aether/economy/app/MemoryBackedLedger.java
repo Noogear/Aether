@@ -128,7 +128,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     }
 
     void preload(UUID id) {
-        warm(AccountId.player(id));
+        warm(AccountId.player(id), null);
         caches.isPayBlocked(id);
     }
 
@@ -154,7 +154,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
         if (sessions.get(account) != session) return;
         int stripe = stripes.stripeOf(account);
         try {
-            warm(account);
+            warm(account, null);
             boolean blocked = caches.isPayBlocked(session.playerId());
             stripes.lockSingle(stripe);
             try {
@@ -193,13 +193,18 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
         currencies().require(currency);
         var key = new BalanceKey(account, currency);
         Long value;
-        while ((value = cachedBalance(key)) == null) warm(account);
+        while ((value = cachedBalance(key)) == null) warm(account, key);
         return value;
     }
 
-    private void warm(AccountId account) {
-        // Claim a queued Vault load inline so an I/O worker never waits on a queued task in its own pool.
-        runLoad(account, loads.get(account, key -> new FutureTask<>(() -> loadBalances(key), null)));
+    private void warm(AccountId account, @Nullable BalanceKey miss) {
+        var task = loads.get(account, id -> {
+            // A previous load may have completed and removed its task since the initial cache miss.
+            if (miss != null && cachedBalance(miss) != null) return null;
+            return new FutureTask<>(() -> loadBalances(id), null);
+        });
+        // Claim queued Vault work inline so an I/O worker cannot wait on its own pool.
+        if (task != null) runLoad(account, task);
     }
 
     private void runLoad(AccountId account, FutureTask<Void> task) {
@@ -275,7 +280,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
             String key = name.toLowerCase(java.util.Locale.ROOT);
             if (!names.busy(key)) names.run(key, () -> io.run(() -> {
                 UUID found = caches.findPlayerByName(key);
-                if (found != null) warm(AccountId.player(found));
+                if (found != null) warm(AccountId.player(found), null);
             }));
         }
         return id;

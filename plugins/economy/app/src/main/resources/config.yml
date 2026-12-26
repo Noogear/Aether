@@ -3,7 +3,6 @@ database:
   file: "economy.db"
 currencies:
   coins:
-    display-name: "金币"
     symbol: "⛁"
     scale: 2
     default-balance-minor: 10000
@@ -13,7 +12,6 @@ currencies:
     pay-tax-ppm: 10000
     island-bank-allowed: true
   stardust:
-    display-name: "星尘币"
     symbol: "✦"
     scale: 0
     default-balance-minor: 0

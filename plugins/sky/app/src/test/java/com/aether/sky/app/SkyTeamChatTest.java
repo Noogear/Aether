@@ -1,0 +1,120 @@
+package com.aether.sky.app;
+
+import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.session.SessionRegistry;
+import com.aether.sky.api.Island;
+import com.aether.sky.api.SkyCommandRegistry;
+import com.aether.sky.api.SkyProblem;
+import com.aether.sky.api.SkyService;
+import io.papermc.paper.chat.ChatRenderer;
+import io.papermc.paper.event.player.AsyncChatEvent;
+import net.kyori.adventure.chat.SignedMessage;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.ComponentLike;
+import org.bukkit.entity.Player;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class SkyTeamChatTest {
+    @Test
+    @SuppressWarnings("unchecked")
+    void asyncDeliveryUsesLiveMembershipPermissionsAndSessionsExactlyOnce() {
+        var commands = new HashMap<String, BiConsumer<Player, String>>();
+        var registry = proxy(SkyCommandRegistry.class, (p, method, args) -> {
+            commands.put((String) args[0], (BiConsumer<Player, String>) args[1]);
+            return null;
+        });
+        var sessions = new SessionRegistry();
+        var out = new ArrayList<Component>();
+        var access = new HashSet<>(Set.of("aethersky.use"));
+        var sender = player(UUID.randomUUID(), access, out);
+        var inbox = new ArrayList<Component>();
+        var grants = new HashSet<>(Set.of("aethersky.spy", "aethersky.admin"));
+        var spy = player(UUID.randomUUID(), grants, inbox);
+        sessions.attachPlayer(sender);
+        sessions.attachPlayer(spy);
+        var island = new Island(UUID.randomUUID(), sender.getUniqueId(), "demo",
+                new Island.Area(0, 0, 32, 3, 31, 80), "classic", 7);
+        var members = new HashSet<>(Set.of(sender.getUniqueId(), spy.getUniqueId()));
+        var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
+            case "member" -> members.contains(args[0]) ? island : null;
+            case "message" -> Component.translatable((String) args[0]);
+            default -> throw new AssertionError(method);
+        });
+        var enabled = new AtomicBoolean(true);
+        try (var scope = new ResourceScope(error -> { throw new AssertionError(error); })) {
+            var listener = new SkyTeamChat(sky, sessions, enabled::get);
+            listener.install(registry, scope);
+            commands.get("spy").accept(spy, "");
+            inbox.clear();
+            Runnable chat = () -> commands.get("chat").accept(sender, "hi");
+            CompletableFuture.runAsync(chat).join();
+            assertEquals(1, inbox.size());
+            assertSame(out.getFirst(), inbox.getFirst());
+            members.remove(spy.getUniqueId());
+            chat.run();
+            assertEquals(2, inbox.size());
+            grants.remove("aethersky.admin");
+            chat.run();
+            grants.add("aethersky.admin");
+            grants.remove("aethersky.spy");
+            chat.run();
+            assertEquals(2, inbox.size());
+            grants.add("aethersky.spy");
+            sessions.attachPlayer(player(spy.getUniqueId(), grants, inbox));
+            chat.run();
+            assertEquals(2, inbox.size());
+            assertEquals(5, out.size());
+            commands.get("chat").accept(sender, "");
+            out.clear();
+            Runnable event = () -> {
+                var body = Component.text("private");
+                var e = new AsyncChatEvent(true, sender, Set.of(), ChatRenderer.defaultRenderer(),
+                        body, body, SignedMessage.system("private", body));
+                listener.teamChat(e);
+                assertTrue(e.isCancelled());
+            };
+            CompletableFuture.runAsync(event).join();
+            assertEquals(1, out.size());
+            access.clear();
+            event.run();
+            access.add("aethersky.use");
+            enabled.set(false);
+            event.run();
+            assertEquals("errors.chat", assertThrows(SkyProblem.class, chat::run).key());
+            enabled.set(true);
+            members.clear();
+            event.run();
+            assertEquals(1, out.size());
+            assertEquals("errors.membership", assertThrows(SkyProblem.class, chat::run).key());
+        }
+    }
+
+    private static Player player(UUID id, Set<String> grants, List<Component> received) {
+        return proxy(Player.class, (p, method, args) -> switch (method.getName()) {
+            case "getUniqueId" -> id;
+            case "getWorld" -> null;
+            case "getName" -> "Player";
+            case "hasPermission" -> grants.contains(args[0]);
+            case "sendMessage" -> { received.add(((ComponentLike) args[0]).asComponent()); yield null; }
+            default -> throw new AssertionError(method);
+        });
+    }
+
+    private static <T> T proxy(Class<T> type, InvocationHandler handler) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
+    }
+}

@@ -28,9 +28,22 @@ class WarpTest {
         assertFalse(gate.open(UUID.randomUUID(), 101));
         assertEquals(gate.allowed(), Warp.Access.parse(gate.encode()));
         var listing = new Warp.Listing("SKY.*", "Island", 1);
-        assertTrue(listing.matches(QueryFilterState.EMPTY.withQuery("sky.*")));
-        assertTrue(listing.matches(QueryFilterState.EMPTY.withCategory("ISLAND")));
-        assertFalse(listing.matches(QueryFilterState.EMPTY.withCategory("land")));
+        assertTrue(listing.matches(QueryFilterState.EMPTY.withQuery("sky.*"), "General"));
+        assertTrue(listing.matches(QueryFilterState.EMPTY.withCategory("ISLAND"), "General"));
+        assertFalse(listing.matches(QueryFilterState.EMPTY.withCategory("land"), "General"));
         assertThrows(IllegalStateException.class, () -> new Warp.Listing("a", "b", -1));
+    }
+
+    @Test
+    void defaultCategoryIsResolvedForEachViewerAndCustomNamesStayLiteral() {
+        var listing = new Warp.Listing("Mine", "", 0);
+        var general = QueryFilterState.EMPTY.withCategory("general");
+        assertEquals("", listing.category());
+        assertEquals("普通", listing.category("普通"));
+        assertTrue(listing.matches(general, "General"));
+        assertFalse(listing.matches(general, "普通"));
+        assertTrue(listing.matches(QueryFilterState.EMPTY.withQuery("ner"), "General"));
+        assertTrue(listing.matches(QueryFilterState.EMPTY.withQuery("mine general"), "General"));
+        assertTrue(new Warp.Listing("Mine", "General", 0).matches(general, "普通"));
     }
 }

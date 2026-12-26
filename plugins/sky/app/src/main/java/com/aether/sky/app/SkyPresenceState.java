@@ -21,7 +21,6 @@ final class SkyPresenceState {
     private static final Key FLIGHT_HUD = Key.key("aethersky", "flight");
 
     volatile @Nullable Player player;
-    volatile boolean bypass;
     @Nullable UUID borderIsland;
     int borderSize;
     @Nullable String borderColor;
@@ -96,7 +95,7 @@ final class SkyPresenceState {
         if (airborne) {
             target.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 80, 0, true, false));
             sky.teleports.protectFall(target);
-            hud.setActionBar(target.getUniqueId(), FLIGHT_HUD, 65, sky.message(target, "flight"), 3000L);
+            hud.setActionBar(target.getUniqueId(), FLIGHT_HUD, 65, sky.message("flight"), 3000L);
         }
     }
 

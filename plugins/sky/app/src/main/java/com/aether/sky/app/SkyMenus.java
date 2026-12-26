@@ -1,5 +1,8 @@
 package com.aether.sky.app;
 
+import com.aether.engine.text.TextParams;
+import com.aether.engine.ui.view.ViewTemplates;
+import com.aether.engine.text.MessageBundle;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
@@ -22,7 +25,6 @@ import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.IslandGrowthService;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyViews;
-import com.aether.sky.app.i18n.LocalizedViews;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -37,7 +39,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -49,13 +50,8 @@ final class SkyMenus implements SkyViews {
             "confirm", "create-role", "role-edit", "template-name", "filter", "addhome", "gallery", "invite", "permission-editor");
     private static final Set<String> STATS_VIEWS = Set.of("hub");
 
-    private record OwnerEntry(LocalizedViews.OwnerBundle bundle, Registration reloadReg) {}
-
     private final SkyRuntime sky;
     private final SkyListMenus listsHelper;
-    private volatile LocalizedViews lists;
-    private volatile LocalizedViews editor;
-    private final Map<String, OwnerEntry> owners = new ConcurrentHashMap<>();
     private final ViewCatalog catalog = new ViewCatalog("aethersky");
     private final MenuExtensionRegistry extensions;
     private final MenuRefreshBus refresh;
@@ -78,11 +74,9 @@ final class SkyMenus implements SkyViews {
     }
 
     void install(ResourceScope scope) {
-        for (String name : List.of("hub", "list", "gallery", "invite", "team", "settings", "economy", "danger", "perms",
+        register(sky.plugin, scope, "hub", "list", "gallery", "invite", "team", "settings", "economy", "danger", "perms",
                 "advanced", "confirm", "profile", "rename", "coop", "homeedit", "create-role", "role-edit",
-                "template-name", "permission-editor", "filter", "addhome")) {
-            scope.own(register(sky.plugin, name));
-        }
+                "template-name", "permission-editor", "filter", "addhome");
         registerSubmissions(scope);
         scope.onClose(catalog::clear);
     }
@@ -119,29 +113,9 @@ final class SkyMenus implements SkyViews {
     }
 
     @Override
-    public Registration register(Plugin owner, String name) {
-        String key = owner.getName();
-        OwnerEntry entry = owners.computeIfAbsent(key, ignored -> {
-            var bundle = LocalizedViews.bundle(owner, () -> sky.config.defaultLocale());
-            return new OwnerEntry(bundle, sky.plugin.container().registerReloadable(bundle));
-        });
-        var layouts = entry.bundle.load(name);
-        if ("list".equals(name)) lists = layouts;
-        if ("permission-editor".equals(name)) editor = layouts;
-        Registration catReg = catalog.register(name, layouts.defaultTemplate(), req ->
-                render(req.viewer(), name, layouts.select(sky.language(req.viewer().getUniqueId())), req.args()));
-        return () -> {
-            catReg.close();
-            owners.computeIfPresent(key, (k, existing) -> {
-                if (existing != entry) return existing;
-                existing.bundle.unload(name);
-                if (existing.bundle.isEmpty()) {
-                    existing.reloadReg.close();
-                    return null;
-                }
-                return existing;
-            });
-        };
+    public void register(Plugin owner, ResourceScope scope, String... names) {
+        var views = ViewTemplates.registerLocalized(catalog, owner, scope, this::render, names);
+        scope.own(sky.plugin.container().registerReloadable(views));
     }
 
     Registration beginAsyncTransition(UUID playerId) {
@@ -170,8 +144,11 @@ final class SkyMenus implements SkyViews {
         });
     }
 
-    private boolean render(Player p, String name, ViewTemplate template, Map<String, String> arguments) {
-        Map<String, String> args = new HashMap<>(arguments);
+    private boolean render(ViewCatalog.OpenRequest request) {
+        Player p = request.viewer();
+        String name = request.shortId();
+        ViewTemplate template = request.template();
+        Map<String, String> args = new HashMap<>(request.args());
         String branch = "coopselect".equals(args.get("branch")) ? "coopselect" : "search";
         args.put("branch", branch);
         populateStateArgs(p, name, args);
@@ -179,14 +156,15 @@ final class SkyMenus implements SkyViews {
         var d = island == null ? null : sky.repo.cached(island.id());
         if (inspectOnly(name, p)) return true;
         if (d != null && !NO_PROFILE_VIEWS.contains(name)) profile(p, name, args, d);
-        if (template instanceof DialogTemplate dialog) return openDialog(p, dialog, args, d);
-        var view = view((ContainerTemplate) template, args, d == null ? null : d.id);
+        if (template instanceof DialogTemplate dialog) return openDialog(request, dialog, args, d);
+        var view = bind(ContainerView.from(request), args, d == null ? null : d.id);
         attachSources(view, p, name, template.sourceIds(), args, branch);
         return view.open(p) != null;
     }
 
-    private boolean openDialog(Player p, DialogTemplate dialog, Map<String, String> args, @Nullable IslandData d) {
-        var view = DialogView.of(dialog).args(args).catalog(catalog).items(items).placeholders(placeholders)
+    private boolean openDialog(ViewCatalog.OpenRequest request, DialogTemplate dialog, Map<String, String> args, @Nullable IslandData d) {
+        Player p = request.viewer();
+        var view = DialogView.from(request).args(args).items(items).placeholders(placeholders)
                 .navHub(nav).scheduler(sky.plugin.scheduler());
         if (dialog.sourceIds().contains("sky:coop_roles")) {
             List<Entry> roles = listsHelper.coopRoles(p, d);
@@ -219,7 +197,6 @@ final class SkyMenus implements SkyViews {
         args.put("is_flight_on", String.valueOf(prefs.flight()));
         args.put("border_state", sky.text(p, "actions." + prefs.border()));
         args.put("is_border_on", String.valueOf(!"off".equals(prefs.border())));
-        args.put("lang_state", sky.text(p, "actions." + prefs.language()));
         args.put("mode_state", sky.text(p, "actions." + prefs.mode()));
         if ("settings".equals(name) || "economy".equals(name)) {
             for (String id : List.of("bank", "warp", "decor", "biome")) {
@@ -237,8 +214,8 @@ final class SkyMenus implements SkyViews {
         return true;
     }
 
-    private ContainerView view(ContainerTemplate template, Map<String, String> args, @Nullable UUID islandId) {
-        return ContainerView.of(template).catalog(catalog).args(args).items(items).placeholders(placeholders)
+    private ContainerView bind(ContainerView view, Map<String, String> args, @Nullable UUID islandId) {
+        return view.args(args).items(items).placeholders(placeholders)
                 .navHub(nav).scheduler(sky.plugin.scheduler()).refreshBus(refresh)
                 .refreshOn(islandId == null ? HUB : islandTopic(islandId));
     }
@@ -286,16 +263,16 @@ final class SkyMenus implements SkyViews {
         args.put("access", worldLocked ? sky.text(p, "menus.private") : sky.text(p, "menus.public"));
         args.put("is_visitor_open", String.valueOf(!worldLocked));
         args.put("is_owner", String.valueOf(owner));
-        args.put("preset_id", sky.presetLabel(p, currentWorld, presetId));
+        args.put("preset_id", sky.labels.presetLabel(p, currentWorld, presetId));
     }
 
     @Override
-    public void open(Player p, String name, Map<String, String> args) {
+    public void open(Player p, String name, Map<String, String> args, TextParams params) {
         if ("inbox".equals(name)) listsHelper.inbox(p);
         else if ("visit".equals(name)) liveSlicedList(p, sky.text(p, "actions.visit"),
                 (ctx, offset, limit) -> listsHelper.candidatesPaged(p, "", "visit", offset, limit), null);
         else if ("homes".equals(name)) listsHelper.homes(p);
-        else if (!catalog.open(p, name, null, args)) throw new SkyProblem("errors.panel", name);
+        else if (!catalog.open(p, name, null, args, params, null)) throw new SkyProblem("errors.panel", name);
     }
 
     @Override
@@ -305,31 +282,29 @@ final class SkyMenus implements SkyViews {
 
     ContainerView editor(Player p, String title) {
         Island island = sky.member(p.getUniqueId());
-        return view((ContainerTemplate) editor.select(sky.language(p.getUniqueId())),
+        return bind(ContainerView.of(catalog.templateAs("permission-editor", p, ContainerTemplate.class)).catalog(catalog),
                 Map.of("title", title), island == null ? null : island.id());
     }
 
     void liveList(Player p, String title, Supplier<List<Entry>> entries, @Nullable UUID islandId) {
-        var template = (ContainerTemplate) lists.select(sky.language(p.getUniqueId()));
-        view(template, Map.of("title", title), islandId).source("sky:entries", ViewDataSource.sync(ctx -> entries.get())).open(p);
+        liveList(p, title, ViewDataSource.sync(ctx -> entries.get()), islandId);
     }
 
     void liveSlicedList(Player p, String title, ViewDataSource.SyncLoader loader, @Nullable UUID islandId) {
-        var template = (ContainerTemplate) lists.select(sky.language(p.getUniqueId()));
-        view(template, Map.of("title", title), islandId).source("sky:entries", ViewDataSource.syncSliced(loader)).open(p);
+        liveList(p, title, ViewDataSource.syncSliced(loader), islandId);
     }
 
-    void liveAsyncList(Player p, String title, ViewDataSource source, @Nullable UUID islandId) {
-        var template = (ContainerTemplate) lists.select(sky.language(p.getUniqueId()));
-        view(template, Map.of("title", title), islandId).source("sky:entries", source).open(p);
+    void liveList(Player p, String title, ViewDataSource source, @Nullable UUID islandId) {
+        var template = catalog.templateAs("list", p, ContainerTemplate.class);
+        bind(ContainerView.of(template).catalog(catalog), Map.of("title", title), islandId).source("sky:entries", source).open(p);
     }
 
     private List<Entry> growth(Player p) {
         var extension = extensions.findPinned(HUB, GROWTH, p);
         if (extension != null) return List.of(Entry.extension(extension.iconFactory().apply(p), extension.onClick()));
         var island = sky.member(p.getUniqueId());
-        String size = island == null ? "" : sky.text(p, "menus.area", island.area().sizeChunks());
-        return List.of(Entry.extension(icon(Material.MAP, sky.text(p, "menus.size"), size), click -> p.sendMessage(size)));
+        Component size = island == null ? Component.empty() : sky.message("menus.area", island.area().sizeChunks());
+        return List.of(Entry.extension(icon(Material.MAP, sky.text(p, "menus.size"), MessageBundle.plain(p, size)), click -> p.sendMessage(size)));
     }
 
     void pick(Player p, String branch, IslandData data) { listsHelper.pick(p, branch, data); }

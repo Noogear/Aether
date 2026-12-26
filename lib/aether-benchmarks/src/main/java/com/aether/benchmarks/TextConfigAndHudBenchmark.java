@@ -1,7 +1,8 @@
 package com.aether.benchmarks;
 
 import com.aether.core.config.ConfigInterpolator;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.ui.hud.HudArbitrator;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
@@ -20,6 +21,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -29,7 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Verifies {@code BENCH-01} allocation budgets on pre-rendered {@link MessageCatalog} hits,
+ * Verifies {@code BENCH-01} allocation budgets on cached translatable {@link MessageBundle} hits,
  * {@link ConfigInterpolator} no-placeholder fast paths, and steady-state {@link HudArbitrator#tick()}.
  */
 @BenchmarkMode(Mode.AverageTime)
@@ -41,15 +43,15 @@ import java.util.concurrent.TimeUnit;
 public class TextConfigAndHudBenchmark {
 
     private Path tempDir = Path.of(".");
-    private @Nullable MessageCatalog catalog;
+    private final ResourceScope scope = new ResourceScope(error -> { throw new IllegalStateException(error); });
+    private @Nullable MessageBundle catalog;
     private HudArbitrator hud = new HudArbitrator(3);
 
     @Setup(Level.Trial)
     public void setUp() throws IOException {
         tempDir = Files.createTempDirectory("aether-jmh-text-");
-        Path file = tempDir.resolve("messages.yml");
-        Files.writeString(file, "prefix: '<gold>[Aether]</gold> '\nshop:\n  purchased: '<prefix><green>Purchase complete!'\n", StandardCharsets.UTF_8);
-        catalog = MessageCatalog.builder("bench", file).build();
+        byte[] yaml = "prefix: '<gold>[Aether]</gold> '\nshop:\n  purchased: '<prefix><green>Purchase complete!'\n".getBytes(StandardCharsets.UTF_8);
+        catalog = new MessageBundle("bench", tempDir, ignored -> new ByteArrayInputStream(yaml), scope);
         catalog.render("shop.purchased");
 
         hud = new HudArbitrator(3);
@@ -63,10 +65,14 @@ public class TextConfigAndHudBenchmark {
     @TearDown(Level.Trial)
     public void tearDown() throws IOException {
         hud.close();
-        if (Files.exists(tempDir)) {
-            Files.deleteIfExists(tempDir.resolve("messages.yml"));
-            Files.deleteIfExists(tempDir);
+        scope.close();
+        for (var locale : MessageBundle.locales(tempDir)) {
+            Path dir = tempDir.resolve("lang").resolve(locale);
+            Files.deleteIfExists(dir.resolve("messages.yml"));
+            Files.deleteIfExists(dir);
         }
+        Files.deleteIfExists(tempDir.resolve("lang"));
+        Files.deleteIfExists(tempDir);
     }
 
     @Benchmark

@@ -1,5 +1,6 @@
 package com.aether.sky.app;
 
+import com.aether.engine.text.TextParams;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
@@ -90,7 +91,7 @@ final class SkyCommands implements SkyCommandRegistry {
         var root = Commands.literal("is").requires(AetherBrigadier.requirePermission("aethersky.use"));
         root.executes(ctx -> {
             if (ctx.getSource().getSender() instanceof Player p) run(p, "", "");
-            else ctx.getSource().getSender().sendMessage(sky.text(null, "ingame"));
+            else ctx.getSource().getSender().sendMessage(sky.message("ingame"));
             return 1;
         });
         for (String name : players.primaryKeyPaths()) {
@@ -133,14 +134,14 @@ final class SkyCommands implements SkyCommandRegistry {
 
     private int dispatchPlayer(CommandSourceStack source, String branch, String args) {
         if (source.getSender() instanceof Player player) executePlayer(player, branch, args.strip());
-        else source.getSender().sendMessage(sky.text(null, "player-only"));
+        else source.getSender().sendMessage(sky.message("player-only"));
         return 1;
     }
 
     private int dispatchAdmin(CommandSourceStack source, String branch, String args) {
         CommandSender sender = source.getSender();
         if (!sky.ready() && !SkyAdminCommands.WORKS_BEFORE_READY.contains(branch)) {
-            sender.sendMessage(sky.text(sender instanceof Player p ? p : null, "loading"));
+            sender.sendMessage(sky.message("loading"));
             return 0;
         }
         try {
@@ -153,18 +154,22 @@ final class SkyCommands implements SkyCommandRegistry {
 
     @Override public void run(Player player, String branch, String args) { executePlayer(player, branch, args); }
 
+    private void invokePlayer(Player player, String branch, String args) {
+        if (!player.hasPermission("aethersky.use")) throw new SkyProblem("errors.command");
+        if (branch.isEmpty()) smart(player);
+        else players.require(branch).accept(player, args);
+    }
+
     private void executePlayer(Player player, String branch, String args) {
         if (!sky.ready()) {
-            player.sendMessage(sky.text(player, "loading"));
+            player.sendMessage(sky.message("loading"));
             return;
         }
         Island member = sky.member(player.getUniqueId());
         if (sky.plugin.scheduler().isOnEntityThread(player)
                 && (member == null || sky.repo.cached(member.id()) != null)) {
             try {
-                if (!player.hasPermission("aethersky.use")) throw new SkyProblem("errors.command");
-                if (branch.isEmpty()) smart(player);
-                else players.require(branch).accept(player, args);
+                invokePlayer(player, branch, args);
             } catch (RuntimeException ex) {
                 failure(player, ex);
             }
@@ -173,9 +178,7 @@ final class SkyCommands implements SkyCommandRegistry {
         var task = member == null ? CompletableFuture.completedFuture(null) : sky.repo.load(member.id());
         Registration guard = sky.menus.beginAsyncTransition(player.getUniqueId());
         task.thenCompose(v -> sky.plugin.scheduler().supplyOnEntity(player, () -> {
-            if (!player.hasPermission("aethersky.use")) throw new SkyProblem("errors.command");
-            if (branch.isEmpty()) smart(player);
-            else players.require(branch).accept(player, args);
+            invokePlayer(player, branch, args);
             return (Void) null;
         })).whenComplete((v, ex) -> {
             guard.close();
@@ -208,7 +211,7 @@ final class SkyCommands implements SkyCommandRegistry {
             return;
         }
         String cost = sky.formatMoney(blueprint.priceMinor(), blueprint.currency());
-        confirm(p, sky.text(p, "choose"), sky.text(p, "menus.cost", cost), () -> done(p, sky.lifecycle.create(p, id)));
+        confirm(p, sky.text(p, "choose"), sky.message("menus.cost", cost), () -> done(p, sky.lifecycle.create(p, id)));
     }
 
     private void reset(Player p, String arg) {
@@ -217,13 +220,13 @@ final class SkyCommands implements SkyCommandRegistry {
         var blueprint = sky.blueprints.blueprint(key.isBlank() ? island.blueprint() : key);
         String cost = sky.formatMoney(sky.lifecycle.resetCost(blueprint), blueprint.currency());
         String title = sky.text(p, "reset-cost", cost);
-        String info = sky.text(p, "menus.reset-info", sky.storage().players().current(p).progress().resets());
+        Component info = sky.message("menus.reset-info", sky.storage().players().current(p).progress().resets());
         confirm(p, title, info, () -> done(p, sky.lifecycle.reset(p, island, blueprint)));
     }
 
     private void delete(Player p, String arg) {
         Island island = island(p);
-        confirm(p, sky.text(p, "delete"), sky.text(p, "menus.delete-info"),
+        confirm(p, sky.text(p, "delete"), sky.message("menus.delete-info"),
                 () -> done(p, sky.lifecycle.delete(island.id(), p.getUniqueId())));
     }
 
@@ -232,17 +235,17 @@ final class SkyCommands implements SkyCommandRegistry {
         sky.lifecycle.home(p, data, name, true).thenAccept(ok -> {
             if (ok) {
                 sky.plugin.get(HudArbitrator.class).setActionBar(p.getUniqueId(), RETURN_HUD, 60,
-                        Component.text(sky.text(p, "returned", data.name)), 3000L);
-                p.sendMessage(link(p, sky.text(p, "open"), "menu", ""));
-            } else p.sendMessage(sky.message(p, "cancelled"));
+                        sky.message("returned", data.name), 3000L);
+                p.sendMessage(link(p, sky.message("open"), "menu", ""));
+            } else p.sendMessage(sky.message("cancelled"));
         }).exceptionally(ex -> failure(p, ex));
     }
 
     private void help(Player p) {
-        p.sendMessage(Component.text(sky.text(p, "help-title"), NamedTextColor.AQUA));
+        p.sendMessage(sky.message("help-title").colorIfAbsent(NamedTextColor.AQUA));
         for (String name : HELP_BRANCHES) {
             if (players.contains(name)) {
-                p.sendMessage(link(p, sky.text(p, "command", "is " + name), name, ""));
+                p.sendMessage(link(p, sky.message("command", "is " + name), name, ""));
             }
         }
     }
@@ -286,25 +289,25 @@ final class SkyCommands implements SkyCommandRegistry {
         return "/is " + branch + (args.isBlank() ? "" : " " + args);
     }
 
-    Component link(Player viewer, String text, String branch, String args) {
-        return Component.text(sky.text(viewer, "link", text), NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand(command(branch, args)));
+    Component link(Player viewer, Component text, String branch, String args) {
+        return sky.message("link", text).colorIfAbsent(NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand(command(branch, args)));
     }
 
     @Override
-    public void confirm(Player player, String title, String detail, Runnable onConfirm) {
+    public void confirm(Player player, String title, Component detail, Runnable onConfirm) {
         Island island = sky.member(player.getUniqueId());
         UUID bound = island == null ? player.getUniqueId() : island.id();
         arm(player, bound, title, detail, ignored -> onConfirm.run());
     }
 
     void review(Player p, UUID island, String title, String info, Consumer<Player> apply) {
-        arm(p, island, title, info, apply);
+        arm(p, island, title, Component.text(info), apply);
     }
 
-    private void arm(Player p, UUID bound, String title, String info, Consumer<Player> apply) {
+    private void arm(Player p, UUID bound, String title, Component info, Consumer<Player> apply) {
         String token = UUID.randomUUID().toString();
         pending.put(p.getUniqueId(), new Pending(bound, token, apply));
-        sky.menus.open(p, "confirm", Map.of("token", token, "title", title, "info", info));
+        sky.menus.open(p, "confirm", Map.of("token", token, "title", title), TextParams.ofComponents(Map.of("dialog.detail", info)));
     }
 
     private void applyConfirm(Player p, Map<String, String> args) {
@@ -322,7 +325,7 @@ final class SkyCommands implements SkyCommandRegistry {
     public void done(Player player, CompletableFuture<?> action) {
         action.whenComplete((v, ex) -> {
             if (ex != null) failure(player, ex);
-            else player.sendMessage(sky.message(player, "done").colorIfAbsent(NamedTextColor.GREEN));
+            else player.sendMessage(sky.message("done").colorIfAbsent(NamedTextColor.GREEN));
         });
     }
 
@@ -331,12 +334,17 @@ final class SkyCommands implements SkyCommandRegistry {
         boolean known = ex instanceof IllegalArgumentException || ex instanceof SkyProblem;
         if (!known && !(ex instanceof java.util.concurrent.CancellationException)) sky.log(ex);
         Player viewer = sender instanceof Player p ? p : null;
-        String detail = ex instanceof SkyProblem problem
-                ? problem.describe(sky, viewer)
-                : sky.text(viewer, known ? "errors.invalid" : "errors.failed");
-        Component message = Component.text(sky.text(viewer, "error", detail), NamedTextColor.RED);
+        Component detail;
+        if (ex instanceof SkyProblem problem) {
+            var args = problem.values();
+            if (problem.key().equals("errors.denied")) args[0] = sky.labels.flagLabel(viewer, (String) args[0]);
+            detail = sky.message(problem.key(), args);
+        } else {
+            detail = sky.message(known ? "errors.invalid" : "errors.failed");
+        }
+        Component message = sky.message("error", detail).colorIfAbsent(NamedTextColor.RED);
         if (viewer != null) {
-            message = message.append(link(viewer, sky.text(viewer, "help"), "help", ""));
+            message = message.append(link(viewer, sky.message("help"), "help", ""));
         }
         sender.sendMessage(message);
         return null;
@@ -362,7 +370,7 @@ final class SkyCommands implements SkyCommandRegistry {
         }
         String name = arg.split(" ")[0];
         Island island = island(p);
-        confirm(p, sky.text(p, "rollback"), sky.text(p, "menus.rollback-info", name),
+        confirm(p, sky.text(p, "rollback"), sky.message("menus.rollback-info", name),
                 () -> done(p, sky.lifecycle.rollback(island.id(), p.getUniqueId(), name)));
     }
 }

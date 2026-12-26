@@ -226,7 +226,7 @@ final class EconomyPlayerCommands {
                 switch (rej.error()) {
                     case PAY_BLOCKED -> support.messages().send(sender, "pay.target-blocked", TextTags.of("target", targetName));
                     case UNKNOWN_CURRENCY -> support.messages().send(sender, "common.changed");
-                    default -> support.messages().send(sender, "pay.rejected", TextTags.of("reason", rej.error().name()));
+                    default -> support.messages().send(sender, "pay.rejected", TextTags.of("reason", rej.error().message()));
                 }
                 yield 0;
             }

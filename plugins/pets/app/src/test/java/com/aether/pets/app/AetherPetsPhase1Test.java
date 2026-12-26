@@ -57,7 +57,6 @@ final class AetherPetsPhase1Test {
         assertEquals(0, diag.errorCount(), diag::formatReport);
         assertEquals(0, diag.warningCount(), diag::formatReport);
         assertNotNull(cfg);
-        assertEquals("zh_CN", cfg.locale());
         assertEquals(SqlDialect.SQLITE, cfg.database().dialect());
         assertTrue(cfg.core().menus().enabled());
         assertEquals(PetMode.COMFORT_HOVER, cfg.core().settings().defaultMode());
@@ -102,8 +101,8 @@ final class AetherPetsPhase1Test {
         assertTrue(badEnums.errorCount() >= 3);
 
         // Both bundled locale files parse cleanly
-        assertFalse(YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/lang/zh_CN.yml")).keys().isEmpty());
-        assertFalse(YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/lang/en_US.yml")).keys().isEmpty());
+        assertFalse(YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/lang/zh_cn/messages.yml")).keys().isEmpty());
+        assertFalse(YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/lang/en_us/messages.yml")).keys().isEmpty());
     }
 
     @Test

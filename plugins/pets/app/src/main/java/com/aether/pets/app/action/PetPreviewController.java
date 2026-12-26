@@ -14,7 +14,7 @@ import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.TextTags;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.pets.api.ActivePet;
@@ -70,10 +70,10 @@ public final class PetPreviewController implements AutoCloseable {
     ) {}
 
     private final Deps deps;
-    private final MessageCatalog messages;
+    private final MessageBundle messages;
     private volatile boolean retired;
 
-    public PetPreviewController(Deps deps, MessageCatalog messages) {
+    public PetPreviewController(Deps deps, MessageBundle messages) {
         this.deps = deps;
         this.messages = messages;
     }
@@ -408,7 +408,7 @@ public final class PetPreviewController implements AutoCloseable {
         String name = type.name().toLowerCase(Locale.ROOT);
         double scale = Math.min(0.9D, 1.7D / Math.max(0.1D, EntityStatePatch.defaultDimensions(type, baby).height()));
         PetDefinition def = new PetDefinition(
-                "preview:" + name, type.name(), type.name(), "",
+                "preview:" + name, Component.translatable(type.translationKey()), "",
                 new PetDefinition.AppearanceSpec(kind.name().toLowerCase(Locale.ROOT), type, baby, Map.of()),
                 new PetDefinition.VisualSpec(scale, 0.0D, 0.0D, 0.0D, 0.0D, null),
                 new PetDefinition.BehaviorSpec(false, 0.8F, 0.9F, List.of(), null),

@@ -15,7 +15,7 @@ import java.util.Set;
 
 /** Resolves island table names, declarative extension dependencies, and initial schema. */
 public final class SkySchema {
-    public static final String PLAYER_COLUMNS = "player_uuid,last_name,last_name_lower,language,is_mode,border_color,flight,"
+    public static final String PLAYER_COLUMNS = "player_uuid,last_name,last_name_lower,is_mode,border_color,flight,"
             + "create_until,reset_until,resets,uses_blob,pending,clear_pending,evict_pending";
     public final String permissions, templates, grid, recycled, islands, roles, members, coops, bans, meta,
             worldAccess, worldRoles, worldMembers, players, stats, audit, system, pendingRefunds;
@@ -165,7 +165,7 @@ public final class SkySchema {
 
     private String playerTable() {
         return "CREATE TABLE " + players + " (player_uuid VARCHAR(36) PRIMARY KEY, last_name VARCHAR(64) NOT NULL, last_name_lower VARCHAR(64) NOT NULL,"
-                + " language VARCHAR(16) NOT NULL, is_mode VARCHAR(12) NOT NULL, border_color VARCHAR(12) NOT NULL, flight INT NOT NULL,"
+                + " is_mode VARCHAR(12) NOT NULL, border_color VARCHAR(12) NOT NULL, flight INT NOT NULL,"
                 + " create_until BIGINT NOT NULL, reset_until BIGINT NOT NULL, resets INT NOT NULL, pending TEXT NOT NULL,"
                 + " clear_pending INT NOT NULL, evict_pending VARCHAR(36) NOT NULL, uses_blob TEXT NOT NULL)";
     }
@@ -182,14 +182,14 @@ public final class SkySchema {
 
     public String upsertPlayer() {
         return switch (db.dialect()) {
-            case MARIADB -> "INSERT INTO " + players + " (" + PLAYER_COLUMNS + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            case MARIADB -> "INSERT INTO " + players + " (" + PLAYER_COLUMNS + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     + " ON DUPLICATE KEY UPDATE last_name=VALUES(last_name),last_name_lower=VALUES(last_name_lower),"
-                    + "language=VALUES(language),is_mode=VALUES(is_mode),border_color=VALUES(border_color),flight=VALUES(flight),"
+                    + "is_mode=VALUES(is_mode),border_color=VALUES(border_color),flight=VALUES(flight),"
                     + "create_until=VALUES(create_until),reset_until=VALUES(reset_until),resets=VALUES(resets),"
                     + "uses_blob=VALUES(uses_blob),pending=VALUES(pending),clear_pending=VALUES(clear_pending),evict_pending=VALUES(evict_pending)";
-            case SQLITE, POSTGRESQL -> "INSERT INTO " + players + " (" + PLAYER_COLUMNS + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            case SQLITE, POSTGRESQL -> "INSERT INTO " + players + " (" + PLAYER_COLUMNS + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     + " ON CONFLICT(player_uuid) DO UPDATE SET last_name=excluded.last_name,last_name_lower=excluded.last_name_lower,"
-                    + "language=excluded.language,is_mode=excluded.is_mode,border_color=excluded.border_color,flight=excluded.flight,"
+                    + "is_mode=excluded.is_mode,border_color=excluded.border_color,flight=excluded.flight,"
                     + "create_until=excluded.create_until,reset_until=excluded.reset_until,resets=excluded.resets,"
                     + "uses_blob=excluded.uses_blob,pending=excluded.pending,clear_pending=excluded.clear_pending,evict_pending=excluded.evict_pending";
         };

@@ -52,11 +52,6 @@ public final class CompiledWorldPolicy {
             labels = Map.copyOf(Objects.requireNonNull(labels, "labels"));
             descriptions = Map.copyOf(Objects.requireNonNull(descriptions, "descriptions"));
         }
-
-        public @Nullable String exactLabel(String locale) { return exact(labels, locale); }
-        public @Nullable String fallbackLabel(String defaultLocale) { return fallback(labels, defaultLocale); }
-        public @Nullable String exactDescription(String locale) { return exact(descriptions, locale); }
-        public @Nullable String fallbackDescription(String defaultLocale) { return fallback(descriptions, defaultLocale); }
     }
 
     /** Compiled initial-state templates and visitor presets for one world. */
@@ -146,8 +141,7 @@ public final class CompiledWorldPolicy {
         return exposure.getOrDefault(key, ExposureSpec.DEFAULT);
     }
 
-    public @Nullable String exactDisplayName(String locale) { return exact(displayNames, locale); }
-    public @Nullable String fallbackDisplayName(String defaultLocale) { return fallback(displayNames, defaultLocale); }
+    public Map<String, String> displayNames() { return displayNames; }
 
     public boolean isVisible(TargetScope scope, String key) {
         ExposureSpec spec = exposure(key);
@@ -190,23 +184,5 @@ public final class CompiledWorldPolicy {
             bits = bits.with(flagId.applyAsInt(key), Value.DENY);
         }
         return bits;
-    }
-
-    /** Returns the explicitly configured inline value for {@code locale}, or {@code null} to let {@code messages.yml} answer. */
-    public static @Nullable String exact(Map<String, String> values, String locale) {
-        if (values.isEmpty()) return null;
-        String direct = values.get(locale);
-        return direct != null && !direct.isBlank() ? direct : null;
-    }
-
-    /** Fallback inline value used only when neither exact inline nor {@code messages.yml} has an entry. */
-    public static @Nullable String fallback(Map<String, String> values, String defaultLocale) {
-        if (values.isEmpty()) return null;
-        String def = values.get(defaultLocale);
-        if (def != null && !def.isBlank()) return def;
-        for (String value : values.values()) {
-            if (value != null && !value.isBlank()) return value;
-        }
-        return null;
     }
 }

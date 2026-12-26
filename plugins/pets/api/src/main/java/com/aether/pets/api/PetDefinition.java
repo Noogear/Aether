@@ -1,5 +1,6 @@
 package com.aether.pets.api;
 
+import net.kyori.adventure.text.Component;
 import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
@@ -12,8 +13,7 @@ import java.util.Objects;
  */
 public record PetDefinition(
         String id,
-        String displayName,
-        String plainName,
+        Component displayName,
         String permission,
         AppearanceSpec appearance,
         VisualSpec visual,
@@ -73,7 +73,6 @@ public record PetDefinition(
     public PetDefinition {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(displayName, "displayName");
-        Objects.requireNonNull(plainName, "plainName");
         Objects.requireNonNull(permission, "permission");
         Objects.requireNonNull(appearance, "appearance");
         Objects.requireNonNull(visual, "visual");

@@ -25,7 +25,7 @@ import java.util.Objects;
  * aggregated slice fan-out, reusable pre-encoded frame handles, and locale-bucketed pre-encoding.
  * <p>
  * Note: For player-localized chat, ActionBar, Title, BossBar, and Sound, use Paper 26.3's native Adventure
- * {@code Audience} APIs (or {@code aether-engine.text.MessageCatalog}) rather than bypassing Adventure translation.
+ * {@code Audience} APIs (or {@code aether-engine.text.MessageBundle}) rather than bypassing Adventure translation.
  */
 @ThreadSafe
 public final class PacketTransport {

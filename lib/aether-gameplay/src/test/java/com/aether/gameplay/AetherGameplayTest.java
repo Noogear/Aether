@@ -174,11 +174,11 @@ final class AetherGameplayTest {
     @Test
     void currencyRegistryAndTransferFactoriesEnforceInvariants() {
         CurrencySpec coins = new CurrencySpec(
-                CurrencyId.COINS, "Coins", "$", 2,
+                CurrencyId.COINS, Component.text("Coins"), "$", 2,
                 new CurrencySpec.Rules(1000L, 1_000_000_000L, true, true, 10_000, true)
         );
         CurrencySpec gems = new CurrencySpec(
-                CurrencyId.of("gems"), "Gems", "*", 0,
+                CurrencyId.of("gems"), Component.text("Gems"), "*", 0,
                 new CurrencySpec.Rules(0L, 1_000_000L, false, false, 0, false)
         );
         CurrencyRegistry reg = new CurrencyRegistry(List.of(coins, gems));

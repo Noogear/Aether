@@ -1,0 +1,28 @@
+info: '<gold>[AetherLib <arg:0>]</gold> <gray>分片</gray> <arg:1> <gray>| 注册表</gray> <arg:2> <gray>| 集成</gray> <arg:3>'
+empty: '<gray>暂无注册表。</gray>'
+registries: '<gold>注册表（<arg:0>）</gold>'
+entry: '<white><arg:0></white> <gray>条目</gray> <arg:1> <gray>句柄</gray> <arg:2> <gray>版本</gray> <arg:3><dark_gray><arg:4></dark_gray>'
+error: '<red>[<arg:0>] 重载异常（<arg:1>）</red>'
+success: '<green>[<arg:0>] 已重载 <arg:1> 个组件，耗时 <arg:2> ms。</green>'
+failed: '<red>[<arg:0>] 重载失败于 <arg:1> 阶段（<arg:2>）</red>'
+economy:
+  errors:
+    INSUFFICIENT_FUNDS: "余额不足"
+    BALANCE_CAP_EXCEEDED: "超过余额上限"
+    UNKNOWN_CURRENCY: "未知货币"
+    INVALID_AMOUNT: "金额无效"
+    PAY_BLOCKED: "付款受限"
+    IDEMPOTENCY_CONFLICT: "交易号冲突"
+    STORAGE_BUSY: "存储繁忙"
+    ROUTING_REJECTED: "支付被拒绝"
+  channels:
+    ADMIN: "管理操作"
+    PAY: "玩家转账"
+    SHOP: "商店"
+    AUCTION: "拍卖"
+    QUEST: "任务"
+    CHEST_SELL: "箱子出售"
+    MINION: "仆从"
+    ISLAND_BANK: "岛屿银行"
+    VAULT: "Vault"
+    SYSTEM: "系统"

@@ -46,7 +46,6 @@ public final class PetNametagController {
     private volatile SceneSpec.@Nullable TextNode desired;
     private final AtomicBoolean queued = new AtomicBoolean();
     private volatile @Nullable Component cachedComponent;
-    private @Nullable Component displayName;
 
     public PetNametagController(
             PetsVisualConfig.NametagConfig config, boolean parseExternalPlaceholders, boolean allowMiniMessage
@@ -95,8 +94,7 @@ public final class PetNametagController {
         if (cached != null) {
             return cached;
         }
-        if (displayName == null) displayName = CompiledRichText.compile(definition.displayName()).staticComponent();
-        Component displayComp = displayName;
+        Component displayComp = definition.displayName();
         String localNick = this.nickname;
         boolean hasCustomNick = localNick != null;
         if (!hasCustomNick && !config.applyWithoutNickname()) {

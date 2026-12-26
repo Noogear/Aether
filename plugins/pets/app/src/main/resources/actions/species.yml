@@ -12,7 +12,6 @@
 actions:
   allay_dance:
     category: EMOTE
-    description: '悦灵八字悬停音符起舞'
     duration: 80
     entities: [allay]
     timeline:
@@ -32,7 +31,6 @@ actions:
 
   armadillo_roll:
     category: EMOTE
-    description: '犰狳缩壳紧绷后滚翻回弹'
     duration: 70
     suppress-bobbing: true
     entities: [armadillo]
@@ -60,7 +58,6 @@ actions:
 
   wolf_shake:
     category: EMOTE
-    description: '小狼甩干水花高频颤抖'
     duration: 28
     entities: [wolf]
     timeline:
@@ -80,7 +77,6 @@ actions:
 
   cat_stretch:
     category: EMOTE
-    description: '猫咪伏地伸懒腰打呼噜'
     duration: 60
     suppress-bobbing: true
     entities: [cat]
@@ -99,7 +95,6 @@ actions:
 
   fox_pounce:
     category: EMOTE
-    description: '狐狸歪头蓄力伏击高跃飞扑'
     duration: 36
     entities: [fox]
     timeline:
@@ -127,7 +122,6 @@ actions:
 
   warden_roar:
     category: EMOTE
-    description: '监守者蓄力震颤后轰出音波咆哮'
     duration: 45
     entities: [warden]
     timeline:
@@ -156,7 +150,6 @@ actions:
 
   bee_pollinate:
     category: EMOTE
-    description: '蜜蜂俯冲巡花采蜜滴落花蜜'
     duration: 60
     entities: [bee]
     timeline:
@@ -176,7 +169,6 @@ actions:
 
   creeper_charge:
     category: EMOTE
-    description: '苦力怕高压电弧充能颤动'
     duration: 60
     entities: [creeper]
     timeline:
@@ -195,7 +187,6 @@ actions:
 
   sniffer_sniff:
     category: EMOTE
-    description: '嗅探兽伏地左右循迹嗅探'
     duration: 60
     suppress-bobbing: true
     entities: [sniffer]
@@ -215,7 +206,6 @@ actions:
 
   armor_stand_cheer:
     category: EMOTE
-    description: '盔甲架关键帧双臂欢呼雀跃'
     duration: 40
     entities: [armor_stand]
     timeline:
@@ -244,7 +234,6 @@ actions:
 
   display_gyro:
     category: EMOTE
-    description: '悬浮旋转脉动效果'
     duration: 80
     entities: [item_display, block_display, text_display]
     motion:
@@ -255,7 +244,6 @@ actions:
 
   panda_play:
     category: EMOTE
-    description: '熊猫啃竹打喷嚏旋身仰躺'
     duration: 50
     suppress-bobbing: true
     entities: [panda]
@@ -304,7 +292,6 @@ actions:
 
   axolotl_play_dead:
     category: EMOTE
-    description: '美西螈浮水装死吐泡泡'
     duration: 45
     suppress-bobbing: true
     entities: [axolotl]
@@ -323,7 +310,6 @@ actions:
 
   breeze_whirl:
     category: EMOTE
-    description: '旋风人吸气旋风螺旋爆发'
     duration: 40
     entities: [breeze]
     timeline:
@@ -345,7 +331,6 @@ actions:
 
   frog_tongue:
     category: EMOTE
-    description: '青蛙鼓噪伸舌迅捷捕食'
     duration: 34
     entities: [frog]
     timeline:
@@ -367,7 +352,6 @@ actions:
 
   puffer_puff:
     category: EMOTE
-    description: '河豚两段膨胀弹跳威慑'
     duration: 55
     entities: [pufferfish]
     timeline:
@@ -386,7 +370,6 @@ actions:
 
   shulker_peek:
     category: EMOTE
-    description: '潜影贝开壳左右警觉窥视'
     duration: 44
     entities: [shulker]
     timeline:
@@ -405,7 +388,6 @@ actions:
 
   enderman_stare:
     category: EMOTE
-    description: '末影人注视高频瞬移震颤'
     duration: 36
     entities: [enderman]
     timeline:
@@ -424,7 +406,6 @@ actions:
 
   iron_golem_flower:
     category: EMOTE
-    description: '铁傀儡温柔低头献出虞美人'
     duration: 48
     entities: [iron_golem]
     timeline:
@@ -442,7 +423,6 @@ actions:
 
   evoker_cast:
     category: EMOTE
-    description: '唤魔者浮空举臂吟唱施法'
     duration: 44
     entities: [evoker, illusioner]
     timeline:
@@ -460,7 +440,6 @@ actions:
 
   blaze_flare:
     category: EMOTE
-    description: '烈焰人螺旋升焰高速旋舞'
     duration: 36
     entities: [blaze]
     timeline:
@@ -480,7 +459,6 @@ actions:
 
   ghast_charge:
     category: EMOTE
-    description: '恶魂蓄力张口仰首警示'
     duration: 36
     entities: [ghast]
     timeline:
@@ -496,7 +474,6 @@ actions:
 
   vex_charge:
     category: EMOTE
-    description: '恼鬼亮剑S形锐角俯冲'
     duration: 32
     entities: [vex]
     timeline:
@@ -512,7 +489,6 @@ actions:
 
   piglin_dance:
     category: EMOTE
-    description: '猪灵狩猎胜利热舞'
     duration: 50
     entities: [piglin]
     timeline:
@@ -533,7 +509,6 @@ actions:
 
   camel_rest:
     category: EMOTE
-    description: '骆驼优雅跪地休憩'
     duration: 48
     suppress-bobbing: true
     entities: [camel, camel_husk]
@@ -551,7 +526,6 @@ actions:
 
   goat_ram:
     category: EMOTE
-    description: '山羊退步低角蓄力重击冲撞'
     duration: 34
     entities: [goat]
     timeline:
@@ -577,7 +551,6 @@ actions:
 
   creaking_twitch:
     category: EMOTE
-    description: '嘎枝激活瞬切扭头落叶'
     duration: 40
     entities: [creaking]
     timeline:
@@ -595,7 +568,6 @@ actions:
 
   happy_ghast_float:
     category: EMOTE
-    description: '开心恶魂悠然飘舞洒心'
     duration: 50
     entities: [happy_ghast]
     timeline:
@@ -613,7 +585,6 @@ actions:
 
   copper_golem_spin:
     category: EMOTE
-    description: '铜傀儡发条双圈齿轮旋舞'
     duration: 36
     entities: [copper_golem]
     timeline:
@@ -629,7 +600,6 @@ actions:
 
   nautilus_glide:
     category: EMOTE
-    description: '鹦鹉螺俯冲螺旋水翼滑翔'
     duration: 44
     entities: [nautilus, zombie_nautilus]
     timeline:
@@ -646,7 +616,6 @@ actions:
 
   bat_hang:
     category: EMOTE
-    description: '蝙蝠悬停倒挂静栖'
     duration: 50
     suppress-bobbing: true
     entities: [bat]
@@ -662,7 +631,6 @@ actions:
 
   parrot_party:
     category: EMOTE
-    description: '鹦鹉派对弹簧摇摆音符舞'
     duration: 60
     entities: [parrot]
     timeline:
@@ -683,7 +651,6 @@ actions:
 
   phantom_swoop:
     category: EMOTE
-    description: '幻翼高空弧形俯冲掠袭'
     duration: 36
     entities: [phantom]
     timeline:
@@ -700,7 +667,6 @@ actions:
 
   dolphin_flip:
     category: EMOTE
-    description: '海豚破浪空翻360度跃水'
     duration: 34
     entities: [dolphin]
     timeline:
@@ -718,7 +684,6 @@ actions:
 
   slime_bounce:
     category: EMOTE
-    description: '史莱姆渐衰多段Q弹连跳'
     duration: 36
     entities: [slime, magma_cube]
     timeline:
@@ -741,7 +706,6 @@ actions:
 
   polar_bear_stand:
     category: EMOTE
-    description: '北极熊高大立起咆哮威慑'
     duration: 40
     entities: [polar_bear]
     timeline:
@@ -757,7 +721,6 @@ actions:
 
   strider_shiver:
     category: EMOTE
-    description: '炽足兽离熔岩受寒高频颤抖'
     duration: 40
     entities: [strider]
     timeline:
@@ -773,7 +736,6 @@ actions:
 
   llama_spit:
     category: EMOTE
-    description: '羊驼仰颈蓄力向前吐口水'
     duration: 26
     entities: [llama, trader_llama]
     timeline:
@@ -797,7 +759,6 @@ actions:
 
   rabbit_binky:
     category: EMOTE
-    description: '兔子开心Binky高跃空旋'
     duration: 28
     entities: [rabbit]
     timeline:
@@ -811,7 +772,6 @@ actions:
 
   squid_ink:
     category: EMOTE
-    description: '鱿鱼喷墨敏捷反推后撤'
     duration: 36
     entities: [squid]
     timeline:
@@ -827,7 +787,6 @@ actions:
 
   glow_squid_ink:
     extends: squid_ink
-    description: '发光鱿鱼喷射荧光墨囊反推后撤'
     entities: [glow_squid]
     timeline:
       0:
@@ -837,7 +796,6 @@ actions:
 
   guardian_beam:
     category: EMOTE
-    description: '守卫者射线充能脉动激光'
     duration: 40
     entities: [guardian, elder_guardian]
     timeline:
@@ -855,7 +813,6 @@ actions:
 
   ravager_roar:
     category: EMOTE
-    description: '劫掠兽蓄力后重装震地冲吼'
     duration: 36
     entities: [ravager]
     timeline:
@@ -879,7 +836,6 @@ actions:
 
   horse_rear:
     category: EMOTE
-    description: '骏马昂首高扬前蹄长嘶'
     duration: 32
     entities: [horse, donkey, mule, skeleton_horse, zombie_horse]
     timeline:
@@ -893,7 +849,6 @@ actions:
 
   snow_golem_toss:
     category: EMOTE
-    description: '雪傀儡旋身甩臂抛洒雪花'
     duration: 26
     entities: [snow_golem]
     timeline:
@@ -917,7 +872,6 @@ actions:
 
   sheep_graze:
     category: EMOTE
-    description: '绵羊低头安逸啃食草丛'
     duration: 40
     suppress-bobbing: true
     entities: [sheep]
@@ -933,7 +887,6 @@ actions:
 
   dragon_flap:
     category: EMOTE
-    description: '龙翼/凋灵强力振翅螺旋升腾'
     duration: 48
     entities: [ender_dragon, wither]
     timeline:

@@ -1,6 +1,5 @@
 pets:
   allay:
-    display-name: '<aqua>灵韵悦灵</aqua>'
     permission: 'aetherpets.pet.allay'
     appearance:
       entity: allay
@@ -8,7 +7,6 @@ pets:
       visible: true
     menu-item:
       material: COOKIE
-      name: '<aqua>灵韵悦灵</aqua>'
     actions:
       idle:
         - idle_look_around
@@ -17,7 +15,6 @@ pets:
         - idle_curious_look
 
   armadillo:
-    display-name: '<gold>浮空犰狳</gold>'
     permission: 'aetherpets.pet.armadillo'
     appearance:
       entity: armadillo
@@ -25,7 +22,6 @@ pets:
       visible: true
     menu-item:
       material: ARMADILLO_SCUTE
-      name: '<gold>浮空犰狳</gold>'
     actions:
       idle:
         - idle_look_around
@@ -33,7 +29,6 @@ pets:
         - idle_curious_look
 
   warden:
-    display-name: '<dark_aqua>袖珍监守者</dark_aqua>'
     permission: 'aetherpets.pet.warden'
     appearance:
       entity: warden
@@ -41,14 +36,12 @@ pets:
       visible: true
     menu-item:
       material: ECHO_SHARD
-      name: '<dark_aqua>袖珍监守者</dark_aqua>'
     actions:
       idle:
         - idle_look_around
         - idle_curious_look
 
   fox:
-    display-name: '<gold>灵动小狐狸</gold>'
     permission: 'aetherpets.pet.fox'
     appearance:
       entity: fox
@@ -56,7 +49,6 @@ pets:
       visible: true
     menu-item:
       material: SWEET_BERRIES
-      name: '<gold>灵动小狐狸</gold>'
     actions:
       idle:
         - idle_look_around
@@ -64,7 +56,6 @@ pets:
         - idle_curious_look
 
   cat:
-    display-name: '<yellow>软萌小猫咪</yellow>'
     permission: 'aetherpets.pet.cat'
     appearance:
       entity: cat
@@ -72,7 +63,6 @@ pets:
       visible: true
     menu-item:
       material: COD
-      name: '<yellow>软萌小猫咪</yellow>'
     actions:
       idle:
         - idle_look_around
@@ -80,7 +70,6 @@ pets:
         - idle_curious_look
 
   panda:
-    display-name: '<white>滚滚大熊猫</white>'
     permission: 'aetherpets.pet.panda'
     appearance:
       entity: panda
@@ -88,7 +77,6 @@ pets:
       visible: true
     menu-item:
       material: BAMBOO
-      name: '<white>滚滚大熊猫</white>'
     actions:
       idle:
         - idle_look_around
@@ -96,7 +84,6 @@ pets:
         - idle_curious_look
 
   breeze:
-    display-name: '<aqua>疾风旋灵</aqua>'
     permission: 'aetherpets.pet.breeze'
     appearance:
       entity: breeze
@@ -104,7 +91,6 @@ pets:
       visible: true
     menu-item:
       material: WIND_CHARGE
-      name: '<aqua>疾风旋灵</aqua>'
     actions:
       idle:
         - idle_look_around
@@ -112,7 +98,6 @@ pets:
         - idle_figure_eight
 
   creaking:
-    display-name: '<gray>幽木嘎枝</gray>'
     permission: 'aetherpets.pet.creaking'
     appearance:
       entity: creaking
@@ -120,14 +105,12 @@ pets:
       visible: true
     menu-item:
       material: PALE_OAK_LOG
-      name: '<gray>幽木嘎枝</gray>'
     actions:
       idle:
         - idle_look_around
         - idle_curious_look
 
   happy_ghast:
-    display-name: '<white>开心恶魂</white>'
     permission: 'aetherpets.pet.happy_ghast'
     appearance:
       entity: happy_ghast
@@ -135,7 +118,6 @@ pets:
       visible: true
     menu-item:
       material: GHAST_TEAR
-      name: '<white>开心恶魂</white>'
     actions:
       idle:
         - idle_orbit
@@ -143,7 +125,6 @@ pets:
         - idle_look_around
 
   copper_golem:
-    display-name: '<gold>铜傀儡助手</gold>'
     permission: 'aetherpets.pet.copper_golem'
     appearance:
       entity: copper_golem
@@ -151,14 +132,12 @@ pets:
       visible: true
     menu-item:
       material: COPPER_INGOT
-      name: '<gold>铜傀儡助手</gold>'
     actions:
       idle:
         - idle_look_around
         - idle_curious_look
 
   baby_fox:
-    display-name: '<gold>幼崽小狐狸</gold>'
     permission: 'aetherpets.pet.baby_fox'
     appearance:
       entity: fox
@@ -167,7 +146,6 @@ pets:
       visible: true
     menu-item:
       material: SWEET_BERRIES
-      name: '<gold>幼崽小狐狸</gold>'
     actions:
       idle:
         - idle_look_around
@@ -175,7 +153,6 @@ pets:
         - idle_curious_look
 
   baby_panda:
-    display-name: '<white>幼崽大熊猫</white>'
     permission: 'aetherpets.pet.baby_panda'
     appearance:
       entity: panda
@@ -184,7 +161,6 @@ pets:
       visible: true
     menu-item:
       material: BAMBOO
-      name: '<white>幼崽大熊猫</white>'
     actions:
       idle:
         - idle_look_around
@@ -192,7 +168,6 @@ pets:
         - idle_curious_look
 
   baby_wolf:
-    display-name: '<white>奶凶小狼崽</white>'
     permission: 'aetherpets.pet.baby_wolf'
     appearance:
       entity: wolf
@@ -201,7 +176,6 @@ pets:
       visible: true
     menu-item:
       material: BONE
-      name: '<white>奶凶小狼崽</white>'
     actions:
       idle:
         - idle_look_around
@@ -209,7 +183,6 @@ pets:
         - idle_curious_look
 
   baby_piglin:
-    display-name: '<gold>迷你小猪灵</gold>'
     permission: 'aetherpets.pet.baby_piglin'
     appearance:
       entity: piglin
@@ -218,14 +191,12 @@ pets:
       visible: true
     menu-item:
       material: GOLD_INGOT
-      name: '<gold>迷你小猪灵</gold>'
     actions:
       idle:
         - idle_look_around
         - idle_curious_look
 
   baby_happy_ghast:
-    display-name: '<white>小快乐恶魂</white>'
     permission: 'aetherpets.pet.baby_happy_ghast'
     appearance:
       entity: happy_ghast
@@ -234,7 +205,6 @@ pets:
       visible: true
     menu-item:
       material: SNOWBALL
-      name: '<white>小快乐恶魂</white>'
     actions:
       idle:
         - idle_orbit
@@ -242,7 +212,6 @@ pets:
         - idle_look_around
 
   'zombie:baby':
-    display-name: '<green>小僵尸</green>'
     permission: 'aetherpets.pet.zombie_baby'
     appearance:
       entity: zombie

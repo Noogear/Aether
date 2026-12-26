@@ -1,5 +1,8 @@
 package com.aether.engine.ui.view.core;
 
+import org.slf4j.LoggerFactory;
+import org.slf4j.Logger;
+import com.aether.engine.text.TextParams;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.AetherRegistry;
@@ -17,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -26,6 +30,7 @@ import java.util.function.Predicate;
  */
 @ThreadSafe
 public final class ViewCatalog {
+    private static final Logger LOGGER = LoggerFactory.getLogger(ViewCatalog.class);
 
     /** Parameters delivered to a registered {@link ViewOpener} on {@code open:} or command entry. */
     public record OpenRequest(
@@ -35,7 +40,9 @@ public final class ViewCatalog {
             @Nullable String layoutId,
             Map<String, String> args,
             ViewCatalog catalog,
-            @Nullable Predicate<String> permissionChecker
+            @Nullable Predicate<String> permissionChecker,
+            @Nullable ViewTemplate template,
+            TextParams params
     ) {
         public OpenRequest {
             Objects.requireNonNull(viewer, "viewer");
@@ -43,17 +50,6 @@ public final class ViewCatalog {
             Objects.requireNonNull(qualifiedId, "qualifiedId");
             args = Map.copyOf(Objects.requireNonNull(args, "args"));
             Objects.requireNonNull(catalog, "catalog");
-        }
-
-        public OpenRequest(
-                Player viewer,
-                String shortId,
-                String qualifiedId,
-                @Nullable String layoutId,
-                Map<String, String> args,
-                ViewCatalog catalog
-        ) {
-            this(viewer, shortId, qualifiedId, layoutId, args, catalog, null);
         }
     }
 
@@ -64,9 +60,7 @@ public final class ViewCatalog {
     }
 
     /** Catalog entry binding an optional {@link ViewTemplate} to its {@link ViewOpener}. */
-    public record Entry(@Nullable ViewTemplate template, ViewOpener opener) {
-        public Entry { Objects.requireNonNull(opener, "opener"); }
-    }
+    private record Entry(Function<@Nullable Player, @Nullable ViewTemplate> template, ViewOpener opener) {}
 
     private final String namespace;
     private final AetherRegistry<Entry> registry = AetherRegistry.create("view_catalog");
@@ -85,26 +79,26 @@ public final class ViewCatalog {
     public int unregisterOwner(String owner) { return registry.unregisterOwner(Objects.requireNonNull(owner, "owner")); }
     public void clear() { registry.clear(); }
 
-    public @Nullable ViewTemplate viewTemplate(String shortId) {
+    public @Nullable ViewTemplate viewTemplate(String shortId, @Nullable Player viewer) {
         Entry entry = registry.find(Objects.requireNonNull(shortId, "shortId"));
-        return entry != null ? entry.template() : null;
+        return entry != null ? entry.template().apply(viewer) : null;
     }
 
-    public <T extends ViewTemplate> @Nullable T templateAs(String shortId, Class<T> type) {
-        ViewTemplate tpl = viewTemplate(shortId);
+    public <T extends ViewTemplate> @Nullable T templateAs(String shortId, @Nullable Player viewer, Class<T> type) {
+        ViewTemplate tpl = viewTemplate(shortId, viewer);
         return Objects.requireNonNull(type, "type").isInstance(tpl) ? type.cast(tpl) : null;
     }
 
     public Registration register(String shortId, @Nullable ViewTemplate template, ViewOpener opener) {
-        return register(shortId, template, opener, namespace, AetherRegistry.DEFAULT_PRIORITY, List.of());
+        return register(shortId, ignored -> template, opener, namespace, AetherRegistry.DEFAULT_PRIORITY, List.of());
     }
 
     public Registration register(
-            String shortId, @Nullable ViewTemplate template, ViewOpener opener,
+            String shortId, Function<@Nullable Player, @Nullable ViewTemplate> template, ViewOpener opener,
             String owner, int priority, Collection<String> aliases
     ) {
         Objects.requireNonNull(opener, "opener");
-        return registry.register(shortId, new Entry(template, opener), owner, priority, aliases);
+        return registry.register(shortId, new Entry(Objects.requireNonNull(template, "template"), opener), owner, priority, aliases);
     }
 
     /** Registers a standalone static YAML {@link ViewTemplate} directly openable via {@code open: <shortId>}. */
@@ -140,37 +134,37 @@ public final class ViewCatalog {
             String shortId, ViewTemplate template, String owner, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
     ) {
-        return register(shortId, template,
+        return register(shortId, ignored -> template,
                 req -> template.openStatic(req, scheduler, placeholders, items, navHub),
                 owner, AetherRegistry.DEFAULT_PRIORITY, List.of());
     }
 
     /** Opens a view registered inside this plugin's catalog, checking template permission first. */
     public boolean open(Player viewer, String shortId, @Nullable String layoutId, Map<String, String> args) {
-        return open(viewer, shortId, layoutId, args, null);
+        return open(viewer, shortId, layoutId, args, TextParams.EMPTY, null);
     }
 
     /** Opens a view registered inside this plugin's catalog with an optional custom permission checker. */
     public boolean open(
             Player viewer, String shortId, @Nullable String layoutId,
-            Map<String, String> args, @Nullable Predicate<String> permissionChecker
+            Map<String, String> args, TextParams params, @Nullable Predicate<String> permissionChecker
     ) {
         Objects.requireNonNull(viewer, "viewer");
         String normId = AssetKey.parse(shortId).shortKey();
         Entry entry = registry.find(normId);
         if (entry == null) return false;
-        ViewTemplate tpl = entry.template();
+        ViewTemplate tpl = entry.template().apply(viewer);
         if (tpl != null) {
-            String perm = tpl.permission();
-            if (!perm.isEmpty()) {
-                boolean allowed = permissionChecker != null ? permissionChecker.test(perm) : viewer.hasPermission(perm);
-                if (!allowed) return false;
+            if (!tpl.isPermitted(viewer, permissionChecker)) return false;
+            if (layoutId != null && !layoutId.isEmpty() && !tpl.hasLayout(layoutId)) {
+                LOGGER.warn("Ignoring open for view '{}': unknown layout '{}'", qualify(normId), layoutId);
+                return false;
             }
         }
         String canonical = registry.primaryKeyOf(normId);
         String resolvedId = canonical != null ? canonical : normId;
         return entry.opener().open(
-                new OpenRequest(viewer, resolvedId, qualify(resolvedId), layoutId, args, this, permissionChecker)
+                new OpenRequest(viewer, resolvedId, qualify(resolvedId), layoutId, args, this, permissionChecker, tpl, params)
         );
     }
 
@@ -179,10 +173,8 @@ public final class ViewCatalog {
         List<String> warnings = new ArrayList<>();
         List<UiAction.OpenView> opens = new ArrayList<>();
         for (String id : registry.primaryKeyPaths()) {
-            Entry entry = registry.find(id);
-            if (entry != null && entry.template() != null) {
-                validateTemplateTargets(id, entry.template(), opens, warnings);
-            }
+            ViewTemplate template = viewTemplate(id, null);
+            if (template != null) validateTemplateTargets(id, template, opens, warnings);
         }
         return List.copyOf(warnings);
     }
@@ -203,10 +195,11 @@ public final class ViewCatalog {
         if (!open.targetId().isStatic()) return;
         String target = open.targetId().raw();
         Entry found = registry.find(target);
+        ViewTemplate template = found == null ? null : found.template().apply(null);
         if (found == null) {
             warnings.add("View '" + id + "' opens unknown target '" + target + "' in catalog '" + namespace + "'");
         } else if (open.layoutId() != null && open.layoutId().isStatic()
-                && found.template() != null && !found.template().hasLayout(open.layoutId().raw())) {
+                && template != null && !template.hasLayout(open.layoutId().raw())) {
             warnings.add("View '" + id + "' opens unknown layout '" + open.layoutId().raw() + "' on '" + target + "'");
         }
     }

@@ -1,5 +1,6 @@
 package com.aether.sky.addon.growth;
 
+import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlSync;
 import com.aether.core.db.SharedDatabaseRegistry;
@@ -110,24 +111,24 @@ public final class GrowthPlugin extends AetherPlugin {
 
     private void level(Player p, String arg) {
         if (arg.isBlank()) {
-            p.sendMessage(rank(p, sky.require(p, "")));
+            p.sendMessage(rank(sky.require(p, "")));
             return;
         }
         String name = arg.strip();
         Player online = Bukkit.getPlayerExact(name);
         if (online != null) {
             Island target = sky.member(online.getUniqueId());
-            if (target == null) p.sendMessage(sky.message(p, "errors.island"));
-            else p.sendMessage(rank(p, target));
+            if (target == null) p.sendMessage(sky.message("errors.island"));
+            else p.sendMessage(rank(target));
             return;
         }
         sky.findPlayerByName(name).thenAccept(uid -> {
             Island target = uid == null ? null : sky.member(uid);
-            if (target == null) p.sendMessage(sky.message(p, "errors.island"));
-            else p.sendMessage(rank(p, target));
+            if (target == null) p.sendMessage(sky.message("errors.island"));
+            else p.sendMessage(rank(target));
         }).exceptionally(ex -> {
             getSLF4JLogger().warn("Failed to query level for {}", arg, ex);
-            p.sendMessage(sky.message(p, "errors.failed"));
+            p.sendMessage(sky.message("errors.failed"));
             return null;
         });
     }
@@ -161,14 +162,14 @@ public final class GrowthPlugin extends AetherPlugin {
         int target = size;
         UUID actor = p.getUniqueId();
         String title = sky.text(p, "addons.buy", nodeTitle(p, node), next, sky.formatMoney(price));
-        sky.commands().confirm(p, title, details(p, g, island, node, next - 1, next), () ->
+        sky.commands().confirm(p, title, Component.text(details(p, g, island, node, next - 1, next)), () ->
                 sky.commands().done(p, g.purchase(island, actor, node, next, target)));
     }
 
     private void startPreview(Player p, Island island, int size) {
         sky.previewExpansion(p, island, size);
         get(HudArbitrator.class).setActionBar(p.getUniqueId(), PREVIEW_HUD, 65,
-                sky.message(p, "addons.growth-preview-active"), 5000L);
+                sky.message("addons.growth-preview-active"), 5000L);
     }
 
     private void menu(Player p, Growth g, Island island) {
@@ -186,9 +187,9 @@ public final class GrowthPlugin extends AetherPlugin {
             long available = funds;
             scheduler().runOnEntity(p, () -> {
                 try {
-                    sky.views().list(p, rank(p, island), () -> {
+                    sky.views().list(p, MessageBundle.plain(p, rank(island)), () -> {
                         List<Entry> entries = new ArrayList<>();
-                        entries.add(sky.views().button(Material.NETHER_STAR, sky.text(p, "addons.top"), rank(p, island), () -> top(p)));
+                        entries.add(sky.views().button(Material.NETHER_STAR, sky.text(p, "addons.top"), MessageBundle.plain(p, rank(island)), () -> top(p)));
                         for (var node : g.tree().values()) entries.add(buildNodeEntry(p, g, island, node, available));
                         return entries;
                     }, island.id());
@@ -252,17 +253,17 @@ public final class GrowthPlugin extends AetherPlugin {
             case "size" -> "addons.chunks";
             default -> "addons.step";
         };
-        String effect = sky.text(p, key, node.step()) + " · " + sky.text(p, "addons.growth-value", curVal, nextVal);
-        String text = sky.text(p, "addons.tier", node.points(), sky.formatMoney(node.price(next)), effect);
+        String text = sky.text(p, "addons.tier", node.points(), sky.formatMoney(node.price(next)),
+                sky.message(key, node.step()), sky.message("addons.growth-value", curVal, nextVal));
         for (String id : node.requires()) {
             text = sky.text(p, "addons.needs", text, nodeTitle(p, g.tree().require(id)));
         }
         return text;
     }
 
-    private String rank(Player p, Island island) {
+    private Component rank(Island island) {
         var rank = requireGrowth().rank(island.id());
-        return sky.text(p, "addons.rank", island.name(), rank.level(), rank.position());
+        return sky.message("addons.rank", island.name(), rank.level(), rank.position());
     }
 
     private void top(Player p) {
@@ -275,7 +276,7 @@ public final class GrowthPlugin extends AetherPlugin {
                 boolean locked = sky.locked(island.id(), primaryWorld);
                 String lore = sky.text(p, "addons.top-world", sky.text(p, locked ? "menus.private" : "menus.public"));
                 entries.add(sky.views().button(locked ? Material.IRON_INGOT : Material.GOLD_INGOT,
-                        rank(p, island), lore, () -> sky.commands().run(p, "visit", island.id().toString())));
+                        MessageBundle.plain(p, rank(island)), lore, () -> sky.commands().run(p, "visit", island.id().toString())));
             }
             return entries;
         }, null);

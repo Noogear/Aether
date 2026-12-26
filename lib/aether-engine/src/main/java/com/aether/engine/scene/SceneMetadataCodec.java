@@ -3,8 +3,7 @@ package com.aether.engine.scene;
 import com.aether.engine.internal.EngineInternals;
 import com.mojang.datafixers.util.Pair;
 import io.papermc.paper.adventure.PaperAdventure;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.TranslatableComponent;
+import com.aether.engine.text.MessageBundle;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
@@ -93,24 +92,14 @@ final class SceneMetadataCodec {
 
     static boolean requiresPerViewerLocale(SceneSpec spec) {
         return switch (spec) {
-            case SceneSpec.TextNode text -> containsTranslatable(text.text());
-            case SceneSpec.MobNode mob -> containsTranslatable(mob.profile().customName());
-            case SceneSpec.MannequinNode m -> containsTranslatable(m.style().customName())
-                    || containsTranslatable(m.style().description());
+            case SceneSpec.TextNode text -> MessageBundle.hasTranslation(text.text());
+            case SceneSpec.MobNode mob -> MessageBundle.hasTranslation(mob.profile().customName());
+            case SceneSpec.MannequinNode m -> MessageBundle.hasTranslation(m.style().customName())
+                    || MessageBundle.hasTranslation(m.style().description());
             case SceneSpec.ItemNode ignored -> false;
             case SceneSpec.BlockNode ignored -> false;
             case SceneSpec.HitboxNode ignored -> false;
         };
-    }
-
-    static boolean containsTranslatable(@Nullable Component component) {
-        if (component == null) return false;
-        if (component instanceof TranslatableComponent) return true;
-        List<Component> children = component.children();
-        for (int i = 0, n = children.size(); i < n; i++) {
-            if (containsTranslatable(children.get(i))) return true;
-        }
-        return false;
     }
 
     static void appendSpawnPackets(

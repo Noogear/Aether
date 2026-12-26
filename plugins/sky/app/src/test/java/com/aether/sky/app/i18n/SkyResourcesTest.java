@@ -15,18 +15,18 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SkyResourcesTest {
-    private static final Pattern INPUT = Pattern.compile("<arg\\d>");
+    private static final Pattern INPUT = Pattern.compile("<arg:\\d+>");
     private static final Pattern VIEW_ARG = Pattern.compile("\\{arg\\.[\\w.-]+}");
     private static final Pattern LABEL = Pattern.compile("\\$\\{([\\w-]+)}");
     private static final Pattern MESSAGE = Pattern.compile(
-            "SkyProblem\\(\"([\\w.-]+)\"|(?:sky\\.(?:text|message)|messages\\.(?:text|rich)|notifyPlayer|hudProgress)\\([^,\\n]+, \"([\\w.-]+)\"(?!\\s*\\+)");
+            "(?:SkyProblem|sky\\.message)\\(\"([\\w.-]+)\"(?!\\s*\\+)|(?:sky\\.text|messages\\.text|notifyPlayer|hudProgress)\\([^,\\n]+, \"([\\w.-]+)\"(?!\\s*\\+)");
     private static final Pattern STRING_LITERAL = Pattern.compile("\"([\\w.-]+)\"");
     private static final Pattern LITERAL = Pattern.compile("(?:sendMessage|sendActionBar|Component\\.text)\\(\\s*\"(?:[^\"\\s]|\\s+[\\(/])|\\p{IsHan}");
     private static final List<String> DYNAMIC_PREFIXES = List.of(
             "permissions.", "actions.", "worlds.", "presets.", "access.from-", "addons.biome-cat-"
     );
     private static final Set<String> DYNAMIC_KEYS = Set.of(
-            "access.unlink-hint",
+            "custom", "access.unlink-hint",
             "addons.deposit", "addons.withdraw", "addons.divide", "addons.weighted",
             "addons.size", "addons.members", "addons.homes", "addons.warps", "addons.minions",
             "addons.sell_chests", "addons.decor", "addons.bank_capacity_minor",

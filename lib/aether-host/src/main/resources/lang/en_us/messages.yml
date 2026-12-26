@@ -1,0 +1,28 @@
+info: '<gold>[AetherLib <arg:0>]</gold> <gray>Shards</gray> <arg:1> <gray>| Registries</gray> <arg:2> <gray>| Hooks</gray> <arg:3>'
+empty: '<gray>No registries registered.</gray>'
+registries: '<gold>Registries (<arg:0>)</gold>'
+entry: '<white><arg:0></white> <gray>Size</gray> <arg:1> <gray>Holders</gray> <arg:2> <gray>Epoch</gray> <arg:3><dark_gray><arg:4></dark_gray>'
+error: '<red>[<arg:0>] Reload error (<arg:1>)</red>'
+success: '<green>[<arg:0>] Reloaded <arg:1> components in <arg:2> ms.</green>'
+failed: '<red>[<arg:0>] Reload failed during <arg:1> (<arg:2>)</red>'
+economy:
+  errors:
+    INSUFFICIENT_FUNDS: "Insufficient funds"
+    BALANCE_CAP_EXCEEDED: "Capacity exceeded"
+    UNKNOWN_CURRENCY: "Unknown currency"
+    INVALID_AMOUNT: "Invalid amount"
+    PAY_BLOCKED: "Payment blocked"
+    IDEMPOTENCY_CONFLICT: "Duplicate transaction"
+    STORAGE_BUSY: "Storage busy"
+    ROUTING_REJECTED: "Payment rejected"
+  channels:
+    ADMIN: "Administration"
+    PAY: "Player transfer"
+    SHOP: "Shop"
+    AUCTION: "Auction"
+    QUEST: "Quest"
+    CHEST_SELL: "Chest sale"
+    MINION: "Minion"
+    ISLAND_BANK: "Island bank"
+    VAULT: "Vault"
+    SYSTEM: "System"

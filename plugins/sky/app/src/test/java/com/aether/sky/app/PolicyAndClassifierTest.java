@@ -213,9 +213,9 @@ final class PolicyAndClassifierTest {
             db.writeTransactionVoid(s -> store.update(s, created, active));
 
             // 1A: Server per-world policy differences & exact/fallback locale resolution
-            assertEquals("Overworld", flags.worldPolicy("sky_islands").exactDisplayName("en_us"));
-            assertNull(flags.worldPolicy("sky_islands").exactDisplayName("zh_cn"));
-            assertEquals("Nether", flags.worldPolicy("sky_nether").exactDisplayName("en_us"));
+            assertEquals("Overworld", flags.worldPolicy("sky_islands").displayNames().get("en_us"));
+            assertNull(flags.worldPolicy("sky_islands").displayNames().get("zh_cn"));
+            assertEquals("Nether", flags.worldPolicy("sky_nether").displayNames().get("en_us"));
             assertTrue(active.lockedIn("sky_islands", flags));
             assertFalse(active.lockedIn("sky_nether", flags)); // nether defaulted to 'arena'
             assertTrue(flags.allowed(active, "sky_islands", owner, "fly"));
@@ -223,9 +223,8 @@ final class PolicyAndClassifierTest {
             assertFalse(flags.rule(active, "sky_islands", flags.flag("pvp")));
             assertTrue(flags.rule(active, "sky_nether", flags.flag("pvp"))); // nether default pvp = ALLOW
             assertTrue(flags.allowed(active, "sky_islands", member, "custom_machines"));
-            assertEquals("Custom machines", flags.exactCustomLabel("custom_machines", "en_us"));
-            assertNull(flags.exactCustomLabel("custom_machines", "fr_fr"));
-            assertEquals("Custom machines", flags.fallbackCustomLabel("custom_machines", "en_us"));
+            assertEquals("Custom machines", flags.customLabels("custom_machines").get("en_us"));
+            assertNull(flags.customLabels("custom_machines").get("fr_fr"));
 
             // Exposure controls
             assertFalse(flags.visible("sky_islands", TargetScope.RULE, "explosion"));
@@ -341,7 +340,7 @@ final class PolicyAndClassifierTest {
             assertEquals(ALLOW, flags.worldPolicy("custom_dim").defaults().value(flags.id("pvp")));
             assertTrue(flags.readOnly("custom_dim", TargetScope.RULE, "fire"));
             assertNotNull(flags.flag("alpha_flag"));
-            assertEquals("Alpha", flags.exactCustomLabel("alpha_flag", "en_us"));
+            assertEquals("Alpha", flags.customLabels("alpha_flag").get("en_us"));
 
             // Atomic 2-phase reload replaces alpha_flag with beta_flag cleanly
             var candidate = db.read(s -> flags.preparePolicy(new IslandPermissions.PolicyFiles(p2, ProtectionRuleConfig.standard()), schema, s));
@@ -351,8 +350,8 @@ final class PolicyAndClassifierTest {
             flags.commitState(candidate);
             assertNotNull(flags.flag("beta_flag"));
             assertNull(flags.flag("alpha_flag"));
-            assertNull(flags.exactCustomLabel("alpha_flag", "en_us"));
-            assertEquals("Beta", flags.exactCustomLabel("beta_flag", "en_us"));
+            assertNull(flags.customLabels("alpha_flag").get("en_us"));
+            assertEquals("Beta", flags.customLabels("beta_flag").get("en_us"));
         }
     }
 

@@ -1,5 +1,6 @@
 package com.aether.sky.api;
 
+import net.kyori.adventure.text.Component;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import org.bukkit.command.CommandSender;
@@ -20,7 +21,7 @@ public interface SkyCommandRegistry {
     Registration admin(String name, BiConsumer<CommandSender, String> action, Function<CommandSender, List<String>> suggestions);
     Set<String> commands();
     String command(String branch, String arguments);
-    void confirm(Player player, String title, String detail, Runnable onConfirm);
+    void confirm(Player player, String title, Component detail, Runnable onConfirm);
     void done(Player player, CompletableFuture<?> action);
     void run(Player player, String branch, String arguments);
 }

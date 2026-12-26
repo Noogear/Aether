@@ -8,6 +8,7 @@ import com.aether.gameplay.common.CooldownStore;
 import com.aether.sky.api.Island;
 import com.aether.sky.app.policy.ProtectionRuleConfig.FlagPair;
 import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -117,7 +118,7 @@ final class ProtectionGate implements Listener {
 
     private boolean denyFrozen(Player player) {
         if (cooldowns.tryAcquire(player.getUniqueId(), "sky.deny", Duration.ofMillis(900))) {
-            hud.setActionBar(player.getUniqueId(), DENY_HUD, 60, sky.message(player, "access.frozen"), 1500L);
+            hud.setActionBar(player.getUniqueId(), DENY_HUD, 60, sky.message("access.frozen"), 1500L);
         }
         return false;
     }
@@ -129,13 +130,17 @@ final class ProtectionGate implements Listener {
 
     private boolean deny(Player player, @Nullable Island island, String key) {
         if (cooldowns.tryAcquire(player.getUniqueId(), "sky.deny", Duration.ofMillis(900))) {
-            String role = island == null ? sky.text(player, "outside") : sky.role(island.id(), player.getUniqueId());
-            String text = island == null ? sky.text(player, "inside")
-                    : sky.text(player, "permission", sky.flagLabel(player, key));
-            hud.setActionBar(player.getUniqueId(), DENY_HUD, 60,
-                    sky.message(player, "protection", island == null ? role : sky.roleName(player, role), text), 1500L);
+            hud.setActionBar(player.getUniqueId(), DENY_HUD, 60, denial(player, island, key), 1500L);
         }
         return false;
+    }
+
+    Component denial(Player viewer, @Nullable Island island, String key) {
+        if (island == null) {
+            return sky.message("protection", sky.message("outside"), sky.message("inside"));
+        }
+        String role = sky.labels.roleName(viewer, sky.role(island.id(), viewer.getUniqueId()));
+        return sky.message("protection", role, sky.message("permission", sky.labels.flagLabel(viewer, key)));
     }
 
     private void check(Cancellable event, Player player, Block block, String key) {

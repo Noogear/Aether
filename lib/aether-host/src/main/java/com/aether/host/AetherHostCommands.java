@@ -5,11 +5,12 @@ import com.aether.core.kernel.ComponentContainer;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.registry.RegistrySnapshot;
+import com.aether.engine.text.MessageBundle;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
-import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.Component;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -22,17 +23,23 @@ import java.util.function.Supplier;
 /** Package-private Brigadier command tree for {@code /aether info|inspect|reload}. */
 final class AetherHostCommands {
 
-    private AetherHostCommands() {}
+    private final AetherHostPlugin plugin;
+    private final MessageBundle messages;
 
-    static void register(AetherHostPlugin plugin, ShardedEventLoopGroup loops, Supplier<String> hookSummary) {
+    AetherHostCommands(AetherHostPlugin plugin, MessageBundle messages) {
+        this.plugin = plugin;
+        this.messages = messages;
+    }
+
+    void register(ShardedEventLoopGroup loops, Supplier<String> hookSummary) {
         AetherBrigadier.register(plugin, commands -> commands.register(
                 Commands.literal("aether")
                         .requires(AetherBrigadier.requirePermission("aether.admin"))
-                        .then(Commands.literal("info").executes(ctx -> sendInfo(plugin, loops, hookSummary, ctx.getSource())))
+                        .then(Commands.literal("info").executes(ctx -> sendInfo(loops, hookSummary, ctx.getSource())))
                         .then(Commands.literal("inspect")
-                                .then(Commands.literal("registries").executes(ctx -> inspectRegistries(plugin, ctx.getSource()))))
+                                .then(Commands.literal("registries").executes(ctx -> inspectRegistries(ctx.getSource()))))
                         .then(Commands.literal("reload")
-                                .executes(ctx -> runReload(plugin, "host", ctx.getSource()))
+                                .executes(ctx -> runReload("host", ctx.getSource()))
                                 .then(Commands.argument("target", StringArgumentType.word())
                                         .suggests((ctx, builder) -> {
                                             String prefix = builder.getRemainingLowerCase();
@@ -47,47 +54,36 @@ final class AetherHostCommands {
                                             return builder.buildFuture();
                                         })
                                         .executes(ctx -> runReload(
-                                                plugin, StringArgumentType.getString(ctx, "target"), ctx.getSource()
+                                                StringArgumentType.getString(ctx, "target"), ctx.getSource()
                                         ))))
                         .build(),
                 "AetherLib diagnostics, registry inspection, and reload"
         ));
     }
 
-    private static int sendInfo(
-            AetherHostPlugin plugin, ShardedEventLoopGroup loops, Supplier<String> hookSummary, CommandSourceStack source
-    ) {
-        String ver = escape(plugin.getPluginMeta().getVersion());
-        source.sendRichReply(
-                "<gold>[AetherLib " + ver + "]</gold> <gray>Shards:</gray> <white>" + loops.workerCount()
-                        + "</white> <gray>| Registries:</gray> <white>" + plugin.registries().size()
-                        + "</white> <gray>| Hooks:</gray> <white>" + escape(hookSummary.get()) + "</white>"
-        );
+    private int sendInfo(ShardedEventLoopGroup loops, Supplier<String> hookSummary, CommandSourceStack source) {
+        source.sendReply(messages.render("info", plugin.getPluginMeta().getVersion(), loops.workerCount(),
+                plugin.registries().size(), hookSummary.get()));
         return 1;
     }
 
-    private static int inspectRegistries(AetherHostPlugin plugin, CommandSourceStack source) {
+    private int inspectRegistries(CommandSourceStack source) {
         List<RegistrySnapshot> snapshots = plugin.registries().inspectAll();
         if (snapshots.isEmpty()) {
-            source.sendRichReply("<gray>No registries registered.</gray>");
+            source.sendReply(messages.render("empty"));
             return 1;
         }
-        StringBuilder out = new StringBuilder();
-        out.append("<gold>Registries (").append(snapshots.size()).append("):</gold>");
+        var out = Component.text().append(messages.render("registries", snapshots.size()));
         for (RegistrySnapshot snap : snapshots) {
-            out.append("\n<gray>- </gray><white>").append(escape(snap.id().asString()))
-                    .append("</white> <gray>size=</gray>").append(snap.size())
-                    .append(" <gray>holders=</gray>").append(snap.holderCount())
-                    .append(" <gray>epoch=</gray>").append(snap.epoch());
-            if (!snap.sampleKeys().isEmpty()) {
-                out.append(" <dark_gray>[").append(escape(String.join(", ", snap.sampleKeys()))).append("]</dark_gray>");
-            }
+            String keys = snap.sampleKeys().isEmpty() ? "" : " [" + String.join(", ", snap.sampleKeys()) + "]";
+            out.appendNewline().append(messages.render("entry", snap.id().asString(), snap.size(),
+                    snap.holderCount(), snap.epoch(), keys));
         }
-        source.sendRichReply(out.toString());
+        source.sendReply(out.build());
         return 1;
     }
 
-    private static int runReload(AetherHostPlugin plugin, String target, CommandSourceStack source) {
+    private int runReload(String target, CommandSourceStack source) {
         String norm = target.strip().toLowerCase(Locale.ROOT);
         Executor ioExecutor = plugin.io(BackgroundIoExecutor.IoDomain.DISK);
         CompletableFuture<ReloadReport> future = switch (norm) {
@@ -100,26 +96,18 @@ final class AetherHostCommands {
         return 1;
     }
 
-    private static void reportOutcome(
+    private void reportOutcome(
             CommandSourceStack source, String target, @Nullable ReloadReport report, @Nullable Throwable error
     ) {
         if (error != null) {
-            source.sendRichFailure("<red>Reload error (" + escape(target) + "): " + escape(String.valueOf(error.getMessage())) + "</red>");
+            source.sendFailure(messages.render("error", target, String.valueOf(error.getMessage())));
             return;
         }
         switch (Objects.requireNonNull(report, "report")) {
-            case ReloadReport.Success ok -> source.sendRichSuccess(
-                    "<green>AetherLib reloaded [" + escape(target) + "]: "
-                            + ok.reloadedCount() + " component(s) in " + (ok.elapsedNanos() / 1_000_000L) + "ms.</green>"
-            );
-            case ReloadReport.Failure fail -> source.sendRichFailure(
-                    "<red>Reload failed [" + escape(target) + "] at " + escape(fail.phase())
-                            + ": " + escape(String.join("; ", fail.errors())) + "</red>"
-            );
+            case ReloadReport.Success ok -> source.sendSuccess(messages.render("success",
+                    target, ok.reloadedCount(), ok.elapsedNanos() / 1_000_000L));
+            case ReloadReport.Failure fail -> source.sendFailure(messages.render("failed",
+                    target, fail.phase(), String.join("; ", fail.errors())));
         }
-    }
-
-    private static String escape(String raw) {
-        return MiniMessage.miniMessage().escapeTags(raw);
     }
 }

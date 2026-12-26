@@ -2,14 +2,16 @@ package com.aether.sky.app.player;
 
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.common.BatchedPlayerNotifier;
 import com.aether.gameplay.player.PlayerDataCodec;
 import com.aether.gameplay.player.PlayerDataStore;
 import com.aether.sky.api.SkyProblem;
-import com.aether.engine.runtime.AetherPlugin;
 import com.aether.sky.app.storage.SkySchema;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.JoinConfiguration;
+import net.kyori.adventure.text.serializer.json.JSONComponentSerializer;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
@@ -17,32 +19,29 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 /** Loads and persists player state through the shared player data store with UPSERT batching. */
 public final class SkyPlayers {
     public final PlayerDataStore<SkyPlayerData> store;
     private final AetherPlugin plugin;
     private final SkySchema t;
-    private final Supplier<String> defaultLocale;
-    private record Notice(String locale, Component text) {}
-    private final BatchedPlayerNotifier<Notice> messages;
+    private static final JSONComponentSerializer JSON = JSONComponentSerializer.json();
+    private final BatchedPlayerNotifier<Component> messages;
 
-    public SkyPlayers(AetherPlugin plugin, SkySchema tables, ResourceScope scope, Supplier<String> defaultLocale) {
+    public SkyPlayers(AetherPlugin plugin, SkySchema tables, ResourceScope scope) {
         this.plugin = plugin;
-        this.defaultLocale = defaultLocale;
         t = tables;
-        store = scope.own(new PlayerDataStore<>(new Codec(), plugin.io(BackgroundIoExecutor.IoDomain.DATABASE),
+        store = scope.own(new PlayerDataStore<>(new Codec(tables), plugin.io(BackgroundIoExecutor.IoDomain.DATABASE),
                 PlayerDataStore.Options.DEFAULT, ex -> plugin.getSLF4JLogger().error("Sky player data", ex)));
         SessionRegistry sessions = plugin.get(SessionRegistry.class);
         scope.own(store.registerEvents(plugin));
         store.attachSessions(sessions, scope);
         scope.own(store.enableAutoFlush(plugin.scheduler(), 3000));
         messages = scope.own(new BatchedPlayerNotifier<>(
-                (a, b) -> new Notice(b.locale, a.text.append(Component.newline()).append(b.text)),
-                Notice::text,
+                (a, b) -> a.append(Component.newline()).append(b),
+                message -> message,
                 BatchedPlayerNotifier.chatDelivery()
         ));
         messages.bindSessions(sessions, scope, false);
@@ -59,19 +58,21 @@ public final class SkyPlayers {
         store.mutateLoaded(player.getUniqueId(), old -> old.preferences(change.apply(old.prefs())));
     }
 
-    public void notify(UUID id, Function<String, Component> richRender, Function<String, String> plainRender) {
-        var current = store.getOnline(id);
-        if (current != null) {
-            String locale = current.prefs().language();
-            messages.record(id, new Notice(locale, richRender.apply(locale)));
-            return;
-        }
+    public void notify(UUID id, Component message) {
+        if (queueOnline(id, message)) return;
         String fallback = cachedName(id);
-        store.mutateAsync(id, fallback == null ? "" : fallback, data -> data.notify(plainRender.apply(data.prefs().language())))
+        // Recheck under the store's per-player lock in case the player joined during the cold load.
+        store.mutateAsync(id, fallback == null ? "" : fallback, data -> queueOnline(id, message) ? data : data.notify(message))
                 .exceptionally(ex -> {
                     plugin.getSLF4JLogger().warn("Failed to queue offline notification for {}", id, ex);
                     return null;
                 });
+    }
+
+    private boolean queueOnline(UUID id, Component message) {
+        if (store.getOnline(id) == null) return false;
+        messages.record(id, message);
+        return true;
     }
 
     public CompletableFuture<Void> ensureJoined(Player player) {
@@ -81,8 +82,8 @@ public final class SkyPlayers {
                     var session = plugin.get(SessionRegistry.class).find(id);
                     if (session == null || session.bukkitPlayer() != player) throw new SkyProblem("errors.stale");
                     SkyPlayerData data = current(player);
-                    if (!data.pending().isBlank()) {
-                        messages.record(id, new Notice(data.prefs().language(), Component.text(data.pending())));
+                    if (!data.pending().isEmpty()) {
+                        player.sendMessage(Component.join(JoinConfiguration.newlines(), data.pending()));
                     }
                     store.mutateLoaded(id, old -> old.entered(player.getName()));
                     return null;
@@ -123,22 +124,22 @@ public final class SkyPlayers {
                 p -> p.setString(1, id.toString()).setString(2, key)));
     }
 
-    private final class Codec implements PlayerDataCodec<SkyPlayerData> {
+    record Codec(SkySchema t) implements PlayerDataCodec<SkyPlayerData> {
         @Override
         public @Nullable SkyPlayerData load(UUID id) {
             return t.db.read(s -> s.queryOne("SELECT " + SkySchema.PLAYER_COLUMNS.substring("player_uuid,".length())
                             + " FROM " + t.players + " WHERE player_uuid=?",
                     p -> p.setString(1, id.toString()), r -> new SkyPlayerData(r.getString(1),
-                            new SkyPlayerData.Preferences(r.getString(3), r.getString(4), r.getString(5), r.getInt(6) != 0),
-                            new SkyPlayerData.Progress(r.getLong(7), r.getLong(8), r.getInt(9), r.getString(10)),
-                            r.getString(11), r.getInt(12) != 0, r.getString(13))));
+                            new SkyPlayerData.Preferences(r.getString(3), r.getString(4), r.getInt(5) != 0),
+                            new SkyPlayerData.Progress(r.getLong(6), r.getLong(7), r.getInt(8), r.getString(9)),
+                            r.getString(10).lines().map(JSON::deserialize).toList(), r.getInt(11) != 0, r.getString(12))));
         }
 
         @Override
         public SkyPlayerData createDefault(UUID id, String name) {
             return new SkyPlayerData(name,
-                    new SkyPlayerData.Preferences(defaultLocale.get(), "smart", "blue", false),
-                    new SkyPlayerData.Progress(0, 0, 0, ""), "", false, "");
+                    new SkyPlayerData.Preferences("smart", "blue", false),
+                    new SkyPlayerData.Progress(0, 0, 0, ""), List.of(), false, "");
         }
 
         @Override
@@ -147,12 +148,13 @@ public final class SkyPlayers {
             t.db.writeTransactionVoid(s -> s.batch(upsert, batch, (p, entry) -> {
                 SkyPlayerData d = entry.data();
                 p.setString(1, entry.playerId().toString()).setString(2, d.name())
-                        .setString(3, d.name().toLowerCase(Locale.ROOT)).setString(4, d.prefs().language())
-                        .setString(5, d.prefs().mode()).setString(6, d.prefs().border())
-                        .setInt(7, d.prefs().flight() ? 1 : 0).setLong(8, d.progress().createUntil())
-                        .setLong(9, d.progress().resetUntil()).setInt(10, d.progress().resets())
-                        .setString(11, d.progress().uses()).setString(12, d.pending())
-                        .setInt(13, d.clear() ? 1 : 0).setString(14, d.evict());
+                        .setString(3, d.name().toLowerCase(Locale.ROOT))
+                        .setString(4, d.prefs().mode()).setString(5, d.prefs().border())
+                        .setInt(6, d.prefs().flight() ? 1 : 0).setLong(7, d.progress().createUntil())
+                        .setLong(8, d.progress().resetUntil()).setInt(9, d.progress().resets())
+                        .setString(10, d.progress().uses())
+                        .setString(11, d.pending().stream().map(JSON::serialize).collect(Collectors.joining("\n")))
+                        .setInt(12, d.clear() ? 1 : 0).setString(13, d.evict());
             }));
         }
     }

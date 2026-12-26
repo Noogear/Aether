@@ -11,7 +11,6 @@ import java.util.List;
  * Immutable root configuration snapshot for {@code AetherPets}, decoded declaratively via {@link YamlCodec}.
  */
 public record PetsConfig(
-        String locale,
         DatabaseConfig database,
         PetsCoreConfig core,
         PetsRuntimeConfig runtime,
@@ -23,7 +22,6 @@ public record PetsConfig(
     public static final String DEFAULT_POOL_NAME = "aether-pets";
 
     public PetsConfig {
-        Objects.requireNonNull(locale, "locale");
         Objects.requireNonNull(database, "database");
         tableNames(database.tables());
         Objects.requireNonNull(core, "core");
@@ -38,13 +36,12 @@ public record PetsConfig(
         YamlCodec<DatabaseConfig> dbCodec = DatabaseConfig.codec(dataDir, DEFAULT_DB_FILE, DEFAULT_POOL_NAME);
         return YamlCodec.mapping("Expected YAML mapping for AetherPets config", r -> {
             r.allow("config-version");
-            String locale = r.opt("locale", YamlCodec.NON_BLANK_STRING, "zh_CN");
             DatabaseConfig db = r.opt("database", dbCodec, defaultDb);
             PetsCoreConfig core = PetsCoreConfig.decodeSections(r);
             PetsRuntimeConfig runtime = PetsRuntimeConfig.decodeSections(r);
             PetsVisualConfig visual = PetsVisualConfig.decodeSections(r);
             r.warnUnknownKeys();
-            return r.hasErrors() ? null : new PetsConfig(locale, db, core, runtime, visual);
+            return r.hasErrors() ? null : new PetsConfig(db, core, runtime, visual);
         });
     }
 

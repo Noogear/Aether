@@ -1,5 +1,6 @@
 package com.aether.sky.addon.bank;
 
+import net.kyori.adventure.text.Component;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SharedDatabaseRegistry;
@@ -9,13 +10,30 @@ import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.CurrencyRegistry;
+import com.aether.gameplay.economy.CurrencySpec;
+import com.aether.gameplay.economy.EconomyError;
+import com.aether.gameplay.economy.EconomyLedgerService;
+import com.aether.gameplay.economy.LedgerRoutingPolicy;
+import com.aether.gameplay.economy.LedgerRoutingPolicy.Decision;
+import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.TransferResult;
+import com.aether.gameplay.economy.TxChannel;
+import com.aether.sky.api.Island;
+import com.aether.sky.api.IslandBankService;
+import com.aether.sky.api.IslandModifierService;
+import com.aether.sky.api.SkyService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,6 +43,78 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class BankBooksTest {
+    private static SharedDatabaseRegistry.Handle handle(DatabasePool pool) {
+        return new SharedDatabaseRegistry.Handle() {
+            @Override public DatabasePool pool() { return pool; }
+            @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
+            @Override public String table(String logicalName) { return logicalName; }
+        };
+    }
+
+    private static <T> T proxy(Class<T> type, InvocationHandler handler) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
+    }
+
+    @Test
+    void pendingOwnerPermissionNeverDivertsRevenueOrVisitorFees(@TempDir Path dir) {
+        var coin = CurrencyId.COINS;
+        var currencies = new CurrencyRegistry(List.of(new CurrencySpec(coin, Component.text("coins"), "$", 0,
+                new CurrencySpec.Rules(0, 1000, true, true, 0, true))));
+        var payout = new CompletableFuture<LedgerTransfer>();
+        var ledger = proxy(EconomyLedgerService.class, (p, method, args) -> switch (method.getName()) {
+            case "currencies" -> currencies;
+            case "balanceMinor" -> 90L;
+            case "submit" -> {
+                var tx = (LedgerTransfer) args[0];
+                payout.complete(tx);
+                yield CompletableFuture.completedFuture(new TransferResult.Committed(tx.txId(), Map.of(), false, Map.of()));
+            }
+            default -> throw new AssertionError(method);
+        });
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "demo",
+                new Island.Area(0, 0, 32, 3, 31, 80), "classic", 7);
+        var modifiers = proxy(IslandModifierService.class, (p, method, args) -> args[2]);
+        var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
+            case "currency" -> coin;
+            case "island" -> island;
+            case "modifiers" -> modifiers;
+            default -> throw new AssertionError(method);
+        });
+        var config = new BankBooks.BankConfig(100, 50, 0, Map.of(), 500_000, 0, new BankBooks.Interest(0, 0, 0), 0);
+        var permission = new AtomicReference<CompletableFuture<Boolean>>();
+        try (var io = new BackgroundIoExecutor("vip", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("vip.db"), "bank"), io);
+             var books = new BankBooks(handle(pool), Map::of, (i, u) -> "member", (i, u) -> 100, io)) {
+            var bank = new Treasury(io, sky, ledger, owner -> {
+                assertEquals(island.owner(), owner);
+                return java.util.Objects.requireNonNull(permission.get());
+            }, books, () -> config);
+            var ctx = new LedgerRoutingPolicy.Context(UUID.randomUUID(), TxChannel.MINION, "test", "test");
+            var actor = UUID.randomUUID();
+            var fits = new LedgerRoutingPolicy.RoutingRequest(ctx, actor, actor, island.id(), coin, 20);
+            var extra = new LedgerRoutingPolicy.RoutingRequest(ctx, actor, actor, island.id(), coin, 100);
+            assertEquals(10L, ((Decision.Allow) bank.planIncome(fits, ledger)).legs().getLast().deltaMinor());
+            permission.set(new CompletableFuture<>());
+            assertEquals(EconomyError.STORAGE_BUSY, ((Decision.Deny) bank.planIncome(extra, ledger)).error());
+            var fee = new IslandBankService.VisitorFee(UUID.randomUUID(), actor, coin, 50, 50);
+            var pending = bank.creditPrepaid(island, fee);
+            assertFalse(pending.isDone());
+            assertFalse(payout.isDone());
+            permission.get().complete(true);
+            pending.join();
+            assertEquals(AccountId.island(island.id()), payout.resultNow().legs().getLast().account());
+            assertEquals(50L, payout.resultNow().legs().getLast().deltaMinor());
+            assertEquals(50L, ((Decision.Allow) bank.planIncome(extra, ledger)).legs().getLast().deltaMinor());
+            permission.set(CompletableFuture.completedFuture(false));
+            var overflow = ((Decision.Allow) bank.planIncome(extra, ledger)).legs().getLast();
+            assertEquals(AccountId.player(island.owner()), overflow.account());
+            assertEquals(40L, overflow.deltaMinor());
+            permission.set(CompletableFuture.failedFuture(new IllegalStateException()));
+            assertEquals(EconomyError.STORAGE_BUSY, ((Decision.Deny) bank.planIncome(extra, ledger)).error());
+            assertTrue(bank.creditPrepaid(island, fee).isCompletedExceptionally());
+        }
+    }
+
     @Test
     void proportionalSharesConserveMinorUnitsAndRejectZeroWeights() {
         long[] result = MoneyMath128.splitProportional(Long.MAX_VALUE, new long[]{Long.MAX_VALUE, Long.MAX_VALUE});
@@ -39,11 +129,7 @@ final class BankBooksTest {
         try (var io = new BackgroundIoExecutor("bank-test", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("bank.db"), "bank"), io)) {
             pool.writeTransactionVoid(s -> s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)"));
-            var handle = new SharedDatabaseRegistry.Handle() {
-                @Override public DatabasePool pool() { return pool; }
-                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
-                @Override public String table(String logicalName) { return logicalName; }
-            };
+            var handle = handle(pool);
             var books = new BankBooks(handle, () -> java.util.Map.of("default", 1000L),
                     (island, player) -> "default", (island, player) -> 0,
                     io);
@@ -109,11 +195,7 @@ final class BankBooksTest {
     void interruptedLedgerCommitRecoversOnceAndCannotRefundAnotherCharge(@TempDir Path dir) {
         try (var io = new BackgroundIoExecutor("posting", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("intent.db"), "bank"), io)) {
-            var handle = new SharedDatabaseRegistry.Handle() {
-                @Override public DatabasePool pool() { return pool; }
-                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
-                @Override public String table(String logicalName) { return logicalName; }
-            };
+            var handle = handle(pool);
             var island = UUID.randomUUID();
             var actor = UUID.randomUUID();
             var tx = UUID.randomUUID();
@@ -249,11 +331,7 @@ final class BankBooksTest {
         try (var io = new BackgroundIoExecutor("bank-custom-role", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("custom.db"), "bank"), io)) {
             pool.writeTransactionVoid(s -> s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)"));
-            var handle = new SharedDatabaseRegistry.Handle() {
-                @Override public DatabasePool pool() { return pool; }
-                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
-                @Override public String table(String logicalName) { return logicalName; }
-            };
+            var handle = handle(pool);
             UUID islandId = UUID.randomUUID(), artisan = UUID.randomUUID(), coop = UUID.randomUUID(), treasurer = UUID.randomUUID();
             var books = new BankBooks(handle, () -> budgets,
                     (i, p) -> p.equals(treasurer) ? "treasurer" : p.equals(coop) ? "coop" : "artisan",

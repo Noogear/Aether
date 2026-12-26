@@ -1,5 +1,7 @@
 package com.aether.gameplay.economy;
 
+import net.kyori.adventure.text.Component;
+
 /** Canonical economy transaction channel for macro supply/sink reporting and auditing. */
 public enum TxChannel {
     ADMIN(1),
@@ -19,6 +21,10 @@ public enum TxChannel {
 
     TxChannel(int code) {
         this.code = code;
+    }
+
+    public Component message() {
+        return Component.translatable("aether.host.economy.channels." + name());
     }
 
     public int code() {

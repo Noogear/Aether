@@ -1,5 +1,14 @@
 package com.aether.engine.ui.view.dialog;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import java.util.Locale;
+import org.junit.jupiter.api.io.TempDir;
+import org.bukkit.plugin.Plugin;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayInputStream;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.view.internal.ViewBridge;
 import com.aether.engine.ui.view.ViewTemplates;
@@ -681,24 +690,72 @@ final class DialogViewTest {
         DialogTestBridge bridge = new DialogTestBridge();
         ViewCatalog catalog = new ViewCatalog("shop");
         catalog.register("vip_dlg", tpl, req -> {
-            DialogView view = tpl.buildStaticView(req, null, null, null, null);
-            return view != null && view.openWithBridge(req.viewer(), bridge, bridge::showDialogFrame) != null;
+            DialogView view = DialogView.from(req);
+            return view.openWithBridge(req.viewer(), bridge, bridge::showDialogFrame) != null;
         });
 
         AtomicInteger checks = new AtomicInteger();
-        assertTrue(catalog.open(alice, "vip_dlg", null, Map.of("who", "Alice"), perm -> {
+        assertTrue(catalog.open(alice, "vip_dlg", null, Map.of("who", "Alice"), TextParams.EMPTY, perm -> {
             checks.incrementAndGet();
             return "vip.dialog".equals(perm);
         }));
         assertEquals(1, checks.get());
         assertEquals("VIP Alice", plain(bridge.requireFrame().title()));
 
-        assertFalse(catalog.open(alice, "vip_dlg", null, Map.of("who", "Bob"), perm -> {
+        assertFalse(catalog.open(alice, "vip_dlg", null, Map.of("who", "Bob"), TextParams.EMPTY, perm -> {
             checks.incrementAndGet();
             return false;
         }));
         assertEquals(2, checks.get());
         assertFalse(catalog.open(alice, "vip_dlg", null, Map.of()));
+    }
+
+    @Test
+    void localizedDialogsPublishPermissionsAndRichContentTogether(@TempDir Path dir) throws Exception {
+        String layout = "id: panel\nmode: dialog\ntitle: '${name} {dialog.detail}'\noptions: {permission: first}\nbody: [ok]\n";
+        Plugin owner = (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(), new Class<?>[]{Plugin.class},
+                (p, method, args) -> switch (method.getName()) {
+                    case "getName" -> "Example";
+                    case "getDataPath" -> dir;
+                    case "getResource" -> switch ((String) args[0]) {
+                        case "lang/en_us/views.yml" -> new ByteArrayInputStream("name: Edit".getBytes(StandardCharsets.UTF_8));
+                        case "lang/zh_cn/views.yml" -> new ByteArrayInputStream("name: 编辑".getBytes(StandardCharsets.UTF_8));
+                        case "views/dialogs/panel.yml" -> new ByteArrayInputStream(layout.getBytes(StandardCharsets.UTF_8));
+                        case "views/dialogs/other.yml" -> new ByteArrayInputStream(layout.replace("id: panel", "id: other")
+                                .getBytes(StandardCharsets.UTF_8));
+                        default -> null;
+                    };
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        var viewer = stubPlayer("Alice", Set.of("first"));
+        var bridge = new DialogTestBridge();
+        var catalog = new ViewCatalog("test");
+        try (var scope = new ResourceScope(ex -> { throw new AssertionError(ex); })) {
+            var views = ViewTemplates.registerLocalized(catalog, owner, scope, req -> {
+                assertInstanceOf(DialogTemplate.class, req.template());
+                return DialogView.from(req)
+                        .openWithBridge(req.viewer(), bridge, bridge::showDialogFrame) != null;
+            }, "panel", "other");
+            var params = TextParams.ofComponents(Map.of("dialog.detail", Component.text("<red>")));
+            assertFalse(catalog.open(viewer, "panel", "missing", Map.of(), params, null));
+            assertTrue(catalog.open(viewer, "panel", null, Map.of(), params, null));
+            assertEquals("Edit <red>", plain(bridge.requireFrame().title()));
+            Path file = dir.resolve("views/dialogs/panel.yml");
+            Files.writeString(file, layout.replace("first", "second").replace("{dialog.detail}", "updated"));
+            var prepared = views.prepareReload();
+            assertEquals("first", catalog.viewTemplate("panel", viewer).permission());
+            prepared.commit();
+            assertFalse(catalog.open(viewer, "panel", null, Map.of()));
+            assertTrue(catalog.open(viewer, "panel", null, Map.of(), params, "second"::equals));
+            assertEquals("Edit updated", plain(bridge.requireFrame().title()));
+            prepared.rollback();
+            Files.writeString(dir.resolve("views/dialogs/other.yml"), "mode: invalid");
+            assertThrows(RuntimeException.class, views::prepareReload);
+            assertTrue(catalog.open(viewer, "panel", null, Map.of(), params, null));
+            assertEquals("Edit <red>", plain(bridge.requireFrame().title()));
+        }
+        assertFalse(catalog.contains("panel"));
+        assertFalse(catalog.contains("other"));
     }
 
     private static String plain(Component c) {
@@ -711,6 +768,7 @@ final class DialogViewTest {
                 (p, m, a) -> switch (m.getName()) {
                     case "getUniqueId" -> uid;
                     case "getName" -> name;
+                    case "locale" -> Locale.UK;
                     case "hasPermission" -> perms.contains(String.valueOf(a[0]));
                     case "isOnline" -> true;
                     case "equals" -> p == a[0];

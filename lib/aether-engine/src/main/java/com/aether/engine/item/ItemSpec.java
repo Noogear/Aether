@@ -9,6 +9,7 @@ import com.aether.engine.text.PlaceholderEvalScope;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.text.TextParams;
 import net.kyori.adventure.text.Component;
+import com.aether.engine.text.MessageBundle;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -72,33 +73,37 @@ public final class ItemSpec {
             List<CompiledRichText> lore,
             List<Component> staticLore,
             boolean hasPlaceholders,
-            boolean hasParams
+            boolean hasParams,
+            boolean localized
     ) {
-        public static final TextPart EMPTY = new TextPart(null, null, List.of(), List.of(), false, false);
+        public static final TextPart EMPTY = new TextPart(null, null, List.of(), List.of(), false, false, false);
 
         public TextPart {
             lore = List.copyOf(Objects.requireNonNull(lore, "lore"));
             staticLore = List.copyOf(Objects.requireNonNull(staticLore, "staticLore"));
         }
 
-        public boolean isDynamic() { return hasPlaceholders || hasParams; }
+        public boolean isDynamic() { return hasPlaceholders || hasParams || localized; }
 
         public static TextPart compile(@Nullable String nameRaw, @Nullable String itemNameRaw, List<String> loreRaw) {
             CompiledRichText cName = nameRaw != null ? CompiledRichText.compile(nameRaw) : null;
             CompiledRichText cItemName = itemNameRaw != null ? CompiledRichText.compile(itemNameRaw) : null;
             boolean papi = hasPapi(cName) || hasPapi(cItemName);
             boolean params = hasParam(cName) || hasParam(cItemName);
-            if (loreRaw.isEmpty()) return new TextPart(cName, cItemName, List.of(), List.of(), papi, params);
+            boolean translated = (cName != null && MessageBundle.hasTranslation(cName.staticComponent()))
+                    || (cItemName != null && MessageBundle.hasTranslation(cItemName.staticComponent()));
+            if (loreRaw.isEmpty()) return new TextPart(cName, cItemName, List.of(), List.of(), papi, params, translated);
             List<CompiledRichText> rt = new ArrayList<>(loreRaw.size());
             List<Component> st = new ArrayList<>(loreRaw.size());
             for (int i = 0, n = loreRaw.size(); i < n; i++) {
                 CompiledRichText line = CompiledRichText.compile(loreRaw.get(i));
                 papi |= line.hasPlaceholders();
                 params |= line.hasParams();
+                translated |= MessageBundle.hasTranslation(line.staticComponent());
                 rt.add(line);
                 st.add(line.staticComponent());
             }
-            return new TextPart(cName, cItemName, rt, st, papi, params);
+            return new TextPart(cName, cItemName, rt, st, papi, params, translated);
         }
 
         private static boolean hasPapi(@Nullable CompiledRichText t) { return t != null && t.hasPlaceholders(); }
@@ -107,15 +112,24 @@ public final class ItemSpec {
         public @Nullable Component resolveName(
                 @Nullable PlaceholderService p, @Nullable Player v, @Nullable TextParams params, TagResolver... r
         ) {
-            return name == null ? null : name.render(p, v, v, params, r);
+            return name == null ? null : localize(name.render(p, v, v, params, r), v);
+        }
+
+        // Paper skips server-side translation when serializing item components.
+        private static Component localize(Component value, @Nullable Player viewer) {
+            return viewer != null && MessageBundle.hasTranslation(value) ? MessageBundle.localized(viewer, value) : value;
         }
 
         public @Nullable List<Component> resolveLore(
                 @Nullable PlaceholderService p, @Nullable Player v, @Nullable TextParams params, TagResolver... r
         ) {
             if (lore.isEmpty()) return null;
-            if (r.length == 0 && !hasParams && (p == null || !hasPlaceholders)) return staticLore;
-            return CompiledRichText.renderLines(lore, p, v, v, params, r);
+            var lines = r.length == 0 && !hasParams && (p == null || !hasPlaceholders)
+                    ? staticLore : CompiledRichText.renderLines(lore, p, v, v, params, r);
+            if (v == null || (!localized && !hasParams && r.length == 0)) return lines;
+            var result = new ArrayList<Component>(lines.size());
+            for (Component line : lines) result.add(localize(line, v));
+            return result;
         }
     }
 
@@ -362,7 +376,9 @@ public final class ItemSpec {
         if (!patch.isEmpty()) factory.applyCompiledPatch(patch);
         Component name = text.resolveName(placeholders, viewer, params, resolvers);
         if (name != null) factory.name(name);
-        if (text.itemName() != null) factory.itemName(text.itemName().render(placeholders, viewer, viewer, params, resolvers));
+        if (text.itemName() != null) {
+            factory.itemName(TextPart.localize(text.itemName().render(placeholders, viewer, viewer, params, resolvers), viewer));
+        }
         List<Component> lore = text.resolveLore(placeholders, viewer, params, resolvers);
         if (lore != null) factory.lore(lore);
         return factory.build();

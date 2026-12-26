@@ -23,7 +23,6 @@
 actions:
   idle_look_around:
     category: IDLE
-    description: '左右张望扫视'
     duration: 60
     motion:
       - type: nod_shake
@@ -35,7 +34,6 @@ actions:
 
   idle_orbit:
     category: IDLE
-    description: '圆周轨道盘旋'
     duration: 80
     motion:
       - type: orbit
@@ -47,7 +45,6 @@ actions:
 
   idle_figure_eight:
     category: IDLE
-    description: '八字优雅巡游'
     duration: 100
     motion:
       - type: figure_eight
@@ -59,7 +56,6 @@ actions:
 
   idle_nap:
     category: IDLE
-    description: '原地打盹小憩（按物种自适应睡姿）'
     duration: 120
     suppress-bobbing: true
     stop-when:
@@ -78,14 +74,12 @@ actions:
 
   idle_curious_look:
     category: IDLE
-    description: '好奇注视附近玩家'
     duration: 60
     native: curious_look
     radius: 6.0
 
   sit:
     category: APPEARANCE
-    description: '原地坐下/静栖（按物种自适应坐姿）'
     duration: 0
     suppress-bobbing: true
     timeline:
@@ -101,7 +95,6 @@ actions:
 
   spin:
     category: APPEARANCE
-    description: '360度快速旋身闪耀'
     duration: 60
     motion:
       - type: spin
@@ -115,7 +108,6 @@ actions:
 
   aura_halo:
     category: APPEARANCE
-    description: '持续头顶星芒光环'
     duration: 0
     repeat:
       - every: 3
@@ -125,7 +117,6 @@ actions:
 
   petted:
     category: EMOTE
-    description: '被抚摸时连续回弹欢跳'
     duration: 24
     timeline:
       0:
@@ -144,7 +135,6 @@ actions:
 
   celebrate:
     category: EMOTE
-    description: '螺旋升空烟花庆祝'
     duration: 50
     timeline:
       0:
@@ -164,7 +154,6 @@ actions:
 
   shy_dodge:
     category: EMOTE
-    description: '害羞Z字高速闪避'
     duration: 24
     timeline:
       0:
@@ -180,7 +169,6 @@ actions:
 
   wave_hello:
     category: EMOTE
-    description: '友好挥手致意并歪头'
     duration: 24
     timeline:
       0:
@@ -203,7 +191,6 @@ actions:
 
   feed_happy:
     category: EMOTE
-    description: '开心进食奖赏互动'
     duration: 36
     timeline:
       0:
@@ -227,7 +214,6 @@ actions:
 
   dash_strike:
     category: COMBAT
-    description: '锁定前方冲刺斩击表演'
     duration: 26
     native: dash_strike
     blocking-movement: true
@@ -241,4 +227,3 @@ actions:
 
   special:
     extends: celebrate
-    description: '触发当前生物招牌专属动作'

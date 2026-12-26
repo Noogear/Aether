@@ -27,7 +27,6 @@ import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
@@ -623,19 +622,19 @@ final class ContainerViewRuntimeTest {
         TestBridge bridge = new TestBridge();
         ViewCatalog catalog = new ViewCatalog("shop");
         catalog.register("vip", tpl, req -> {
-            ContainerView view = tpl.buildStaticView(req, null, null, null, null);
-            return view != null && view.openWithBridge(req.viewer(), bridge) != null;
+            ContainerView view = ContainerView.from(req);
+            return view.openWithBridge(req.viewer(), bridge) != null;
         });
 
         AtomicInteger checks = new AtomicInteger();
-        assertTrue(catalog.open(alice, "vip", null, Map.of("tier", "gold"), perm -> {
+        assertTrue(catalog.open(alice, "vip", null, Map.of("tier", "gold"), TextParams.EMPTY, perm -> {
             checks.incrementAndGet();
             return "vip.vault".equals(perm);
         }));
         assertEquals(1, checks.get());
         assertEquals("VIP gold", bridge.currentTitle());
 
-        assertFalse(catalog.open(alice, "vip", null, Map.of("tier", "silver"), perm -> {
+        assertFalse(catalog.open(alice, "vip", null, Map.of("tier", "silver"), TextParams.EMPTY, perm -> {
             checks.incrementAndGet();
             return false;
         }));

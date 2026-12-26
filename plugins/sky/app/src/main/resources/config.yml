@@ -12,10 +12,6 @@ database:
   # password: ${SKY_DB_PASS}
   # pool-size: 8
 
-locale:
-  # 未设置个人语言时的默认语种，对应 lang/<语言>/ 目录
-  default: zh_cn
-
 economy:
   # 用于建岛/重置/扩容/地标/群系/金库的默认货币 ID
   currency: coins
@@ -73,7 +69,6 @@ integrations:
   bluemap-stroke: "#38BDF8"
   bluemap-fill: "#0EA5E9"
   bluemap-opacity: 0.16
-  bluemap-locale: zh_cn
   bluemap-hide-private: false
   bluemap-show-warps: true
   quests: true

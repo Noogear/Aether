@@ -1,7 +1,5 @@
 config-version: 1
 
-locale: "zh_CN"
-
 commands:
   primary: "aetherpets"
   aliases:

@@ -1,5 +1,6 @@
 package com.aether.economy.app;
 
+import net.kyori.adventure.text.Component;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlNode;
@@ -133,7 +134,9 @@ public record EconomyConfig(
                     "default-balance-minor (" + c.defaultBalanceMinor() + ") exceeds max-balance-minor (" + c.maxBalanceMinor() + ")");
             return null;
         }
-        String name = c.displayName().isBlank() ? key : c.displayName();
+        Component name = c.displayName().isBlank()
+                ? Component.translatable("aether.economy.currencies." + id.code()).fallback(id.code())
+                : Component.text(c.displayName());
         CurrencySpec.Rules rules = new CurrencySpec.Rules(
                 c.defaultBalanceMinor(), c.maxBalanceMinor(),
                 c.vaultPrimary(), c.payable(), c.payTaxPpm(), c.islandBankAllowed()

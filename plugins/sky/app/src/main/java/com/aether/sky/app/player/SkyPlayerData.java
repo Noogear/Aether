@@ -1,17 +1,20 @@
 package com.aether.sky.app.player;
 
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import net.kyori.adventure.text.Component;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /** Stores player preferences, long cooldowns and bounded pending notices. */
-public record SkyPlayerData(String name, Preferences prefs, Progress progress, String pending, boolean clear, String evict) {
+public record SkyPlayerData(String name, Preferences prefs, Progress progress, List<Component> pending, boolean clear, String evict) {
     private static final int MAX_PENDING_LINES = 20;
-    private static final char SEP = '\n';
+    public SkyPlayerData {
+        pending = List.copyOf(pending);
+    }
 
     /** Per-player presentation and movement settings. */
-    public record Preferences(String language, String mode, String border, boolean flight) {}
+    public record Preferences(String mode, String border, boolean flight) {}
 
     /** Blueprint use counts and reset limits. */
     public record Progress(long createUntil, long resetUntil, int resets, String uses) {
@@ -64,18 +67,10 @@ public record SkyPlayerData(String name, Preferences prefs, Progress progress, S
     }
 
     /** Appends a single offline notice, keeping at most the latest {@value #MAX_PENDING_LINES} entries. */
-    public SkyPlayerData notify(String message) {
-        String clean = message.replace('\n', ' ').replace('\r', ' ').strip();
-        if (clean.isEmpty()) return this;
-        List<String> lines = new ArrayList<>();
-        if (!pending.isEmpty()) {
-            for (String existing : pending.split("\n")) {
-                if (!existing.isBlank()) lines.add(existing);
-            }
-        }
-        lines.add(clean);
-        int start = Math.max(0, lines.size() - MAX_PENDING_LINES);
-        String next = String.join(String.valueOf(SEP), lines.subList(start, lines.size()));
+    public SkyPlayerData notify(Component message) {
+        int start = Math.max(0, pending.size() + 1 - MAX_PENDING_LINES);
+        var next = new ArrayList<>(pending.subList(start, pending.size()));
+        next.add(message);
         return new SkyPlayerData(name, prefs, progress, next, clear, evict);
     }
 
@@ -84,8 +79,8 @@ public record SkyPlayerData(String name, Preferences prefs, Progress progress, S
     }
 
     public SkyPlayerData entered(String current) {
-        var next = clear ? new Preferences(prefs.language(), prefs.mode(), prefs.border(), false) : prefs;
-        return new SkyPlayerData(current, next, progress, "", false, evict);
+        var next = clear ? new Preferences(prefs.mode(), prefs.border(), false) : prefs;
+        return new SkyPlayerData(current, next, progress, List.of(), false, evict);
     }
 
     public SkyPlayerData arrived(String island) {

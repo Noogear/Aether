@@ -33,10 +33,10 @@ record WarpSigns(SkyService sky, Supplier<@Nullable WarpStore> storeSupplier, Si
         String label = SafeMiniMessage.plainText(e.line(1)).strip();
         for (Warp w : store.ofIsland(island.id())) {
             if (!w.listing().label().equalsIgnoreCase(label)) continue;
-            binding.bind(b, e.getSide(), e.lines(), key, w.id(), () -> p.sendMessage(sky.text(p, "addons.sign-bound")));
+            binding.bind(b, e.getSide(), e.lines(), key, w.id(), () -> p.sendMessage(sky.message("addons.sign-bound")));
             return;
         }
-        p.sendMessage(sky.text(p, "addons.ineligible"));
+        p.sendMessage(sky.message("addons.ineligible"));
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)

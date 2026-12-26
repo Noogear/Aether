@@ -1,5 +1,7 @@
 package com.aether.engine.ui.view.core;
 
+import java.util.function.Predicate;
+import org.bukkit.entity.Player;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.execution.ActionProgram;
 import com.aether.engine.item.ItemRegistry;
@@ -30,6 +32,11 @@ public interface ViewTemplate {
     String mode();
 
     String permission();
+
+    default boolean isPermitted(Player viewer, @Nullable Predicate<String> checker) {
+        String required = permission();
+        return required.isEmpty() || (checker == null ? viewer.hasPermission(required) : checker.test(required));
+    }
 
     String defaultLayoutId();
 

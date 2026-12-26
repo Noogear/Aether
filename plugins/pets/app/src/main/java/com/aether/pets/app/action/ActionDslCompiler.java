@@ -1,5 +1,6 @@
 package com.aether.pets.app.action;
 
+import net.kyori.adventure.text.Component;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
@@ -57,7 +58,7 @@ public final class ActionDslCompiler {
             String id,
             PetAction.Category category,
             int priority,
-            String description,
+            Component description,
             int durationTicks,
             MovementRules movement,
             @Nullable Set<EntityType> allowedEntities,
@@ -162,7 +163,9 @@ public final class ActionDslCompiler {
         YamlFieldReader r = node.reader(diag);
         PetAction.Category category = r.opt("category", YamlCodec.enumOf(PetAction.Category.class), PetAction.Category.EMOTE);
         int priority = r.opt("priority", YamlCodec.intRange(0, 1_000), category.priority());
-        String desc = r.opt("description", YamlCodec.STRING, "");
+        String description = r.opt("description", YamlCodec.STRING, "");
+        Component desc = description.isBlank() ? Component.translatable("aether.pets.descriptions." + id).fallback(id)
+                : Component.text(description);
         int duration = r.opt("duration", YamlCodec.intRange(0, 12_000), 40);
         boolean suppressBobbing = r.opt("suppress-bobbing", YamlCodec.BOOL, false);
         boolean blocking = r.opt("blocking-movement", YamlCodec.BOOL, false);

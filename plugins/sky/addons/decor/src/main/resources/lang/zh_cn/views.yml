@@ -1,5 +1,5 @@
 ornament-title: "摆放与编辑"
-ornament-text: "显示文字（支持 \\n 换行与安全 MiniMessage）"
+ornament-text: "显示文字（向导留空使用默认名，支持 \\n 换行与安全 MiniMessage）"
 ornament-skin: "向导皮肤玩家名（留空使用自己）"
 ornament-target: "传送目标家名（留空打开家列表）"
 ornament-btn-holo: "全息标语"

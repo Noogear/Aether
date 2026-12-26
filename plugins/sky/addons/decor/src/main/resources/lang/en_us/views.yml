@@ -1,5 +1,5 @@
 ornament-title: "Place or edit"
-ornament-text: "Display text (supports \\n and safe MiniMessage)"
+ornament-text: "Display text (blank for default guide name, supports \\n and safe MiniMessage)"
 ornament-skin: "Skin name (blank for yours)"
 ornament-target: "Target home name (blank opens homes)"
 ornament-btn-holo: "Hologram"

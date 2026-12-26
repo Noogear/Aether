@@ -200,27 +200,27 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         String targetName = parts.length > 0 ? parts[0] : (viewer != null ? viewer.getName() : "");
         boolean clear = parts.length > 1 && "clear".equalsIgnoreCase(parts[1]);
         if (targetName.isEmpty()) {
-            sender.sendMessage(sky.text(null, "player-only"));
+            sender.sendMessage(sky.message("player-only"));
             return;
         }
         resolvePlayer(targetName).thenCompose(uid -> {
             if (uid == null) {
-                sender.sendMessage(sky.text(viewer, "errors.player", targetName));
+                sender.sendMessage(sky.message("errors.player", targetName));
                 return CompletableFuture.completedFuture(null);
             }
             if (clear) {
                 return sky.clearPlayerStat(uid, STAT_RESETS).thenRun(() -> {
                     setCachedResets(uid, 0);
-                    sender.sendMessage(sky.text(viewer, "done"));
+                    sender.sendMessage(sky.message("done"));
                 });
             }
             return sky.playerStat(uid, STAT_RESETS).thenAccept(count -> {
                 setCachedResets(uid, count);
-                sender.sendMessage(sky.text(viewer, "addons.resets", count));
+                sender.sendMessage(sky.message("addons.resets", count));
             });
         }).exceptionally(ex -> {
             getSLF4JLogger().warn("Failed to run resets command for {}", targetName, ex);
-            sender.sendMessage(sky.text(viewer, "errors.failed"));
+            sender.sendMessage(sky.message("errors.failed"));
             return null;
         });
     }
@@ -301,7 +301,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
 
         private void exchange(Player player, Block block, EquipmentSlot hand, ItemStack bucket) {
             if (bucket.getAmount() > 1 && player.getInventory().firstEmpty() < 0) {
-                player.sendMessage(sky.text(player, "addons.space"));
+                player.sendMessage(sky.message("addons.space"));
                 return;
             }
             block.setType(Material.AIR, true);
@@ -343,7 +343,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             for (World world : sky.worlds()) {
                 var dim = Objects.requireNonNull(sky.dimension(world));
                 if (dim.environment() != World.Environment.NORMAL) continue;
-                var text = SceneSpec.TextNode.simple(sky.message(Bukkit.getPlayer(island.owner()), "addons.welcome", island.name()));
+                var text = SceneSpec.TextNode.simple(sky.message("addons.welcome", island.name()));
                 var scene = get(SceneEngine.class).spawn(world, area.anchorX() + 0.5, area.baseY() + 5.1,
                         area.anchorZ() + 0.5, 0, 0, List.of(text),
                         com.aether.engine.scene.SceneOptions.DEFAULT.withViewRadius(32)

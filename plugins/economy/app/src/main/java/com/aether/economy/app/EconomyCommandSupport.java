@@ -1,6 +1,6 @@
 package com.aether.economy.app;
 
-import com.aether.engine.text.MessageCatalog;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.CurrencySpec;
@@ -29,7 +29,7 @@ record EconomyCommandSupport(
         AetherEconomyPlugin plugin,
         MemoryBackedLedger ledger,
         EconomyReportService reports,
-        MessageCatalog messages,
+        MessageBundle messages,
         BackgroundIoExecutor lane
 ) {
     CustomArgumentType<CurrencySpec, String> currencyArgument() {

@@ -102,10 +102,10 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
         if (viewer == null) return null;
         var entry = sky.ready() ? sky.repo.directory.atEntry(x, z) : null;
         if (entry == null) {
-            return sky.message(viewer, "protection", sky.text(viewer, "outside"), sky.text(viewer, "inside"));
+            return gate.denial(viewer, null, "");
         }
         if (entry.frozen) {
-            return sky.message(viewer, "access.frozen");
+            return sky.message("access.frozen");
         }
         Island island = entry.island;
         FlagPair pair = resolveFlags(viewer, world, x, y, z, action);
@@ -113,9 +113,7 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
         IslandData data = sky.repo.cached(island.id());
         String denied = data == null ? key
                 : sky.flags.denied(data, worldKey, playerId, key, pair == null ? null : pair.secondary());
-        String role = sky.roleName(viewer, sky.role(island.id(), playerId));
-        String flagText = sky.flagLabel(viewer, denied == null ? key : denied);
-        return sky.message(viewer, "protection", role, sky.text(viewer, "permission", flagText));
+        return gate.denial(viewer, island, denied == null ? key : denied);
     }
 
     private @Nullable FlagPair resolveFlags(

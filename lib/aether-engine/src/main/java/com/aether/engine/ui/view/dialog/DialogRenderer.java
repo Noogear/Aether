@@ -128,12 +128,12 @@ final class DialogRenderer {
         Map<String, DialogFrame> out = new LinkedHashMap<>();
         for (DialogRef ref : page.dialogs()) {
             if (ref.kind() != RefKind.DIALOG || out.containsKey(ref.id())) continue;
-            DialogTemplate child = catalog.templateAs(ref.id(), DialogTemplate.class);
+            DialogTemplate child = catalog.templateAs(ref.id(), viewer, DialogTemplate.class);
             if (child == null) {
                 LOGGER.warn("Dialog '{}' references missing inline dialog '{}'", config.menuId(), ref.id());
                 continue;
             }
-            if (!config.services().isPermitted(viewer, child)) continue;
+            if (!child.isPermitted(viewer, config.services().permissionChecker())) continue;
             Page childPage = child.defaultPage();
             if (childPage.resolvedKind() == Kind.DIALOG_LIST) {
                 LOGGER.warn("Dialog '{}' skipped nested dialog_list '{}'", config.menuId(), ref.id());

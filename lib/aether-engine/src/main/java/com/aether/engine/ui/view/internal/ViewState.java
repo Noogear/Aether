@@ -186,7 +186,7 @@ public final class ViewState {
         ViewExecutionContext.Snapshot snap = frameSnapshot != null ? frameSnapshot : buildSnapshot();
         return ViewExecutionContext.create(
                 snap, resolveSourceId(sourceId), slot, entry, click,
-                spec.services().placeholders(), spec.services().permissionChecker()
+                spec.services()
         );
     }
 

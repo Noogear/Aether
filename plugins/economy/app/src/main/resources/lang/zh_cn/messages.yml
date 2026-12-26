@@ -35,3 +35,6 @@ eco:
   log-header: "<prefix><gold>=== <target> 近期流水（第 <page> 页）===</gold>"
   log-entry: "<gray>[<channel>]</gray> <white><currency></white> <delta> <dark_gray>-></dark_gray> <gold><after></gold> <gray>(<note>)</gray>"
   log-empty: "<prefix><gray>暂无流水记录。</gray>"
+currencies:
+  coins: "金币"
+  stardust: "星尘币"

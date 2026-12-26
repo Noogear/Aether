@@ -1,5 +1,6 @@
 package com.aether.sky.addon.warps;
 
+import net.kyori.adventure.text.Component;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
@@ -70,7 +71,7 @@ final class WarpEditors {
             for (Warp w : s.ofIsland(island.id())) {
                 if (!sky.allowed(island.id(), w.spot().world(), actor, WarpsPlugin.MANAGE)) continue;
                 entries.add(sky.views().button(Material.MAP, w.listing().label(),
-                        w.listing().category(), () -> plugin.open(p, "edit " + w.id())));
+                        w.listing().category(sky.text(p, "addons.category")), () -> plugin.open(p, "edit " + w.id())));
             }
             return entries;
         }, island.id());
@@ -93,7 +94,7 @@ final class WarpEditors {
         switch (mode) {
             case EDIT -> editor(p, w);
             case DELETE -> sky.commands().confirm(p, sky.text(p, "addons.remove-warp", w.listing().label()),
-                    w.listing().category(), () -> sky.commands().done(p,
+                    Component.text(w.listing().category(sky.text(p, "addons.category"))), () -> sky.commands().done(p,
                             sky.exclusive(island, warpWorld, actor, WarpsPlugin.MANAGE, () -> s.remove(w))));
             case MOVE -> moveWarp(p, island, s, w, actor);
             case PROMOTE -> promote(p, island, w);
@@ -120,7 +121,7 @@ final class WarpEditors {
         WarpsPlugin.Config cfg = configSupplier.get();
         String title = sky.text(p, "addons.promote", w.listing().label(), sky.formatMoney(cfg.promoCost()));
         UUID actor = p.getUniqueId();
-        sky.commands().confirm(p, title, w.listing().label(), () -> {
+        sky.commands().confirm(p, title, Component.text(w.listing().label()), () -> {
             long until = Math.addExact(Math.max(w.promoted(), System.currentTimeMillis()), cfg.promoDurationMs());
             sky.commands().done(p, sky.exclusive(island, warpWorld, actor, WarpsPlugin.MANAGE, () -> {
                 reserve(w, cfg.promotedSlots());
@@ -154,7 +155,7 @@ final class WarpEditors {
         sky.views().open(p, "waypoint", Map.of(
                 "id", w == null ? "new" : w.id().toString(),
                 "label", w == null ? "" : w.listing().label(),
-                "category", w == null ? sky.text(p, "addons.category") : w.listing().category(),
+                "category", w == null ? "" : w.listing().category(),
                 "price", w == null ? "0" : sky.formatPlainMoney(w.listing().price()),
                 "allow", allowNames,
                 "minutes", String.valueOf(minutes),

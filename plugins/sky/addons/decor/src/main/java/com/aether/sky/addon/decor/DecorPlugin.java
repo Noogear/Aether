@@ -1,5 +1,6 @@
 package com.aether.sky.addon.decor;
 
+import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSync;
@@ -83,7 +84,7 @@ public final class DecorPlugin extends AetherPlugin {
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", handle -> attachDatabase(ctx, handle)));
         scope.own(sky.commands().player("decor", this::command));
         scope.own(sky.views().extension(this, "sky_decor:edit", Material.ARMOR_STAND, "addons.decor", "decor"));
-        scope.own(sky.views().register(this, "ornament"));
+        sky.views().register(this, scope, "ornament");
         scope.own(sky.views().submission("apply_decor", this::apply));
         scope.own(sky.onReady(() -> Bukkit.getOnlinePlayers().forEach(sceneManager::ensureIsland)));
         scope.own(scheduler().runAsyncRepeating(60_000L, 60_000L, sceneManager::sweepIdle));
@@ -114,7 +115,7 @@ public final class DecorPlugin extends AetherPlugin {
                     String label = row.getString(10);
                     var e = new Element(UUID.fromString(row.getString(1)), UUID.fromString(row.getString(2)),
                             IslandSpotColumns.read(row, 3), Action.valueOf(row.getString(9)),
-                            label, parseMultiline(label), row.getString(11), row.getString(12), UUID.randomUUID());
+                            label, display(label), row.getString(11), row.getString(12), UUID.randomUUID());
                     group(e.island).put(e.id, e);
                 });
     }
@@ -154,7 +155,7 @@ public final class DecorPlugin extends AetherPlugin {
                 for (var e : current.values()) {
                     if (!sky.allowed(island.id(), e.spot.world(), actor, MANAGE)) continue;
                     entries.add(sky.views().button(e.action == Action.TEXT ? Material.OAK_SIGN : Material.PLAYER_HEAD,
-                            e.label, sky.text(p, "addons.ornament-edit"), () -> editor(p, e, e.action != Action.TEXT)));
+                            MessageBundle.plain(p, e.display), sky.text(p, "addons.ornament-edit"), () -> editor(p, e, e.action != Action.TEXT)));
                 }
             }
             return entries;
@@ -176,7 +177,8 @@ public final class DecorPlugin extends AetherPlugin {
             save(p, island, old, new Element(old.id, old.island, destination,
                     old.action, old.label, old.display, old.skin, old.target, UUID.randomUUID()));
         } else if ("delete".equals(parts[0])) {
-            sky.commands().confirm(p, sky.text(p, "addons.ornament-remove", old.label), old.label, () -> save(p, island, old, null));
+            String title = MessageBundle.plain(p, old.display);
+            sky.commands().confirm(p, sky.text(p, "addons.ornament-remove", title), old.display, () -> save(p, island, old, null));
         } else {
             throw new SkyProblem("errors.invalid");
         }
@@ -207,7 +209,7 @@ public final class DecorPlugin extends AetherPlugin {
                 Map.entry("allow_intro", String.valueOf(guide && allowed.contains(Action.INTRO))),
                 Map.entry("allow_menu", String.valueOf(guide && allowed.contains(Action.MENU))),
                 Map.entry("allow_travel", String.valueOf(guide && allowed.contains(Action.TRAVEL))),
-                Map.entry("label", e == null ? sky.text(p, "addons.guide") : e.label),
+                Map.entry("label", e == null ? "" : e.label),
                 Map.entry("skin", e == null ? p.getName() : e.skin),
                 Map.entry("target", e == null ? "" : e.target)
         ));
@@ -227,9 +229,9 @@ public final class DecorPlugin extends AetherPlugin {
         String label = args.getOrDefault("text", "").strip();
         String skin = args.getOrDefault("skin", "").strip();
         String target = args.getOrDefault("target", "").strip();
-        validateFields(cfg, label, skin, target);
+        validateFields(cfg, action, label, skin, target);
         save(p, island, old, new Element(old == null ? UUID.randomUUID() : old.id, island.id(),
-                spot, action, label, parseMultiline(label), skin.isEmpty() ? p.getName() : skin, target, UUID.randomUUID()));
+                spot, action, label, display(label), skin.isEmpty() ? p.getName() : skin, target, UUID.randomUUID()));
     }
 
     private static Action parseAction(String raw, Config cfg) {
@@ -243,8 +245,8 @@ public final class DecorPlugin extends AetherPlugin {
         return action;
     }
 
-    private static void validateFields(Config cfg, String label, String skin, String target) {
-        if (label.isBlank() || label.length() > cfg.maxTextLength() || label.chars().anyMatch(Character::isISOControl)) {
+    static void validateFields(Config cfg, Action action, String label, String skin, String target) {
+        if ((action == Action.TEXT && label.isBlank()) || label.length() > cfg.maxTextLength() || label.chars().anyMatch(Character::isISOControl)) {
             throw new SkyProblem("errors.text");
         }
         if (target.length() > 64 || !SKIN_PATTERN.matcher(skin).matches()) throw new SkyProblem("errors.invalid");
@@ -330,7 +332,8 @@ public final class DecorPlugin extends AetherPlugin {
         }
     }
 
-    private static Component parseMultiline(String raw) {
+    private Component display(String raw) {
+        if (raw.isEmpty()) return sky.message("addons.guide");
         return SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, raw.replace("\\n", "\n"));
     }
 }

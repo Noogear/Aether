@@ -89,7 +89,7 @@ final class EconomyAdminCommands {
                     support.messages().send(sender, "eco.updated",
                             TextTags.of("target", targetName, "currency", spec.displayName(), "balance", spec.format(bal)));
                 } else if (result instanceof TransferResult.Rejected rej) {
-                    support.messages().send(sender, "eco.rejected", TextTags.of("reason", rej.error().name()));
+                    support.messages().send(sender, "eco.rejected", TextTags.of("reason", rej.error().message()));
                 }
             });
         });
@@ -115,9 +115,11 @@ final class EconomyAdminCommands {
             }
             support.messages().send(sender, "eco.log-header", TextTags.of("target", targetName, "page", page));
             for (EconomyReportService.LedgerRecord rec : rows) {
+                var currency = support.ledger().currencies().find(rec.currency());
+                var name = currency == null ? rec.currency().code() : currency.displayName();
                 String deltaStr = rec.deltaMinor() >= 0 ? "+" + rec.deltaMinor() : Long.toString(rec.deltaMinor());
                 support.messages().send(sender, "eco.log-entry",
-                        TextTags.of("channel", rec.meta().channel().name(), "currency", rec.currency().code(), "delta", deltaStr),
+                        TextTags.of("channel", rec.meta().channel().message(), "currency", name, "delta", deltaStr),
                         TextTags.of("after", rec.balanceAfterMinor(), "note", rec.meta().note()));
             }
         }));

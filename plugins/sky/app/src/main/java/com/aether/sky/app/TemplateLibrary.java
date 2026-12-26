@@ -55,7 +55,7 @@ final class TemplateLibrary {
                 if ("name".equals(parts[0])) {
                     if (parts.length < 2) throw new SkyProblem("errors.invalid");
                     String r = role(ctx.data(), parts[1]);
-                    sky.menus.open(p, "template-name", Map.of("role", r, "role_label", sky.roleName(p, r)));
+                    sky.menus.open(p, "template-name", Map.of("role", r, "role_label", sky.labels.roleName(p, r)));
                 } else {
                     review(p, ctx, TemplateChange.parse(ctx.data(), ctx.worldKey(), parts));
                 }
@@ -95,7 +95,7 @@ final class TemplateLibrary {
                     .sorted(Comparator.<String>comparingInt(k -> d.roles.get(k).priority()).reversed()
                             .thenComparing(Comparator.naturalOrder()))
                     .toList()) {
-                entries.add(() -> Entry.extension(SkyMenus.icon(Material.BOOK, sky.roleName(p, key),
+                entries.add(() -> Entry.extension(SkyMenus.icon(Material.BOOK, sky.labels.roleName(p, key),
                         sky.text(p, owner ? "access.role-tools" : "access.view-role",
                                 binding(p, d, ctx.worldKey(), key), d.roles.get(key).priority())), c -> {
                     if (owner && c.isShiftClick() && !IslandPermissions.BUILTIN_ROLES.contains(key)) sky.commands.run(p, "delrole", key);
@@ -118,7 +118,7 @@ final class TemplateLibrary {
 
     private void library(Player p, EditContext ctx, String role) {
         String title = role.isEmpty() ? sky.text(p, "access.library-world", ctx.data().name, ctx.worldLabel())
-                : sky.text(p, "access.for-world", sky.roleName(p, role), ctx.data().name, ctx.worldLabel());
+                : sky.text(p, "access.for-world", sky.labels.roleName(p, role), ctx.data().name, ctx.worldLabel());
         list(p, ctx, title, "templates", d -> {
             List<Supplier<Entry>> items = new ArrayList<>();
             boolean owner = d.owner.equals(p.getUniqueId());
@@ -142,7 +142,7 @@ final class TemplateLibrary {
     private String references(Player p, IslandData d, String id) {
         List<String> refs = new ArrayList<>();
         for (var link : TemplateChange.linked(d, id)) {
-            refs.add(sky.text(p, "access.world-role-ref", sky.roleName(p, link.role()), sky.skyWorlds.label(p, link.worldKey())));
+            refs.add(sky.text(p, "access.world-role-ref", sky.labels.roleName(p, link.role()), sky.skyWorlds.label(p, link.worldKey())));
         }
         refs.sort(Comparator.naturalOrder());
         return sky.text(p, "access.references", refs.size(), actions.join(p, refs));
@@ -152,7 +152,7 @@ final class TemplateLibrary {
         PermissionActions.requireOwner(ctx.data(), p.getUniqueId());
         String title = sky.text(p, "access.choose-world", ctx.data().name, ctx.worldLabel());
         list(p, ctx, title, "templates", d -> d.roles.keySet().stream().sorted()
-                .<Supplier<Entry>>map(role -> () -> entry(p, Material.BOOK, sky.roleName(p, role), binding(p, d, ctx.worldKey(), role),
+                .<Supplier<Entry>>map(role -> () -> entry(p, Material.BOOK, sky.labels.roleName(p, role), binding(p, d, ctx.worldKey(), role),
                         name.isEmpty() ? "name " + role : "use " + role + " " + name)).toList());
     }
 
@@ -181,7 +181,7 @@ final class TemplateLibrary {
             var value = bits.value(flag.id());
             if (value == TriStateBitSet.Value.INHERIT && !isOwner) continue;
             boolean canEdit = isOwner && sky.flags.editable(worldKey, TargetScope.ROLE, key);
-            entries.add(() -> Entry.extension(SkyMenus.icon(flagIcon(value), sky.flagLabel(p, key),
+            entries.add(() -> Entry.extension(SkyMenus.icon(flagIcon(value), sky.labels.flagLabel(p, key),
                     sky.text(p, "permissions." + value.name())), c -> {
                 if (!canEdit) return;
                 actions.verifyStillHere(p, d.id, worldKey);
@@ -216,7 +216,7 @@ final class TemplateLibrary {
     private void use(Player p, EditContext ctx, String role, String name) {
         PermissionActions.requireOwner(ctx.data(), p.getUniqueId());
         if (!sky.flags.hasTemplate(ctx.data().id + "/" + name)) throw new SkyProblem("errors.template");
-        String title = sky.text(p, "access.use-world", sky.roleName(p, role), name, ctx.worldLabel());
+        String title = sky.text(p, "access.use-world", sky.labels.roleName(p, role), name, ctx.worldLabel());
         String args = role + " " + name;
         list(p, ctx, title, "templates", d -> List.of(
                 () -> entry(p, Material.CHAINMAIL_CHESTPLATE, sky.text(p, "access.link"), sky.text(p, "access.link-hint"), "link " + args),
@@ -233,7 +233,7 @@ final class TemplateLibrary {
             sky.commands.done(p, plan.commit(sky, p.getUniqueId(), ctx.policy()));
             return;
         }
-        String subject = plan.role().isEmpty() ? plan.name() : sky.text(p, "access.use", sky.roleName(p, plan.role()), plan.name());
+        String subject = plan.role().isEmpty() ? plan.name() : sky.text(p, "access.use", sky.labels.roleName(p, plan.role()), plan.name());
         String title = sky.text(p, "access.operation", sky.text(p, "access." + action), subject);
         String info = sky.text(p, "access.impact", sky.text(p, "access." + action + "-hint"),
                 references(p, d, plan.id()), diff(p, ctx, plan, bits));
@@ -259,7 +259,7 @@ final class TemplateLibrary {
                 var nextW = new PermissionScope.Layers(before.worldLayers().personal(), before.worldLayers().role(), bits, plan.name());
                 var after = new PermissionScope(sky.flags, link.worldKey(), link.role(), TargetScope.ROLE, false, null,
                         nextW, before.islandLayers());
-                String ref = sky.text(p, "access.world-role-ref", sky.roleName(p, link.role()), sky.skyWorlds.label(p, link.worldKey()));
+                String ref = sky.text(p, "access.world-role-ref", sky.labels.roleName(p, link.role()), sky.skyWorlds.label(p, link.worldKey()));
                 lines.add(sky.text(p, "access.role-impact", ref, actions.difference(p, before, after)));
             }
         } else if (!"delete".equals(plan.action())) {

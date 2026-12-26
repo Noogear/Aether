@@ -1,6 +1,8 @@
 package com.aether.sky.api;
 
+import com.aether.engine.text.TextParams;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.ui.menu.MenuClick;
@@ -31,9 +33,12 @@ public interface SkyViews {
             int priority, Predicate<Player> visible
     );
 
-    Registration register(Plugin owner, String name);
+    void register(Plugin owner, ResourceScope scope, String... names);
     Registration submission(String id, BiConsumer<Player, Map<String, String>> handler);
-    void open(Player viewer, String name, Map<String, String> arguments);
+    default void open(Player viewer, String name, Map<String, String> arguments) {
+        open(viewer, name, arguments, TextParams.EMPTY);
+    }
+    void open(Player viewer, String name, Map<String, String> arguments, TextParams params);
 
     default ViewDataSource.Entry button(Material material, Component title, List<Component> lore, Consumer<MenuClick> action) {
         var item = ItemFactory.of(material).name(title);

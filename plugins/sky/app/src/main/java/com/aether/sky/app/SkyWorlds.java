@@ -10,7 +10,6 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
-import com.aether.sky.app.policy.CompiledWorldPolicy;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
@@ -95,15 +94,10 @@ final class SkyWorlds {
     String label(@Nullable Player viewer, String rawWorld) {
         String key = canonicalKey(rawWorld);
         String resolved = key != null ? key : rawWorld;
-        String locale = viewer == null ? sky.config.defaultLocale() : sky.language(viewer.getUniqueId());
-        CompiledWorldPolicy wp = sky.flags.worldPolicy(resolved);
-        String exact = wp.exactDisplayName(locale);
-        if (exact != null) return exact;
-        if (sky.messages.hasKey(locale, "worlds." + resolved)) return sky.text(viewer, "worlds." + resolved);
+        String message = "worlds." + resolved;
         World.Environment env = environmentOf(resolved);
-        if (env != null) return sky.text(viewer, "worlds." + env.name());
-        String fallback = wp.fallbackDisplayName(sky.config.defaultLocale());
-        return fallback != null ? fallback : resolved;
+        if (env != null && !sky.messages.hasKey(message)) message = "worlds." + env.name();
+        return sky.messages.label(viewer, sky.flags.worldPolicy(resolved).displayNames(), message, resolved);
     }
 
     boolean managed(World world) { return canonicalKey(world) != null; }
@@ -266,7 +260,7 @@ final class SkyWorlds {
                 s.update("INSERT INTO " + sky.storage().tables().system + "(meta_key,meta_value) VALUES('server_spawn',?)",
                         q -> q.setString(1, Base64.getEncoder().encodeToString(bytes)));
             }).thenRun(() -> sky.spawn = safe);
-        }).thenRun(() -> player.sendMessage(sky.message(player, "admin-spawn")))
+        }).thenRun(() -> player.sendMessage(sky.message("admin-spawn")))
                 .exceptionally(ex -> sky.commands.failure(player, ex));
     }
 

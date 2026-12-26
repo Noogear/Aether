@@ -56,13 +56,13 @@ final class SkyAdminCommands {
         return out;
     }
 
-    String status(CommandSender sender) {
+    Component status(CommandSender sender) {
         Player p = sender instanceof Player player ? player : null;
         Throwable err = sky.bootstrap.startupError();
-        String state = sky.ready() ? sky.text(p, "ready")
-                : err != null ? sky.text(p, "error", err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage())
-                : sky.text(p, "standby");
-        return sky.text(p, "status", state,
+        Component state = sky.ready() ? sky.message("ready")
+                : err != null ? sky.message("error", err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage())
+                : sky.message("standby");
+        return sky.message("status", state,
                 String.join(sky.text(p, "divider"), sky.commands.adminCommands()));
     }
 
@@ -89,9 +89,9 @@ final class SkyAdminCommands {
     private void reportReload(CommandSender sender, ReloadReport report) {
         Player p = viewer(sender);
         if (report instanceof ReloadReport.Success ok) {
-            sender.sendMessage(Component.text(sky.text(p, "admin-reloaded", ok.reloadedCount(), ok.elapsedNanos() / 1_000_000L), NamedTextColor.GREEN));
+            sender.sendMessage(sky.message("admin-reloaded", ok.reloadedCount(), ok.elapsedNanos() / 1_000_000L).colorIfAbsent(NamedTextColor.GREEN));
         } else if (report instanceof ReloadReport.Failure fail) {
-            sender.sendMessage(Component.text(sky.text(p, "admin-reload-failed", fail.phase(), String.join("; ", fail.errors())), NamedTextColor.RED));
+            sender.sendMessage(sky.message("admin-reload-failed", fail.phase(), String.join("; ", fail.errors())).colorIfAbsent(NamedTextColor.RED));
         }
     }
 
@@ -100,9 +100,9 @@ final class SkyAdminCommands {
         sky.blueprints.load().whenCompleteAsync((v, ex) -> {
             if (ex != null) {
                 sky.log(ex);
-                sender.sendMessage(Component.text(sky.text(p, "admin-blueprints-failed", String.valueOf(ex.getMessage())), NamedTextColor.RED));
+                sender.sendMessage(sky.message("admin-blueprints-failed", String.valueOf(ex.getMessage())).colorIfAbsent(NamedTextColor.RED));
             } else {
-                sender.sendMessage(Component.text(sky.text(p, "admin-blueprints-reloaded", sky.blueprints.catalog().size()), NamedTextColor.GREEN));
+                sender.sendMessage(sky.message("admin-blueprints-reloaded", sky.blueprints.catalog().size()).colorIfAbsent(NamedTextColor.GREEN));
             }
         }, sky.plugin.scheduler().replies(sender));
     }
@@ -110,20 +110,20 @@ final class SkyAdminCommands {
     private void backup(CommandSender sender, String arg) {
         Player p = viewer(sender);
         if (sky.storage == null) {
-            sender.sendMessage(sky.text(p, "loading"));
+            sender.sendMessage(sky.message("loading"));
             return;
         }
         if ("list".equalsIgnoreCase(arg)) {
             sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).supply(sky.storage().archive()::list)
                     .whenCompleteAsync((files, error) -> {
                         if (error != null) sky.commands.failure(sender, error);
-                        else sender.sendMessage(Component.text(files.isEmpty()
-                                ? sky.text(p, "admin-no-backups") : String.join("\n", files), NamedTextColor.AQUA));
+                        else sender.sendMessage((files.isEmpty()
+                                ? sky.message("admin-no-backups") : Component.text(String.join("\n", files))).colorIfAbsent(NamedTextColor.AQUA));
                     }, sky.plugin.scheduler().replies(sender));
             return;
         }
         if (!sky.ready() || !archiving.compareAndSet(false, true)) {
-            sender.sendMessage(sky.text(p, "backup-busy"));
+            sender.sendMessage(sky.message("backup-busy"));
             return;
         }
         int retain = sky.config.storage().backupRetain();
@@ -136,13 +136,13 @@ final class SkyAdminCommands {
 
     private void restore(CommandSender sender, String file) {
         if (sky.storage == null) {
-            sender.sendMessage(sky.text(viewer(sender), "loading"));
+            sender.sendMessage(sky.message("loading"));
             return;
         }
         sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).run(() -> sky.storage().archive().requestRestore(file))
                 .whenCompleteAsync((v, error) -> {
                     if (error != null) sky.commands.failure(sender, error);
-                    else sender.sendMessage(Component.text(sky.text(viewer(sender), "admin-restore-queued", file), NamedTextColor.YELLOW));
+                    else sender.sendMessage(sky.message("admin-restore-queued", file).colorIfAbsent(NamedTextColor.YELLOW));
                 }, sky.plugin.scheduler().replies(sender));
     }
 
@@ -151,16 +151,16 @@ final class SkyAdminCommands {
         sky.db().readAsync(sky.repo.store::softDeleted).whenCompleteAsync((list, ex) -> {
             if (ex != null) {
                 sky.log(ex);
-                sender.sendMessage(Component.text(sky.text(p, "admin-deleted-failed"), NamedTextColor.RED));
+                sender.sendMessage(sky.message("admin-deleted-failed").colorIfAbsent(NamedTextColor.RED));
                 return;
             }
             if (list.isEmpty()) {
-                sender.sendMessage(Component.text(sky.text(p, "admin-no-deleted"), NamedTextColor.GRAY));
+                sender.sendMessage(sky.message("admin-no-deleted").colorIfAbsent(NamedTextColor.GRAY));
                 return;
             }
             for (Island island : list) {
-                sender.sendMessage(Component.text(sky.text(p, "admin-deleted-row",
-                        island.id(), island.name(), sky.team.playerName(island.owner()), island.area().sizeChunks()), NamedTextColor.AQUA));
+                sender.sendMessage(sky.message("admin-deleted-row",
+                        island.id(), island.name(), sky.team.playerName(island.owner()), island.area().sizeChunks()).colorIfAbsent(NamedTextColor.AQUA));
             }
         }, sky.plugin.scheduler().replies(sender));
     }
@@ -190,7 +190,7 @@ final class SkyAdminCommands {
     private void purge(CommandSender sender, String arg) {
         UUID id = parseUuid(arg.split(" +")[0]);
         if (sender instanceof Player p) {
-            sky.commands.confirm(p, sky.text(p, "purge"), sky.text(p, "menus.purge-info", id),
+            sky.commands.confirm(p, sky.text(p, "purge"), sky.message("menus.purge-info", id),
                     () -> sky.commands.done(p, sky.lifecycle.purge(id)));
         } else {
             sky.lifecycle.purge(id).whenCompleteAsync((v, ex) ->
@@ -206,11 +206,11 @@ final class SkyAdminCommands {
                 return;
             }
             var a = island.area();
-            sender.sendMessage(Component.text(sky.text(p, "admin-info",
+            sender.sendMessage(sky.message("admin-info",
                     island.name(), island.id(), sky.team.playerName(island.owner()), island.blueprint(),
                     a.sizeChunks(), sky.members(island.id()).size(),
                     worldAccessSummary(p, island.id()),
-                    a.centerX(), a.centerZ()), NamedTextColor.AQUA));
+                    a.centerX(), a.centerZ()).colorIfAbsent(NamedTextColor.AQUA));
         }, sky.plugin.scheduler().replies(sender));
     }
 
@@ -230,7 +230,7 @@ final class SkyAdminCommands {
                 .thenCompose(data -> sky.lifecycle.home(admin, data, "", false))
                 .whenCompleteAsync((ok, ex) -> {
                     if (ex != null) sky.commands.failure(admin, ex);
-                    else admin.sendMessage(sky.message(admin, Boolean.TRUE.equals(ok) ? "done" : "cancelled"));
+                    else admin.sendMessage(sky.message(Boolean.TRUE.equals(ok) ? "done" : "cancelled"));
                 }, sky.plugin.scheduler().replies(sender));
     }
 
@@ -287,15 +287,11 @@ final class SkyAdminCommands {
         if (worldKey == null) throw new SkyProblem("errors.world");
         sky.flags.id(key);
         if ("environment".equals(key)) throw new SkyProblem("errors.invalid");
-        IslandData cached = sky.repo.cached(at.id());
-        if (cached != null) {
-            renderWhy(viewer, subject, at, cached, worldKey, key);
-            return;
-        }
-        sky.repo.load(at.id()).whenCompleteAsync((loaded, ex) -> {
-            if (ex != null) sky.commands.failure(viewer, ex);
-            else renderWhy(viewer, subject, at, loaded, worldKey, key);
-        }, sky.plugin.scheduler().replies(viewer));
+        sky.repo.load(at.id()).thenAccept(data -> {
+            if (!sky.presence.current(viewer) || !viewer.hasPermission("aethersky.admin")) return;
+            if (!sky.presence.current(subject)) throw new SkyProblem("errors.online");
+            renderWhy(viewer, subject, at, data, worldKey, key);
+        }).exceptionally(error -> sky.commands.failure(viewer, error));
     }
 
     private void renderWhy(Player viewer, Player subject, Island at, IslandData data, String worldKey, String key) {
@@ -307,10 +303,10 @@ final class SkyAdminCommands {
         String reason = frozen ? sky.text(viewer, "access.frozen")
                 : bypass ? sky.text(viewer, "access.bypass") : diagnoseReason(viewer, subject, data, worldKey, key);
         allowed |= bypass;
-        viewer.sendMessage(sky.text(viewer, "access.diagnosis",
-                sky.roleName(viewer, data.role(actor)),
-                sky.flagLabel(viewer, key),
-                sky.text(viewer, allowed ? "yes" : "no"),
+        viewer.sendMessage(sky.message("access.diagnosis",
+                sky.labels.roleName(viewer, data.role(actor)),
+                sky.labels.flagLabel(viewer, key),
+                sky.message(allowed ? "yes" : "no"),
                 reason,
                 sky.skyWorlds.label(viewer, worldKey),
                 at.id()));
@@ -327,7 +323,7 @@ final class SkyAdminCommands {
             return scope.origin(sky, viewer, scope.explain(key));
         }
         if (!data.members.containsKey(actor) && sky.flags.restricted(key)) return sky.text(viewer, "access.formal");
-        if (data.owner.equals(actor)) return sky.roleName(viewer, "owner");
+        if (data.owner.equals(actor)) return sky.labels.roleName(viewer, "owner");
         String target = data.members.containsKey(actor) ? actor.toString() : data.role(actor);
         var scope = PermissionScope.of(sky.flags, data, worldKey, target);
         return scope.origin(sky, viewer, scope.explain(key));
@@ -335,6 +331,6 @@ final class SkyAdminCommands {
 
     private void report(CommandSender sender, @org.jspecify.annotations.Nullable Throwable ex, String key, Object value) {
         if (ex != null) sky.commands.failure(sender, ex);
-        else sender.sendMessage(Component.text(sky.text(viewer(sender), key, value), NamedTextColor.GREEN));
+        else sender.sendMessage(sky.message(key, value).colorIfAbsent(NamedTextColor.GREEN));
     }
 }

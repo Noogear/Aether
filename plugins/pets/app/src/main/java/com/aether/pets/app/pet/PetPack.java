@@ -8,7 +8,7 @@ import com.aether.core.config.YamlSync;
 import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.scene.EntityStatePatch;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetMode;
@@ -28,12 +28,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** One validated content revision. Existing scenes retain their original bindings until replaced. */
-public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, ViewCatalog views,
+public record PetPack(ConfigHandle<PetsConfig> config, ViewCatalog views,
                       PetTemplateLoader.PetCatalog catalog, PetAppearanceCompiler.CompiledPatchSet patches,
                       ActionCoordinator actions, PetPreviewController previews, PetEquipmentController equipment) {
 
     static PetPack load(AetherPlugin owner, ConfigHandle<PetsConfig> config, PetManagerImpl.Services services,
-                        MessageCatalog messages, ViewCatalog views, AetherRegistry<PetAction.Factory> registry,
+                        MessageBundle messages, ViewCatalog views, AetherRegistry<PetAction.Factory> registry,
                         AetherRegistry<PetService.AppearanceFactory> appearances, long rev,
                         com.aether.engine.session.SessionKey<PetPreviewController.PreviewSlot> previewSlot) {
         var path = owner.getDataPath();
@@ -50,7 +50,7 @@ public record PetPack(ConfigHandle<PetsConfig> config, MessageCatalog messages, 
         var patches = compileModels(owner, catalog, actions);
         var preview = new PetPreviewController(new PetPreviewController.Deps(engine.scenes(), engine.spatial(),
                 engine.loops(), actions, services.hud(), config::get, engine.sessions(), previewSlot), messages);
-        return new PetPack(config, messages, views, catalog, patches, actions, preview, equipment);
+        return new PetPack(config, views, catalog, patches, actions, preview, equipment);
     }
 
     private static PetAppearanceCompiler.CompiledPatchSet compileModels(

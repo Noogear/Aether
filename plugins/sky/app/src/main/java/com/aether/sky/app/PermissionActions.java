@@ -1,5 +1,6 @@
 package com.aether.sky.app;
 
+import net.kyori.adventure.text.Component;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
@@ -196,8 +197,8 @@ final class PermissionActions {
         String role = name(raw.strip());
         if (IslandPermissions.RESERVED_ROLES.contains(role)) throw new SkyProblem("errors.reserved");
         if (!ctx.data().roles.containsKey(role)) throw new SkyProblem("errors.unknown-role");
-        String roleLabel = sky.roleName(p, role);
-        cmd.confirm(p, sky.text(p, "access.delete-role", roleLabel), roleLabel, () ->
+        String roleLabel = sky.labels.roleName(p, role);
+        cmd.confirm(p, sky.text(p, "access.delete-role", roleLabel), Component.text(roleLabel), () ->
                 commit(p, ctx, d -> d.deleteRoleEverywhere(role), null));
     }
 
@@ -208,7 +209,7 @@ final class PermissionActions {
         if (role == null) throw new SkyProblem("errors.unknown-role");
         sky.menus.open(p, "role-edit", Map.of(
                 "role", key,
-                "role_label", sky.roleName(p, key),
+                "role_label", sky.labels.roleName(p, key),
                 "name", ctx.data().name,
                 "world_label", ctx.worldLabel(),
                 "priority", String.valueOf(role.priority()),
@@ -223,7 +224,7 @@ final class PermissionActions {
         var next = data.copy();
         sky.flags.preset(next, worldKey, arg);
         String chosenId = next.ensureWorld(worldKey, sky.flags).preset;
-        String presetLabel = sky.presetLabel(p, worldKey, chosenId);
+        String presetLabel = sky.labels.presetLabel(p, worldKey, chosenId);
         String title = sky.text(p, "access.preset-world", presetLabel, ctx.worldLabel());
         String info = sky.text(p, "access.preset-info", ctx.worldLabel(),
                 sky.text(p, next.lockedIn(worldKey, sky.flags) ? "menus.private" : "menus.public"),
@@ -277,7 +278,7 @@ final class PermissionActions {
             boolean allowed = after.explain(key).allowed();
             if (!changed && before.explain(key).allowed() == allowed) continue;
             String state = sky.text(p, "permissions." + afterLocal.name());
-            String label = sky.flagLabel(p, key);
+            String label = sky.labels.flagLabel(p, key);
             if (sky.flags.requireFlag(key).domain() == FlagDomain.ISLAND) {
                 label = sky.text(p, "access.island-tag", label);
             }

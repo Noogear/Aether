@@ -48,12 +48,6 @@ final class SkyListMenus {
         this.menus = menus;
     }
 
-    private String label(Player p, String value) {
-        if ("custom".equals(value)) return sky.text(p, "custom");
-        String locale = sky.language(p.getUniqueId());
-        return sky.messages.hasKey(locale, value) ? sky.messages.text(locale, value) : value;
-    }
-
     List<Entry> presets(Player p) {
         Island own = sky.member(p.getUniqueId());
         IslandData data = own == null ? null : sky.repo.cached(own.id());
@@ -75,8 +69,8 @@ final class SkyListMenus {
 
     private Entry presetEntry(Player p, String worldKey, CompiledPreset preset, String activeId, String worldLabel) {
         String presetId = preset.id();
-        String title = sky.presetLabel(p, worldKey, presetId);
-        String desc = sky.presetDescription(p, worldKey, presetId);
+        String title = sky.labels.presetLabel(p, worldKey, presetId);
+        String desc = sky.labels.presetDescription(p, worldKey, presetId);
         var builder = ItemFactory.of(preset.icon()).name(Component.text(title, NamedTextColor.AQUA));
         if (desc != null && !desc.isBlank()) builder.lore(Component.text(desc, NamedTextColor.GRAY));
         builder.lore(Component.text(sky.text(p, "access.scope-world", worldLabel), NamedTextColor.GOLD));
@@ -93,8 +87,8 @@ final class SkyListMenus {
             Material mat = parsed != null && parsed.isItem() ? parsed : GALLERY_ICONS.get(i % GALLERY_ICONS.size());
             String price = b.priceMinor() == 0L ? sky.text(p, "menus.free")
                     : sky.text(p, "menus.cost", sky.formatMoney(b.priceMinor(), b.currency()));
-            var item = ItemFactory.of(mat).name(Component.text(label(p, b.title()), NamedTextColor.GREEN))
-                    .lore(Component.text(label(p, b.description())), Component.text(price),
+            var item = ItemFactory.of(mat).name(Component.text(sky.text(p, b.title()), NamedTextColor.GREEN))
+                    .lore(Component.text(sky.text(p, b.description())), Component.text(price),
                             Component.text(sky.text(p, "menus.preview"))).build();
             entries.add(Entry.extension(item, click -> sky.commands.run(p,
                     click.action() == MenuClick.Action.RIGHT ? "create" : "preview", b.id())));
@@ -180,7 +174,7 @@ final class SkyListMenus {
                                 Comparator.comparingInt(IslandData.Role::priority).reversed()))
                         .thenComparing(Map.Entry::getKey))
                 .map(e -> optionEntry(e.getKey(),
-                        sky.text(p, "access.role-priority-option", sky.roleName(p, e.getKey()), e.getValue().priority())))
+                        sky.text(p, "access.role-priority-option", sky.labels.roleName(p, e.getKey()), e.getValue().priority())))
                 .toList();
     }
 
@@ -216,7 +210,7 @@ final class SkyListMenus {
                 .filter(e -> e.getValue().priority() < priority)
                 .sorted(Map.Entry.<String, IslandData.Role>comparingByValue(
                         Comparator.comparingInt(IslandData.Role::priority).reversed()).thenComparing(Map.Entry::getKey))
-                .map(e -> Entry.extension(SkyMenus.icon(Material.BOOK, sky.roleName(p, e.getKey()),
+                .map(e -> Entry.extension(SkyMenus.icon(Material.BOOK, sky.labels.roleName(p, e.getKey()),
                                 sky.text(p, "menus.assign", name, e.getValue().priority())),
                         click -> sky.commands.run(p, "role", target + " " + e.getKey()))).toList(), data.id);
     }
@@ -271,13 +265,13 @@ final class SkyListMenus {
     }
 
     private Entry buildCoopEntry(Player p, IslandData data, UUID id) {
-        String role = sky.roleName(p, data.coops.get(id).role());
+        String role = sky.labels.roleName(p, data.coops.get(id).role());
         return head(id, sky.text(p, "menus.uncoop", role), c -> sky.commands.run(p, "uncoop", id.toString()));
     }
 
     private Entry buildMemberEntry(Player p, IslandData data, UUID id) {
         boolean protectedTarget = id.equals(p.getUniqueId()) || id.equals(data.owner);
-        String role = sky.roleName(p, data.members.get(id).role());
+        String role = sky.labels.roleName(p, data.members.get(id).role());
         String lore = protectedTarget ? role : sky.text(p, "menus.roles", role);
         return head(id, lore, c -> onMemberClick(p, id, protectedTarget, c));
     }
@@ -313,19 +307,18 @@ final class SkyListMenus {
 
     void snapshots(Player p) {
         var island = sky.commands.island(p);
-        menus.liveAsyncList(p, sky.text(p, "menus.snapshots"),
-                ViewDataSource.async((ctx, offset, limit) -> sky.snapshots.listMeta(island.id()).thenCompose(metas ->
-                        sky.plugin.scheduler().supplyOnEntity(p, () -> {
-                            Island current = sky.island(island.id());
-                            if (current == null) return ViewDataSource.PageResult.EMPTY;
-                            boolean owner = current.owner().equals(p.getUniqueId());
-                            boolean restore = owner && p.hasPermission("aethersky.rollback");
-                            boolean capture = owner && p.hasPermission("aethersky.snapshot");
-                            return ViewDataSource.mapPage(metas, offset, limit, capture ? () ->
-                                    Entry.extension(SkyMenus.icon(Material.CLOCK, sky.text(p, "menus.capture"), sky.text(p, "menus.all")),
-                                            c -> sky.commands.run(p, "snapshot", "")) : null,
-                                    meta -> snapshotEntry(p, meta, restore));
-                        }))), island.id());
+        menus.liveList(p, sky.text(p, "menus.snapshots"),
+                ViewDataSource.async((ctx, offset, limit) -> sky.snapshots.listMeta(island.id()).thenApply(metas -> {
+                    Island current = sky.island(island.id());
+                    if (current == null) return ViewDataSource.PageResult.EMPTY;
+                    boolean owner = current.owner().equals(p.getUniqueId());
+                    boolean restore = owner && p.hasPermission("aethersky.rollback");
+                    boolean capture = owner && p.hasPermission("aethersky.snapshot");
+                    return ViewDataSource.mapPage(metas, offset, limit, capture ? () ->
+                            Entry.extension(SkyMenus.icon(Material.CLOCK, sky.text(p, "menus.capture"), sky.text(p, "menus.all")),
+                                    c -> sky.commands.run(p, "snapshot", "")) : null,
+                            meta -> snapshotEntry(p, meta, restore));
+                })), island.id());
     }
 
     private Entry snapshotEntry(Player p, IslandSnapshots.SnapshotMeta meta, boolean restore) {

@@ -1,5 +1,7 @@
 package com.aether.pets.app.pet;
 
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+import org.bukkit.command.CommandSender;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
@@ -18,7 +20,7 @@ import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.PlayerSpatialService;
-import com.aether.engine.text.MessageCatalog;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuRefreshBus;
@@ -46,7 +48,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -97,16 +98,18 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     private final SessionKey<PetPreviewController.PreviewSlot> previewSlot;
     private final PetLifecycleListener listener = new PetLifecycleListener(this);
     private final ResourceScope subscriptions;
+    private final MessageBundle messages;
     private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
 
     private volatile @Nullable Function<UUID, VirtualInteraction.EntityRoute> interactionSink;
     private volatile boolean closed;
 
     public PetManagerImpl(
-            AetherPlugin owner, PlayerDataStore<PetUserData> userStore, Services services
+            AetherPlugin owner, PlayerDataStore<PetUserData> userStore, Services services, MessageBundle messages
     ) {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.services = services;
+        this.messages = messages;
         this.userStore = Objects.requireNonNull(userStore, "userStore");
         this.engine = Objects.requireNonNull(services, "services").engine();
         this.gameplay = services.gameplay();
@@ -136,7 +139,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         owner.getServer().getPluginManager().registerEvents(listener, owner);
     }
 
-    public PetPack prepare(ConfigHandle<PetsConfig> config, MessageCatalog messages,
+    public PetPack prepare(ConfigHandle<PetsConfig> config,
                            com.aether.engine.ui.view.core.ViewCatalog views, long revision) {
         return PetPack.load(owner, config, services, messages, views, actions, appearances, revision, previewSlot);
     }
@@ -168,7 +171,11 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     public PetEquipmentController equipmentController() { return pack.equipment(); }
     public PlayerDataStore<PetUserData> userStore() { return userStore; }
     public ConfigHandle<PetsConfig> configHandle() { return pack.config(); }
-    public MessageCatalog messages() { return pack.messages(); }
+    public MessageBundle messages() { return messages; }
+
+    public void send(CommandSender sender, boolean silent, String key, TagResolver... tags) {
+        if (!silent) owner.scheduler().replies(sender).execute(() -> messages.send(sender, key, tags));
+    }
     public com.aether.engine.ui.view.core.ViewCatalog views() { return pack.views(); }
     public CooldownStore cooldowns() { return gameplay.cooldowns(); }
     public PermissionService permissions() { return gameplay.permissions(); }

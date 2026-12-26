@@ -94,7 +94,7 @@ final class PermissionEditor {
     }
 
     void open(PermissionScope scope, String islandName, String worldLabel) {
-        if (draft.size() > 0) p.sendMessage(sky.message(p, "access.draft-restored", draft.size()));
+        if (draft.size() > 0) p.sendMessage(sky.message("access.draft-restored", draft.size()));
         String title = sky.text(p, "menus.flags-world", scope.title(sky, p), islandName, worldLabel);
         session = sky.menus.editor(p, title)
                 .source("groups", ViewDataSource.syncSliced((ctx, offset, limit) -> groups(offset, limit)))
@@ -122,7 +122,7 @@ final class PermissionEditor {
         List<String> keys = sky.flags.keys().stream().filter(key -> sky.flags.requireFlag(key).parentKey().isEmpty())
                 .filter(this::hasVisibleInGroup).toList();
         return ViewDataSource.mapPage(keys, offset, limit, key -> {
-            var icon = SkyMenus.icon(Material.BOOK, sky.flagLabel(p, key), sky.text(p, "access.category"));
+            var icon = SkyMenus.icon(Material.BOOK, sky.labels.flagLabel(p, key), sky.text(p, "access.category"));
             return Entry.of(icon, Map.of("permission.group", key));
         });
     }
@@ -146,12 +146,12 @@ final class PermissionEditor {
         for (String key : sky.flags.keys()) {
             if (!sky.flags.visible(worldKey, kind, key)) continue;
             if (!focus.isEmpty() && !key.equals(focus)) continue;
-            if (!focus.isEmpty() || matches(filter, key, sky.flagLabel(p, key), scope.explain(key),
+            if (!focus.isEmpty() || matches(filter, key, sky.labels.flagLabel(p, key), scope.explain(key),
                     scope.localValue(key), sky.flags.id(key))) keys.add(key);
         }
         return ViewDataSource.mapPage(keys, offset, limit, key -> {
             var result = scope.explain(key);
-            var item = item(scope, sky.flagLabel(p, key), result, sky.flags.id(key), scope.localValue(key),
+            var item = item(scope, sky.labels.flagLabel(p, key), result, sky.flags.id(key), scope.localValue(key),
                     owner, sky.flags.requireFlag(key).parentKey().isEmpty(), worldLabel);
             return Entry.extension(item, c -> click(c, key, result));
         });
@@ -189,7 +189,7 @@ final class PermissionEditor {
         if (!owner) return sky.text(p, "access.readonly");
         String conflict = result.conflict();
         if (!conflict.isEmpty() && !"server".equals(conflict)) {
-            return sky.text(p, "access.blocked", sky.flagLabel(p, conflict));
+            return sky.text(p, "access.blocked", sky.labels.flagLabel(p, conflict));
         }
         return sky.text(p, "access.cycle");
     }
@@ -224,10 +224,10 @@ final class PermissionEditor {
 
     private void reveal(String originKey, String conflict) {
         if ("lock".equals(conflict)) {
-            p.sendMessage(sky.commands.link(p, sky.text(p, "access.lock-hint"), "perms", ""));
+            p.sendMessage(sky.commands.link(p, sky.message("access.lock-hint"), "perms", ""));
             return;
         }
-        p.sendMessage(sky.text(p, "access.parent-hint", sky.flagLabel(p, conflict)));
+        p.sendMessage(sky.message("access.parent-hint", sky.labels.flagLabel(p, conflict)));
         returnFocus = originKey;
         focus = conflict;
         refresh();

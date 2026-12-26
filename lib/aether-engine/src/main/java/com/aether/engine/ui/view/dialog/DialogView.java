@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view.dialog;
 
+import com.aether.engine.text.TextParams;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.ui.view.internal.ViewBridge;
 import com.aether.engine.item.ItemRegistry;
@@ -55,8 +56,9 @@ public final class DialogView {
     private @Nullable ItemRegistry items;
     private @Nullable AetherScheduler scheduler;
     private @Nullable ViewNavHub navHub;
+    private TextParams params = TextParams.EMPTY;
     private @Nullable Predicate<String> permissionChecker;
-    private boolean permissionVerified;
+    private @Nullable Player verifiedViewer;
     private @Nullable Predicate<Player> dialogSupported;
     private @Nullable Runnable onBack;
 
@@ -65,6 +67,17 @@ public final class DialogView {
     }
 
     public static DialogView of(DialogTemplate template) { return new DialogView(template); }
+
+    /** Use the exact template, layout and viewer authorized by the catalog. */
+    public static DialogView from(ViewCatalog.OpenRequest request) {
+        var view = of((DialogTemplate) request.template()).catalog(request.catalog()).menuId(request.qualifiedId())
+                .permissionChecker(request.permissionChecker());
+        view.frozenArgs = request.args();
+        view.params = request.params();
+        view.verifiedViewer = request.viewer();
+        if (request.layoutId() != null && !request.layoutId().isEmpty()) view.initialLayout = request.layoutId();
+        return view;
+    }
 
     public DialogView menuId(String menuId) { this.menuId = Objects.requireNonNull(menuId, "menuId"); return this; }
     public DialogView catalog(@Nullable ViewCatalog catalog) { this.catalog = catalog; return this; }
@@ -90,25 +103,6 @@ public final class DialogView {
         } else {
             ensureMutableArgs().putAll(values);
         }
-        return this;
-    }
-
-    DialogView frozenArgs(Map<String, String> values) {
-        if (mutableArgs == null && frozenArgs == null) {
-            frozenArgs = values;
-        } else if (!values.isEmpty()) {
-            ensureMutableArgs().putAll(values);
-        }
-        return this;
-    }
-
-    DialogView initialLayoutTrusted(String layoutId) {
-        this.initialLayout = layoutId;
-        return this;
-    }
-
-    DialogView markPermissionVerified() {
-        this.permissionVerified = true;
         return this;
     }
 
@@ -155,7 +149,7 @@ public final class DialogView {
     }
 
     private @Nullable DialogSession openInternal(Player viewer, Config config, ViewBridge bridge, Presenter presenter) {
-        if (!permissionVerified && !config.services().isPermitted(viewer, config.template())) return null;
+        if (verifiedViewer != viewer && !template.isPermitted(viewer, config.services().permissionChecker())) return null;
         if (config.dialogSupported() != null && !config.dialogSupported().test(viewer)) {
             openFallbackMenu(viewer, config);
             return null;
@@ -168,7 +162,7 @@ public final class DialogView {
         String fallback = config.template().fallbackMenuId();
         ViewCatalog cat = config.services().catalog();
         if (!fallback.isEmpty() && cat != null) {
-            cat.open(viewer, fallback, null, config.args(), config.services().permissionChecker());
+            cat.open(viewer, fallback, null, config.args(), config.services().params(), config.services().permissionChecker());
         }
     }
 
@@ -176,7 +170,7 @@ public final class DialogView {
         String resolvedId = ViewServices.resolveViewId(template, menuId, catalog, "dialog");
         String layout = initialLayout != null ? initialLayout : template.defaultLayoutId();
         ViewServices svc = ViewServices.resolve(new ViewServices(
-                catalog, placeholders, items, scheduler, navHub, null, permissionChecker, onBack
+                catalog, placeholders, items, scheduler, navHub, null, permissionChecker, onBack, params
         ), resolveHubDefaults);
         Map<String, String> finalArgs = mutableArgs != null ? Map.copyOf(mutableArgs)
                 : (frozenArgs != null ? frozenArgs : Map.of());

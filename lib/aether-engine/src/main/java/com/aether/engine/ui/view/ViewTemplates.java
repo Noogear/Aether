@@ -1,5 +1,10 @@
 package com.aether.engine.ui.view;
 
+import java.util.Set;
+import com.aether.engine.ui.view.core.ViewCatalog;
+import org.bukkit.plugin.Plugin;
+import com.aether.core.kernel.ResourceScope;
+import com.aether.core.kernel.Reloadable;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlNode;
@@ -29,6 +34,18 @@ public final class ViewTemplates {
     private static final YamlCodec<ViewTemplate> CODEC = ViewTemplates::decode;
 
     private ViewTemplates() {}
+
+    /** Compile and register one plugin's localized layouts as a single reloadable unit. */
+    public static Reloadable registerLocalized(
+            ViewCatalog catalog, Plugin owner, ResourceScope scope, ViewCatalog.ViewOpener opener, String... names
+    ) {
+        var views = new LocalizedViews(owner, Set.of(names));
+        for (String name : names) {
+            scope.own(catalog.register(name, viewer -> views.select(name, viewer), opener,
+                    owner.getName(), AetherRegistry.DEFAULT_PRIORITY, List.of()));
+        }
+        return views;
+    }
 
     /** Attaches the live view mode and dialog element codec registries directly into {@code hub}. */
     public static void registerInto(RegistryHub hub) {

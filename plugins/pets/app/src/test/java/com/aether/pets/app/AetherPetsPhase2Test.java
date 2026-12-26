@@ -1,5 +1,7 @@
 package com.aether.pets.app;
 
+import net.kyori.adventure.text.TranslatableComponent;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import com.aether.engine.spatial.FlightSpace;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
@@ -56,6 +58,14 @@ final class AetherPetsPhase2Test {
         assertEquals(0, diag.errorCount(), diag::formatReport);
         assertEquals(0, diag.warningCount(), diag::formatReport);
         assertEquals(19, catalog.definitions().size());
+        for (String lang : List.of("en_us", "zh_cn")) {
+            var entries = YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/lang/" + lang + "/messages.yml")).flattenStrings();
+            for (var pet : catalog.definitions()) {
+                var name = (TranslatableComponent) pet.displayName();
+                assertEquals("aether.pets.names." + pet.id(), name.key());
+                assertTrue(entries.containsKey("names." + pet.id()), pet.id());
+            }
+        }
         assertEquals(49, catalog.byId().values().stream().mapToInt(t -> t.idlePool().size()).sum());
         var custom = Map.of("skin.yml", YamlLoader.parseString("""
                 pets:
@@ -217,7 +227,7 @@ final class AetherPetsPhase2Test {
     @Test
     void nametagSafetyValidationAndEquipmentMatcherCompilationWork() {
         PetDefinition def = new PetDefinition(
-                "allay", "<aqua>灵韵悦灵</aqua>", "灵韵悦灵", "aetherpets.pet.allay",
+                "allay", MiniMessage.miniMessage().deserialize("<aqua>灵韵悦灵</aqua>"), "aetherpets.pet.allay",
                 new PetDefinition.AppearanceSpec("mob", EntityType.ALLAY, false, Map.of()),
                 new PetDefinition.VisualSpec(1.0D, 0.0D, 0.9D, 0.35D, -0.75D, null),
                 new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),

@@ -40,7 +40,6 @@ final class SkyBootstrap {
     }
 
     void initPolicies(ComponentContext context) {
-        sky.messages.flagLabelResolver(sky::flagLabel);
         new SkyPolicyBundle(sky, context);
     }
 
@@ -58,7 +57,6 @@ final class SkyBootstrap {
         scope.own(sky.plugin.get(RegionQuotaService.class).registerProvider(sky.bridge));
         registerPlaceholders(scope);
         maps = new SkyMaps(sky.plugin, sky, () -> sky.config.integrations(),
-                (key, args) -> sky.messages.text(sky.config.integrations().mapLocale(), key, args),
                 sky::collectMapPois);
         maps.install(scope);
         new SkyQuests(sky.plugin, sky, () -> sky.config.integrations()).install(scope);
@@ -78,7 +76,7 @@ final class SkyBootstrap {
         SkySchema schema = new SkySchema(pool);
         schema.migrate();
         var archive = new SkyArchive(schema, sky.plugin.getDataPath());
-        var players = new SkyPlayers(sky.plugin, schema, scope, () -> sky.config.defaultLocale());
+        var players = new SkyPlayers(sky.plugin, schema, scope);
         var journal = new ChunkJournal(sky, schema);
         scope.onClose(journal::shutdown);
         sky.payments.attachSchema(schema, scope);

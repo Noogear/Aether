@@ -1,5 +1,8 @@
 package com.aether.sky.addon.biomes;
 
+import com.aether.engine.text.TextParams;
+import net.kyori.adventure.text.Component;
+import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSync;
@@ -138,8 +141,7 @@ public final class BiomesPlugin extends AetherPlugin {
         ctx.registerReloadable(configHandle);
         ctx.scope().own(sky.registerReloadable(configHandle));
         ctx.scope().own(sky.commands().player("biome", this::command));
-        ctx.scope().own(sky.views().register(this, "biome"));
-        ctx.scope().own(sky.views().register(this, "biome_search"));
+        sky.views().register(this, ctx.scope(), "biome", "biome_search");
         ctx.scope().own(sky.views().submission("search_biome", (p, args) -> {
             String q = args.getOrDefault("query", "").strip().toLowerCase(Locale.ROOT);
             sky.commands().run(p, "biome", q.isEmpty() ? "" : "cat:" + q);
@@ -178,7 +180,7 @@ public final class BiomesPlugin extends AetherPlugin {
             var wand = ItemCustomData.update(ItemStack.of(Material.STICK), w -> w.putBoolean("sky_biome_wand", true));
             var leftovers = p.getInventory().addItem(wand);
             if (!leftovers.isEmpty()) leftovers.values().forEach(i -> p.getWorld().dropItemNaturally(p.getLocation(), i));
-            p.sendMessage(sky.text(p, "addons.biome-wand"));
+            p.sendMessage(sky.message("addons.biome-wand"));
             return;
         }
         var pos = p.getLocation();
@@ -231,8 +233,8 @@ public final class BiomesPlugin extends AetherPlugin {
             if (!canUseBiome(cfg, permCheck, dim.environment(), meta.key(), meta.keyStr())
                     || !matchesCategory(meta.value(), filter)) continue;
             String est = sky.formatMoney(safeCost(cfg.priceFor(meta.keyStr()), areaChunks));
-            entries.add(sky.views().button(meta.icon(), meta.keyStr(),
-                    sky.text(p, "addons.biome-est", est), () -> sky.commands().run(p, "biome", meta.keyStr())));
+            entries.add(sky.views().button(meta.icon(), biomeName(meta.key()),
+                    List.of(Component.text(sky.text(p, "addons.biome-est", est))), click -> sky.commands().run(p, "biome", meta.keyStr())));
         }
         sky.views().list(p, sky.text(p, "addons.biomes"), entries);
     }
@@ -242,9 +244,14 @@ public final class BiomesPlugin extends AetherPlugin {
         String keyStr = defaultKey.toString();
         if (!canUseBiome(cfg, permCheck, env, defaultKey, keyStr)) return;
         entries.add(sky.views().button(Material.WATER_BUCKET,
-                sky.text(p, "addons.reset-biome", defaultKey),
-                sky.text(p, "addons.biome-est", sky.formatMoney(safeCost(cfg.priceFor(keyStr), areaChunks))),
-                () -> sky.commands().run(p, "biome", keyStr)));
+                MessageBundle.localized(p, sky.message("addons.reset-biome", biomeName(defaultKey))),
+                List.of(Component.text(sky.text(p, "addons.biome-est", sky.formatMoney(safeCost(cfg.priceFor(keyStr), areaChunks))))),
+                click -> sky.commands().run(p, "biome", keyStr)));
+    }
+
+    static Component biomeName(NamespacedKey key) {
+        return Component.translatable("biome." + key.getNamespace() + "." + key.getKey().replace('/', '.'))
+                .fallback(key.toString());
     }
 
     private boolean canUseBiome(Config cfg, Predicate<String> permCheck,
@@ -288,7 +295,7 @@ public final class BiomesPlugin extends AetherPlugin {
                 "x", String.valueOf(same ? sel.area.x() : x),
                 "z", String.valueOf(same ? sel.area.z() : z),
                 "x2", String.valueOf(same ? sel.area.endX() : x),
-                "z2", String.valueOf(same ? sel.area.endZ() : z)));
+                "z2", String.valueOf(same ? sel.area.endZ() : z)), TextParams.ofComponents(Map.of("biome.name", biomeName(key))));
     }
 
     private void confirmBiomeApply(Player p, Island island, World world, NamespacedKey key, String[] parts,
@@ -296,7 +303,7 @@ public final class BiomesPlugin extends AetherPlugin {
         BiomeArea region = BiomeArea.select(island.area(), parts, x, z);
         long[] chunks = region.chunks();
         long cost = safeCost(configHandle.get().priceFor(key.toString()), chunks.length);
-        String detail = sky.text(p, "addons.biome-confirm", key, chunks.length, sky.formatMoney(cost));
+        Component detail = sky.message("addons.biome-confirm", biomeName(key), chunks.length, sky.formatMoney(cost));
         var box = new RegionBox(region.x(), world.getMinHeight(), region.z(), region.endX(), world.getMaxHeight() - 1, region.endZ());
         UUID actor = p.getUniqueId();
         var edits = get(WorldEditEngine.class);
@@ -324,7 +331,7 @@ public final class BiomesPlugin extends AetherPlugin {
             if (e.getAction().isLeftClick()) {
                 state.start = new StartPos(world.getUID(), bx, bz);
                 state.selection = null;
-                p.sendMessage(sky.text(p, "start"));
+                p.sendMessage(sky.message("start"));
                 return;
             }
             finishWandSelection(p, session.playerId(), state, world, bx, bz);

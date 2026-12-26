@@ -233,9 +233,9 @@ final class SkyBlueprints implements Listener {
                         return;
                     }
                     showOverlay(player, scene, 600);
-                    player.sendMessage(sky.commands.link(player, sky.text(player, "choose"), "create", option.id())
-                            .append(sky.commands.link(player, sky.text(player, "next"), "preview", next.id()))
-                            .append(sky.commands.link(player, sky.text(player, "exit"), "preview", "exit")));
+                    player.sendMessage(sky.commands.link(player, sky.message("choose"), "create", option.id())
+                            .append(sky.commands.link(player, sky.message("next"), "preview", next.id()))
+                            .append(sky.commands.link(player, sky.message("exit"), "preview", "exit")));
                 }, scene::close))
                 .exceptionally(ex -> sky.commands.failure(player, ex));
     }
@@ -248,7 +248,7 @@ final class SkyBlueprints implements Listener {
     void wand(Player player) {
         var item = ItemCustomData.update(ItemStack.of(Material.BLAZE_ROD), w -> w.putBoolean("sky_wand", true));
         player.getInventory().addItem(item);
-        player.sendMessage(sky.text(player, "wand"));
+        player.sendMessage(sky.message("wand"));
     }
 
     @EventHandler
@@ -266,12 +266,12 @@ final class SkyBlueprints implements Listener {
         if (event.getAction().isLeftClick()) {
             state.start = pos;
             state.box = null;
-            player.sendMessage(sky.text(player, "start"));
+            player.sendMessage(sky.message("start"));
             return;
         }
         Location start = state.start;
         if (start == null || !start.getWorld().getUID().equals(pos.getWorld().getUID())) {
-            player.sendMessage(sky.text(player, "start"));
+            player.sendMessage(sky.message("start"));
             return;
         }
         var box = new RegionBox(start.getBlockX(), start.getBlockY(), start.getBlockZ(),
@@ -308,7 +308,7 @@ final class SkyBlueprints implements Listener {
                 custom.put(id, file);
                 cache.put(id, CompletableFuture.completedFuture(built));
             });
-        }).thenRun(() -> player.sendMessage(sky.text(player, "saved", id)))
+        }).thenRun(() -> player.sendMessage(sky.message("saved", id)))
                 .exceptionally(ex -> sky.commands.failure(player, ex));
     }
 
@@ -341,7 +341,7 @@ final class SkyBlueprints implements Listener {
                     custom.put(id, output);
                     cache.put(id, CompletableFuture.completedFuture(t));
                 }))
-                .thenRun(() -> player.sendMessage(sky.text(player, "imported", id)))
+                .thenRun(() -> player.sendMessage(sky.message("imported", id)))
                 .exceptionally(ex -> sky.commands.failure(player, ex));
     }
 }

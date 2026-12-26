@@ -1,5 +1,6 @@
 package com.aether.sky.app;
 
+import net.kyori.adventure.text.Component;
 import com.aether.engine.text.SafeMiniMessage;
 import com.aether.gameplay.teleport.SafeTeleportService;
 import com.aether.sky.api.IslandSpot;
@@ -10,7 +11,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,7 +33,6 @@ final class SkySettings {
         commands.player("fly", (p, arg) -> preference(p, "fly", arg));
         commands.player("border", (p, arg) -> preference(p, "border", arg));
         commands.player("mode", (p, arg) -> preference(p, "mode", arg));
-        commands.player("language", (p, arg) -> preference(p, "language", arg));
         commands.player("open", (p, arg) -> lock(p, false));
         commands.player("lock", (p, arg) -> lock(p, true));
         commands.player("time", (p, arg) -> climate(p, "time", arg));
@@ -45,7 +44,7 @@ final class SkySettings {
         new PermissionActions(sky).install();
         commands.player("clearvisitors", (p, arg) -> {
             int evicted = clearVisitors(sky.access.require(p, "expel"));
-            p.sendMessage(sky.message(p, "access.cleared-visitors", evicted));
+            p.sendMessage(sky.message("access.cleared-visitors", evicted));
         });
         commands.player("inbox", (p, arg) -> sky.menus.open(p, "inbox"));
         commands.player("search", (p, arg) -> sky.menus.open(p, "invite", Map.of("filter", arg)));
@@ -107,13 +106,12 @@ final class SkySettings {
         return checked(value, length);
     }
 
-    private enum Preference { FLY, BORDER, MODE, LANGUAGE }
+    private enum Preference { FLY, BORDER, MODE }
 
     private void preference(Player p, String key, String value) {
         var old = sky.storage().players().current(p).prefs();
         String border = old.border();
         String mode = old.mode();
-        String language = old.language();
         boolean flying = old.flight();
         switch (Preference.valueOf(key.toUpperCase(Locale.ROOT))) {
             case FLY -> {
@@ -126,13 +124,12 @@ final class SkySettings {
             }
             case BORDER -> border = option(value, border, List.of("blue", "green", "red", "off"));
             case MODE -> mode = option(value, mode, List.of("smart", "go", "menu"));
-            case LANGUAGE -> language = option(value, language, new ArrayList<>(sky.messages.locales()));
         }
-        var next = new SkyPlayerData.Preferences(language, mode, border, flying);
+        var next = new SkyPlayerData.Preferences(mode, border, flying);
         sky.storage().players().preferences(p, ignored -> next);
         sky.presence.update(p, true);
-        p.sendMessage(sky.message(p, "prefs", sky.text(p, "actions." + mode), sky.text(p, "actions." + border),
-                sky.text(p, "actions." + language), sky.text(p, flying ? "yes" : "no")));
+        p.sendMessage(sky.message("prefs", sky.message("actions." + mode), sky.message("actions." + border),
+                sky.message(flying ? "yes" : "no")));
     }
 
     private static String option(String value, String old, List<String> options) {
@@ -236,7 +233,7 @@ final class SkySettings {
         if (worldKey == null || !sky.flags.allowed(data, worldKey, p.getUniqueId(), "sethome")) {
             throw new SkyProblem("errors.denied", "sethome");
         }
-        cmd.confirm(p, sky.text(p, "delhome", name), name, () -> editHome(p, data.id, name, d -> {
+        cmd.confirm(p, sky.text(p, "delhome", name), Component.text(name), () -> editHome(p, data.id, name, d -> {
             if ("main".equals(name) || name.equals(d.meta.getOrDefault("primary", "main"))) {
                 throw new SkyProblem("errors.primary");
             }

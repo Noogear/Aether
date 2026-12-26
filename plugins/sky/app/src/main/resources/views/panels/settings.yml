@@ -5,7 +5,7 @@ options:
   min-click-delay: 150
 layout:
   - '#F#C#T#W#'
-  - '##Y#L#D##'
+  - '###Y#D###'
   - '####B####'
 icons:
   '#':
@@ -68,14 +68,6 @@ icons:
     actions:
       all:
         - 'player: is biome'
-  'L':
-    display:
-      material: NAME_TAG
-      name: '${settings-language}'
-      lore: ['<aqua>{arg.lang_state}']
-    actions:
-      all:
-        - 'player: is language'
   'D':
     icons:
       - condition: '!{arg.has_decor}'

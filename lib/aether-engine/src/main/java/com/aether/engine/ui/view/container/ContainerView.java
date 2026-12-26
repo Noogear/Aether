@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view.container;
 
+import com.aether.engine.text.TextParams;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
 import com.aether.engine.ui.view.internal.ViewBridge;
 import com.aether.engine.item.ItemRegistry;
@@ -19,7 +20,6 @@ import org.jspecify.annotations.Nullable;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -57,8 +57,9 @@ public final class ContainerView {
     private @Nullable AetherScheduler scheduler;
     private @Nullable ViewNavHub navHub;
     private @Nullable MenuRefreshBus refreshBus;
+    private TextParams params = TextParams.EMPTY;
     private @Nullable Predicate<String> permissionChecker;
-    private boolean permissionVerified;
+    private @Nullable Player verifiedViewer;
     private @Nullable Runnable onBack;
 
     private ContainerView(ContainerTemplate template) {
@@ -66,6 +67,17 @@ public final class ContainerView {
     }
 
     public static ContainerView of(ContainerTemplate template) { return new ContainerView(template); }
+
+    /** Use the exact template, layout and viewer authorized by the catalog. */
+    public static ContainerView from(ViewCatalog.OpenRequest request) {
+        var view = of((ContainerTemplate) request.template()).catalog(request.catalog()).menuId(request.qualifiedId())
+                .permissionChecker(request.permissionChecker());
+        view.frozenArgs = request.args();
+        view.params = request.params();
+        view.verifiedViewer = request.viewer();
+        if (request.layoutId() != null && !request.layoutId().isEmpty()) view.initialLayout = request.layoutId();
+        return view;
+    }
 
     public ContainerView menuId(String menuId) { this.menuId = Objects.requireNonNull(menuId, "menuId"); return this; }
     public ContainerView catalog(@Nullable ViewCatalog catalog) { this.catalog = catalog; return this; }
@@ -91,25 +103,6 @@ public final class ContainerView {
         } else {
             ensureMutableArgs().putAll(values);
         }
-        return this;
-    }
-
-    ContainerView frozenArgs(Map<String, String> values) {
-        if (mutableArgs == null && frozenArgs == null) {
-            frozenArgs = values;
-        } else if (!values.isEmpty()) {
-            ensureMutableArgs().putAll(values);
-        }
-        return this;
-    }
-
-    ContainerView initialLayoutTrusted(String layoutId) {
-        this.initialLayout = layoutId;
-        return this;
-    }
-
-    ContainerView markPermissionVerified() {
-        this.permissionVerified = true;
         return this;
     }
 
@@ -176,7 +169,7 @@ public final class ContainerView {
     }
 
     private @Nullable ContainerSession openInternal(Player viewer, Config config, ViewBridge bridge) {
-        if (!permissionVerified && !config.services().isPermitted(viewer, config.template())) return null;
+        if (verifiedViewer != viewer && !template.isPermitted(viewer, config.services().permissionChecker())) return null;
         ContainerSession session = new ContainerSession(viewer, config, bridge);
         return session.start() ? session : null;
     }
@@ -185,7 +178,7 @@ public final class ContainerView {
         String resolvedId = ViewServices.resolveViewId(template, menuId, catalog, "menu");
         String layout = initialLayout != null ? initialLayout : template.defaultLayoutId();
         ViewServices svc = ViewServices.resolve(new ViewServices(
-                catalog, placeholders, items, scheduler, navHub, refreshBus, permissionChecker, onBack
+                catalog, placeholders, items, scheduler, navHub, refreshBus, permissionChecker, onBack, params
         ), resolveHubDefaults);
         Map<String, String> finalArgs = mutableArgs != null ? Map.copyOf(mutableArgs)
                 : (frozenArgs != null ? frozenArgs : Map.of());

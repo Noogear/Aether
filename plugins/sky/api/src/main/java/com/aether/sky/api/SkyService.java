@@ -114,9 +114,8 @@ public interface SkyService {
     /** Public point of interest rendered on external web maps without coupling core to addons. */
     @ThreadSafe
     record MapPoi(String id, String world, double x, double y, double z, String label, String detail) {}
-    Component message(@Nullable Player viewer, String key, Object... args);
+    Component message(String key, Object... args);
     String text(@Nullable Player viewer, String key, Object... args);
-    String language(UUID player);
     CompletableFuture<@Nullable UUID> findPlayerByName(String name);
     @Nullable String playerName(UUID player);
     CompletableFuture<Integer> playerStat(UUID player, String key);

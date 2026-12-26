@@ -1,11 +1,12 @@
 package com.aether.gameplay.economy;
 
+import net.kyori.adventure.text.Component;
 import java.util.Objects;
 
 /** Immutable currency specification defining display, scale, caps, tax, and Vault mapping. */
 public record CurrencySpec(
         CurrencyId id,
-        String displayName,
+        Component displayName,
         String symbol,
         int scale,
         Rules rules

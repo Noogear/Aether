@@ -23,7 +23,7 @@ import com.aether.sky.api.SkyViews;
 import com.aether.sky.app.config.SkyConfig;
 import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import com.aether.sky.app.economy.SkyPayments;
-import com.aether.sky.app.i18n.SkyMessages;
+import com.aether.engine.text.MessageBundle;
 import com.aether.sky.app.player.SkyPlayers;
 import com.aether.sky.app.storage.SkyArchive;
 import com.aether.sky.app.storage.SkySchema;
@@ -50,7 +50,7 @@ final class SkyRuntime implements SkyService {
     final AetherSkyPlugin plugin;
     private final ConfigHandle<SkyConfig> configHandle;
     volatile SkyConfig config;
-    final SkyMessages messages;
+    final MessageBundle messages;
     final IslandPermissions flags = new IslandPermissions();
     final SkyPayments payments;
     final IslandSnapshots snapshots;
@@ -82,7 +82,7 @@ final class SkyRuntime implements SkyService {
         this.plugin = plugin;
         configHandle = SkyConfig.createHandle(plugin, context, next -> config = next);
         config = configHandle.get();
-        messages = new SkyMessages(plugin, context, () -> config.defaultLocale());
+        messages = new MessageBundle("sky", plugin, context);
         payments = new SkyPayments(plugin, () -> config.currency());
         teleports = plugin.get(SafeTeleportService.class);
         snapshots = new IslandSnapshots(this);
@@ -217,32 +217,17 @@ final class SkyRuntime implements SkyService {
     @Override
     public void notifyPlayer(UUID player, String key, Object... args) {
         SkyPlayers p = players();
-        if (p != null) {
-            p.notify(player, locale -> messages.rich(locale, key, args), locale -> messages.text(locale, key, args));
-        }
+        if (p != null) p.notify(player, message(key, args));
     }
 
-    String roleName(@Nullable Player p, String role) { return labels.roleName(p, role); }
-    String flagLabel(@Nullable Player viewer, String key) { return labels.flagLabel(viewer, key); }
-    String flagLabel(String locale, String key) { return labels.flagLabel(locale, key); }
-    String presetLabel(@Nullable Player viewer, String worldKey, String presetId) { return labels.presetLabel(viewer, worldKey, presetId); }
-    @Nullable String presetDescription(@Nullable Player viewer, String worldKey, String presetId) { return labels.presetDescription(viewer, worldKey, presetId); }
-
     @Override
-    public Component message(@Nullable Player viewer, String key, Object... args) {
-        return messages.rich(viewer == null ? config.defaultLocale() : language(viewer.getUniqueId()), key, args);
+    public Component message(String key, Object... args) {
+        return messages.render(key, args);
     }
 
     @Override
     public String text(@Nullable Player viewer, String key, Object... args) {
-        return messages.text(viewer == null ? config.defaultLocale() : language(viewer.getUniqueId()), key, args);
-    }
-
-    @Override
-    public String language(UUID player) {
-        if (storage == null) return config.defaultLocale();
-        var data = storage.players.store.getCached(player);
-        return data == null ? config.defaultLocale() : data.prefs().language();
+        return messages.text(viewer, key, args);
     }
 
     boolean belowVoid(UUID id, double y) { return skyWorlds.belowVoid(id, y); }

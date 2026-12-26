@@ -4,7 +4,6 @@ import com.aether.core.math.UnitParser;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.gameplay.permission.PermissionService;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
@@ -39,7 +38,7 @@ final class SkyTeams {
     SkyTeams(SkyRuntime sky) {
         this.sky = sky;
         this.sessions = sky.plugin.get(SessionRegistry.class);
-        chat = new SkyTeamChat(sky, sessions, sky.plugin.get(PermissionService.class));
+        chat = new SkyTeamChat(sky, sessions, () -> sky.config.chat());
     }
 
     void install(SkyCommands cmd) {
@@ -82,11 +81,11 @@ final class SkyTeams {
         invitations.get(target, ignored -> new ConcurrentHashMap<>()).put(d.id, new Invitation(sender, System.currentTimeMillis() + ttlMs));
         sky.plugin.scheduler().runAsyncDelayed(ttlMs + 500, () -> sky.presence.refresh(d.id));
         String id = d.id.toString();
-        player.sendMessage(sky.message(player, "invite", actor.getName(), d.name)
-                .append(sky.commands.link(player, sky.text(player, "accept"), "accept", id))
-                .append(sky.commands.link(player, sky.text(player, "deny"), "deny", id))
-                .append(sky.commands.link(player, sky.text(player, "tour"), "visit", id)));
-        actor.sendMessage(sky.message(actor, "sent"));
+        player.sendMessage(sky.message("invite", actor.getName(), d.name)
+                .append(sky.commands.link(player, sky.message("accept"), "accept", id))
+                .append(sky.commands.link(player, sky.message("deny"), "deny", id))
+                .append(sky.commands.link(player, sky.message("tour"), "visit", id)));
+        actor.sendMessage(sky.message("sent"));
     }
 
     boolean invited(IslandData data, UUID target) {
@@ -123,7 +122,7 @@ final class SkyTeams {
         if (!accept) {
             inbox.remove(id, invite);
             sky.presence.refresh(id);
-            player.sendMessage(sky.message(player, "declined"));
+            player.sendMessage(sky.message("declined"));
             return;
         }
         join(player, id);
@@ -154,7 +153,7 @@ final class SkyTeams {
             return sky.repo.load(island.id());
         }).thenCompose(data -> sky.lifecycle.home(player, data, "", true)).whenComplete((ok, ex) -> {
             if (ex != null) sky.commands.failure(player, ex);
-            else if (!ok) player.sendMessage(sky.message(player, "cancelled"));
+            else if (!ok) player.sendMessage(sky.message("cancelled"));
         });
     }
 
@@ -162,7 +161,7 @@ final class SkyTeams {
         UUID id = player.getUniqueId();
         IslandData data = sky.access.require(player, "");
         if (id.equals(data.owner)) throw new SkyProblem("errors.leave");
-        sky.commands.confirm(player, sky.text(player, "leave"), data.name, () ->
+        sky.commands.confirm(player, sky.text(player, "leave"), Component.text(data.name), () ->
                 sky.commands.done(player, sky.repo.edit(data.id, id, Kind.TEAM, d -> {
                     if (id.equals(d.owner)) throw new SkyProblem("errors.leave");
                     d.removeMember(id);
@@ -225,7 +224,7 @@ final class SkyTeams {
             validatePreview(action, actor, id, data);
             Runnable commit = () -> executeChange(p, action, parts, key, actor, id, data.id);
             if ("transfer".equals(action) || "kick".equals(action) || "ban".equals(action)) {
-                sky.commands.confirm(p, sky.text(p, "actions." + action), playerName(id), commit);
+                sky.commands.confirm(p, sky.text(p, "actions." + action), Component.text(playerName(id)), commit);
             } else {
                 commit.run();
             }
@@ -260,9 +259,7 @@ final class SkyTeams {
     }
 
     private CompletableFuture<Void> finishChange(String action, UUID target, IslandData d) {
-        sky.storage().players().notify(target,
-                locale -> sky.messages.rich(locale, "updated", d.name, action),
-                locale -> sky.messages.text(locale, "updated", d.name, action));
+        sky.notifyPlayer(target, "updated", d.name, sky.message("actions." + action.replace(':', '-')));
         Player player = Bukkit.getPlayer(target);
         boolean removed = "kick".equals(action) || "ban".equals(action);
         boolean uncoop = "uncoop".equals(action);
@@ -335,10 +332,10 @@ final class SkyTeams {
             IslandData.Coop current = data.coops.get(grant.player());
             String renewArgs = grant.player() + " 30m " + (current != null && current.logout()) + " "
                     + (current == null ? "coop" : current.role());
-            Component message = sky.message(owner, "expiring", playerName(grant.player()))
-                    .append(sky.commands.link(owner, sky.text(owner, "renew"), "coop", renewArgs));
+            Component message = sky.message("expiring", playerName(grant.player()))
+                    .append(sky.commands.link(owner, sky.message("renew"), "coop", renewArgs));
             Player target = Bukkit.getPlayer(grant.player());
-            if (target != null) message = message.append(sky.commands.link(owner, sky.text(owner, "permanent"), "invite", target.getName()));
+            if (target != null) message = message.append(sky.commands.link(owner, sky.message("permanent"), "invite", target.getName()));
             owner.sendMessage(message);
         }
         for (Grant grant : sky.repo.expires.due(now)) revoke(grant, 0);

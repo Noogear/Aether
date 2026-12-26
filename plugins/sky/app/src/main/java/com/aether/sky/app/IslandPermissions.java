@@ -207,18 +207,9 @@ final class IslandPermissions {
         return found != null && found.domain == FlagDomain.WORLD;
     }
 
-    @Nullable String exactCustomLabel(String key, String locale) {
+    Map<String, String> customLabels(String key) {
         LiveState s = live;
-        if (s == null) return null;
-        Map<String, String> labels = s.customLabels().get(key);
-        return labels == null ? null : CompiledWorldPolicy.exact(labels, locale);
-    }
-
-    @Nullable String fallbackCustomLabel(String key, String defaultLocale) {
-        LiveState s = live;
-        if (s == null) return null;
-        Map<String, String> labels = s.customLabels().get(key);
-        return labels == null ? null : CompiledWorldPolicy.fallback(labels, defaultLocale);
+        return s == null ? Map.of() : s.customLabels().getOrDefault(key, Map.of());
     }
 
     boolean environment(String key) {

@@ -1,5 +1,13 @@
 package com.aether.host;
 
+import net.kyori.adventure.translation.GlobalTranslator;
+import java.util.Locale;
+import java.nio.file.Path;
+import org.junit.jupiter.api.io.TempDir;
+import com.aether.engine.text.MessageBundle;
+import com.aether.core.kernel.ResourceScope;
+import com.aether.gameplay.economy.EconomyError;
+import com.aether.gameplay.economy.TxChannel;
 import com.aether.core.arch.BytecodeArchGuard;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistrySnapshot;
@@ -15,6 +23,24 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherHostTest {
+
+    @Test
+    void sharedEconomyLabelsCoverEveryErrorAndChannel(@TempDir Path dir) {
+        try (var scope = new ResourceScope(error -> { throw new AssertionError(error); })) {
+            new MessageBundle("host", dir, path -> getClass().getResourceAsStream("/" + path), scope);
+            for (var error : EconomyError.values()) {
+                var message = error.message();
+                assertFalse(MessageBundle.hasTranslation(GlobalTranslator.render(message, Locale.US)), error.name());
+                assertFalse(MessageBundle.hasTranslation(GlobalTranslator.render(message, Locale.CHINA)), error.name());
+            }
+            for (var channel : TxChannel.values()) {
+                var message = channel.message();
+                assertFalse(MessageBundle.hasTranslation(GlobalTranslator.render(message, Locale.UK)), channel.name());
+                assertFalse(MessageBundle.hasTranslation(GlobalTranslator.render(message, Locale.CHINA)), channel.name());
+            }
+            assertEquals("余额不足", MessageBundle.plain(null, EconomyError.INSUFFICIENT_FUNDS.message()));
+        }
+    }
 
     @Test
     void hostLoadsManagedLibraryCoordinatesAndHasZeroNmsDependencies() {

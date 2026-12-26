@@ -38,6 +38,16 @@ public interface TextParams {
         return snapshot::get;
     }
 
+    /** Rich values are available only to component renderers, never as command arguments. */
+    static TextParams ofComponents(Map<String, Component> values) {
+        if (values.isEmpty()) return EMPTY;
+        Map<String, Component> snapshot = Map.copyOf(values);
+        return new TextParams() {
+            @Override public @Nullable String string(String key) { return null; }
+            @Override public @Nullable Component component(String key) { return snapshot.get(key); }
+        };
+    }
+
     /** Wraps a map of untrusted user strings rendered strictly via {@link Component#text(String)}. */
     static TextParams ofUntrustedMap(Map<String, String> values) {
         Objects.requireNonNull(values, "values");

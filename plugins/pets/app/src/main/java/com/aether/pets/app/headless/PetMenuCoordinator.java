@@ -1,5 +1,7 @@
 package com.aether.pets.app.headless;
 
+import com.aether.engine.text.SafeMiniMessage;
+import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigDirectoryHandle;
 import com.aether.core.config.YamlSync;
 import com.aether.engine.text.TextParams;
@@ -77,18 +79,19 @@ public final class PetMenuCoordinator {
         for (var entry : handle.get().entrySet()) {
             ViewTemplate tpl = entry.getValue();
             String id = tpl.id().isEmpty() ? entry.getKey() : tpl.id();
-            catalog.register(id, tpl, req -> openTemplate(req.viewer(), tpl, catalog));
+            catalog.register(id, tpl, this::openTemplate);
         }
         var warnings = catalog.validateOpenTargets();
         if (!warnings.isEmpty()) throw new IllegalArgumentException(String.join(", ", warnings));
         return catalog;
     }
 
-    private boolean openTemplate(Player viewer, ViewTemplate tpl, ViewCatalog catalog) {
-        if (tpl instanceof ContainerTemplate container) {
+    private boolean openTemplate(ViewCatalog.OpenRequest request) {
+        Player viewer = request.viewer();
+        ViewTemplate tpl = request.template();
+        if (tpl instanceof ContainerTemplate) {
             if (manager.unlockedDefinitions(viewer).isEmpty()) manager.messages().send(viewer, "pet.empty");
-            return ContainerView.of(container)
-                    .catalog(catalog)
+            return ContainerView.from(request)
                     .source("pets:unlocked", unlockedSource())
                     .placeholders(manager.placeholders())
                     .items(manager.items())
@@ -98,11 +101,10 @@ public final class PetMenuCoordinator {
                     .refreshOn(PetManagerImpl.playerRefreshTopic(viewer.getUniqueId()), PetManagerImpl.ITEM_REFRESH)
                     .open(viewer) != null;
         }
-        if (tpl instanceof DialogTemplate dialog) {
+        if (tpl instanceof DialogTemplate) {
             var mode = manager.effectiveMode(viewer.getUniqueId());
-            return DialogView.of(dialog)
+            return DialogView.from(request)
                     .var("initial.mode", mode.id())
-                    .catalog(catalog)
                     .placeholders(manager.placeholders())
                     .items(manager.items())
                     .scheduler(manager.plugin().scheduler())
@@ -132,12 +134,14 @@ public final class PetMenuCoordinator {
         }
         Map<String, String> params = new HashMap<>(8);
         params.put("pet.id", def.id());
-        params.put("pet.name", def.displayName());
-        params.put("pet.plain_name", def.plainName());
+        var name = MessageBundle.localized(viewer, def.displayName());
+        String plain = SafeMiniMessage.plainText(name);
+        params.put("pet.name", plain);
+        params.put("pet.plain_name", plain);
         params.put("pet.selected", Boolean.toString(def.id().equalsIgnoreCase(selected)));
         params.put("pet.entity", def.appearance().entityType().name().toLowerCase(Locale.ROOT));
         params.put("pet.archetype", EntityCapabilityTable.archetype(def.appearance().entityType()).name().toLowerCase(Locale.ROOT));
-        return ViewDataSource.Entry.of(icon, TextParams.ofMap(params));
+        return ViewDataSource.Entry.of(icon, TextParams.layered(TextParams.ofComponents(Map.of("pet.name", name)), TextParams.ofMap(params)));
     }
 
     private void applyMenuSkull(CompiledPetTemplate tpl, Player viewer, ItemStack icon) {

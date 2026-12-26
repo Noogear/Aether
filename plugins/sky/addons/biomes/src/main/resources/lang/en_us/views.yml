@@ -1,4 +1,4 @@
-biome-title: "Change · {arg.biome}"
+biome-title: "Change · {biome.name}"
 biome-summary: "Use block coordinates. Biomes align to groups of four blocks."
 biome-minx: "Start X"
 biome-minz: "Start Z"

@@ -20,13 +20,18 @@ record Warp(UUID id, UUID island, IslandSpot spot, Listing listing, Access acces
     record Listing(String label, String category, long price, String search) {
         Listing(String label, String category, long price) {
             this(label, category, price, (label + " " + category).toLowerCase(Locale.ROOT));
-            if (label.isBlank() || label.length() > 32 || category.isBlank() || category.length() > 16) throw new SkyProblem("errors.text");
+            if (label.isBlank() || label.length() > 32 || category.length() > 16) throw new SkyProblem("errors.text");
             if (search.chars().anyMatch(Character::isISOControl) || price < 0) throw new SkyProblem("errors.invalid");
         }
 
-        boolean matches(QueryFilterState filter) {
-            return (!filter.hasCategory() || category.equalsIgnoreCase(filter.category()))
-                    && filter.matchesLower(search);
+        String category(String defaultName) {
+            return category.isEmpty() ? defaultName : category;
+        }
+
+        boolean matches(QueryFilterState filter, String defaultName) {
+            if (filter.hasCategory() && !category(defaultName).equalsIgnoreCase(filter.category())) return false;
+            if (category.isEmpty() && filter.hasQuery()) return filter.matchesText(search + defaultName);
+            return filter.matchesLower(search);
         }
     }
 

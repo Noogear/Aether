@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 
 /** Validated, hot-reloadable server settings decoded declaratively via {@link YamlCodec}. */
 public record SkyConfig(
-        DatabaseConfig database, String defaultLocale, CurrencyId currency,
+        DatabaseConfig database, CurrencyId currency,
         Costs costs, Teleport teleport, Limits limits, Storage storage,
         boolean crossIslandHoppers,
         boolean chat, boolean weather, boolean welcome,
@@ -36,7 +36,7 @@ public record SkyConfig(
 
     /** Built-in soft integration toggles (BlueMap and external quest providers). */
     public record Integrations(boolean bluemap, String mapLayerId, String mapStroke, String mapFill,
-                               double mapOpacity, String mapLocale, boolean hidePrivate, boolean showWarps,
+                               double mapOpacity, boolean hidePrivate, boolean showWarps,
                                boolean quests) {}
 
     private record RawCosts(long resetMinor, long rescueMinor) {}
@@ -54,8 +54,6 @@ public record SkyConfig(
             return null;
         }
     });
-    private static final YamlCodec<String> LOCALE_CODEC = YamlCodec.mapping(
-            "Expected locale mapping", r -> r.opt("default", YamlCodec.NON_BLANK_STRING, "zh_cn"));
     private static final YamlCodec<CurrencyId> ECONOMY_CODEC = YamlCodec.mapping(
             "Expected economy mapping", r -> r.opt("currency", CURRENCY_CODEC, CurrencyId.of("coins")));
     private static final YamlCodec<RawCosts> COSTS_CODEC = YamlCodec.record(
@@ -101,7 +99,6 @@ public record SkyConfig(
             HEX_CODEC.optional("bluemap-stroke", "#38BDF8"),
             HEX_CODEC.optional("bluemap-fill", "#0EA5E9"),
             YamlCodec.doubleRange(0.0, 1.0).optional("bluemap-opacity", 0.16),
-            YamlCodec.NON_BLANK_STRING.optional("bluemap-locale", "zh_cn"),
             YamlCodec.BOOL.optional("bluemap-hide-private", false),
             YamlCodec.BOOL.optional("bluemap-show-warps", true),
             YamlCodec.BOOL.optional("quests", true),
@@ -114,7 +111,6 @@ public record SkyConfig(
         YamlCodec<DatabaseConfig> dbCodec = DatabaseConfig.codec(dataPath, "sky.db", "aether-sky");
         YamlCodec<SkyConfig> rootCodec = YamlCodec.mapping("Expected config mapping", r -> {
             DatabaseConfig db = r.opt("database", dbCodec, DatabaseConfig.sqlite(dataPath.resolve("sky.db"), "aether-sky"));
-            String loc = r.opt("locale", LOCALE_CODEC, "zh_cn");
             CurrencyId econ = r.opt("economy", ECONOMY_CODEC, CurrencyId.of("coins"));
             RawCosts rc = r.opt("costs", COSTS_CODEC, new RawCosts(0L, 0L));
             RawCooldowns cd = r.opt("cooldowns", COOLDOWNS_CODEC, new RawCooldowns(15, 300, 300));
@@ -124,9 +120,9 @@ public record SkyConfig(
             boolean crossIslandHoppers = r.opt("protection", PROTECTION_CODEC, false);
             RawFeatures feat = r.opt("features", FEATURES_CODEC, new RawFeatures(true, true, true, true));
             Integrations ints = r.opt("integrations", INTEGRATIONS_CODEC,
-                    new Integrations(true, "aethersky-islands", "#38BDF8", "#0EA5E9", 0.16, "zh_cn", false, true, true));
+                    new Integrations(true, "aethersky-islands", "#38BDF8", "#0EA5E9", 0.16, false, true, true));
             Costs costs = new Costs(rc.resetMinor, rc.rescueMinor, cd.createSeconds, cd.resetSeconds, cd.snapshotSeconds);
-            return new SkyConfig(db, loc, econ, costs, tp, lim, st,
+            return new SkyConfig(db, econ, costs, tp, lim, st,
                     crossIslandHoppers,
                     feat.teamChat, feat.timeWeather, feat.welcome, feat.entitySnapshots, ints);
         });

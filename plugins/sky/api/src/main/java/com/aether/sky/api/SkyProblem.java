@@ -1,8 +1,6 @@
 package com.aether.sky.api;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import org.bukkit.entity.Player;
-import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 
@@ -22,8 +20,4 @@ public final class SkyProblem extends IllegalStateException {
 
     public String key() { return getMessage(); }
     public Object[] values() { return values.clone(); }
-
-    public String describe(SkyService sky, @Nullable Player player) {
-        return sky.text(player, getMessage(), values);
-    }
 }

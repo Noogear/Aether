@@ -1,5 +1,7 @@
 package com.aether.pets.app;
 
+import net.kyori.adventure.text.TranslatableComponent;
+import net.kyori.adventure.text.Component;
 import com.aether.pets.app.action.ActionCoordinator;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.FlightSpace;
@@ -62,6 +64,14 @@ final class AetherPetsPhase3Test {
     void all75BundledActionsAndTriggersCompileWithZeroErrorsAndWarnings() {
         ActionDslCompiler.ActionCatalog catalog = loadBundledActions();
         assertEquals(75, catalog.byId().size(), () -> "Loaded actions: " + catalog.byId().keySet());
+        for (String lang : List.of("en_us", "zh_cn")) {
+            var entries = YamlLoader.loadStream(AetherPetsPlugin.class.getResourceAsStream("/lang/" + lang + "/messages.yml")).flattenStrings();
+            catalog.byId().forEach((id, action) -> {
+                var name = (TranslatableComponent) action.description();
+                assertEquals("aether.pets.descriptions." + id, name.key());
+                assertTrue(entries.containsKey("descriptions." + id), id);
+            });
+        }
         assertNotNull(catalog.find("custom_star_vortex"));
         assertNotNull(catalog.find("special"));
         assertNotNull(catalog.find("glow_squid_ink"));
@@ -277,7 +287,7 @@ final class AetherPetsPhase3Test {
         int visualUpdates;
 
         StubActionHost(EntityType type) {
-            PetDefinition def = new PetDefinition("test", "Test", "Test", "",
+            PetDefinition def = new PetDefinition("test", Component.text("Test"), "",
                     new PetDefinition.AppearanceSpec("mob", type, false, Map.of()),
                     new PetDefinition.VisualSpec(1.0D, 0.0D, 0.0D, 0.0D, 0.0D, null),
                     new PetDefinition.BehaviorSpec(true, 0.8F, 0.9F, List.of(), null),

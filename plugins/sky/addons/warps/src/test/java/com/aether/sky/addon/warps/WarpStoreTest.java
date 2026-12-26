@@ -152,10 +152,13 @@ final class WarpStoreTest {
                 IslandSpot spot = new IslandSpot("world", 0, 64, 0, 0, 0);
                 Warp a = new Warp(UUID.randomUUID(), islandId, spot, new Warp.Listing("Alpha", "shop", 200),
                         new Warp.Access("", Set.of(), 0), 0, 1, 0, 100L);
-                Warp b = new Warp(UUID.randomUUID(), islandId, spot, new Warp.Listing("Beta", "farm", 50),
+                Warp b = new Warp(UUID.randomUUID(), islandId, spot, new Warp.Listing("Beta", "", 50),
                         new Warp.Access("", Set.of(), 0), 0, 1, 0, 200L);
                 store.save(island, a).join();
                 store.save(island, b).join();
+                String category = pool.read(s -> s.queryOne("SELECT category FROM sky_warps WHERE id=?",
+                        p -> p.setString(1, b.id().toString()), r -> r.getString(1)));
+                assertEquals("", category);
                 store.rebuildSorted();
                 assertEquals(1, store.byLabel("ALPHA").size());
                 assertEquals(b.id(), store.sortedSnapshot("RECENT").getFirst().id());

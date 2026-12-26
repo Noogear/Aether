@@ -22,8 +22,6 @@ import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -41,7 +39,6 @@ import java.util.Set;
 @ThreadSafe
 public final class ContainerTemplate implements ViewTemplate {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(ContainerTemplate.class);
 
     public static final String MODE = "container";
     public static final String EXTENSION_SOURCE_ID = "@extensions";
@@ -215,29 +212,13 @@ public final class ContainerTemplate implements ViewTemplate {
         }
     }
 
-    @Nullable ContainerView buildStaticView(
-            ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
-            @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
-    ) {
-        String layout = req.layoutId();
-        if (layout != null && !layout.isEmpty() && !hasLayout(layout)) {
-            LOGGER.warn("Ignoring open for container '{}': unknown layout '{}'", req.qualifiedId(), layout);
-            return null;
-        }
-        ContainerView b = ContainerView.of(this).catalog(req.catalog()).menuId(req.qualifiedId())
-                .frozenArgs(req.args()).permissionChecker(req.permissionChecker()).markPermissionVerified()
-                .scheduler(scheduler).placeholders(placeholders).items(items).navHub(navHub);
-        if (layout != null && !layout.isEmpty()) b.initialLayoutTrusted(layout);
-        return b;
-    }
-
     @Override
     public boolean openStatic(
             ViewCatalog.OpenRequest req, @Nullable AetherScheduler scheduler,
             @Nullable PlaceholderService placeholders, @Nullable ItemRegistry items, @Nullable ViewNavHub navHub
     ) {
-        ContainerView b = buildStaticView(req, scheduler, placeholders, items, navHub);
-        return b != null && b.open(req.viewer()) != null;
+        return ContainerView.from(req).scheduler(scheduler).placeholders(placeholders)
+                .items(items).navHub(navHub).open(req.viewer()) != null;
     }
 
     private static Set<String> collectSourceIds(Char2ObjectOpenHashMap<SlotRule> rules) {

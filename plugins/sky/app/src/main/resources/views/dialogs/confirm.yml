@@ -9,7 +9,7 @@ body:
   intro:
     type: plain_message
     display:
-      contents: ['{arg.info}']
+      contents: ['{dialog.detail}']
       width: 308
 buttons:
   action_0:
