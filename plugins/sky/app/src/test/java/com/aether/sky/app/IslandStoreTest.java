@@ -114,7 +114,9 @@ final class IslandStoreTest {
             directory.publish();
             assertTrue(directory.banned(a, blocked));
             assertFalse(directory.banned(a, owner));
+            assertNull(directory.entry(a).hot);
             assertTrue(directory.locked(a, "sky_islands", false));
+            assertNull(directory.entry(a).hot);
             var members = restored.members.keySet();
             directory.update(restored.view(), members, members, java.util.Set.of(), restored.worldLocks(), true);
             assertFalse(directory.banned(a, blocked));
@@ -163,7 +165,7 @@ final class IslandStoreTest {
                 flags.persist(t, s);
                 return store.reserve(s, UUID.randomUUID(), "A", "classic", flags, List.of("sky_islands", "sky_nether"));
             });
-            var bits = flags.allow("container");
+            var bits = TriStateBitSet.EMPTY.with(flags.id("container"), TriStateBitSet.Value.ALLOW);
             var key = id + "/base";
             db.writeTransactionVoid(s -> s.update("INSERT INTO " + t.templates + " VALUES(?,'ROLE',?,?)",
                     p -> p.setString(1, key).setString(2, id.toString()).setBytes(3, bits.encode())));
@@ -214,11 +216,11 @@ final class IslandStoreTest {
             data.members.put(guest, new IslandData.Member("member", TriStateBitSet.EMPTY));
             assertFalse(flags.allowed(data, "sky_islands", guest, "spawner"));
             assertTrue(flags.allowed(data, "sky_islands", guest, "break"));
-            data.world("sky_islands").members.put(guest, flags.allow("spawner"));
+            data.world("sky_islands").members.put(guest, TriStateBitSet.EMPTY.with(flags.id("spawner"), TriStateBitSet.Value.ALLOW));
             assertTrue(flags.allowed(data, "sky_islands", guest, "spawner"));
             assertFalse(flags.allowedIsland(data, guest, "upgrade"));
             assertEquals("lock", PermissionScope.of(flags, data, "sky_islands", "visitor").explain("break").conflict());
-            var denied = flags.allow("spawner").with(flags.id("build"), TriStateBitSet.Value.DENY);
+            var denied = TriStateBitSet.EMPTY.with(flags.id("spawner"), TriStateBitSet.Value.ALLOW).with(flags.id("build"), TriStateBitSet.Value.DENY);
             data.roles.put("builder", new IslandData.Role(101, TriStateBitSet.EMPTY));
             data.world("sky_islands").roles.put("builder", new IslandData.WorldRole(denied, null));
             data.members.put(guest, new IslandData.Member("builder", TriStateBitSet.EMPTY));
@@ -226,7 +228,7 @@ final class IslandStoreTest {
             assertEquals("build", PermissionScope.of(flags, data, "sky_islands", "builder").explain("spawner").conflict());
             assertEquals("build", PermissionScope.of(flags, data, "sky_islands", guest.toString()).explain("spawner").conflict());
             assertFalse(flags.allowed(data, "sky_islands", guest, "spawner"));
-            data.world("sky_islands").members.put(guest, flags.allow("build"));
+            data.world("sky_islands").members.put(guest, TriStateBitSet.EMPTY.with(flags.id("build"), TriStateBitSet.Value.ALLOW));
             assertEquals("", PermissionScope.of(flags, data, "sky_islands", guest.toString()).explain("spawner").conflict());
             assertTrue(flags.allowed(data, "sky_islands", guest, "spawner"));
         }

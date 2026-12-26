@@ -85,7 +85,8 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     private final ConcurrentHashMap<UUID, DirtyEntry<T>> uncommitted = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, T> online = new ConcurrentHashMap<>();
     private final Cache<UUID, T> cold;
-    private final PlayerDataStoreListener listener = new PlayerDataStoreListener(this::preloadPlayer, this::releasePlayer);
+    private volatile @Nullable SessionRegistry registry;
+    private final PlayerDataStoreListener listener = new PlayerDataStoreListener(this::loadAndCacheCold);
 
     public PlayerDataStore(
             PlayerDataCodec<T> codec, BackgroundIoExecutor io, Options options, Consumer<Throwable> errorHandler
@@ -108,10 +109,11 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     public ResourceScope.Registration attachSessions(SessionRegistry sessions, ResourceScope scope) {
         Objects.requireNonNull(sessions, "sessions");
         Objects.requireNonNull(scope, "scope");
+        registry = sessions;
         return sessions.addListener(new SessionListener() {
             @Override
             public void onQuit(AetherSession session) {
-                releasePlayer(session.playerId());
+                releasePlayer(session.playerId(), sessions);
             }
         }, scope);
     }
@@ -199,36 +201,34 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         return next;
     }
 
-    /**
-     * Generation-guarded async preload: marks session active BEFORE slow DB I/O and verifies generation
-     * match before inserting into L1 {@code online}, preventing mid-login disconnect memory leaks.
-     */
-    public T preloadPlayer(UUID playerId, String playerName) {
-        long gen = beginSession(playerId);
-        return finishSession(playerId, playerName, gen);
-    }
-
     /** Marks ownership before dispatch, so a quit can invalidate even a queued load. */
     public CompletableFuture<T> attachAsync(UUID playerId, String playerName) {
-        T hot = online.get(playerId);
-        if (hot != null) return CompletableFuture.completedFuture(hot);
-        long gen = beginSession(playerId);
-        return io.supply(() -> finishSession(playerId, playerName, gen));
-    }
-
-    private long beginSession(UUID playerId) {
         var lock = stripeFor(playerId);
+        long gen;
+        AetherSession bound;
         lock.lock();
         try {
-            long gen = generationSeq.incrementAndGet();
+            var active = registry;
+            bound = active == null ? null : active.find(playerId);
+            if (active != null && bound == null) {
+                return CompletableFuture.failedFuture(new IllegalStateException("No active session for " + playerId));
+            }
+            T hot = online.get(playerId);
+            if (hot != null) return CompletableFuture.completedFuture(hot);
+            gen = generationSeq.incrementAndGet();
             sessions.put(playerId, new SessionSlot(gen));
-            return gen;
+            T cached = getCached(playerId);
+            if (cached != null) {
+                online.put(playerId, cached);
+                return CompletableFuture.completedFuture(cached);
+            }
         } finally {
             lock.unlock();
         }
+        return io.supply(() -> finishSession(playerId, playerName, gen, bound));
     }
 
-    private T finishSession(UUID playerId, String playerName, long gen) {
+    private T finishSession(UUID playerId, String playerName, long gen, @Nullable AetherSession bound) {
         var lock = stripeFor(playerId);
         long beforeLoad = committedVersion.get();
         T loaded = loadAndCacheCold(playerId, playerName);
@@ -237,6 +237,11 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             SessionSlot slot = sessions.get(playerId);
             if (slot == null || slot.generation != gen) {
                 if (!online.containsKey(playerId)) cold.asMap().putIfAbsent(playerId, loaded);
+                return loaded;
+            }
+            var active = registry;
+            if (bound != null && (active == null || active.find(playerId) != bound)) {
+                sessions.remove(playerId, slot);
                 return loaded;
             }
             var pending = uncommitted.get(playerId);
@@ -257,11 +262,17 @@ public final class PlayerDataStore<T> implements AutoCloseable {
 
     /** Atomically demotes a quitting player from L1 hot storage into L2 cold LRU and flushes dirty state. */
     public void releasePlayer(UUID playerId) {
+        releasePlayer(playerId, null);
+    }
+
+    private void releasePlayer(UUID playerId, @Nullable SessionRegistry registry) {
         Objects.requireNonNull(playerId, "playerId");
         boolean shouldFlush = false;
         ReentrantLock lock = stripeFor(playerId);
         lock.lock();
         try {
+            // A replacement PLAY session may have bound while the old session was detaching its slots.
+            if (registry != null && registry.find(playerId) != null) return;
             SessionSlot removedSlot = sessions.remove(playerId);
             if (removedSlot != null) shouldFlush = removedSlot.dirty;
             T removed = online.remove(playerId);
@@ -272,16 +283,16 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         if (shouldFlush) batcher.flushIfPending();
     }
 
-    /** Registers Bukkit login/quit persistence hooks for this store; close handle to unregister. */
+    /** Registers Bukkit pre-login cache warming for this store; close handle to unregister. */
     public ResourceScope.Registration registerEvents(Plugin owner) {
         Objects.requireNonNull(owner, "owner");
         return listener.register(owner);
     }
 
-    /** Shares login and abandoned-connection cleanup with multi-account stores. */
+    /** Shares pre-login cache warming with multi-account stores. */
     public static ResourceScope.Registration registerLoginHooks(
-            Plugin owner, java.util.function.BiConsumer<UUID, String> preload, Consumer<UUID> release) {
-        return new PlayerDataStoreListener(preload, release).register(owner);
+            Plugin owner, java.util.function.BiConsumer<UUID, String> preload) {
+        return new PlayerDataStoreListener(preload).register(owner);
     }
 
     public CompletableFuture<Integer> flushAsync() { return batcher.flushAsync(); }

@@ -28,7 +28,7 @@ class SkyArchiveTest {
                 s.execute("CREATE TABLE " + payouts + "(tx VARCHAR(36) PRIMARY KEY)");
                 s.execute("INSERT INTO " + t.system + " VALUES('mode','original')");
                 s.execute("INSERT INTO " + t.pendingRefunds + "(tx_id,refund_id,actor_uuid,currency_code,"
-                        + "legs_spec,day_utc,attempts,created_at,stage) VALUES('old','r','a','coins','','2026-12-26',0,1,'OPEN')");
+                        + "attempts,created_at,stage) VALUES('old','r','a','coins',0,1,'OPEN')");
                 return archive.capture(s, 2);
             });
             db.writeTransactionVoid(s -> {
@@ -117,11 +117,15 @@ class SkyArchiveTest {
                 s.execute("DELETE FROM " + t.templates);
                 s.execute("DELETE FROM " + extra);
             });
+            for (var invalid : java.util.List.of(file, file + "|", file + "|invalid", UUID.randomUUID() + ".sky.gz|" + UUID.randomUUID())) {
+                Files.writeString(request, invalid);
+                assertThrows(UncheckedIOException.class, () -> db.writeTransactionVoid(s -> archive.restoreRequested(s)));
+            }
             Files.writeString(request, file + "|" + UUID.randomUUID());
             db.writeTransactionVoid(s -> archive.restoreRequested(s));
             byte[] bits = db.read(s -> s.queryOne("SELECT entries_bits FROM " + t.templates, SqlSession.ParamBinder.NONE, row -> row.getBytes(1)));
             assertArrayEquals(new byte[]{0, 1, -1}, bits);
-            String bad = UUID.randomUUID() + ".sky.gz";
+            String bad = "sky-backup-20000101-000000-00000001.sky.gz";
             var data = Files.readAllBytes(directory.resolve(file));
             Files.write(directory.resolve(bad), Arrays.copyOf(data, data.length - 6));
             Files.writeString(request, bad + "|" + UUID.randomUUID());

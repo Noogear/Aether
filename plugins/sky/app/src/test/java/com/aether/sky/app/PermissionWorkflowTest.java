@@ -12,6 +12,8 @@ import com.aether.engine.ui.view.container.ContainerTemplate;
 import com.aether.engine.ui.view.dialog.DialogTemplate;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.app.policy.PermissionPolicyConfig;
+import com.aether.sky.app.policy.ProtectionRuleConfig;
 import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
 import com.aether.sky.app.storage.SkySchema;
@@ -56,20 +58,77 @@ final class PermissionWorkflowTest {
     }
 
     @Test
+    void warmupCannotTurnAMemberTripIntoAVisitOrChangeTheVisitorDestination() {
+        assertTrue(data.canUseHome("nether", NETHER_WORLD, actor, true, false, flags));
+        data.members.remove(actor);
+        assertFalse(data.canUseHome("nether", NETHER_WORLD, actor, true, false, flags));
+        assertFalse(data.canUseHome("main", MAIN_WORLD, actor, true, true, flags));
+        assertTrue(data.canUseHome("main", MAIN_WORLD, actor, false, false, flags));
+        data.meta.put("primary", "nether");
+        assertFalse(data.canUseHome("main", MAIN_WORLD, actor, false, false, flags));
+    }
+
+    @Test
+    void staleDraftAndSharedTemplateCannotChangeLockedWorld() {
+        var draft = new PermissionEditor.Draft(flags);
+        var scope = PermissionScope.of(flags, data, NETHER_WORLD, actor.toString());
+        draft.cycle(data.version, scope.localFor(FlagDomain.WORLD), flags.id("fly"));
+        var after = draft.applyTo(flags, data.version, scope);
+        assertThrows(SkyProblem.class, () -> draft.applyTo(flags, data.version + 1, scope));
+        String base = data.id + "/base";
+        flags.templateChanged(base, TriStateBitSet.EMPTY.with(flags.id("spawner"), ALLOW));
+        var cfg = PermissionPolicyConfig.parse(YamlLoader.parseString("""
+                worlds:
+                  sky_nether:
+                    exposure:
+                      fly: {mode: HIDDEN}
+                      spawner: {mode: READONLY}
+                    defaults: {pvp: ALLOW}
+                """), new ConfigDiagnostics());
+        try (var io = new BackgroundIoExecutor("reload", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "sky"), io)) {
+            var t = new SkySchema(db);
+            flags.commitState(db.read(s -> flags.preparePolicy(new IslandPermissions.PolicyFiles(cfg, ProtectionRuleConfig.standard()), t, s)));
+        }
+        assertThrows(SkyProblem.class, () -> draft.applyTo(flags, data.version, scope));
+        assertThrows(SkyProblem.class, () -> after.store(data));
+        for (String action : List.of("copy", "link")) {
+            var op = TemplateChange.parse(data, NETHER_WORLD, new String[]{action, "member", "base"});
+            assertThrows(SkyProblem.class, () -> op.apply(flags, data, op.contents(flags, data)));
+        }
+        assertFalse(flags.allowed(data, NETHER_WORLD, actor, "spawner"));
+        data.world(NETHER_WORLD).roles.put("member", new IslandData.WorldRole(TriStateBitSet.EMPTY, base));
+        var save = TemplateChange.parse(data, MAIN_WORLD, new String[]{"save", "member", "base"});
+        assertThrows(SkyProblem.class, () -> save.apply(flags, data, save.contents(flags, data)));
+        var toggle = new TemplateChange("toggle", "spawner", base, data.id, MAIN_WORLD, data.version);
+        assertThrows(SkyProblem.class, () -> toggle.apply(flags, data, toggle.contents(flags, data)));
+        var rules = PermissionScope.of(flags, data, NETHER_WORLD, "rule");
+        assertTrue(rules.explain("pvp").allowed());
+        assertEquals("server-default", rules.explain("pvp").source());
+        var denied = rules.withFlag("pvp", DENY);
+        assertEquals("rule", denied.explain("pvp").source());
+        assertFalse(denied.explain("pvp").allowed());
+        denied.store(data);
+        assertFalse(flags.rule(data, NETHER_WORLD, flags.flag("pvp")));
+        rules.withFlag("pvp", INHERIT).store(data);
+        assertTrue(flags.rule(data, NETHER_WORLD, flags.flag("pvp")));
+    }
+
+    @Test
     void repeatedClicksAreLocalUntilAppliedAndRouteDomainsCorrectly() {
-        var draft = new PermissionEditor.Draft();
+        var draft = new PermissionEditor.Draft(flags);
         var scope = PermissionScope.of(flags, data, MAIN_WORLD, "member");
         int beacon = flags.id("beacon");
         for (var expected : List.of(INHERIT, ALLOW, DENY)) {
-            draft.cycle(scope.localFor(FlagDomain.WORLD), beacon, false);
-            assertEquals(expected, draft.applyTo(flags, scope).localFor(FlagDomain.WORLD).value(beacon));
+            draft.cycle(data.version, scope.localFor(FlagDomain.WORLD), beacon);
+            assertEquals(expected, draft.applyTo(flags, data.version, scope).localFor(FlagDomain.WORLD).value(beacon));
             assertFalse(flags.allowed(data, MAIN_WORLD, actor, "beacon"));
         }
         assertEquals(0, draft.size());
-        draft.cycle(scope.localFor(FlagDomain.WORLD), beacon, false);
-        draft.cycle(scope.localFor(FlagDomain.WORLD), flags.id("hopper"), false);
-        draft.cycle(scope.localFor(FlagDomain.ISLAND), flags.id("invite"), false);
-        draft.applyTo(flags, scope).store(data);
+        draft.cycle(data.version, scope.localFor(FlagDomain.WORLD), beacon);
+        draft.cycle(data.version, scope.localFor(FlagDomain.WORLD), flags.id("hopper"));
+        draft.cycle(data.version, scope.localFor(FlagDomain.ISLAND), flags.id("invite"));
+        draft.applyTo(flags, data.version, scope).store(data);
         assertTrue(flags.allowed(data, MAIN_WORLD, actor, "beacon"));
         assertTrue(flags.allowed(data, MAIN_WORLD, actor, "hopper"));
         assertFalse(flags.allowed(data, MAIN_WORLD, actor, "spawner"));
@@ -77,12 +136,14 @@ final class PermissionWorkflowTest {
         assertTrue(flags.allowedIsland(data, actor, "invite"));
 
         var ruleScope = PermissionScope.of(flags, data, MAIN_WORLD, "rule");
-        var ruleDraft = new PermissionEditor.Draft();
+        var ruleDraft = new PermissionEditor.Draft(flags);
         int pvp = flags.id("pvp");
-        ruleDraft.cycle(ruleScope.localFor(FlagDomain.WORLD), pvp, true);
-        assertEquals(ALLOW, ruleDraft.applyTo(flags, ruleScope).localFor(FlagDomain.WORLD).value(pvp));
-        ruleDraft.cycle(ruleScope.localFor(FlagDomain.WORLD), pvp, true);
-        assertEquals(INHERIT, ruleDraft.applyTo(flags, ruleScope).localFor(FlagDomain.WORLD).value(pvp));
+        ruleDraft.cycle(data.version, ruleScope.localFor(FlagDomain.WORLD), pvp);
+        assertEquals(ALLOW, ruleDraft.applyTo(flags, data.version, ruleScope).localFor(FlagDomain.WORLD).value(pvp));
+        ruleDraft.cycle(data.version, ruleScope.localFor(FlagDomain.WORLD), pvp);
+        assertEquals(DENY, ruleDraft.applyTo(flags, data.version, ruleScope).localFor(FlagDomain.WORLD).value(pvp));
+        ruleDraft.cycle(data.version, ruleScope.localFor(FlagDomain.WORLD), pvp);
+        assertEquals(INHERIT, ruleDraft.applyTo(flags, data.version, ruleScope).localFor(FlagDomain.WORLD).value(pvp));
         assertEquals(0, ruleDraft.size());
     }
 
@@ -96,8 +157,8 @@ final class PermissionWorkflowTest {
 
     @Test
     void financialRightsStayIndependentOfManagementAndTravel() {
-        data.members.put(actor, new IslandData.Member("member", flags.allow("manage")));
-        data.world(MAIN_WORLD).members.put(actor, flags.allow("travel"));
+        data.members.put(actor, new IslandData.Member("member", TriStateBitSet.EMPTY.with(flags.id("manage"), ALLOW)));
+        data.world(MAIN_WORLD).members.put(actor, TriStateBitSet.EMPTY.with(flags.id("travel"), ALLOW));
         assertTrue(flags.allowedIsland(data, actor, "sky_bank:deposit"));
         assertFalse(flags.allowedIsland(data, actor, "sky_bank:withdraw"));
         assertFalse(flags.allowedIsland(data, actor, "sky_bank:spend"));
@@ -106,6 +167,13 @@ final class PermissionWorkflowTest {
         UUID collaborator = UUID.randomUUID();
         data.coops.put(collaborator, new IslandData.Coop(Long.MAX_VALUE, false, "member"));
         assertFalse(flags.allowedIsland(data, collaborator, "sky_bank:deposit"));
+        assertTrue(flags.allowed(data, MAIN_WORLD, collaborator, "place"));
+        for (var player : List.of(collaborator, actor, owner, UUID.randomUUID())) {
+            boolean both = flags.allowed(data, MAIN_WORLD, player, "place")
+                    && flags.allowed(data, MAIN_WORLD, player, "sky_bank:deposit");
+            assertEquals(both, flags.denied(data, MAIN_WORLD, player, "place", "sky_bank:deposit") == null);
+            assertEquals(both, flags.denied(data, MAIN_WORLD, player, "sky_bank:deposit", "place") == null);
+        }
         assertFalse(flags.allowed(data, MAIN_WORLD, owner, "pvp"));
         assertTrue(flags.allowed(data, MAIN_WORLD, owner, "visitor_safe"));
         assertThrows(SkyProblem.class, () -> PermissionActions.validate(data, actor, 7));
@@ -132,10 +200,10 @@ final class PermissionWorkflowTest {
     @Test
     void descriptionsAgreeWithAuthorizationAcrossScopesAndOverrides() {
         String id = data.id + "/construction";
-        flags.templateChanged(id, flags.allow("build", "container"));
-        data.roles.put("member", new IslandData.Role(100, flags.allow("invite").with(flags.id("team"), DENY)));
+        flags.templateChanged(id, TriStateBitSet.EMPTY.with(flags.id("build"), ALLOW).with(flags.id("container"), ALLOW));
+        data.roles.put("member", new IslandData.Role(100, TriStateBitSet.EMPTY.with(flags.id("invite"), ALLOW).with(flags.id("team"), DENY)));
         data.world(MAIN_WORLD).roles.put("member", new IslandData.WorldRole(TriStateBitSet.EMPTY, id));
-        data.world(MAIN_WORLD).members.put(actor, flags.allow("spawner"));
+        data.world(MAIN_WORLD).members.put(actor, TriStateBitSet.EMPTY.with(flags.id("spawner"), ALLOW));
         var member = PermissionScope.of(flags, data, MAIN_WORLD, actor.toString());
         assertEquals("personal", member.explain("spawner").source());
         assertEquals("team", member.explain("invite").conflict());
@@ -160,7 +228,7 @@ final class PermissionWorkflowTest {
     @Test
     void linkCopyDetachAndDeleteOperateStrictlyOnWorldRolesAcrossAllWorlds() {
         String id = data.id + "/base";
-        flags.templateChanged(id, flags.allow("build"));
+        flags.templateChanged(id, TriStateBitSet.EMPTY.with(flags.id("build"), ALLOW));
         for (String role : List.of("member", "manager", "coop")) {
             var op = TemplateChange.parse(data, MAIN_WORLD, new String[]{"link", role, "base"});
             op.apply(flags, data, op.contents(flags, data));
@@ -171,7 +239,7 @@ final class PermissionWorkflowTest {
 
         var copy = TemplateChange.parse(data, MAIN_WORLD, new String[]{"copy", "manager", "base"});
         copy.apply(flags, data, copy.contents(flags, data));
-        flags.templateChanged(id, flags.allow("interact"));
+        flags.templateChanged(id, TriStateBitSet.EMPTY.with(flags.id("interact"), ALLOW));
         var mgrWorldRole = data.world(MAIN_WORLD).roles.get("manager");
         assertNull(mgrWorldRole.template());
         assertEquals(ALLOW, flags.materializeWorldRole(mgrWorldRole.bits(), mgrWorldRole.template()).value(flags.id("build")));
@@ -185,7 +253,7 @@ final class PermissionWorkflowTest {
         before.withFlag("door", DENY).store(data);
         var delete = TemplateChange.parse(data, MAIN_WORLD, new String[]{"delete", "base"});
         assertEquals(List.of(new TemplateChange.WorldLink(MAIN_WORLD, "member"),
-                new TemplateChange.WorldLink(NETHER_WORLD, "member")), delete.linked(data));
+                new TemplateChange.WorldLink(NETHER_WORLD, "member")), TemplateChange.linked(data, delete.id()));
         delete.apply(flags, data, delete.contents(flags, data));
         flags.templateChanged(id, null);
         assertFalse(flags.allowed(data, MAIN_WORLD, actor, "door"));
@@ -211,7 +279,7 @@ final class PermissionWorkflowTest {
         for (String invalid : List.of("", "a".repeat(25), "../escape", "a b", "a|b")) {
             assertThrows(SkyProblem.class, () -> PermissionActions.name(invalid));
         }
-        flags.templateChanged(UUID.randomUUID() + "/base", flags.allow("build"));
+        flags.templateChanged(UUID.randomUUID() + "/base", TriStateBitSet.EMPTY.with(flags.id("build"), ALLOW));
         assertTrue(flags.templates(data.id).isEmpty());
         var link = TemplateChange.parse(data, MAIN_WORLD, new String[]{"link", "member", "base"});
         assertThrows(SkyProblem.class, () -> link.contents(flags, data));
@@ -219,11 +287,11 @@ final class PermissionWorkflowTest {
 
     @Test
     void cachedHotFlagsAndOwnerPrecedenceWork() {
-        assertNotNull(flags.fluidFlag);
-        assertNotNull(flags.pistonsFlag);
-        assertNotNull(flags.visitorKeepFlag);
-        assertTrue(flags.rule(data, MAIN_WORLD, flags.fluidFlag));
-        assertTrue(flags.rule(data, MAIN_WORLD, flags.visitorKeepFlag));
+        assertNotNull(flags.flag("fluid"));
+        assertNotNull(flags.flag("pistons"));
+        assertNotNull(flags.flag("visitor_keep"));
+        assertTrue(flags.rule(data, MAIN_WORLD, flags.flag("fluid")));
+        assertTrue(flags.rule(data, MAIN_WORLD, flags.flag("visitor_keep")));
         data.bans.add(owner);
         assertTrue(flags.allowed(data, MAIN_WORLD, owner, "break"));
         data.bans.remove(owner);

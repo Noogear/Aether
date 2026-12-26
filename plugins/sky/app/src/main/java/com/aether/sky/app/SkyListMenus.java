@@ -290,7 +290,7 @@ final class SkyListMenus {
     }
 
     void homes(Player p) {
-        var data = sky.commands.require(p, "");
+        var data = sky.access.require(p, "");
         menus.liveList(p, sky.text(p, "menus.homes"), () -> {
             var current = sky.repo.cached(data.id);
             if (current == null) return List.of();

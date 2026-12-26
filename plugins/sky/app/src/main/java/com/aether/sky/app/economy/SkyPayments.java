@@ -1,6 +1,9 @@
 package com.aether.sky.app.economy;
 
 import com.aether.core.db.SqlSession;
+import com.aether.core.db.UncheckedSqlException;
+import com.aether.core.db.WriteBehindBatcher;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.AetherRegistry;
@@ -24,8 +27,6 @@ import com.aether.sky.app.storage.SkySchema;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -34,20 +35,19 @@ import java.util.function.Supplier;
 
 /** Charges routed accounts, reverses exact legs on failure, formats currency, and aggregates modifiers. */
 public final class SkyPayments implements IslandModifierService {
-    record Receipt(LedgerTransfer reversal, LocalDate dayUtc, UUID actor, long islandRefundMinor) {}
+    record Receipt(LedgerTransfer reversal, UUID chargeId, UUID actor, long islandRefundMinor) {}
 
-    record PendingRefund(String key, String refundId, String actor, String currencyCode, String day) {
+    record PendingRefund(String key, String refundId, String actor, String currencyCode) {
         static PendingRefund create(UUID id, UUID payer, CurrencyId coin) {
-            return new PendingRefund("refund/" + id, reversalId(id).toString(), payer.toString(), coin.code(),
-                    LocalDate.now(ZoneOffset.UTC).toString());
+            return new PendingRefund("refund/" + id, reversalId(id).toString(), payer.toString(), coin.code());
         }
 
         CompletableFuture<Void> prepare(SkySchema s, String reason) {
             return s.db.writeVoidAsync(session -> session.update(
-                    "INSERT INTO " + s.pendingRefunds + "(tx_id,refund_id,actor_uuid,currency_code,legs_spec,day_utc,"
-                            + "attempts,created_at,stage,reason) VALUES(?,?,?,?,'',?,0,?,'OPEN',?)",
+                    "INSERT INTO " + s.pendingRefunds + "(tx_id,refund_id,actor_uuid,currency_code,"
+                            + "attempts,created_at,stage,reason) VALUES(?,?,?,?,0,?,'OPEN',?)",
                     p -> p.setString(1, key).setString(2, refundId).setString(3, actor).setString(4, currencyCode)
-                            .setString(5, day).setLong(6, System.currentTimeMillis()).setString(7, reason)));
+                            .setLong(5, System.currentTimeMillis()).setString(6, reason)));
         }
 
         void delivered(SkySchema s, SqlSession session) {
@@ -56,10 +56,57 @@ public final class SkyPayments implements IslandModifierService {
             if (changed != 1) throw new IllegalStateException("Missing charge intent " + key);
         }
 
-        CompletableFuture<Boolean> transition(SkySchema s, String stage) {
-            return s.db.writeAsync(session -> session.update("UPDATE " + s.pendingRefunds
+        CompletableFuture<Boolean> transition(SkySchema s, String stage, WriteBehindBatcher<Runnable> retries) {
+            return write(s, retries, session -> session.update("UPDATE " + s.pendingRefunds
                             + " SET stage=? WHERE tx_id=? AND stage<>'REFUND'",
                     p -> p.setString(1, stage).setString(2, key)) == 1);
+        }
+
+        CompletableFuture<Void> discardUnconfirmed(SkySchema schema) {
+            return schema.db.writeVoidAsync(session -> {
+                int removed = session.update("DELETE FROM " + schema.pendingRefunds + " WHERE tx_id=? AND stage='UNCONFIRMED'",
+                        p -> p.setString(1, key));
+                if (removed != 1) throw new IllegalStateException("Missing receipt for confirmed debit " + key);
+            });
+        }
+
+        CompletableFuture<Void> acknowledge(SkySchema schema, SqlSession.SqlVoidWork arrived,
+                                             WriteBehindBatcher<Runnable> retries) {
+            return write(schema, retries, session -> {
+                arrived.execute(session);
+                delivered(schema, session);
+                return null;
+            });
+        }
+
+        private static <T> CompletableFuture<T> write(SkySchema schema, WriteBehindBatcher<Runnable> retries,
+                                                       SqlSession.SqlWork<T> change) {
+            return schema.db.writeAsync(change).exceptionallyCompose(error -> {
+                if (!(error instanceof UncheckedSqlException || error.getCause() instanceof UncheckedSqlException)) {
+                    return CompletableFuture.failedFuture(error);
+                }
+                var done = new CompletableFuture<T>();
+                retries.enqueue(() -> {
+                    try {
+                        done.complete(schema.db.writeTransaction(change));
+                    } catch (UncheckedSqlException transientFailure) {
+                        throw transientFailure;
+                    } catch (RuntimeException invalid) {
+                        done.completeExceptionally(invalid);
+                    }
+                });
+                return done;
+            });
+        }
+
+        CompletableFuture<TransferResult> charge(SkySchema schema, WriteBehindBatcher<Runnable> retries,
+                                                  Supplier<TransferResult> debit,
+                                                  Function<TransferResult.Committed, CompletableFuture<Void>> confirm) {
+            return CompletableFuture.completedFuture(null).thenApply(v -> debit.get())
+                    .thenCompose(result -> result instanceof TransferResult.Committed paid
+                            ? confirm.apply(paid).thenApply(v -> result) : CompletableFuture.completedFuture(result))
+                    .exceptionallyCompose(error -> transition(schema, "UNCONFIRMED", retries)
+                            .thenCompose(v -> CompletableFuture.failedFuture(error)));
         }
 
         UUID chargeId() {
@@ -78,7 +125,7 @@ public final class SkyPayments implements IslandModifierService {
             for (var leg : legs) {
                 if (leg.account().type() == AccountId.Type.ISLAND) islandAmount += leg.deltaMinor();
             }
-            return new Receipt(transfer, LocalDate.parse(day), payer, islandAmount);
+            return new Receipt(transfer, paid.txId(), payer, islandAmount);
         }
     }
 
@@ -87,6 +134,7 @@ public final class SkyPayments implements IslandModifierService {
     private final Supplier<CurrencyId> currencySupplier;
     private final AetherRegistry<Provider> modifiers = AetherRegistry.create("sky_modifiers");
     private volatile @Nullable SkySchema schema;
+    private WriteBehindBatcher<Runnable> pendingWrites;
 
     public SkyPayments(AetherPlugin plugin, Supplier<CurrencyId> currencySupplier) {
         this.plugin = plugin;
@@ -94,13 +142,16 @@ public final class SkyPayments implements IslandModifierService {
         lane = plugin.io(BackgroundIoExecutor.IoDomain.DATABASE);
     }
 
-    public void attachSchema(SkySchema schema) {
+    public void attachSchema(SkySchema schema, ResourceScope scope) {
         schema.db.writeTransactionVoid(session -> {
-            session.execute("UPDATE " + schema.pendingRefunds + " SET stage='REFUND' WHERE stage='OPEN'");
+            session.execute("UPDATE " + schema.pendingRefunds + " SET stage='UNCONFIRMED' WHERE stage='OPEN'");
             session.forEachRow("SELECT tx_id,reason FROM " + schema.pendingRefunds + " WHERE stage='EXTERNAL'",
                     SqlSession.ParamBinder.NONE, r -> plugin.getSLF4JLogger().warn(
                             "Interrupted external delivery {} ({}), reconcile before refund", r.getString(1), r.getString(2)));
         });
+        pendingWrites = scope.own(new WriteBehindBatcher<>(lane, 1, 1, batch -> batch.getFirst().run(),
+                error -> plugin.getSLF4JLogger().error("Sky payment state write pending", error)));
+        scope.own(plugin.scheduler().runAsyncRepeating(2_000, 2_000, pendingWrites::flushIfPending));
         this.schema = schema;
     }
 
@@ -118,15 +169,13 @@ public final class SkyPayments implements IslandModifierService {
         return spec != null ? spec.format(minor) : MoneyMath128.formatMinor(minor, 2);
     }
 
-    public String formatPlain(long minor, @Nullable CurrencyId override) {
-        CurrencySpec spec = spec(override);
+    public String formatPlain(long minor) {
+        CurrencySpec spec = spec(null);
         return MoneyMath128.formatMinor(minor, spec != null ? spec.scale() : 2);
     }
 
-    public long parse(String input) { return parse(input, null); }
-
-    public long parse(String input, @Nullable CurrencyId override) {
-        CurrencySpec spec = spec(override);
+    public long parse(String input) {
+        CurrencySpec spec = spec(null);
         if (spec == null) throw new SkyProblem("errors.economy");
         return MoneyMath128.parseMinor(input, spec.scale());
     }
@@ -161,19 +210,20 @@ public final class SkyPayments implements IslandModifierService {
     }
 
     public <T> CompletableFuture<T> spend(UUID payer, @Nullable Island island, long amount, @Nullable CurrencyId override,
-                                           String reason, Function<UUID, CompletableFuture<T>> work) {
+                                           String reason, Function<UUID, CompletableFuture<T>> work,
+                                           SqlSession.SqlVoidWork arrived) {
         UUID id = UUID.randomUUID();
-        return execute(id, payer, island, amount, override, reason, true, ignored -> work.apply(id));
+        return execute(id, payer, island, amount, override, reason, arrived, ignored -> work.apply(id));
     }
 
     /** The supplied SQL operation must run in the same transaction that delivers the purchase. */
     public <T> CompletableFuture<T> purchase(UUID payer, @Nullable Island island, long amount, @Nullable CurrencyId override,
                                               String reason, Function<SqlSession.SqlVoidWork, CompletableFuture<T>> work) {
-        return execute(UUID.randomUUID(), payer, island, amount, override, reason, false, work);
+        return execute(UUID.randomUUID(), payer, island, amount, override, reason, null, work);
     }
 
     private <T> CompletableFuture<T> execute(UUID tx, UUID payer, @Nullable Island island, long amount, @Nullable CurrencyId override,
-                                              String reason, boolean external,
+                                              String reason, SqlSession.@Nullable SqlVoidWork arrived,
                                               Function<SqlSession.SqlVoidWork, CompletableFuture<T>> work) {
         if (amount < 0L) throw new IllegalArgumentException("Negative cost");
         boolean hasListeners = SkyEvents.Operation.getHandlerList().getRegisteredListeners().length > 0;
@@ -190,35 +240,32 @@ public final class SkyPayments implements IslandModifierService {
             var row = PendingRefund.create(id, payer, cur);
             var context = new LedgerRoutingPolicy.Context(id, TxChannel.ISLAND_BANK, "AetherSky", reason);
             var request = new LedgerRoutingPolicy.RoutingRequest(context, payer, payer, island == null ? null : island.id(), cur, amount);
-            return row.prepare(s, reason).thenComposeAsync(v -> {
-                var result = ledger.routeExpense(request);
-                if (result instanceof TransferResult.Rejected denied) {
-                    return s.db.writeVoidAsync(session -> row.delivered(s, session))
-                            .thenCompose(ignored -> CompletableFuture.failedFuture(new SkyProblem("errors.charge", denied.error())));
-                }
-                var paid = (TransferResult.Committed) result;
-                boolean treasury = paid.deltas().keySet().stream().anyMatch(key -> key.account().type() == AccountId.Type.ISLAND);
-                var delivery = ledger.confirm(paid).thenCompose(ignored -> flushBank(treasury))
-                        .thenCompose(ignored -> external ? deliverExternal(s, row, work)
-                                : work.apply(session -> row.delivered(s, session)))
-                        .exceptionallyCompose(ex -> refund(s, ledger, row, row.recover(paid, max), ex));
-                return external ? delivery.thenCompose(value -> acknowledge(s, row, value)) : delivery;
-            }, lane);
+            return row.prepare(s, reason).thenComposeAsync(v -> row.charge(s, pendingWrites,
+                            () -> ledger.routeExpense(request), ledger::confirm), lane)
+                    .thenCompose(result -> {
+                        if (result instanceof TransferResult.Rejected denied) {
+                            return row.acknowledge(s, session -> {}, pendingWrites)
+                                    .thenCompose(ignored -> CompletableFuture.failedFuture(new SkyProblem("errors.charge", denied.error())));
+                        }
+                        var paid = (TransferResult.Committed) result;
+                        boolean treasury = paid.deltas().keySet().stream().anyMatch(key -> key.account().type() == AccountId.Type.ISLAND);
+                        var delivery = CompletableFuture.completedFuture(paid)
+                                .thenCompose(receipt -> confirmBank(treasury, receipt))
+                                .thenCompose(ignored -> arrived != null ? deliverExternal(s, row, work)
+                                        : work.apply(session -> row.delivered(s, session)))
+                                .exceptionallyCompose(ex -> refund(s, ledger, row, row.recover(paid, max), ex));
+                        // A delivered purchase can only retry acknowledgement, never delivery or refund.
+                        return arrived == null ? delivery : delivery.thenCompose(value ->
+                                row.acknowledge(s, arrived, pendingWrites).thenApply(ignored -> value));
+                    });
         });
     }
 
     private <T> CompletableFuture<T> deliverExternal(SkySchema s, PendingRefund row,
                                                       Function<SqlSession.SqlVoidWork, CompletableFuture<T>> work) {
-        return row.transition(s, "EXTERNAL").thenCompose(active -> {
+        return row.transition(s, "EXTERNAL", pendingWrites).thenCompose(active -> {
             if (!active) throw new IllegalStateException("Missing charge intent " + row.key());
             return work.apply(session -> {});
-        });
-    }
-
-    private <T> CompletableFuture<T> acknowledge(SkySchema s, PendingRefund row, T result) {
-        return s.db.writeVoidAsync(session -> row.delivered(s, session)).handle((v, error) -> {
-            if (error != null) plugin.getSLF4JLogger().error("Delivered charge {} needs reconciliation", row.key(), error);
-            return result;
         });
     }
 
@@ -235,16 +282,16 @@ public final class SkyPayments implements IslandModifierService {
         return UUID.nameUUIDFromBytes(("sky-refund/" + id).getBytes(StandardCharsets.UTF_8));
     }
 
-    private static CompletableFuture<Integer> flushBank(boolean treasury) {
+    private static CompletableFuture<Integer> confirmBank(boolean treasury, TransferResult.Committed paid) {
         if (!treasury) return CompletableFuture.completedFuture(0);
         var bank = AetherServiceHub.find(IslandBankService.class);
         if (bank == null) throw new SkyProblem("errors.economy");
-        return bank.flushContributions();
+        return bank.confirmExpense(paid);
     }
 
     private <T> CompletableFuture<T> refund(SkySchema s, EconomyLedgerService ledger, PendingRefund row,
                                               Receipt receipt, Throwable failure) {
-        return row.transition(s, "REFUND").thenCompose(pending -> pending
+        return row.transition(s, "REFUND", pendingWrites).thenCompose(pending -> pending
                 ? settle(s, ledger, receipt) : CompletableFuture.completedFuture(null)).handle((v, ex) -> {
             if (ex != null) {
                 var id = receipt.reversal().txId();
@@ -265,33 +312,41 @@ public final class SkyPayments implements IslandModifierService {
             if (receipt.islandRefundMinor() > 0L) {
                 var bank = AetherServiceHub.find(IslandBankService.class);
                 if (bank == null) throw new SkyProblem("errors.economy");
+                var refunds = new java.util.ArrayList<CompletableFuture<Integer>>();
                 for (var leg : transfer.legs()) {
                     if (leg.account().type() == AccountId.Type.ISLAND) {
-                        bank.expenseRefunded(transfer.txId(), UUID.fromString(leg.account().ownerKey()),
-                                receipt.actor(), leg.deltaMinor(), receipt.dayUtc());
+                        refunds.add(bank.expenseRefunded(receipt.chargeId(), UUID.fromString(leg.account().ownerKey()),
+                                receipt.actor(), leg.deltaMinor()));
                     }
                 }
+                return CompletableFuture.allOf(refunds.toArray(CompletableFuture[]::new));
             }
-            return flushBank(receipt.islandRefundMinor() > 0L);
+            return CompletableFuture.completedFuture(null);
         }).thenCompose(v -> s.db.writeVoidAsync(session -> session.update(
                 "DELETE FROM " + s.pendingRefunds + " WHERE tx_id=?", p -> p.setString(1, transfer.note()))));
     }
 
     public void retryPendingRefunds() {
         SkySchema s = schema;
+        if (s == null) return;
         var ledger = AetherServiceHub.find(EconomyLedgerService.class);
-        if (s == null || ledger == null) return;
+        if (ledger == null) return;
         var rows = s.db.read(session -> session.queryList(
-                "SELECT tx_id,refund_id,actor_uuid,currency_code,day_utc FROM " + s.pendingRefunds + " WHERE stage='REFUND'",
+                "SELECT tx_id,refund_id,actor_uuid,currency_code FROM " + s.pendingRefunds + " WHERE stage IN ('UNCONFIRMED','REFUND')",
                 SqlSession.ParamBinder.NONE,
-                r -> new PendingRefund(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5))));
+                r -> new PendingRefund(r.getString(1), r.getString(2), r.getString(3), r.getString(4))));
+        if (rows.isEmpty()) return;
+        var flushed = ledger.flush();
         for (var row : rows) {
-            try {
-                retryOne(s, ledger, row);
-            } catch (IllegalStateException | IllegalArgumentException ex) {
-                plugin.getSLF4JLogger().error("Cannot prepare pending refund {}: {}", row.key(), ex.getMessage(), ex);
-                recordRefundFailure(s, row.key(), "pending: " + ex.getMessage());
-            }
+            flushed.thenCompose(ignored -> ledger.durableReceipt(row.chargeId())).thenCompose(paid -> {
+                if (paid == null) return row.discardUnconfirmed(s);
+                var spec = ledger.currencies().require(CurrencyId.of(row.currencyCode()));
+                return settle(s, ledger, row.recover(paid, spec.rules().maxBalanceMinor()));
+            }).exceptionally(ex -> {
+                plugin.getSLF4JLogger().error("Refund {} still pending", row.key(), ex);
+                recordRefundFailure(s, row.key(), ex.toString());
+                return null;
+            });
         }
     }
 
@@ -300,16 +355,6 @@ public final class SkyPayments implements IslandModifierService {
                 "UPDATE " + s.pendingRefunds + " SET attempts=attempts+1,last_error=? WHERE tx_id=?",
                 p -> p.setString(1, error).setString(2, txId))).exceptionally(ex -> {
             plugin.getSLF4JLogger().error("Failed to update refund attempt {}", txId, ex);
-            return null;
-        });
-    }
-
-    private void retryOne(SkySchema s, EconomyLedgerService ledger, PendingRefund row) {
-        var spec = ledger.currencies().require(CurrencyId.of(row.currencyCode()));
-        ledger.durableReceipt(row.chargeId()).thenCompose(paid ->
-                settle(s, ledger, row.recover(paid, spec.rules().maxBalanceMinor()))).exceptionally(ex -> {
-            plugin.getSLF4JLogger().error("Refund {} still pending", row.key(), ex);
-            recordRefundFailure(s, row.key(), ex.toString());
             return null;
         });
     }

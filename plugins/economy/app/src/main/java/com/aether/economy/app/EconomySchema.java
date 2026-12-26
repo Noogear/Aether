@@ -1,11 +1,12 @@
 package com.aether.economy.app;
 
+import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SchemaMigration;
 
 import java.util.List;
 
-/** Declarative SQLite WAL schema migrations for {@code AetherEconomy} (zero {@code java.sql.*} imports). */
-final class EconomyMigrations {
+/** Initial SQLite WAL schema for {@code AetherEconomy} (zero {@code java.sql.*} imports). */
+final class EconomySchema {
 
     static final String UPSERT_ACCOUNT_SQL = """
             INSERT INTO aethereco_accounts (account_type, owner_key, currency_key, balance_minor, updated_at_ms)
@@ -29,14 +30,18 @@ final class EconomyMigrations {
             """;
 
     static final String INSERT_IDEMPOTENCY_SQL = """
-            INSERT INTO aethereco_tx_idempotency (tx_id, post_balances, ts_ms)
-            VALUES (?, '', ?)
+            INSERT INTO aethereco_tx_idempotency (tx_id, ts_ms)
+            VALUES (?, ?)
             """;
 
-    static final List<SchemaMigration> ALL = List.of(
+    static void initialize(DatabasePool pool) {
+        pool.migrate("aether_economy_ledger", DDL);
+    }
+
+    private static final List<SchemaMigration> DDL = List.of(
             new SchemaMigration(1, "init_aether_economy", List.of(
                     """
-                    CREATE TABLE IF NOT EXISTS aethereco_accounts (
+                    CREATE TABLE aethereco_accounts (
                         account_type  INTEGER NOT NULL,
                         owner_key     TEXT    NOT NULL,
                         currency_key  TEXT    NOT NULL,
@@ -45,9 +50,9 @@ final class EconomyMigrations {
                         PRIMARY KEY (account_type, owner_key, currency_key)
                     ) WITHOUT ROWID
                     """,
-                    "CREATE INDEX IF NOT EXISTS idx_eco_baltop ON aethereco_accounts (account_type, currency_key, balance_minor DESC)",
+                    "CREATE INDEX idx_eco_baltop ON aethereco_accounts (account_type, currency_key, balance_minor DESC)",
                     """
-                    CREATE TABLE IF NOT EXISTS aethereco_ledger (
+                    CREATE TABLE aethereco_ledger (
                         seq_id        INTEGER PRIMARY KEY AUTOINCREMENT,
                         tx_id         TEXT    NOT NULL,
                         ts_ms         INTEGER NOT NULL,
@@ -61,34 +66,27 @@ final class EconomyMigrations {
                         note          TEXT    NOT NULL
                     )
                     """,
-                    "CREATE INDEX IF NOT EXISTS idx_ledger_owner_ts ON aethereco_ledger (account_type, owner_key, ts_ms DESC)",
+                    "CREATE INDEX idx_ledger_owner_ts ON aethereco_ledger (account_type, owner_key, ts_ms DESC)",
                     """
-                    CREATE TABLE IF NOT EXISTS aethereco_player_prefs (
+                    CREATE TABLE aethereco_player_prefs (
                         player_uuid   TEXT    PRIMARY KEY,
                         player_name   TEXT    NOT NULL,
                         pay_blocked   INTEGER NOT NULL DEFAULT 0,
                         updated_at_ms INTEGER NOT NULL
                     ) WITHOUT ROWID
                     """,
-                    "CREATE INDEX IF NOT EXISTS idx_prefs_lower_name ON aethereco_player_prefs (LOWER(player_name))",
+                    "CREATE INDEX idx_prefs_lower_name ON aethereco_player_prefs (LOWER(player_name))",
                     """
-                    CREATE TABLE IF NOT EXISTS aethereco_tx_idempotency (
+                    CREATE TABLE aethereco_tx_idempotency (
                         tx_id         TEXT    PRIMARY KEY,
-                        post_balances TEXT    NOT NULL,
                         ts_ms         INTEGER NOT NULL
                     ) WITHOUT ROWID
-                    """
-            )),
-            new SchemaMigration(2, "ledger_flush_receipt", List.of(
-                    "CREATE TABLE aethereco_flush (slot INTEGER PRIMARY KEY, token TEXT NOT NULL)"
-            )),
-            new SchemaMigration(3, "receipt_preload_order", List.of(
-                    "CREATE INDEX IF NOT EXISTS idx_eco_receipts_ts ON aethereco_tx_idempotency (ts_ms DESC)"
-            )),
-            new SchemaMigration(4, "receipt_legs", List.of(
-                    "CREATE INDEX IF NOT EXISTS idx_ledger_tx ON aethereco_ledger (tx_id, seq_id)"
+                    """,
+                    "CREATE TABLE aethereco_flush (slot INTEGER PRIMARY KEY, token TEXT NOT NULL)",
+                    "CREATE INDEX idx_eco_receipts_ts ON aethereco_tx_idempotency (ts_ms DESC)",
+                    "CREATE INDEX idx_ledger_tx ON aethereco_ledger (tx_id, seq_id)"
             ))
     );
 
-    private EconomyMigrations() {}
+    private EconomySchema() {}
 }

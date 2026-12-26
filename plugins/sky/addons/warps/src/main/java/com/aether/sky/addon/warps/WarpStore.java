@@ -85,7 +85,7 @@ final class WarpStore implements Listener, AutoCloseable {
         this.sortScheduler = sortScheduler;
         table = db.table("sky_warps");
         stars = db.table("sky_warp_favorites");
-        db.pool().migrate("sky_warps", List.of(new SchemaMigration(1, "Warp plaza", List.of(
+        db.pool().migrate("aether_sky_warps", List.of(new SchemaMigration(1, "Warp plaza", List.of(
                 "CREATE TABLE " + table + "(id VARCHAR(36) PRIMARY KEY,island_id VARCHAR(36) NOT NULL," + IslandSpotColumns.DDL
                         + ",label VARCHAR(64) NOT NULL,category VARCHAR(32) NOT NULL,price BIGINT NOT NULL,secret_hash VARCHAR(160) NOT NULL,"
                         + "allow_ids TEXT NOT NULL,locked_until BIGINT NOT NULL,promoted_until BIGINT NOT NULL,revision BIGINT NOT NULL,"
@@ -94,12 +94,11 @@ final class WarpStore implements Listener, AutoCloseable {
                 "CREATE INDEX " + table + "_island ON " + table + "(island_id)",
                 "CREATE TABLE " + stars + "(player_id VARCHAR(36) NOT NULL,warp_id VARCHAR(36) NOT NULL,PRIMARY KEY(player_id,warp_id),"
                         + "FOREIGN KEY(warp_id) REFERENCES " + table + "(id) ON DELETE CASCADE)",
-                "CREATE INDEX " + stars + "_warp ON " + stars + "(warp_id)")),
-                new SchemaMigration(2, "Unsettled visitor fees", List.of("CREATE TABLE " + db.table("sky_warp_payouts")
+                "CREATE INDEX " + stars + "_warp ON " + stars + "(warp_id)",
+                "CREATE TABLE " + db.table("sky_warp_payouts")
                         + "(tx VARCHAR(36) PRIMARY KEY,island VARCHAR(36) NOT NULL,owner_id VARCHAR(36) NOT NULL,"
-                        + "actor VARCHAR(36) NOT NULL,coin VARCHAR(64) NOT NULL,fee BIGINT NOT NULL,tax INT NOT NULL,arrived INT NOT NULL)")),
-                new SchemaMigration(3, "Link visitor fees to their original charge", List.of(
-                        "ALTER TABLE " + db.table("sky_warp_payouts") + " ADD COLUMN charge_id VARCHAR(36)"))));
+                        + "actor VARCHAR(36) NOT NULL,coin VARCHAR(64) NOT NULL,fee BIGINT NOT NULL,tax INT NOT NULL,arrived INT NOT NULL,"
+                        + "charge_id VARCHAR(36) NOT NULL)"))));
         this.visitSink = visitSinkFactory.apply(this::flushVisits);
     }
 

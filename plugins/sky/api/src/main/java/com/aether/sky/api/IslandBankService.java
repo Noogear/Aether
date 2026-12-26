@@ -8,7 +8,6 @@ import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.gameplay.economy.TransferResult;
 
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -21,9 +20,10 @@ public interface IslandBankService {
     CurrencyId currency();
     /** Returns the cached balance of the island treasury in minor units of {@link #currency()}. */
     long balance(UUID island);
-    CompletableFuture<Integer> flushContributions();
-    /** Returns the daily allowance used by a reversed treasury charge. */
-    void expenseRefunded(UUID refundId, UUID island, UUID actor, long amount, LocalDate chargedDayUtc);
+    /** Persists a routed expense against its original durable transaction. */
+    CompletableFuture<Integer> confirmExpense(TransferResult.Committed paid);
+    /** Returns only the allowance consumed by this original charge. */
+    CompletableFuture<Integer> expenseRefunded(UUID chargeId, UUID island, UUID actor, long amount);
     /** Applies an already debited visitor fee without charging the visitor again. */
     CompletableFuture<TransferResult> creditPrepaid(Island island, VisitorFee fee);
 

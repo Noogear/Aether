@@ -34,14 +34,12 @@ final class SkyTeams {
             Caffeine.newBuilder().maximumSize(10_000).expireAfterAccess(Duration.ofMinutes(5)).build();
     private final SkyRuntime sky;
     private final SessionRegistry sessions;
-    private final PermissionService permissions;
     final SkyTeamChat chat;
 
     SkyTeams(SkyRuntime sky) {
         this.sky = sky;
         this.sessions = sky.plugin.get(SessionRegistry.class);
-        permissions = sky.plugin.get(PermissionService.class);
-        chat = new SkyTeamChat(sky, sessions, permissions);
+        chat = new SkyTeamChat(sky, sessions, sky.plugin.get(PermissionService.class));
     }
 
     void install(SkyCommands cmd) {
@@ -78,7 +76,7 @@ final class SkyTeams {
         Player player = Bukkit.getPlayerExact(name);
         if (player == null || !sky.plugin.get(PlayerVisibilityService.class).canSee(actor, player)) throw new SkyProblem("errors.online");
         UUID target = player.getUniqueId(), sender = actor.getUniqueId();
-        IslandData d = sky.commands.require(actor, "invite");
+        IslandData d = sky.access.require(actor, "invite");
         if (sky.member(target) != null || d.bans.contains(target)) throw new SkyProblem("errors.invite-blocked");
         long ttlMs = sky.config.limits().inviteSeconds() * 1000L;
         invitations.get(target, ignored -> new ConcurrentHashMap<>()).put(d.id, new Invitation(sender, System.currentTimeMillis() + ttlMs));
@@ -162,13 +160,13 @@ final class SkyTeams {
 
     private void leave(Player player, String arg) {
         UUID id = player.getUniqueId();
-        IslandData data = sky.commands.require(player, "");
+        IslandData data = sky.access.require(player, "");
         if (id.equals(data.owner)) throw new SkyProblem("errors.leave");
         sky.commands.confirm(player, sky.text(player, "leave"), data.name, () ->
                 sky.commands.done(player, sky.repo.edit(data.id, id, Kind.TEAM, d -> {
                     if (id.equals(d.owner)) throw new SkyProblem("errors.leave");
                     d.removeMember(id);
-                }).thenCompose(d -> sky.presence.evict(player, data.id))));
+                }).thenCompose(d -> sky.presence.evict(player, data.id, false))));
     }
 
     CompletableFuture<UUID> resolve(String name) {
@@ -185,7 +183,7 @@ final class SkyTeams {
 
     private void target(Player p, String action, String arg) {
         String key = requiredFlag(action);
-        var data = sky.commands.require(p, key);
+        var data = sky.access.require(p, key);
         if (arg.isBlank()) {
             if ("coop".equals(action)) sky.menus.open(p, "coop", Map.of("target", ""));
             else sky.menus.pick(p, action, data);
@@ -196,7 +194,7 @@ final class SkyTeams {
         if ("role".equals(action) && parts.length == 1) {
             var guard = sky.menus.beginAsyncTransition(p.getUniqueId());
             resolve(parts[0]).thenCompose(target -> sky.plugin.scheduler().supplyOnEntity(p, () -> {
-                sky.menus.roles(p, target, sky.commands.require(p, key));
+                sky.menus.roles(p, target, sky.access.require(p, key));
                 return (Void) null;
             })).whenComplete((v, ex) -> {
                 guard.close();
@@ -241,8 +239,7 @@ final class SkyTeams {
         PermissionActions.checkLadder(RoleLadder.checkSuperior(data.priority(actor), data.priority(id)));
         Player target = Bukkit.getPlayer(id);
         if (target == null) throw new SkyProblem("errors.online");
-        if (permissions.hasPermission(target, "aethersky.bypass")) throw new SkyProblem("errors.hierarchy");
-        sky.commands.done(p, sky.presence.evict(target, data.id));
+        sky.commands.done(p, sky.presence.evict(target, data.id, true));
     }
 
     private static void validatePreview(String action, UUID actor, UUID id, IslandData d) {
@@ -264,8 +261,8 @@ final class SkyTeams {
 
     private CompletableFuture<Void> finishChange(String action, UUID target, IslandData d) {
         sky.storage().players().notify(target,
-                locale -> sky.messages.rich(locale, "updated", d.name, sky.messages.text(locale, "actions." + action)),
-                locale -> sky.messages.text(locale, "updated", d.name, sky.messages.text(locale, "actions." + action)));
+                locale -> sky.messages.rich(locale, "updated", d.name, action),
+                locale -> sky.messages.text(locale, "updated", d.name, action));
         Player player = Bukkit.getPlayer(target);
         boolean removed = "kick".equals(action) || "ban".equals(action);
         boolean uncoop = "uncoop".equals(action);
@@ -275,7 +272,7 @@ final class SkyTeams {
             if (inbox != null) inbox.remove(d.id);
         }
         if (player != null) {
-            if (removed) return sky.presence.evict(player, d.id);
+            if (removed) return sky.presence.evict(player, d.id, false);
             sky.presence.refresh(d.id);
             return CompletableFuture.completedFuture(null);
         }

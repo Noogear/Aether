@@ -7,6 +7,9 @@ import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.gameplay.economy.AccountId;
+import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.TransferResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -15,6 +18,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -42,7 +46,7 @@ final class BankBooksTest {
             };
             var books = new BankBooks(handle, () -> java.util.Map.of("default", 1000L),
                     (island, player) -> "default", (island, player) -> 0,
-                    io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
+                    io);
             books.markSettledDay(9L).join();
             pool.writeTransactionVoid(s -> s.execute("ALTER TABLE sky_bank_state RENAME TO offline_state"));
             assertThrows(java.util.concurrent.CompletionException.class, () -> books.markSettledDay(10L).join());
@@ -56,7 +60,10 @@ final class BankBooksTest {
             BankBooks.Reservation day9 = member.reserve(200L, 9L);
             BankBooks.Reservation day10 = member.reserve(150L, 10L);
             assertEquals(10L, member.currentDay());
-            member.commitWithdrawal(day10, 150L, 0L);
+            UUID charge = UUID.randomUUID();
+            member.release(day10);
+            member.charge(charge, member.reserve(50L, 10L), false, true);
+            member.commitWithdrawal(member.reserve(100L, 10L), 100L, 0L);
             member.commitWithdrawal(day9, 200L, 50L);
             assertEquals(10L, member.currentDay());
             assertEquals(150L, member.currentSpent());
@@ -64,20 +71,21 @@ final class BankBooksTest {
 
             member.recordDeposit(Long.MAX_VALUE);
             assertEquals(Long.MAX_VALUE, member.contribution());
-            UUID refund = UUID.randomUUID();
-            member.refund(refund, 50L, 10L);
-            member.refund(refund, 50L, 10L);
+            member.refund(UUID.randomUUID(), 50L);
+            assertEquals(150L, member.currentSpent());
+            member.refund(charge, 50L);
+            member.refund(charge, 50L);
             assertEquals(Long.MAX_VALUE, member.contribution());
             pool.writeTransactionVoid(s -> s.execute("ALTER TABLE sky_bank_members RENAME TO unavailable"));
             assertThrows(java.util.concurrent.CompletionException.class, () -> books.flush().join());
             pool.writeTransactionVoid(s -> s.execute("ALTER TABLE unavailable RENAME TO sky_bank_members"));
             assertEquals(1, books.flush().join());
             assertEquals(0, books.flush().join());
-            var copy = new BankBooks(handle, () -> java.util.Map.of("default", 1000L),
+            java.util.function.Supplier<BankBooks> open = () -> new BankBooks(handle, () -> java.util.Map.of("default", 1000L),
                     (island, player) -> "default", (island, player) -> 0,
-                    io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
-            pool.read(s -> { copy.load(s); return true; });
-            copy.get(islandId, actor).refund(refund, 50L, 10L);
+                    io);
+            var copy = open.get();
+            copy.get(islandId, actor).refund(charge, 50L);
             assertEquals(100L, copy.get(islandId, actor).currentSpent());
             assertEquals(100L, member.currentSpent());
             member.deductContribution(10L);
@@ -92,15 +100,134 @@ final class BankBooksTest {
             var flushing = books.flush();
             java.util.concurrent.CompletableFuture.allOf(writer1, writer2, flushing).join();
             books.flush().join();
-            pool.read(s -> { copy.load(s); return true; });
             assertEquals(400L, member.currentSpent());
-            assertEquals(400L, copy.get(islandId, actor).currentSpent());
+            assertEquals(400L, open.get().get(islandId, actor).currentSpent());
+        }
+    }
 
-            UUID islandA = UUID.randomUUID();
-            var mA = books.get(islandA, UUID.randomUUID());
-            mA.commitWithdrawal(mA.reserve(100L, 10L), 100L, 25L);
-            books.purgeIsland(islandA);
-            assertEquals(0L, books.get(islandA, UUID.randomUUID()).contribution());
+    @Test
+    void interruptedLedgerCommitRecoversOnceAndCannotRefundAnotherCharge(@TempDir Path dir) {
+        try (var io = new BackgroundIoExecutor("posting", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("intent.db"), "bank"), io)) {
+            var handle = new SharedDatabaseRegistry.Handle() {
+                @Override public DatabasePool pool() { return pool; }
+                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
+                @Override public String table(String logicalName) { return logicalName; }
+            };
+            var island = UUID.randomUUID();
+            var actor = UUID.randomUUID();
+            var tx = UUID.randomUUID();
+            var coin = CurrencyId.COINS;
+            var treasury = new TransferResult.BalanceKey(AccountId.island(island), coin);
+            var player = new TransferResult.BalanceKey(AccountId.player(actor), coin);
+            var sink = new TransferResult.BalanceKey(AccountId.SYSTEM_SINK, coin);
+            pool.writeTransactionVoid(s -> {
+                s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)");
+                s.update("INSERT INTO sky_islands VALUES(?)", p -> p.setString(1, island.toString()));
+            });
+            java.util.function.Supplier<BankBooks> restart = () -> {
+                var books = new BankBooks(handle, () -> java.util.Map.of("default", 1000L),
+                        (i, a) -> "default", (i, a) -> 0, io);
+                pool.read(books.postings::load);
+                return books;
+            };
+            var initial = restart.get();
+            var reserved = initial.get(island, actor).reserve(70L, 10L);
+            pool.writeTransactionVoid(s -> s.execute("CREATE TRIGGER abort_prepare BEFORE INSERT ON sky_bank_pending "
+                    + "BEGIN SELECT RAISE(ABORT,'unavailable'); END"));
+            assertThrows(com.aether.core.db.UncheckedSqlException.class, () ->
+                    initial.postings.prepare(tx, island, actor, coin, BankPostings.Kind.WITHDRAW, 70L, reserved));
+            assertFalse(initial.postings.hasPending());
+            pool.writeTransactionVoid(s -> s.execute("DROP TRIGGER abort_prepare"));
+            assertTrue(initial.postings.prepare(tx, island, actor, coin, BankPostings.Kind.WITHDRAW, 70L, reserved));
+            assertFalse(initial.postings.prepare(tx, island, actor, coin, BankPostings.Kind.WITHDRAW, 70L, reserved));
+            assertThrows(IllegalArgumentException.class, () ->
+                    initial.postings.prepare(tx, island, actor, coin, BankPostings.Kind.WITHDRAW, 71L, reserved));
+            var receipt = new TransferResult.Committed(tx, java.util.Map.of(), true,
+                    java.util.Map.of(treasury, -70L, player, 70L));
+            var interrupted = restart.get();
+            assertFalse(interrupted.postings.prepare(tx, island, actor, coin, BankPostings.Kind.WITHDRAW, 70L, reserved));
+            assertThrows(IllegalArgumentException.class, () ->
+                    interrupted.postings.prepare(tx, island, actor, coin, BankPostings.Kind.EXPENSE, 70L, reserved));
+            assertThrows(IllegalStateException.class, () -> interrupted.complete(tx, new TransferResult.Committed(
+                    tx, java.util.Map.of(), true, java.util.Map.of(treasury, -70L, sink, 70L))));
+            interrupted.complete(tx, receipt);
+            pool.writeTransactionVoid(s -> s.execute("CREATE TRIGGER abort_post BEFORE DELETE ON sky_bank_pending "
+                    + "BEGIN SELECT RAISE(ABORT,'simulated crash'); END"));
+            assertThrows(java.util.concurrent.CompletionException.class, () -> interrupted.flush().join());
+            pool.writeTransactionVoid(s -> s.execute("DROP TRIGGER abort_post"));
+            var books = restart.get();
+            var member = books.get(island, actor);
+            assertEquals(0, member.currentSpent());
+            books.complete(tx, receipt);
+            books.complete(tx, receipt);
+            books.flush().join();
+            assertEquals(70L, member.currentSpent());
+            assertEquals(-70L, member.contribution());
+            var expense = UUID.randomUUID();
+            books.postings.prepare(expense, island, actor, coin, BankPostings.Kind.EXPENSE, 20L, member.reserve(20L, 10L));
+            assertTrue(books.postings.pendingExpense(expense, island, actor, coin, 20L));
+            assertThrows(IllegalArgumentException.class,
+                    () -> books.postings.pendingExpense(expense, island, UUID.randomUUID(), coin, 20L));
+            books.complete(expense, new TransferResult.Committed(expense, java.util.Map.of(), false,
+                    java.util.Map.of(treasury, -20L, sink, 20L)));
+            books.flush().join();
+            var finalBooks = restart.get();
+            finalBooks.complete(tx, receipt);
+            var restored = finalBooks.get(island, actor);
+            restored.refund(tx, 70L);
+            assertEquals(90L, restored.currentSpent());
+            restored.refund(expense, 20L);
+            restored.refund(expense, 20L);
+            assertEquals(70L, restored.currentSpent());
+            assertEquals(-70L, restored.contribution());
+        }
+    }
+
+    @Test
+    void restoringIslandTablesNeverRollsBackLedgerQuotasOrSettlement(@TempDir Path dir) {
+        try (var io = new BackgroundIoExecutor("archive", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("archive.db"), "bank"), io)) {
+            var handle = new SharedDatabaseRegistry.Handle() {
+                @Override public DatabasePool pool() { return pool; }
+                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) {
+                    throw new AssertionError("Financial state must not be part of an island archive");
+                }
+                @Override public String table(String key) { return key; }
+            };
+            var island = UUID.randomUUID();
+            var actor = UUID.randomUUID();
+            var backup = new java.io.ByteArrayOutputStream();
+            var tables = List.of("sky_islands");
+            pool.writeTransactionVoid(s -> {
+                s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)");
+                s.update("INSERT INTO sky_islands VALUES(?)", p -> p.setString(1, island.toString()));
+            });
+            java.util.function.Supplier<BankBooks> open = () -> new BankBooks(handle, () -> java.util.Map.of("default", 100L),
+                    (i, a) -> "default", (i, a) -> 0, io);
+            var charge = UUID.randomUUID();
+            try (var books = open.get()) {
+                var member = books.get(island, actor);
+                member.recordDeposit(500);
+                books.flush().join();
+                pool.writeTransactionVoid(s -> s.exportTables(tables, backup));
+                member.charge(UUID.randomUUID(), member.reserve(70, 10), false, false);
+                member.charge(charge, member.reserve(10, 10), false, true);
+                books.markSettledDay(10).join();
+            }
+            for (int attempt = 0; attempt < 2; attempt++) {
+                pool.writeTransactionVoid(s -> s.restoreTables(tables, new java.io.ByteArrayInputStream(backup.toByteArray())));
+                try (var restored = open.get()) {
+                    var member = restored.get(island, actor);
+                    assertEquals(430, member.contribution());
+                    assertEquals(10, restored.lastSettledDay());
+                    assertEquals(attempt == 0 ? 80L : 70L, member.currentSpent());
+                    assertNull(member.reserve(100, 10));
+                    member.refund(charge, 10);
+                    assertEquals(70, member.currentSpent());
+                    assertNotNull(member.reserve(100, 11));
+                }
+            }
         }
     }
 
@@ -131,7 +258,7 @@ final class BankBooksTest {
             var books = new BankBooks(handle, () -> budgets,
                     (i, p) -> p.equals(treasurer) ? "treasurer" : p.equals(coop) ? "coop" : "artisan",
                     (i, p) -> p.equals(treasurer) ? 600 : p.equals(coop) ? 10 : 150,
-                    io, org.slf4j.LoggerFactory.getLogger(BankBooksTest.class));
+                    io);
             assertNull(books.get(islandId, coop).reserve(1L, 1L));
             assertNotNull(books.get(islandId, artisan).reserve(10_000L, 1L));
             assertNull(books.get(islandId, artisan).reserve(1L, 1L));

@@ -35,7 +35,7 @@ public final class ReloadGraph {
 
     record Batch(List<Reloadable> items, ResourceScope scope) {}
 
-    private record PreparedEntry(Reloadable reloadable, Reloadable.Prepared prepared) {}
+    private record PreparedEntry(ResourceScope scope, Reloadable reloadable, Reloadable.Prepared prepared) {}
 
     private static final class StageSlot {
         final StageId id;
@@ -104,7 +104,23 @@ public final class ReloadGraph {
                 return new ReloadReport.Failure("prepare", errors, System.nanoTime() - startNanos);
             }
         }
-        return commitUnderGate(prepared, commitCloseGate, isClosed, closedMessage, errorHandler, onCommitSuccess, startNanos);
+        CompletableFuture<ReloadReport> result;
+        try {
+            var lane = orderDurableCommit(prepared);
+            // The caller already owns the preparation lane and may hold its last permit.
+            if (lane == ioExecutor) lane = Runnable::run;
+            result = CompletableFuture.supplyAsync(() -> commitUnderGate(prepared, commitCloseGate, isClosed,
+                    closedMessage, errorHandler, onCommitSuccess, startNanos), lane);
+        } catch (RuntimeException failure) {
+            discard(prepared, 0, errorHandler);
+            return new ReloadReport.Failure("plan", List.of(failure.toString()), System.nanoTime() - startNanos);
+        }
+        try {
+            return result.join();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof Error error) throw error;
+            throw failure;
+        }
     }
 
     private static List<List<Reloadable>> sortStagesIntoLayers(
@@ -171,7 +187,7 @@ public final class ReloadGraph {
         if (layer.size() == 1) {
             Reloadable single = layer.getFirst();
             try {
-                prepared.add(new PreparedEntry(single, single.prepareReload(nextScope)));
+                prepared.add(new PreparedEntry(nextScope, single, single.prepareReload(nextScope)));
                 return List.of();
             } catch (Throwable failure) {
                 if (failure instanceof Error err) {
@@ -184,7 +200,7 @@ public final class ReloadGraph {
         var futures = BackgroundIoExecutor.cooperativeBatch(ioExecutor, layer.size(), index -> {
             var item = layer.get(index);
             try {
-                return new PreparedEntry(item, item.prepareReload(nextScope));
+                return new PreparedEntry(nextScope, item, item.prepareReload(nextScope));
             } catch (Exception ex) {
                 throw new CompletionException(ex);
             }
@@ -236,7 +252,6 @@ public final class ReloadGraph {
                     attempted++;
                     entry.prepared().commit();
                 }
-                if (onCommitSuccess != null) onCommitSuccess.run();
             } catch (Throwable failure) {
                 discard(prepared, attempted, error -> {
                     if (error != failure) failure.addSuppressed(error);
@@ -247,15 +262,45 @@ public final class ReloadGraph {
                 if (failure instanceof Error err) throw err;
                 return new ReloadReport.Failure("commit", List.of(message), System.nanoTime() - startNanos);
             }
-            for (var entry : prepared) {
-                try {
-                    entry.prepared().afterCommit();
-                } catch (RuntimeException failure) {
-                    errorHandler.accept(failure);
-                }
-            }
+            notifyCommitted(prepared, onCommitSuccess, errorHandler);
         }
         return new ReloadReport.Success(prepared.size(), System.nanoTime() - startNanos);
+    }
+
+    private static void notifyCommitted(List<PreparedEntry> prepared, @Nullable Runnable onCommitSuccess,
+                                        Consumer<Throwable> errorHandler) {
+        // Publication is final. A failing observer cannot roll back a durable transaction.
+        try {
+            if (onCommitSuccess != null) onCommitSuccess.run();
+        } catch (RuntimeException failure) {
+            errorHandler.accept(failure);
+        }
+        for (var entry : prepared) {
+            try {
+                entry.prepared().afterCommit();
+            } catch (RuntimeException failure) {
+                errorHandler.accept(failure);
+            }
+        }
+    }
+
+    private static Executor orderDurableCommit(List<PreparedEntry> prepared) {
+        PreparedEntry durable = null;
+        for (var entry : prepared) {
+            if (!(entry.prepared() instanceof Reloadable.Durable)) continue;
+            if (durable != null) throw new IllegalStateException("Multiple independent durable commits in one reload");
+            durable = entry;
+        }
+        if (durable == null) return Runnable::run;
+        StageId stage = durable.reloadable().stage();
+        for (var entry : prepared) {
+            if (entry.scope() == durable.scope() && entry.reloadable().dependsOn().contains(stage)) {
+                throw new IllegalStateException("Durable stage must be terminal: " + stage);
+            }
+        }
+        prepared.remove(durable);
+        prepared.add(durable);
+        return ((Reloadable.Durable) durable.prepared()).commitExecutor();
     }
 
     private static void discard(List<PreparedEntry> prepared, int attempted, Consumer<Throwable> errorHandler) {

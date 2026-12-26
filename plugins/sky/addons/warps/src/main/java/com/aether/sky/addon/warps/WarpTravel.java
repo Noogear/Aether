@@ -96,8 +96,8 @@ final class WarpTravel {
             if (fee == 0L) return visit(p, actor, island, w);
             return payouts.prepare(payment, chargeId).thenCompose(v -> visit(p, actor, island, w))
                     .exceptionallyCompose(ex -> payouts.remove(payment).thenCompose(v -> CompletableFuture.failedFuture(ex)));
-        }).thenRun(() -> {
-            if (fee > 0L) payouts.arrived(payment);
+        }, s -> payouts.arrived(s, payment)).thenRun(() -> {
+            if (fee > 0L) payouts.send(payment);
             try {
                 store.recordVisit(w.id());
             } catch (RuntimeException ex) {

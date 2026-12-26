@@ -121,16 +121,16 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     private @Nullable FlagPair resolveFlags(
             @Nullable Player onlinePlayer, World world, int x, int y, int z, ProtectionAction action
     ) {
-        var vanilla = sky.classifier.defaults().vanilla();
+        var vanilla = sky.flags.classifier().defaults().vanilla();
         return switch (action) {
             case BREAK -> resolveBreak(world, x, y, z);
             case PLACE -> vanilla.placeBlock();
             case INTERACT -> resolveInteract(world, x, y, z);
             case OPEN_CONTAINER -> vanilla.openContainer();
             case CUSTOM_BLOCK_PLACE, FURNITURE_PLACE ->
-                    sky.classifier.classifyCustomBlockAction(action, identifyHandCustom(onlinePlayer));
+                    sky.flags.classifier().classifyCustomBlockAction(action, identifyHandCustom(onlinePlayer));
             case CUSTOM_BLOCK_BREAK, CUSTOM_BLOCK_INTERACT, FURNITURE_BREAK, FURNITURE_INTERACT ->
-                    sky.classifier.classifyCustomBlockAction(action, identifyCustom(world, x, y, z));
+                    sky.flags.classifier().classifyCustomBlockAction(action, identifyCustom(world, x, y, z));
             case CREATE_SHOP -> MANAGE_FLAG;
             case TRADE_SHOP -> TRADE_FLAG;
             case DAMAGE_ENTITY -> vanilla.damageEntity();
@@ -145,27 +145,27 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
         }
         var type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
         if (type == null) return null;
-        if (sky.classifier.hasCustomBlockRules()) {
-            return sky.classifier.classifyBreak(world.getBlockAt(x, y, z), gate.blocks);
+        if (sky.flags.classifier().hasCustomBlockRules()) {
+            return sky.flags.classifier().classifyBreak(world.getBlockAt(x, y, z), gate.blocks);
         }
-        return sky.classifier.classifyBreakMaterial(type);
+        return sky.flags.classifier().classifyBreakMaterial(type);
     }
 
     private FlagPair resolveInteract(World world, int x, int y, int z) {
         if (y < world.getMinHeight() || y >= world.getMaxHeight()
                 || !sky.plugin.scheduler().isOnBlockThread(world, x, z)) {
-            return sky.classifier.defaults().vanilla().interactBlock();
+            return sky.flags.classifier().defaults().vanilla().interactBlock();
         }
         var type = SpatialProbe.blockTypeIfLoaded(world, x, y, z);
-        if (type == null) return sky.classifier.defaults().vanilla().interactBlock();
-        if (sky.classifier.hasCustomBlockRules()) {
-            return sky.classifier.classifyInteractBlock(world.getBlockAt(x, y, z), gate.blocks);
+        if (type == null) return sky.flags.classifier().defaults().vanilla().interactBlock();
+        if (sky.flags.classifier().hasCustomBlockRules()) {
+            return sky.flags.classifier().classifyInteractBlock(world.getBlockAt(x, y, z), gate.blocks);
         }
-        return sky.classifier.classifyInteractMaterial(type);
+        return sky.flags.classifier().classifyInteractMaterial(type);
     }
 
     private @Nullable String identifyHandCustom(@Nullable Player onlinePlayer) {
-        if (onlinePlayer == null || !sky.classifier.hasCustomBlockRules()) return null;
+        if (onlinePlayer == null || !sky.flags.classifier().hasCustomBlockRules()) return null;
         if (!sky.plugin.scheduler().isOnEntityThread(onlinePlayer)) return null;
         var inv = onlinePlayer.getInventory();
         String main = gate.items.identify(inv.getItemInMainHand());
@@ -173,7 +173,7 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     }
 
     private @Nullable String identifyCustom(World world, int x, int y, int z) {
-        if (!sky.classifier.hasCustomBlockRules()) return null;
+        if (!sky.flags.classifier().hasCustomBlockRules()) return null;
         if (y < world.getMinHeight() || y >= world.getMaxHeight()
                 || !sky.plugin.scheduler().isOnBlockThread(world, x, z)) {
             return null;

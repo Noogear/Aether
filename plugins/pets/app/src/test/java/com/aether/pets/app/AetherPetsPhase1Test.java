@@ -136,7 +136,7 @@ final class AetherPetsPhase1Test {
                     codec, io, PlayerDataStore.Options.DEFAULT, ex -> {
                 throw new AssertionError(ex);
             })) {
-                PetUserData initial = store.preloadPlayer(playerId, "Alice");
+                PetUserData initial = store.attachAsync(playerId, "Alice").join();
                 assertEquals("allay", initial.selectedPetId());
                 assertEquals(PetMode.COMFORT_HOVER, initial.mode());
 
@@ -170,7 +170,7 @@ final class AetherPetsPhase1Test {
                     codec, io, PlayerDataStore.Options.DEFAULT, ex -> {
                 throw new AssertionError(ex);
             })) {
-                PetUserData reloaded = store.preloadPlayer(playerId, "Alice");
+                PetUserData reloaded = store.attachAsync(playerId, "Alice").join();
                 assertEquals("wolf", reloaded.selectedPetId());
                 assertFalse(reloaded.enabled());
                 assertEquals("<aqua>Fluffy</aqua>", reloaded.nickname());

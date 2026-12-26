@@ -18,6 +18,15 @@ public interface EconomyLedgerService {
     /** Reads minor units. A cold account may require database I/O. */
     long balanceMinor(AccountId account, CurrencyId currency);
 
+    /** Returns a cached balance or schedules warming and returns null. Never reads storage on the caller. */
+    @Nullable Long balanceIfReady(AccountId account, CurrencyId currency);
+
+    /** Resolves a cached name and schedules lookup on a miss. */
+    @Nullable UUID playerIfReady(String name);
+
+    /** Issues one new ledger-owned ID and tries the transfer without waiting for locks or storage. */
+    TransferResult tryNewTransfer(java.util.function.Function<UUID, LedgerTransfer> factory);
+
     /** Executes a multi-leg transfer atomically in memory and enqueues durable write-behind WAL persistence. */
     TransferResult executeAtomic(LedgerTransfer transfer);
 
@@ -50,8 +59,6 @@ public interface EconomyLedgerService {
     boolean isPayBlocked(UUID playerId);
 
     boolean togglePayBlocked(UUID playerId, String playerName);
-
-    void recordPlayerName(UUID playerId, String playerName);
 
     @Nullable UUID findPlayerByName(String playerName);
 

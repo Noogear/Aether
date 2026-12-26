@@ -4,12 +4,10 @@ import io.netty.buffer.ByteBuf;
 import io.netty.channel.EventLoop;
 import io.netty.util.concurrent.FastThreadLocal;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
-import net.minecraft.network.Connection;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -138,45 +136,24 @@ final class EventLoopFanOutBatcher {
         }
     }
 
-    static <T> void flushAll(Collection<T> targets, TargetOps<T> ops) {
-        int count = targets.size();
-        Scratch scratch = count >= BATCH_THRESHOLD ? SCRATCH.get() : null;
-        if (scratch == null || !scratch.tryAcquire()) {
-            for (T target : targets) ops.flushSingle(target);
-            return;
-        }
-        try {
-            for (T target : targets) {
-                EventLoop loop = ops.eventLoopOf(target);
-                if (loop != null) scratch.add(loop, target);
-                else ops.flushSingle(target);
-            }
-            submitFlushGroups(scratch, ops);
-        } finally {
-            scratch.release();
-        }
-    }
-
-    static void flushMixed(ReferenceOpenHashSet<Object> dirty, TargetOps<Connection> ops) {
-        int count = dirty.size();
-        Scratch scratch = count >= BATCH_THRESHOLD ? SCRATCH.get() : null;
-        if (scratch == null || !scratch.tryAcquire()) {
-            flushMixedDirectly(dirty, ops);
-            return;
-        }
+    @SuppressWarnings("unchecked")
+    static <T> void flushMixed(ReferenceOpenHashSet<Object> dirty, TargetOps<T> ops) {
+        Scratch scratch = dirty.size() >= BATCH_THRESHOLD ? SCRATCH.get() : null;
+        if (scratch != null && !scratch.tryAcquire()) scratch = null;
         try {
             for (Object entry : dirty) {
-                if (entry instanceof Connection conn) {
-                    EventLoop loop = ops.eventLoopOf(conn);
-                    if (loop != null) scratch.add(loop, conn);
-                    else ops.flushSingle(conn);
-                } else if (entry instanceof PacketTransport.TestSink sink && sink.isConnected()) {
-                    sink.flush();
+                if (entry instanceof PacketTransport.TestSink sink) {
+                    if (sink.isConnected()) sink.flush();
+                    continue;
                 }
+                T target = (T) entry;
+                EventLoop loop = scratch == null ? null : ops.eventLoopOf(target);
+                if (loop == null) ops.flushSingle(target);
+                else scratch.add(loop, target);
             }
-            submitFlushGroups(scratch, ops);
+            if (scratch != null) submitFlushGroups(scratch, ops);
         } finally {
-            scratch.release();
+            if (scratch != null) scratch.release();
         }
     }
 
@@ -268,16 +245,6 @@ final class EventLoopFanOutBatcher {
             }
         } finally {
             PreEncodedPacket.safeReleaseIfRetained(groupRef);
-        }
-    }
-
-    private static void flushMixedDirectly(ReferenceOpenHashSet<Object> dirty, TargetOps<Connection> ops) {
-        for (Object entry : dirty) {
-            if (entry instanceof Connection conn) {
-                ops.flushSingle(conn);
-            } else if (entry instanceof PacketTransport.TestSink sink && sink.isConnected()) {
-                sink.flush();
-            }
         }
     }
 

@@ -18,7 +18,6 @@ import org.slf4j.Logger;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 final class WarpPayouts {
     record Payment(UUID tx, UUID island, UUID owner, UUID actor, CurrencyId coin, long fee, int tax) {}
@@ -28,7 +27,6 @@ final class WarpPayouts {
     private final Logger log;
     private final String table;
     private final KeyedCoalescer.SingleFlight<UUID> payments = new KeyedCoalescer.SingleFlight<>();
-    private final ConcurrentHashMap<UUID, Payment> arrivals = new ConcurrentHashMap<>();
 
     WarpPayouts(SkyService sky, SharedDatabaseRegistry.Handle db, Logger log) {
         this.sky = sky;
@@ -50,9 +48,10 @@ final class WarpPayouts {
                 b -> b.setString(1, p.tx.toString())));
     }
 
-    CompletableFuture<Void> arrived(Payment p) {
-        arrivals.put(p.tx, p);
-        return send(p);
+    void arrived(SqlSession s, Payment p) {
+        int updated = s.update("UPDATE " + table + " SET arrived=1 WHERE tx=? AND arrived=0",
+                b -> b.setString(1, p.tx.toString()));
+        if (updated != 1) throw new IllegalStateException("Missing payout " + p.tx);
     }
 
     void checkInterrupted(SqlSession s) {
@@ -67,28 +66,17 @@ final class WarpPayouts {
                 r -> new Payment(UUID.fromString(r.getString(1)), UUID.fromString(r.getString(2)),
                         UUID.fromString(r.getString(3)), UUID.fromString(r.getString(4)), CurrencyId.of(r.getString(5)),
                         r.getLong(6), r.getInt(7)))).thenCompose(rows -> {
-            var pending = new java.util.HashMap<>(arrivals);
-            for (Payment row : rows) pending.putIfAbsent(row.tx, row);
-            return CompletableFuture.allOf(pending.values().stream().map(this::send).toArray(CompletableFuture[]::new));
+            return CompletableFuture.allOf(rows.stream().map(this::send).toArray(CompletableFuture[]::new));
         }).exceptionally(ex -> {
             log.error("Cannot load warp payouts", ex);
             return null;
         });
     }
 
-    private CompletableFuture<Void> send(Payment p) {
+    CompletableFuture<Void> send(Payment p) {
         return payments.run(p.tx, () -> {
             var fee = VisitorFee.of(p.tx, p.actor, p.coin, p.fee, p.tax);
-            var marked = arrivals.containsKey(p.tx)
-                    ? db.pool().writeVoidAsync(s -> {
-                        int updated = s.update("UPDATE " + table + " SET arrived=1 WHERE tx=?",
-                                b -> b.setString(1, p.tx.toString()));
-                        if (updated != 1) throw new IllegalStateException("Missing payout " + p.tx);
-                    }) : CompletableFuture.completedFuture(null);
-            return marked.thenCompose(v -> {
-                arrivals.remove(p.tx);
-                return credit(p, fee);
-            }).thenCompose(result -> {
+            return credit(p, fee).thenCompose(result -> {
                 if (!(result instanceof TransferResult.Committed paid) || !p.tx.equals(paid.txId())) {
                     throw new IllegalStateException("Warp payout not committed: " + result);
                 }

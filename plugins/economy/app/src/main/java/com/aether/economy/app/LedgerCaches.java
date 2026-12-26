@@ -5,8 +5,9 @@ import com.aether.economy.app.LedgerPersistence.LoadedPref;
 import com.aether.economy.app.LedgerPersistence.PersistOp;
 import com.aether.economy.app.LedgerPersistence.PrefWrite;
 import com.github.benmanes.caffeine.cache.AsyncCache;
-import java.util.Set;
+import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.TransferResult;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -17,14 +18,17 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * Bounded Caffeine caches for player preferences, name resolution, startup-preloaded idempotency window,
  * and short-TTL asynchronous reports, keeping {@link MemoryBackedLedger} focused on ACID balance transfers.
  */
-final class LedgerCaches {
+final class LedgerCaches implements EconomyReportService {
 
     private static final int IDEMPOTENCY_PRELOAD_LIMIT = 100_000;
 
@@ -33,6 +37,9 @@ final class LedgerCaches {
     private final LedgerPersistence persistence;
     private final WriteBehindBatcher<PersistOp> batcher;
     private final Set<UUID> startupIds;
+    private final AccountStripes stripes;
+    private final long issuedPrefix;
+    private final AtomicLong issued = new AtomicLong();
     private volatile boolean idempotencyWindowComplete;
     private final Map<UUID, TransferResult.Committed> pending = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -46,19 +53,17 @@ final class LedgerCaches {
                     idempotencyWindowComplete = false;
                 }
             }).build();
-    private final AsyncCache<BoardKey, List<EconomyReportService.BalanceRow>> leaderboards = Caffeine.newBuilder().maximumSize(256).expireAfterWrite(Duration.ofSeconds(3)).buildAsync();
+    private final AsyncCache<BoardKey, List<BalanceRow>> leaderboards = Caffeine.newBuilder().maximumSize(256).expireAfterWrite(Duration.ofSeconds(3)).buildAsync();
     private final AsyncCache<CurrencyId, Long> supplies = Caffeine.newBuilder().maximumSize(64).expireAfterWrite(Duration.ofSeconds(3)).buildAsync();
 
-    LedgerCaches(LedgerPersistence persistence, WriteBehindBatcher<PersistOp> batcher) {
+    LedgerCaches(LedgerPersistence persistence, WriteBehindBatcher<PersistOp> batcher, AccountStripes stripes) {
+        this.stripes = stripes;
+        issuedPrefix = persistence.unusedPrefix();
         this.persistence = persistence;
         this.batcher = batcher;
         var ids = persistence.recentIds(IDEMPOTENCY_PRELOAD_LIMIT);
         idempotencyWindowComplete = ids.size() < IDEMPOTENCY_PRELOAD_LIMIT;
         startupIds = idempotencyWindowComplete ? Set.copyOf(ids) : Set.of();
-    }
-
-    void cachePref(UUID playerId, boolean blocked) {
-        payBlocked.asMap().putIfAbsent(playerId, blocked);
     }
 
     boolean isPayBlocked(UUID playerId) {
@@ -71,21 +76,27 @@ final class LedgerCaches {
     }
 
     boolean togglePayBlocked(UUID playerId, String playerName) {
-        return writePref(playerId, playerName, true);
+        return writePref(playerId, playerName, true, isPayBlocked(playerId));
     }
 
-    void recordPlayerName(UUID playerId, String playerName) {
-        if (!playerName.equals(namesByUuid.getIfPresent(playerId))) writePref(playerId, playerName, false);
+    void recordPlayerName(UUID playerId, String playerName, boolean blocked) {
+        if (!playerName.equals(namesByUuid.getIfPresent(playerId))) writePref(playerId, playerName, false, blocked);
     }
 
-    private boolean writePref(UUID playerId, String playerName, boolean toggle) {
+    private boolean writePref(UUID playerId, String playerName, boolean toggle, boolean loaded) {
         return payBlocked.asMap().compute(playerId, (id, cached) -> {
-            boolean previous = cached == null ? loadBlocked(id) : cached;
-            boolean next = previous != toggle;
+            boolean next = (cached == null ? loaded : cached) != toggle;
             batcher.enqueue(new PrefWrite(id, playerName, next, System.currentTimeMillis()));
             cachePlayerName(id, playerName);
             return next;
         });
+    }
+
+    @Nullable UUID cachedPlayer(String name) {
+        UUID found = uuidsByLowerName.getIfPresent(name.toLowerCase(Locale.ROOT));
+        if (found == null) return null;
+        String current = namesByUuid.getIfPresent(found);
+        return current == null || current.equalsIgnoreCase(name) ? found : null;
     }
 
     @Nullable UUID findPlayerByName(String playerName) {
@@ -98,18 +109,49 @@ final class LedgerCaches {
         return null;
     }
 
-    @Nullable TransferResult lookupIdempotency(UUID txId) {
+    private @Nullable TransferResult cachedReceipt(UUID txId) {
         TransferResult.Committed mem = pending.get(txId);
         if (mem == null) mem = idempotency.getIfPresent(txId);
         if (mem != null) {
             return new TransferResult.Committed(mem.txId(), mem.postBalances(), true, mem.deltas());
         }
+        return null;
+    }
+
+    UUID issueId() { return new UUID(issuedPrefix, issued.incrementAndGet()); }
+
+    TransferResult transact(UUID id, int[] order, Supplier<TransferResult> operation) {
+        int stripe = stripes.stripeOf(id);
+        while (true) {
+            long version = stripes.version(stripe);
+            var replay = lookupIdempotency(id);
+            if (replay != null) return replay;
+            if (id.getMostSignificantBits() == issuedPrefix) {
+                return new TransferResult.Rejected(id, EconomyError.IDEMPOTENCY_CONFLICT, "Reserved ledger transaction ID");
+            }
+            stripes.lockAll(order);
+            try {
+                // A concurrent commit may have moved from pending through the bounded cache to disk.
+                if (version != stripes.version(stripe)) continue;
+                return operation.get();
+            } finally {
+                stripes.unlockAll(order);
+            }
+        }
+    }
+
+    private @Nullable TransferResult lookupIdempotency(UUID txId) {
+        var cached = cachedReceipt(txId);
+        if (cached != null) return cached;
         if (idempotencyWindowComplete && !startupIds.contains(txId)) return null;
-        return idempotency.get(txId, persistence::loadReceipt);
+        var loaded = persistence.loadReceipt(txId);
+        if (loaded != null) idempotency.put(txId, loaded);
+        return loaded;
     }
 
     void rememberCommitted(UUID txId, TransferResult.Committed committed) {
         pending.put(txId, committed);
+        stripes.changed(stripes.stripeOf(txId));
     }
 
     boolean pending(UUID txId) { return pending.containsKey(txId); }
@@ -122,13 +164,24 @@ final class LedgerCaches {
         }
     }
 
-    CompletableFuture<List<EconomyReportService.BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) {
+    private static void validatePageArgs(int page, int pageSize) {
+        if (page < 1) throw new IllegalArgumentException("page must be >= 1: " + page);
+        if (pageSize < 1 || pageSize > 50) throw new IllegalArgumentException("pageSize must be in [1, 50]: " + pageSize);
+    }
+
+    @Override public CompletableFuture<List<LedgerRecord>> accountHistory(AccountId account, int page, int pageSize) {
+        validatePageArgs(page, pageSize);
+        return persistence.queryHistory(account, page, pageSize);
+    }
+
+    @Override public CompletableFuture<List<BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) {
+        validatePageArgs(page, pageSize);
         BoardKey key = new BoardKey(currency, page, pageSize);
         return leaderboards.get(key, (ignored, executor) ->
                 persistence.queryLeaderboard(currency, page, pageSize)).copy();
     }
 
-    CompletableFuture<Long> totalSupply(CurrencyId currency) {
+    @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) {
         return supplies.get(currency, (key, executor) -> persistence.queryTotalSupply(key)).copy();
     }
 

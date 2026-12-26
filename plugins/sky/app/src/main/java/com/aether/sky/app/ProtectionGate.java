@@ -124,7 +124,7 @@ final class ProtectionGate implements Listener {
 
     boolean bypass(Player player, @Nullable IslandData data, String worldKey, String key) {
         if (sky.flags.environment(key) && (data == null || !sky.flags.rule(data, worldKey, sky.flags.flag(key)))) return false;
-        return player.hasPermission("aethersky.bypass");
+        return sky.presence.bypass(player);
     }
 
     private boolean deny(Player player, @Nullable Island island, String key) {
@@ -159,21 +159,21 @@ final class ProtectionGate implements Listener {
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void breakBlock(BlockBreakEvent event) {
         Block block = event.getBlock();
-        check(event, event.getPlayer(), block, sky.classifier.classifyBreak(block, blocks));
+        check(event, event.getPlayer(), block, sky.flags.classifier().classifyBreak(block, blocks));
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void place(BlockPlaceEvent event) {
-        String customId = sky.classifier.hasCustomBlockRules() ? items.identify(event.getItemInHand()) : null;
+        String customId = sky.flags.classifier().hasCustomBlockRules() ? items.identify(event.getItemInHand()) : null;
         if (event instanceof BlockMultiPlaceEvent multi) {
             for (var state : multi.getReplacedBlockStates()) {
                 Block block = state.getBlock();
-                check(event, event.getPlayer(), block, sky.classifier.classifyPlace(state.getType(), customId));
+                check(event, event.getPlayer(), block, sky.flags.classifier().classifyPlace(block.getType(), customId));
                 if (event.isCancelled()) break;
             }
         } else {
             Block placed = event.getBlockPlaced();
-            check(event, event.getPlayer(), placed, sky.classifier.classifyPlace(placed.getType(), customId));
+            check(event, event.getPlayer(), placed, sky.flags.classifier().classifyPlace(placed.getType(), customId));
         }
     }
 
@@ -190,11 +190,11 @@ final class ProtectionGate implements Listener {
         if (!sky.skyWorlds.managed(block.getWorld())) return;
         Material type = block.getType();
         if (action == Action.PHYSICAL) {
-            handlePhysical(event, player, block, type);
+            handlePhysical(event, player, block);
             return;
         }
         if (type == Material.DRAGON_EGG) {
-            check(event, player, block, sky.classifier.classifyInteractBlock(block, blocks));
+            check(event, player, block, sky.flags.classifier().classifyInteractBlock(block, blocks));
             if (event.useInteractedBlock() == Event.Result.DENY) return;
         }
         if (action == Action.RIGHT_CLICK_BLOCK) rightClick(event, player, block, type);
@@ -203,7 +203,7 @@ final class ProtectionGate implements Listener {
     private void rightClickAir(PlayerInteractEvent event, Player player) {
         World world = player.getWorld();
         if (!sky.skyWorlds.managed(world)) return;
-        FlagPair itemPair = sky.classifier.classifyUseItem(event.getItem(), event.getMaterial(), items);
+        FlagPair itemPair = sky.flags.classifier().classifyUseItem(event.getItem(), event.getMaterial(), items);
         if (itemPair == null) return;
         Location loc = player.getLocation();
         if (!allow(player, world, loc.getBlockX(), loc.getBlockZ(), itemPair, false)) {
@@ -211,18 +211,19 @@ final class ProtectionGate implements Listener {
         }
     }
 
-    private void handlePhysical(PlayerInteractEvent event, Player player, Block block, Material type) {
-        String envRule = sky.classifier.physicalRule(type);
+    private void handlePhysical(PlayerInteractEvent event, Player player, Block block) {
+        var physical = sky.flags.classifier().classifyPhysical(block, blocks);
+        String envRule = physical.rule();
         if (envRule != null && !rule(block.getWorld(), block.getX(), block.getZ(), sky.flags.flag(envRule))) {
             event.setCancelled(true);
             return;
         }
-        check(event, player, block, sky.classifier.classifyPhysical(block, blocks));
+        check(event, player, block, physical);
     }
 
     private void rightClick(PlayerInteractEvent event, Player player, Block block, Material type) {
         Material material = event.getMaterial();
-        FlagPair pair = sky.classifier.classifyInteractBlock(block, blocks);
+        FlagPair pair = sky.flags.classifier().classifyInteractBlock(block, blocks);
         if (handleSpecialRightClick(event, player, block, type, material, pair)) return;
         String key = pair.primary();
         boolean mutable = !"container".equals(key) && (!"sign".equals(key) || material != Material.AIR);
@@ -232,7 +233,7 @@ final class ProtectionGate implements Listener {
     private boolean handleSpecialRightClick(
             PlayerInteractEvent event, Player player, Block block, Material type, Material material, FlagPair blockPair
     ) {
-        FlagPair itemPair = sky.classifier.classifyUseItem(event.getItem(), material, items);
+        FlagPair itemPair = sky.flags.classifier().classifyUseItem(event.getItem(), material, items);
         if (itemPair != null) {
             boolean ok = "egg".equals(itemPair.primary())
                     ? egg(player, block, event, itemPair)
@@ -328,7 +329,7 @@ final class ProtectionGate implements Listener {
     public void entity(PlayerInteractEntityEvent e) {
         Entity target = e.getRightClicked();
         ItemStack stack = e.getPlayer().getInventory().getItem(e.getHand());
-        FlagPair pair = sky.classifier.classifyInteractEntity(target, stack, stack.getType(), items);
+        FlagPair pair = sky.flags.classifier().classifyInteractEntity(target, stack, stack.getType(), items);
         if (!allowEntity(e.getPlayer(), target, pair, true)) e.setCancelled(true);
     }
 
@@ -350,7 +351,7 @@ final class ProtectionGate implements Listener {
     private void checkInventory(Cancellable e, Player player, Inventory inventory) {
         var holder = inventory.getHolder(false);
         if (!(holder instanceof Container || holder instanceof DoubleChest || holder instanceof Entity && !(holder instanceof Player))) return;
-        FlagPair pair = sky.classifier.classifyContainer(holder);
+        FlagPair pair = sky.flags.classifier().classifyContainer(holder);
         boolean mark = !(e instanceof InventoryOpenEvent);
         InventoryOps.forEachPosition(inventory, (world, x, z) -> {
             if (!e.isCancelled() && !allow(player, world, x, z, pair, mark)) e.setCancelled(true);

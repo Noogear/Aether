@@ -107,6 +107,9 @@ public final class CompiledWorldPolicy {
             ToIntFunction<String> flagId,
             Set<String> memberDefaultFlags
     ) {
+        for (String key : spec.overrides().exposure().keySet()) {
+            if (!hasFlag.test(key)) throw new IllegalArgumentException("Unknown permission in exposure: " + key);
+        }
         TriStateBitSet forced = compileMap(spec.overrides().forced(), hasFlag, flagId);
         TriStateBitSet defaults = compileMap(spec.overrides().defaults(), hasFlag, flagId);
         Map<String, CompiledRoleInit> roles = new LinkedHashMap<>();

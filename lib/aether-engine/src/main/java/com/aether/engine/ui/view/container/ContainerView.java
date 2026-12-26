@@ -16,7 +16,6 @@ import net.kyori.adventure.key.Key;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -145,15 +144,9 @@ public final class ContainerView {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(targetMenu, "targetMenu");
         Set<Key> excluded = Set.copyOf(Objects.requireNonNull(pinnedIds, "pinnedIds"));
-        sources.put(ContainerTemplate.EXTENSION_SOURCE_ID, ViewDataSource.sync(ctx -> {
-            List<MenuExtensionRegistry.ExtensionItem> flow = registry.resolveFlow(targetMenu, excluded, ctx.viewer());
-            List<Entry> entries = new ArrayList<>(flow.size());
-            for (int i = 0, n = flow.size(); i < n; i++) {
-                MenuExtensionRegistry.ExtensionItem item = flow.get(i);
-                entries.add(Entry.extension(item.iconFactory().apply(ctx.viewer()), item.onClick()));
-            }
-            return entries;
-        }));
+        sources.put(ContainerTemplate.EXTENSION_SOURCE_ID, ViewDataSource.syncSliced((ctx, offset, limit) ->
+                ViewDataSource.mapPage(registry.resolveFlow(targetMenu, excluded, ctx.viewer()), offset, limit,
+                        item -> Entry.extension(item.iconFactory().apply(ctx.viewer()), item.onClick()))));
         return this;
     }
 

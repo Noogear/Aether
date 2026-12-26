@@ -44,7 +44,7 @@ final class SkySettings {
         commands.player("renamehome", this::renameHome);
         new PermissionActions(sky).install();
         commands.player("clearvisitors", (p, arg) -> {
-            int evicted = clearVisitors(cmd.require(p, "expel"));
+            int evicted = clearVisitors(sky.access.require(p, "expel"));
             p.sendMessage(sky.message(p, "access.cleared-visitors", evicted));
         });
         commands.player("inbox", (p, arg) -> sky.menus.open(p, "inbox"));
@@ -58,7 +58,7 @@ final class SkySettings {
     }
 
     private void editIsland(Player p, String permission, Kind kind, Consumer<IslandData> change) {
-        var island = cmd.require(p, permission);
+        var island = sky.access.require(p, permission);
         UUID actor = p.getUniqueId();
         cmd.done(p, sky.repo.edit(island.id, actor, kind, d -> {
             if (!sky.flags.allowedIsland(d, actor, permission)) throw new SkyProblem("errors.access");
@@ -157,8 +157,8 @@ final class SkySettings {
         for (UUID id : sky.repo.directory.onlinePlayersOnIsland(d.id)) {
             if (d.members.containsKey(id) || d.coop(id)) continue;
             Player player = Bukkit.getPlayer(id);
-            if (player != null && !player.hasPermission("aethersky.bypass")) {
-                sky.presence.evict(player, d.id).exceptionally(sky::log);
+            if (player != null && !sky.presence.bypass(player)) {
+                sky.presence.evict(player, d.id, true).exceptionally(sky::log);
                 count++;
             }
         }
@@ -179,7 +179,7 @@ final class SkySettings {
         Location pos = p.getLocation();
         String worldKey = sky.skyWorlds.canonicalKey(pos.getWorld());
         if (worldKey == null) throw new SkyProblem("errors.home-location");
-        var data = cmd.require(p, "sethome");
+        var data = sky.access.require(p, "sethome");
         if (rejectExisting && data.homes.containsKey(name)) throw new SkyProblem("errors.duplicate-home");
         var island = sky.at(pos);
         if (island == null || !island.id().equals(data.id)) throw new SkyProblem("errors.home-location");
@@ -197,7 +197,9 @@ final class SkySettings {
         return sky.repo.edit(islandId, actor, Kind.SETTINGS, d -> {
             if (!sky.flags.allowed(d, worldKey, actor, "sethome")) throw new SkyProblem("errors.access");
             if (rejectExisting && d.homes.containsKey(name)) throw new SkyProblem("errors.duplicate-home");
-            if (!d.homes.containsKey(name) && d.homes.size() >= sky.cap(d.view(), "homes", 3)) {
+            IslandSpot previous = d.homes.get(name);
+            if (previous != null) requireHomeAccess(d, actor, previous);
+            if (previous == null && d.homes.size() >= sky.cap(d.view(), "homes", 3)) {
                 throw new SkyProblem("errors.homes");
             }
             d.homes.put(name, IslandSpot.at(pos));
@@ -209,19 +211,23 @@ final class SkySettings {
         return name;
     }
 
+    private void requireHomeAccess(IslandData data, UUID actor, IslandSpot spot) {
+        String key = sky.skyWorlds.canonicalKey(spot.world());
+        if (key == null || !sky.flags.allowed(data, key, actor, "sethome")) throw new SkyProblem("errors.access");
+    }
+
     private void editHome(Player p, UUID islandId, String homeName, Consumer<IslandData> change) {
         UUID actor = p.getUniqueId();
         cmd.done(p, sky.repo.edit(islandId, actor, Kind.SETTINGS, d -> {
             IslandSpot spot = d.homes.get(homeName);
             if (spot == null) throw new SkyProblem("errors.home");
-            String worldKey = sky.skyWorlds.canonicalKey(spot.world());
-            if (worldKey == null || !sky.flags.allowed(d, worldKey, actor, "sethome")) throw new SkyProblem("errors.access");
+            requireHomeAccess(d, actor, spot);
             change.accept(d);
         }));
     }
 
     private void deleteHome(Player p, String args) {
-        var data = cmd.require(p, "");
+        var data = sky.access.require(p, "");
         String name = homeName(args.split(" ")[0]);
         if ("main".equals(name) || name.equals(data.meta.getOrDefault("primary", "main"))) throw new SkyProblem("errors.primary");
         IslandSpot spot = data.homes.get(name);
@@ -239,7 +245,7 @@ final class SkySettings {
     }
 
     private void mainHome(Player p, String name) {
-        var data = cmd.require(p, "");
+        var data = sky.access.require(p, "");
         editHome(p, data.id, name, d -> d.meta.put("primary", name));
     }
 
@@ -249,7 +255,7 @@ final class SkySettings {
         String old = pair[0];
         String name = homeName(pair[1]);
         if ("main".equals(old)) throw new SkyProblem("errors.invalid-home");
-        var data = cmd.require(p, "");
+        var data = sky.access.require(p, "");
         editHome(p, data.id, old, d -> {
             if (d.homes.containsKey(name)) throw new SkyProblem("errors.invalid-home");
             d.homes.put(name, d.homes.remove(old));

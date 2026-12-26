@@ -133,6 +133,12 @@ final class IslandData {
         return wa != null ? wa.locked : flags.worldPolicy(worldKey).defaultLocked();
     }
 
+    boolean canUseHome(String key, String worldKey, UUID player, boolean memberTrip, boolean bypass, IslandPermissions flags) {
+        if (!memberTrip && !key.equals(meta.getOrDefault("primary", "main"))) return false;
+        if (!members.containsKey(player)) return !memberTrip;
+        return bypass || flags.allowed(this, worldKey, player, "home");
+    }
+
     boolean mayEnter(String worldKey, UUID player, IslandPermissions flags) {
         if (bans.contains(player)) return false;
         return !lockedIn(worldKey, flags) || members.containsKey(player) || coop(player);

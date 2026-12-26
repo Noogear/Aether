@@ -2,9 +2,7 @@ package com.aether.sky.app;
 
 import com.aether.core.kernel.ReloadReport;
 import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.sky.api.Island;
-import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.SkyProblem;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -83,7 +81,7 @@ final class SkyAdminCommands {
 
     private void reload(CommandSender sender) {
         sky.plugin.reloadComponentsAsync().whenCompleteAsync((report, ex) -> {
-            if (ex != null) reportFailure(sender, ex);
+            if (ex != null) sky.commands.failure(sender, ex);
             else reportReload(sender, report);
         }, sky.plugin.scheduler().replies(sender));
     }
@@ -118,7 +116,7 @@ final class SkyAdminCommands {
         if ("list".equalsIgnoreCase(arg)) {
             sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).supply(sky.storage().archive()::list)
                     .whenCompleteAsync((files, error) -> {
-                        if (error != null) reportFailure(sender, error);
+                        if (error != null) sky.commands.failure(sender, error);
                         else sender.sendMessage(Component.text(files.isEmpty()
                                 ? sky.text(p, "admin-no-backups") : String.join("\n", files), NamedTextColor.AQUA));
                     }, sky.plugin.scheduler().replies(sender));
@@ -129,15 +127,11 @@ final class SkyAdminCommands {
             return;
         }
         int retain = sky.config.storage().backupRetain();
-        var bank = AetherServiceHub.find(IslandBankService.class);
-        var books = bank == null ? CompletableFuture.completedFuture(0) : bank.flushContributions();
-        CompletableFuture.allOf(sky.storage().players().store.flushAsync(), sky.storage().journal().flushAll(), books)
+        CompletableFuture.allOf(sky.storage().players().store.flushAsync(), sky.storage().journal().flushAll())
                 .thenCompose(v -> sky.db().readAsync(s -> sky.storage().archive().capture(s, retain)))
                 .whenComplete((file, failure) -> archiving.set(false))
-                .whenCompleteAsync((file, failure) -> {
-                    if (failure != null) sky.log(failure);
-                    sender.sendMessage(failure == null ? sky.text(p, "archived", file) : sky.text(p, "errors.failed"));
-                }, sky.plugin.scheduler().replies(sender));
+                .whenCompleteAsync((file, failure) -> report(sender, failure, "archived", file),
+                        sky.plugin.scheduler().replies(sender));
     }
 
     private void restore(CommandSender sender, String file) {
@@ -147,7 +141,7 @@ final class SkyAdminCommands {
         }
         sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).run(() -> sky.storage().archive().requestRestore(file))
                 .whenCompleteAsync((v, error) -> {
-                    if (error != null) reportFailure(sender, error);
+                    if (error != null) sky.commands.failure(sender, error);
                     else sender.sendMessage(Component.text(sky.text(viewer(sender), "admin-restore-queued", file), NamedTextColor.YELLOW));
                 }, sky.plugin.scheduler().replies(sender));
     }
@@ -190,7 +184,7 @@ final class SkyAdminCommands {
     private void undelete(CommandSender sender, String arg) {
         UUID id = parseUuid(arg.split(" +")[0]);
         sky.lifecycle.undelete(id).whenCompleteAsync((data, ex) ->
-                report(sender, ex, sky.text(viewer(sender), "admin-restored-island", id)), sky.plugin.scheduler().replies(sender));
+                report(sender, ex, "admin-restored-island", id), sky.plugin.scheduler().replies(sender));
     }
 
     private void purge(CommandSender sender, String arg) {
@@ -200,7 +194,7 @@ final class SkyAdminCommands {
                     () -> sky.commands.done(p, sky.lifecycle.purge(id)));
         } else {
             sky.lifecycle.purge(id).whenCompleteAsync((v, ex) ->
-                    report(sender, ex, sky.text(null, "admin-purged-island", id)), sky.plugin.scheduler().replies(sender));
+                    report(sender, ex, "admin-purged-island", id), sky.plugin.scheduler().replies(sender));
         }
     }
 
@@ -208,7 +202,7 @@ final class SkyAdminCommands {
         Player p = viewer(sender);
         resolveTarget(sender, arg).whenCompleteAsync((island, failure) -> {
             if (failure != null) {
-                reportFailure(sender, failure);
+                sky.commands.failure(sender, failure);
                 return;
             }
             var a = island.area();
@@ -247,7 +241,7 @@ final class SkyAdminCommands {
         String target = parts.length > 1 ? parts[0] : "";
         resolveTarget(sender, target)
                 .thenCompose(island -> sky.resize(island.id(), chunks, sender instanceof Player p ? p.getUniqueId() : null))
-                .whenCompleteAsync((updated, ex) -> report(sender, ex, sky.text(viewer(sender), "admin-resized", chunks)),
+                .whenCompleteAsync((updated, ex) -> report(sender, ex, "admin-resized", chunks),
                         sky.plugin.scheduler().replies(sender));
     }
 
@@ -299,7 +293,7 @@ final class SkyAdminCommands {
             return;
         }
         sky.repo.load(at.id()).whenCompleteAsync((loaded, ex) -> {
-            if (ex != null) reportFailure(viewer, ex);
+            if (ex != null) sky.commands.failure(viewer, ex);
             else renderWhy(viewer, subject, at, loaded, worldKey, key);
         }, sky.plugin.scheduler().replies(viewer));
     }
@@ -339,12 +333,8 @@ final class SkyAdminCommands {
         return scope.origin(sky, viewer, scope.explain(key));
     }
 
-    private void report(CommandSender sender, @org.jspecify.annotations.Nullable Throwable ex, String success) {
-        if (ex != null) reportFailure(sender, ex);
-        else sender.sendMessage(Component.text(success, NamedTextColor.GREEN));
-    }
-
-    private Void reportFailure(CommandSender sender, Throwable ex) {
-        return sky.commands.failure(sender, ex);
+    private void report(CommandSender sender, @org.jspecify.annotations.Nullable Throwable ex, String key, Object value) {
+        if (ex != null) sky.commands.failure(sender, ex);
+        else sender.sendMessage(Component.text(sky.text(viewer(sender), key, value), NamedTextColor.GREEN));
     }
 }

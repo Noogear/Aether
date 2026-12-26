@@ -331,6 +331,7 @@ addons:
   prerequisite: "Upgrade <arg0> first"
   buy: "Upgrade <arg0> to <arg1> · Cost <arg2>"
   rank: "<arg0> · Level <arg1> · Rank <arg2>"
+  top-world: "Overworld · <arg0>"
   top: "Island growth"
   size: "Island area"
   members: "Member slots"

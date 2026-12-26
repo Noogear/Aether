@@ -21,10 +21,10 @@ import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import com.aether.sky.api.SkyViews;
 import com.aether.sky.app.config.SkyConfig;
+import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import com.aether.sky.app.economy.SkyPayments;
 import com.aether.sky.app.i18n.SkyMessages;
 import com.aether.sky.app.player.SkyPlayers;
-import com.aether.sky.app.policy.ActionTargetClassifier;
 import com.aether.sky.app.storage.SkyArchive;
 import com.aether.sky.app.storage.SkySchema;
 import net.kyori.adventure.text.Component;
@@ -52,7 +52,6 @@ final class SkyRuntime implements SkyService {
     volatile SkyConfig config;
     final SkyMessages messages;
     final IslandPermissions flags = new IslandPermissions();
-    volatile ActionTargetClassifier classifier;
     final SkyPayments payments;
     final IslandSnapshots snapshots;
     final SkyCommands commands;
@@ -176,10 +175,8 @@ final class SkyRuntime implements SkyService {
 
     @Override public String formatMoney(long minor) { return payments.format(minor); }
     @Override public String formatMoney(long minor, @Nullable CurrencyId cur) { return payments.format(minor, cur); }
-    @Override public String formatPlainMoney(long minor) { return payments.formatPlain(minor, null); }
-    @Override public String formatPlainMoney(long minor, @Nullable CurrencyId cur) { return payments.formatPlain(minor, cur); }
+    @Override public String formatPlainMoney(long minor) { return payments.formatPlain(minor); }
     @Override public long parseMoney(String input) { return payments.parse(input); }
-    @Override public long parseMoney(String input, @Nullable CurrencyId cur) { return payments.parse(input, cur); }
     private <T> CompletableFuture<T> withPlayers(Function<SkyPlayers, CompletableFuture<T>> fn) {
         SkyPlayers p = players();
         return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : fn.apply(p);
@@ -191,7 +188,7 @@ final class SkyRuntime implements SkyService {
     @Override public CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta) { return withPlayers(p -> p.incrementStat(player, key, delta)); }
     @Override public CompletableFuture<Void> clearPlayerStat(UUID player, String key) { return withPlayers(p -> p.clearStat(player, key)); }
 
-    @Override public Island require(Player player, String permission) { return access.require(player, permission); }
+    @Override public Island require(Player player, String permission) { return access.require(player, permission).view(); }
     @Override public CompletableFuture<Island> requireAsync(Player player, String permission) { return access.requireAsync(player, permission); }
 
     @Override
@@ -296,30 +293,15 @@ final class SkyRuntime implements SkyService {
     @Override public boolean allowed(UUID id, World world, UUID player, String permission) { return access.allowed(id, world, player, permission); }
     @Override public boolean allowed(UUID id, String worldKey, UUID player, String permission) { return access.allowed(id, worldKey, player, permission); }
     @Override public CompletableFuture<Boolean> allowedAsync(UUID id, UUID player, String permission) { return access.allowedAsync(id, player, permission); }
-    @Override public CompletableFuture<Boolean> allowedAsync(UUID id, World world, UUID player, String permission) { return access.allowedAsync(id, world, player, permission); }
 
     @Override
     public void memberPermission(String key, String parent, boolean grantedByDefault) {
         flags.registerMember(key, parent, grantedByDefault);
-        persistFlags();
     }
 
     @Override
     public void worldPermission(String key, String parent) {
-        flags.registerWorld(key, parent);
-        persistFlags();
-    }
-
-    @Override
-    public void permission(String key, String parent) {
-        flags.register(key, parent);
-        persistFlags();
-    }
-
-    void persistFlags() {
-        if (ready && storage != null) {
-            db().writeVoidAsync(s -> flags.persist(storage().tables, s)).exceptionally(this::log);
-        }
+        flags.register(key, parent, FlagDomain.WORLD);
     }
 
     @Override
@@ -367,14 +349,14 @@ final class SkyRuntime implements SkyService {
     @Override
     public <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID islandId, long amount, String reason,
                                           Supplier<CompletableFuture<T>> work) {
-        return spend(payer, islandId, amount, null, reason, ignored -> work.get());
+        return spend(payer, islandId, amount, null, reason, ignored -> work.get(), session -> {});
     }
 
     @Override
     public <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID islandId, long amount,
                                           @Nullable CurrencyId cur, String reason,
-                                          Function<UUID, CompletableFuture<T>> work) {
-        return payments.spend(payer, islandId == null ? null : island(islandId), amount, cur, reason, work);
+                                          Function<UUID, CompletableFuture<T>> work, SqlSession.SqlVoidWork arrived) {
+        return payments.spend(payer, islandId == null ? null : island(islandId), amount, cur, reason, work, arrived);
     }
 
     @Override

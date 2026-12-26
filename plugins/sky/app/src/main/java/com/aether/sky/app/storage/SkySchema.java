@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Resolves island table names, declarative extension dependencies, and versioned migrations. */
+/** Resolves island table names, declarative extension dependencies, and initial schema. */
 public final class SkySchema {
     public static final String PLAYER_COLUMNS = "player_uuid,last_name,last_name_lower,language,is_mode,border_color,flight,"
             + "create_until,reset_until,resets,uses_blob,pending,clear_pending,evict_pending";
@@ -107,7 +107,7 @@ public final class SkySchema {
             case MARIADB -> "LONGBLOB";
             case SQLITE -> "BLOB";
         };
-        db.migrate("aether_sky", List.of(
+        db.migrate("aether_sky_worlds", List.of(
                 new SchemaMigration(1, "Multi-world island permissions, lifecycle, stats and player state", schemaV1(binary))
         ));
     }
@@ -139,8 +139,8 @@ public final class SkySchema {
                 "CREATE TABLE " + audit + " (id VARCHAR(36) PRIMARY KEY, island_id VARCHAR(36), actor_uuid VARCHAR(36), action VARCHAR(64), detail TEXT, created_at BIGINT NOT NULL)",
                 "CREATE TABLE " + system + " (meta_key VARCHAR(128) PRIMARY KEY, meta_value TEXT NOT NULL)",
                 "CREATE TABLE " + pendingRefunds + " (tx_id VARCHAR(64) PRIMARY KEY, refund_id VARCHAR(36) NOT NULL,"
-                        + " actor_uuid VARCHAR(36) NOT NULL, currency_code VARCHAR(64) NOT NULL, legs_spec TEXT NOT NULL,"
-                        + " day_utc VARCHAR(16) NOT NULL, attempts INT NOT NULL, last_error TEXT, created_at BIGINT NOT NULL,"
+                        + " actor_uuid VARCHAR(36) NOT NULL, currency_code VARCHAR(64) NOT NULL,"
+                        + " attempts INT NOT NULL, last_error TEXT, created_at BIGINT NOT NULL,"
                         + " stage VARCHAR(16) NOT NULL DEFAULT 'REFUND', reason VARCHAR(128))",
                 index(islands, "owner_uuid"),
                 index(islands, "game_mode,status"),

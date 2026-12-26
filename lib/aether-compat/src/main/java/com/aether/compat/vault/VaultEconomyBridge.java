@@ -86,7 +86,8 @@ final class VaultEconomyBridge extends AbstractEconomy {
     @Override
     public double getBalance(@Nullable String playerName) {
         UUID id = resolveUuid(playerName);
-        return id != null ? balanceOf(id) : 0.0D;
+        if (id == null) throw new IllegalStateException("Account unknown or loading");
+        return balanceOf(id);
     }
 
     @Override public double getBalance(@Nullable String playerName, @Nullable String world) { return getBalance(playerName); }
@@ -108,7 +109,7 @@ final class VaultEconomyBridge extends AbstractEconomy {
     @Override
     public EconomyResponse withdrawPlayer(@Nullable String playerName, double amount) {
         UUID id = resolveUuid(playerName);
-        return id == null ? fail("Unknown player") : mutate(id, amount, false);
+        return id == null ? fail("Player unknown or loading, retry") : mutate(id, amount, false);
     }
 
     @Override public EconomyResponse withdrawPlayer(@Nullable String playerName, @Nullable String world, double amount) { return withdrawPlayer(playerName, amount); }
@@ -119,7 +120,7 @@ final class VaultEconomyBridge extends AbstractEconomy {
     @Override
     public EconomyResponse depositPlayer(@Nullable String playerName, double amount) {
         UUID id = resolveUuid(playerName);
-        return id == null ? fail("Unknown player") : mutate(id, amount, true);
+        return id == null ? fail("Player unknown or loading, retry") : mutate(id, amount, true);
     }
 
     @Override public EconomyResponse depositPlayer(@Nullable String playerName, @Nullable String world, double amount) { return depositPlayer(playerName, amount); }
@@ -144,14 +145,17 @@ final class VaultEconomyBridge extends AbstractEconomy {
 
     private double balanceOf(UUID playerId) {
         CurrencySpec spec = primary();
-        return spec.toMajorDouble(ledger.balanceMinor(AccountId.player(playerId), spec.id()));
+        Long value = ledger.balanceIfReady(AccountId.player(playerId), spec.id());
+        if (value == null) throw new IllegalStateException("Account loading, retry balance query");
+        return spec.toMajorDouble(value);
     }
 
     private boolean hasAmount(UUID playerId, double amount) {
         if (!Double.isFinite(amount) || amount < 0.0D) return false;
         CurrencySpec spec = primary();
         try {
-            return ledger.balanceMinor(AccountId.player(playerId), spec.id()) >= toMinor(amount);
+            Long value = ledger.balanceIfReady(AccountId.player(playerId), spec.id());
+            return value != null && value >= toMinor(amount);
         } catch (ArithmeticException overflow) {
             return false;
         }
@@ -161,7 +165,7 @@ final class VaultEconomyBridge extends AbstractEconomy {
         if (playerName == null || playerName.isBlank()) return null;
         Player online = Bukkit.getPlayerExact(playerName);
         if (online != null) return online.getUniqueId();
-        return ledger.findPlayerByName(playerName);
+        return ledger.playerIfReady(playerName);
     }
 
     private EconomyResponse mutate(UUID playerId, double amount, boolean deposit) {
@@ -175,21 +179,22 @@ final class VaultEconomyBridge extends AbstractEconomy {
         } catch (ArithmeticException overflow) {
             return fail("Amount exceeds supported range");
         }
+        Long current = ledger.balanceIfReady(AccountId.player(playerId), spec.id());
+        if (current == null) return fail("Account loading, retry");
         if (minor == 0L) {
-            return new EconomyResponse(0.0D, balanceOf(playerId), EconomyResponse.ResponseType.SUCCESS, "");
+            return new EconomyResponse(0.0D, spec.toMajorDouble(current), EconomyResponse.ResponseType.SUCCESS, "");
         }
         AccountId account = AccountId.player(playerId);
-        LedgerTransfer tx = deposit
-                ? LedgerTransfer.mint(UUID.randomUUID(), TxChannel.VAULT, "Vault", playerId, account, spec, minor, "vault-deposit")
-                : LedgerTransfer.burn(UUID.randomUUID(), TxChannel.VAULT, "Vault", playerId, account, spec, minor, "vault-withdraw");
-        return switch (ledger.executeAtomic(tx)) {
+        return switch (ledger.tryNewTransfer(id -> deposit
+                ? LedgerTransfer.mint(id, TxChannel.VAULT, "Vault", playerId, account, spec, minor, "vault-deposit")
+                : LedgerTransfer.burn(id, TxChannel.VAULT, "Vault", playerId, account, spec, minor, "vault-withdraw"))) {
             case TransferResult.Committed ok -> {
                 long after = Objects.requireNonNull(ok.postBalances().get(new TransferResult.BalanceKey(account, spec.id())),
                         () -> "Committed transfer " + ok.txId() + " missing post-balance for " + account);
                 yield new EconomyResponse(spec.toMajorDouble(minor), spec.toMajorDouble(after), EconomyResponse.ResponseType.SUCCESS, "");
             }
             case TransferResult.Rejected rej -> new EconomyResponse(
-                    0.0D, balanceOf(playerId), EconomyResponse.ResponseType.FAILURE, rej.detail()
+                    0.0D, spec.toMajorDouble(current), EconomyResponse.ResponseType.FAILURE, rej.detail()
             );
         };
     }

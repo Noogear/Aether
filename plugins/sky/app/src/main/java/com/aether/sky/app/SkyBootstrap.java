@@ -33,7 +33,6 @@ final class SkyBootstrap {
     private volatile @Nullable ResourceScope activeTasks;
     private volatile @Nullable Throwable startupError;
     private SkyMaps maps;
-    private SkyPolicyBundle policies;
     final AetherRegistry<SqlSession.SqlVoidWork> loaders = AetherRegistry.create("sky_db_loaders");
 
     SkyBootstrap(SkyRuntime sky) {
@@ -42,7 +41,7 @@ final class SkyBootstrap {
 
     void initPolicies(ComponentContext context) {
         sky.messages.flagLabelResolver(sky::flagLabel);
-        policies = new SkyPolicyBundle(sky, context);
+        new SkyPolicyBundle(sky, context);
     }
 
     void install(ResourceScope scope) {
@@ -82,7 +81,7 @@ final class SkyBootstrap {
         var players = new SkyPlayers(sky.plugin, schema, scope, () -> sky.config.defaultLocale());
         var journal = new ChunkJournal(sky, schema);
         scope.onClose(journal::shutdown);
-        sky.payments.attachSchema(schema);
+        sky.payments.attachSchema(schema, scope);
         SharedDatabaseRegistry.Handle handle = new SharedDatabaseRegistry.Handle() {
             @Override public DatabasePool pool() { return schema.db; }
 
@@ -167,7 +166,6 @@ final class SkyBootstrap {
                     String token = archive.restoreRequested(s);
                     sky.skyWorlds.readSpawn(s);
                     repo.start(s, sky.config.preload());
-                    policies.validateStartupPermissions();
                     for (var loader : loaders.values()) loader.execute(s);
                     return token;
                 })).thenAccept(token -> archive.completeRestore(token, retain))
@@ -195,7 +193,7 @@ final class SkyBootstrap {
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(5000, 5000, sky.storage().journal()::periodicFlush));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 15000, () -> sky.storage().journal().drain().exceptionally(sky::log)));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 86_400_000, this::cleanupAudit));
-        tasks.own(sky.plugin.scheduler().runAsyncRepeating(2000, 60_000, sky.payments::retryPendingRefunds));
+        tasks.own(sky.plugin.scheduler().runAsyncRepeating(2000, 60_000, () -> sky.plugin.io(BackgroundIoExecutor.IoDomain.DATABASE).execute(sky.payments::retryPendingRefunds)));
     }
 
     private void bringOnline(ResourceScope tasks) {
@@ -206,8 +204,7 @@ final class SkyBootstrap {
             if (activeTasks != tasks) return;
             sky.setReady(true);
         }
-        sky.presence.players().forEach(p -> sky.storage().players().ensureJoined(p).thenRun(() ->
-                sky.plugin.scheduler().runOnEntity(p, () -> sky.presence.arrived(p), null)).exceptionally(sky::log));
+        sky.presence.players().forEach(sky.presence::join);
         new com.aether.sky.api.SkyEvents.Ready(sky).callEvent();
         sky.fireReadyCallbacks();
         sky.plugin.getSLF4JLogger().info("Sky ready: mode={}, worlds={}, islands={}",

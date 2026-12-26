@@ -273,7 +273,7 @@ public final class GrowthPlugin extends AetherPlugin {
                 Island island = sky.island(row.island());
                 if (island == null) continue;
                 boolean locked = sky.locked(island.id(), primaryWorld);
-                String lore = locked ? sky.text(p, "menus.private") : sky.text(p, "menus.public");
+                String lore = sky.text(p, "addons.top-world", sky.text(p, locked ? "menus.private" : "menus.public"));
                 entries.add(sky.views().button(locked ? Material.IRON_INGOT : Material.GOLD_INGOT,
                         rank(p, island), lore, () -> sky.commands().run(p, "visit", island.id().toString())));
             }

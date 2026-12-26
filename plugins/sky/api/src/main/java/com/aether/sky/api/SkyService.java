@@ -76,16 +76,10 @@ public interface SkyService {
     boolean allowed(UUID island, String worldKey, UUID player, String permission);
     /** Cold-cache safe check for an island-wide permission (fails fast if {@code permission} is world-scoped). */
     CompletableFuture<Boolean> allowedAsync(UUID island, UUID player, String permission);
-    /** Cold-cache safe check for a world-scoped or island-wide permission in {@code world}. */
-    CompletableFuture<Boolean> allowedAsync(UUID island, World world, UUID player, String permission);
-    void permission(String key, String parent);
     /** Registers a spatial world-scoped permission under {@code parent}. */
     void worldPermission(String key, String parent);
     void memberPermission(String key, String parent, boolean grantedByDefault);
     int cap(Island island, String key, int fallback);
-    default CompletableFuture<Boolean> visit(Player player, Island island, Location target) {
-        return visit(player, island, target, () -> true);
-    }
     CompletableFuture<Boolean> visit(Player player, Island island, Location target, BooleanSupplier eligible);
     /** Runs an exclusive island operation verifying an island-wide permission (or empty permission for membership). */
     <T> CompletableFuture<T> exclusive(Island expected, UUID actor, String permission, Supplier<CompletableFuture<T>> task);
@@ -98,16 +92,14 @@ public interface SkyService {
     CurrencyId currency();
     String formatMoney(long minor);
     String formatMoney(long minor, @Nullable CurrencyId currency);
-    default String formatPlainMoney(long minor) { return formatMoney(minor); }
-    String formatPlainMoney(long minor, @Nullable CurrencyId currency);
+    String formatPlainMoney(long minor);
     long parseMoney(String input);
-    long parseMoney(String input, @Nullable CurrencyId currency);
     <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor, String reason,
                                    Supplier<CompletableFuture<T>> action);
     <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor,
                                    @Nullable CurrencyId currency, String reason,
-                                   Function<UUID, CompletableFuture<T>> action);
-    default Registration registerReloadable(Reloadable reloadable) { return () -> {}; }
+                                   Function<UUID, CompletableFuture<T>> action, SqlSession.SqlVoidWork arrived);
+    Registration registerReloadable(Reloadable reloadable);
     void notifyPlayer(UUID player, String key, Object... args);
     void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor);
     default void changed(Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor) {
@@ -115,9 +107,9 @@ public interface SkyService {
     }
     default void changed(Island island, SkyEvents.Changed.Kind kind) { changed(null, island, kind, null); }
     /** Registers an optional warp POI marker supplier consumed by map integrations. */
-    default Registration registerMapPoiSource(String id, Supplier<List<MapPoi>> source) { return () -> {}; }
+    Registration registerMapPoiSource(String id, Supplier<List<MapPoi>> source);
     /** Refreshes external web-map POI markers after warp or island visibility changes. */
-    default void refreshMapPois() {}
+    void refreshMapPois();
 
     /** Public point of interest rendered on external web maps without coupling core to addons. */
     @ThreadSafe

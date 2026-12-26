@@ -331,6 +331,7 @@ addons:
   prerequisite: "请先升级 <arg0>"
   buy: "升级 <arg0> 至 <arg1> 级 · 费用 <arg2>"
   rank: "<arg0> · <arg1> 级 · 排名 <arg2>"
+  top-world: "主世界 · <arg0>"
   top: "岛屿成长榜"
   size: "领地扩容"
   members: "成员名额"

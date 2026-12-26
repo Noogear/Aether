@@ -25,41 +25,38 @@ final class SkyAccess {
         return !sky.ready() || r == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : fn.apply(r);
     }
 
-    Island require(Player player, String permission) {
+    IslandData require(Player player, String permission) {
+        if (!sky.ready()) throw new SkyProblem("loading");
         UUID id = player.getUniqueId();
         Island island = sky.member(id);
         if (island == null) throw new SkyProblem("errors.membership");
-        if (permission.isEmpty()) return island;
-        boolean ok = sky.flags.isWorldScoped(permission)
-                ? allowed(island.id(), player.getWorld(), id, permission)
-                : allowed(island.id(), id, permission);
-        if (!ok) throw new SkyProblem("errors.denied", permission);
-        return island;
+        var data = sky.repo.cached(island.id());
+        if (data == null) throw new SkyProblem("loading");
+        return checkMember(data, id, permission, sky.skyWorlds.canonicalKey(player.getWorld()));
     }
 
     CompletableFuture<Island> requireAsync(Player player, String permission) {
         return withRepo(r -> {
             UUID id = player.getUniqueId();
-            Island m = sky.member(id);
-            if (m == null) return CompletableFuture.failedFuture(new SkyProblem("errors.membership"));
-            boolean worldScoped = !permission.isEmpty() && sky.flags.isWorldScoped(permission);
-            String worldKey = worldScoped ? sky.skyWorlds.canonicalKey(player.getWorld()) : null;
-            if (worldScoped && worldKey == null) return CompletableFuture.failedFuture(new SkyProblem("errors.world"));
-            return r.load(m.id()).thenApply(data -> {
-                if (sky.lifecycle.frozen.contains(m.id())) throw new SkyProblem("errors.stale");
-                if (!permission.isEmpty() && !sky.flags.allowed(data, worldKey, id, permission)) {
-                    throw new SkyProblem("errors.denied", permission);
-                }
-                return data.view();
-            });
+            Island island = sky.member(id);
+            if (island == null) return CompletableFuture.failedFuture(new SkyProblem("errors.membership"));
+            String worldKey = sky.skyWorlds.canonicalKey(player.getWorld());
+            return r.load(island.id()).thenApply(data -> checkMember(data, id, permission, worldKey).view());
         });
+    }
+
+    private IslandData checkMember(IslandData data, UUID id, String permission, @Nullable String worldKey) {
+        if (!sky.ready() || sky.lifecycle.frozen.contains(data.id)) throw new SkyProblem("errors.stale");
+        if (!data.members.containsKey(id)) throw new SkyProblem("errors.membership");
+        if (permission.isEmpty()) return data;
+        if (worldKey == null && sky.flags.isWorldScoped(permission)) throw new SkyProblem("errors.world");
+        if (!sky.flags.allowed(data, worldKey, id, permission)) throw new SkyProblem("errors.denied", permission);
+        return data;
     }
 
     boolean locked(UUID id, @Nullable String canonicalWorldKey) {
         if (canonicalWorldKey == null) return false;
         if (!sky.ready()) return true;
-        var data = sky.repo.cached(id);
-        if (data != null) return data.lockedIn(canonicalWorldKey, sky.flags);
         return sky.repo.directory.locked(id, canonicalWorldKey, sky.flags.worldPolicy(canonicalWorldKey).defaultLocked());
     }
 
@@ -87,13 +84,6 @@ final class SkyAccess {
                 !sky.lifecycle.frozen.contains(id) && sky.flags.allowedIsland(data, player, permission)));
     }
 
-    CompletableFuture<Boolean> allowedAsync(UUID id, World world, UUID player, String permission) {
-        String wk = sky.skyWorlds.canonicalKey(world);
-        if (wk == null) return CompletableFuture.completedFuture(false);
-        return withRepo(r -> r.load(id).thenApply(data ->
-                !sky.lifecycle.frozen.contains(id) && sky.flags.allowed(data, wk, player, permission)));
-    }
-
     <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task) {
         UUID id = expected.id();
         return withRepo(r -> r.locked(id, () -> r.load(id).thenCompose(data -> {
@@ -108,11 +98,8 @@ final class SkyAccess {
     ) {
         UUID id = expected.id();
         return withRepo(r -> r.locked(id, () -> r.load(id).thenCompose(data -> {
-            if (!expected.equals(data.view()) || !data.members.containsKey(actor)) throw new SkyProblem("errors.stale");
-            if (!permission.isEmpty() && !sky.flags.allowed(data, worldKey, actor, permission)) {
-                throw new SkyProblem("errors.denied", permission);
-            }
-            return task.apply(data);
+            if (!expected.equals(data.view())) throw new SkyProblem("errors.stale");
+            return task.apply(checkMember(data, actor, permission, worldKey));
         })));
     }
 

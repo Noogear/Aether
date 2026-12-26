@@ -21,9 +21,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -184,7 +183,7 @@ final class EventLoopFanOutBatcherTest {
             agg.writeInt(0x1111).writeInt(0x2222);
             ByteBuf delim = Unpooled.unreleasableBuffer(Unpooled.wrappedBuffer(new byte[]{0x7F})).asReadOnly();
             EncodedPacketFrame bundled = new EncodedPacketFrame(agg, new int[]{0, 4, 8}, delim);
-            Set<Channel> dirtyChannels = new LinkedHashSet<>();
+            var dirtyChannels = new ReferenceOpenHashSet<Object>();
 
             loopA.resetCount();
             loopB.resetCount();
@@ -203,10 +202,10 @@ final class EventLoopFanOutBatcherTest {
                 rec.captured.clear();
             }
 
-            // 2. EventLoopFanOutBatcher.flushAll coalesces 12 dirty channels into 2 EventLoop flush tasks (1 per loop)
+            // 2. EventLoopFanOutBatcher.flushMixed coalesces 12 dirty channels into 2 EventLoop flush tasks (1 per loop)
             loopA.resetCount();
             loopB.resetCount();
-            EventLoopFanOutBatcher.flushAll(dirtyChannels, CHANNEL_OPS);
+            EventLoopFanOutBatcher.flushMixed(dirtyChannels, CHANNEL_OPS);
             loopA.drain();
             loopB.drain();
 

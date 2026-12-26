@@ -85,6 +85,15 @@ public final class YamlLoader {
         }
     }
 
+    /** Reads a bundled YAML resource and closes its stream. */
+    public static YamlSection loadResource(Class<?> owner, String path) {
+        try (var input = owner.getResourceAsStream(path)) {
+            return loadStream(Objects.requireNonNull(input, path));
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed closing YAML resource " + path, ex);
+        }
+    }
+
     public static YamlSection loadStream(InputStream input) {
         Objects.requireNonNull(input, "input");
         try {

@@ -10,7 +10,17 @@ import java.util.Arrays;
 @ThreadSafe
 public final class TriStateBitSet {
     /** Inherit falls through to the next lower priority layer. */
-    public enum Value { INHERIT, ALLOW, DENY }
+    public enum Value {
+        INHERIT, ALLOW, DENY;
+
+        public Value next() {
+            return switch (this) {
+                case INHERIT -> ALLOW;
+                case ALLOW -> DENY;
+                case DENY -> INHERIT;
+            };
+        }
+    }
 
     public static final int NO_PARENT = -1;
     public static final TriStateBitSet EMPTY = new TriStateBitSet(new long[0]);
@@ -56,12 +66,21 @@ public final class TriStateBitSet {
             int id, TriStateBitSet forced, TriStateBitSet member,
             TriStateBitSet role, TriStateBitSet template, TriStateBitSet defaults
     ) {
-        Value value = forced.value(id);
-        if (value != Value.INHERIT) return value;
-        value = member.value(id);
-        if (value == Value.INHERIT) value = role.value(id);
-        if (value == Value.INHERIT) value = template.value(id);
-        return value == Value.INHERIT ? defaults.value(id) : value;
+        return source(id, forced, member, role, template, defaults).value(id);
+    }
+
+    /** Returns the original winning layer, including the default layer if every value is inherited. */
+    @HotPath
+    @ZeroAlloc
+    public static TriStateBitSet source(
+            int id, TriStateBitSet forced, TriStateBitSet member,
+            TriStateBitSet role, TriStateBitSet template, TriStateBitSet defaults
+    ) {
+        if (forced.value(id) != Value.INHERIT) return forced;
+        if (member.value(id) != Value.INHERIT) return member;
+        if (role.value(id) != Value.INHERIT) return role;
+        if (template.value(id) != Value.INHERIT) return template;
+        return defaults;
     }
 
     public byte[] encode() {

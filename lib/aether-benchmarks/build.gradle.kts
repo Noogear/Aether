@@ -13,6 +13,7 @@ dependencies {
     implementation(libs.snakeyaml)
     implementation(libs.netty.buffer)
     implementation(libs.netty.common)
+    implementation(libs.netty.transport)
     implementation(libs.slf4j.api)
     implementation(libs.jmh.core)
     implementation(libs.pathetic)
@@ -43,10 +44,21 @@ val runJmhBenchmarks by tasks.registering(JavaExec::class) {
     )
 }
 
+// Whole event-loop delivery includes queued tasks and synchronization outside the hot-path budgets.
+val compareEventLoopFanOut by tasks.registering(JavaExec::class) {
+    group = "benchmark"
+    description = "Measures per-viewer and grouped delivery with real Netty event loops."
+    dependsOn(tasks.named("classes"), ":lib:aether-engine:paperweightUserdevSetup")
+    mustRunAfter(runJmhBenchmarks)
+    mainClass.set("org.openjdk.jmh.Main")
+    classpath = runJmhBenchmarks.get().classpath
+    args("com.aether.engine.protocol.EventLoopFanOutComparison", "-prof", "gc", "-foe", "true")
+}
+
 tasks.register<Exec>("verifyJmhBudgets") {
     group = "benchmark"
     description = "Runs JMH benchmarks and enforces BENCH-01/02/03 budgets via check-jmh-budget.mjs."
-    dependsOn(runJmhBenchmarks)
+    dependsOn(runJmhBenchmarks, compareEventLoopFanOut)
     val workspaceRoot = rootProject.projectDir.parentFile
     workingDir = workspaceRoot
     commandLine(

@@ -2,6 +2,7 @@ package com.aether.sky.app.policy;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlInheritance;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
@@ -171,38 +172,25 @@ public record PermissionPolicyConfig(
         worlds = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(worlds, "worlds")));
     }
 
-    /** Creates the built-in default policy matching standard Sky roles, rules, and visitor presets. */
-    public static PermissionPolicyConfig defaults() {
-        Map<String, InitialRoleSpec> roles = new LinkedHashMap<>();
-        roles.put("coop", new InitialRoleSpec("coop", 10,
-                List.of("build", "interact", "entities", "items", "travel"),
-                List.of("spawner", "beacon", "hopper", "sethome", "fly")));
-        roles.put("member", new InitialRoleSpec("member", 100,
-                List.of("build", "interact", "entities", "items", "travel", "sethome"),
-                List.of("spawner", "beacon", "hopper")));
-        roles.put("manager", new InitialRoleSpec("manager", 500,
-                List.of("build", "interact", "entities", "items", "travel", "sethome", "team", "settings"),
-                List.of("spawner", "beacon", "hopper")));
-        Map<String, PresetSpec> presets = defaultPresets();
-        TemplateSeed seed = new TemplateSeed(roles,
-                List.of("pistons", "fluid", "spawn", "visitor_safe", "visitor_keep"), "private", presets);
-        return new PermissionPolicyConfig(Map.of(), new WorldPolicySpec("global", Map.of(), Overrides.EMPTY, seed), Map.of());
+    private static final PermissionPolicyConfig DEFAULTS = loadDefaults();
+
+    private static PermissionPolicyConfig loadDefaults() {
+        var empty = new TemplateSeed(Map.of(), List.of(), "", Map.of());
+        var base = new WorldPolicySpec("global", Map.of(), Overrides.EMPTY, empty);
+        var diag = new ConfigDiagnostics();
+        var policy = parse(YamlLoader.loadResource(PermissionPolicyConfig.class, "/permissions.yml"), diag, base);
+        diag.throwIfErrors("permissions.yml");
+        return Objects.requireNonNull(policy);
     }
 
-    private static Map<String, PresetSpec> defaultPresets() {
-        Map<String, PresetSpec> presets = new LinkedHashMap<>();
-        presets.put("private", new PresetSpec("private", Material.IRON_DOOR, true, List.of(), List.of(), Map.of(), Map.of()));
-        presets.put("tour", new PresetSpec("tour", Material.OAK_DOOR, false, List.of("door", "button"), List.of(), Map.of(), Map.of()));
-        presets.put("market", new PresetSpec("market", Material.EMERALD, false,
-                List.of("door", "button", "trade", "sign"), List.of(), Map.of(), Map.of()));
-        presets.put("friends", new PresetSpec("friends", Material.BRICKS, false,
-                List.of("place", "break", "door", "button", "items", "custom", "furniture"), List.of(), Map.of(), Map.of()));
-        return presets;
-    }
+    public static PermissionPolicyConfig defaults() { return DEFAULTS; }
 
     /** Parses and resolves template inheritance for a {@code permissions.yml} root section. */
     public static @Nullable PermissionPolicyConfig parse(YamlSection root, ConfigDiagnostics diag) {
-        PermissionPolicyConfig base = defaults();
+        return parse(root, diag, DEFAULTS.global());
+    }
+
+    private static @Nullable PermissionPolicyConfig parse(YamlSection root, ConfigDiagnostics diag, WorldPolicySpec base) {
         Map<String, CustomFlagSpec> customFlags = parseCustomFlags(root.section("custom-flags"), diag);
         Map<String, YamlSection> inheritable = new LinkedHashMap<>();
         YamlSection globalSec = root.section("global");
@@ -221,7 +209,7 @@ public record PermissionPolicyConfig(
         }
         Map<String, YamlSection> resolved = YamlInheritance.resolve(inheritable, diag);
         if (diag.hasErrors()) return null;
-        WorldPolicySpec global = decodeWorld("global", resolved.getOrDefault("global", globalSec), base.global(), diag);
+        WorldPolicySpec global = decodeWorld("global", resolved.getOrDefault("global", globalSec), base, diag);
         if (global == null) return null;
         Map<String, WorldPolicySpec> worlds = new LinkedHashMap<>();
         for (var entry : resolved.entrySet()) {

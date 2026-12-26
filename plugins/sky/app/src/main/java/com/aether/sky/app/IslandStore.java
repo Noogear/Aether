@@ -197,25 +197,29 @@ final class IslandStore {
     private void sync(SqlSession s, IslandData old, IslandData d) {
         String id = d.id.toString();
         diffBatch(s, id, t.roles, "role_id", old.roles, d.roles,
-                "INSERT INTO " + t.roles + "(island_id,role_id,priority,override_bits) VALUES(?,?,?,?)",
-                (p, e) -> p.setString(1, id).setString(2, e.getKey()).setInt(3, e.getValue().priority())
-                        .setBytes(4, e.getValue().bits().encode()));
+                "INSERT INTO " + t.roles + "(priority,override_bits,island_id,role_id) VALUES(?,?,?,?)",
+                "UPDATE " + t.roles + " SET priority=?,override_bits=? WHERE island_id=? AND role_id=?",
+                (p, e) -> p.setInt(1, e.getValue().priority()).setBytes(2, e.getValue().bits().encode())
+                        .setString(3, id).setString(4, e.getKey()));
         if (old.status.locksMembers() != d.status.locksMembers()) {
             String lock = d.status.locksMembers() ? "player_uuid" : "NULL";
             s.update("UPDATE " + t.members + " SET active_member_lock=" + lock + " WHERE island_id=?", p -> p.setString(1, id));
         }
         diffBatch(s, id, t.members, "player_uuid", old.members, d.members,
-                "INSERT INTO " + t.members + "(island_id,player_uuid,active_member_lock,role_id,override_bits) VALUES(?,?,?,?,?)",
-                (p, e) -> p.setString(1, id).setString(2, e.getKey().toString())
-                        .setString(3, d.status.locksMembers() ? e.getKey().toString() : null)
-                        .setString(4, e.getValue().role()).setBytes(5, e.getValue().bits().encode()));
+                "INSERT INTO " + t.members + "(active_member_lock,role_id,override_bits,island_id,player_uuid) VALUES(?,?,?,?,?)",
+                "UPDATE " + t.members + " SET active_member_lock=?,role_id=?,override_bits=? WHERE island_id=? AND player_uuid=?",
+                (p, e) -> p.setString(1, d.status.locksMembers() ? e.getKey().toString() : null)
+                        .setString(2, e.getValue().role()).setBytes(3, e.getValue().bits().encode())
+                        .setString(4, id).setString(5, e.getKey().toString()));
         diffBatch(s, id, t.coops, "player_uuid", old.coops, d.coops,
-                "INSERT INTO " + t.coops + "(island_id,player_uuid,expires_at,until_logout,role_id) VALUES(?,?,?,?,?)",
-                (p, e) -> p.setString(1, id).setString(2, e.getKey().toString()).setLong(3, e.getValue().expires())
-                        .setInt(4, e.getValue().logout() ? 1 : 0).setString(5, e.getValue().role()));
+                "INSERT INTO " + t.coops + "(expires_at,until_logout,role_id,island_id,player_uuid) VALUES(?,?,?,?,?)",
+                "UPDATE " + t.coops + " SET expires_at=?,until_logout=?,role_id=? WHERE island_id=? AND player_uuid=?",
+                (p, e) -> p.setLong(1, e.getValue().expires()).setInt(2, e.getValue().logout() ? 1 : 0)
+                        .setString(3, e.getValue().role()).setString(4, id).setString(5, e.getKey().toString()));
         diffBatch(s, id, t.meta, "meta_key", old.meta, d.meta,
-                "INSERT INTO " + t.meta + "(island_id,meta_key,meta_value) VALUES(?,?,?)",
-                (p, e) -> p.setString(1, id).setString(2, e.getKey()).setString(3, e.getValue()));
+                "INSERT INTO " + t.meta + "(meta_value,island_id,meta_key) VALUES(?,?,?)",
+                "UPDATE " + t.meta + " SET meta_value=? WHERE island_id=? AND meta_key=?",
+                (p, e) -> p.setString(1, e.getValue()).setString(2, id).setString(3, e.getKey()));
         syncBans(s, id, old.bans, d.bans);
         IslandWorldStore.sync(s, t, old, d);
     }
@@ -237,20 +241,24 @@ final class IslandStore {
 
     private static <K, V> void diffBatch(
             SqlSession s, String id, String table, String column, Map<K, V> old, Map<K, V> next,
-            String insertSql, SqlSession.BatchBinder<Map.Entry<K, V>> binder
+            String insertSql, String updateSql, SqlSession.BatchBinder<Map.Entry<K, V>> binder
     ) {
         List<K> deletes = new ArrayList<>();
         old.forEach((key, value) -> {
-            if (!Objects.equals(next.get(key), value)) deletes.add(key);
+            if (!next.containsKey(key)) deletes.add(key);
         });
         if (!deletes.isEmpty()) {
             s.batch("DELETE FROM " + table + " WHERE island_id=? AND " + column + "=?", deletes,
                     (p, key) -> p.setString(1, id).setString(2, key.toString()));
         }
         List<Map.Entry<K, V>> inserts = new ArrayList<>();
-        next.forEach((key, value) -> {
-            if (!Objects.equals(old.get(key), value)) inserts.add(Map.entry(key, value));
-        });
+        List<Map.Entry<K, V>> updates = new ArrayList<>();
+        for (var entry : next.entrySet()) {
+            V prior = old.get(entry.getKey());
+            if (prior == null) inserts.add(entry);
+            else if (!Objects.equals(prior, entry.getValue())) updates.add(entry);
+        }
+        if (!updates.isEmpty()) s.batch(updateSql, updates, binder);
         if (!inserts.isEmpty()) s.batch(insertSql, inserts, binder);
     }
 

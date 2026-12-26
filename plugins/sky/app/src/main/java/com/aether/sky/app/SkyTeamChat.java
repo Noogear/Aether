@@ -9,14 +9,10 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 
-import java.util.HashSet;
-import java.util.Set;
-import java.util.UUID;
 
 /** Manages per-island team chat channels and admin spy mode over {@link SessionRegistry}. */
 final class SkyTeamChat implements Listener {
@@ -62,22 +58,27 @@ final class SkyTeamChat implements Listener {
     private void send(Player player, Component message) {
         Island island = sky.member(player.getUniqueId());
         if (island == null) return;
-        Set<UUID> recipients = new HashSet<>(sky.members(island.id()));
-        for (AetherSession s : sessions.onlineSnapshot()) {
-            TeamFlags f = s.get(flagsKey);
-            if (f == null || !f.spying) continue;
-            Player observer = s.bukkitPlayer();
-            if (observer != null && permissions.hasPermission(observer, "aethersky.spy")
-                    && permissions.hasPermission(observer, "aethersky.admin")) {
-                recipients.add(s.playerId());
-            }
-        }
-        for (UUID id : recipients) {
-            Player receiver = Bukkit.getPlayer(id);
+        var members = sky.members(island.id());
+        String sender = player.getName();
+        for (AetherSession session : sessions.onlineSnapshot()) {
+            Player receiver = session.bukkitPlayer();
             if (receiver == null) continue;
-            String label = sky.text(receiver, "team");
-            receiver.sendMessage(sky.message(receiver, "chat", label, island.name(), player.getName()).append(message));
+            boolean member = members.contains(session.playerId());
+            TeamFlags flags = session.get(flagsKey);
+            if (!member && (flags == null || !flags.spying)) continue;
+            sky.plugin.scheduler().runOnEntity(receiver, () -> {
+                if (sessions.find(session.playerId()) != session) return;
+                if (!island.sameIsland(sky.member(session.playerId())) && !canSpy(receiver, session)) return;
+                String label = sky.text(receiver, "team");
+                receiver.sendMessage(sky.message(receiver, "chat", label, island.name(), sender).append(message));
+            }, null);
         }
+    }
+
+    private boolean canSpy(Player receiver, AetherSession session) {
+        TeamFlags flags = session.get(flagsKey);
+        return flags != null && flags.spying && permissions.hasPermission(receiver, "aethersky.spy")
+                && permissions.hasPermission(receiver, "aethersky.admin");
     }
 
     @EventHandler(ignoreCancelled = true)

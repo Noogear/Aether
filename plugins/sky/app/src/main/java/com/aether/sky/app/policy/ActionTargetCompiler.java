@@ -44,25 +44,24 @@ final class ActionTargetCompiler {
         FlagPair[] placeTable = filled(matCount, vd.placeBlock());
         @Nullable FlagPair[] interactTable = new FlagPair[matCount];
         FlagPair[] physicalTable = filled(matCount, vd.physical());
-        @Nullable String[] physicalRuleTable = new String[matCount];
         @Nullable FlagPair[] useItemTable = new FlagPair[matCount];
         @Nullable FlagPair[] containerBlockTable = new FlagPair[matCount];
 
-        CustomMatcher breakCustom = compileMaterialSlot(ActionSlot.BREAK, config.rulesFor(ActionSlot.BREAK), allMaterials, true, breakTable, null, diag);
-        CustomMatcher placeCustom = compileMaterialSlot(ActionSlot.PLACE, config.rulesFor(ActionSlot.PLACE), allMaterials, true, placeTable, null, diag);
-        CustomMatcher interactCustom = compileMaterialSlot(ActionSlot.INTERACT_BLOCK, config.rulesFor(ActionSlot.INTERACT_BLOCK), allMaterials, true, interactTable, null, diag);
-        CustomMatcher physicalCustom = compileMaterialSlot(ActionSlot.PHYSICAL, config.rulesFor(ActionSlot.PHYSICAL), allMaterials, true, physicalTable, physicalRuleTable, diag);
-        CustomMatcher useItemCustom = compileMaterialSlot(ActionSlot.USE_ITEM, config.rulesFor(ActionSlot.USE_ITEM), allMaterials, false, useItemTable, null, diag);
+        CustomMatcher breakCustom = compileMaterialSlot(ActionSlot.BREAK, config.rulesFor(ActionSlot.BREAK), allMaterials, breakTable, diag);
+        CustomMatcher placeCustom = compileMaterialSlot(ActionSlot.PLACE, config.rulesFor(ActionSlot.PLACE), allMaterials, placeTable, diag);
+        CustomMatcher interactCustom = compileMaterialSlot(ActionSlot.INTERACT_BLOCK, config.rulesFor(ActionSlot.INTERACT_BLOCK), allMaterials, interactTable, diag);
+        CustomMatcher physicalCustom = compileMaterialSlot(ActionSlot.PHYSICAL, config.rulesFor(ActionSlot.PHYSICAL), allMaterials, physicalTable, diag);
+        CustomMatcher useItemCustom = compileMaterialSlot(ActionSlot.USE_ITEM, config.rulesFor(ActionSlot.USE_ITEM), allMaterials, useItemTable, diag);
 
         EntityTables entityTables = compileEntities(config, vd, allMaterials, containerBlockTable, diag);
         return new ActionTargetClassifier(
                 defs,
-                new MaterialTables(breakTable, placeTable, interactTable, physicalTable, physicalRuleTable, useItemTable, containerBlockTable),
+                new MaterialTables(breakTable, placeTable, interactTable, physicalTable, useItemTable, containerBlockTable),
                 entityTables,
                 new CustomTables(breakCustom, placeCustom, interactCustom, physicalCustom, useItemCustom));
     }
 
-    static void validatePermissions(ProtectionRuleConfig config, Predicate<String> knownFlag) {
+    static void validatePermissions(ProtectionRuleConfig config, Predicate<String> knownFlag, Predicate<String> knownRule) {
         Defaults defs = config.defaults();
         checkPair(defs.vanilla().breakBlock(), knownFlag);
         checkPair(defs.vanilla().placeBlock(), knownFlag);
@@ -80,8 +79,8 @@ final class ActionTargetCompiler {
         for (ActionSlot slot : ActionSlot.values()) {
             for (TargetRule rule : config.rulesFor(slot)) {
                 checkPair(rule.permission(), knownFlag);
-                if (rule.rule() != null && !knownFlag.test(rule.rule())) {
-                    throw new IllegalArgumentException("Unknown rule key in protection config: " + rule.rule());
+                if (rule.permission().rule() != null && !knownRule.test(rule.permission().rule())) {
+                    throw new IllegalArgumentException("Unknown rule key in protection config: " + rule.permission().rule());
                 }
             }
         }
@@ -103,8 +102,8 @@ final class ActionTargetCompiler {
     }
 
     private static CustomMatcher compileMaterialSlot(
-            ActionSlot slot, List<TargetRule> rules, Material[] all, boolean blockOnly,
-            @Nullable FlagPair[] table, @Nullable String @Nullable [] ruleTable, @Nullable ConfigDiagnostics diag
+            ActionSlot slot, List<TargetRule> rules, Material[] all,
+            @Nullable FlagPair[] table, @Nullable ConfigDiagnostics diag
     ) {
         if (rules.isEmpty()) return CustomMatcher.EMPTY;
         boolean[] claimed = new boolean[all.length];
@@ -112,7 +111,7 @@ final class ActionTargetCompiler {
         List<PrefixRule> prefixes = new ArrayList<>();
         for (TargetRule rule : rules) {
             for (String raw : rule.targets()) {
-                compileMaterialToken(slot, raw.strip(), all, blockOnly, rule, table, ruleTable, claimed, exact, prefixes, diag);
+                compileMaterialToken(slot, raw.strip(), all, slot.isBlockTarget(), rule, table, claimed, exact, prefixes, diag);
             }
         }
         return exact.isEmpty() && prefixes.isEmpty()
@@ -122,7 +121,7 @@ final class ActionTargetCompiler {
 
     private static void compileMaterialToken(
             ActionSlot slot, String token, Material[] all, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, @Nullable String @Nullable [] ruleTable, boolean[] claimed,
+            @Nullable FlagPair[] table, boolean[] claimed,
             Map<String, FlagPair> exact, List<PrefixRule> prefixes, @Nullable ConfigDiagnostics diag
     ) {
         if (token.isEmpty()) return;
@@ -135,11 +134,11 @@ final class ActionTargetCompiler {
         } else if (lower.startsWith("block:") || lower.startsWith("item:") || lower.startsWith("furniture:")) {
             report(diag, slot, "Incompatible custom target prefix '" + token + "' in slot '" + slot.yamlKey() + "'");
         } else if (lower.startsWith("#")) {
-            applyTag(slot, lower.substring(1), blockOnly, rule, table, ruleTable, claimed, diag);
+            applyTag(slot, lower.substring(1), blockOnly, rule, table, claimed, diag);
         } else if (token.indexOf('*') >= 0) {
-            applyWildcard(slot, token.toUpperCase(Locale.ROOT), all, blockOnly, rule, table, ruleTable, claimed, diag);
+            applyWildcard(slot, token.toUpperCase(Locale.ROOT), all, blockOnly, rule, table, claimed, diag);
         } else {
-            applyExactMaterial(slot, token, blockOnly, rule, table, ruleTable, claimed, diag);
+            applyExactMaterial(slot, token, blockOnly, rule, table, claimed, diag);
         }
     }
 
@@ -159,13 +158,16 @@ final class ActionTargetCompiler {
             }
             prefixes.add(new PrefixRule(id.substring(0, star), permission));
         } else {
+            for (PrefixRule earlier : prefixes) {
+                if (id.startsWith(earlier.prefix())) return;
+            }
             exact.putIfAbsent(id, permission);
         }
     }
 
     private static void applyTag(
             ActionSlot slot, String rawKey, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, @Nullable String @Nullable [] ruleTable, boolean[] claimed,
+            @Nullable FlagPair[] table, boolean[] claimed,
             @Nullable ConfigDiagnostics diag
     ) {
         NamespacedKey key = NamespacedKey.fromString(rawKey);
@@ -180,19 +182,19 @@ final class ActionTargetCompiler {
             report(diag, slot, "Unknown " + registry + " tag '#" + rawKey + "'");
             return;
         }
-        for (Material m : tag.getValues()) claimMaterial(m, rule, table, ruleTable, claimed);
+        for (Material m : tag.getValues()) claimMaterial(m, rule, table, claimed);
     }
 
     private static void applyWildcard(
             ActionSlot slot, String pattern, Material[] all, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, @Nullable String @Nullable [] ruleTable, boolean[] claimed,
+            @Nullable FlagPair[] table, boolean[] claimed,
             @Nullable ConfigDiagnostics diag
     ) {
         boolean matched = false;
         for (Material m : all) {
             if (!matchesSlotKind(m, blockOnly)) continue;
             if (matchesGlob(m.name(), pattern)) {
-                claimMaterial(m, rule, table, ruleTable, claimed);
+                claimMaterial(m, rule, table, claimed);
                 matched = true;
             }
         }
@@ -201,7 +203,7 @@ final class ActionTargetCompiler {
 
     private static void applyExactMaterial(
             ActionSlot slot, String token, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, @Nullable String @Nullable [] ruleTable, boolean[] claimed,
+            @Nullable FlagPair[] table, boolean[] claimed,
             @Nullable ConfigDiagnostics diag
     ) {
         Material m = Material.matchMaterial(token);
@@ -209,7 +211,7 @@ final class ActionTargetCompiler {
             report(diag, slot, "Unknown material target '" + token + "' in slot '" + slot.yamlKey() + "'");
             return;
         }
-        claimMaterial(m, rule, table, ruleTable, claimed);
+        claimMaterial(m, rule, table, claimed);
     }
 
     private static boolean matchesSlotKind(Material m, boolean blockOnly) {
@@ -220,13 +222,12 @@ final class ActionTargetCompiler {
 
     private static void claimMaterial(
             Material m, TargetRule rule, @Nullable FlagPair[] table,
-            @Nullable String @Nullable [] ruleTable, boolean[] claimed
+            boolean[] claimed
     ) {
         int ord = m.ordinal();
         if (claimed[ord]) return;
         claimed[ord] = true;
         table[ord] = rule.permission();
-        if (ruleTable != null) ruleTable[ord] = rule.rule();
     }
 
     /** Matches arbitrary {@code *} wildcards in linear time without regex allocation. */
@@ -325,9 +326,9 @@ final class ActionTargetCompiler {
                         villagerSet = true;
                     }
                 } else if (token.startsWith("#")) {
-                    applyTag(ActionSlot.OPEN_CONTAINER, token.substring(1).toLowerCase(Locale.ROOT), true, rule, containerBlocks, null, claimed, diag);
+                    applyTag(ActionSlot.OPEN_CONTAINER, token.substring(1).toLowerCase(Locale.ROOT), true, rule, containerBlocks, claimed, diag);
                 } else if (token.indexOf('*') >= 0) {
-                    applyWildcard(ActionSlot.OPEN_CONTAINER, token.toUpperCase(Locale.ROOT), allMaterials, true, rule, containerBlocks, null, claimed, diag);
+                    applyWildcard(ActionSlot.OPEN_CONTAINER, token.toUpperCase(Locale.ROOT), allMaterials, true, rule, containerBlocks, claimed, diag);
                 } else if (!tryClaimEntityOrMaterial(token, rule, entityIndex, containerEntities, containerBlocks, claimed)) {
                     report(diag, ActionSlot.OPEN_CONTAINER, "Unknown container target '" + token + "'");
                 }
@@ -347,7 +348,7 @@ final class ActionTargetCompiler {
         }
         Material mat = Material.matchMaterial(token);
         if (mat != null && matchesSlotKind(mat, true)) {
-            claimMaterial(mat, rule, blockTable, null, claimed);
+            claimMaterial(mat, rule, blockTable, claimed);
             return true;
         }
         return false;

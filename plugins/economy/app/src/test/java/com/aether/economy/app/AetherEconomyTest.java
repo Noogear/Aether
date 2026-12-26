@@ -7,6 +7,7 @@ import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SqlDialect;
 import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencySpec;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherEconomyTest {
@@ -101,9 +103,9 @@ final class AetherEconomyTest {
                 new LedgerTransfer.Leg(wallet, coins, 50, true, 100000),
                 new LedgerTransfer.Leg(wallet, dust, 7, true, 100000),
                 new LedgerTransfer.Leg(AccountId.system("project=x;y|z"), coins, -50, false, Long.MAX_VALUE)), "mixed");
-        try (var io = new BackgroundIoExecutor("receipts", 2);
+        try (var sessions = SessionRegistry.forStandalone(); var io = new BackgroundIoExecutor("receipts", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("eco.db"), "eco"), io)) {
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             for (boolean restart : List.of(false, true)) {
                 try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
                     var adjustment = ledger.setBalance(zero, "test", user, wallet, coins, 10000, "noop");
@@ -115,10 +117,11 @@ final class AetherEconomyTest {
                     assertEquals(10050L, ledger.balanceMinor(wallet, coins));
                     assertEquals(10050L, receipt.postBalances().get(new TransferResult.BalanceKey(wallet, coins)));
                     if (!restart) {
-                        ledger.recordPlayerName(user, "OldName");
-                        ledger.flushPending();
+                        ledger.attach(sessions.attachSynthetic(user, null), "OldName", Runnable::run);
+                        ledger.flush().join();
                         assertEquals(user, ledger.findPlayerByName("oldname"));
-                        ledger.recordPlayerName(user, "NewName");
+                        sessions.detachPlayer(user);
+                        ledger.attach(sessions.attachSynthetic(user, null), "NewName", Runnable::run);
                     }
                     assertNull(ledger.findPlayerByName("OldName"));
                     assertEquals(user, ledger.findPlayerByName("newname"));
@@ -148,14 +151,15 @@ final class AetherEconomyTest {
 
         assertEquals("aether:coins", CurrencyId.COINS.key().asString());
 
-        try (BackgroundIoExecutor io = new BackgroundIoExecutor("eco-test-io", 8);
+        try (var sessions = SessionRegistry.forStandalone();
+             BackgroundIoExecutor io = new BackgroundIoExecutor("eco-test-io", 8);
              DatabasePool pool = new DatabasePool(DatabaseConfig.sqlite(dbFile, "eco-test"), io)) {
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             try (MemoryBackedLedger ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> {
                 throw new AssertionError(ex);
             })) {
-                ledger.onPlayerJoin(alice, "Alice");
-                ledger.onPlayerJoin(bob, "Bob");
+                ledger.attach(sessions.attachSynthetic(alice, null), "Alice", Runnable::run);
+                ledger.attach(sessions.attachSynthetic(bob, null), "Bob", Runnable::run);
                 assertEquals(alice, ledger.findPlayerByName("alice"));
 
                 // Default starting balance = 100.00 (10_000 minor)
@@ -184,25 +188,27 @@ final class AetherEconomyTest {
                 // Toggle pay blocked + flush pending writes before querying cached reports
                 assertTrue(ledger.togglePayBlocked(bob, "Bob"));
                 assertTrue(ledger.isPayBlocked(bob));
-                ledger.onPlayerQuit(bob);
-                ledger.flushPending();
+                ledger.release(sessions.require(bob));
+                ledger.flush().join();
 
                 // Async leaderboard, history, and total supply
-                List<EconomyReportService.BalanceRow> top = ledger.leaderboard(CurrencyId.COINS, 1, 10).get(5, TimeUnit.SECONDS);
+                assertThrows(IllegalArgumentException.class, () -> ledger.reports().leaderboard(CurrencyId.COINS, 0, 10));
+                assertThrows(IllegalArgumentException.class, () -> ledger.reports().playerHistory(alice, 1, 51));
+                List<EconomyReportService.BalanceRow> top = ledger.reports().leaderboard(CurrencyId.COINS, 1, 10).get(5, TimeUnit.SECONDS);
                 assertEquals(2, top.size());
                 assertEquals(bob, top.get(0).playerId());
                 assertEquals("Bob", top.get(0).playerName());
                 assertEquals(14_950L, top.get(0).balanceMinor());
 
-                List<EconomyReportService.LedgerRecord> history = ledger.playerHistory(alice, 1, 10).get(5, TimeUnit.SECONDS);
+                List<EconomyReportService.LedgerRecord> history = ledger.reports().playerHistory(alice, 1, 10).get(5, TimeUnit.SECONDS);
                 assertEquals(1, history.size());
                 assertEquals(-5_000L, history.get(0).deltaMinor());
-                assertEquals(history, ledger.accountHistory(aliceAcc, 1, 10).get(5, TimeUnit.SECONDS));
+                assertEquals(history, ledger.reports().accountHistory(aliceAcc, 1, 10).get(5, TimeUnit.SECONDS));
                 assertEquals(0L, ledger.balanceMinor(AccountId.island(alice), CurrencyId.COINS));
-                assertTrue(ledger.accountHistory(AccountId.island(alice), 1, 10).get(5, TimeUnit.SECONDS).isEmpty());
-                assertTrue(ledger.accountHistory(aliceAcc, Integer.MAX_VALUE, 50).get(5, TimeUnit.SECONDS).isEmpty());
+                assertTrue(ledger.reports().accountHistory(AccountId.island(alice), 1, 10).get(5, TimeUnit.SECONDS).isEmpty());
+                assertTrue(ledger.reports().accountHistory(aliceAcc, Integer.MAX_VALUE, 50).get(5, TimeUnit.SECONDS).isEmpty());
 
-                long supply = ledger.totalSupply(CurrencyId.COINS).get(5, TimeUnit.SECONDS);
+                long supply = ledger.reports().totalSupply(CurrencyId.COINS).get(5, TimeUnit.SECONDS);
                 assertEquals(19_950L, supply);
             }
             // Daily island settlement IDs can be replayed after a long shutdown.
@@ -246,43 +252,150 @@ final class AetherEconomyTest {
         Path dbFile = tempDir.resolve("reconnect.db");
         UUID player = UUID.randomUUID();
         AccountId account = AccountId.player(player);
-        try (BackgroundIoExecutor io = new BackgroundIoExecutor("eco-reconn-io", 4);
+        try (var registry = SessionRegistry.forStandalone();
+             BackgroundIoExecutor io = new BackgroundIoExecutor("eco-reconn-io", 4);
              DatabasePool pool = new DatabasePool(DatabaseConfig.sqlite(dbFile, "eco-reconn"), io)) {
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             try (MemoryBackedLedger ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> {
                 throw new AssertionError(ex);
             })) {
+                var session = registry.attachSynthetic(player, null);
                 var queued = new java.util.ArrayDeque<Runnable>();
-                ledger.attachIfAbsent(player, "Charlie", queued::add);
-                ledger.attachIfAbsent(player, "Charlie", queued::add);
+                ledger.attach(session, "Charlie", queued::add);
+                ledger.attach(session, "Charlie", queued::add);
                 assertEquals(1, queued.size());
-                ledger.onPlayerQuit(player);
+                ledger.release(session);
                 queued.remove().run();
-                assertFalse(ledger.isOnlineLoaded(player));
-                org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> ledger.attachIfAbsent(player, "Charlie", task -> {
+                assertNull(ledger.findPlayerByName("Charlie"));
+                assertThrows(IllegalStateException.class, () -> ledger.attach(session, "Charlie", task -> {
                     throw new IllegalStateException("closed");
                 }));
-                assertFalse(ledger.isOnlineLoaded(player));
-                ledger.onPlayerJoin(player, "Charlie");
-                assertTrue(ledger.isOnlineLoaded(player));
+                assertNull(ledger.findPlayerByName("Charlie"));
+                ledger.attach(session, "Charlie", Runnable::run);
+                assertEquals(player, ledger.findPlayerByName("Charlie"));
                 CountDownLatch start = new CountDownLatch(1);
                 var t1 = io.run(() -> {
                     awaitLatch(start);
-                    for (int i = 0; i < 25; i++) ledger.onPlayerQuit(player);
+                    for (int i = 0; i < 25; i++) ledger.release(session);
                 });
                 var t2 = io.run(() -> {
                     awaitLatch(start);
-                    for (int i = 0; i < 25; i++) ledger.onPlayerJoin(player, "Charlie");
+                    for (int i = 0; i < 25; i++) ledger.attach(session, "Charlie", Runnable::run);
                 });
                 start.countDown();
                 t1.get(5, TimeUnit.SECONDS);
                 t2.get(5, TimeUnit.SECONDS);
                 // Final deterministic join after rapid reconnect storm restores clean online balance
-                ledger.onPlayerJoin(player, "Charlie");
-                assertTrue(ledger.isOnlineLoaded(player));
+                ledger.attach(session, "Charlie", Runnable::run);
+                assertEquals(player, ledger.findPlayerByName("Charlie"));
                 assertEquals(10_000L, ledger.balanceMinor(account, CurrencyId.COINS));
-                ledger.onPlayerQuit(player);
-                assertFalse(ledger.isOnlineLoaded(player));
+                ledger.release(session);
+                assertEquals(player, ledger.findPlayerByName("Charlie"));
+            }
+        }
+    }
+
+    @Test
+    void replacedJoinCannotWriteNameAndStripeContentionCannotDiscardBalances(@TempDir Path dir) throws Exception {
+        var config = EconomyConfig.codec(dir).decodeOrThrow(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")));
+        var pause = new java.util.concurrent.atomic.AtomicBoolean();
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        UUID player = UUID.randomUUID();
+        var account = AccountId.player(player);
+        var stripes = new AccountStripes();
+        var other = AccountId.player(UUID.randomUUID());
+        while (other.equals(account) || stripes.stripeOf(account) != stripes.stripeOf(other)) {
+            other = AccountId.player(UUID.randomUUID());
+        }
+        try (var registry = SessionRegistry.forStandalone(); var io = new BackgroundIoExecutor("replaced", 4);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("replaced.db"), "eco"), io)) {
+            EconomySchema.initialize(pool);
+            try (var ledger = new MemoryBackedLedger(() -> {
+                if (pause.compareAndSet(true, false)) {
+                    entered.countDown();
+                    awaitLatch(resume);
+                }
+                return config.currencies();
+            }, pool, io, e -> { throw new AssertionError(e); })) {
+                var old = registry.attachSynthetic(player, null);
+                pause.set(true);
+                var loading = io.run(() -> ledger.attach(old, "OldUser", Runnable::run));
+                var queued = new java.util.ArrayDeque<Runnable>();
+                try {
+                    assertTrue(entered.await(3, TimeUnit.SECONDS));
+                    assertInstanceOf(TransferResult.Committed.class, ledger.setBalance(UUID.randomUUID(), "test",
+                            null, other, CurrencyId.COINS, 30, "same stripe"));
+                    registry.detachPlayer(player);
+                    ledger.attach(registry.attachSynthetic(player, null), "NewUser", queued::add);
+                    ledger.release(old);
+                } finally {
+                    resume.countDown();
+                }
+                loading.get(5, TimeUnit.SECONDS);
+                assertNull(ledger.findPlayerByName("OldUser"));
+                assertEquals(10_000L, ledger.balanceIfReady(account, CurrencyId.COINS));
+                queued.remove().run();
+                ledger.flush().join();
+                assertEquals(player, ledger.findPlayerByName("NewUser"));
+                assertNull(ledger.findPlayerByName("OldUser"));
+            }
+        }
+    }
+
+    @Test
+    void singleWorkerClaimsQueuedColdReadAndDoesNotReloadIt(@TempDir Path dir) throws Exception {
+        var config = EconomyConfig.codec(dir).decodeOrThrow(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var account = AccountId.player(UUID.randomUUID());
+        try (var io = new BackgroundIoExecutor("cold-single", 1);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("single.db"), "eco"), io)) {
+            EconomySchema.initialize(pool);
+            try (var ledger = new MemoryBackedLedger(() -> {
+                calls.incrementAndGet();
+                return config.currencies();
+            }, pool, io, e -> { throw new AssertionError(e); })) {
+                calls.set(0);
+                io.run(() -> {
+                    assertNull(ledger.balanceIfReady(account, CurrencyId.COINS));
+                    assertNull(ledger.balanceIfReady(account, CurrencyId.COINS));
+                    assertEquals(10_000L, ledger.balanceMinor(account, CurrencyId.COINS));
+                    assertEquals(10_000L, ledger.balanceIfReady(account, CurrencyId.COINS));
+                }).get(5, TimeUnit.SECONDS);
+                io.run(() -> {}).get(5, TimeUnit.SECONDS);
+                assertEquals(2, calls.get());
+            }
+        }
+    }
+
+    @Test
+    void concurrentColdReadsShareOneAccountLoad(@TempDir Path dir) throws Exception {
+        var config = EconomyConfig.codec(dir).decodeOrThrow(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var entered = new CountDownLatch(4);
+        var account = AccountId.player(UUID.randomUUID());
+        try (var io = new BackgroundIoExecutor("coalesce", 4);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("cold.db"), "eco"), io)) {
+            EconomySchema.initialize(pool);
+            try (var ledger = new MemoryBackedLedger(() -> {
+                calls.incrementAndGet();
+                return config.currencies();
+            }, pool, io, e -> { throw new AssertionError(e); })) {
+                calls.set(0);
+                var reads = new java.util.ArrayList<java.util.concurrent.CompletableFuture<Long>>();
+                for (int i = 0; i < 4; i++) {
+                    reads.add(io.supply(() -> {
+                        entered.countDown();
+                        awaitLatch(entered);
+                        return ledger.balanceMinor(account, CurrencyId.COINS);
+                    }));
+                }
+                for (var read : reads) assertEquals(10_000L, read.get(5, TimeUnit.SECONDS));
+                // Four currency validations and one snapshot used for the account-wide query.
+                assertEquals(5, calls.get());
             }
         }
     }
@@ -314,8 +427,77 @@ final class AetherEconomyTest {
         for (String changed : List.of(yaml.replace("scale: 2", "scale: 3"),
                 yaml.replace("island-bank-allowed: true", "island-bank-allowed: false"))) {
             var candidate = codec.decodeOrThrow(YamlLoader.parseString(changed));
-            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            assertThrows(IllegalArgumentException.class,
                     () -> EconomyConfig.validateReload(live, candidate));
+        }
+    }
+
+    @Test
+    void incompatibleLedgerIsRejectedWithoutModifyingItsRows(@TempDir Path dir) {
+        try (var io = new BackgroundIoExecutor("schema", 1);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("existing.db"), "existing"), io)) {
+            pool.writeTransactionVoid(s -> {
+                s.execute("CREATE TABLE aethereco_accounts (original TEXT)");
+                s.execute("INSERT INTO aethereco_accounts VALUES ('intact')");
+            });
+            assertThrows(com.aether.core.db.UncheckedSqlException.class,
+                    () -> EconomySchema.initialize(pool));
+            assertEquals("intact", pool.read(s -> s.queryOne("SELECT original FROM aethereco_accounts",
+                    com.aether.core.db.SqlSession.ParamBinder.NONE, r -> r.getString(1))));
+        }
+    }
+
+    @Test
+    void immediateTransfersRejectColdAccountsAndKeepDurableReplay(@TempDir Path dir) {
+        var config = EconomyConfig.codec(dir).decodeOrThrow(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")));
+        var coin = config.currencies().require(CurrencyId.COINS);
+        var player = UUID.randomUUID();
+        var account = AccountId.player(player);
+        java.util.function.Function<UUID, LedgerTransfer> debit = id -> LedgerTransfer.burn(id, TxChannel.VAULT,
+                "test", player, account, coin, 75L, "withdraw");
+        try (var io = new BackgroundIoExecutor("immediate", 2);
+             var pool = new DatabasePool(new DatabaseConfig(SqlDialect.SQLITE, "jdbc:sqlite:" + dir.resolve("immediate.db"),
+                     null, null, 1, 1000, "immediate"), io)) {
+            EconomySchema.initialize(pool);
+            pool.writeTransactionVoid(s -> s.execute("""
+                    WITH RECURSIVE ids(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM ids WHERE x<100000)
+                    INSERT INTO aethereco_tx_idempotency
+                    SELECT printf('00000000-0000-0000-0000-%012d',x),x FROM ids
+                    """));
+            UUID tx;
+            try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
+                assertEquals(com.aether.gameplay.economy.EconomyError.STORAGE_BUSY,
+                        assertInstanceOf(TransferResult.Rejected.class, ledger.tryNewTransfer(debit)).error());
+                ledger.preload(player);
+                assertNull(ledger.findPlayerByName("Immediate"));
+                try (var registry = SessionRegistry.forStandalone()) {
+                    var old = registry.attachSynthetic(player, null);
+                    ledger.attach(old, "OldUser", Runnable::run);
+                    registry.detachPlayer(player);
+                    ledger.attach(registry.attachSynthetic(player, null), "Immediate", Runnable::run);
+                    ledger.release(old);
+                    assertEquals(player, ledger.findPlayerByName("Immediate"));
+                    assertNull(ledger.findPlayerByName("OldUser"));
+                }
+                assertEquals(10_000L, ledger.balanceIfReady(account, coin.id()));
+                // Occupy the only read connection. Any synchronous lookup would time out.
+                var paid = pool.read(s -> assertInstanceOf(TransferResult.Committed.class, ledger.tryNewTransfer(debit)));
+                tx = paid.txId();
+                ledger.confirm(paid).join();
+                assertTrue(assertInstanceOf(TransferResult.Committed.class, ledger.executeAtomic(debit.apply(tx))).idempotentReplay());
+                assertEquals(9_925L, ledger.balanceIfReady(account, coin.id()));
+            }
+            try (var restarted = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
+                assertTrue(assertInstanceOf(TransferResult.Committed.class, restarted.executeAtomic(debit.apply(tx))).idempotentReplay());
+                assertEquals(9_925L, restarted.balanceMinor(account, coin.id()));
+                var concurrent = debit.apply(UUID.randomUUID());
+                var first = restarted.submit(concurrent);
+                var second = restarted.submit(concurrent);
+                assertTrue(assertInstanceOf(TransferResult.Committed.class, first.join()).idempotentReplay()
+                        != assertInstanceOf(TransferResult.Committed.class, second.join()).idempotentReplay());
+                assertEquals(9_850L, restarted.balanceMinor(account, coin.id()));
+            }
         }
     }
 
@@ -331,7 +513,7 @@ final class AetherEconomyTest {
         var request = new LedgerRoutingPolicy.RoutingRequest(context, actor, actor, null, coin.id(), 100L);
         try (var io = new BackgroundIoExecutor("route", 1);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("amount.db"), "routes"), io)) {
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
                 var binding = ledger.registerRoutingPolicy(new LedgerRoutingPolicy() {
                     public Decision planIncome(RoutingRequest req, EconomyLedgerService service) { return Decision.Direct.INSTANCE; }
@@ -365,7 +547,7 @@ final class AetherEconomyTest {
         var request = new LedgerRoutingPolicy.RoutingRequest(context, actor, actor, null, coin.id(), 100L);
         try (var io = new BackgroundIoExecutor("route", 1);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("routes.db"), "routes"), io)) {
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
                 ledger.registerRoutingPolicy(new LedgerRoutingPolicy() {
                     public Decision planIncome(RoutingRequest req, EconomyLedgerService service) {
@@ -405,10 +587,10 @@ final class AetherEconomyTest {
     void ledgerReceiptRejectsAmbiguousRepeatAndRollsBackWithBatch(@TempDir Path dir) {
         try (var io = new com.aether.core.exec.BackgroundIoExecutor("ledger-retry", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("retry.db"), "retry"), io)) {
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             pool.writeTransactionVoid(s -> assertTrue(LedgerPersistence.claimFlush(s, "first")));
             pool.writeTransactionVoid(s -> assertFalse(LedgerPersistence.claimFlush(s, "first")));
-            org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> pool.writeTransactionVoid(s -> {
+            assertThrows(RuntimeException.class, () -> pool.writeTransactionVoid(s -> {
                 assertTrue(LedgerPersistence.claimFlush(s, "next"));
                 throw new IllegalStateException("interrupted");
             }));
@@ -426,7 +608,7 @@ final class AetherEconomyTest {
         var second = LedgerTransfer.pay(UUID.randomUUID(), "review", alice, bob, coins, 1000L, 0L, "busy");
         try (var io = new BackgroundIoExecutor("ledger-capacity", 1);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("pressure.db"), "test"), io)) {
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, e -> { throw new AssertionError(e); })) {
                 var started = new java.util.concurrent.CompletableFuture<Void>();
                 var release = new java.util.concurrent.CompletableFuture<Void>();
@@ -440,7 +622,7 @@ final class AetherEconomyTest {
                     assertTrue(ledger.executeAtomic(first).isCommitted());
                 assertTrue(assertInstanceOf(TransferResult.Committed.class, ledger.executeAtomic(first)).idempotentReplay());
                 assertTrue(ledger.isPayBlocked(alice));
-                org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                assertThrows(java.util.concurrent.RejectedExecutionException.class,
                         () -> ledger.togglePayBlocked(alice, "Alice"));
                 assertTrue(ledger.isPayBlocked(alice));
                     assertEquals(EconomyError.STORAGE_BUSY,
@@ -455,7 +637,7 @@ final class AetherEconomyTest {
                 assertEquals(5000, recovered.balanceMinor(AccountId.player(alice), CurrencyId.COINS));
                 assertEquals(15000, recovered.balanceMinor(AccountId.player(bob), CurrencyId.COINS));
                 assertTrue(assertInstanceOf(TransferResult.Committed.class, recovered.executeAtomic(first)).idempotentReplay());
-                assertEquals(1, recovered.playerHistory(alice, 1, 10).get(5, TimeUnit.SECONDS).size());
+                assertEquals(1, recovered.reports().playerHistory(alice, 1, 10).get(5, TimeUnit.SECONDS).size());
                 assertTrue(recovered.executeAtomic(second).isCommitted());
             }
         }

@@ -111,9 +111,9 @@ public record SkyConfig(
             AetherPlugin plugin, ComponentContext context, Consumer<SkyConfig> onCommit
     ) {
         Path dataPath = plugin.getDataPath();
-        YamlCodec<DatabaseConfig> dbCodec = DatabaseConfig.codec(dataPath, "sky.db", "aether-sky-v3");
+        YamlCodec<DatabaseConfig> dbCodec = DatabaseConfig.codec(dataPath, "sky.db", "aether-sky");
         YamlCodec<SkyConfig> rootCodec = YamlCodec.mapping("Expected config mapping", r -> {
-            DatabaseConfig db = r.opt("database", dbCodec, DatabaseConfig.sqlite(dataPath.resolve("sky.db"), "aether-sky-v3"));
+            DatabaseConfig db = r.opt("database", dbCodec, DatabaseConfig.sqlite(dataPath.resolve("sky.db"), "aether-sky"));
             String loc = r.opt("locale", LOCALE_CODEC, "zh_cn");
             CurrencyId econ = r.opt("economy", ECONOMY_CODEC, CurrencyId.of("coins"));
             RawCosts rc = r.opt("costs", COSTS_CODEC, new RawCosts(0L, 0L));

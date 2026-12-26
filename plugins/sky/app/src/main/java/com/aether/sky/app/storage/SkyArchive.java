@@ -98,20 +98,22 @@ public final class SkyArchive {
             String raw = Files.readString(request, StandardCharsets.UTF_8).strip();
             String[] parts = raw.split("\\|", 2);
             String name = parts[0];
-            String token = parts.length == 2 ? raw : name;
-            if (!validName(name)) throw new IOException("Invalid archive name");
+            if (parts.length != 2 || !validName(name)
+                    || !parts[1].matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+                throw new IOException("Invalid restore request");
+            }
             Path path = directory.resolve(name);
             if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Missing archive");
             String last = session.queryOne("SELECT meta_value FROM " + schema.system + " WHERE meta_key='restored'",
                     SqlSession.ParamBinder.NONE, row -> row.getString(1));
-            if (token.equals(last)) return raw;
+            if (raw.equals(last)) return raw;
             String safety = writeArchive(session);
             AtomicFiles.writeAtomic(directory.resolve("before-restore.txt"), safety.getBytes(StandardCharsets.UTF_8));
             try (var input = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
                 session.restoreTables(schema.archiveTables(), input);
             }
             session.execute("DELETE FROM " + schema.system + " WHERE meta_key='restored'");
-            session.update("INSERT INTO " + schema.system + "(meta_key,meta_value) VALUES('restored',?)", p -> p.setString(1, token));
+            session.update("INSERT INTO " + schema.system + "(meta_key,meta_value) VALUES('restored',?)", p -> p.setString(1, raw));
             return raw;
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
@@ -142,8 +144,7 @@ public final class SkyArchive {
         names = list();
     }
 
-    public static boolean validName(String name) {
-        return name.matches("sky-backup-[0-9]{8}-[0-9]{6}-[a-f0-9]{8}\\.sky\\.gz")
-                || name.matches("[a-f0-9-]{36}\\.sky\\.gz");
+    private static boolean validName(String name) {
+        return name.matches("sky-backup-[0-9]{8}-[0-9]{6}-[a-f0-9]{8}\\.sky\\.gz");
     }
 }

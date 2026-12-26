@@ -53,20 +53,11 @@ final class LedgerPersistence {
         this.pool = pool;
     }
 
-    @Nullable Long loadAccountBalance(AccountId account, CurrencyId currency) {
-        String sql = "SELECT balance_minor FROM aethereco_accounts WHERE account_type = ? AND owner_key = ? AND currency_key = ?";
-        return pool.read(session -> session.queryOne(
-                sql,
-                p -> p.setInt(1, account.type().code()).setString(2, account.ownerKey()).setString(3, currency.code()),
-                row -> row.getLong(1)
-        ));
-    }
-
-    Object2LongMap<CurrencyId> loadPlayerBalances(UUID playerId) {
+    Object2LongMap<CurrencyId> loadBalances(AccountId account) {
         String sql = "SELECT currency_key, balance_minor FROM aethereco_accounts WHERE account_type = ? AND owner_key = ?";
         List<Map.Entry<CurrencyId, Long>> rows = pool.read(session -> session.queryList(
                 sql,
-                p -> p.setInt(1, AccountId.Type.PLAYER.code()).setString(2, playerId.toString()),
+                p -> p.setInt(1, account.type().code()).setString(2, account.ownerKey()),
                 row -> Map.entry(CurrencyId.of(row.getString(1)), row.getLong(2))
         ));
         Object2LongLinkedOpenHashMap<CurrencyId> map = new Object2LongLinkedOpenHashMap<>(rows.size());
@@ -94,7 +85,6 @@ final class LedgerPersistence {
         ));
     }
 
-    // The original legs are the receipt, including for databases with ambiguous legacy owner strings.
     TransferResult.@Nullable Committed loadReceipt(UUID id) {
         String sql = """
                 SELECT l.account_type, l.owner_key, l.currency_key, l.delta_minor, l.balance_after
@@ -113,6 +103,17 @@ final class LedgerPersistence {
             return key;
         }));
         return balances.isEmpty() ? null : new TransferResult.Committed(id, balances, true, deltas);
+    }
+
+    // One SQLite writer owns this namespace. Check its entire UUID range once, outside every account lock.
+    long unusedPrefix() {
+        while (true) {
+            long prefix = UUID.randomUUID().getMostSignificantBits();
+            var found = pool.read(s -> s.queryOne("SELECT tx_id FROM aethereco_tx_idempotency WHERE tx_id BETWEEN ? AND ? LIMIT 1",
+                    p -> p.setString(1, new UUID(prefix, 0L).toString()).setString(2, new UUID(prefix, -1L).toString()),
+                    row -> row.getString(1)));
+            if (found == null) return prefix;
+        }
     }
 
     List<UUID> recentIds(int limit) {
@@ -205,20 +206,20 @@ final class LedgerPersistence {
             List<PrefWrite> prefOps,
             List<IdempotencyWrite> idemOps
     ) {
-        session.batch(EconomyMigrations.UPSERT_ACCOUNT_SQL, balOps, (p, item) -> p
+        session.batch(EconomySchema.UPSERT_ACCOUNT_SQL, balOps, (p, item) -> p
                 .setInt(1, item.account().type().code()).setString(2, item.account().ownerKey())
                 .setString(3, item.currency().code()).setLong(4, item.balanceMinor()).setLong(5, item.updatedAtMs()));
-        session.batch(EconomyMigrations.INSERT_LEDGER_SQL, auditOps, (p, item) -> {
+        session.batch(EconomySchema.INSERT_LEDGER_SQL, auditOps, (p, item) -> {
             EconomyReportService.TxMeta meta = item.meta();
             p.setString(1, meta.txId().toString()).setLong(2, meta.timestampMs()).setInt(3, meta.channel().code())
                     .setInt(4, item.account().type().code()).setString(5, item.account().ownerKey())
                     .setString(6, item.currency().code()).setLong(7, item.deltaMinor()).setLong(8, item.balanceAfter())
                     .setString(9, meta.actorId() != null ? meta.actorId().toString() : null).setString(10, meta.note());
         });
-        session.batch(EconomyMigrations.UPSERT_PLAYER_PREF_SQL, prefOps, (p, item) -> p
+        session.batch(EconomySchema.UPSERT_PLAYER_PREF_SQL, prefOps, (p, item) -> p
                 .setString(1, item.playerId().toString()).setString(2, item.playerName())
                 .setInt(3, item.payBlocked() ? 1 : 0).setLong(4, item.updatedAtMs()));
-        session.batch(EconomyMigrations.INSERT_IDEMPOTENCY_SQL, idemOps, (p, item) -> p
+        session.batch(EconomySchema.INSERT_IDEMPOTENCY_SQL, idemOps, (p, item) -> p
                 .setString(1, item.txId().toString()).setLong(2, item.tsMs()));
     }
 

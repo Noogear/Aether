@@ -1,5 +1,6 @@
 package com.aether.core.kernel;
 
+import com.aether.core.exec.BackgroundIoExecutor;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -23,6 +24,83 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ReloadGraphTest {
+
+    private static Reloadable.Durable terminal(java.util.concurrent.Executor lane, Runnable action) {
+        return new Reloadable.Durable() {
+            @Override public java.util.concurrent.Executor commitExecutor() { return lane; }
+            @Override public void commit() { action.run(); }
+        };
+    }
+
+    @Test
+    void durableStageCannotBeMovedBehindItsConsumers() {
+        var commits = new AtomicInteger();
+        var first = participant("first", StageId.CORE_CONFIG, Set.of(),
+                _ -> terminal(Runnable::run, commits::incrementAndGet));
+        var second = participant("second", StageId.VIEWS, Set.of(StageId.CORE_CONFIG),
+                _ -> commits::incrementAndGet);
+        try (var scope = new ResourceScope(error -> { throw new AssertionError(error); })) {
+            var report = ReloadGraph.execute(List.of(second, first), scope, Runnable::run, new Object(),
+                    () -> false, "closed", _ -> {}, null);
+            assertEquals("plan", assertInstanceOf(ReloadReport.Failure.class, report).phase());
+            assertEquals(0, commits.get());
+        }
+    }
+
+    @Test
+    void durableCommitRunsOnItsLaneAndObserverFailuresDoNotUndoIt() {
+        var writes = new AtomicInteger();
+        var errors = new AtomicInteger();
+        try (var db = new BackgroundIoExecutor("reload-db", 1);
+             var scope = new ResourceScope(error -> { throw new AssertionError(error); })) {
+            var last = participant("last", StageId.DOMAIN_CONTENT, Set.of(), _ -> terminal(db, () -> {
+                assertEquals(1, db.activeCount());
+                writes.incrementAndGet();
+            }));
+            var report = ReloadGraph.execute(List.of(last), scope, Runnable::run, new Object(),
+                    () -> false, "closed", _ -> errors.incrementAndGet(), () -> { throw new IllegalStateException("observer"); });
+            assertInstanceOf(ReloadReport.Success.class, report);
+            assertEquals(1, errors.get());
+            assertEquals(1, writes.get());
+        }
+    }
+
+    @Test
+    void singleWorkerCanCommitButInvalidCommitPlansDoNotPublish() throws Exception {
+        var writes = new AtomicInteger();
+        try (var db = new BackgroundIoExecutor("reload-single", 1);
+             var scope = new ResourceScope(error -> { throw new AssertionError(error); })) {
+            var first = participant("first", StageId.CORE_CONFIG, Set.of(), _ -> terminal(db, writes::incrementAndGet));
+            var second = participant("second", StageId.VIEWS, Set.of(), _ -> terminal(db, writes::incrementAndGet));
+            var refused = participant("refused", StageId.VIEWS, Set.of(), _ -> terminal(task -> {
+                throw new java.util.concurrent.RejectedExecutionException();
+            }, writes::incrementAndGet));
+            for (var invalid : List.of(List.of(first, second), List.of(refused))) {
+                var report = ReloadGraph.execute(invalid, scope, db, new Object(), () -> false, "closed", _ -> {}, null);
+                assertEquals("plan", assertInstanceOf(ReloadReport.Failure.class, report).phase());
+            }
+            assertEquals(0, writes.get());
+            var report = db.supply(() -> ReloadGraph.execute(List.of(first), scope, db, new Object(),
+                    () -> false, "closed", _ -> {}, null)).get(5, TimeUnit.SECONDS);
+            assertInstanceOf(ReloadReport.Success.class, report);
+            assertEquals(1, writes.get());
+        }
+    }
+
+    @Test
+    void durableTransactionNeverRunsBeforeAFailingParticipant() {
+        var writes = new AtomicInteger();
+        Reloadable database = participant("db", StageId.CORE_CONFIG, Set.of(),
+                _ -> terminal(Runnable::run, writes::incrementAndGet));
+        Reloadable later = participant("later", StageId.VIEWS, Set.of(),
+                _ -> () -> { throw new IllegalStateException("rejected"); });
+        try (var scope = new ResourceScope(err -> { throw new AssertionError(err); })) {
+            var report = ReloadGraph.execute(List.of(database, later), scope, Runnable::run, new Object(),
+                    () -> false, "closed", _ -> {}, null);
+            assertInstanceOf(ReloadReport.Failure.class, report);
+            assertEquals(0, writes.get());
+        }
+    }
 
     @Test
     void detectsStageCyclesAndThrowsCycleException() {

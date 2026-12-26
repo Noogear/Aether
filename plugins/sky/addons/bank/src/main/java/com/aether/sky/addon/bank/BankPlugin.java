@@ -26,14 +26,11 @@ import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
-import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.Listener;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
@@ -55,7 +52,6 @@ public final class BankPlugin extends AetherPlugin {
 
     private SkyService sky;
     private ConfigHandle<BankBooks.BankConfig> configHandle;
-    private volatile @Nullable BankBooks books;
     private volatile @Nullable Treasury bank;
     private final AtomicBoolean settling = new AtomicBoolean();
     private BackgroundIoExecutor lane;
@@ -73,7 +69,6 @@ public final class BankPlugin extends AetherPlugin {
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
         lane = io(BackgroundIoExecutor.IoDomain.DATABASE);
-        registerListener(new PurgeListener());
         get(SessionRegistry.class).addListener(new SessionListener() {
             @Override
             public void onJoin(AetherSession session, Player player) {
@@ -101,9 +96,6 @@ public final class BankPlugin extends AetherPlugin {
         return lane.run(() -> {
             var scope = ctx.scope();
             BankBooks created = scope.own(BankBooks.create(this, sky, scope, db, () -> configHandle.get().daily()));
-            books = created;
-            scope.own(db.registerTable("sky_bank_members", List.of(), created::load));
-            scope.own(db.registerTable("sky_bank_state", List.of(), created::loadState));
             var hub = java.util.Objects.requireNonNull(AetherServiceHub.shared());
             scope.own(hub.rootContainer().watchService(EconomyLedgerService.class, ledger -> attachEconomy(hub, scope, created, ledger)));
         });
@@ -114,8 +106,17 @@ public final class BankPlugin extends AetherPlugin {
         var routing = ledger.registerRoutingPolicy(created);
         try {
             var service = hub.rootContainer().registerScoped(IslandBankService.class, created, scope);
-            bank = created;
+            var ready = sky.onReady(() -> loaded.postings.recover(loaded, ledger, null).whenComplete((v, failure) -> {
+                if (failure != null) {
+                    getSLF4JLogger().error("Bank recovery failed, treasury remains closed", failure);
+                } else if (AetherServiceHub.find(IslandBankService.class) == created) {
+                    created.ready = true;
+                    bank = created;
+                }
+            }));
             return () -> {
+                ready.close();
+                created.ready = false;
                 bank = null;
                 routing.close();
                 service.close();
@@ -126,20 +127,11 @@ public final class BankPlugin extends AetherPlugin {
         }
     }
 
-    private final class PurgeListener implements Listener {
-        @EventHandler
-        public void onChanged(SkyEvents.Changed event) {
-            BankBooks b = books;
-            if (b != null) b.onChange(event);
-        }
-    }
-
     private void daily() {
         Treasury active = bank;
-        BankBooks activeBooks = books;
-        if (active == null || activeBooks == null || !sky.ready()) return;
+        if (active == null || !sky.ready()) return;
         long today = MoneyMath128.utcEpochDay(System.currentTimeMillis());
-        if (today <= activeBooks.lastSettledDay() || !settling.compareAndSet(false, true)) return;
+        if (today <= active.books.lastSettledDay() || !settling.compareAndSet(false, true)) return;
         List<Island> all = List.copyOf(sky.islands());
         CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
         for (int i = 0; i < all.size(); i += 16) {
@@ -154,7 +146,7 @@ public final class BankPlugin extends AetherPlugin {
             });
         }
         chain.thenCompose(v -> active.flushSettlement())
-                .thenCompose(v -> activeBooks.markSettledDay(today))
+                .thenCompose(v -> active.books.markSettledDay(today))
                 .whenComplete((v, error) -> {
                     settling.set(false);
                     if (error != null) getSLF4JLogger().error("Daily settlement failed for day {}", today, error);

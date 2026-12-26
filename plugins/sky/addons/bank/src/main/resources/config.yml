@@ -4,7 +4,7 @@ capacity: 10000000
 vip-bonus: 5000000
 notify-above: 100000
 # Daily withdrawal/spend budget per role name.
-# Unlisted custom roles inherit by priority: >=500 -> manager, 1..499 -> member, otherwise default.
+# Unlisted custom roles inherit by priority: >=500 -> manager, 100..499 -> member, otherwise default.
 daily:
   owner: 9223372036854775807
   manager: 200000

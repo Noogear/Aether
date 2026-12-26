@@ -3,10 +3,6 @@ package com.aether.sky.app;
 import com.aether.core.db.SqlSession;
 import com.aether.sky.app.IslandPermissions.Flag;
 import com.aether.sky.app.IslandPermissions.LiveState;
-import com.aether.sky.app.IslandPermissions.PolicySnapshot;
-import com.aether.sky.app.policy.CompiledWorldPolicy;
-import com.aether.sky.app.policy.PermissionPolicyConfig;
-import com.aether.sky.app.policy.PermissionPolicyConfig.CustomFlagSpec;
 import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import com.aether.sky.app.storage.SkySchema;
 import com.aether.sky.domain.TriStateBitSet;
@@ -15,9 +11,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,70 +32,51 @@ final class PermissionRegistryStore {
     private final Map<String, TriStateBitSet> templates = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> names = new ConcurrentHashMap<>();
 
-    LiveState buildLiveState(
-            PermissionPolicyConfig config, SkySchema t, SqlSession s,
-            Map<String, String> snapshot, Map<String, FlagDomain> domains,
-            Set<String> memberFlags, Set<String> memberDefaults
+    static Object2IntOpenHashMap<String> readIds(
+            SkySchema t, SqlSession s, Map<String, String> snapshot, Map<String, FlagDomain> domains
     ) {
-        Map<String, Map<String, String>> labels = new HashMap<>();
-        for (CustomFlagSpec spec : config.customFlags().values()) {
-            String existing = snapshot.putIfAbsent(spec.key(), spec.parent());
-            if (existing != null && !existing.equals(spec.parent())) {
-                throw new IllegalArgumentException(
-                        "Custom permission '" + spec.key() + "' conflicts with parent '" + existing + "'");
-            }
-            domains.put(spec.key(), spec.membersOnly() ? FlagDomain.ISLAND : spec.domain());
-            if (spec.membersOnly()) memberFlags.add(spec.key());
-            if (spec.memberDefault()) memberDefaults.add(spec.key());
-            if (!spec.labels().isEmpty()) labels.put(spec.key(), spec.labels());
-        }
-        var ids = syncIds(t, s, snapshot);
-        Map<String, Flag> built = Collections.unmodifiableMap(buildFlags(snapshot, ids, domains, memberFlags));
-        @Nullable Flag[] byId = buildById(built);
-        List<String> keys = List.copyOf(snapshot.keySet());
-        CompiledWorldPolicy global = CompiledWorldPolicy.compile(
-                config.global(), built::containsKey, k -> built.get(k).id(), memberDefaults);
-        Map<String, CompiledWorldPolicy> byWorld = new LinkedHashMap<>();
-        config.worlds().forEach((name, spec) -> byWorld.put(name,
-                CompiledWorldPolicy.compile(spec, built::containsKey, k -> built.get(k).id(), memberDefaults)));
-        return new LiveState(config, built, byId, keys, new PolicySnapshot(global, Map.copyOf(byWorld)), Map.copyOf(labels));
-    }
-
-    Object2IntOpenHashMap<String> syncIds(SkySchema t, SqlSession s, Map<String, String> snapshot) {
         var ids = new Object2IntOpenHashMap<String>();
-        s.forEachRow("SELECT key_str,id,parent_key FROM " + t.permissions, SqlSession.ParamBinder.NONE, row -> {
+        s.forEachRow("SELECT key_str,id,parent_key,kind FROM " + t.permissions, SqlSession.ParamBinder.NONE, row -> {
             String key = row.getString(1);
             String parent = snapshot.get(key);
-            if (parent != null && !parent.equals(row.getString(3))) {
-                throw new IllegalStateException("Permission parent changed: " + key);
+            if (parent != null && (!parent.equals(row.getString(3)) || !kind(parent, domains.get(key)).equals(row.getString(4)))) {
+                throw new IllegalStateException("Permission parent or domain changed: " + key);
             }
             ids.put(key, row.getInt(2));
         });
-        insertMissing(t, s, snapshot, ids);
         return ids;
     }
 
-    private static void insertMissing(
-            SkySchema t, SqlSession s, Map<String, String> snapshot, Object2IntOpenHashMap<String> ids
-    ) {
+    private static String kind(String parent, FlagDomain domain) {
+        return "environment".equals(parent) ? "rule" : domain.name();
+    }
+
+    static int assignIds(Map<String, String> snapshot, Object2IntOpenHashMap<String> ids) {
         int next = 0;
         for (int id : ids.values()) {
             if (id >= next) next = id + 1;
         }
-        for (var entry : snapshot.entrySet()) {
-            String key = entry.getKey();
+        int first = next;
+        for (String key : snapshot.keySet()) {
             if (ids.containsKey(key)) continue;
             if (next > 65535) throw new IllegalStateException("Permission registry full");
-            int id = next++;
-            String parent = entry.getValue();
-            String kind = "environment".equals(parent) ? "rule" : "permission";
-            s.update("INSERT INTO " + t.permissions + "(kind,key_str,parent_key,id) VALUES(?,?,?,?)",
-                    p -> p.setString(1, kind).setString(2, key).setString(3, parent).setInt(4, id));
-            ids.put(key, id);
+            ids.put(key, next++);
         }
+        return first;
     }
 
-    Map<String, Flag> buildFlags(
+    static void persistIds(SkySchema t, SqlSession s, LiveState candidate) {
+        var added = candidate.flags().entrySet().stream()
+                .filter(entry -> entry.getValue().id() >= candidate.firstNewId()).toList();
+        if (added.isEmpty()) return;
+        s.batch("INSERT INTO " + t.permissions + "(kind,key_str,parent_key,id) VALUES(?,?,?,?)", added, (p, entry) -> {
+            Flag flag = entry.getValue();
+            p.setString(1, kind(flag.parentKey(), flag.domain())).setString(2, entry.getKey())
+                    .setString(3, flag.parentKey()).setInt(4, flag.id());
+        });
+    }
+
+    static Map<String, Flag> buildFlags(
             Map<String, String> snapshot, Object2IntOpenHashMap<String> ids,
             Map<String, FlagDomain> domains, Set<String> memberFlags
     ) {
@@ -113,6 +88,10 @@ final class PermissionRegistryStore {
                 throw new IllegalArgumentException("Missing parent " + parent);
             }
             FlagDomain domain = domains.getOrDefault(key, FlagDomain.WORLD);
+            if (!parent.isEmpty() && (!snapshot.get(parent).isEmpty()
+                    || domain == FlagDomain.ISLAND && domains.get(parent) != FlagDomain.ISLAND)) {
+                throw new IllegalArgumentException("Invalid permission parent: " + key + " -> " + parent);
+            }
             nextFlags.put(key, new Flag(ids.getInt(key),
                     parent.isEmpty() ? NO_PARENT : ids.getInt(parent), parent,
                     "environment".equals(parent), memberFlags.contains(key), domain));
@@ -172,7 +151,10 @@ final class PermissionRegistryStore {
 
     /** Materializes a world-scoped role's local bits overlaid onto its linked template, filtered to WORLD domain. */
     TriStateBitSet materializeWorldRole(Map<String, Flag> flags, TriStateBitSet localBits, @Nullable String templateId) {
-        TriStateBitSet base = templateId == null ? EMPTY : template(templateId);
+        return overlay(flags, localBits, template(templateId));
+    }
+
+    static TriStateBitSet overlay(Map<String, Flag> flags, TriStateBitSet localBits, TriStateBitSet base) {
         TriStateBitSet out = EMPTY;
         for (Flag flag : flags.values()) {
             if (flag.domain() != FlagDomain.WORLD || flag.rule() || "environment".equals(flag.parentKey())) continue;

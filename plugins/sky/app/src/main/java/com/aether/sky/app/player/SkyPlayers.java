@@ -74,24 +74,19 @@ public final class SkyPlayers {
                 });
     }
 
-    public void joined(Player player) {
-        UUID id = player.getUniqueId();
-        SkyPlayerData data = current(player);
-        if (!data.pending().isBlank()) {
-            messages.record(id, new Notice(data.prefs().language(), Component.text(data.pending())));
-        }
-        store.mutateLoaded(id, old -> old.entered(player.getName()));
-    }
-
     public CompletableFuture<Void> ensureJoined(Player player) {
-        if (store.getOnline(player.getUniqueId()) != null) {
-            joined(player);
-            return CompletableFuture.completedFuture(null);
-        }
-        return store.attachAsync(player.getUniqueId(), player.getName())
-                .thenAccept(loaded -> plugin.scheduler().runOnEntity(player, () -> {
-                    if (store.getOnline(player.getUniqueId()) != null) joined(player);
-                }, null));
+        UUID id = player.getUniqueId();
+        return store.attachAsync(id, player.getName()).thenCompose(loaded ->
+                plugin.scheduler().supplyOnEntity(player, () -> {
+                    var session = plugin.get(SessionRegistry.class).find(id);
+                    if (session == null || session.bukkitPlayer() != player) throw new SkyProblem("errors.stale");
+                    SkyPlayerData data = current(player);
+                    if (!data.pending().isBlank()) {
+                        messages.record(id, new Notice(data.prefs().language(), Component.text(data.pending())));
+                    }
+                    store.mutateLoaded(id, old -> old.entered(player.getName()));
+                    return null;
+                }));
     }
 
     public CompletableFuture<@Nullable UUID> byName(String name) {

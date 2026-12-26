@@ -67,7 +67,7 @@ final class PlayerDataStoreTest {
              PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, ex -> error.compareAndSet(null, ex))) {
 
             // 1. Pre-login preload loads default for brand-new player into L1 hot storage
-            Profile preloaded = store.preloadPlayer(alice, "Alice");
+            Profile preloaded = store.attachAsync(alice, "Alice").join();
             assertEquals(new Profile("Alice", 0), preloaded);
             assertEquals(1, dbLoads.get());
             assertNotNull(store.getOnline(alice));
@@ -87,7 +87,7 @@ final class PlayerDataStoreTest {
             assertNull(store.getOnline(alice));
             assertEquals(50, store.getCached(alice).xp());
 
-            Profile reconnected = store.preloadPlayer(alice, "Alice");
+            Profile reconnected = store.attachAsync(alice, "Alice").join();
             assertEquals(50, reconnected.xp());
             assertEquals(1, dbLoads.get());
 
@@ -118,7 +118,7 @@ final class PlayerDataStoreTest {
              PlayerDataStore<Profile> store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, ex -> error.compareAndSet(null, ex));
              ExecutorService pool = Executors.newFixedThreadPool(8)) {
 
-            store.preloadPlayer(player, "StressUser");
+            store.attachAsync(player, "StressUser").join();
             CountDownLatch latch = new CountDownLatch(8);
             for (int t = 0; t < 8; t++) {
                 pool.submit(() -> {
@@ -193,11 +193,51 @@ final class PlayerDataStoreTest {
             assertNotNull(store.getCached(dropper));
 
             // 2. Releasing a dirty online player automatically triggers async persistence flush
-            store.preloadPlayer(quitter, "Quitter");
+            store.attachAsync(quitter, "Quitter").join();
             store.mutateLoaded(quitter, p -> p.addXp(99));
             store.releasePlayer(quitter);
             assertTrue(autoFlushed.await(3, TimeUnit.SECONDS));
             assertEquals(100, db.get(quitter).xp());
+        }
+    }
+
+    @Test
+    void delayedQuitCannotEvictReplacementSession() throws Exception {
+        var id = UUID.randomUUID();
+        var codec = new PlayerDataCodec<Profile>() {
+            @Override public @Nullable Profile load(UUID uuid) { return null; }
+            @Override public Profile createDefault(UUID uuid, String name) { return new Profile(name, 0); }
+            @Override public void saveBatch(List<DirtyEntry<Profile>> batch) {}
+        };
+        try (var io = new BackgroundIoExecutor("reconnect", 2);
+             var store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, e -> { throw new AssertionError(e); });
+             var registry = com.aether.engine.session.SessionRegistry.forStandalone();
+             var scope = new com.aether.core.kernel.ResourceScope(e -> { throw new AssertionError(e); })) {
+            store.attachSessions(registry, scope);
+            var detaching = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var key = registry.keys().register("test:barrier", unused -> "old", value -> {
+                detaching.countDown();
+                try {
+                    assertTrue(resume.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException ex) {
+                    throw new AssertionError(ex);
+                }
+            }, false, scope);
+            registry.attachSynthetic(id, null).getOrCreate(key);
+            store.attachAsync(id, "Alice").join();
+            var quit = io.run(() -> registry.detachPlayer(id));
+            assertTrue(detaching.await(3, TimeUnit.SECONDS));
+            var replacement = registry.attachSynthetic(id, null);
+            var profile = store.attachAsync(id, "Alice").get(3, TimeUnit.SECONDS);
+            resume.countDown();
+            quit.get(3, TimeUnit.SECONDS);
+            assertEquals(replacement, registry.find(id));
+            assertEquals(profile, store.getOnline(id));
+            registry.detachPlayer(id);
+            assertNull(store.getOnline(id));
+            assertTrue(store.attachAsync(id, "LateJoin").isCompletedExceptionally());
+            assertNull(store.getOnline(id));
         }
     }
 
@@ -269,7 +309,7 @@ final class PlayerDataStoreTest {
         try (var io = new BackgroundIoExecutor("race-commit-2", 2);
              var store = new PlayerDataStore<>(codec, io, PlayerDataStore.Options.DEFAULT, e -> { throw new AssertionError(e); })) {
             UUID cid = UUID.randomUUID();
-            store.preloadPlayer(cid, "Bob");
+            store.attachAsync(cid, "Bob").join();
             store.releasePlayer(cid);
             assertEquals(new Profile("old", 1), store.getCached(cid));
             store.publishCommitted(cid, p -> new Profile("fresh", 99));

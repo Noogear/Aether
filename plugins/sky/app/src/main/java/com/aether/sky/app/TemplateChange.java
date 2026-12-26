@@ -4,6 +4,7 @@ import com.aether.core.db.SqlSession;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
+import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
 import com.aether.sky.domain.TriStateBitSet;
 import org.jspecify.annotations.Nullable;
 
@@ -42,7 +43,7 @@ record TemplateChange(String action, String role, String id, UUID island, String
         return new TemplateChange(action, args[1], id, d.id, worldKey, d.version);
     }
 
-    private static @Nullable String linkedTemplate(IslandData d, String worldKey, String roleKey) {
+    static @Nullable String linkedTemplate(IslandData d, String worldKey, String roleKey) {
         IslandData.WorldAccess wa = d.world(worldKey);
         if (wa == null) return null;
         IslandData.WorldRole wr = wa.roles.get(roleKey);
@@ -52,7 +53,7 @@ record TemplateChange(String action, String role, String id, UUID island, String
     String name() { return id.substring(id.indexOf('/') + 1); }
 
     /** Collects every (world, role) binding referencing this template across all worlds of the island. */
-    List<WorldLink> linked(IslandData d) {
+    static List<WorldLink> linked(IslandData d, String id) {
         List<WorldLink> out = new ArrayList<>();
         d.worlds.forEach((wk, wa) -> wa.roles.forEach((roleKey, wr) -> {
             if (id.equals(wr.template())) out.add(new WorldLink(wk, roleKey));
@@ -61,9 +62,10 @@ record TemplateChange(String action, String role, String id, UUID island, String
         return List.copyOf(out);
     }
 
-    boolean changesLibrary() { return "save".equals(action) || "delete".equals(action); }
+    boolean changesLibrary() { return "save".equals(action) || "toggle".equals(action) || "delete".equals(action); }
 
     TriStateBitSet contents(IslandPermissions flags, IslandData d) {
+        if ("toggle".equals(action)) return TemplateLibrary.cycleFlag(flags, worldKey, id, role);
         if ("save".equals(action)) {
             IslandData.WorldAccess wa = d.world(worldKey);
             IslandData.WorldRole wr = wa == null ? null : wa.roles.get(role);
@@ -76,12 +78,31 @@ record TemplateChange(String action, String role, String id, UUID island, String
     void apply(IslandPermissions flags, IslandData next, TriStateBitSet bits) {
         TriStateBitSet worldBits = flags.filterDomain(bits, FlagDomain.WORLD);
         switch (action) {
-            case "save" -> { }
+            case "save", "toggle" -> checkLinkedRoles(flags, next, worldBits);
             case "delete" -> detachAllWorlds(flags, next, id);
             case "unlink" -> detachRole(flags, next, worldKey, role);
-            case "link" -> next.ensureWorld(worldKey, flags).roles.put(role, new IslandData.WorldRole(TriStateBitSet.EMPTY, id));
-            case "copy" -> next.ensureWorld(worldKey, flags).roles.put(role, new IslandData.WorldRole(worldBits, null));
+            case "link", "copy" -> {
+                var roles = next.ensureWorld(worldKey, flags).roles;
+                var old = roles.get(role);
+                if (old == null) throw new SkyProblem("errors.unknown-role");
+                PermissionScope.checkChanges(flags, worldKey, TargetScope.ROLE, FlagDomain.WORLD,
+                        flags.materializeWorldRole(old.bits(), old.template()), worldBits);
+                roles.put(role, "link".equals(action) ? new IslandData.WorldRole(TriStateBitSet.EMPTY, id)
+                        : new IslandData.WorldRole(worldBits, null));
+            }
             default -> throw new SkyProblem("errors.invalid");
+        }
+    }
+
+    private void checkLinkedRoles(IslandPermissions flags, IslandData data, TriStateBitSet replacement) {
+        if (!flags.hasTemplate(id)) return;
+        TriStateBitSet previous = flags.template(id);
+        PermissionScope.checkChanges(flags, worldKey, TargetScope.ROLE, FlagDomain.WORLD, previous, replacement);
+        for (WorldLink link : linked(data, id)) {
+            var local = data.world(link.worldKey()).roles.get(link.role()).bits();
+            PermissionScope.checkChanges(flags, link.worldKey(), TargetScope.ROLE, FlagDomain.WORLD,
+                    flags.materializeWorldRole(local, id),
+                    PermissionRegistryStore.overlay(flags.currentState().flags(), local, replacement));
         }
     }
 
@@ -95,18 +116,13 @@ record TemplateChange(String action, String role, String id, UUID island, String
     }
 
     private static void detachAllWorlds(IslandPermissions flags, IslandData next, String templateId) {
-        for (IslandData.WorldAccess wa : next.worlds.values()) {
-            wa.roles.forEach((role, wr) -> {
-                if (templateId.equals(wr.template())) {
-                    wa.roles.put(role, new IslandData.WorldRole(flags.materializeWorldRole(wr.bits(), wr.template()), null));
-                }
-            });
-        }
+        for (var link : linked(next, templateId)) detachRole(flags, next, link.worldKey(), link.role());
     }
 
-    CompletableFuture<IslandData> commit(SkyRuntime sky, UUID actor) {
+    CompletableFuture<IslandData> commit(SkyRuntime sky, UUID actor, IslandPermissions.LiveState policy) {
         return sky.repo.locked(island, () -> sky.repo.load(island).thenCompose(old -> {
-            PermissionActions.validate(old, actor, -1L);
+            PermissionActions.validate(old, actor, version);
+            PermissionActions.checkPolicy(sky, old, actor, policy, "templates");
             if ("save".equals(action) && !sky.flags.hasTemplate(id)
                     && sky.flags.templates(island).size() >= sky.config.limits().maxTemplates()) {
                 throw new SkyProblem("errors.limit");
@@ -125,7 +141,9 @@ record TemplateChange(String action, String role, String id, UUID island, String
         if ("delete".equals(action)) {
             s.update("DELETE FROM " + table + " WHERE id=?", p -> p.setString(1, id));
         } else if (sky.flags.hasTemplate(id)) {
-            s.update("UPDATE " + table + " SET entries_bits=? WHERE id=?", p -> p.setBytes(1, bits.encode()).setString(2, id));
+            int rows = s.update("UPDATE " + table + " SET entries_bits=? WHERE id=?",
+                    p -> p.setBytes(1, bits.encode()).setString(2, id));
+            if (rows != 1) throw new SkyProblem("errors.template");
         } else {
             s.update("INSERT INTO " + table + "(id,scope,source,entries_bits) VALUES(?,?,?,?)",
                     p -> p.setString(1, id).setString(2, "ROLE").setString(3, island.toString()).setBytes(4, bits.encode()));

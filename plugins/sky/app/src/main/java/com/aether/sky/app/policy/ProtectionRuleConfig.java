@@ -2,6 +2,7 @@ package com.aether.sky.app.policy;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import org.jspecify.annotations.Nullable;
@@ -38,23 +39,23 @@ public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<Targe
         public boolean isBlockTarget() { return blockTarget; }
     }
 
-    /** Primary permission key plus optional secondary permission key required jointly. */
-    public record FlagPair(String primary, @Nullable String secondary) {
+    /** Joint permissions and the physical environment constraint for the same matched target. */
+    public record FlagPair(String primary, @Nullable String secondary, @Nullable String rule) {
         public FlagPair {
             Objects.requireNonNull(primary, "primary");
         }
 
         public static FlagPair of(String primary) {
-            return new FlagPair(primary, null);
+            return new FlagPair(primary, null, null);
         }
 
         public static FlagPair of(String primary, String secondary) {
-            return new FlagPair(primary, Objects.requireNonNull(secondary, "secondary"));
+            return new FlagPair(primary, Objects.requireNonNull(secondary, "secondary"), null);
         }
     }
 
     /** Single ordered rule routing matched targets to a {@link FlagPair} and optional physical environment rule. */
-    public record TargetRule(List<String> targets, FlagPair permission, @Nullable String rule) {
+    public record TargetRule(List<String> targets, FlagPair permission) {
         public TargetRule {
             targets = List.copyOf(Objects.requireNonNull(targets, "targets"));
             Objects.requireNonNull(permission, "permission");
@@ -70,11 +71,7 @@ public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<Targe
             FlagPair interactEntity,
             FlagPair damageEntity,
             FlagPair openContainer
-    ) {
-        public static final VanillaDefaults STANDARD = new VanillaDefaults(
-                FlagPair.of("break"), FlagPair.of("place"), FlagPair.of("interact"), FlagPair.of("button"),
-                FlagPair.of("interact"), FlagPair.of("damage_entity"), FlagPair.of("container"));
-    }
+    ) {}
 
     /** Default permissions for platform custom-block and furniture protection actions. */
     public record CustomDefaults(
@@ -84,16 +81,10 @@ public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<Targe
             FlagPair furniturePlace,
             FlagPair furnitureBreak,
             FlagPair furnitureInteract
-    ) {
-        public static final CustomDefaults STANDARD = new CustomDefaults(
-                FlagPair.of("place", "custom"), FlagPair.of("break", "custom"), FlagPair.of("custom"),
-                FlagPair.of("place", "furniture"), FlagPair.of("break", "furniture"), FlagPair.of("furniture"));
-    }
+    ) {}
 
     /** Grouped fallback defaults for vanilla and custom-content protection actions. */
-    public record Defaults(VanillaDefaults vanilla, CustomDefaults custom) {
-        public static final Defaults STANDARD = new Defaults(VanillaDefaults.STANDARD, CustomDefaults.STANDARD);
-    }
+    public record Defaults(VanillaDefaults vanilla, CustomDefaults custom) {}
 
     private static final YamlCodec<FlagPair> FLAG_PAIR_CODEC = YamlCodec.either(
             node -> node instanceof YamlNode.Scalar,
@@ -118,30 +109,25 @@ public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<Targe
                         "Environment 'rule' is only supported in the 'physical' slot");
                 return null;
             }
-            return (targets == null || perm == null) ? null : new TargetRule(targets, perm, rule);
+            if (targets == null || perm == null) return null;
+            return new TargetRule(targets, rule == null ? perm : new FlagPair(perm.primary(), perm.secondary(), rule));
         });
     }
 
-    private static final YamlCodec<Defaults> DEFAULTS_CODEC = YamlCodec.mapping("Expected defaults mapping", r -> {
-        VanillaDefaults vanilla = new VanillaDefaults(
-                r.opt("break", FLAG_PAIR_CODEC, VanillaDefaults.STANDARD.breakBlock()),
-                r.opt("place", FLAG_PAIR_CODEC, VanillaDefaults.STANDARD.placeBlock()),
-                r.opt("interact-block", FLAG_PAIR_CODEC, VanillaDefaults.STANDARD.interactBlock()),
-                r.opt("physical", FLAG_PAIR_CODEC, VanillaDefaults.STANDARD.physical()),
-                r.opt("interact-entity", FLAG_PAIR_CODEC, VanillaDefaults.STANDARD.interactEntity()),
-                r.opt("damage-entity", FLAG_PAIR_CODEC, VanillaDefaults.STANDARD.damageEntity()),
-                r.opt("open-container", FLAG_PAIR_CODEC, VanillaDefaults.STANDARD.openContainer())
-        );
-        CustomDefaults custom = new CustomDefaults(
-                r.opt("custom-block-place", FLAG_PAIR_CODEC, CustomDefaults.STANDARD.customBlockPlace()),
-                r.opt("custom-block-break", FLAG_PAIR_CODEC, CustomDefaults.STANDARD.customBlockBreak()),
-                r.opt("custom-block-interact", FLAG_PAIR_CODEC, CustomDefaults.STANDARD.customBlockInteract()),
-                r.opt("furniture-place", FLAG_PAIR_CODEC, CustomDefaults.STANDARD.furniturePlace()),
-                r.opt("furniture-break", FLAG_PAIR_CODEC, CustomDefaults.STANDARD.furnitureBreak()),
-                r.opt("furniture-interact", FLAG_PAIR_CODEC, CustomDefaults.STANDARD.furnitureInteract())
-        );
-        return new Defaults(vanilla, custom);
-    });
+    private static final YamlSection BUNDLED = YamlLoader.loadResource(ProtectionRuleConfig.class, "/protection.yml");
+    private static final Map<String, FlagPair> FALLBACK =
+            YamlCodec.mapOf(FLAG_PAIR_CODEC).decodeOrThrow(BUNDLED.section("defaults"));
+
+    private static Defaults defaults(Map<String, FlagPair> overrides) {
+        java.util.function.Function<String, FlagPair> pair = key ->
+                Objects.requireNonNull(overrides.getOrDefault(key, FALLBACK.get(key)), key);
+        return new Defaults(new VanillaDefaults(
+                pair.apply("break"), pair.apply("place"), pair.apply("interact-block"), pair.apply("physical"),
+                pair.apply("interact-entity"), pair.apply("damage-entity"), pair.apply("open-container")),
+                new CustomDefaults(pair.apply("custom-block-place"), pair.apply("custom-block-break"),
+                        pair.apply("custom-block-interact"), pair.apply("furniture-place"),
+                        pair.apply("furniture-break"), pair.apply("furniture-interact")));
+    }
 
     public ProtectionRuleConfig {
         Objects.requireNonNull(defaults, "defaults");
@@ -157,49 +143,36 @@ public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<Targe
         return rules.getOrDefault(slot, List.of());
     }
 
-    /** Creates the built-in default rule set matching standard Sky block, item, and entity protections. */
-    public static ProtectionRuleConfig standard() {
-        EnumMap<ActionSlot, List<TargetRule>> map = new EnumMap<>(ActionSlot.class);
-        map.put(ActionSlot.BREAK, List.of(
-                new TargetRule(List.of("SPAWNER", "TRIAL_SPAWNER"), FlagPair.of("spawner"), null),
-                new TargetRule(List.of("BEACON"), FlagPair.of("beacon"), null),
-                new TargetRule(List.of("HOPPER"), FlagPair.of("hopper"), null)));
-        map.put(ActionSlot.PLACE, List.of());
-        map.put(ActionSlot.INTERACT_BLOCK, List.of(
-                new TargetRule(List.of("DRAGON_EGG"), FlagPair.of("dragon_egg"), null),
-                new TargetRule(List.of("*_SIGN"), FlagPair.of("sign"), null),
-                new TargetRule(List.of("*_BUTTON", "*_PRESSURE_PLATE", "LEVER"), FlagPair.of("button"), null),
-                new TargetRule(List.of("REPEATER", "COMPARATOR", "REDSTONE_WIRE", "DAYLIGHT_DETECTOR"), FlagPair.of("redstone"), null),
-                new TargetRule(List.of("*SHULKER_BOX", "*CHEST", "*FURNACE", "BARREL", "HOPPER", "DISPENSER",
-                        "DROPPER", "SMOKER", "BREWING_STAND", "CRAFTER", "CHISELED_BOOKSHELF",
-                        "DECORATED_POT", "LECTERN", "JUKEBOX", "*CAMPFIRE"), FlagPair.of("container"), null),
-                new TargetRule(List.of("*_DOOR", "*_TRAPDOOR", "*_FENCE_GATE"), FlagPair.of("door"), null)));
-        map.put(ActionSlot.PHYSICAL, List.of(
-                new TargetRule(List.of("FARMLAND", "TURTLE_EGG"), FlagPair.of("farmland"), "trample")));
-        map.put(ActionSlot.USE_ITEM, List.of(
-                new TargetRule(List.of("*_SPAWN_EGG"), FlagPair.of("egg"), null),
-                new TargetRule(List.of("LEAD"), FlagPair.of("leash"), null)));
-        map.put(ActionSlot.INTERACT_ENTITY, List.of(
-                new TargetRule(List.of("@villager"), FlagPair.of("trade"), null),
-                new TargetRule(List.of("@vehicle"), FlagPair.of("vehicle"), null)));
-        map.put(ActionSlot.DAMAGE_ENTITY, List.of(
-                new TargetRule(List.of("@hanging"), FlagPair.of("entity_break"), null)));
-        map.put(ActionSlot.OPEN_CONTAINER, List.of(
-                new TargetRule(List.of("@villager"), FlagPair.of("trade"), null)));
-        return new ProtectionRuleConfig(Defaults.STANDARD, map);
+    private static final ProtectionRuleConfig STANDARD = loadDefaults();
+
+    private static ProtectionRuleConfig loadDefaults() {
+        var diag = new ConfigDiagnostics();
+        var rules = parse(BUNDLED, diag, Map.of());
+        diag.throwIfErrors("protection.yml");
+        return Objects.requireNonNull(rules);
     }
+
+    public static ProtectionRuleConfig standard() { return STANDARD; }
 
     /** Decodes a {@code protection.yml} root section with full diagnostics. */
     public static @Nullable ProtectionRuleConfig parse(YamlSection root, ConfigDiagnostics diag) {
-        ProtectionRuleConfig base = standard();
+        return parse(root, diag, STANDARD.rules());
+    }
+
+    private static @Nullable ProtectionRuleConfig parse(
+            YamlSection root, ConfigDiagnostics diag, Map<ActionSlot, List<TargetRule>> base
+    ) {
         YamlCodec<ProtectionRuleConfig> codec = YamlCodec.mapping("Expected protection rules mapping", r -> {
-            Defaults defs = r.opt("defaults", DEFAULTS_CODEC, base.defaults());
+            var overrides = r.opt("defaults", YamlCodec.mapOf(FLAG_PAIR_CODEC), Map.<String, FlagPair>of());
+            for (String key : overrides.keySet()) {
+                if (!FALLBACK.containsKey(key)) diag.error(root, "defaults." + key, "Unknown protection action");
+            }
             EnumMap<ActionSlot, List<TargetRule>> parsed = new EnumMap<>(ActionSlot.class);
             for (ActionSlot slot : ActionSlot.values()) {
-                List<TargetRule> slotRules = r.opt(slot.yamlKey(), YamlCodec.listOf(targetRuleCodec(slot)), base.rulesFor(slot));
+                List<TargetRule> slotRules = r.opt(slot.yamlKey(), YamlCodec.listOf(targetRuleCodec(slot)), base.getOrDefault(slot, List.of()));
                 parsed.put(slot, slotRules);
             }
-            return r.hasErrors() ? null : new ProtectionRuleConfig(defs, parsed);
+            return r.hasErrors() ? null : new ProtectionRuleConfig(defaults(overrides), parsed);
         });
         return codec.decode(root.asNode(), diag);
     }

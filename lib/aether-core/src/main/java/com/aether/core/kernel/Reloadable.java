@@ -1,6 +1,7 @@
 package com.aether.core.kernel;
 
 import java.util.Set;
+import java.util.concurrent.Executor;
 
 /** Two-phase atomic reload participant: prepare off-hot-path, then commit deterministically. */
 public interface Reloadable {
@@ -24,6 +25,11 @@ public interface Reloadable {
 
     default Prepared prepareReload() throws Exception {
         throw new UnsupportedOperationException(getClass().getName() + " must override prepareReload(ResourceScope)");
+    }
+
+    /** A terminal stage. Its executor runs the commit phase after all layers have prepared. */
+    interface Durable extends Prepared {
+        Executor commitExecutor();
     }
 
     @FunctionalInterface

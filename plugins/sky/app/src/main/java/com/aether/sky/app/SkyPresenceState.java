@@ -21,6 +21,7 @@ final class SkyPresenceState {
     private static final Key FLIGHT_HUD = Key.key("aethersky", "flight");
 
     volatile @Nullable Player player;
+    volatile boolean bypass;
     @Nullable UUID borderIsland;
     int borderSize;
     @Nullable String borderColor;

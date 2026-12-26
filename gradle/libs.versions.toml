@@ -41,6 +41,7 @@ snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
 joml = { module = "org.joml:joml", version.ref = "joml" }
 adventure-key = { module = "net.kyori:adventure-key", version.ref = "adventure" }
 netty-common = { module = "io.netty:netty-common", version.ref = "netty" }
+netty-transport = { module = "io.netty:netty-transport", version.ref = "netty" }
 netty-buffer = { module = "io.netty:netty-buffer", version.ref = "netty" }
 slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 

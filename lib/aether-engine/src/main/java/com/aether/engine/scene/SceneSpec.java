@@ -62,14 +62,6 @@ public sealed interface SceneSpec permits
         public static final DisplayTransform MOB_FOLLOW_CENTER =
                 new DisplayTransform(ZERO_VEC, ZERO_VEC, UNIT_SCALE, IDENTITY_QUAT, Display.Billboard.CENTER, 1.0F, 2, 3);
 
-        /** Backwards-compatible 6-arg constructor sharing {@code interpolationTicks} for transform and pos/rot. */
-        public DisplayTransform(
-                Vector3fc localOffset, Vector3fc scale, Quaternionfc rotation,
-                Display.Billboard billboard, float viewRange, int interpolationTicks
-        ) {
-            this(localOffset, ZERO_VEC, scale, rotation, billboard, viewRange, interpolationTicks, interpolationTicks);
-        }
-
         public DisplayTransform {
             Objects.requireNonNull(localOffset, "localOffset");
             Objects.requireNonNull(translation, "translation");
@@ -108,10 +100,6 @@ public sealed interface SceneSpec permits
         public static final TextStyle DEFAULT = new TextStyle(
                 0x40000000, 200, DEFAULT_OPACITY, true, false, false, TextDisplay.TextAlignment.CENTER
         );
-
-        public TextStyle(int backgroundArgb, int lineWidth, boolean shadow, boolean seeThrough) {
-            this(backgroundArgb, lineWidth, DEFAULT_OPACITY, shadow, seeThrough, false, TextDisplay.TextAlignment.CENTER);
-        }
 
         public TextStyle { Objects.requireNonNull(alignment, "alignment"); }
 

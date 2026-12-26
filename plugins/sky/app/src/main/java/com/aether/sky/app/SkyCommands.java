@@ -228,7 +228,7 @@ final class SkyCommands implements SkyCommandRegistry {
     }
 
     private void home(Player p, String name) {
-        var data = require(p, "");
+        var data = sky.access.require(p, "");
         sky.lifecycle.home(p, data, name, true).thenAccept(ok -> {
             if (ok) {
                 sky.plugin.get(HudArbitrator.class).setActionBar(p.getUniqueId(), RETURN_HUD, 60,
@@ -251,21 +251,6 @@ final class SkyCommands implements SkyCommandRegistry {
         Island island = sky.member(p.getUniqueId());
         if (island == null) throw new SkyProblem("errors.membership");
         return island;
-    }
-
-    IslandData require(Player p, String key) {
-        IslandData data = sky.repo.cached(island(p).id());
-        if (data == null) throw new SkyProblem("loading");
-        UUID actor = p.getUniqueId();
-        if (!data.members.containsKey(actor)) throw new SkyProblem("errors.membership");
-        if (key.isEmpty()) return data;
-        String worldKey = null;
-        if (sky.flags.isWorldScoped(key)) {
-            worldKey = sky.skyWorlds.canonicalKey(p.getWorld());
-            if (worldKey == null) throw new SkyProblem("errors.world");
-        }
-        if (!sky.flags.allowed(data, worldKey, actor, key)) throw new SkyProblem("errors.denied", key);
-        return data;
     }
 
     @Override public Registration player(String name, BiConsumer<Player, String> action) { return players.register(name, action); }

@@ -285,7 +285,9 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             Player player = event.getPlayer();
             if (player.getGameMode() != GameMode.SURVIVAL) return false;
             Block block = event.getClickedBlock();
-            if (block == null || block.getWorld().getEnvironment() != World.Environment.NORMAL) return false;
+            if (block == null) return false;
+            var dim = sky.dimension(block.getWorld());
+            if (dim == null || dim.environment() != World.Environment.NORMAL) return false;
             return block.getType() == Material.OBSIDIAN && !adjacentToPortal(block);
         }
 

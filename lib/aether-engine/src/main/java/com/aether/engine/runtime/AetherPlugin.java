@@ -134,12 +134,12 @@ public abstract class AetherPlugin extends JavaPlugin {
     @Override
     public final void onDisable() {
         ComponentContainer active = this.container;
-        this.container = null;
-        this.scheduler = null;
         if (active != null) {
             try {
                 active.close();
             } finally {
+                this.container = null;
+                this.scheduler = null;
                 AetherServiceHub.uninstall(this);
             }
         }

@@ -18,6 +18,15 @@ final class AccountStripes {
     private static final int MASK = 63;
     private final ReentrantLock[] locks = new ReentrantLock[MASK + 1];
 
+    private final java.util.concurrent.atomic.AtomicLongArray versions =
+            new java.util.concurrent.atomic.AtomicLongArray(MASK + 1);
+
+    long version(int stripe) { return versions.get(stripe); }
+
+    void changed(int stripe) { versions.incrementAndGet(stripe); }
+
+    int stripeOf(java.util.UUID transaction) { return transaction.hashCode() & MASK; }
+
     AccountStripes() {
         for (int i = 0; i < locks.length; i++) {
             locks[i] = new ReentrantLock();
@@ -30,14 +39,14 @@ final class AccountStripes {
     }
 
     int[] orderFor(java.util.UUID transaction, AccountId account) {
-        int a = transaction.hashCode() & MASK;
+        int a = stripeOf(transaction);
         int b = stripeOf(account);
         return a == b ? new int[]{a} : new int[]{Math.min(a, b), Math.max(a, b)};
     }
 
     int[] orderFor(java.util.UUID transaction, List<LedgerTransfer.Leg> legs) {
         int[] raw = new int[legs.size() + 1];
-        raw[legs.size()] = transaction.hashCode() & MASK;
+        raw[legs.size()] = stripeOf(transaction);
         for (int i = 0; i < legs.size(); i++) {
             raw[i] = stripeOf(legs.get(i).account());
         }
@@ -57,6 +66,15 @@ final class AccountStripes {
 
     void unlockSingle(int stripe) {
         locks[stripe].unlock();
+    }
+
+    boolean tryLockAll(int[] order) {
+        for (int i = 0; i < order.length; i++) {
+            if (locks[order[i]].tryLock()) continue;
+            while (i > 0) locks[order[--i]].unlock();
+            return false;
+        }
+        return true;
     }
 
     void lockAll(int[] order) {

@@ -90,7 +90,15 @@ final class WarpStoreTest {
                             SqlSession.ParamBinder.NONE, r -> r.getString(1))));
                     payouts.retry().join();
                     assertEquals(0, calls.get());
-                    payouts.arrived(payment).join();
+                    org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                            () -> pool.writeTransactionVoid(s -> {
+                                payouts.arrived(s, payment);
+                                throw new IllegalStateException("acknowledgement failed");
+                            }));
+                    payouts.retry().join();
+                    assertEquals(0, calls.get());
+                    pool.writeTransactionVoid(s -> payouts.arrived(s, payment));
+                    payouts.send(payment).join();
                     assertEquals(1, calls.get());
                     var restarted = new WarpPayouts(sky, db, log);
                     restarted.retry().join();

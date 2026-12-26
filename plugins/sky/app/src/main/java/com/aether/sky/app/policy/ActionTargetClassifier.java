@@ -55,7 +55,6 @@ public final class ActionTargetClassifier {
             FlagPair[] placeTable,
             @Nullable FlagPair[] interactBlockTable,
             FlagPair[] physicalTable,
-            @Nullable String[] physicalRuleTable,
             @Nullable FlagPair[] useItemTable,
             @Nullable FlagPair[] containerBlockTable
     ) {}
@@ -95,14 +94,17 @@ public final class ActionTargetClassifier {
         return ActionTargetCompiler.compile(config, diag);
     }
 
-    /** Compiles {@code config} into O(1) ordinal arrays and custom-ID matchers without a diagnostics sink. */
+    /** Compiles only fully valid rules for publication. */
     public static ActionTargetClassifier compile(ProtectionRuleConfig config) {
-        return ActionTargetCompiler.compile(config, null);
+        var diag = new ConfigDiagnostics();
+        var result = ActionTargetCompiler.compile(config, diag);
+        diag.throwIfErrors("sky-protection");
+        return result;
     }
 
-    /** Validates that every configured primary, secondary, and rule permission exists in {@code knownFlag}. */
-    public static void validatePermissions(ProtectionRuleConfig config, Predicate<String> knownFlag) {
-        ActionTargetCompiler.validatePermissions(config, knownFlag);
+    /** Checks action permissions and environment rules in their respective domains. */
+    public static void validatePermissions(ProtectionRuleConfig config, Predicate<String> permission, Predicate<String> rule) {
+        ActionTargetCompiler.validatePermissions(config, permission, rule);
     }
 
     public Defaults defaults() { return defaults; }
@@ -153,24 +155,13 @@ public final class ActionTargetClassifier {
 
     @HotPath
     public FlagPair classifyPhysical(Block block, @Nullable BlockRegistry blocks) {
-        if (!custom.physicalCustom.isEmpty() && blocks != null) {
-            String customId = blocks.identify(block);
-            if (customId != null) {
-                FlagPair matched = custom.physicalCustom.match(customId);
-                if (matched != null) return matched;
-            }
-        }
-        return materials.physicalTable[block.getType().ordinal()];
+        String id = blocks == null || custom.physicalCustom.isEmpty() ? null : blocks.identify(block);
+        return classifyPhysical(block.getType(), id);
     }
 
     @HotPath
-    public FlagPair classifyPhysicalMaterial(Material type) {
-        return materials.physicalTable[type.ordinal()];
-    }
-
-    @HotPath
-    public @Nullable String physicalRule(Material type) {
-        return materials.physicalRuleTable[type.ordinal()];
+    public FlagPair classifyPhysical(Material type, @Nullable String customId) {
+        return matchCustom(custom.physicalCustom, customId, materials.physicalTable[type.ordinal()]);
     }
 
     @HotPath

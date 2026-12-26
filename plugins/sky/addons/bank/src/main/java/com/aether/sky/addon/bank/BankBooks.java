@@ -7,7 +7,6 @@ import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.MoneyMath128;
-import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -60,11 +59,12 @@ final class BankBooks implements AutoCloseable {
     private final Map<UUID, Map<UUID, Member>> entries = new ConcurrentHashMap<>();
     private final String table;
     private final String stateTable;
+    final BankPostings postings;
+    private final Set<UUID> consumed = new HashSet<>();
     private final SharedDatabaseRegistry.Handle db;
     private final BiFunction<UUID, UUID, String> roleResolver;
     private final ToIntBiFunction<UUID, UUID> priorityResolver;
     private final Supplier<Map<String, Long>> budgetsSupplier;
-    private final Logger log;
     private final BackgroundIoExecutor io;
     private final Map<Key, Row> dirty = new ConcurrentHashMap<>();
     private volatile long lastSettledDay = Long.MIN_VALUE;
@@ -73,9 +73,9 @@ final class BankBooks implements AutoCloseable {
                             SharedDatabaseRegistry.Handle db, Supplier<Map<String, Long>> budgetsSupplier) {
         Logger log = plugin.getSLF4JLogger();
         var books = new BankBooks(db, budgetsSupplier, sky::role, sky::rolePriority,
-                plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), log);
+                plugin.io(BackgroundIoExecutor.IoDomain.DATABASE));
         scope.own(plugin.scheduler().runAsyncRepeating(5000, 5000, () -> {
-            if (!books.dirty.isEmpty()) books.flush().exceptionally(ex -> {
+            if (!books.dirty.isEmpty() || books.postings.hasPending()) books.flush().exceptionally(ex -> {
                 log.error("Cannot persist contribution totals", ex);
                 return 0;
             });
@@ -87,40 +87,38 @@ final class BankBooks implements AutoCloseable {
               Supplier<Map<String, Long>> budgetsSupplier,
               BiFunction<UUID, UUID, String> roleResolver,
               ToIntBiFunction<UUID, UUID> priorityResolver,
-              BackgroundIoExecutor io,
-              Logger log) {
+              BackgroundIoExecutor io) {
         this.db = db;
         this.budgetsSupplier = budgetsSupplier;
         this.roleResolver = roleResolver;
         this.priorityResolver = priorityResolver;
-        this.log = log;
         table = db.table("sky_bank_members");
         stateTable = db.table("sky_bank_state");
-        db.pool().migrate("sky_bank", List.of(
-                new SchemaMigration(1, "Daily allowance and net contributions", List.of(
-                        "CREATE TABLE " + table + " (island_id VARCHAR(36) NOT NULL,player_id VARCHAR(36) NOT NULL,"
-                                + "period BIGINT NOT NULL,spent BIGINT NOT NULL,net BIGINT NOT NULL,PRIMARY KEY(island_id,player_id),"
-                                + "FOREIGN KEY(island_id) REFERENCES " + db.table("sky_islands") + "(id) ON DELETE CASCADE)")),
-                new SchemaMigration(2, "Persisted daily settlement marker", List.of(
-                        "CREATE TABLE " + stateTable + " (meta_key VARCHAR(64) PRIMARY KEY, meta_value BIGINT NOT NULL)")),
-                new SchemaMigration(3, "Refund receipts for current period", List.of(
-                        "ALTER TABLE " + table + " ADD COLUMN refunds TEXT"))
-        ));
+        postings = new BankPostings(db);
+        db.pool().migrate("aether_sky_bank", List.of(new SchemaMigration(1, "Island treasury", List.of(
+                "CREATE TABLE " + table + " (island_id VARCHAR(36) NOT NULL,player_id VARCHAR(36) NOT NULL,"
+                        + "period BIGINT NOT NULL,spent BIGINT NOT NULL,net BIGINT NOT NULL,refunds TEXT NOT NULL,"
+                        + "PRIMARY KEY(island_id,player_id))",
+                "CREATE TABLE " + stateTable + " (meta_key VARCHAR(64) PRIMARY KEY, meta_value BIGINT NOT NULL)",
+                postings.schema()))));
         this.io = io;
+        // Financial state follows the live ledger even when Sky restores an older set of islands.
+        db.pool().read(s -> {
+            load(s);
+            return null;
+        });
     }
 
-    void load(SqlSession s) {
+    private void load(SqlSession s) {
         s.forEachRow("SELECT island_id,player_id,period,spent,net,refunds FROM " + table, SqlSession.ParamBinder.NONE, r -> {
             Member member = get(UUID.fromString(r.getString(1)), UUID.fromString(r.getString(2)));
+            member.persisted = true;
             member.day = r.getLong(3);
             member.spent = r.getLong(4);
             member.net = r.getLong(5);
             String refunds = r.getString(6);
             if (refunds != null && !refunds.isEmpty()) member.refunds.addAll(List.of(refunds.split(",")));
         });
-    }
-
-    void loadState(SqlSession s) {
         Long value = s.queryOne("SELECT meta_value FROM " + stateTable + " WHERE meta_key='last_settled_day'",
                 SqlSession.ParamBinder.NONE, r -> r.getLong(1));
         if (value != null) lastSettledDay = value;
@@ -130,36 +128,55 @@ final class BankBooks implements AutoCloseable {
 
     CompletableFuture<Void> markSettledDay(long epochDay) {
         return db.pool().writeVoidAsync(s -> {
-            s.update("DELETE FROM " + stateTable + " WHERE meta_key='last_settled_day'", SqlSession.ParamBinder.NONE);
-            s.update("INSERT INTO " + stateTable + "(meta_key,meta_value) VALUES('last_settled_day',?)",
+            int changed = s.update("UPDATE " + stateTable + " SET meta_value=? WHERE meta_key='last_settled_day'",
                     p -> p.setLong(1, epochDay));
+            if (changed == 0 && lastSettledDay == Long.MIN_VALUE) {
+                s.update("INSERT INTO " + stateTable + "(meta_key,meta_value) VALUES('last_settled_day',?)",
+                        p -> p.setLong(1, epochDay));
+            }
         }).thenRun(() -> lastSettledDay = epochDay);
     }
 
-    // Serialize snapshot acquisition with the commit, never with member operations.
+    // Only confirmed receipts can change balances. Consume their intents in the same SQL transaction.
+    synchronized void complete(UUID tx, com.aether.gameplay.economy.TransferResult.@Nullable Committed receipt) {
+        if (consumed.contains(tx)) return;
+        if (postings.apply(this, tx, receipt)) consumed.add(tx);
+    }
+
     private synchronized int persist() {
         List<Row> unique = new ArrayList<>(dirty.values());
-        if (unique.isEmpty()) return 0;
+        if (unique.isEmpty() && consumed.isEmpty()) return 0;
         db.pool().writeTransactionVoid(s -> {
-            s.batch("DELETE FROM " + table + " WHERE island_id=? AND player_id=?", unique,
-                    (p, row) -> p.setString(1, row.key.island.toString()).setString(2, row.key.member.toString()));
-            s.batch("INSERT INTO " + table + "(island_id,player_id,period,spent,net,refunds) SELECT id,?,?,?,?,? FROM "
-                            + db.table("sky_islands") + " WHERE id=?", unique,
-                    (p, row) -> p.setString(1, row.key.member.toString()).setLong(2, row.day)
-                            .setLong(3, row.spent).setLong(4, row.net).setString(5, row.refunds)
-                            .setString(6, row.key.island.toString()));
+            for (var row : unique) writeMember(s, row);
+            postings.consume(s, consumed);
         });
-        for (var row : unique) dirty.remove(row.key, row);
+        postings.forget(consumed);
+        consumed.clear();
+        for (var row : unique) {
+            get(row.key.island, row.key.member).persisted = true;
+            dirty.remove(row.key, row);
+        }
         return unique.size();
     }
 
-    void onChange(SkyEvents.Changed event) {
-        if (event.kind() == SkyEvents.Changed.Kind.PURGE) purgeIsland(event.island().id());
-    }
-
-    void purgeIsland(UUID islandId) {
-        entries.remove(islandId);
-        dirty.keySet().removeIf(key -> key.island.equals(islandId));
+    private void writeMember(SqlSession s, Row row) {
+        String island = row.key.island.toString();
+        String player = row.key.member.toString();
+        var member = get(row.key.island, row.key.member);
+        int written;
+        if (member.persisted) {
+            written = s.update("UPDATE " + table + " SET period=?,spent=?,net=?,refunds=? WHERE island_id=? AND player_id=?",
+                    p -> p.setLong(1, row.day).setLong(2, row.spent).setLong(3, row.net)
+                            .setString(4, row.refunds).setString(5, island).setString(6, player));
+        } else {
+            written = s.update("INSERT INTO " + table + "(player_id,period,spent,net,refunds,island_id) VALUES(?,?,?,?,?,?)",
+                    p -> p.setString(1, player).setLong(2, row.day).setLong(3, row.spent)
+                            .setLong(4, row.net).setString(5, row.refunds).setString(6, island));
+        }
+        if (written != 1 && s.queryOne("SELECT 1 FROM " + table + " WHERE island_id=? AND player_id=?",
+                p -> p.setString(1, island).setString(2, player), r -> r.getInt(1)) == null) {
+            throw new IllegalStateException("Missing bank member row " + row.key);
+        }
     }
 
     Member get(UUID island, UUID player) {
@@ -176,6 +193,7 @@ final class BankBooks implements AutoCloseable {
 
     final class Member {
         private final Key key;
+        private boolean persisted;
         private long day, spent, reserved;
         private volatile long net;
         private final Set<String> refunds = new HashSet<>();
@@ -204,16 +222,20 @@ final class BankBooks implements AutoCloseable {
             return new Reservation(period, amount);
         }
 
-        synchronized void refund(UUID id, long amount, long period) {
+        synchronized void refund(UUID charge, long amount) {
             if (amount <= 0L) throw new IllegalArgumentException("Refund amount must be positive: " + amount);
-            if (day != period || !refunds.add(id.toString())) return;
-            if (amount > spent) {
-                log.warn("Bank refund exceeds spend for {}: amount={}, spent={}", key, amount, spent);
-                spent = 0L;
-            } else {
-                spent -= amount;
-            }
+            if (!refunds.remove(charge + "=" + amount)) return;
+            spent = Math.subtractExact(spent, amount);
             save();
+        }
+
+        synchronized void charge(UUID tx, Reservation reservation, boolean recovering, boolean expense) {
+            if (recovering) {
+                rollover(reservation.dayEpoch);
+                if (day == reservation.dayEpoch) reserved = Math.addExact(reserved, reservation.amount);
+            }
+            if (expense && day == reservation.dayEpoch) refunds.add(tx + "=" + reservation.amount);
+            commitWithdrawal(reservation, reservation.amount, expense ? 0 : -reservation.amount);
         }
 
         synchronized void release(Reservation reservation) {

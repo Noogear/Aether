@@ -68,13 +68,13 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             BackgroundIoExecutor lane = createIoBulkhead("economy-db", Math.max(4, dbConfig.readPoolSize() + 2));
             MemoryBackedLedger ledger = startLedger(ctx, config, dbConfig, lane);
             publishService(EconomyLedgerService.class, ledger);
-            publishService(EconomyReportService.class, ledger);
+            publishService(EconomyReportService.class, ledger.reports());
 
             scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPendingAsync);
             registerCommands(config, ledger, messages, lane);
             attachSessionLifecycle(ctx.scope(), ledger, lane);
             ctx.scope().own(PlayerDataStore.registerLoginHooks(
-                    AetherEconomyPlugin.this, ledger::onPlayerJoin, ledger::onPlayerQuit));
+                    AetherEconomyPlugin.this, (id, _) -> ledger.preload(id)));
 
             getSLF4JLogger().info("AetherEconomy {} enabled ({} currencies, primary={})",
                     getPluginMeta().getVersion(),
@@ -83,17 +83,16 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         }
 
         private void attachSessionLifecycle(ResourceScope scope, MemoryBackedLedger ledger, BackgroundIoExecutor lane) {
-            get(SessionRegistry.class).addListener(new SessionListener() {
+            var sessions = get(SessionRegistry.class);
+            sessions.addListener(new SessionListener() {
                 @Override
                 public void onJoin(AetherSession session, Player player) {
-                    if (!ledger.isOnlineLoaded(session.playerId())) {
-                        ledger.attachIfAbsent(session.playerId(), player.getName(), lane);
-                    }
+                    ledger.attach(session, player.getName(), lane);
                 }
 
                 @Override
                 public void onQuit(AetherSession session) {
-                    ledger.onPlayerQuit(session.playerId());
+                    ledger.release(session);
                 }
             }, scope);
         }
@@ -104,7 +103,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                 MessageCatalog messages, BackgroundIoExecutor lane
         ) {
             EconomyCommandSupport cmdSupport = new EconomyCommandSupport(
-                    AetherEconomyPlugin.this, activeLedger, activeLedger, messages, lane
+                    AetherEconomyPlugin.this, activeLedger, activeLedger.reports(), messages, lane
             );
             EconomyPlayerCommands playerCommands = new EconomyPlayerCommands(config, cmdSupport);
             EconomyAdminCommands adminCommands = new EconomyAdminCommands(cmdSupport);
@@ -119,7 +118,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                 DatabaseConfig dbConfig, BackgroundIoExecutor lane
         ) {
             DatabasePool pool = ctx.scope().own(new DatabasePool(dbConfig, lane));
-            pool.migrate(EconomyMigrations.ALL);
+            EconomySchema.initialize(pool);
             return ctx.scope().own(new MemoryBackedLedger(
                     () -> config.get().currencies(), pool, lane,
                     ex -> getSLF4JLogger().error("Economy write-behind persistence error", ex)

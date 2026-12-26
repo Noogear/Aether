@@ -132,9 +132,14 @@ final class PermissionScope {
         return localFor(f.domain()).value(f.id());
     }
 
-    boolean matchesLocal(PermissionScope other) {
-        return localFor(FlagDomain.WORLD).equals(other.localFor(FlagDomain.WORLD))
-                && localFor(FlagDomain.ISLAND).equals(other.localFor(FlagDomain.ISLAND));
+    static void checkChanges(IslandPermissions flags, String worldKey, TargetScope kind, FlagDomain domain,
+                             TriStateBitSet before, TriStateBitSet after) {
+        if (before.equals(after)) return;
+        for (String key : flags.keys()) {
+            Flag flag = flags.requireFlag(key);
+            if (domain != flag.domain() || before.value(flag.id()) == after.value(flag.id())) continue;
+            if (!flags.editable(worldKey, kind, key)) throw new SkyProblem("errors.flag-locked");
+        }
     }
 
     PermissionScope withFlag(String key, Value state) {
@@ -156,6 +161,10 @@ final class PermissionScope {
     }
 
     void store(IslandData d) {
+        PermissionScope current = of(flags, d, worldKey, target);
+        for (FlagDomain domain : FlagDomain.values()) {
+            checkChanges(flags, worldKey, kind, domain, current.localFor(domain), localFor(domain));
+        }
         TriStateBitSet wLocal = localFor(FlagDomain.WORLD);
         TriStateBitSet iLocal = localFor(FlagDomain.ISLAND);
         IslandData.WorldAccess wa = d.ensureWorld(worldKey, flags);
@@ -187,7 +196,12 @@ final class PermissionScope {
     Result explain(String key) {
         Flag f = flags.requireFlag(key);
         boolean readOnly = flags.readOnly(worldKey, kind, key);
-        if (kind == TargetScope.RULE) return explainRule(f, readOnly);
+        if (kind == TargetScope.RULE) {
+            boolean allowed = resolve(f) == ALLOW;
+            String source = sourceOf(f);
+            String conflict = !allowed && "server".equals(source) ? "server" : "";
+            return new Result(allowed, source, "", conflict, readOnly, FlagDomain.WORLD);
+        }
         return explainAccess(f, readOnly);
     }
 
@@ -213,19 +227,6 @@ final class PermissionScope {
         return flags.policyFor(worldKey, f).forced().value(f.id()) != INHERIT ? "server" : "";
     }
 
-    private Result explainRule(Flag f, boolean readOnly) {
-        CompiledWorldPolicy wp = flags.worldPolicy(worldKey);
-        Value forced = wp.forced().value(f.id());
-        if (forced != INHERIT) {
-            return new Result(forced == ALLOW, "server", "", forced == DENY ? "server" : "", true, FlagDomain.WORLD);
-        }
-        Value local = worldLayers.role().value(f.id());
-        if (local != INHERIT) return new Result(local == ALLOW, "rule", "", "", readOnly, FlagDomain.WORLD);
-        Value def = wp.defaults().value(f.id());
-        if (def != INHERIT) return new Result(def == ALLOW, "server-default", "", "", readOnly, FlagDomain.WORLD);
-        return new Result(false, "rule", "", "", readOnly, FlagDomain.WORLD);
-    }
-
     private Value resolve(Flag f) {
         CompiledWorldPolicy wp = flags.policyFor(worldKey, f);
         Layers layers = layersOf(f);
@@ -234,12 +235,17 @@ final class PermissionScope {
 
     private String sourceOf(Flag f) {
         CompiledWorldPolicy wp = flags.policyFor(worldKey, f);
-        if (wp.forced().value(f.id()) != INHERIT) return "server";
         Layers layers = layersOf(f);
-        if (layers.personal().value(f.id()) != INHERIT) return "personal";
-        if (layers.role().value(f.id()) != INHERIT) return kind == TargetScope.VISITOR ? "visitor" : "role";
-        if (layers.template().value(f.id()) != INHERIT) return "template";
-        return wp.defaults().value(f.id()) != INHERIT ? "server-default" : "default";
+        var source = TriStateBitSet.source(f.id(), wp.forced(), layers.personal(), layers.role(), layers.template(), wp.defaults());
+        if (source.value(f.id()) == INHERIT) return "default";
+        if (source == wp.forced()) return "server";
+        if (source == layers.personal()) return "personal";
+        if (source == layers.role()) return switch (kind) {
+            case VISITOR -> "visitor";
+            case RULE -> "rule";
+            case MEMBER, ROLE -> "role";
+        };
+        return source == layers.template() ? "template" : "server-default";
     }
 
     private Layers layersOf(Flag f) {
