@@ -198,7 +198,7 @@ final class SceneEngineTest {
                     publicSnapshots.add(snap);
                 }
             });
-            try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet())) {
+            try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet())) {
                 SceneSpec.TextNode title = SceneSpec.TextNode.simple(Component.text("Static Title"));
                 SceneSpec.MobNode pet = SceneSpec.MobNode.simple(
                         EntityType.ALLAY, new Vector3f(0.0F, 0.0F, 0.0F),
@@ -206,7 +206,8 @@ final class SceneEngineTest {
                 );
 
                 // Spawn with custom 80-block radius (larger than default 48)
-                SceneHandle handle = engine.spawnGroup(stubWorld, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(title, pet), 80.0D);
+                SceneHandle handle = engine.spawn(stubWorld, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(title, pet),
+                        SceneOptions.DEFAULT.withViewRadius(80.0D));
                 assertEquals(0, handle.viewerCount());
                 assertEquals(1, ingress.registeredRouteCount());
 
@@ -334,7 +335,7 @@ final class SceneEngineTest {
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
-            try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet());
+            try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet());
                  ExecutorService pool = Executors.newFixedThreadPool(8)) {
 
                 CountDownLatch done = new CountDownLatch(8);
@@ -343,13 +344,13 @@ final class SceneEngineTest {
                     pool.submit(() -> {
                         try {
                             for (int i = 0; i < 15; i++) {
-                                SceneHandle h = engine.spawnGroup(
+                                SceneHandle h = engine.spawn(
                                         stubWorld, w * 16.0 + i, 64.0, i * 2.0, 0.0F, 0.0F,
                                         List.of(
                                                 SceneSpec.TextNode.simple(Component.text("S-" + w + "-" + i)),
                                                 new SceneSpec.HitboxNode(SceneSpec.ZERO_VEC, 1.0F, 1.0F, true, ev -> {})
                                         ),
-                                        48.0D
+                                        SceneOptions.DEFAULT.withViewRadius(48.0D)
                                 );
                                 h.move(w * 16.0 + i + 20.0, 65.0, i * 2.0 + 16.0, 90.0F, 0.0F);
                                 h.updateNode(0, SceneSpec.TextNode.simple(Component.text("U-" + w + "-" + i)));
@@ -478,17 +479,17 @@ final class SceneEngineTest {
         }
 
         @Override
-        public void broadcastSingle(Collection<ManagedScene.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {
+        public void broadcastSingle(Collection<SceneViewerState.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {
             String mode = localized ? "broadcast-single-localized" : "broadcast-single";
-            for (ManagedScene.ViewerEntry v : viewers) {
+            for (SceneViewerState.ViewerEntry v : viewers) {
                 events.add(new Event(v.playerId(), mode, packet));
             }
         }
 
         @Override
-        public void broadcastBundle(Collection<ManagedScene.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> packets, boolean localized) {
+        public void broadcastBundle(Collection<SceneViewerState.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> packets, boolean localized) {
             String mode = localized ? "broadcast-bundle-localized" : "broadcast-bundle";
-            for (ManagedScene.ViewerEntry v : viewers) {
+            for (SceneViewerState.ViewerEntry v : viewers) {
                 for (Packet<?> p : packets) {
                     events.add(new Event(v.playerId(), mode, p));
                 }
@@ -512,7 +513,7 @@ final class SceneEngineTest {
         try (var loops = new ShardedEventLoopGroup("frames", 2, null, e -> { throw new AssertionError(e); });
              var ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              var spatial = new PlayerSpatialService(ingress);
-             var engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet())) {
+             var engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet())) {
             loops.startAll();
             var node = SceneSpec.TextNode.simple(Component.text("pet"));
             var frame = node.withDisplayTransform(
@@ -520,7 +521,8 @@ final class SceneEngineTest {
                     new org.joml.Quaternionf(0.0F, 1.0F, 0.0F, 0.0F),
                     4
             );
-            var scene = engine.spawnGroup(world, 8, 64, 8, 0, 0, List.of(node), 32);
+            var scene = engine.spawn(world, 8, 64, 8, 0, 0, List.of(node),
+                    SceneOptions.DEFAULT.withViewRadius(32));
             var obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             for (var id : List.of(a, b)) {
                 var player = stubPlayer(id, world);

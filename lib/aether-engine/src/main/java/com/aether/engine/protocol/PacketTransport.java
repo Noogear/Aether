@@ -113,7 +113,7 @@ public final class PacketTransport {
         if (!sink.isConnected()) return;
         FrameFlushBuffer frame = activeFrame();
         sink.send(packet, frame == null);
-        if (frame != null) frame.markDirtyObject(sink);
+        if (frame != null) frame.markDirtySink(sink);
     }
 
     void sendAtomicBundle(Connection conn, List<Packet<? super ClientGamePacketListener>> packets) {
@@ -137,14 +137,14 @@ public final class PacketTransport {
         FrameFlushBuffer frame = activeFrame();
         if (size <= MAX_BUNDLE_PACKETS) {
             sink.send(new ClientboundBundlePacket(packets), frame == null);
-            if (frame != null) frame.markDirtyObject(sink);
+            if (frame != null) frame.markDirtySink(sink);
             return;
         }
         for (int start = 0; start < size; start += MAX_BUNDLE_PACKETS) {
             int end = Math.min(start + MAX_BUNDLE_PACKETS, size);
             sink.send(new ClientboundBundlePacket(packets.subList(start, end)), frame == null && end == size);
         }
-        if (frame != null) frame.markDirtyObject(sink);
+        if (frame != null) frame.markDirtySink(sink);
     }
 
     void broadcastPacketInternal(List<Connection> targets, Packet<? super ClientGamePacketListener> packet) {

@@ -7,6 +7,8 @@ import com.aether.engine.scene.ActorAppearance;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
+import com.aether.engine.scene.SceneMoveLod;
+import com.aether.engine.scene.SceneOptions;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.skin.SkinService;
@@ -73,9 +75,20 @@ final class PetSceneFactory {
             SceneEngine scenes, Player player, List<SceneSpec> nodes, PetsConfig cfg
     ) {
         var loc = player.getLocation();
-        return scenes.spawnOwned(
-                player.getUniqueId(), player.getWorld(), loc.getX(), loc.getY() + player.getEyeHeight(), loc.getZ(),
-                loc.getYaw(), 0.0F, nodes, cfg.runtime().performance().viewDistance(), SceneEngine.INITIALLY_HIDDEN
+        var perf = cfg.runtime().performance();
+        var crowd = perf.crowd();
+        SceneMoveLod moveLod = crowd.farMoveIntervalTicks() > 1
+                ? new SceneMoveLod(crowd.farMoveRadius(), crowd.farMoveIntervalTicks(), true)
+                : SceneMoveLod.NONE;
+        SceneOptions options = SceneOptions.DEFAULT
+                .withOwner(player.getUniqueId())
+                .withViewRadius(perf.viewDistance())
+                .withVisibilityFilter(SceneEngine.INITIALLY_HIDDEN)
+                .withBudgetGroup(PetManagerImpl.PET_BUDGET_GROUP)
+                .withMoveLod(moveLod);
+        return scenes.spawn(
+                player.getWorld(), loc.getX(), loc.getY() + player.getEyeHeight(), loc.getZ(),
+                loc.getYaw(), 0.0F, nodes, options
         );
     }
 

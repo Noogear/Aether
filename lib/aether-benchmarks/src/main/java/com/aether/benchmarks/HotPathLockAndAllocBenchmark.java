@@ -1,5 +1,7 @@
 package com.aether.benchmarks;
 
+import com.aether.engine.particle.ParticleBudget;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewNavHub.NavFrame;
@@ -21,6 +23,7 @@ import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
 
 import java.time.Duration;
@@ -49,6 +52,9 @@ public class HotPathLockAndAllocBenchmark {
     private ViewNavHub navHub = new ViewNavHub();
     private PlayerVisibilityService visibility = new PlayerVisibilityService();
     private RegionQuotaService quotas = new RegionQuotaService();
+    private @Nullable SessionRegistry sessions;
+    private @Nullable ParticleBudget particleBudget;
+    private long budgetBucket;
 
     @Setup(Level.Trial)
     public void setUp() {
@@ -71,6 +77,17 @@ public class HotPathLockAndAllocBenchmark {
             @Override public @Nullable RegionIdentity resolveRegion(World world, int x, int y, int z) { return ISLAND; }
             @Override public int quotaCap(RegionIdentity region, String key) { return "minions".equals(key) ? 12 : -1; }
         });
+
+        sessions = SessionRegistry.forStandalone();
+        particleBudget = new ParticleBudget(sessions, new ParticleBudget.Config(1_000_000, 1_000_000, true));
+        particleBudget.tryReserveViewer(OWNER, ParticleBudget.Priority.NORMAL, 1, 0L);
+        budgetBucket = 64L;
+    }
+
+    @TearDown(Level.Trial)
+    public void tearDown() {
+        if (particleBudget != null) particleBudget.close();
+        if (sessions != null) sessions.close();
     }
 
     @Benchmark
@@ -96,5 +113,16 @@ public class HotPathLockAndAllocBenchmark {
     @Benchmark
     public int regionQuotaResolveCap() {
         return quotas.resolveCap(ISLAND, "minions", 4, CapMergeMode.MAX);
+    }
+
+    @Benchmark
+    public boolean particleBudgetReserveRefundAndViewerHotHit() {
+        ParticleBudget budget = particleBudget;
+        if (budget == null) return false;
+        long b = (++budgetBucket) >>> 6;
+        int granted = budget.reserveGlobal(ParticleBudget.Priority.NORMAL, 1, 1, b);
+        boolean ok = budget.tryReserveViewer(OWNER, ParticleBudget.Priority.NORMAL, 1, b);
+        budget.refundGlobal(b, granted);
+        return ok;
     }
 }

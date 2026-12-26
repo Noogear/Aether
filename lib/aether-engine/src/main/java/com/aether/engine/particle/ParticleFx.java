@@ -33,7 +33,7 @@ public final class ParticleFx {
     public static final double DEFAULT_RADIUS = 36.0D;
 
     /**
-     * Immutable particle descriptor carrying type, optional Bukkit data, and view radius.
+     * Immutable particle descriptor carrying type, optional Bukkit data, view radius, and budget priority.
      * Caches resolved NMS {@link ParticleOptions} transparently across repeated emissions.
      */
     @ThreadSafe
@@ -42,12 +42,20 @@ public final class ParticleFx {
         private final Particle particle;
         private final @Nullable Object data;
         private final double viewRadius;
+        private final ParticleBudget.Priority priority;
         private volatile @Nullable ParticleOptions cachedOptions;
 
         public ParticleSpec(Particle particle, @Nullable Object data, double viewRadius) {
+            this(particle, data, viewRadius, ParticleBudget.Priority.NORMAL);
+        }
+
+        public ParticleSpec(
+                Particle particle, @Nullable Object data, double viewRadius, ParticleBudget.Priority priority
+        ) {
             this.particle = Objects.requireNonNull(particle, "particle");
             this.data = data;
             this.viewRadius = ParticleGeometry.requireMinDouble(viewRadius, 4.0D, "viewRadius");
+            this.priority = Objects.requireNonNull(priority, "priority");
         }
 
         public static ParticleSpec of(Particle particle) { return new ParticleSpec(particle, null, DEFAULT_RADIUS); }
@@ -56,7 +64,16 @@ public final class ParticleFx {
         public Particle particle() { return particle; }
         public @Nullable Object data() { return data; }
         public double viewRadius() { return viewRadius; }
+        public ParticleBudget.Priority priority() { return priority; }
         public boolean isLongDistance() { return viewRadius > 32.0D; }
+
+        public ParticleSpec withViewRadius(double nextRadius) {
+            return new ParticleSpec(particle, data, nextRadius, priority);
+        }
+
+        public ParticleSpec withPriority(ParticleBudget.Priority nextPriority) {
+            return new ParticleSpec(particle, data, viewRadius, nextPriority);
+        }
 
         /** Eagerly resolves and caches the underlying particle options on cold config paths. */
         public ParticleSpec prewarm() {
@@ -77,11 +94,15 @@ public final class ParticleFx {
         @Override
         public boolean equals(@Nullable Object obj) {
             return this == obj || (obj instanceof ParticleSpec o
-                    && particle == o.particle && Double.compare(viewRadius, o.viewRadius) == 0 && Objects.equals(data, o.data));
+                    && particle == o.particle && priority == o.priority
+                    && Double.compare(viewRadius, o.viewRadius) == 0 && Objects.equals(data, o.data));
         }
 
-        @Override public int hashCode() { return Objects.hash(particle, data, viewRadius); }
-        @Override public String toString() { return "ParticleSpec[particle=" + particle + ", data=" + data + ", viewRadius=" + viewRadius + "]"; }
+        @Override public int hashCode() { return Objects.hash(particle, data, viewRadius, priority); }
+        @Override public String toString() {
+            return "ParticleSpec[particle=" + particle + ", data=" + data
+                    + ", viewRadius=" + viewRadius + ", priority=" + priority + "]";
+        }
     }
 
     /** Immutable burst count (0 enables protocol directional velocity / note-hue mode), XYZ spread, and speed. */
@@ -121,14 +142,18 @@ public final class ParticleFx {
     }
 
     private final PacketTransport transport;
-    private final NativePacketAccess packets;
-    private final SpatialTrackAccess spatial;
+    private final ParticleDispatcher.Env env;
 
-    public ParticleFx(PacketTransport transport, PlayerSpatialService spatialService) {
+    public ParticleFx(PacketTransport transport, PlayerSpatialService spatialService, ParticleBudget budget) {
         this.transport = Objects.requireNonNull(transport, "transport");
-        this.packets = transport.sessions().requireCapability(NativePacketAccess.class);
-        this.spatial = Objects.requireNonNull(spatialService, "spatialService").sessions().requireCapability(SpatialTrackAccess.class);
+        NativePacketAccess packets = transport.sessions().requireCapability(NativePacketAccess.class);
+        SpatialTrackAccess spatial = Objects.requireNonNull(spatialService, "spatialService")
+                .sessions().requireCapability(SpatialTrackAccess.class);
+        this.env = new ParticleDispatcher.Env(packets, spatial, Objects.requireNonNull(budget, "budget"));
     }
+
+    /** Returns the shared particle packet budget governing all emissions through this emitter. */
+    public ParticleBudget budget() { return env.budget(); }
 
     /** Coalesces multiple particle emissions within {@code work} into at most 1 Netty flush per viewer. */
     public int runInFrame(Runnable work) { return transport.runInFrame(work); }
@@ -146,7 +171,7 @@ public final class ParticleFx {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(style, "style");
         return ParticleDispatcher.emitBurst(
-                packets, spatial, worldId, x, y, z, spec.resolveOptions(), spec.viewRadius(), style, viewerFilter
+                env, spec.priority(), worldId, x, y, z, spec.resolveOptions(), spec.viewRadius(), style, viewerFilter
         );
     }
 
@@ -163,9 +188,8 @@ public final class ParticleFx {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(style, "style");
         ParticleOptions opts = spec.resolveOptions();
-        double radius = spec.viewRadius();
-        ParticleDispatcher.dispatchOnShard(packets, x, z, () ->
-                ParticleDispatcher.emitBurst(packets, spatial, worldId, x, y, z, opts, radius, style, viewerFilter));
+        ParticleDispatcher.dispatchOnShard(env.packets(), x, z, () -> ParticleDispatcher.emitBurst(
+                env, spec.priority(), worldId, x, y, z, opts, spec.viewRadius(), style, viewerFilter));
     }
 
     /** Emits a Gaussian spread cloud in 1 packet per viewer on the caller thread. */
@@ -180,7 +204,7 @@ public final class ParticleFx {
         Objects.requireNonNull(worldId, "worldId");
         Objects.requireNonNull(spec, "spec");
         ParticleGeometry.requireNonNegativeFinite(spreadRadius, "spreadRadius");
-        return ParticleDispatcher.emitBurst(packets, spatial, worldId, cx, cy, cz, spec.resolveOptions(),
+        return ParticleDispatcher.emitBurst(env, spec.priority(), worldId, cx, cy, cz, spec.resolveOptions(),
                 Math.max(spec.viewRadius(), spreadRadius + 16.0D), new BurstStyle(count, spreadRadius, spreadRadius, spreadRadius, speed), viewerFilter);
     }
 
@@ -195,8 +219,8 @@ public final class ParticleFx {
         ParticleOptions opts = spec.resolveOptions();
         double radius = Math.max(spec.viewRadius(), spreadRadius + 16.0D);
         BurstStyle style = new BurstStyle(count, spreadRadius, spreadRadius, spreadRadius, speed);
-        ParticleDispatcher.dispatchOnShard(packets, cx, cz, () ->
-                ParticleDispatcher.emitBurst(packets, spatial, worldId, cx, cy, cz, opts, radius, style, viewerFilter));
+        ParticleDispatcher.dispatchOnShard(env.packets(), cx, cz, () -> ParticleDispatcher.emitBurst(
+                env, spec.priority(), worldId, cx, cy, cz, opts, radius, style, viewerFilter));
     }
 
     /** Emits a horizontal ring on the caller thread. */
@@ -211,8 +235,8 @@ public final class ParticleFx {
         Objects.requireNonNull(worldId, "worldId");
         double r = ParticleGeometry.requireRingRadius(Objects.requireNonNull(spec, "spec").viewRadius(), ringRadius, points);
         ParticleOptions opts = spec.resolveOptions();
-        return ParticleDispatcher.emitBatch(packets, spatial, worldId, cx, cy, cz, r, viewerFilter,
-                () -> ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, points, opts, r > 32.0D));
+        return ParticleDispatcher.emitBatch(env, spec.priority(), worldId, cx, cy, cz, r, points, 3, viewerFilter,
+                n -> ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, Math.max(3, n), opts, r > 32.0D));
     }
 
     /** Offloads ring lookup, geometry, and encoding onto an engine shard (inline on shards). */
@@ -227,9 +251,9 @@ public final class ParticleFx {
         Objects.requireNonNull(worldId, "worldId");
         double r = ParticleGeometry.requireRingRadius(Objects.requireNonNull(spec, "spec").viewRadius(), ringRadius, points);
         ParticleOptions opts = spec.resolveOptions();
-        ParticleDispatcher.dispatchOnShard(packets, cx, cz, () ->
-                ParticleDispatcher.emitBatch(packets, spatial, worldId, cx, cy, cz, r, viewerFilter,
-                        () -> ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, points, opts, r > 32.0D)));
+        ParticleDispatcher.dispatchOnShard(env.packets(), cx, cz, () -> ParticleDispatcher.emitBatch(
+                env, spec.priority(), worldId, cx, cy, cz, r, points, 3, viewerFilter,
+                n -> ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, Math.max(3, n), opts, r > 32.0D)));
     }
 
     /** Emits a distance-LOD horizontal ring on the caller thread. */
@@ -241,7 +265,7 @@ public final class ParticleFx {
         Objects.requireNonNull(lod, "lod");
         double r = ParticleGeometry.requireRingRadius(Objects.requireNonNull(spec, "spec").viewRadius(), ringRadius, points);
         ParticleOptions opts = spec.resolveOptions();
-        return ParticleDispatcher.emitWithLod(packets, spatial, worldId, cx, cy, cz, r, points, lod, viewerFilter,
+        return ParticleDispatcher.emitWithLod(env, spec.priority(), worldId, cx, cy, cz, r, points, lod, viewerFilter,
                 lodPoints -> ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, Math.max(3, lodPoints), opts, r > 32.0D));
     }
 
@@ -254,9 +278,9 @@ public final class ParticleFx {
         Objects.requireNonNull(lod, "lod");
         double r = ParticleGeometry.requireRingRadius(Objects.requireNonNull(spec, "spec").viewRadius(), ringRadius, points);
         ParticleOptions opts = spec.resolveOptions();
-        ParticleDispatcher.dispatchOnShard(packets, cx, cz, () ->
-                ParticleDispatcher.emitWithLod(packets, spatial, worldId, cx, cy, cz, r, points, lod, viewerFilter,
-                        lodPoints -> ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, Math.max(3, lodPoints), opts, r > 32.0D)));
+        ParticleDispatcher.dispatchOnShard(env.packets(), cx, cz, () -> ParticleDispatcher.emitWithLod(
+                env, spec.priority(), worldId, cx, cy, cz, r, points, lod, viewerFilter,
+                lodPoints -> ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, Math.max(3, lodPoints), opts, r > 32.0D)));
     }
 
     /** Emits a straight particle beam on the caller thread. */
@@ -270,12 +294,10 @@ public final class ParticleFx {
     ) {
         Objects.requireNonNull(worldId, "worldId");
         double r = ParticleGeometry.requireLineRadius(Objects.requireNonNull(spec, "spec").viewRadius(), fx, fy, fz, tx, ty, tz, steps);
-        double mx = (fx + tx) * 0.5D;
-        double my = (fy + ty) * 0.5D;
-        double mz = (fz + tz) * 0.5D;
         ParticleOptions opts = spec.resolveOptions();
-        return ParticleDispatcher.emitBatch(packets, spatial, worldId, mx, my, mz, r, viewerFilter,
-                () -> ParticleGeometry.buildLinePackets(fx, fy, fz, tx, ty, tz, steps, opts, r > 32.0D));
+        return ParticleDispatcher.emitBatch(env, spec.priority(), worldId,
+                (fx + tx) * 0.5D, (fy + ty) * 0.5D, (fz + tz) * 0.5D, r, steps, 2, viewerFilter,
+                n -> ParticleGeometry.buildLinePackets(fx, fy, fz, tx, ty, tz, Math.max(2, n), opts, r > 32.0D));
     }
 
     /** Offloads beam lookup, stepping, and encoding onto an engine shard (inline on shards). */
@@ -293,9 +315,9 @@ public final class ParticleFx {
         double my = (fy + ty) * 0.5D;
         double mz = (fz + tz) * 0.5D;
         ParticleOptions opts = spec.resolveOptions();
-        ParticleDispatcher.dispatchOnShard(packets, mx, mz, () ->
-                ParticleDispatcher.emitBatch(packets, spatial, worldId, mx, my, mz, r, viewerFilter,
-                        () -> ParticleGeometry.buildLinePackets(fx, fy, fz, tx, ty, tz, steps, opts, r > 32.0D)));
+        ParticleDispatcher.dispatchOnShard(env.packets(), mx, mz, () -> ParticleDispatcher.emitBatch(
+                env, spec.priority(), worldId, mx, my, mz, r, steps, 2, viewerFilter,
+                n -> ParticleGeometry.buildLinePackets(fx, fy, fz, tx, ty, tz, Math.max(2, n), opts, r > 32.0D)));
     }
 
     /** Emits a deterministic spherical cloud on the caller thread. */
@@ -310,8 +332,8 @@ public final class ParticleFx {
         Objects.requireNonNull(worldId, "worldId");
         double r = ParticleGeometry.requireCloudRadius(Objects.requireNonNull(spec, "spec").viewRadius(), radius, points);
         ParticleOptions opts = spec.resolveOptions();
-        return ParticleDispatcher.emitBatch(packets, spatial, worldId, cx, cy, cz, r, viewerFilter,
-                () -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, points, seed, opts, r > 32.0D));
+        return ParticleDispatcher.emitBatch(env, spec.priority(), worldId, cx, cy, cz, r, points, 1, viewerFilter,
+                n -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, n, seed, opts, r > 32.0D));
     }
 
     /** Offloads spherical cloud lookup, sampling, and encoding onto an engine shard. */
@@ -322,9 +344,9 @@ public final class ParticleFx {
         Objects.requireNonNull(worldId, "worldId");
         double r = ParticleGeometry.requireCloudRadius(Objects.requireNonNull(spec, "spec").viewRadius(), radius, points);
         ParticleOptions opts = spec.resolveOptions();
-        ParticleDispatcher.dispatchOnShard(packets, cx, cz, () ->
-                ParticleDispatcher.emitBatch(packets, spatial, worldId, cx, cy, cz, r, viewerFilter,
-                        () -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, points, seed, opts, r > 32.0D)));
+        ParticleDispatcher.dispatchOnShard(env.packets(), cx, cz, () -> ParticleDispatcher.emitBatch(
+                env, spec.priority(), worldId, cx, cy, cz, r, points, 1, viewerFilter,
+                n -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, n, seed, opts, r > 32.0D)));
     }
 
     /** Offloads distance-LOD spherical cloud lookup, bucketing, and encoding onto an engine shard. */
@@ -336,9 +358,9 @@ public final class ParticleFx {
         Objects.requireNonNull(lod, "lod");
         double r = ParticleGeometry.requireCloudRadius(Objects.requireNonNull(spec, "spec").viewRadius(), radius, points);
         ParticleOptions opts = spec.resolveOptions();
-        ParticleDispatcher.dispatchOnShard(packets, cx, cz, () ->
-                ParticleDispatcher.emitWithLod(packets, spatial, worldId, cx, cy, cz, r, points, lod, viewerFilter,
-                        lodPoints -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, lodPoints, seed, opts, r > 32.0D)));
+        ParticleDispatcher.dispatchOnShard(env.packets(), cx, cz, () -> ParticleDispatcher.emitWithLod(
+                env, spec.priority(), worldId, cx, cy, cz, r, points, lod, viewerFilter,
+                lodPoints -> ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, lodPoints, seed, opts, r > 32.0D)));
     }
 
     /** Emits a formula-driven parametric trajectory immediately on the caller thread. */
@@ -349,8 +371,9 @@ public final class ParticleFx {
         Objects.requireNonNull(worldId, "worldId");
         double r = requireParametricRadius(frame, points, trajectory, spec);
         ParticleOptions opts = spec.resolveOptions();
-        return ParticleDispatcher.emitBatch(packets, spatial, worldId, frame.cx(), frame.cy(), frame.cz(), r, viewerFilter,
-                () -> ParticleGeometry.buildParametricPackets(frame, points, trajectory, opts, r > 32.0D));
+        return ParticleDispatcher.emitBatch(env, spec.priority(), worldId, frame.cx(), frame.cy(), frame.cz(),
+                r, points, 1, viewerFilter,
+                n -> ParticleGeometry.buildParametricPackets(frame, n, trajectory, opts, r > 32.0D));
     }
 
     /** Offloads formula evaluation, viewer discovery, and encoding onto an engine shard (inline on shards). */
@@ -361,9 +384,9 @@ public final class ParticleFx {
         Objects.requireNonNull(worldId, "worldId");
         double r = requireParametricRadius(frame, points, trajectory, spec);
         ParticleOptions opts = spec.resolveOptions();
-        ParticleDispatcher.dispatchOnShard(packets, frame.cx(), frame.cz(), () ->
-                ParticleDispatcher.emitBatch(packets, spatial, worldId, frame.cx(), frame.cy(), frame.cz(), r, viewerFilter,
-                        () -> ParticleGeometry.buildParametricPackets(frame, points, trajectory, opts, r > 32.0D)));
+        ParticleDispatcher.dispatchOnShard(env.packets(), frame.cx(), frame.cz(), () -> ParticleDispatcher.emitBatch(
+                env, spec.priority(), worldId, frame.cx(), frame.cy(), frame.cz(), r, points, 1, viewerFilter,
+                n -> ParticleGeometry.buildParametricPackets(frame, n, trajectory, opts, r > 32.0D)));
     }
 
     /** Offloads distance-LOD parametric evaluation and encoding onto an engine shard. */
@@ -375,10 +398,9 @@ public final class ParticleFx {
         Objects.requireNonNull(lod, "lod");
         double r = requireParametricRadius(frame, points, trajectory, spec);
         ParticleOptions opts = spec.resolveOptions();
-        ParticleDispatcher.dispatchOnShard(packets, frame.cx(), frame.cz(), () ->
-                ParticleDispatcher.emitWithLod(packets, spatial, worldId, frame.cx(), frame.cy(), frame.cz(),
-                        r, points, lod, viewerFilter,
-                        lodPoints -> ParticleGeometry.buildParametricPackets(frame, lodPoints, trajectory, opts, r > 32.0D)));
+        ParticleDispatcher.dispatchOnShard(env.packets(), frame.cx(), frame.cz(), () -> ParticleDispatcher.emitWithLod(
+                env, spec.priority(), worldId, frame.cx(), frame.cy(), frame.cz(), r, points, lod, viewerFilter,
+                lodPoints -> ParticleGeometry.buildParametricPackets(frame, lodPoints, trajectory, opts, r > 32.0D)));
     }
 
     /** Pre-bakes a static formula-driven trajectory into a reusable {@link BakedParticleShape}. */
@@ -386,36 +408,29 @@ public final class ParticleFx {
             ParametricParticleSpec.Frame frame, int points, ParametricParticleSpec trajectory, ParticleSpec spec
     ) {
         double r = requireParametricRadius(frame, points, trajectory, spec);
-        List<Packet<? super ClientGamePacketListener>> batch = ParticleGeometry.buildParametricPackets(
-                frame, points, trajectory, spec.resolveOptions(), r > 32.0D);
-        return new BakedParticleShape(packets, spatial, frame.cx(), frame.cy(), frame.cz(), r, batch);
+        var batch = ParticleGeometry.buildParametricPackets(frame, points, trajectory, spec.resolveOptions(), r > 32.0D);
+        return new BakedParticleShape(env, spec.priority(), frame.cx(), frame.cy(), frame.cz(), r, batch);
     }
 
     /** Pre-bakes a static horizontal ring into a reusable {@link BakedParticleShape}. */
     public BakedParticleShape bakeRing(double cx, double cy, double cz, double ringRadius, int points, ParticleSpec spec) {
         double r = ParticleGeometry.requireRingRadius(Objects.requireNonNull(spec, "spec").viewRadius(), ringRadius, points);
-        List<Packet<? super ClientGamePacketListener>> batch = ParticleGeometry.buildRingPackets(
-                cx, cy, cz, ringRadius, points, spec.resolveOptions(), r > 32.0D);
-        return new BakedParticleShape(packets, spatial, cx, cy, cz, r, batch);
+        var batch = ParticleGeometry.buildRingPackets(cx, cy, cz, ringRadius, points, spec.resolveOptions(), r > 32.0D);
+        return new BakedParticleShape(env, spec.priority(), cx, cy, cz, r, batch);
     }
 
     /** Pre-bakes a static particle beam into a reusable {@link BakedParticleShape}. */
     public BakedParticleShape bakeLine(double fx, double fy, double fz, double tx, double ty, double tz, int steps, ParticleSpec spec) {
         double r = ParticleGeometry.requireLineRadius(Objects.requireNonNull(spec, "spec").viewRadius(), fx, fy, fz, tx, ty, tz, steps);
-        double mx = (fx + tx) * 0.5D;
-        double my = (fy + ty) * 0.5D;
-        double mz = (fz + tz) * 0.5D;
-        List<Packet<? super ClientGamePacketListener>> batch = ParticleGeometry.buildLinePackets(
-                fx, fy, fz, tx, ty, tz, steps, spec.resolveOptions(), r > 32.0D);
-        return new BakedParticleShape(packets, spatial, mx, my, mz, r, batch);
+        var batch = ParticleGeometry.buildLinePackets(fx, fy, fz, tx, ty, tz, steps, spec.resolveOptions(), r > 32.0D);
+        return new BakedParticleShape(env, spec.priority(), (fx + tx) * 0.5D, (fy + ty) * 0.5D, (fz + tz) * 0.5D, r, batch);
     }
 
     /** Pre-bakes a static spherical cloud into a reusable {@link BakedParticleShape}. */
     public BakedParticleShape bakeJitterCloud(double cx, double cy, double cz, double radius, int points, long seed, ParticleSpec spec) {
         double r = ParticleGeometry.requireCloudRadius(Objects.requireNonNull(spec, "spec").viewRadius(), radius, points);
-        List<Packet<? super ClientGamePacketListener>> batch = ParticleGeometry.buildCloudPackets(
-                cx, cy, cz, radius, points, seed, spec.resolveOptions(), r > 32.0D);
-        return new BakedParticleShape(packets, spatial, cx, cy, cz, r, batch);
+        var batch = ParticleGeometry.buildCloudPackets(cx, cy, cz, radius, points, seed, spec.resolveOptions(), r > 32.0D);
+        return new BakedParticleShape(env, spec.priority(), cx, cy, cz, r, batch);
     }
 
     static ClientboundLevelParticlesPacket buildBurstPacket(

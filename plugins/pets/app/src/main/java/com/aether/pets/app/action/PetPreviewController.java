@@ -8,6 +8,7 @@ import com.aether.engine.scene.EntityStatePatch;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.scene.SceneInterpolation;
+import com.aether.engine.scene.SceneOptions;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
@@ -104,8 +105,10 @@ public final class PetPreviewController implements AutoCloseable {
                         new Vector3f(0.8F, 0.8F, 0.8F), SceneSpec.IDENTITY_QUAT, Display.Billboard.VERTICAL, 1.0F, 2, 2),
                 SceneSpec.TextStyle.DEFAULT.withBackgroundArgb(0));
         var anchor = anchor(viewer, uid);
-        SceneHandle handle = deps.scenes().spawnOwned(uid, viewer.getWorld(), anchor.x(), anchor.y(), anchor.z(), anchor.yaw(), 0.0F,
-                List.of(primary, tag), 24.0D, SceneEngine.INITIALLY_HIDDEN);
+        SceneOptions previewOpts = SceneOptions.DEFAULT.withOwner(uid).withViewRadius(24.0D)
+                .withVisibilityFilter(SceneEngine.INITIALLY_HIDDEN);
+        SceneHandle handle = deps.scenes().spawn(viewer.getWorld(), anchor.x(), anchor.y(), anchor.z(), anchor.yaw(), 0.0F,
+                List.of(primary, tag), previewOpts);
         var session = new PreviewSession(anchor, tpl, basePatch, handle, queue, vis);
         return activate(uid, session, handle, primary, queue.size());
     }

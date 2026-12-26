@@ -6,6 +6,7 @@ import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.scene.ActorAppearance.MannequinStyle;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
+import com.aether.engine.scene.SceneOptions;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
@@ -165,9 +166,9 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
             existing.handle().morphNodes(nodes);
             return;
         }
-        SceneHandle handle = plugin.get(SceneEngine.class).spawnOwned(
-                e.island(), pos.getWorld(), pos.getX(), y, pos.getZ(),
-                pos.getYaw(), 0, nodes, viewRange, null);
+        SceneHandle handle = plugin.get(SceneEngine.class).spawn(
+                pos.getWorld(), pos.getX(), y, pos.getZ(), pos.getYaw(), 0, nodes,
+                SceneOptions.DEFAULT.withOwner(e.island()).withViewRadius(viewRange));
         installHandle(e, new LiveDecor(handle, viewRange));
     }
 

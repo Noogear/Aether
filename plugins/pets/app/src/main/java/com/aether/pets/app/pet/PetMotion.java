@@ -56,6 +56,7 @@ final class PetMotion {
     volatile double lastSentX, lastSentY, lastSentZ;
     volatile float lastSentBodyYaw, lastSentPitch, lastSentHeadYaw;
     private boolean firstMove = true;
+    private int stationaryTicksSinceMove;
 
     PetMotion(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, PetNavigator navigator, PetMode initialMode) {
         this.ctx = ctx;
@@ -119,6 +120,7 @@ final class PetMotion {
         float th = baseYaw + smoother.headYaw();
         boolean moved = firstMove || exceedsMoveEpsilon(tx, ty, tz);
         if (!moved && !hasTurned(tb, tp, th)) {
+            maybeSettleFarTail();
             return;
         }
         ctx.scene().move(tx, ty, tz, tb, tp, th);
@@ -183,6 +185,7 @@ final class PetMotion {
         float th = navOut.headYaw + smoother.headYaw();
         boolean moved = hasMovedFlight(tick);
         if (!moved && !hasTurned(tb, tp, th)) {
+            maybeSettleFarTail();
             return;
         }
         ctx.scene().move(navOut.renderX, navOut.renderY, navOut.renderZ, tb, tp, th);
@@ -192,6 +195,15 @@ final class PetMotion {
         recordPose(navOut.renderX, navOut.renderY, navOut.renderZ, tb, tp, th);
         if (moved) {
             lastForceSyncTick = tick;
+        }
+    }
+
+    private void maybeSettleFarTail() {
+        int farInterval = perf.crowd().farMoveIntervalTicks();
+        if (firstMove || farInterval <= 1 || stationaryTicksSinceMove < 0) return;
+        if (++stationaryTicksSinceMove >= farInterval) {
+            stationaryTicksSinceMove = -1;
+            ctx.scene().move(lastSentX, lastSentY, lastSentZ, lastSentBodyYaw, lastSentPitch, lastSentHeadYaw);
         }
     }
 
@@ -210,6 +222,7 @@ final class PetMotion {
         lastSentPitch = tp;
         lastSentHeadYaw = th;
         firstMove = false;
+        stationaryTicksSinceMove = 0;
     }
 
     private boolean hasMovedFlight(long tick) {

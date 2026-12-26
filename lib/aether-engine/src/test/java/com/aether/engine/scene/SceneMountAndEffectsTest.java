@@ -119,7 +119,7 @@ final class SceneMountAndEffectsTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
@@ -127,7 +127,8 @@ final class SceneMountAndEffectsTest {
             SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.FOX, null);
             SceneSpec.TextNode tag = SceneSpec.TextNode.simple(Component.text("Kitsune"));
             SceneSpec.HitboxNode box = new SceneSpec.HitboxNode(SceneSpec.ZERO_VEC, 0.8F, 0.8F, true, null);
-            SceneHandle handle = engine.spawnGroup(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob, tag, box), 48.0D);
+            SceneHandle handle = engine.spawn(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob, tag, box),
+                    SceneOptions.DEFAULT.withViewRadius(48.0D));
             int[] ids = handle.entityIds();
 
             // Persistent mount BEFORE viewers arrive; idempotent repeat emits nothing; cycle/self rejected
@@ -288,11 +289,11 @@ final class SceneMountAndEffectsTest {
         @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) {
             for (Packet<?> p : batch) events.add(new Event(player.getUniqueId(), p));
         }
-        @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {
-            for (ManagedScene.ViewerEntry v : viewers) events.add(new Event(v.playerId(), packet));
+        @Override void broadcastSingle(Collection<SceneViewerState.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {
+            for (SceneViewerState.ViewerEntry v : viewers) events.add(new Event(v.playerId(), packet));
         }
-        @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) {
-            for (ManagedScene.ViewerEntry v : viewers) for (Packet<?> p : batch) events.add(new Event(v.playerId(), p));
+        @Override void broadcastBundle(Collection<SceneViewerState.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) {
+            for (SceneViewerState.ViewerEntry v : viewers) for (Packet<?> p : batch) events.add(new Event(v.playerId(), p));
         }
         @Override void runInFrame(Runnable work) { work.run(); }
     }

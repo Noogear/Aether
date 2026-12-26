@@ -57,8 +57,9 @@ public final class SceneOverlayKit {
             nodes.add(new SceneSpec.BlockNode(state, base.withTranslation(translation.mul(scale)), DisplayStyle.DEFAULT.withFullBright()));
         }
         double x = at.getX(), y = at.getY(), z = at.getZ();
-        SceneHandle scene = scenes.spawnOwned(viewer, at.getWorld(), x, y, z, 0, 0, nodes, 12,
-                player -> player.getUniqueId().equals(viewer));
+        SceneHandle scene = scenes.spawn(at.getWorld(), x, y, z, 0, 0, nodes,
+                SceneOptions.DEFAULT.withOwner(viewer).withViewRadius(12)
+                        .withVisibilityFilter(player -> player.getUniqueId().equals(viewer)));
         AtomicBoolean closed = new AtomicBoolean();
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         Runnable stop = () -> {
@@ -166,8 +167,10 @@ public final class SceneOverlayKit {
         BlockData block = material.createBlockData();
         var style = DisplayStyle.DEFAULT.withFullBright().withGlowing(true).withGlowColor(glowColor);
         List<SceneSpec> nodes = wireframe ? wireframeNodes(size, block, style) : faceNodes(size, block, style);
-        SceneHandle handle = scenes.spawnOwned(viewer, world, box.minX() + size.x / 2, minY + size.y / 2,
-                box.minZ() + size.z / 2, 0, 0, nodes, size.length() + 32, player -> player.getUniqueId().equals(viewer));
+        SceneHandle handle = scenes.spawn(world, box.minX() + size.x / 2, minY + size.y / 2,
+                box.minZ() + size.z / 2, 0, 0, nodes,
+                SceneOptions.DEFAULT.withOwner(viewer).withViewRadius(size.length() + 32)
+                        .withVisibilityFilter(player -> player.getUniqueId().equals(viewer)));
         AtomicBoolean closed = new AtomicBoolean();
         AtomicReference<@Nullable Registration> ref = new AtomicReference<>();
         Runnable stop = () -> {

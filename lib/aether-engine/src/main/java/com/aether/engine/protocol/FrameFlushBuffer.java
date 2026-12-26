@@ -15,8 +15,8 @@ final class FrameFlushBuffer implements PreEncodedPacket.FrameBatch {
         dirty.add(connection);
     }
 
-    void markDirtyObject(Object target) {
-        dirty.add(target);
+    void markDirtySink(PacketTransport.TestSink sink) {
+        dirty.add(sink);
     }
 
     int flushAll() {
@@ -24,13 +24,7 @@ final class FrameFlushBuffer implements PreEncodedPacket.FrameBatch {
         if (count == 0) {
             return 0;
         }
-        for (Object entry : dirty) {
-            if (entry instanceof Connection conn && conn.isConnected()) {
-                conn.flushChannel();
-            } else if (entry instanceof PacketTransport.TestSink sink && sink.isConnected()) {
-                sink.flush();
-            }
-        }
+        EventLoopFanOutBatcher.flushMixed(dirty, EncodedPacketFrame.CONNECTION_OPS);
         dirty.clear();
         return count;
     }

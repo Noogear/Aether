@@ -96,9 +96,31 @@ public record PetsRuntimeConfig(
         public static final HeadMountConfig DEFAULT = new HeadMountConfig(0.85D, false);
     }
 
-    /** Viewer radius, epsilon throttling, and periodic autosave interval. */
+    /** Per-viewer crowd cap and distance-tiered movement LOD for pet scenes. */
+    public record CrowdConfig(
+            int maxVisibleOtherPets,
+            double farMoveRadius,
+            int farMoveIntervalTicks
+    ) {
+        public static final CrowdConfig DEFAULT = new CrowdConfig(24, 16.0D, 4);
+
+        public CrowdConfig {
+            if (maxVisibleOtherPets < 0) {
+                throw new IllegalArgumentException("maxVisibleOtherPets must be >= 0: " + maxVisibleOtherPets);
+            }
+            if (!Double.isFinite(farMoveRadius) || farMoveRadius < 1.0D) {
+                throw new IllegalArgumentException("farMoveRadius must be finite and >= 1.0: " + farMoveRadius);
+            }
+            if (farMoveIntervalTicks < 1) {
+                throw new IllegalArgumentException("farMoveIntervalTicks must be >= 1: " + farMoveIntervalTicks);
+            }
+        }
+    }
+
+    /** Viewer radius, crowd/LOD throttling, epsilon gates, and periodic autosave interval. */
     public record PerformanceConfig(
             double viewDistance,
+            CrowdConfig crowd,
             int lodIdleIntervalTicks,
             double moveEpsilon,
             double rotationEpsilon,
@@ -106,7 +128,7 @@ public record PetsRuntimeConfig(
             long autoSaveIntervalMs
     ) {
         public static final PerformanceConfig DEFAULT = new PerformanceConfig(
-                36.0D, 1, 0.002D, 1.0D, 40, 60_000L
+                36.0D, CrowdConfig.DEFAULT, 2, 0.002D, 1.0D, 40, 60_000L
         );
     }
 
@@ -153,13 +175,17 @@ public record PetsRuntimeConfig(
     private static final YamlCodec<PerformanceConfig> PERFORMANCE_CODEC = YamlCodec.mapping(
             "Expected YAML mapping for performance", r -> {
                 double viewDist = r.opt("view-distance", YamlCodec.doubleRange(8.0D, 128.0D), 36.0D);
-                int lodIdle = r.opt("lod-idle-interval-ticks", YamlCodec.intRange(1, 20), 1);
+                int maxVisible = r.opt("max-visible-other-pets", YamlCodec.intRange(0, 512), 24);
+                double farRadius = r.opt("far-move-radius", YamlCodec.doubleRange(4.0D, 128.0D), 16.0D);
+                int farInterval = r.opt("far-move-interval-ticks", YamlCodec.intRange(1, 20), 4);
+                int lodIdle = r.opt("lod-idle-interval-ticks", YamlCodec.intRange(1, 20), 2);
                 double moveEps = r.opt("move-epsilon", YamlCodec.doubleRange(0.0D, 1.0D), 0.002D);
                 double rotEps = r.opt("rotation-epsilon", YamlCodec.doubleRange(0.0D, 45.0D), 1.0D);
                 int forceTp = r.opt("force-teleport-interval-ticks", YamlCodec.intRange(0, 1_200), 40);
                 int autoSaveSec = r.opt("auto-save-interval-seconds", YamlCodec.intRange(0, 3_600), 60);
                 r.warnUnknownKeys();
-                return new PerformanceConfig(viewDist, lodIdle, moveEps, rotEps, forceTp, autoSaveSec * 1_000L);
+                CrowdConfig crowd = new CrowdConfig(maxVisible, farRadius, farInterval);
+                return new PerformanceConfig(viewDist, crowd, lodIdle, moveEps, rotEps, forceTp, autoSaveSec * 1_000L);
             }
     );
 

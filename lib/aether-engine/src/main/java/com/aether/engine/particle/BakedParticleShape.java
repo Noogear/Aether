@@ -4,7 +4,6 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.engine.internal.CompiledPacketFrame;
 import com.aether.engine.internal.NativePacketAccess;
-import com.aether.engine.internal.SpatialTrackAccess;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -21,16 +20,16 @@ import java.util.function.Predicate;
 /**
  * Reusable, pre-baked static particle shape backed by a single pooled {@link CompiledPacketFrame}.
  * Safe to replay from any thread (including engine shards) via lock-free spatial viewer lookup,
- * with optional per-viewer filtering and shard-offloaded {@link #emitAsync} dispatch.
+ * with optional per-viewer filtering, unused global budget refund, and shard-offloaded {@link #emitAsync}.
  */
 @ThreadSafe
 public final class BakedParticleShape implements AutoCloseable {
 
-    private final NativePacketAccess packets;
-    private final SpatialTrackAccess spatial;
-    private final double centerX;
-    private final double centerY;
-    private final double centerZ;
+    private final ParticleDispatcher.Env env;
+    private final ParticleBudget.Priority priority;
+    private final double x;
+    private final double y;
+    private final double z;
     private final double viewRadius;
     private final int pointCount;
     private final @Nullable CompiledPacketFrame compiled;
@@ -38,20 +37,19 @@ public final class BakedParticleShape implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     BakedParticleShape(
-            NativePacketAccess packets,
-            SpatialTrackAccess spatial,
-            double centerX, double centerY, double centerZ,
-            double viewRadius,
+            ParticleDispatcher.Env env,
+            ParticleBudget.Priority priority,
+            double x, double y, double z, double viewRadius,
             List<Packet<? super ClientGamePacketListener>> batch
     ) {
-        this.packets = packets;
-        this.spatial = spatial;
-        this.centerX = centerX;
-        this.centerY = centerY;
-        this.centerZ = centerZ;
+        this.env = env;
+        this.priority = priority;
+        this.x = x;
+        this.y = y;
+        this.z = z;
         this.viewRadius = viewRadius;
         this.pointCount = batch.size();
-        CompiledPacketFrame preEncoded = packets.preEncodeBatch(batch, false);
+        CompiledPacketFrame preEncoded = env.packets().preEncodeBatch(batch, false);
         this.compiled = preEncoded;
         this.fallbackPackets = preEncoded == null ? List.copyOf(batch) : null;
     }
@@ -72,12 +70,21 @@ public final class BakedParticleShape implements AutoCloseable {
     @HotPath
     public int emit(UUID worldId, @Nullable Predicate<Player> viewerFilter) {
         Objects.requireNonNull(worldId, "worldId");
-        if (closed.get() || pointCount == 0) return 0;
+        ParticleBudget budget = env.budget();
+        if (closed.get() || pointCount == 0 || !budget.allowsPriority(priority)) return 0;
+        long bucket = budget.activeBucket();
+        if (budget.reserveGlobal(priority, pointCount, pointCount, bucket) == 0) return 0;
+        NativePacketAccess packets = env.packets();
         List<Connection> targets = packets.borrowConnectionScratch();
         try {
-            ParticleDispatcher.fillNearby(packets, spatial, worldId, centerX, centerY, centerZ, viewRadius, viewerFilter, targets);
+            ParticleDispatcher.fillNearby(
+                    env, priority, pointCount, bucket, worldId, x, y, z, viewRadius, viewerFilter, targets
+            );
             int count = targets.size();
-            if (count == 0) return 0;
+            if (count == 0) {
+                budget.refundGlobal(bucket, pointCount);
+                return 0;
+            }
             if (compiled != null) {
                 return packets.broadcastCompiled(targets, compiled) ? count : 0;
             }
@@ -85,6 +92,7 @@ public final class BakedParticleShape implements AutoCloseable {
                 packets.broadcastPacketBatch(targets, fallbackPackets);
                 return count;
             }
+            budget.refundGlobal(bucket, pointCount);
             return 0;
         } finally {
             packets.releaseConnectionScratch(targets);
@@ -102,13 +110,13 @@ public final class BakedParticleShape implements AutoCloseable {
     public void emitAsync(UUID worldId, @Nullable Predicate<Player> viewerFilter) {
         Objects.requireNonNull(worldId, "worldId");
         if (closed.get() || pointCount == 0) return;
-        ParticleDispatcher.dispatchOnShard(packets, centerX, centerZ, () -> emit(worldId, viewerFilter));
+        ParticleDispatcher.dispatchOnShard(env.packets(), x, z, () -> emit(worldId, viewerFilter));
     }
 
     public int pointCount() { return pointCount; }
-    public double centerX() { return centerX; }
-    public double centerY() { return centerY; }
-    public double centerZ() { return centerZ; }
+    public double centerX() { return x; }
+    public double centerY() { return y; }
+    public double centerZ() { return z; }
     public double viewRadius() { return viewRadius; }
     public boolean isClosed() { return closed.get(); }
 

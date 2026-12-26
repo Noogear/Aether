@@ -341,7 +341,7 @@ final class SceneActorAndActionTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             SceneSpec.MannequinNode npc = new SceneSpec.MannequinNode(
@@ -468,7 +468,7 @@ final class SceneActorAndActionTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             ItemStack sword = CraftItemStack.asBukkitMirror(
@@ -549,8 +549,8 @@ final class SceneActorAndActionTest {
         @Override @Nullable Object resolveReady(Player player, @Nullable Connection hinted) { return READY; }
         @Override void sendSingle(Player player, Object readyConn, Packet<?> packet) { singleCalls++; packets.add(packet); }
         @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) { bundleCalls++; packets.addAll(batch); }
-        @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> v, Packet<? super ClientGamePacketListener> p, boolean l) { singleCalls++; packets.add(p); }
-        @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> v, List<Packet<? super ClientGamePacketListener>> b, boolean l) { bundleCalls++; packets.addAll(b); }
+        @Override void broadcastSingle(Collection<SceneViewerState.ViewerEntry> v, Packet<? super ClientGamePacketListener> p, boolean l) { singleCalls++; packets.add(p); }
+        @Override void broadcastBundle(Collection<SceneViewerState.ViewerEntry> v, List<Packet<? super ClientGamePacketListener>> b, boolean l) { bundleCalls++; packets.addAll(b); }
         @Override void runInFrame(Runnable work) { work.run(); }
     }
 }

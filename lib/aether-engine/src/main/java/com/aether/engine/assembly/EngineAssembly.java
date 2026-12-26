@@ -6,6 +6,7 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.registry.RegistryHub;
 import com.aether.engine.item.BlockRegistry;
 import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.particle.ParticleBudget;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -87,7 +88,10 @@ public final class EngineAssembly {
             AetherScheduler scheduler, BackgroundIoExecutor io,
             ProtocolPipeline pipeline, PacketTransport transport, PlayerSpatialService spatial
     ) {
-        SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, pipeline, spatial));
+        ParticleBudget particleBudget = ctx.scope().own(new ParticleBudget(pipeline.sessions()));
+        ctx.register(ParticleBudget.class, particleBudget);
+        scheduler.runAsyncRepeating(1_000L, 1_000L, particleBudget::refreshFromServerTps);
+        SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, pipeline, spatial, particleBudget));
         ctx.scope().own(scenes.registerEvents(hostPlugin));
         ctx.register(SceneEngine.class, scenes);
         AetherWorldManager worlds = ctx.scope().own(new AetherWorldManager());
@@ -95,7 +99,7 @@ public final class EngineAssembly {
         worlds.attachLoadedWorlds(Bukkit.getWorlds());
         ctx.register(AetherWorldManager.class, worlds);
         ctx.register(SceneOverlayKit.class, new SceneOverlayKit(scenes, loops, spatial));
-        ctx.register(ParticleFx.class, new ParticleFx(transport, spatial));
+        ctx.register(ParticleFx.class, new ParticleFx(transport, spatial, particleBudget));
         WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler, transport));
         ctx.scope().own(worldEdit.registerEvents(hostPlugin));
         ctx.register(WorldEditEngine.class, worldEdit);

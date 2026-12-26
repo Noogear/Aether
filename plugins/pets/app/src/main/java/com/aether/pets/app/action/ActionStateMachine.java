@@ -2,6 +2,7 @@ package com.aether.pets.app.action;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.math.FastTrig;
+import com.aether.engine.particle.ParticleBudget;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.scene.SceneInterpolation;
 import com.aether.engine.scene.SceneSpec;
@@ -331,7 +332,9 @@ public final class ActionStateMachine {
         }
         @Override public void sound(net.kyori.adventure.sound.Sound sound) { host.scene().emitSound(sound); }
         @Override public void particle(org.bukkit.Particle type) {
-            effects.emitLocalParticle(ParticleFx.ParticleSpec.of(type), ParticleFx.BurstStyle.SINGLE, 0, 0, 0);
+            effects.emitLocalParticle(
+                    new ParticleFx.ParticleSpec(type, null, 24.0D, ParticleBudget.Priority.DECORATIVE),
+                    ParticleFx.BurstStyle.SINGLE, 0, 0, 0);
         }
         @Override public ActivePet pet() { return host.pet(); }
         @Override public int tick() { return elapsedTick; }

@@ -6,6 +6,7 @@ import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlInheritance;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
+import com.aether.engine.particle.ParticleBudget;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.scene.EntityStatePatch;
 import com.aether.pets.api.PetAction;
@@ -343,7 +344,7 @@ public final class ActionDslCompiler {
             diag.error(r.mapping().span(), r.mapping().fullPath("particle"), "Invalid dash_strike particle '" + rawParticle + "'");
         }
         ParticleFx.ParticleSpec pSpec = (p != null && global.particleEnabled() && global.particleCountScale() > 0.0F)
-                ? ParticleFx.ParticleSpec.of(p) : null;
+                ? new ParticleFx.ParticleSpec(p, null, 24.0D, ParticleBudget.Priority.DECORATIVE) : null;
         return new NativeSpec.DashStrike(
                 r.opt("windup", YamlCodec.intRange(1, 100), 6),
                 r.opt("strike", YamlCodec.intRange(2, 100), 10),

@@ -339,8 +339,10 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
                 var dim = Objects.requireNonNull(sky.dimension(world));
                 if (dim.environment() != World.Environment.NORMAL) continue;
                 var text = SceneSpec.TextNode.simple(sky.message(Bukkit.getPlayer(island.owner()), "addons.welcome", island.name()));
-                var scene = get(SceneEngine.class).spawnGroup(world, area.anchorX() + 0.5, area.baseY() + 5.1,
-                        area.anchorZ() + 0.5, 0, 0, List.of(text), 32, p -> p.getUniqueId().equals(island.owner()));
+                var scene = get(SceneEngine.class).spawn(world, area.anchorX() + 0.5, area.baseY() + 5.1,
+                        area.anchorZ() + 0.5, 0, 0, List.of(text),
+                        com.aether.engine.scene.SceneOptions.DEFAULT.withViewRadius(32)
+                                .withVisibilityFilter(p -> p.getUniqueId().equals(island.owner())));
                 spawned.add(container().scope().register(scene));
             }
             if (spawned.isEmpty()) return;

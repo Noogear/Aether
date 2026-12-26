@@ -7,6 +7,7 @@ import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.scene.SceneBudgetPolicy;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
@@ -61,6 +62,9 @@ import java.util.function.UnaryOperator;
  * shared visibility filtering, mirror-skin sync, refresh topics, and persistence via {@code AetherLib}.
  */
 public final class PetManagerImpl implements PetService, AutoCloseable {
+
+    /** Scene budget group identifier limiting simultaneous third-party pets rendered per viewer. */
+    public static final String PET_BUDGET_GROUP = "aetherpets:pet";
 
     /** Engine-layer services resolved from AetherLib. */
     public record EngineServices(
@@ -141,10 +145,19 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         if (closed) throw new IllegalStateException("Pets closed");
         var previous = pack;
         pack = next;
+        syncSceneBudget(next.config().get().runtime().performance().crowd().maxVisibleOtherPets());
         unlockedCache.invalidateAll();
         if (previous != null) {
             previous.previews().close();
             owner.scheduler().runGlobal(listener::refreshOnline);
+        }
+    }
+
+    private void syncSceneBudget(int maxVisibleOtherPets) {
+        if (maxVisibleOtherPets > 0) {
+            engine.scenes().setBudgetPolicy(PET_BUDGET_GROUP, new SceneBudgetPolicy(maxVisibleOtherPets, true));
+        } else {
+            engine.scenes().clearBudgetPolicy(PET_BUDGET_GROUP);
         }
     }
 
@@ -328,6 +341,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         this.closed = true;
         HandlerList.unregisterAll(listener);
         if (pack != null) previewController().close();
+        engine.scenes().clearBudgetPolicy(PET_BUDGET_GROUP);
         subscriptions.close();
         unlockedCache.close();
     }

@@ -25,6 +25,9 @@ import java.util.function.Predicate;
 @ThreadSafe
 final class SceneNodeLayout {
 
+    /** Immutable snapshot pairing allocated entity IDs/UUIDs, live node specs, and layout state. */
+    record NodeGroup(int[] entityIds, UUID[] entityUuids, AtomicReferenceArray<SceneSpec> nodes, SceneNodeLayout layout) {}
+
     private final int nodeCount;
     private final SceneMountState mounts;
     private final SceneExternalMount externalMount;
@@ -122,6 +125,44 @@ final class SceneNodeLayout {
         }
         mounts.appendSpawnMounts(out);
         externalMount.appendSpawnMount(externalAccess, out);
+    }
+
+    /** Appends absolute position packets for all visible non-mounted nodes (anchor + detached) for LOD resync. */
+    void appendAbsoluteMoveResync(
+            int[] entityIds, AtomicReferenceArray<SceneSpec> nodes,
+            double sx, double sy, double sz, float syaw, float spitch, float shead,
+            List<Packet<? super ClientGamePacketListener>> out
+    ) {
+        for (int i = 0, n = nodes.length(); i < n; i++) {
+            if (isHidden(i)) continue;
+            SceneSpec spec = nodes.get(i);
+            if (isMounted(i)) {
+                if (externalMount.isMounted(i)) {
+                    SceneMetadataCodec.appendMovePackets(entityIds[i], sx, sy, sz, syaw, spitch, shead, VecDelta.ZERO, true, true, spec, out);
+                }
+                continue;
+            }
+            Vec3 detached = detachedPositionOf(i);
+            double nx = detached != null ? detached.x : sx;
+            double ny = detached != null ? detached.y : sy;
+            double nz = detached != null ? detached.z : sz;
+            SceneMetadataCodec.appendMovePackets(entityIds[i], nx, ny, nz, syaw, spitch, shead, null, true, true, spec, out);
+        }
+    }
+
+    /** Appends absolute teleport packets for all visible detached nodes. */
+    void appendDetachedResync(
+            int[] entityIds, AtomicReferenceArray<SceneSpec> nodes,
+            List<Packet<? super ClientGamePacketListener>> out
+    ) {
+        Vec3[] arr = this.detachedPositions;
+        if (arr == null) return;
+        for (int i = 0, n = nodes.length(); i < n; i++) {
+            Vec3 pos = arr[i];
+            if (pos != null && !isHidden(i) && isDetached(i)) {
+                out.add(SceneMetadataCodec.buildMovePacket(entityIds[i], pos.x, pos.y, pos.z, 0.0F, 0.0F, nodes.get(i).localOffset()));
+            }
+        }
     }
 
     /** Appends absolute position/metadata resync packets when an unpinned scene mutates mid-spawn. */

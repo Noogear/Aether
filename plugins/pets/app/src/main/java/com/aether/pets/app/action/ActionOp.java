@@ -8,6 +8,7 @@ import static com.aether.pets.app.action.ActionMotionParser.parseDouble;
 import static com.aether.pets.app.action.ActionMotionParser.parseSoundKey;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
+import com.aether.engine.particle.ParticleBudget;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.scene.SceneAction;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
@@ -229,7 +230,8 @@ public sealed interface ActionOp permits
                 return null;
             }
             int scaled = Math.max(1, Math.round(cs[0] * ctx.global().particleCountScale()));
-            return new ParticleOp(ParticleFx.ParticleSpec.of(particle),
+            return new ParticleOp(
+                    new ParticleFx.ParticleSpec(particle, null, 24.0D, ParticleBudget.Priority.DECORATIVE),
                     new ParticleFx.BurstStyle(scaled, cs[1], cs[1], cs[1], ctx.global().particleSpeed()), vec[0], vec[1], vec[2]);
         }
 

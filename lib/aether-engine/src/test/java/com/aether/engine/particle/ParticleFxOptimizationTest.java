@@ -162,10 +162,11 @@ final class ParticleFxOptimizationTest {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-bake", 2, null, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
-             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress);
+             ParticleBudget budget = new ParticleBudget(ingress.sessions())) {
             loops.startAll();
             PacketTransport transport = new PacketTransport(loops, ingress);
-            ParticleFx fx = new ParticleFx(transport, spatial);
+            ParticleFx fx = new ParticleFx(transport, spatial, budget);
             ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
 
             // Count=0 directional velocity / note-hue BurstStyle is preserved
@@ -274,9 +275,10 @@ final class ParticleFxOptimizationTest {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-param", 2, null, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
-             PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
+             PlayerSpatialService spatial = new PlayerSpatialService(ingress);
+             ParticleBudget budget = new ParticleBudget(ingress.sessions())) {
             loops.startAll();
-            ParticleFx fx = new ParticleFx(new PacketTransport(loops, ingress), spatial);
+            ParticleFx fx = new ParticleFx(new PacketTransport(loops, ingress), spatial, budget);
             ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
             UUID worldId = UUID.randomUUID();
             UUID viewerId = UUID.randomUUID();

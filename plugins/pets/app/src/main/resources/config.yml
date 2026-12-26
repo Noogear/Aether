@@ -82,7 +82,10 @@ head-mount:
 
 performance:
   view-distance: 36.0
-  lod-idle-interval-ticks: 1
+  max-visible-other-pets: 24
+  far-move-radius: 16.0
+  far-move-interval-ticks: 4
+  lod-idle-interval-ticks: 2
   move-epsilon: 0.002
   rotation-epsilon: 1.0
   force-teleport-interval-ticks: 40

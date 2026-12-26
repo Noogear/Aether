@@ -94,11 +94,12 @@ final class SceneNodeMorpherTest {
         try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("morph-test", 2, null, ex -> { throw new AssertionError(ex); });
              ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> ids.incrementAndGet())) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet())) {
             loops.startAll();
             SceneSpec.TextNode title = SceneSpec.TextNode.simple(Component.text("Old"));
             SceneSpec.HitboxNode box = new SceneSpec.HitboxNode(new Vector3f(), 1.0F, 1.0F, true, ev -> {});
-            SceneHandle handle = engine.spawnGroup(world, 8, 64, 8, 0, 0, List.of(title, box), 32);
+            SceneHandle handle = engine.spawn(world, 8, 64, 8, 0, 0, List.of(title, box),
+                    SceneOptions.DEFAULT.withViewRadius(32));
             int[] initialIds = handle.entityIds();
             assertEquals(1, ingress.registeredRouteCount());
 
@@ -172,8 +173,8 @@ final class SceneNodeMorpherTest {
         @Override @Nullable Object resolveReady(Player player, @Nullable Connection hinted) { return READY; }
         @Override void sendSingle(Player player, Object readyConn, Packet<?> packet) { packets.add(packet); }
         @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) { packets.addAll(batch); }
-        @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) { packets.add(packet); }
-        @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) { packets.addAll(batch); }
+        @Override void broadcastSingle(Collection<SceneViewerState.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) { packets.add(packet); }
+        @Override void broadcastBundle(Collection<SceneViewerState.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) { packets.addAll(batch); }
         @Override void runInFrame(Runnable work) { work.run(); }
     }
 }

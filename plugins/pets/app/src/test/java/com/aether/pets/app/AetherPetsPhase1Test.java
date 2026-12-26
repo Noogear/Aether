@@ -62,6 +62,10 @@ final class AetherPetsPhase1Test {
         assertTrue(cfg.core().menus().enabled());
         assertEquals(PetMode.COMFORT_HOVER, cfg.core().settings().defaultMode());
         assertEquals(0.85D, cfg.runtime().headMount().scaleMultiplier(), 1e-9D);
+        assertEquals(24, cfg.runtime().performance().crowd().maxVisibleOtherPets());
+        assertEquals(16.0D, cfg.runtime().performance().crowd().farMoveRadius(), 1e-9D);
+        assertEquals(4, cfg.runtime().performance().crowd().farMoveIntervalTicks());
+        assertEquals(2, cfg.runtime().performance().lodIdleIntervalTicks());
         assertEquals(60_000L, cfg.runtime().performance().autoSaveIntervalMs());
         assertTrue(cfg.core().settings().worldFilter().isWorldAllowed("world"));
         assertFalse(cfg.core().settings().worldFilter().isWorldAllowed("BLACKLISTED_WORLD"));

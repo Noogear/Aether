@@ -74,7 +74,7 @@ final class SceneAsyncAndVisibilityTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null)) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, null)) {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
@@ -100,7 +100,8 @@ final class SceneAsyncAndVisibilityTest {
             CountDownLatch spawned = new CountDownLatch(1);
             loops.executeFor(ownerId, () -> {
                 SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.FOX, null);
-                SceneHandle handle = engine.spawnGroup(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob), 32.0D);
+                SceneHandle handle = engine.spawn(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob),
+                        SceneOptions.DEFAULT.withViewRadius(32.0D));
                 handleRef.set(handle);
                 spawned.countDown();
             });
@@ -155,7 +156,7 @@ final class SceneAsyncAndVisibilityTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(viewerAId, viewerA, null, worldId, 0, 0);
@@ -164,7 +165,8 @@ final class SceneAsyncAndVisibilityTest {
             SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.FOX, null);
             SceneSpec.TextNode tagV1 = SceneSpec.TextNode.simple(Component.text("Tag-v1"));
             SceneSpec.HitboxNode box = new SceneSpec.HitboxNode(SceneSpec.ZERO_VEC, 0.9F, 0.9F, true, ev -> {});
-            SceneHandle handle = engine.spawnGroup(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob, tagV1, box), 48.0D);
+            SceneHandle handle = engine.spawn(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob, tagV1, box),
+                    SceneOptions.DEFAULT.withViewRadius(48.0D));
             int[] ids = handle.entityIds();
             handle.mountNodes(0, 1);
 
@@ -301,7 +303,7 @@ final class SceneAsyncAndVisibilityTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
             UUID ownerId = UUID.randomUUID();
             var ownerShard = loops.shardFor(ownerId);
@@ -310,9 +312,10 @@ final class SceneAsyncAndVisibilityTest {
             Player viewer = stubPlayer(viewerId, world);
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
-            SceneHandle handle = engine.spawnOwned(
-                    ownerId, world, 8.0, 64.0, 8.0, 0.0F, 0.0F,
-                    List.of(SceneSpec.TextNode.simple(Component.text("Initial-v1"))), 32.0D, null
+            SceneHandle handle = engine.spawn(
+                    world, 8.0, 64.0, 8.0, 0.0F, 0.0F,
+                    List.of(SceneSpec.TextNode.simple(Component.text("Initial-v1"))),
+                    SceneOptions.DEFAULT.withOwner(ownerId).withViewRadius(32.0D)
             );
             handleRef.set(handle);
 
@@ -347,7 +350,7 @@ final class SceneAsyncAndVisibilityTest {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
-             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, ignored -> idSeq.incrementAndGet())) {
+             SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
             loops.startAll();
             UUID ownerId = UUID.randomUUID();
             var ownerShard = loops.shardFor(ownerId);
@@ -362,7 +365,8 @@ final class SceneAsyncAndVisibilityTest {
             CountDownLatch spawned = new CountDownLatch(1);
             loops.executeFor(ownerId, () -> {
                 SceneSpec.MobNode mob = SceneSpec.MobNode.simple(EntityType.FOX, null);
-                handleRef.set(engine.spawnGroup(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob), 32.0D));
+                handleRef.set(engine.spawn(world, 8.0, 64.0, 8.0, 0.0F, 0.0F, List.of(mob),
+                        SceneOptions.DEFAULT.withViewRadius(32.0D)));
                 spawned.countDown();
             });
             assertTrue(spawned.await(2, TimeUnit.SECONDS));
@@ -464,11 +468,11 @@ final class SceneAsyncAndVisibilityTest {
         @Override void sendBundle(Player player, Object readyConn, List<Packet<? super ClientGamePacketListener>> batch) {
             for (Packet<?> p : batch) events.add(new Event(player.getUniqueId(), p));
         }
-        @Override void broadcastSingle(Collection<ManagedScene.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {
-            for (ManagedScene.ViewerEntry v : viewers) if (v.isReady()) events.add(new Event(v.playerId(), packet));
+        @Override void broadcastSingle(Collection<SceneViewerState.ViewerEntry> viewers, Packet<? super ClientGamePacketListener> packet, boolean localized) {
+            for (SceneViewerState.ViewerEntry v : viewers) if (v.isReady()) events.add(new Event(v.playerId(), packet));
         }
-        @Override void broadcastBundle(Collection<ManagedScene.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) {
-            for (ManagedScene.ViewerEntry v : viewers) {
+        @Override void broadcastBundle(Collection<SceneViewerState.ViewerEntry> viewers, List<Packet<? super ClientGamePacketListener>> batch, boolean localized) {
+            for (SceneViewerState.ViewerEntry v : viewers) {
                 if (!v.isReady()) continue;
                 for (Packet<?> p : batch) events.add(new Event(v.playerId(), p));
             }

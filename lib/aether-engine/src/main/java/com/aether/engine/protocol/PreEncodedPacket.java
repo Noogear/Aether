@@ -250,5 +250,5 @@ final class PreEncodedPacket {
     }
 
     /** Lightweight coalescing flush tracker owned by {@link PacketTransport}. */
-    interface FrameBatch { void markDirty(Connection connection); }
+    interface FrameBatch extends EventLoopFanOutBatcher.DirtySink<Connection> {}
 }

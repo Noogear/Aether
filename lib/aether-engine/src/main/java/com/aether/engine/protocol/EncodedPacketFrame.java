@@ -12,6 +12,8 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.concurrent.RejectedExecutionException;
@@ -20,11 +22,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Single-allocation aggregated {@link ByteBuf} frame storing 1..N encoded Play packets via an offset table.
- * Replaces N per-packet pool allocations and T per-viewer {@code ByteBuf[]} arrays with 1 pooled buffer
- * and 1 {@code retainedDuplicate()} per viewer, slicing each frame inline on the viewer's Netty EventLoop.
+ * Coalesces multi-viewer fan-out by Netty {@link EventLoop} via {@link EventLoopFanOutBatcher} so each
+ * IO thread receives at most 1 queued task and slices frames directly on its own thread.
  */
 @ThreadSafe
 final class EncodedPacketFrame implements CompiledPacketFrame {
+
+    private static final Logger LOG = LoggerFactory.getLogger(EncodedPacketFrame.class);
 
     @FunctionalInterface
     interface PacketWriter {
@@ -98,46 +102,96 @@ final class EncodedPacketFrame implements CompiledPacketFrame {
         }
     }
 
+    static final EventLoopFanOutBatcher.TargetOps<Connection> CONNECTION_OPS = new ConnectionOps();
+
+    private static final class ConnectionOps implements EventLoopFanOutBatcher.TargetOps<Connection> {
+        @Override
+        public @Nullable EventLoop eventLoopOf(Connection conn) {
+            if (!conn.isConnected()) return null;
+            Channel ch = conn.channel;
+            return ch != null ? ch.eventLoop() : null;
+        }
+
+        @Override
+        public void writeSingle(
+                Connection conn, ByteBuf payload, int[] offsets, @Nullable ByteBuf delimiter, boolean flushNow
+        ) {
+            dispatchSingleViewer(conn, payload, offsets, delimiter, flushNow);
+        }
+
+        @Override
+        public void writeBorrowedOnLoop(
+                Connection conn, ByteBuf borrowed, int[] offsets, @Nullable ByteBuf delimiter, boolean flushNow
+        ) {
+            if (!PreEncodedPacket.isPlayReady(conn)) return;
+            writeBorrowedChannelOnLoop(conn.channel, borrowed, offsets, delimiter, flushNow);
+        }
+
+        @Override
+        public void flushSingle(Connection conn) {
+            if (conn.isConnected()) conn.flushChannel();
+        }
+
+        @Override
+        public void flushOnLoop(Connection conn) {
+            if (!conn.isConnected()) return;
+            Channel ch = conn.channel;
+            if (ch != null && ch.isActive()) ch.flush();
+        }
+
+        @Override
+        public void onBatchWriteFailure(Connection target, RuntimeException failure) {
+            LOG.warn("Failed writing batched packet frame to connection {}", target, failure);
+        }
+    }
+
     boolean writeToAll(List<Connection> targets, PreEncodedPacket.@Nullable FrameBatch frame) {
         if (!tryAcquire()) return false;
         try {
             boolean flushNow = (frame == null);
-            for (int i = 0, n = targets.size(); i < n; i++) {
-                dispatchToViewer(targets.get(i), flushNow, frame);
-            }
+            EventLoopFanOutBatcher.dispatchWrite(targets, payload, offsets, delimiter, flushNow, CONNECTION_OPS, frame);
             return true;
         } finally {
             releaseRef();
         }
     }
 
-    private void dispatchToViewer(Connection conn, boolean flushNow, PreEncodedPacket.@Nullable FrameBatch frame) {
+    private static void dispatchSingleViewer(
+            Connection conn, ByteBuf payload, int[] offsets, @Nullable ByteBuf delimiter, boolean flushNow
+    ) {
         Channel channel = conn.channel;
+        if (channel == null) return;
         ByteBuf retained = payload.retainedDuplicate();
         EventLoop loop = channel.eventLoop();
         if (loop.inEventLoop()) {
             writeAggregatedOnLoop(channel, retained, offsets, delimiter, flushNow);
-        } else {
-            try {
-                loop.execute(() -> {
-                    if (!PreEncodedPacket.isPlayReady(conn)) {
-                        PreEncodedPacket.safeReleaseIfRetained(retained);
-                        return;
-                    }
-                    writeAggregatedOnLoop(channel, retained, offsets, delimiter, flushNow);
-                });
-            } catch (RejectedExecutionException rejected) {
-                PreEncodedPacket.safeReleaseIfRetained(retained);
-                return;
-            } catch (Throwable failure) {
-                PreEncodedPacket.safeReleaseIfRetained(retained);
-                throw failure;
-            }
+            return;
         }
-        if (frame != null) frame.markDirty(conn);
+        try {
+            loop.execute(() -> {
+                if (!PreEncodedPacket.isPlayReady(conn)) {
+                    PreEncodedPacket.safeReleaseIfRetained(retained);
+                    return;
+                }
+                writeAggregatedOnLoop(channel, retained, offsets, delimiter, flushNow);
+            });
+        } catch (RejectedExecutionException rejected) {
+            PreEncodedPacket.safeReleaseIfRetained(retained);
+        } catch (Throwable failure) {
+            PreEncodedPacket.safeReleaseIfRetained(retained);
+            throw failure;
+        }
     }
 
-    private static void writeAggregatedOnLoop(
+    static void writeBorrowedChannelOnLoop(
+            Channel channel, ByteBuf borrowed,
+            int[] offsets, @Nullable ByteBuf delimiter, boolean flushNow
+    ) {
+        ChannelHandlerContext ctx = PreEncodedPacket.resolveEncoderContext(channel);
+        if (ctx != null) writeBorrowedToContext(ctx, channel, borrowed, offsets, delimiter, flushNow);
+    }
+
+    static void writeAggregatedOnLoop(
             Channel channel, ByteBuf aggregated,
             int[] offsets, @Nullable ByteBuf delimiter, boolean flush
     ) {
@@ -149,6 +203,20 @@ final class EncodedPacketFrame implements CompiledPacketFrame {
         writeAggregatedToContext(ctx, channel, aggregated, offsets, delimiter, flush);
     }
 
+    /** Package-private seam executing {@link EventLoopFanOutBatcher#dispatchWrite} with custom target ops. */
+    <T> boolean writeWithOpsForTest(
+            List<T> targets, EventLoopFanOutBatcher.TargetOps<T> ops,
+            EventLoopFanOutBatcher.@Nullable DirtySink<T> dirty
+    ) {
+        if (!tryAcquire()) return false;
+        try {
+            EventLoopFanOutBatcher.dispatchWrite(targets, payload, offsets, delimiter, dirty == null, ops, dirty);
+            return true;
+        } finally {
+            releaseRef();
+        }
+    }
+
     /**
      * Package-private seam writing slices of {@code aggregated} (consuming caller's 1 ownership ref)
      * directly past {@code HandlerNames.ENCODER} with {@code voidPromise()} and
@@ -158,11 +226,37 @@ final class EncodedPacketFrame implements CompiledPacketFrame {
             ChannelHandlerContext ctx, Channel channel, ByteBuf aggregated,
             int[] offsets, @Nullable ByteBuf delimiter, boolean flush
     ) {
-        int count = offsets.length - 1;
-        if (count == 1 && delimiter == null && offsets[0] == 0 && offsets[1] == aggregated.readableBytes()) {
+        if (isSingleWholeBuffer(aggregated, offsets, delimiter)) {
             writeSingleDirect(ctx, aggregated, flush);
             return;
         }
+        try {
+            writeSlicesToContext(ctx, channel, aggregated, offsets, delimiter, flush);
+        } finally {
+            PreEncodedPacket.safeReleaseIfRetained(aggregated);
+        }
+    }
+
+    private static void writeBorrowedToContext(
+            ChannelHandlerContext ctx, Channel channel, ByteBuf borrowed,
+            int[] offsets, @Nullable ByteBuf delimiter, boolean flush
+    ) {
+        if (isSingleWholeBuffer(borrowed, offsets, delimiter)) {
+            writeSingleDirect(ctx, borrowed.retainedDuplicate(), flush);
+            return;
+        }
+        writeSlicesToContext(ctx, channel, borrowed, offsets, delimiter, flush);
+    }
+
+    private static boolean isSingleWholeBuffer(ByteBuf buf, int[] offsets, @Nullable ByteBuf delimiter) {
+        return offsets.length == 2 && delimiter == null && offsets[0] == 0 && offsets[1] == buf.readableBytes();
+    }
+
+    private static void writeSlicesToContext(
+            ChannelHandlerContext ctx, Channel channel, ByteBuf aggregated,
+            int[] offsets, @Nullable ByteBuf delimiter, boolean flush
+    ) {
+        int count = offsets.length - 1;
         boolean bundled = delimiter != null;
         boolean openedBundle = false;
         try {
@@ -182,8 +276,6 @@ final class EncodedPacketFrame implements CompiledPacketFrame {
         } catch (Throwable failure) {
             if (openedBundle) closeOpenedBundle(ctx, channel, delimiter);
             throw failure;
-        } finally {
-            PreEncodedPacket.safeReleaseIfRetained(aggregated);
         }
     }
 
