@@ -31,8 +31,6 @@ public interface SpatialTrackAccess {
         default void onChunkForgotten(UUID playerId, UUID worldId, int chunkX, int chunkZ) {}
 
         default void onPositionChanged(UUID playerId, UUID worldId, double x, double y, double z) {}
-
-        default void onDisconnected(UUID playerId) {}
     }
 
     PlayerPacketObserver packetObserver();

@@ -25,6 +25,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class PermissionServiceTest {
 
     @Test
+    void invalidationDetachesInFlightRequests() {
+        UUID id = UUID.randomUUID();
+        var slow = new CompletableFuture<UserMeta>();
+        var calls = new AtomicInteger();
+        PermissionService.Backend backend = new PermissionService.Backend() {
+            @Override public boolean isLuckPerms() { return true; }
+            @Override public boolean hasPermission(Player p, String key) { return false; }
+            @Override public CompletableFuture<Boolean> hasPermissionAsync(UUID uid, String key) {
+                return CompletableFuture.completedFuture(false);
+            }
+            @Override public UserMeta userMeta(Player p) { return UserMeta.EMPTY; }
+            @Override public CompletableFuture<UserMeta> userMetaAsync(UUID uid) {
+                return calls.incrementAndGet() == 1 ? slow : CompletableFuture.completedFuture(UserMeta.EMPTY);
+            }
+            @Override public Map<String, Boolean> effectivePermissions(Player p) { return Map.of(); }
+            @Override public void close() {}
+        };
+        try (var service = new PermissionService(backend, (p, r) -> r.run(), Duration.ofMinutes(5))) {
+            var old = service.userMetaAsync(id);
+            service.userMetaAsync(id).cancel(false);
+            assertEquals(1, calls.get());
+            service.invalidate(id);
+            assertEquals(UserMeta.EMPTY, service.userMetaAsync(id).join());
+            slow.complete(new UserMeta("old", Set.of("old"), null, null, 1, Map.of()));
+            assertEquals("old", old.join().primaryGroup());
+            assertEquals(UserMeta.EMPTY, service.userMetaAsync(id).join());
+            assertEquals(2, calls.get());
+        }
+    }
+
+    @Test
     void numericLimitPolicyEnforcesPrecedenceAndPermissionServiceCachesWithEventInvalidation() throws Exception {
         NumericLimitPolicy policy = new NumericLimitPolicy(
                 "max-minions",

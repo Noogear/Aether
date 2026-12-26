@@ -6,7 +6,7 @@ import java.util.UUID;
 
 /**
  * Immutable snapshot of a tracked online player's world, coordinates, and high-frequency
- * head/ground pose updated directly from the player's Netty EventLoop without {@code PlayerMoveEvent}.
+ * head pose, ground state, input flags and sequence numbers updated directly from the player's Netty EventLoop without {@code PlayerMoveEvent}.
  */
 public record PlayerSpatialSnapshot(
         UUID playerId,
@@ -16,7 +16,10 @@ public record PlayerSpatialSnapshot(
         double z,
         float yaw,
         float pitch,
-        boolean onGround
+        boolean onGround,
+        byte inputFlags,
+        long jumpSeq,
+        long poseSeq
 ) {
     public int chunkX() {
         return ((int) Math.floor(x)) >> 4;

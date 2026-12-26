@@ -193,7 +193,7 @@ final class SkyTeams implements Listener {
         }
         Player online = Bukkit.getPlayerExact(name);
         if (online != null) return CompletableFuture.completedFuture(online.getUniqueId());
-        return sky.players.byName(name).thenApply(id -> {
+        return sky.storage().players().byName(name).thenApply(id -> {
             if (id == null) throw new SkyProblem("errors.player", name);
             return id;
         });
@@ -282,8 +282,8 @@ final class SkyTeams implements Listener {
             var inbox = invitations.getIfPresent(target);
             if (inbox != null) inbox.remove(d.id);
             if (player != null) return sky.presence.evict(player, d.id);
-            String fallback = sky.players.cachedName(target);
-            return sky.players.store.mutateAsync(target, fallback == null ? "" : fallback,
+            String fallback = sky.storage().players().cachedName(target);
+            return sky.storage().players().store.mutateAsync(target, fallback == null ? "" : fallback,
                             data -> data.removed(d.id.toString(), "kick".equals(action)))
                     .thenApply(v -> null);
         }
@@ -375,7 +375,7 @@ final class SkyTeams implements Listener {
     String playerName(UUID id) {
         Player player = Bukkit.getPlayer(id);
         if (player != null) return player.getName();
-        String cached = sky.players.cachedName(id);
+        String cached = sky.storage().players().cachedName(id);
         return cached != null ? cached : id.toString().substring(0, 8);
     }
 

@@ -45,7 +45,6 @@ final class PlayerSpatialRecord {
     private byte inputFlags;
     private long jumpSeq;
     private volatile @Nullable PlayerSpatialSnapshot cachedSnapshot;
-    private volatile long cachedSnapshotVersion;
     volatile boolean disconnected;
 
     PlayerSpatialRecord(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId) {
@@ -62,7 +61,7 @@ final class PlayerSpatialRecord {
         long base = poseVersion.getPlain();
         poseVersion.setOpaque(base + 1L);
         VarHandle.storeStoreFence();
-        this.worldId = nextWorldId;
+        if (worldId != nextWorldId) worldId = nextWorldId;
         this.x = nextX;
         this.y = nextY;
         this.z = nextZ;
@@ -91,7 +90,6 @@ final class PlayerSpatialRecord {
         this.z = Double.NaN;
         this.inputFlags = 0;
         this.cachedSnapshot = null;
-        this.cachedSnapshotVersion = 0L;
         poseVersion.setRelease(base + 2L);
         this.sentChunks.clear();
     }
@@ -118,26 +116,24 @@ final class PlayerSpatialRecord {
             }
         }
         PlayerSpatialSnapshot fallback = this.cachedSnapshot;
-        if (disconnected || fallback == null) return false;
+        if (disconnected || fallback == null || !worldId.equals(fallback.worldId())) return false;
         out.assign(fallback.playerId(), fallback.worldId(), fallback.x(), fallback.y(), fallback.z(),
-                fallback.yaw(), fallback.pitch(), fallback.onGround(), this.inputFlags, this.jumpSeq, this.cachedSnapshotVersion);
+                fallback.yaw(), fallback.pitch(), fallback.onGround(), fallback.inputFlags(), fallback.jumpSeq(), fallback.poseSeq());
         return true;
     }
 
     @Nullable PlayerSpatialSnapshot readSnapshot() {
         long ver = poseVersion.getAcquire();
         if (ver == 0L || disconnected) return null;
-        if ((ver & 1L) == 0L && ver == this.cachedSnapshotVersion) {
-            PlayerSpatialSnapshot hit = this.cachedSnapshot;
-            if (hit != null) return hit;
-        }
+        PlayerSpatialSnapshot hit = cachedSnapshot;
+        if (hit != null && hit.poseSeq() == ver) return hit;
         PlayerPose tmp = new PlayerPose();
         if (!readPose(tmp)) return null;
         PlayerSpatialSnapshot built = new PlayerSpatialSnapshot(
-                playerId, tmp.worldId(), tmp.x(), tmp.y(), tmp.z(), tmp.yaw(), tmp.pitch(), tmp.onGround()
+                playerId, tmp.worldId(), tmp.x(), tmp.y(), tmp.z(), tmp.yaw(), tmp.pitch(), tmp.onGround(),
+                tmp.inputFlags(), tmp.jumpSeq(), tmp.poseSeq()
         );
-        this.cachedSnapshot = built;
-        this.cachedSnapshotVersion = tmp.poseSeq();
+        if (built.poseSeq() == poseVersion.getAcquire()) cachedSnapshot = built;
         return built;
     }
 

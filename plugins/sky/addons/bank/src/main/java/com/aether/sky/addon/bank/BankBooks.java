@@ -4,7 +4,6 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlSession;
-import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.sky.api.SkyEvents;
@@ -13,15 +12,14 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class BankBooks implements AutoCloseable {
@@ -47,18 +45,13 @@ final class BankBooks implements AutoCloseable {
     }
 
     private record Key(UUID island, UUID member) {}
-    record Row(Key key, long day, long spent, long net) {}
+    private record Row(Key key, long day, long spent, long net, String refunds) {}
     record Reservation(long dayEpoch, long amount) {
         Reservation {
             if (amount <= 0L) throw new IllegalArgumentException("Reservation amount must be positive: " + amount);
         }
     }
 
-    interface RowSink extends AutoCloseable {
-        void enqueue(Row row);
-        CompletableFuture<Integer> flush();
-        @Override void close();
-    }
 
     private final Map<UUID, Map<UUID, Member>> entries = new ConcurrentHashMap<>();
     private final String table;
@@ -67,29 +60,28 @@ final class BankBooks implements AutoCloseable {
     private final BiFunction<UUID, UUID, String> roleResolver;
     private final Supplier<Map<String, Long>> budgetsSupplier;
     private final Logger log;
-    private final RowSink pending;
+    private final BackgroundIoExecutor io;
+    private final Map<Key, Row> dirty = new ConcurrentHashMap<>();
     private volatile long lastSettledDay = Long.MIN_VALUE;
 
     static BankBooks create(BankPlugin plugin, SkyService sky,
                             SharedDatabaseRegistry.Handle db, Supplier<Map<String, Long>> budgetsSupplier) {
         Logger log = plugin.getSLF4JLogger();
-        return new BankBooks(db, budgetsSupplier, sky::role, flusher -> {
-            WriteBehindBatcher<Row> batcher = new WriteBehindBatcher<>(
-                    plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), 256, 32, flusher,
-                    ex -> log.error("Cannot persist contribution totals", ex));
-            plugin.scheduler().runAsyncRepeating(5000, 5000, batcher::flushIfPending);
-            return new RowSink() {
-                @Override public void enqueue(Row row) { batcher.enqueue(row); }
-                @Override public CompletableFuture<Integer> flush() { return batcher.flushAsync(); }
-                @Override public void close() { batcher.close(); }
-            };
-        }, log);
+        var books = new BankBooks(db, budgetsSupplier, sky::role,
+                plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), log);
+        plugin.scheduler().runAsyncRepeating(5000, 5000, () -> {
+            if (!books.dirty.isEmpty()) books.flush().exceptionally(ex -> {
+                log.error("Cannot persist contribution totals", ex);
+                return 0;
+            });
+        });
+        return books;
     }
 
     BankBooks(SharedDatabaseRegistry.Handle db,
               Supplier<Map<String, Long>> budgetsSupplier,
               BiFunction<UUID, UUID, String> roleResolver,
-              Function<Consumer<List<Row>>, RowSink> sinkFactory,
+              BackgroundIoExecutor io,
               Logger log) {
         this.db = db;
         this.budgetsSupplier = budgetsSupplier;
@@ -103,17 +95,21 @@ final class BankBooks implements AutoCloseable {
                                 + "period BIGINT NOT NULL,spent BIGINT NOT NULL,net BIGINT NOT NULL,PRIMARY KEY(island_id,player_id),"
                                 + "FOREIGN KEY(island_id) REFERENCES " + db.table("sky_islands") + "(id) ON DELETE CASCADE)")),
                 new SchemaMigration(2, "Persisted daily settlement marker", List.of(
-                        "CREATE TABLE " + stateTable + " (meta_key VARCHAR(64) PRIMARY KEY, meta_value BIGINT NOT NULL)"))
+                        "CREATE TABLE " + stateTable + " (meta_key VARCHAR(64) PRIMARY KEY, meta_value BIGINT NOT NULL)")),
+                new SchemaMigration(3, "Refund receipts for current period", List.of(
+                        "ALTER TABLE " + table + " ADD COLUMN refunds TEXT"))
         ));
-        this.pending = sinkFactory.apply(this::persist);
+        this.io = io;
     }
 
     void load(SqlSession s) {
-        s.forEachRow("SELECT island_id,player_id,period,spent,net FROM " + table, SqlSession.ParamBinder.NONE, r -> {
+        s.forEachRow("SELECT island_id,player_id,period,spent,net,refunds FROM " + table, SqlSession.ParamBinder.NONE, r -> {
             Member member = get(UUID.fromString(r.getString(1)), UUID.fromString(r.getString(2)));
             member.day = r.getLong(3);
             member.spent = r.getLong(4);
             member.net = r.getLong(5);
+            String refunds = r.getString(6);
+            if (refunds != null && !refunds.isEmpty()) member.refunds.addAll(List.of(refunds.split(",")));
         });
     }
 
@@ -125,30 +121,29 @@ final class BankBooks implements AutoCloseable {
 
     long lastSettledDay() { return lastSettledDay; }
 
-    void markSettledDay(long epochDay) {
-        lastSettledDay = epochDay;
-        db.pool().writeVoidAsync(s -> {
+    CompletableFuture<Void> markSettledDay(long epochDay) {
+        return db.pool().writeVoidAsync(s -> {
             s.update("DELETE FROM " + stateTable + " WHERE meta_key='last_settled_day'", SqlSession.ParamBinder.NONE);
             s.update("INSERT INTO " + stateTable + "(meta_key,meta_value) VALUES('last_settled_day',?)",
                     p -> p.setLong(1, epochDay));
-        }).exceptionally(ex -> {
-            log.error("Failed to persist last_settled_day={}", epochDay, ex);
-            return null;
-        });
+        }).thenRun(() -> lastSettledDay = epochDay);
     }
 
-    private void persist(List<Row> rows) {
-        LinkedHashMap<Key, Row> coalesced = new LinkedHashMap<>(rows.size());
-        for (Row row : rows) coalesced.put(row.key, row);
-        List<Row> unique = new ArrayList<>(coalesced.values());
+    // Serialize snapshot acquisition with the commit, never with member operations.
+    private synchronized int persist() {
+        List<Row> unique = new ArrayList<>(dirty.values());
+        if (unique.isEmpty()) return 0;
         db.pool().writeTransactionVoid(s -> {
             s.batch("DELETE FROM " + table + " WHERE island_id=? AND player_id=?", unique,
                     (p, row) -> p.setString(1, row.key.island.toString()).setString(2, row.key.member.toString()));
-            s.batch("INSERT INTO " + table + "(island_id,player_id,period,spent,net) SELECT id,?,?,?,? FROM "
+            s.batch("INSERT INTO " + table + "(island_id,player_id,period,spent,net,refunds) SELECT id,?,?,?,?,? FROM "
                             + db.table("sky_islands") + " WHERE id=?", unique,
                     (p, row) -> p.setString(1, row.key.member.toString()).setLong(2, row.day)
-                            .setLong(3, row.spent).setLong(4, row.net).setString(5, row.key.island.toString()));
+                            .setLong(3, row.spent).setLong(4, row.net).setString(5, row.refunds)
+                            .setString(6, row.key.island.toString()));
         });
+        for (var row : unique) dirty.remove(row.key, row);
+        return unique.size();
     }
 
     void onChange(SkyEvents.Changed event) {
@@ -157,6 +152,7 @@ final class BankBooks implements AutoCloseable {
 
     void purgeIsland(UUID islandId) {
         entries.remove(islandId);
+        dirty.keySet().removeIf(key -> key.island.equals(islandId));
     }
 
     Member get(UUID island, UUID player) {
@@ -168,13 +164,18 @@ final class BankBooks implements AutoCloseable {
         return entries.computeIfAbsent(island, ignored -> new ConcurrentHashMap<>())
                 .computeIfAbsent(player, p -> new Member(new Key(island, p)));
     }
-    CompletableFuture<Integer> flush() { return pending.flush(); }
-    @Override public void close() { pending.close(); }
+    CompletableFuture<Integer> flush() { return io.supply(this::persist); }
+    @Override public void close() { persist(); }
 
     final class Member {
         private final Key key;
         private long day, spent, reserved;
         private volatile long net;
+        private final Set<String> refunds = new HashSet<>();
+
+        private void save() {
+            dirty.put(key, new Row(key, day, spent, net, String.join(",", refunds)));
+        }
 
         private Member(Key key) { this.key = key; }
 
@@ -195,20 +196,16 @@ final class BankBooks implements AutoCloseable {
             return new Reservation(period, amount);
         }
 
-        void refund(long amount, long period) {
+        synchronized void refund(UUID id, long amount, long period) {
             if (amount <= 0L) throw new IllegalArgumentException("Refund amount must be positive: " + amount);
-            Row row;
-            synchronized (this) {
-                if (day != period) return;
-                if (amount > spent) {
-                    log.warn("Bank refund exceeds spend for {}: amount={}, spent={}", key, amount, spent);
-                    spent = 0L;
-                } else {
-                    spent -= amount;
-                }
-                row = new Row(key, day, spent, net);
+            if (day != period || !refunds.add(id.toString())) return;
+            if (amount > spent) {
+                log.warn("Bank refund exceeds spend for {}: amount={}, spent={}", key, amount, spent);
+                spent = 0L;
+            } else {
+                spent -= amount;
             }
-            pending.enqueue(row);
+            save();
         }
 
         synchronized void release(Reservation reservation) {
@@ -220,48 +217,37 @@ final class BankBooks implements AutoCloseable {
             reserved -= reservation.amount;
         }
 
-        void recordDeposit(long amount) {
+        synchronized void recordDeposit(long amount) {
             if (amount <= 0L) throw new IllegalArgumentException("Deposit amount must be positive: " + amount);
-            Row row;
-            synchronized (this) {
-                net = MoneyMath128.saturatingAdd(net, amount);
-                row = new Row(key, day, spent, net);
-            }
-            pending.enqueue(row);
+            net = MoneyMath128.saturatingAdd(net, amount);
+            save();
         }
 
-        void commitWithdrawal(Reservation reservation, long cost, long netDelta) {
+        synchronized void commitWithdrawal(Reservation reservation, long cost, long netDelta) {
             if (cost < 0L) throw new IllegalArgumentException("Negative withdrawal cost: " + cost);
-            Row row;
-            synchronized (this) {
-                rollover(reservation.dayEpoch);
-                if (reservation.dayEpoch == day) {
-                    if (reserved < reservation.amount) {
-                        throw new IllegalStateException("Reservation underflow on commit for " + key
-                                + ": reserved=" + reserved + ", amount=" + reservation.amount);
-                    }
-                    reserved -= reservation.amount;
-                    spent = Math.addExact(spent, cost);
+            rollover(reservation.dayEpoch);
+            if (reservation.dayEpoch == day) {
+                if (reserved < reservation.amount) {
+                    throw new IllegalStateException("Reservation underflow on commit for " + key
+                            + ": reserved=" + reserved + ", amount=" + reservation.amount);
                 }
-                if (netDelta != 0L) net = MoneyMath128.saturatingAdd(net, netDelta);
-                row = new Row(key, day, spent, net);
+                reserved -= reservation.amount;
+                spent = Math.addExact(spent, cost);
             }
-            pending.enqueue(row);
+            if (netDelta != 0L) net = MoneyMath128.saturatingAdd(net, netDelta);
+            save();
         }
 
-        void deductContribution(long delta) {
+        synchronized void deductContribution(long delta) {
             if (delta <= 0L) throw new IllegalArgumentException("Deduction must be positive: " + delta);
-            Row row;
-            synchronized (this) {
-                if (net <= 0L) return;
-                net = Math.max(0L, net - delta);
-                row = new Row(key, day, spent, net);
-            }
-            pending.enqueue(row);
+            if (net <= 0L) return;
+            net = Math.max(0L, net - delta);
+            save();
         }
 
         private void rollover(long period) {
             if (period <= day) return;
+            refunds.clear();
             day = period;
             spent = 0L;
             reserved = 0L;

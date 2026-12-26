@@ -116,10 +116,7 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
     private final @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
     private final StageId stage;
     private final Set<StageId> dependsOn;
-    private final AtomicReference<Map<String, T>> current;
-    private final AtomicReference<Map<String, CachedEntry<T>>> cache = new AtomicReference<>(Map.of());
-    private final AtomicReference<ConfigDiagnostics> lastDiagnostics;
-    private volatile int lastCacheHits, lastParsedFiles;
+    private final AtomicReference<LoadOutcome<T>> current;
 
     private ConfigDirectoryHandle(Builder<T> b) {
         this.name = b.name;
@@ -141,13 +138,8 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         this.onDiagnostics = b.onDiagnostics;
         this.stage = b.stage;
         this.dependsOn = b.dependsOn;
-        hydrateDiskCache();
-        LoadOutcome<T> initial = loadFresh();
-        this.current = new AtomicReference<>(initial.entries());
-        this.cache.set(initial.nextCache());
-        this.lastDiagnostics = new AtomicReference<>(initial.diagnostics());
-        this.lastCacheHits = initial.cacheHits();
-        this.lastParsedFiles = initial.parsedFiles();
+        LoadOutcome<T> initial = loadFresh(hydrateDiskCache());
+        this.current = new AtomicReference<>(initial);
         StagedCache initialStaged = stageDiskCacheIfNeeded(initial);
         if (initialStaged != null) commitStagedCache(initialStaged);
         notifyAuxiliary(initial);
@@ -162,46 +154,48 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         return new Builder<>(name, directory, EntryParser.ofCodec(codec));
     }
 
-    @Override public Map<String, T> get() { return current.get(); }
-    public @Nullable T find(String id) { return current.get().get(Objects.requireNonNull(id, "id")); }
-    public int size() { return current.get().size(); }
+    @Override public Map<String, T> get() { return current.get().entries(); }
+    public @Nullable T find(String id) { return current.get().entries().get(Objects.requireNonNull(id, "id")); }
+    public int size() { return current.get().entries().size(); }
     public Path directory() { return directory; }
-    public ConfigDiagnostics lastDiagnostics() { return lastDiagnostics.get(); }
-    public int lastCacheHits() { return lastCacheHits; }
-    public int lastParsedFiles() { return lastParsedFiles; }
+    public ConfigDiagnostics lastDiagnostics() { return current.get().diagnostics(); }
+    public int lastCacheHits() { return current.get().cacheHits(); }
+    public int lastParsedFiles() { return current.get().parsedFiles(); }
     @Override public String reloadName() { return name; }
     @Override public StageId stage() { return stage; }
     @Override public Set<StageId> dependsOn() { return dependsOn; }
 
     public void invalidateCache() {
-        cache.set(Map.of());
+        current.updateAndGet(old -> new LoadOutcome<>(old.entries(), Map.of(), old.diagnostics(),
+                old.syncResults(), old.cacheHits(), old.parsedFiles(), old.diskDirty()));
         if (packCache != null) AtomicFiles.deleteQuietly(packCache.file());
     }
 
     @Override
     public Prepared prepareReload() {
-        LoadOutcome<T> candidate = loadFresh();
+        var previous = current.get();
+        LoadOutcome<T> candidate = loadFresh(previous.nextCache());
         StagedCache stagedCache = stageDiskCacheIfNeeded(candidate);
         return new Prepared() {
-            @Override public void commit() {
-                current.set(candidate.entries());
-                cache.set(candidate.nextCache());
-                lastDiagnostics.set(candidate.diagnostics());
-                lastCacheHits = candidate.cacheHits();
-                lastParsedFiles = candidate.parsedFiles();
+            @Override public void commit() { bind(candidate); }
+            @Override public void rollback() { bind(previous); }
+            private void bind(LoadOutcome<T> state) {
+                current.set(state);
+                if (onCommit != null) onCommit.accept(state.entries());
+            }
+            @Override public void afterCommit() {
                 if (stagedCache != null) commitStagedCache(stagedCache);
                 notifyAuxiliary(candidate);
-                if (onCommit != null) onCommit.accept(candidate.entries());
             }
             @Override public void abort() { if (stagedCache != null) AtomicFiles.deleteQuietly(stagedCache.stagedFile()); }
         };
     }
 
     @SuppressWarnings("unchecked")
-    private LoadOutcome<T> loadFresh() {
+    private LoadOutcome<T> loadFresh(Map<String, CachedEntry<T>> previous) {
         Map<String, YamlSync.SyncResult> syncResults = syncDefaultPack();
         List<ScannedFile> files = ConfigDirectoryScanner.scanAll(directory, recursive, parallelism, ioExecutor);
-        Map<String, CachedEntry<T>> prevCache = incrementalReload ? cache.get() : Map.of();
+        Map<String, CachedEntry<T>> prevCache = incrementalReload ? previous : Map.of();
         Set<String> syncedPaths = syncResults.keySet();
         long nowMillis = System.currentTimeMillis();
         FileResult<T>[] results = (FileResult<T>[]) new FileResult<?>[files.size()];
@@ -270,15 +264,15 @@ public final class ConfigDirectoryHandle<T> implements Reloadable, Supplier<Map<
         if (onDiagnostics != null && !outcome.diagnostics().isEmpty()) onDiagnostics.accept(outcome.diagnostics());
     }
 
-    private void hydrateDiskCache() {
-        if (!incrementalReload || packCache == null) return;
+    private Map<String, CachedEntry<T>> hydrateDiskCache() {
+        if (!incrementalReload || packCache == null) return Map.of();
         Map<String, SnapshotEntry<T>> restored = CompiledPackCache.load(packCache.file(), packCache.codec());
-        if (restored.isEmpty()) return;
+        if (restored.isEmpty()) return Map.of();
         Map<String, CachedEntry<T>> hydrated = new LinkedHashMap<>(restored.size());
         for (SnapshotEntry<T> e : restored.values()) {
             hydrated.put(e.relativePath(), new CachedEntry<>(e.lastModifiedMillis(), e.size(), e.entryId(), e.value(), List.of(), true));
         }
-        cache.set(Collections.unmodifiableMap(hydrated));
+        return hydrated;
     }
 
     private @Nullable StagedCache stageDiskCacheIfNeeded(LoadOutcome<T> outcome) {

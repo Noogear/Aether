@@ -1,4 +1,4 @@
-package com.aether.sky.app.storage;
+package com.aether.sky.app;
 
 import com.aether.sky.api.IslandSpot;
 import org.bukkit.Bukkit;
@@ -24,7 +24,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /** One persistent entity with its passengers and equipment, encoded by Paper. */
-public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
+record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
     private static final Logger LOG = LoggerFactory.getLogger(SnapshotEntity.class);
     private static final int MAX_BYTES = 16 * 1024 * 1024;
 

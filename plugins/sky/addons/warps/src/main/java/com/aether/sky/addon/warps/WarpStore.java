@@ -2,14 +2,12 @@ package com.aether.sky.addon.warps;
 
 import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
-import com.aether.core.db.SqlParams;
-import com.aether.core.db.SqlRow;
+import com.aether.sky.api.storage.IslandSpotColumns;
 import com.aether.core.db.SqlSession;
 import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.sky.api.Island;
-import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
@@ -42,10 +40,7 @@ final class WarpStore implements Listener, AutoCloseable {
             Comparator.comparingLong(Warp::visits).reversed().thenComparing(Warp::id);
     private static final Comparator<Warp> BY_PRICE =
             Comparator.comparingLong((Warp w) -> w.listing().price()).thenComparing(Warp::id);
-    private static final String SPOT_COLUMNS = "world_key,pos_x,pos_y,pos_z,yaw,pitch";
-    private static final String SPOT_DDL = "world_key VARCHAR(128) NOT NULL,pos_x DOUBLE PRECISION NOT NULL,"
-            + "pos_y DOUBLE PRECISION NOT NULL,pos_z DOUBLE PRECISION NOT NULL,yaw REAL NOT NULL,pitch REAL NOT NULL";
-    private static final String FIELDS = "id,island_id," + SPOT_COLUMNS
+    private static final String FIELDS = "id,island_id," + IslandSpotColumns.COLUMNS
             + ",label,category,price,secret_hash,allow_ids,locked_until,promoted_until,revision,visits,created_at";
 
     interface VisitSink extends AutoCloseable {
@@ -91,7 +86,7 @@ final class WarpStore implements Listener, AutoCloseable {
         table = db.table("sky_warps");
         stars = db.table("sky_warp_favorites");
         db.pool().migrate("sky_warps", List.of(new SchemaMigration(1, "Warp plaza", List.of(
-                "CREATE TABLE " + table + "(id VARCHAR(36) PRIMARY KEY,island_id VARCHAR(36) NOT NULL," + SPOT_DDL
+                "CREATE TABLE " + table + "(id VARCHAR(36) PRIMARY KEY,island_id VARCHAR(36) NOT NULL," + IslandSpotColumns.DDL
                         + ",label VARCHAR(64) NOT NULL,category VARCHAR(32) NOT NULL,price BIGINT NOT NULL,secret_hash VARCHAR(160) NOT NULL,"
                         + "allow_ids TEXT NOT NULL,locked_until BIGINT NOT NULL,promoted_until BIGINT NOT NULL,revision BIGINT NOT NULL,"
                         + "visits BIGINT NOT NULL,created_at BIGINT NOT NULL,FOREIGN KEY(island_id) REFERENCES "
@@ -99,7 +94,12 @@ final class WarpStore implements Listener, AutoCloseable {
                 "CREATE INDEX " + table + "_island ON " + table + "(island_id)",
                 "CREATE TABLE " + stars + "(player_id VARCHAR(36) NOT NULL,warp_id VARCHAR(36) NOT NULL,PRIMARY KEY(player_id,warp_id),"
                         + "FOREIGN KEY(warp_id) REFERENCES " + table + "(id) ON DELETE CASCADE)",
-                "CREATE INDEX " + stars + "_warp ON " + stars + "(warp_id)"))));
+                "CREATE INDEX " + stars + "_warp ON " + stars + "(warp_id)")),
+                new SchemaMigration(2, "Unsettled visitor fees", List.of("CREATE TABLE " + db.table("sky_warp_payouts")
+                        + "(tx VARCHAR(36) PRIMARY KEY,island VARCHAR(36) NOT NULL,owner_id VARCHAR(36) NOT NULL,"
+                        + "actor VARCHAR(36) NOT NULL,coin VARCHAR(64) NOT NULL,fee BIGINT NOT NULL,tax INT NOT NULL,arrived INT NOT NULL)")),
+                new SchemaMigration(3, "Link visitor fees to their original charge", List.of(
+                        "ALTER TABLE " + db.table("sky_warp_payouts") + " ADD COLUMN charge_id VARCHAR(36)"))));
         this.visitSink = visitSinkFactory.apply(this::flushVisits);
     }
 
@@ -137,7 +137,7 @@ final class WarpStore implements Listener, AutoCloseable {
             var islandId = UUID.fromString(row.getString(2));
             var listing = new Warp.Listing(row.getString(9), row.getString(10), row.getLong(11));
             var access = new Warp.Access(row.getString(12), Warp.Access.parse(row.getString(13)), row.getLong(14));
-            entries.put(id, new Warp(id, islandId, readSpot(row, 3), listing, access,
+            entries.put(id, new Warp(id, islandId, IslandSpotColumns.read(row, 3), listing, access,
                     row.getLong(15), row.getLong(16), row.getLong(17), row.getLong(18)));
             byIsland.computeIfAbsent(islandId, ignored -> ConcurrentHashMap.newKeySet()).add(id);
             indexLabel(id, listing.label());
@@ -176,16 +176,6 @@ final class WarpStore implements Listener, AutoCloseable {
             if (w != null) out.add(w);
         }
         return out;
-    }
-
-    private static IslandSpot readSpot(SqlRow row, int start) {
-        return new IslandSpot(row.getString(start), row.getDouble(start + 1), row.getDouble(start + 2),
-                row.getDouble(start + 3), (float) row.getDouble(start + 4), (float) row.getDouble(start + 5));
-    }
-
-    private static SqlParams bindSpot(SqlParams p, IslandSpot s, int start) {
-        return p.setString(start, s.world()).setDouble(start + 1, s.x()).setDouble(start + 2, s.y())
-                .setDouble(start + 3, s.z()).setDouble(start + 4, s.yaw()).setDouble(start + 5, s.pitch());
     }
 
     List<Warp> ofIsland(UUID islandId) {
@@ -234,6 +224,11 @@ final class WarpStore implements Listener, AutoCloseable {
     }
 
     CompletableFuture<Void> save(Island island, Warp next) {
+        return save(island, next, db.pool()::writeVoidAsync);
+    }
+
+    CompletableFuture<Void> save(Island island, Warp next,
+                                 java.util.function.Function<SqlSession.SqlVoidWork, CompletableFuture<Void>> commit) {
         Warp old = entries.get(next.id());
         if (!next.island().equals(island.id())) throw new SkyProblem("errors.stale");
         if (old == null && byIsland.getOrDefault(island.id(), Set.of()).size() >= sky.cap(island, "warps", 2)) {
@@ -241,7 +236,7 @@ final class WarpStore implements Listener, AutoCloseable {
         }
         if (old == null ? next.revision() != 1 : next.revision() != old.revision() + 1) throw new SkyProblem("addons.stale");
         long createdMs = old == null ? (next.createdAtMs() > 0L ? next.createdAtMs() : System.currentTimeMillis()) : old.createdAtMs();
-        return db.pool().writeVoidAsync(s -> {
+        return commit.apply(s -> {
             if (old == null) insert(s, next, createdMs);
             else update(s, next);
         }).thenRun(() -> {
@@ -262,7 +257,7 @@ final class WarpStore implements Listener, AutoCloseable {
 
     private void insert(SqlSession s, Warp w, long now) {
         s.update("INSERT INTO " + table + "(" + FIELDS + ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", p ->
-                bindSpot(p.setString(1, w.id().toString()).setString(2, w.island().toString()), w.spot(), 3)
+                IslandSpotColumns.bind(p.setString(1, w.id().toString()).setString(2, w.island().toString()), w.spot(), 3)
                         .setString(9, w.listing().label()).setString(10, w.listing().category()).setLong(11, w.listing().price())
                         .setString(12, w.access().hash()).setString(13, w.access().encode()).setLong(14, w.access().lockedUntil())
                         .setLong(15, w.promoted()).setLong(16, w.revision()).setLong(17, 0).setLong(18, now));
@@ -271,7 +266,7 @@ final class WarpStore implements Listener, AutoCloseable {
     private void update(SqlSession s, Warp w) {
         int result = s.update("UPDATE " + table + " SET world_key=?,pos_x=?,pos_y=?,pos_z=?,yaw=?,pitch=?,label=?,category=?,"
                 + "price=?,secret_hash=?,allow_ids=?,locked_until=?,promoted_until=?,revision=? WHERE id=? AND revision=?", p ->
-                bindSpot(p, w.spot(), 1).setString(7, w.listing().label()).setString(8, w.listing().category()).setLong(9, w.listing().price())
+                IslandSpotColumns.bind(p, w.spot(), 1).setString(7, w.listing().label()).setString(8, w.listing().category()).setLong(9, w.listing().price())
                         .setString(10, w.access().hash()).setString(11, w.access().encode()).setLong(12, w.access().lockedUntil())
                         .setLong(13, w.promoted()).setLong(14, w.revision()).setString(15, w.id().toString()).setLong(16, w.revision() - 1));
         if (result != 1) throw new SkyProblem("addons.stale");

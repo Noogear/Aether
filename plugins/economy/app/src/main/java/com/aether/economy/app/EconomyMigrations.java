@@ -29,8 +29,8 @@ final class EconomyMigrations {
             """;
 
     static final String INSERT_IDEMPOTENCY_SQL = """
-            INSERT OR IGNORE INTO aethereco_tx_idempotency (tx_id, post_balances, ts_ms)
-            VALUES (?, ?, ?)
+            INSERT INTO aethereco_tx_idempotency (tx_id, post_balances, ts_ms)
+            VALUES (?, '', ?)
             """;
 
     static final List<SchemaMigration> ALL = List.of(
@@ -84,6 +84,9 @@ final class EconomyMigrations {
             )),
             new SchemaMigration(3, "receipt_preload_order", List.of(
                     "CREATE INDEX IF NOT EXISTS idx_eco_receipts_ts ON aethereco_tx_idempotency (ts_ms DESC)"
+            )),
+            new SchemaMigration(4, "receipt_legs", List.of(
+                    "CREATE INDEX IF NOT EXISTS idx_ledger_tx ON aethereco_ledger (tx_id, seq_id)"
             ))
     );
 

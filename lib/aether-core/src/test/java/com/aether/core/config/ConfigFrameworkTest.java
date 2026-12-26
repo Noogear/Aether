@@ -43,6 +43,26 @@ final class ConfigFrameworkTest {
     }
 
     @Test
+    void directoryPublicationRollsBackTheBindingAlongsideItsEntries(@TempDir Path folder) throws Exception {
+        var file = folder.resolve("one.yml");
+        Files.writeString(file, "amount: 1\n");
+        var calls = new java.util.ArrayList<Integer>();
+        var pack = ConfigDirectoryHandle.<Integer>builder("pack", folder, (id, root, diag) -> root.intValue("amount", 0))
+                .onCommit(values -> {
+                    calls.add(values.get("one"));
+                    if (values.get("one") == 2) throw new IllegalStateException("binding failed");
+                }).build();
+        try (var root = ComponentContainer.root("directory", error -> {})) {
+            root.registerReloadable(pack);
+            Files.writeString(file, "amount: 2\n");
+            pack.invalidateCache();
+            assertInstanceOf(ReloadReport.Failure.class, root.reloadAll());
+            assertEquals(1, pack.find("one"));
+            assertEquals(java.util.List.of(2, 1), calls);
+        }
+    }
+
+    @Test
     void interpolatorResolvesEnvDefaultsNestedFallbacksEscapesAndReportsMissingSpans() {
         Map<String, String> env = Map.of(
                 "DB_HOST", "db.prod.local",

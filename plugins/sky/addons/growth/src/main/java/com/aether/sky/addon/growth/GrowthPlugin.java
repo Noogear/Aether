@@ -9,7 +9,6 @@ import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
@@ -43,7 +42,6 @@ import java.util.concurrent.CompletableFuture;
 /** Island upgrade tree, area expansion, quota provider, flight unlock, and leaderboard. */
 public final class GrowthPlugin extends AetherPlugin {
     private static final Key PREVIEW_HUD = Key.key("sky_growth", "preview");
-    private final KeyedCoalescer.SingleFlight<UUID> purchases = new KeyedCoalescer.SingleFlight<>();
     private SkyService sky;
     private ConfigHandle<UpgradeNode.Config> configHandle;
     private volatile @Nullable Growth growth;
@@ -55,7 +53,7 @@ public final class GrowthPlugin extends AetherPlugin {
         configHandle = ConfigHandle.ofCodec("sky-growth", getDataPath().resolve("upgrades.yml"), UpgradeNode.CONFIG_CODEC)
                 .defaultResource(() -> getResource("upgrades.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .onCommit(ignored -> {
+                .afterCommit(ignored -> {
                     Growth g = growth;
                     if (g != null) g.scheduleRebuild();
                 })
@@ -64,19 +62,20 @@ public final class GrowthPlugin extends AetherPlugin {
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
         registerListener(new ChangeListener());
-        scope.own(get(SharedDatabaseRegistry.class).onPublish("aether-sky", db -> attachDatabase(ctx, db)));
+        scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         scope.own(sky.views().extension(this, "sky_growth:growth", Material.EXPERIENCE_BOTTLE, "addons.growth", "upgrade"));
         scope.own(sky.commands().player("upgrade", this::upgrade));
         scope.own(sky.commands().player("level", this::level, this::visibleNames));
         scope.own(sky.commands().player("top", (p, a) -> top(p)));
     }
 
-    private void attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
-        io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
+    private java.util.concurrent.CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
+        return io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
             var scope = ctx.scope();
             Growth created = new Growth(sky, db, configHandle, scheduler());
             growth = created;
             scope.own(db.registerTable("sky_island_upgrades", List.of(), created::load));
+            scope.own(sky.onReset("sky_growth", created::reset));
             scope.own(sky.onReady(() -> scheduler().runAsync(created::rebuild)));
             publishService(IslandGrowthService.class, created);
             scope.own(get(RegionQuotaService.class).registerProvider(created));
@@ -163,7 +162,7 @@ public final class GrowthPlugin extends AetherPlugin {
         UUID actor = p.getUniqueId();
         String title = sky.text(p, "addons.buy", nodeTitle(p, node), next, sky.formatMoney(price));
         sky.commands().confirm(p, title, details(p, g, island, node, next - 1, next), () ->
-                sky.commands().done(p, purchases.run(island.id(), () -> g.purchase(island, actor, node, next, target))));
+                sky.commands().done(p, g.purchase(island, actor, node, next, target)));
     }
 
     private void startPreview(Player p, Island island, int size) {

@@ -63,11 +63,19 @@ public final class LocalizedViews {
             for (var entry : views.entrySet()) {
                 nextViews.put(entry.getKey(), compileAll(owner, nextResolvers, entry.getKey()));
             }
-            return () -> {
-                resolvers.set(nextResolvers);
-                for (var entry : nextViews.entrySet()) {
-                    LocalizedViews target = views.get(entry.getKey());
-                    if (target != null) target.templates.set(entry.getValue());
+            var previous = resolvers.get();
+            Map<LocalizedViews, Map<String, ViewTemplate>> old = new LinkedHashMap<>();
+            return new Prepared() {
+                @Override public void commit() {
+                    resolvers.set(nextResolvers);
+                    nextViews.forEach((name, templates) -> {
+                        LocalizedViews target = views.get(name);
+                        if (target != null) old.put(target, target.templates.getAndSet(templates));
+                    });
+                }
+                @Override public void rollback() {
+                    resolvers.set(previous);
+                    old.forEach((target, templates) -> target.templates.set(templates));
                 }
             };
         }

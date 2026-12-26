@@ -44,6 +44,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class PlayerSpatialPoseTest {
 
     @Test
+    void disconnectNotificationsDoNotRemoveTheReplacementPlayersPose() {
+        UUID id = UUID.randomUUID(), world = UUID.randomUUID();
+        try (var sessions = SessionRegistry.forStandalone();
+             var loops = new ShardedEventLoopGroup("pose-reconnect", 1, null, ex -> { throw new AssertionError(ex); });
+             var ingress = new ProtocolPipeline(loops, sessions);
+             var spatial = new PlayerSpatialService(ingress)) {
+            var rejoin = sessions.keys().<Boolean>register("test:rejoin", null, _ -> {
+                sessions.attachSynthetic(id, world);
+                sessions.requireCapability(SpatialTrackAccess.class).packetObserver()
+                        .onPlayerPose(id, null, null, world, 42, 80, 7, 0, 0, true, true, false);
+            }, false);
+            sessions.attachSynthetic(id, world).set(rejoin, true);
+            sessions.detachPlayer(id);
+            PlayerPose pose = new PlayerPose();
+            assertTrue(spatial.readPose(id, pose));
+            assertEquals(42, pose.x());
+            assertEquals(1, spatial.trackedPlayerCount());
+        }
+    }
+
+    @Test
     void highFrequencyPoseCapturesRotStatusJumpVehicleAndRelativeTeleportWithoutBreakingDeadband() {
         UUID playerId = UUID.randomUUID();
         UUID worldId = UUID.randomUUID();

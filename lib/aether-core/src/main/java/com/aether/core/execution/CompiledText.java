@@ -91,6 +91,7 @@ public final class CompiledText {
 
     private final String raw;
     private final Part[] parts;
+    private final @Nullable ParamPart singleParam;
     private final boolean hasParams;
     private final int placeholderCount;
     private volatile @Nullable Object attachment;
@@ -98,6 +99,7 @@ public final class CompiledText {
     private CompiledText(String raw, Part[] parts, boolean hasParams, int placeholderCount) {
         this.raw = raw;
         this.parts = parts;
+        this.singleParam = parts.length == 1 && parts[0] instanceof ParamPart p ? p : null;
         this.hasParams = hasParams;
         this.placeholderCount = placeholderCount;
     }
@@ -182,6 +184,7 @@ public final class CompiledText {
     public int placeholderCount() { return placeholderCount; }
 
     public String evaluate(ExecutionContext ctx) {
+        if (singleParam != null) return evaluateParam(singleParam, ctx);
         if (isStatic()) {
             return raw;
         }
@@ -209,18 +212,16 @@ public final class CompiledText {
     private static String evalPart(Part part, ExecutionContext ctx) {
         return switch (part) {
             case LiteralPart lit -> lit.text();
-            case ParamPart param -> {
-                String resolved = ctx.resolveParam(param);
-                if (resolved != null) {
-                    yield resolved;
-                }
-                if (param.defaultValue != null) {
-                    yield param.defaultValue;
-                }
-                yield param.namespace != null ? "" : "{" + param.key + "}";
-            }
+            case ParamPart param -> evaluateParam(param, ctx);
             case PlaceholderPart ph -> ctx.resolvePlaceholder(ph.token());
         };
+    }
+
+    private static String evaluateParam(ParamPart param, ExecutionContext ctx) {
+        String value = ctx.resolveParam(param);
+        if (value != null) return value;
+        if (param.defaultValue != null) return param.defaultValue;
+        return param.namespace != null ? "" : "{" + param.key + "}";
     }
 
     private static void flushLiteral(StringBuilder buf, List<Part> out) {

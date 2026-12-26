@@ -10,7 +10,7 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandGrowthService;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
-import com.aether.sky.app.AetherSkyPlugin;
+import com.aether.engine.runtime.AetherPlugin;
 import com.aether.sky.app.config.SkyConfig;
 import org.bukkit.World;
 import org.bukkit.event.EventHandler;
@@ -23,7 +23,7 @@ import java.util.function.Supplier;
 
 /** Built-in BlueMap marker sync supporting all dimensions, privacy filtering, locale, and warp POIs. */
 public final class SkyMaps {
-    private final AetherSkyPlugin plugin;
+    private final AetherPlugin plugin;
     private final SkyService sky;
     private final Supplier<SkyConfig.Integrations> cfgSupplier;
     private final java.util.function.BiFunction<String, Object[], String> localizer;
@@ -32,7 +32,7 @@ public final class SkyMaps {
     private volatile java.util.Set<String> lastPoiIds = java.util.Set.of();
 
     public SkyMaps(
-            AetherSkyPlugin plugin, SkyService sky, Supplier<SkyConfig.Integrations> cfgSupplier,
+            AetherPlugin plugin, SkyService sky, Supplier<SkyConfig.Integrations> cfgSupplier,
             java.util.function.BiFunction<String, Object[], String> localizer,
             Supplier<List<SkyService.MapPoi>> poiSupplier
     ) {

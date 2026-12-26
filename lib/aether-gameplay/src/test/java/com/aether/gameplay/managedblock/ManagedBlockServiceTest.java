@@ -48,6 +48,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class ManagedBlockServiceTest {
 
     @Test
+    void worldUnloadDefersOriginalUntilTheRegionRestoresIt(@TempDir Path dir) {
+        UUID id = UUID.randomUUID();
+        var ref = new AtomicReference<Block>();
+        var world = stubWorld(id, "world", ref);
+        var state = new AtomicReference<>(stubBlockData("minecraft:stone"));
+        var block = stubBlock(world, 10, 64, 20, Material.STONE, state, false);
+        ref.set(block);
+        var expiries = new ArrayList<Runnable>();
+        var file = dir.resolve("unload.bin");
+        try (var worlds = new AetherWorldManager();
+             var service = new ManagedBlockService(stubPlugin(), stubDispatch(expiries), worlds, null, file,
+                     ManagedBlockServiceTest::stubBlockData)) {
+            service.protect("test", world, 11, 64, 20, null);
+            service.placeTemporary(block, stubBlockData("minecraft:ice"), 20L);
+            worlds.unloadWorld(id);
+            assertEquals(0, service.managedCount());
+            assertEquals(0, service.temporaryCount());
+            assertEquals(1, service.pendingRecoveryCount());
+            assertTrue(expiries.isEmpty());
+            assertEquals(0L, service.placeTemporary(block, stubBlockData("minecraft:sand"), 0L));
+            assertEquals(1, service.recoverWorld(world));
+            assertEquals("minecraft:stone", state.get().getAsString());
+            service.placeTemporary(block, stubBlockData("minecraft:ice"), 10L);
+            worlds.unloadWorld(id);
+        }
+        assertEquals("minecraft:stone", TempBlockJournal.read(file).getFirst().blockData());
+    }
+
+    @Test
     void managedBlockServiceUsesAetherChunkRetiresEmptyAndWritesWal(@TempDir Path tempDir) {
         UUID worldId = UUID.randomUUID();
         AtomicReference<BlockData> stateHolder = new AtomicReference<>(stubBlockData("minecraft:stone"));
@@ -108,6 +137,13 @@ final class ManagedBlockServiceTest {
             assertEquals(1, saved.size());
             assertEquals("minecraft:stone", saved.getFirst().blockData());
 
+            stoneRef.set((Block) Proxy.newProxyInstance(Block.class.getClassLoader(), new Class<?>[]{Block.class},
+                    (proxy, method, args) -> { throw new IllegalStateException("write failed"); }));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> service.restoreTemporary(world, 10, 64, 20));
+            assertEquals(1, service.temporaryCount());
+            assertEquals(saved, TempBlockJournal.read(journalFile));
+            stoneRef.set(stoneBlock);
             assertFalse(service.restoreByTokenForTest(world, 10, 64, 20, tok1));
             assertEquals("minecraft:packed_ice", stateHolder.get().getAsString());
             scheduledExpiries.removeFirst().run();
@@ -171,6 +207,25 @@ final class ManagedBlockServiceTest {
             assertEquals(0, finalRecovery.pendingRecoveryCount());
             assertFalse(Files.exists(journalFile));
         }
+    }
+
+    @Test
+    void dispatchedRecoveryRemainsDurableUntilActualRestore(@TempDir Path root) {
+        var id = UUID.randomUUID();
+        var world = stubWorld(id, "delay", new AtomicReference<>());
+        var file = root.resolve("temp.bin");
+        var entry = new TempBlockJournal.SavedBlock(id, 1L, "minecraft:stone");
+        TempBlockJournal.write(file, List.of(entry));
+        var journal = new TempBlockJournal(null, file);
+        journal.recoverFromDisk((w, e) -> {}, () -> {});
+        assertEquals(1, journal.recoverWorld(world, (w, e) -> {}));
+        assertEquals(0, journal.recoverWorld(world, (w, e) -> {}));
+        journal.closeAndFlush();
+        assertEquals(List.of(entry), TempBlockJournal.read(file));
+        var retry = new TempBlockJournal(null, file);
+        retry.recoverFromDisk((w, e) -> {}, () -> {});
+        assertEquals(1, retry.recoverWorld(world, (w, e) -> retry.restored(e, List::of)));
+        assertFalse(Files.exists(file));
     }
 
     @Test

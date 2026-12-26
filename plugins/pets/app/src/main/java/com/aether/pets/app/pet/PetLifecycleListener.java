@@ -51,7 +51,7 @@ final class PetLifecycleListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDeath(PlayerDeathEvent event) {
         if (manager.configHandle().get().core().settings().despawnOnDeath()) {
             manager.despawnPet(event.getPlayer().getUniqueId());
@@ -289,7 +289,7 @@ final class PetLifecycleListener implements Listener {
     private void refresh(Player player) {
         if (manager.closed() || !player.isOnline()) return;
         var data = manager.userStore().getOnline(player.getUniqueId());
-        if (data != null && !manager.previewController().hasPreview(player.getUniqueId())) {
+        if (data != null) {
             manager.spawnForPlayerIfAllowed(player, data);
         }
     }
@@ -352,7 +352,7 @@ final class PetLifecycleListener implements Listener {
         }
         var data = manager.userStore().getOnline(id);
         var pet = manager.livePet(id);
-        if (data != null && !manager.previewController().hasPreview(id) && needsPermissionRespawn(player, pet)) {
+        if (data != null && needsPermissionRespawn(player, pet)) {
             manager.spawnForPlayerIfAllowed(player, data);
         }
         manager.publishRefresh(id);

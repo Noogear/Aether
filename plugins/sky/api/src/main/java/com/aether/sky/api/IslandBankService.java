@@ -1,10 +1,16 @@
 package com.aether.sky.api;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.LedgerTransfer;
+import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.gameplay.economy.TxChannel;
 import com.aether.gameplay.economy.TransferResult;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -17,7 +23,36 @@ public interface IslandBankService {
     long balance(UUID island);
     CompletableFuture<Integer> flushContributions();
     /** Returns the daily allowance used by a reversed treasury charge. */
-    void expenseRefunded(UUID island, UUID actor, long amount, LocalDate chargedDayUtc);
+    void expenseRefunded(UUID refundId, UUID island, UUID actor, long amount, LocalDate chargedDayUtc);
     /** Applies an already debited visitor fee without charging the visitor again. */
-    CompletableFuture<TransferResult> creditPrepaid(UUID operation, Island island, UUID visitor, long amount, int taxPpm);
+    CompletableFuture<TransferResult> creditPrepaid(Island island, VisitorFee fee);
+
+    /** A debited fee and its exact tax split for a single arrival. */
+    record VisitorFee(UUID tx, UUID visitor, CurrencyId coin, long gross, long net) {
+        public VisitorFee {
+            if (net <= 0 || net > gross) throw new IllegalArgumentException("Invalid visitor fee");
+        }
+
+        public static VisitorFee of(UUID tx, UUID visitor, CurrencyId coin, long amount, int taxPpm) {
+            if (taxPpm < 0 || taxPpm >= 1_000_000) throw new IllegalArgumentException("Invalid visitor tax");
+            long tax = MoneyMath128.multiplyPpm(amount, taxPpm, MoneyMath128.Rounding.FLOOR);
+            return new VisitorFee(tx, visitor, coin, amount, amount - tax);
+        }
+
+        public LedgerTransfer payout(List<LedgerTransfer.Leg> recipients) {
+            var legs = new ArrayList<LedgerTransfer.Leg>(recipients.size() + 2);
+            legs.add(new LedgerTransfer.Leg(AccountId.SYSTEM_SINK, coin, -gross, false, Long.MAX_VALUE));
+            if (net < gross) legs.add(new LedgerTransfer.Leg(AccountId.SYSTEM_TAX, coin, gross - net, false, Long.MAX_VALUE));
+            long remaining = net;
+            for (var leg : recipients) {
+                if (leg.account().isSystem() || !leg.currency().equals(coin) || leg.deltaMinor() <= 0 || leg.deltaMinor() > remaining) {
+                    throw new IllegalArgumentException("Invalid visitor fee recipient");
+                }
+                remaining -= leg.deltaMinor();
+                legs.add(leg);
+            }
+            if (remaining != 0L) throw new IllegalArgumentException("Incomplete visitor fee payout");
+            return new LedgerTransfer(tx, TxChannel.ISLAND_BANK, "AetherSky-Warps", visitor, legs, "warp-payout");
+        }
+    }
 }

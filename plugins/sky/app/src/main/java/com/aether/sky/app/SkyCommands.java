@@ -189,7 +189,7 @@ final class SkyCommands implements SkyCommandRegistry {
             sky.menus.open(p, "gallery");
             return;
         }
-        String mode = sky.players.current(p).prefs().mode();
+        String mode = sky.storage().players().current(p).prefs().mode();
         var current = sky.at(p.getLocation());
         if ("menu".equals(mode) || ("smart".equals(mode) && current != null && current.id().equals(island.id()))) {
             sky.menus.open(p, "hub");
@@ -217,7 +217,7 @@ final class SkyCommands implements SkyCommandRegistry {
         var blueprint = sky.blueprints.blueprint(key.isBlank() ? island.blueprint() : key);
         String cost = sky.formatMoney(sky.lifecycle.resetCost(blueprint), blueprint.currency());
         String title = sky.text(p, "reset-cost", cost);
-        String info = sky.text(p, "menus.reset-info", sky.players.current(p).progress().resets());
+        String info = sky.text(p, "menus.reset-info", sky.storage().players().current(p).progress().resets());
         confirm(p, title, info, () -> done(p, sky.lifecycle.reset(p, island, blueprint)));
     }
 

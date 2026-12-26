@@ -14,6 +14,13 @@ final class AetherCoreArchTest {
     private static final BytecodeArchGuard GUARD = BytecodeArchGuard.scanMainClassesOf(ComponentContainer.class);
 
     @Test
+    void detectsCycleThroughTheRootPackage() {
+        var fixtures = BytecodeArchGuard.scanMainClassesOf(com.aether.core.cycles.Root.class);
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
+                () -> fixtures.assertNoPackageCycles("com.aether.core.cycles"));
+    }
+
+    @Test
     void coreHasNoPackageCycles() {
         assertTrue(GUARD.classCount() >= 10);
         GUARD.assertNoPackageCycles("com.aether.core");

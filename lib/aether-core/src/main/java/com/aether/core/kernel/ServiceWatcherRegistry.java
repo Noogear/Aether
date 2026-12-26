@@ -7,8 +7,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /** Package-private watcher registry backing {@link ComponentContainer#watchService}. */
@@ -22,16 +20,17 @@ final class ServiceWatcherRegistry {
             Map<Class<?>, Object> services
     ) {
         ServiceWatcher<T> watcher = new ServiceWatcher<>(type, binder);
-        watchers.computeIfAbsent(type, _ -> ConcurrentHashMap.newKeySet()).add(watcher);
-        Object existing = services.get(type);
-        if (existing != null) {
-            watcher.attach(existing, services);
+        var set = watchers.computeIfAbsent(type, _ -> ConcurrentHashMap.newKeySet());
+        set.add(watcher);
+        try {
+            Object existing = services.get(type);
+            if (existing != null) watcher.attach(existing, services);
+        } catch (RuntimeException | Error failure) {
+            set.remove(watcher);
+            throw failure;
         }
         return () -> {
-            Set<ServiceWatcher<?>> set = watchers.get(type);
-            if (set != null) {
-                set.remove(watcher);
-            }
+            set.remove(watcher);
             watcher.close();
         };
     }
@@ -69,44 +68,38 @@ final class ServiceWatcherRegistry {
     private static final class ServiceWatcher<T> implements AutoCloseable {
         private final Class<T> type;
         private final Function<T, ResourceScope.@Nullable Registration> binder;
-        private final AtomicReference<@Nullable ActiveBinding> active = new AtomicReference<>();
-        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private @Nullable ActiveBinding active;
+        private boolean closed;
 
         ServiceWatcher(Class<T> type, Function<T, ResourceScope.@Nullable Registration> binder) {
             this.type = type;
             this.binder = binder;
         }
 
-        void attach(Object instance, Map<Class<?>, Object> services) {
-            if (closed.get() || services.get(type) != instance) return;
-            ActiveBinding current = active.get();
-            if (current != null && current.instance() == instance) return;
-            ResourceScope.Registration reg = binder.apply(type.cast(instance));
+        synchronized void attach(Object instance, Map<Class<?>, Object> services) {
+            if (closed || services.get(type) != instance) return;
+            if (active != null && active.instance() == instance) return;
+            release();
+            var reg = binder.apply(type.cast(instance));
             if (reg == null) return;
-            ActiveBinding next = new ActiveBinding(instance, reg);
-            if (!active.compareAndSet(null, next)) {
-                reg.close();
-                return;
-            }
-            if ((closed.get() || services.get(type) != instance) && active.compareAndSet(next, null)) {
-                reg.close();
-            }
+            if (closed || services.get(type) != instance) reg.close();
+            else active = new ActiveBinding(instance, reg);
         }
 
-        void detach(Object instance) {
-            ActiveBinding current = active.get();
-            if (current != null && current.instance() == instance && active.compareAndSet(current, null)) {
-                current.registration().close();
-            }
+        synchronized void detach(Object instance) {
+            if (active != null && active.instance() == instance) release();
+        }
+
+        private void release() {
+            ActiveBinding previous = active;
+            active = null;
+            if (previous != null) previous.registration().close();
         }
 
         @Override
-        public void close() {
-            if (!closed.compareAndSet(false, true)) return;
-            ActiveBinding prev = active.getAndSet(null);
-            if (prev != null) {
-                prev.registration().close();
-            }
+        public synchronized void close() {
+            closed = true;
+            release();
         }
     }
 }

@@ -17,12 +17,91 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SkyArchiveTest {
+    @Test void restoringIslandDataPreservesCurrentRefundsAndPayouts(@TempDir Path folder) {
+        try (var io = new BackgroundIoExecutor("sky-payments", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "archive"), io)) {
+            var t = new SkySchema(db);
+            t.migrate();
+            var archive = new SkyArchive(t, folder);
+            String payouts = t.table("sky_warp_payouts");
+            String target = db.writeTransaction(s -> {
+                s.execute("CREATE TABLE " + payouts + "(tx VARCHAR(36) PRIMARY KEY)");
+                s.execute("INSERT INTO " + t.system + " VALUES('mode','original')");
+                s.execute("INSERT INTO " + t.pendingRefunds + "(tx_id,refund_id,actor_uuid,currency_code,"
+                        + "legs_spec,day_utc,attempts,created_at,stage) VALUES('old','r','a','coins','','2026-12-26',0,1,'OPEN')");
+                return archive.capture(s, 2);
+            });
+            db.writeTransactionVoid(s -> {
+                s.execute("UPDATE " + t.system + " SET meta_value='later'");
+                s.execute("DELETE FROM " + t.pendingRefunds);
+                s.execute("INSERT INTO " + payouts + " VALUES('unsettled')");
+            });
+            archive.requestRestore(target);
+            db.writeTransactionVoid(s -> archive.restoreRequested(s));
+            db.read(s -> {
+                assertEquals("original", s.queryOne("SELECT meta_value FROM " + t.system + " WHERE meta_key='mode'",
+                        SqlSession.ParamBinder.NONE, row -> row.getString(1)));
+                assertNull(s.queryOne("SELECT tx_id FROM " + t.pendingRefunds, SqlSession.ParamBinder.NONE, row -> row.getString(1)));
+                assertEquals("unsettled", s.queryOne("SELECT tx FROM " + payouts, SqlSession.ParamBinder.NONE, row -> row.getString(1)));
+                return null;
+            });
+        }
+    }
+
+    @Test void restorePinsTargetAndSafetyUntilCommit(@TempDir Path folder) throws IOException {
+        try (var io = new BackgroundIoExecutor("sky-test", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "archive"), io)) {
+            var t = new SkySchema(db);
+            t.migrate();
+            var archive = new SkyArchive(t, folder);
+            var directory = folder.resolve("backups");
+            var oldest = "sky-backup-20000101-000000-00000000.sky.gz";
+            String saved = db.writeTransaction(s -> archive.capture(s, 1));
+            Files.move(directory.resolve(saved), directory.resolve(oldest));
+            archive.requestRestore(oldest);
+            db.writeTransactionVoid(s -> archive.capture(s, 1));
+            assertThrows(IllegalStateException.class, () -> db.writeTransactionVoid(s -> {
+                archive.restoreRequested(s);
+                throw new IllegalStateException("simulate a loader failure after restore");
+            }));
+            assertTrue(archive.list().contains(oldest));
+            assertTrue(Files.exists(directory.resolve("restore.request")));
+            String token = db.writeTransaction(archive::restoreRequested);
+            assertEquals(token, db.writeTransaction(archive::restoreRequested));
+            archive.completeRestore(token, 1);
+            assertTrue(archive.list().contains(oldest));
+            assertTrue(archive.list().contains(Files.readString(directory.resolve("before-restore.txt"))));
+            assertFalse(Files.exists(directory.resolve("restore.request")));
+            db.writeTransactionVoid(s -> archive.capture(s, 1));
+            assertEquals(1, archive.list().size());
+        }
+    }
+
+    @Test void oldestOfTenSurvivesRestartUntilRestoreAcknowledgement(@TempDir Path folder) throws IOException {
+        try (var io = new BackgroundIoExecutor("archive-full", 1);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "archive"), io)) {
+            var schema = new SkySchema(db);
+            schema.migrate();
+            var archive = new SkyArchive(schema, folder);
+            for (int n = 0; n < 10; n++) db.writeTransactionVoid(s -> archive.capture(s, 10));
+            String target = archive.list().getLast();
+            archive.requestRestore(target);
+            String token = db.writeTransaction(archive::restoreRequested);
+            var restarted = new SkyArchive(schema, folder);
+            assertEquals(token, db.writeTransaction(restarted::restoreRequested));
+            restarted.completeRestore(token, 10);
+            assertEquals(10, restarted.list().size());
+            assertTrue(restarted.list().contains(target));
+            assertTrue(restarted.list().contains(Files.readString(folder.resolve("backups/before-restore.txt"))));
+        }
+    }
+
     @Test void restoresTemplatesAndExtensionsAndRollsBackCorruption(@TempDir Path folder) throws IOException {
         try (var io = new BackgroundIoExecutor("sky-test", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "archive"), io)) {
             var t = new SkySchema(db);
             t.migrate();
-            String extra = t.extension("sky_test");
+            String extra = t.extension("sky_test", java.util.List.of());
             var archive = new SkyArchive(t, folder);
             db.writeTransactionVoid(s -> {
                 s.execute("INSERT INTO " + t.permissions + " VALUES('permission','build','',42)");
@@ -39,14 +118,14 @@ class SkyArchiveTest {
                 s.execute("DELETE FROM " + extra);
             });
             Files.writeString(request, file + "|" + UUID.randomUUID());
-            db.writeTransactionVoid(s -> archive.restoreRequested(s, 10));
+            db.writeTransactionVoid(s -> archive.restoreRequested(s));
             byte[] bits = db.read(s -> s.queryOne("SELECT entries_bits FROM " + t.templates, SqlSession.ParamBinder.NONE, row -> row.getBytes(1)));
             assertArrayEquals(new byte[]{0, 1, -1}, bits);
             String bad = UUID.randomUUID() + ".sky.gz";
             var data = Files.readAllBytes(directory.resolve(file));
             Files.write(directory.resolve(bad), Arrays.copyOf(data, data.length - 6));
             Files.writeString(request, bad + "|" + UUID.randomUUID());
-            assertThrows(UncheckedIOException.class, () -> db.writeTransactionVoid(s -> archive.restoreRequested(s, 10)));
+            assertThrows(UncheckedIOException.class, () -> db.writeTransactionVoid(s -> archive.restoreRequested(s)));
             Long number = db.read(s -> s.queryOne("SELECT c FROM " + extra + " WHERE b=-12.25", SqlSession.ParamBinder.NONE, row -> row.getLong(1)));
             assertEquals(9000000000L, number);
             Integer id = db.read(s -> s.queryOne("SELECT id FROM " + t.permissions, SqlSession.ParamBinder.NONE, row -> row.getInt(1)));

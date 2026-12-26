@@ -5,6 +5,7 @@ plugins {
 dependencies {
     implementation(project(":lib:aether-core"))
     implementation(project(":lib:aether-engine"))
+    implementation(testFixtures(project(":lib:aether-engine")))
     implementation(project(":lib:aether-gameplay"))
     implementation(libs.paper.api)
     implementation(libs.fastutil)
@@ -16,11 +17,6 @@ dependencies {
     implementation(libs.jmh.core)
     implementation(libs.pathetic)
     annotationProcessor(libs.jmh.annprocess)
-}
-
-// JMH annotation-processor generated stubs emit minor lint notices under -Xlint:all
-tasks.withType<JavaCompile>().configureEach {
-    options.compilerArgs.remove("-Werror")
 }
 
 val jmhReportFile = layout.buildDirectory.file("reports/jmh/results.json")

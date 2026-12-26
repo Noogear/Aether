@@ -181,6 +181,101 @@ final class ReloadGraphTest {
         }
     }
 
+    @Test
+    void saturatedDiskLaneCompletesEveryConcurrentReload() throws Exception {
+        var commits = new AtomicInteger();
+        var barrier = new java.util.concurrent.CyclicBarrier(16);
+        var submitted = new AtomicInteger();
+        try (var disk = new com.aether.core.exec.BackgroundIoExecutor("saturated", 16);
+             var root = ComponentContainer.root("host", ex -> { throw new AssertionError(ex); })) {
+            for (String name : List.of("config", "lang")) {
+                root.registerReloadable(participant(name, StageId.CORE_CONFIG, Set.of(), scope -> commits::incrementAndGet));
+            }
+            var calls = new ArrayList<CompletableFuture<ReloadReport>>();
+            for (int i = 0; i < 16; i++) {
+                calls.add(root.reloadCascadeAsync(job -> disk.execute(() -> {
+                    if (submitted.getAndIncrement() < 16) {
+                        try {
+                            barrier.await(5, TimeUnit.SECONDS);
+                        } catch (Exception ex) {
+                            throw new AssertionError(ex);
+                        }
+                    }
+                    job.run();
+                })));
+            }
+            for (var call : calls) assertInstanceOf(ReloadReport.Success.class, call.get(10, TimeUnit.SECONDS));
+            assertEquals(32, commits.get());
+        }
+    }
+
+    @Test
+    void registrationsOwnIndependentLifetimesAndCannotCommitAfterWithdrawal() {
+        var count = new AtomicInteger();
+        try (var root = ComponentContainer.root("host", ex -> { throw new AssertionError(ex); })) {
+            var item = participant("shared", StageId.CORE_CONFIG, Set.of(), scope -> count::incrementAndGet);
+            var a = root.registerReloadable(item);
+            var b = root.registerReloadable(item);
+            assertInstanceOf(ReloadReport.Success.class, root.reloadAll());
+            a.close();
+            assertInstanceOf(ReloadReport.Success.class, root.reloadAll());
+            assertEquals(2, count.get());
+            root.registerReloadable(participant("release", StageId.VIEWS, Set.of(StageId.CORE_CONFIG), scope -> {
+                b.close();
+                return count::incrementAndGet;
+            }));
+            assertInstanceOf(ReloadReport.Failure.class, root.reloadAll());
+            assertEquals(2, count.get());
+        }
+    }
+
+    @Test
+    void cleanupContinuesAfterFatalRollback() {
+        var log = new ArrayList<String>();
+        try (var root = ComponentContainer.root("host", ex -> log.add("reported"))) {
+            root.registerReloadable(participant("a", StageId.CORE_CONFIG, Set.of(), scope -> new Reloadable.Prepared() {
+                @Override public void commit() {}
+                @Override public void rollback() { log.add("undo:a"); }
+                @Override public void abort() { log.add("abort:a"); }
+            }));
+            root.registerReloadable(participant("b", StageId.VIEWS, Set.of(StageId.CORE_CONFIG), scope -> new Reloadable.Prepared() {
+                @Override public void commit() { throw new IllegalStateException("commit"); }
+                @Override public void rollback() { throw new AssertionError("undo:b"); }
+                @Override public void abort() { log.add("abort:b"); }
+            }));
+            assertThrows(AssertionError.class, root::reloadAll);
+            assertEquals(List.of("undo:a", "abort:b", "abort:a"), log);
+        }
+    }
+
+    @Test
+    void singleWorkerAndFailedChildCommitRestoreThePreviousRevision() throws Exception {
+        var state = new AtomicInteger();
+        var attempts = new AtomicInteger();
+        var failures = new ArrayList<Throwable>();
+        try (var pool = Executors.newSingleThreadExecutor();
+             var root = ComponentContainer.root("host", failures::add)) {
+            var child = root.createChild("child", failures::add);
+            var shared = participant("shared", StageId.CORE_CONFIG, Set.of(), scope -> new Reloadable.Prepared() {
+                @Override public void commit() { state.incrementAndGet(); attempts.incrementAndGet(); }
+                @Override public void rollback() { state.decrementAndGet(); }
+            });
+            root.registerReloadable(shared);
+            child.registerReloadable(shared);
+            root.registerReloadable(participant("peer", StageId.CORE_CONFIG, Set.of(), scope -> () -> {}));
+            child.registerReloadable(participant("failure", StageId.DOMAIN_CONTENT, Set.of(),
+                    scope -> () -> { throw new IllegalStateException("fail"); }));
+            child.registerReloadable(participant("late", StageId.DOMAIN_CONTENT, Set.of(), scope -> state::incrementAndGet));
+            var previous = root.activeRevisionScope();
+            var report = root.reloadCascadeAsync(pool).get(5, TimeUnit.SECONDS);
+            assertEquals("commit", assertInstanceOf(ReloadReport.Failure.class, report).phase());
+            assertEquals(0, state.get());
+            assertEquals(1, attempts.get());
+            assertEquals(1, failures.size());
+            assertSame(previous, root.activeRevisionScope());
+        }
+    }
+
     @FunctionalInterface
     private interface PrepareFn {
         Reloadable.Prepared apply(ResourceScope scope) throws Exception;

@@ -7,6 +7,7 @@ import com.aether.core.config.YamlSection;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SchemaMigration;
+import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlDialect;
 import com.aether.core.db.SqlSession;
 import com.aether.core.db.WriteBehindBatcher;
@@ -33,6 +34,37 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherCoreConfigDbTest {
+
+    @Test
+    void publicationWaitsForLateMigrationsAndPropagatesFailure() {
+        var registry = new SharedDatabaseRegistry();
+        var handle = new SharedDatabaseRegistry.Handle() {
+            public DatabasePool pool() { throw new UnsupportedOperationException(); }
+            public String table(String name) { return name; }
+            public com.aether.core.kernel.ResourceScope.Registration registerTable(
+                    String name, List<String> deps, SqlSession.SqlVoidWork loader) { return () -> {}; }
+        };
+        var count = new AtomicInteger();
+        var pending = new java.util.concurrent.CompletableFuture<Void>();
+        registry.onPublish("sky", db -> count.incrementAndGet());
+        try (var publication = registry.publish("sky", handle)) {
+            registry.onPublishAsync("sky", db -> pending);
+            var ready = registry.initialized("sky");
+            assertFalse(ready.isDone());
+            pending.completeExceptionally(new IllegalStateException("migration"));
+            assertTrue(ready.isCompletedExceptionally());
+            assertThrows(IllegalStateException.class, () -> registry.onPublish("sky", db -> count.incrementAndGet()));
+            assertEquals(1, count.get());
+        }
+        var next = registry.publish("sky", handle);
+        var blocked = new java.util.concurrent.CompletableFuture<Void>();
+        registry.onPublishAsync("sky", db -> blocked);
+        var ready = registry.initialized("sky");
+        assertFalse(ready.isDone());
+        next.close();
+        assertTrue(ready.isCompletedExceptionally());
+        assertEquals(2, count.get());
+    }
 
     @Test
     void yamlConfigSupportsDotPathsFlattenAndTwoPhaseAtomicReload(@TempDir Path tempDir) throws Exception {
@@ -209,6 +241,21 @@ final class AetherCoreConfigDbTest {
             assertEquals(123, persisted.get(5, java.util.concurrent.TimeUnit.SECONDS));
             assertEquals(2, attempts.get());
         }
+    }
+
+    @Test
+    void receiptStopsBeforeAnUnrelatedBatch() {
+        var writes = new java.util.ArrayList<Integer>();
+        try (var io = new BackgroundIoExecutor("receipt", 1);
+             var writer = new WriteBehindBatcher<Integer>(io, 1, 100, writes::addAll, ex -> { throw new AssertionError(ex); })) {
+            writer.enqueue(1);
+            writer.enqueue(2);
+            assertEquals(1, writer.flushWhile(writes::isEmpty));
+            assertEquals(0, writer.flushWhile(writes::isEmpty));
+            assertEquals(java.util.List.of(1), writes);
+            assertEquals(1, writer.pendingEstimate());
+        }
+        assertEquals(java.util.List.of(1, 2), writes);
     }
 
     @Test

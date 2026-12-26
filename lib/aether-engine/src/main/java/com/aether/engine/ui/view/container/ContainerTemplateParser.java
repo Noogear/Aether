@@ -256,6 +256,7 @@ final class ContainerTemplateParser {
                 validateProgram(prog, layouts, allSymbols, declaredSources, true, rootSpan, base, diag);
             }
             for (ContainerTemplate.IconBranch b : rule.branches()) {
+                if (b.actions() == rule.fallbackActions()) continue;
                 for (ActionProgram prog : b.actions().flattenPrograms()) {
                     validateProgram(prog, layouts, allSymbols, declaredSources, true, rootSpan, base, diag);
                 }

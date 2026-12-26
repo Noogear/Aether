@@ -10,6 +10,11 @@ java {
     }
 }
 
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(17)
+    options.compilerArgs.addAll(listOf("-Xlint:all,-serial,-processing,-try,-classfile", "-Werror"))
+}
+
 dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

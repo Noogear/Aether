@@ -76,7 +76,7 @@ public final class WarpsPlugin extends AetherPlugin {
         scope.own(sky.registerReloadable(configHandle));
         registerListener(new PurgeListener());
         registerListener(new WarpSigns(sky, () -> store, get(SignBinding.class), new NamespacedKey(this, "warp")));
-        scope.own(get(SharedDatabaseRegistry.class).onPublish("aether-sky", db -> attachDatabase(ctx, db)));
+        scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         scope.own(sky.commands().player("warp", this::command, this::suggestWarps));
         scope.own(sky.commands().admin("warp", this::adminWarp));
         scope.own(sky.views().extension(this, "sky_warps:plaza", Material.ENDER_PEARL, "addons.warp", "warp"));
@@ -87,13 +87,18 @@ public final class WarpsPlugin extends AetherPlugin {
         registerPwarp();
     }
 
-    private void attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
-        io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
+    private java.util.concurrent.CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
+        return io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
             var scope = ctx.scope();
             WarpStore created = scope.own(WarpStore.create(this, sky, db));
             store = created;
-            travel = new WarpTravel(this, sky, created, () -> configHandle.get().taxPpm());
-            scope.own(db.registerTable("sky_warps", List.of(), created::load));
+            var payouts = new WarpPayouts(sky, db, getSLF4JLogger());
+            travel = new WarpTravel(this, sky, created, payouts, () -> configHandle.get().taxPpm());
+            scope.own(scheduler().runAsyncRepeating(5000, 60000, payouts::retry));
+            scope.own(db.registerTable("sky_warps", List.of(), session -> {
+                created.load(session);
+                payouts.checkInterrupted(session);
+            }));
             scope.own(db.registerTable("sky_warp_favorites", List.of("sky_warps"), created::loadFavorites));
         });
     }
@@ -398,7 +403,8 @@ public final class WarpsPlugin extends AetherPlugin {
             sky.commands().done(p, sky.exclusive(island, actor, MANAGE, () -> {
                 reserve(w, cfg.promotedSlots());
                 return CompletableFuture.completedFuture(w)
-                        .thenCompose(value -> sky.spend(actor, island.id(), cfg.promoCost(), "promote", () -> s.save(island, value.promote(until))))
+                        .thenCompose(value -> s.save(island, value.promote(until),
+                                update -> sky.purchase(actor, island, cfg.promoCost(), "promote", update)))
                         .whenComplete((v, error) -> release(w.id()));
             }));
         });

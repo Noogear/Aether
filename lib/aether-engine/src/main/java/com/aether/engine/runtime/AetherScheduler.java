@@ -72,6 +72,12 @@ public final class AetherScheduler {
         runAtChunk(world, blockX >> 4, blockZ >> 4, task);
     }
 
+    /** Routes terminal command replies to the sender's owner thread. */
+    public java.util.concurrent.Executor replies(org.bukkit.command.CommandSender sender) {
+        if (sender instanceof Entity entity) return task -> runOnEntity(entity, task, null);
+        return this::runGlobal;
+    }
+
     /** Runs inline if already on the entity's owning region thread; otherwise dispatches to EntityScheduler. */
     public void runOnEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
         Objects.requireNonNull(entity, "entity");

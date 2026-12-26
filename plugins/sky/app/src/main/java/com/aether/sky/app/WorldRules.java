@@ -142,7 +142,7 @@ final class WorldRules implements Listener {
 
     private boolean mark(Island island, World world, int x, int z) {
         if (!island.area().contains(x, z)) return false;
-        sky.journal.mark(island.id(), world, x, z);
+        sky.storage().journal().mark(island.id(), world, x, z);
         return true;
     }
 
@@ -150,7 +150,7 @@ final class WorldRules implements Listener {
         int tx = to.getX(), tz = to.getZ();
         if (((from.getX() >> 4) != (tx >> 4) || (from.getZ() >> 4) != (tz >> 4))
                 && !island.area().contains(tx, tz)) return false;
-        sky.journal.mark(island.id(), to.getWorld(), tx, tz);
+        sky.storage().journal().mark(island.id(), to.getWorld(), tx, tz);
         return true;
     }
 
@@ -230,7 +230,7 @@ final class WorldRules implements Listener {
         long key = PackedPos.packChunkFromBlock(x, z);
         if (last[0] != key) {
             last[0] = key;
-            sky.journal.mark(island.id(), w, x, z);
+            sky.storage().journal().mark(island.id(), w, x, z);
         }
         return true;
     }
@@ -336,7 +336,7 @@ final class WorldRules implements Listener {
             e.setCancelled(true);
             return;
         }
-        if (shouldDirtyEntity(ent)) sky.journal.mark(island.id(), w, ex, ez);
+        if (shouldDirtyEntity(ent)) sky.storage().journal().mark(island.id(), w, ex, ez);
     }
 
     private boolean allowEntitySpawn(EntitySpawnEvent e, Entity ent, @Nullable Island island) {

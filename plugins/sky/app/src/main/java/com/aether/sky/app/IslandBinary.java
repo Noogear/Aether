@@ -1,4 +1,4 @@
-package com.aether.sky.app.storage;
+package com.aether.sky.app;
 
 import com.aether.sky.api.IslandSpot;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -14,7 +14,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /** Versioned binary codecs for homes and dirty chunks. */
-public final class IslandBinary {
+final class IslandBinary {
     private static final int MAGIC = 0x534B;
     private static final int VERSION = 1;
 
@@ -36,7 +36,7 @@ public final class IslandBinary {
         return new IslandSpot(in.readUTF(), in.readDouble(), in.readDouble(), in.readDouble(), in.readFloat(), in.readFloat());
     }
 
-    public static byte[] homes(Map<String, IslandSpot> homes) {
+    static byte[] homes(Map<String, IslandSpot> homes) {
         return write(out -> {
             out.writeShort(MAGIC);
             out.writeByte(VERSION);
@@ -48,7 +48,7 @@ public final class IslandBinary {
         });
     }
 
-    public static void homes(byte @Nullable [] bytes, Map<String, IslandSpot> homes) {
+    static void homes(byte @Nullable [] bytes, Map<String, IslandSpot> homes) {
         if (bytes == null || bytes.length == 0) return;
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             verifyHeader(in);
@@ -65,7 +65,7 @@ public final class IslandBinary {
         }
     }
 
-    public static byte[] chunks(Map<String, LongOpenHashSet> data) {
+    static byte[] chunks(Map<String, LongOpenHashSet> data) {
         return write(out -> {
             out.writeShort(MAGIC);
             out.writeByte(VERSION);
@@ -78,7 +78,7 @@ public final class IslandBinary {
         });
     }
 
-    public static Map<String, LongOpenHashSet> chunks(byte @Nullable [] bytes) {
+    static Map<String, LongOpenHashSet> chunks(byte @Nullable [] bytes) {
         Map<String, LongOpenHashSet> chunks = new HashMap<>();
         if (bytes == null || bytes.length == 0) return chunks;
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {

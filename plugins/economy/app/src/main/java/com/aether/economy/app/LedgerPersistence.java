@@ -2,6 +2,7 @@ package com.aether.economy.app;
 
 import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.TransferResult;
+import com.aether.gameplay.economy.TransferResult.BalanceKey;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SqlSession;
 import com.aether.gameplay.economy.AccountId;
@@ -13,7 +14,6 @@ import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -28,11 +28,9 @@ final class LedgerPersistence {
 
     sealed interface PersistOp permits TransactionWrite, PrefWrite {}
 
-    record BalanceKey(AccountId account, CurrencyId currency) {}
-
     // The producer transfers ownership of the staged map. A transaction is never split across drains.
     record TransactionWrite(LedgerTransfer transfer, Object2LongMap<BalanceKey> staged,
-                            TransferResult.Committed result, long timestamp) implements PersistOp {}
+                            long timestamp) implements PersistOp {}
 
     record BalanceWrite(AccountId account, CurrencyId currency, long balanceMinor, long updatedAtMs) {}
 
@@ -43,7 +41,7 @@ final class LedgerPersistence {
 
     record PrefWrite(UUID playerId, String playerName, boolean payBlocked, long updatedAtMs) implements PersistOp {}
 
-    record IdempotencyWrite(UUID txId, Map<AccountId, Long> postBalances, long tsMs) {}
+    record IdempotencyWrite(UUID txId, long tsMs) {}
 
     record LoadedPref(UUID playerId, String playerName, boolean payBlocked) {}
 
@@ -96,28 +94,31 @@ final class LedgerPersistence {
         ));
     }
 
-    @Nullable Map<AccountId, Long> loadIdempotentPostBalances(UUID txId) {
-        String sql = "SELECT post_balances FROM aethereco_tx_idempotency WHERE tx_id = ?";
-        String encoded = pool.read(session -> session.queryOne(
-                sql,
-                p -> p.setString(1, txId.toString()),
-                row -> row.getString(1)
-        ));
-        return encoded != null ? decodePostBalances(encoded) : null;
+    // The original legs are the receipt, including for databases with ambiguous legacy owner strings.
+    TransferResult.@Nullable Committed loadReceipt(UUID id) {
+        String sql = """
+                SELECT l.account_type, l.owner_key, l.currency_key, l.delta_minor, l.balance_after
+                FROM aethereco_tx_idempotency t LEFT JOIN aethereco_ledger l ON l.tx_id=t.tx_id
+                WHERE t.tx_id=? ORDER BY l.seq_id
+                """;
+        var balances = new Object2LongLinkedOpenHashMap<BalanceKey>();
+        var deltas = new Object2LongLinkedOpenHashMap<BalanceKey>();
+        pool.read(session -> session.queryList(sql, p -> p.setString(1, id.toString()), row -> {
+            String owner = row.getString(2);
+            if (owner == null) throw new IllegalStateException("Missing ledger legs for receipt " + id);
+            var key = new BalanceKey(new AccountId(AccountId.Type.fromCode(row.getInt(1)), owner),
+                    CurrencyId.of(row.getString(3)));
+            balances.put(key, row.getLong(5));
+            deltas.addTo(key, row.getLong(4));
+            return key;
+        }));
+        return balances.isEmpty() ? null : new TransferResult.Committed(id, balances, true, deltas);
     }
 
-    Map<UUID, Map<AccountId, Long>> loadRecentIdempotency(int limit) {
-        String sql = "SELECT tx_id, post_balances FROM aethereco_tx_idempotency ORDER BY ts_ms DESC LIMIT ?";
-        List<Map.Entry<UUID, Map<AccountId, Long>>> rows = pool.read(session -> session.queryList(
-                sql,
-                p -> p.setInt(1, limit),
-                row -> Map.entry(UUID.fromString(row.getString(1)), decodePostBalances(row.getString(2)))
-        ));
-        Map<UUID, Map<AccountId, Long>> map = new LinkedHashMap<>(rows.size());
-        for (var entry : rows) {
-            map.put(entry.getKey(), entry.getValue());
-        }
-        return map;
+    List<UUID> recentIds(int limit) {
+        return pool.read(session -> session.queryList(
+                "SELECT tx_id FROM aethereco_tx_idempotency ORDER BY ts_ms DESC LIMIT ?",
+                p -> p.setInt(1, limit), row -> UUID.fromString(row.getString(1))));
     }
 
     void flushBatch(List<PersistOp> ops) {
@@ -218,41 +219,7 @@ final class LedgerPersistence {
                 .setString(1, item.playerId().toString()).setString(2, item.playerName())
                 .setInt(3, item.payBlocked() ? 1 : 0).setLong(4, item.updatedAtMs()));
         session.batch(EconomyMigrations.INSERT_IDEMPOTENCY_SQL, idemOps, (p, item) -> p
-                .setString(1, item.txId().toString()).setString(2, encodePostBalances(item.postBalances()))
-                .setLong(3, item.tsMs()));
-    }
-
-    private static String encodePostBalances(Map<AccountId, Long> postBalances) {
-        StringBuilder sb = new StringBuilder();
-        for (var entry : postBalances.entrySet()) {
-            if (!sb.isEmpty()) sb.append(';');
-            sb.append(entry.getKey().type().code()).append('|')
-                    .append(entry.getKey().ownerKey()).append('=')
-                    .append(entry.getValue());
-        }
-        return sb.toString();
-    }
-
-    private static Map<AccountId, Long> decodePostBalances(String encoded) {
-        if (encoded.isEmpty()) return Map.of();
-        Object2LongLinkedOpenHashMap<AccountId> out = new Object2LongLinkedOpenHashMap<>();
-        int start = 0;
-        while (start < encoded.length()) {
-            int sep = encoded.indexOf(';', start);
-            String token = sep < 0 ? encoded.substring(start) : encoded.substring(start, sep);
-            int pipe = token.indexOf('|');
-            int eq = token.indexOf('=');
-            if (pipe <= 0 || eq <= pipe) {
-                throw new IllegalStateException("Malformed idempotency balance token: " + token);
-            }
-            AccountId.Type type = AccountId.Type.fromCode(Integer.parseInt(token.substring(0, pipe)));
-            String owner = token.substring(pipe + 1, eq);
-            long balance = Long.parseLong(token.substring(eq + 1));
-            out.put(new AccountId(type, owner), balance);
-            if (sep < 0) break;
-            start = sep + 1;
-        }
-        return out;
+                .setString(1, item.txId().toString()).setLong(2, item.tsMs()));
     }
 
     static boolean claimFlush(SqlSession session, String token) {
@@ -275,6 +242,6 @@ final class LedgerPersistence {
             long after = tx.staged().getLong(new BalanceKey(leg.account(), leg.currency()));
             audit.add(new AuditWrite(meta, leg.account(), leg.currency(), leg.deltaMinor(), after));
         }
-        receipts.add(new IdempotencyWrite(transfer.txId(), tx.result().postBalances(), tx.timestamp()));
+        receipts.add(new IdempotencyWrite(transfer.txId(), tx.timestamp()));
     }
 }

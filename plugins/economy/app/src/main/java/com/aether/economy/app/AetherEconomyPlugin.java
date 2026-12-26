@@ -16,20 +16,13 @@ import com.aether.engine.text.MessageCatalog;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
-import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
+import com.aether.gameplay.player.PlayerDataStore;
 import net.kyori.adventure.key.Key;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.HandlerList;
-import org.bukkit.event.Listener;
-import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 
 /**
  * Declarative entry point for {@code AetherEconomy}.
@@ -57,6 +50,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                             "economy-config", dataDir.resolve("config.yml"), EconomyConfig.codec(dataDir)
                     )
                     .defaultResource(() -> getResource("config.yml"))
+                    .validateReload(EconomyConfig::validateReload)
                     .syncMode(YamlSync.SyncMode.MERGE_MISSING)
                     .build();
             ctx.registerReloadable(config);
@@ -77,11 +71,10 @@ public final class AetherEconomyPlugin extends AetherPlugin {
             publishService(EconomyReportService.class, ledger);
 
             scheduler().runAsyncRepeating(1_000L, 1_000L, ledger::flushPendingAsync);
-            registerCommands(config, ledger, messages);
+            registerCommands(config, ledger, messages, lane);
             attachSessionLifecycle(ctx.scope(), ledger, lane);
-            SessionBridge bridge = new SessionBridge(ledger);
-            getServer().getPluginManager().registerEvents(bridge, AetherEconomyPlugin.this);
-            ctx.scope().onClose(() -> HandlerList.unregisterAll(bridge));
+            ctx.scope().own(PlayerDataStore.registerLoginHooks(
+                    AetherEconomyPlugin.this, ledger::onPlayerJoin, ledger::onPlayerQuit));
 
             getSLF4JLogger().info("AetherEconomy {} enabled ({} currencies, primary={})",
                     getPluginMeta().getVersion(),
@@ -108,10 +101,10 @@ public final class AetherEconomyPlugin extends AetherPlugin {
         private void registerCommands(
                 ConfigHandle<EconomyConfig> config,
                 MemoryBackedLedger activeLedger,
-                MessageCatalog messages
+                MessageCatalog messages, BackgroundIoExecutor lane
         ) {
             EconomyCommandSupport cmdSupport = new EconomyCommandSupport(
-                    AetherEconomyPlugin.this, activeLedger, activeLedger, messages
+                    AetherEconomyPlugin.this, activeLedger, activeLedger, messages, lane
             );
             EconomyPlayerCommands playerCommands = new EconomyPlayerCommands(config, cmdSupport);
             EconomyAdminCommands adminCommands = new EconomyAdminCommands(cmdSupport);
@@ -131,23 +124,6 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                     () -> config.get().currencies(), pool, lane,
                     ex -> getSLF4JLogger().error("Economy write-behind persistence error", ex)
             ));
-        }
-    }
-
-    private record SessionBridge(MemoryBackedLedger ledger) implements Listener {
-        @EventHandler(priority = EventPriority.MONITOR)
-        public void onAsyncPreLogin(AsyncPlayerPreLoginEvent event) {
-            if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
-                ledger.onPlayerJoin(event.getUniqueId(), event.getName());
-            }
-        }
-
-        @EventHandler(priority = EventPriority.MONITOR)
-        public void onConnectionClose(PlayerConnectionCloseEvent event) {
-            UUID id = event.getPlayerUniqueId();
-            if (Bukkit.getPlayer(id) == null) {
-                ledger.onPlayerQuit(id);
-            }
         }
     }
 }

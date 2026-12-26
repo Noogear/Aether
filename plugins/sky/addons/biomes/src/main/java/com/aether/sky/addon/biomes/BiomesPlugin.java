@@ -303,11 +303,9 @@ public final class BiomesPlugin extends AetherPlugin {
         sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, () ->
                 sky.commands().done(p, sky.exclusive(island, actor, CHANGE, () ->
                         sky.spend(actor, island.id(), cost, "biome", () ->
-                                edits.fillBiomes(world, box, target, SAFE_FILL).thenCompose(result -> {
-                                    if (result.chunksTouched() == 0) throw new SkyProblem("errors.paste");
-                                    return sky.dirty(island.id(), world, result.affectedChunkKeys(), true)
-                                            .thenRun(() -> sky.changed(island, SkyEvents.Changed.Kind.BIOME, actor));
-                                })))));
+                                sky.dirty(island.id(), world, chunks, true)
+                                        .thenCompose(v -> edits.fillBiomes(world, box, target, SAFE_FILL)))
+                                .thenRun(() -> sky.changed(island, SkyEvents.Changed.Kind.BIOME, actor)))));
     }
 
     private final class WandListener implements Listener {

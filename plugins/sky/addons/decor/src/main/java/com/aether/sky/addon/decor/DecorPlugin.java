@@ -5,8 +5,7 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSync;
 import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
-import com.aether.core.db.SqlParams;
-import com.aether.core.db.SqlRow;
+import com.aether.sky.api.storage.IslandSpotColumns;
 import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
@@ -41,9 +40,6 @@ import java.util.regex.Pattern;
 /** Persistent holograms and interactive NPC guides with spatial lazy per-island rendering. */
 public final class DecorPlugin extends AetherPlugin {
     static final String MANAGE = "sky_decor:manage";
-    private static final String SPOT_COLUMNS = "world_key,pos_x,pos_y,pos_z,yaw,pitch";
-    private static final String SPOT_DDL = "world_key VARCHAR(128) NOT NULL,pos_x DOUBLE PRECISION NOT NULL,"
-            + "pos_y DOUBLE PRECISION NOT NULL,pos_z DOUBLE PRECISION NOT NULL,yaw REAL NOT NULL,pitch REAL NOT NULL";
     private static final Pattern SKIN_PATTERN = Pattern.compile("[A-Za-z0-9_]{0,16}");
 
     enum Action { TEXT, INTRO, MENU, TRAVEL }
@@ -75,7 +71,7 @@ public final class DecorPlugin extends AetherPlugin {
         configHandle = ConfigHandle.ofCodec("sky-decor", getDataPath().resolve("config.yml"), CONFIG_CODEC)
                 .defaultResource(() -> getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .onCommit(ignored -> sceneManager.rerenderSpawned())
+                .afterCommit(ignored -> sceneManager.rerenderSpawned())
                 .build();
         ctx.registerReloadable(configHandle);
         sceneManager = new DecorScenes(this, sky, elements, configHandle::get, get(SessionRegistry.class));
@@ -84,7 +80,7 @@ public final class DecorPlugin extends AetherPlugin {
         sceneManager.installSessions(scope);
         registerListener(sceneManager);
         scope.own(get(PlayerSpatialService.class).addListener(sceneManager));
-        scope.own(get(SharedDatabaseRegistry.class).onPublish("aether-sky", handle -> attachDatabase(ctx, handle)));
+        scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", handle -> attachDatabase(ctx, handle)));
         scope.own(sky.commands().player("decor", this::command));
         scope.own(sky.views().extension(this, "sky_decor:edit", Material.ARMOR_STAND, "addons.decor", "decor"));
         scope.own(sky.views().register(this, "ornament"));
@@ -94,11 +90,11 @@ public final class DecorPlugin extends AetherPlugin {
         scope.onClose(sceneManager::shutdown);
     }
 
-    private void attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle handle) {
-        io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
+    private java.util.concurrent.CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle handle) {
+        return io(BackgroundIoExecutor.IoDomain.DATABASE).run(() -> {
             String tbl = handle.table("sky_decor_elements");
             handle.pool().migrate("sky_decor", List.of(new SchemaMigration(1, "Island scene elements", List.of(
-                    "CREATE TABLE " + tbl + "(id VARCHAR(36) PRIMARY KEY,island_id VARCHAR(36) NOT NULL," + SPOT_DDL
+                    "CREATE TABLE " + tbl + "(id VARCHAR(36) PRIMARY KEY,island_id VARCHAR(36) NOT NULL," + IslandSpotColumns.DDL
                             + ",action_type VARCHAR(16) NOT NULL,label VARCHAR(192) NOT NULL,skin VARCHAR(16) NOT NULL,"
                             + "target VARCHAR(64) NOT NULL DEFAULT '',"
                             + "FOREIGN KEY(island_id) REFERENCES " + handle.table("sky_islands") + "(id) ON DELETE CASCADE)",
@@ -106,39 +102,21 @@ public final class DecorPlugin extends AetherPlugin {
             table = tbl;
             db = handle;
             ctx.scope().own(handle.registerTable("sky_decor_elements", List.of(), s -> load(s, tbl)));
+            ctx.scope().own(sky.onReset("sky_decor", island -> new SkyService.ResetChange(
+                    s -> s.update("DELETE FROM " + tbl + " WHERE island_id=?", q -> q.setString(1, island.id().toString())),
+                    () -> sceneManager.forgetIsland(island.id()), false)));
         });
     }
 
     private void load(SqlSession s, String tbl) {
-        s.forEachRow("SELECT id,island_id," + SPOT_COLUMNS + ",action_type,label,skin,target FROM " + tbl,
+        s.forEachRow("SELECT id,island_id," + IslandSpotColumns.COLUMNS + ",action_type,label,skin,target FROM " + tbl,
                 SqlSession.ParamBinder.NONE, row -> {
                     String label = row.getString(10);
                     var e = new Element(UUID.fromString(row.getString(1)), UUID.fromString(row.getString(2)),
-                            readSpot(row, 3), Action.valueOf(row.getString(9)),
+                            IslandSpotColumns.read(row, 3), Action.valueOf(row.getString(9)),
                             label, parseMultiline(label), row.getString(11), row.getString(12), UUID.randomUUID());
                     group(e.island).put(e.id, e);
                 });
-    }
-
-    void deleteIslandRows(UUID id) {
-        SharedDatabaseRegistry.Handle handle = db;
-        String tbl = table;
-        if (handle == null || tbl == null) return;
-        handle.pool().writeVoidAsync(s -> s.update("DELETE FROM " + tbl + " WHERE island_id=?",
-                q -> q.setString(1, id.toString()))).exceptionally(ex -> {
-            getSLF4JLogger().warn("Failed to delete decor elements on reset for {}", id, ex);
-            return null;
-        });
-    }
-
-    private static IslandSpot readSpot(SqlRow row, int start) {
-        return new IslandSpot(row.getString(start), row.getDouble(start + 1), row.getDouble(start + 2),
-                row.getDouble(start + 3), (float) row.getDouble(start + 4), (float) row.getDouble(start + 5));
-    }
-
-    private static SqlParams bindSpot(SqlParams p, IslandSpot s, int start) {
-        return p.setString(start, s.world()).setDouble(start + 1, s.x()).setDouble(start + 2, s.y())
-                .setDouble(start + 3, s.z()).setDouble(start + 4, s.yaw()).setDouble(start + 5, s.pitch());
     }
 
     private Map<UUID, Element> group(UUID island) { return elements.computeIfAbsent(island, k -> new ConcurrentHashMap<>()); }
@@ -279,15 +257,15 @@ public final class DecorPlugin extends AetherPlugin {
         if (old != null && next != null) {
             s.update("UPDATE " + tbl + " SET world_key=?,pos_x=?,pos_y=?,pos_z=?,yaw=?,pitch=?,"
                             + "action_type=?,label=?,skin=?,target=? WHERE id=?", q ->
-                    bindSpot(q, next.spot, 1).setString(7, next.action.name()).setString(8, next.label)
+                    IslandSpotColumns.bind(q, next.spot, 1).setString(7, next.action.name()).setString(8, next.label)
                             .setString(9, next.skin).setString(10, next.target).setString(11, id.toString()));
         } else if (old != null) {
             s.update("DELETE FROM " + tbl + " WHERE id=?", q -> q.setString(1, id.toString()));
         } else {
             Element created = Objects.requireNonNull(next);
-            s.update("INSERT INTO " + tbl + "(id,island_id," + SPOT_COLUMNS
+            s.update("INSERT INTO " + tbl + "(id,island_id," + IslandSpotColumns.COLUMNS
                             + ",action_type,label,skin,target) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", q ->
-                    bindSpot(q.setString(1, id.toString()).setString(2, created.island.toString()), created.spot, 3)
+                    IslandSpotColumns.bind(q.setString(1, id.toString()).setString(2, created.island.toString()), created.spot, 3)
                             .setString(9, created.action.name()).setString(10, created.label)
                             .setString(11, created.skin).setString(12, created.target));
         }

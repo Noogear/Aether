@@ -15,48 +15,49 @@ import java.util.concurrent.ConcurrentHashMap;
  * long-range outlier set, and early-stop Chebyshev-ring chunk walker for {@link SceneTracker}.
  */
 @ThreadSafe
-final class SceneSpatialIndex {
+final class SceneSpatialIndex<T> {
 
-    private static final double LONG_RANGE_THRESHOLD_BLOCKS = 64.0D;
+    private static final double LONG_RANGE_THRESHOLD_BLOCKS = (SceneRadiusHistogram.MAX_SCAN_CHUNK_RADIUS - 1) * 16.0D;
 
     @FunctionalInterface
-    interface BucketVisitor {
+    interface BucketVisitor<T> {
         /** Visits a non-empty chunk bucket; returns {@code false} to terminate outer rings early. */
-        boolean visit(long chunkKey, Set<ManagedScene> scenes);
+        boolean visit(long chunkKey, Set<T> scenes);
     }
 
-    private final ChunkBucketGrid<ManagedScene> grid = new ChunkBucketGrid<>();
-    private final Map<UUID, Set<ManagedScene>> longRangeScenes = new ConcurrentHashMap<>();
+    private final ChunkBucketGrid<T> grid = new ChunkBucketGrid<>();
+    private final Map<UUID, Set<T>> longRangeScenes = new ConcurrentHashMap<>();
     private final Map<UUID, SceneRadiusHistogram> worldRadii = new ConcurrentHashMap<>();
 
-    void add(ManagedScene scene) {
-        double radius = scene.viewers().viewRadiusBlocks();
+    void add(UUID worldId, long chunkKey, double radius, T scene) {
         if (radius > LONG_RANGE_THRESHOLD_BLOCKS) {
-            longRangeScenes.computeIfAbsent(scene.worldId(), ignored -> ConcurrentHashMap.newKeySet()).add(scene);
+            longRangeScenes.compute(worldId, (ignored, current) -> {
+                Set<T> scenes = current == null ? ConcurrentHashMap.newKeySet() : current;
+                scenes.add(scene);
+                return scenes;
+            });
         } else {
-            worldRadii.computeIfAbsent(scene.worldId(), ignored -> new SceneRadiusHistogram())
+            worldRadii.computeIfAbsent(worldId, ignored -> new SceneRadiusHistogram())
                     .increment(SceneRadiusHistogram.chunkRadiusOf(radius));
         }
-        grid.add(scene.worldId(), scene.chunkKey(), scene);
+        grid.add(worldId, chunkKey, scene);
     }
 
-    void remove(ManagedScene scene) {
-        grid.remove(scene.worldId(), scene.chunkKey(), scene);
-        double radius = scene.viewers().viewRadiusBlocks();
+    void remove(UUID worldId, long chunkKey, double radius, T scene) {
+        grid.remove(worldId, chunkKey, scene);
         if (radius > LONG_RANGE_THRESHOLD_BLOCKS) {
-            Set<ManagedScene> set = longRangeScenes.get(scene.worldId());
-            if (set != null) {
-                set.remove(scene);
-                if (set.isEmpty()) longRangeScenes.remove(scene.worldId(), set);
-            }
+            longRangeScenes.computeIfPresent(worldId, (ignored, scenes) -> {
+                scenes.remove(scene);
+                return scenes.isEmpty() ? null : scenes;
+            });
             return;
         }
-        SceneRadiusHistogram hist = worldRadii.get(scene.worldId());
+        SceneRadiusHistogram hist = worldRadii.get(worldId);
         if (hist != null) hist.decrement(SceneRadiusHistogram.chunkRadiusOf(radius));
     }
 
-    void relocate(ManagedScene scene, long prevChunk, long nextChunk) {
-        grid.relocate(scene.worldId(), prevChunk, nextChunk, scene);
+    void relocate(UUID worldId, T scene, long prevChunk, long nextChunk) {
+        grid.relocate(worldId, prevChunk, nextChunk, scene);
     }
 
     void removeWorld(UUID worldId) {
@@ -71,17 +72,17 @@ final class SceneSpatialIndex {
         worldRadii.clear();
     }
 
-    @Nullable Set<ManagedScene> bucketSet(UUID worldId, long chunkKey) {
+    @Nullable Set<T> bucketSet(UUID worldId, long chunkKey) {
         return grid.bucketSet(worldId, chunkKey);
     }
 
-    @Nullable Set<ManagedScene> longRangeOf(UUID worldId) {
+    @Nullable Set<T> longRangeOf(UUID worldId) {
         return longRangeScenes.get(worldId);
     }
 
     /** Visits non-empty scene chunk buckets around {@code (centerCx, centerCz)} in nearest-first Chebyshev rings. */
-    void forEachRingBucket(UUID worldId, int centerCx, int centerCz, BucketVisitor visitor) {
-        ChunkBucketGrid.WorldBuckets<ManagedScene> world = grid.world(worldId);
+    void forEachRingBucket(UUID worldId, int centerCx, int centerCz, BucketVisitor<T> visitor) {
+        ChunkBucketGrid.WorldBuckets<T> world = grid.world(worldId);
         if (world == null || world.isEmpty()) return;
         int scanRadius = scanChunkRadiusFor(worldId);
         if (!visitChunk(world, centerCx, centerCz, visitor)) return;
@@ -97,11 +98,11 @@ final class SceneSpatialIndex {
         }
     }
 
-    private static boolean visitChunk(
-            ChunkBucketGrid.WorldBuckets<ManagedScene> world, int cx, int cz, BucketVisitor visitor
+    private static <T> boolean visitChunk(
+            ChunkBucketGrid.WorldBuckets<T> world, int cx, int cz, BucketVisitor<T> visitor
     ) {
         long chunkKey = PackedPos.packChunk(cx, cz);
-        Set<ManagedScene> scenes = world.get(chunkKey);
+        Set<T> scenes = world.get(chunkKey);
         return scenes == null || visitor.visit(chunkKey, scenes);
     }
 

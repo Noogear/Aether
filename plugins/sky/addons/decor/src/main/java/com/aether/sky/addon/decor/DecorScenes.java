@@ -157,7 +157,7 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
         DecorPlugin.Config cfg = configSupplier.get();
         var route = new VirtualInteraction.EntityRoute(
                 plugin.scheduler(), EquipmentSlot.HAND, (p, event) -> plugin.onInteract(p, event, e, pos));
-        List<SceneSpec> nodes = buildNodes(e, skin, route);
+        List<SceneSpec> nodes = buildNodes(e, cfg.allowExternalSkins() ? skin : null, route);
         double y = e.action() == DecorPlugin.Action.TEXT ? pos.getY() + cfg.eyeOffset() : pos.getY();
         int viewRange = cfg.viewRange();
         LiveDecor existing = scenes.get(e.id());
@@ -254,15 +254,18 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
         if (grp == null) return;
         switch (event.kind()) {
             case RESTORE -> spawnForIsland(id);
-            case RESET, DELETE, PURGE -> {
-                grp.keySet().forEach(this::hide);
+            case PURGE -> forgetIsland(id);
+            case DELETE -> {
+                hideIsland(id);
                 spawnedIslands.remove(id);
-                if (event.kind() == SkyEvents.Changed.Kind.PURGE || event.kind() == SkyEvents.Changed.Kind.RESET) {
-                    elements.remove(id);
-                    if (event.kind() == SkyEvents.Changed.Kind.RESET) plugin.deleteIslandRows(id);
-                }
             }
             default -> {}
         }
+    }
+
+    void forgetIsland(UUID id) {
+        var group = elements.remove(id);
+        spawnedIslands.remove(id);
+        if (group != null) group.keySet().forEach(this::hide);
     }
 }

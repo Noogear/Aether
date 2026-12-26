@@ -1,5 +1,7 @@
 prefix: "<gradient:#f6d365:#fda085>[AetherEconomy]</gradient> "
 common:
+  unconfirmed: "<prefix><red>暂时无法确认操作结果，请核对余额和流水后再试。</red>"
+  changed: "<prefix><yellow>币种设置已变更，请重新发起操作。</yellow>"
   unknown-currency: "<prefix><red>未知币种：<white><currency></white></red>"
   unknown-player: "<prefix><red>找不到玩家：<white><player></white></red>"
   invalid-amount: "<prefix><red>无效金额：<white><amount></white></red>"
@@ -10,6 +12,7 @@ common:
 money:
   balance: "<prefix><gray><target> 的 <white><currency></white> 余额：</gray><gold><balance></gold>"
 pay:
+  zero-net: "<prefix><red>扣除税费后对方收不到款项，请调整金额。</red>"
   self-forbidden: "<prefix><red>不能给自己转账。</red>"
   not-payable: "<prefix><red>币种 <white><currency></white> 不允许玩家间转账。</red>"
   target-blocked: "<prefix><red><white><target></white> 已开启免打扰，拒收转账。</red>"

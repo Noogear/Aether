@@ -28,6 +28,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class AetherSessionLifecycleTest {
 
     @Test
+    void lateQuitAndLatePublicationCannotDamageAReplacementSession() {
+        UUID id = UUID.randomUUID();
+        var world = new AtomicReference<>(UUID.randomUUID());
+        var old = stubPlayer(id, world);
+        var replacement = stubPlayer(id, world);
+        var disposed = new ArrayList<String>();
+        try (var registry = SessionRegistry.forStandalone()) {
+            SessionKey<String> key = registry.keys().register("test:late", null, disposed::add, false);
+            var stale = registry.attachPlayer(old);
+            stale.set(key, "old");
+            var active = registry.attachPlayer(replacement);
+            active.set(key, "current");
+            registry.detachPlayer(old);
+            assertSame(active, registry.find(id));
+            stale.getAndSet(key, "late");
+            assertNull(stale.get(key));
+            assertEquals(List.of("old", "late"), disposed);
+            assertEquals("current", active.get(key));
+        }
+    }
+
+    @Test
     void managesSlotCrudGrowthAndUpdateReturnsNextValue() {
         try (SessionRegistry registry = SessionRegistry.forStandalone()) {
             SessionKey<String> primary = registry.keys().register("test:primary", s -> "init", null, false);

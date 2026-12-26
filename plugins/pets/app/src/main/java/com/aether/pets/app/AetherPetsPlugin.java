@@ -85,7 +85,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
             var store = startUserStore(ctx, config);
             manager = ctx.scope().own(new PetManagerImpl(AetherPetsPlugin.this, store, resolveServices(ctx)));
             menus = new PetMenuCoordinator(manager, ctx.find(ViewNavHub.class));
-            publish(container().activeRevisionScope(), prepare(config));
+            publish(container().activeRevisionScope(), prepare(config), false);
             wireHeadless(ctx);
             ctx.scope().own(store.registerEvents(AetherPetsPlugin.this));
             manager.start();
@@ -101,7 +101,13 @@ public final class AetherPetsPlugin extends AetherPlugin {
                         throw new IllegalArgumentException("Database and command changes require restart");
                     }
                     var candidate = prepare(next);
-                    return () -> publish(nextScope, candidate);
+                    var previous = manager.currentPack();
+                    return new Prepared() {
+                        @Override public void commit() { publish(nextScope, candidate, true); }
+                        @Override public void rollback() { bind(previous, true); }
+                        @Override public void abort() { candidate.previews().close(); }
+                        @Override public void afterCommit() { manager.retire(previous); }
+                    };
                 }
             });
             publishService(PetService.class, manager);
@@ -128,7 +134,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
             return manager.prepare(config, messages, menus.prepare(getDataPath(), config.get()), revision);
         }
 
-        private void publish(ResourceScope targetScope, PetPack pack) {
+        private void publish(ResourceScope targetScope, PetPack pack, boolean reload) {
             if (manager.closed() || pack.catalog().revision() != revisions.get()) {
                 throw new IllegalStateException("Pet revision expired");
             }
@@ -138,9 +144,13 @@ public final class AetherPetsPlugin extends AetherPlugin {
             if (period > 0) targetScope.own(manager.userStore().enableAutoFlush(scheduler(), period));
             pack.messages().registerGlobalTranslations(Key.key("aether", "pets/" + pack.catalog().revision()),
                     "aether.pets", locale, targetScope);
-            manager.placeholders().setExported("aetherpets", cfg.core().hooks().placeholderApiEnabled());
+            bind(pack, reload);
+        }
+
+        private void bind(PetPack pack, boolean reload) {
             activeConfig.set(pack.config());
             manager.publish(pack);
+            if (reload) manager.placeholders().setExported("aetherpets", pack.config().get().core().hooks().placeholderApiEnabled());
         }
 
         private void wireHeadless(ComponentContext ctx) {

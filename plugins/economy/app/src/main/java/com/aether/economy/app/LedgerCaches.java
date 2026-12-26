@@ -4,7 +4,8 @@ import com.aether.core.db.WriteBehindBatcher;
 import com.aether.economy.app.LedgerPersistence.LoadedPref;
 import com.aether.economy.app.LedgerPersistence.PersistOp;
 import com.aether.economy.app.LedgerPersistence.PrefWrite;
-import com.aether.gameplay.economy.AccountId;
+import com.github.benmanes.caffeine.cache.AsyncCache;
+import java.util.Set;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.TransferResult;
@@ -31,6 +32,7 @@ final class LedgerCaches {
 
     private final LedgerPersistence persistence;
     private final WriteBehindBatcher<PersistOp> batcher;
+    private final Set<UUID> startupIds;
     private volatile boolean idempotencyWindowComplete;
     private final Map<UUID, TransferResult.Committed> pending = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -44,13 +46,15 @@ final class LedgerCaches {
                     idempotencyWindowComplete = false;
                 }
             }).build();
-    private final Cache<BoardKey, List<EconomyReportService.BalanceRow>> leaderboards = Caffeine.newBuilder().maximumSize(256).expireAfterWrite(Duration.ofSeconds(3)).build();
-    private final Cache<CurrencyId, Long> supplies = Caffeine.newBuilder().maximumSize(64).expireAfterWrite(Duration.ofSeconds(3)).build();
+    private final AsyncCache<BoardKey, List<EconomyReportService.BalanceRow>> leaderboards = Caffeine.newBuilder().maximumSize(256).expireAfterWrite(Duration.ofSeconds(3)).buildAsync();
+    private final AsyncCache<CurrencyId, Long> supplies = Caffeine.newBuilder().maximumSize(64).expireAfterWrite(Duration.ofSeconds(3)).buildAsync();
 
     LedgerCaches(LedgerPersistence persistence, WriteBehindBatcher<PersistOp> batcher) {
         this.persistence = persistence;
         this.batcher = batcher;
-        this.idempotencyWindowComplete = preloadRecentIdempotency();
+        var ids = persistence.recentIds(IDEMPOTENCY_PRELOAD_LIMIT);
+        idempotencyWindowComplete = ids.size() < IDEMPOTENCY_PRELOAD_LIMIT;
+        startupIds = idempotencyWindowComplete ? Set.copyOf(ids) : Set.of();
     }
 
     void cachePref(UUID playerId, boolean blocked) {
@@ -86,11 +90,12 @@ final class LedgerCaches {
 
     @Nullable UUID findPlayerByName(String playerName) {
         String lower = playerName.toLowerCase(Locale.ROOT);
-        UUID cached = uuidsByLowerName.getIfPresent(lower);
-        if (cached != null) return cached;
-        UUID fromDb = persistence.findPlayerByLowerName(lower);
-        if (fromDb != null) uuidsByLowerName.put(lower, fromDb);
-        return fromDb;
+        UUID found = uuidsByLowerName.get(lower, persistence::findPlayerByLowerName);
+        if (found == null) return null;
+        String current = namesByUuid.getIfPresent(found);
+        if (current == null || current.equalsIgnoreCase(playerName)) return found;
+        uuidsByLowerName.asMap().remove(lower, found);
+        return null;
     }
 
     @Nullable TransferResult lookupIdempotency(UUID txId) {
@@ -99,17 +104,15 @@ final class LedgerCaches {
         if (mem != null) {
             return new TransferResult.Committed(mem.txId(), mem.postBalances(), true, mem.deltas());
         }
-        if (idempotencyWindowComplete) return null;
-        Map<AccountId, Long> persisted = persistence.loadIdempotentPostBalances(txId);
-        if (persisted == null) return null;
-        TransferResult.Committed replayed = new TransferResult.Committed(txId, persisted, true);
-        idempotency.put(txId, replayed);
-        return replayed;
+        if (idempotencyWindowComplete && !startupIds.contains(txId)) return null;
+        return idempotency.get(txId, persistence::loadReceipt);
     }
 
     void rememberCommitted(UUID txId, TransferResult.Committed committed) {
         pending.put(txId, committed);
     }
+
+    boolean pending(UUID txId) { return pending.containsKey(txId); }
 
     void persisted(UUID txId) {
         var value = pending.get(txId);
@@ -121,34 +124,19 @@ final class LedgerCaches {
 
     CompletableFuture<List<EconomyReportService.BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) {
         BoardKey key = new BoardKey(currency, page, pageSize);
-        List<EconomyReportService.BalanceRow> cached = leaderboards.getIfPresent(key);
-        if (cached != null) return CompletableFuture.completedFuture(cached);
-        return persistence.queryLeaderboard(currency, page, pageSize).thenApply(rows -> {
-            leaderboards.put(key, rows);
-            return rows;
-        });
+        return leaderboards.get(key, (ignored, executor) ->
+                persistence.queryLeaderboard(currency, page, pageSize)).copy();
     }
 
     CompletableFuture<Long> totalSupply(CurrencyId currency) {
-        Long cached = supplies.getIfPresent(currency);
-        if (cached != null) return CompletableFuture.completedFuture(cached);
-        return persistence.queryTotalSupply(currency).thenApply(total -> {
-            supplies.put(currency, total);
-            return total;
-        });
-    }
-
-    private boolean preloadRecentIdempotency() {
-        // A cache miss proves absence only if the startup query covered every durable receipt.
-        Map<UUID, Map<AccountId, Long>> recent = persistence.loadRecentIdempotency(IDEMPOTENCY_PRELOAD_LIMIT);
-        for (var entry : recent.entrySet()) {
-            idempotency.put(entry.getKey(), new TransferResult.Committed(entry.getKey(), entry.getValue(), false));
-        }
-        return recent.size() < IDEMPOTENCY_PRELOAD_LIMIT;
+        return supplies.get(currency, (key, executor) -> persistence.queryTotalSupply(key)).copy();
     }
 
     private void cachePlayerName(UUID playerId, String playerName) {
-        namesByUuid.put(playerId, playerName);
+        String old = namesByUuid.asMap().put(playerId, playerName);
+        if (old != null && !old.equalsIgnoreCase(playerName)) {
+            uuidsByLowerName.asMap().remove(old.toLowerCase(Locale.ROOT), playerId);
+        }
         uuidsByLowerName.put(playerName.toLowerCase(Locale.ROOT), playerId);
     }
 }

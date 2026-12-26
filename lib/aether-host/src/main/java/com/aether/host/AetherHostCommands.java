@@ -95,7 +95,8 @@ final class AetherHostCommands {
             case "all" -> plugin.reloadCascadeAsync();
             default -> plugin.container().reloadPluginAsync(target, ioExecutor);
         };
-        future.whenComplete((report, error) -> reportOutcome(source, norm, report, error));
+        future.whenCompleteAsync((report, error) -> reportOutcome(source, norm, report, error),
+                plugin.scheduler().replies(source.getSender()));
         return 1;
     }
 

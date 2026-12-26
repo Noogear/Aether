@@ -46,6 +46,17 @@ public record EconomyConfig(
             RawCurrency::new
     );
 
+    static void validateReload(EconomyConfig previous, EconomyConfig next) {
+        if (!previous.database.equals(next.database)) throw new IllegalArgumentException("Database changes require restart");
+        for (var existing : previous.currencies.all()) {
+            var replacement = next.currencies.find(existing.id());
+            if (replacement == null || replacement.scale() != existing.scale()
+                    || replacement.rules().islandBankAllowed() != existing.rules().islandBankAllowed()) {
+                throw new IllegalArgumentException("Currency removal, scale and island banking changes require restart: " + existing.id());
+            }
+        }
+    }
+
     public EconomyConfig {
         Objects.requireNonNull(database, "database");
         Objects.requireNonNull(currencies, "currencies");
@@ -68,6 +79,10 @@ public record EconomyConfig(
     }
 
     private static @Nullable EconomyConfig assemble(RawConfig raw, YamlNode rootNode, ConfigDiagnostics diag) {
+        if (raw.database().dialect() != com.aether.core.db.SqlDialect.SQLITE) {
+            diag.error(rootNode.span(), "database", "The economy ledger requires SQLite");
+            return null;
+        }
         List<CurrencySpec> specs = new ArrayList<>(Math.max(1, raw.rawCurrencies().size()));
         int primaryCount = 0;
         boolean failed = false;

@@ -70,7 +70,7 @@ public final class PermissionService implements AutoCloseable {
     private volatile Backend backend;
     private final long fixedTtlNanos;
     private final BiConsumer<Player, Runnable> entityDispatch;
-    private final Cache<UUID, UserMeta> metaCache;
+    private final com.github.benmanes.caffeine.cache.AsyncCache<UUID, UserMeta> metaCache;
     private final Cache<UUID, ConcurrentHashMap<NumericLimitPolicy, Integer>> limitCache;
     private final ConcurrentHashMap<Object, Consumer<UUID>> changeListeners = new ConcurrentHashMap<>();
     private final AtomicLong globalInvalidationEpoch = new AtomicLong();
@@ -82,7 +82,7 @@ public final class PermissionService implements AutoCloseable {
         this.entityDispatch = (player, task) -> scheduler.runOnEntity(player, task, null);
         this.backend = BukkitFallbackBackend.INSTANCE;
         this.fixedTtlNanos = 0L;
-        this.metaCache = Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).build();
+        this.metaCache = Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).buildAsync();
         this.limitCache = Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).build();
     }
 
@@ -90,7 +90,7 @@ public final class PermissionService implements AutoCloseable {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.fixedTtlNanos = Objects.requireNonNull(cacheTtl, "cacheTtl").toNanos();
         this.entityDispatch = Objects.requireNonNull(entityDispatch, "entityDispatch");
-        this.metaCache = Caffeine.newBuilder().maximumSize(4_096).expireAfter(dynamicExpiry()).build();
+        this.metaCache = Caffeine.newBuilder().maximumSize(4_096).expireAfter(dynamicExpiry()).buildAsync();
         this.limitCache = Caffeine.newBuilder().maximumSize(4_096).expireAfter(dynamicExpiry()).build();
     }
 
@@ -155,21 +155,18 @@ public final class PermissionService implements AutoCloseable {
     public UserMeta userMeta(Player player) {
         Objects.requireNonNull(player, "player");
         UUID id = player.getUniqueId();
-        UserMeta cached = metaCache.getIfPresent(id);
+        UserMeta cached = metaCache.synchronous().getIfPresent(id);
         if (cached != null) return cached;
-        UserMeta loaded = backend.userMeta(player);
-        metaCache.put(id, loaded);
-        return loaded;
+        // A synchronous entity read must never wait for offline I/O.
+        return metaCache.asMap().compute(id, (ignored, inFlight) -> {
+            if (inFlight != null && inFlight.state() == java.util.concurrent.Future.State.SUCCESS) return inFlight;
+            return CompletableFuture.completedFuture(backend.userMeta(player));
+        }).resultNow();
     }
 
     public CompletableFuture<UserMeta> userMetaAsync(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
-        UserMeta cached = metaCache.getIfPresent(playerId);
-        if (cached != null) return CompletableFuture.completedFuture(cached);
-        return backend.userMetaAsync(playerId).thenApply(loaded -> {
-            metaCache.put(playerId, loaded);
-            return loaded;
-        });
+        return metaCache.get(playerId, (id, ignored) -> backend.userMetaAsync(id)).copy();
     }
 
     public @Nullable String meta(Player player, String key) { return userMeta(player).metaValue(key); }
@@ -193,7 +190,7 @@ public final class PermissionService implements AutoCloseable {
 
     public void invalidate(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
-        metaCache.invalidate(playerId);
+        metaCache.synchronous().invalidate(playerId);
         limitCache.invalidate(playerId);
         for (Consumer<UUID> listener : changeListeners.values()) listener.accept(playerId);
     }
@@ -201,7 +198,7 @@ public final class PermissionService implements AutoCloseable {
     /** Clears all cached player metadata, numeric limit snapshots, and catalog slices across the server. */
     public void invalidateAll() {
         globalInvalidationEpoch.incrementAndGet();
-        metaCache.invalidateAll();
+        metaCache.synchronous().invalidateAll();
         limitCache.invalidateAll();
     }
 
@@ -230,7 +227,7 @@ public final class PermissionService implements AutoCloseable {
         }
         changeListeners.clear();
         prev.close();
-        metaCache.invalidateAll();
+        metaCache.synchronous().invalidateAll();
         limitCache.invalidateAll();
     }
 

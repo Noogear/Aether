@@ -6,6 +6,7 @@ import com.aether.core.config.YamlSync;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.item.ItemFactory;
@@ -18,12 +19,10 @@ import com.aether.engine.skin.SkinSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.economy.AccountId;
-import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.MoneyMath128;
-import com.aether.gameplay.economy.TransferResult;
-import com.aether.engine.runtime.SoftPluginBinder;
+import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
@@ -38,7 +37,6 @@ import org.bukkit.event.Listener;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -83,9 +81,7 @@ public final class BankPlugin extends AetherPlugin {
                 if (active != null) active.refreshVip(session.playerId());
             }
         }, scope);
-        publishService(IslandBankService.class, new BankFacade());
-        scope.own(SoftPluginBinder.bind(this, "AetherEconomy", this::attachEconomy, null));
-        scope.own(get(SharedDatabaseRegistry.class).onPublish("aether-sky", db -> attachDatabase(ctx, db)));
+        scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         sky.memberPermission("sky_bank:funds", "", false);
         for (String flag : List.of("withdraw", "spend", "deposit")) {
             sky.memberPermission("sky_bank:" + flag, "sky_bank:funds", "deposit".equals(flag));
@@ -101,35 +97,33 @@ public final class BankPlugin extends AetherPlugin {
         scheduler().runAsyncRepeating(60_000, 3_600_000, this::daily);
     }
 
-    private void attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
-        lane.run(() -> {
+    private CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
+        return lane.run(() -> {
             var scope = ctx.scope();
             BankBooks created = scope.own(BankBooks.create(this, sky, db, () -> configHandle.get().daily()));
             books = created;
             scope.own(db.registerTable("sky_bank_members", List.of(), created::load));
             scope.own(db.registerTable("sky_bank_state", List.of(), created::loadState));
-            tryAttachEconomy();
+            var hub = java.util.Objects.requireNonNull(AetherServiceHub.shared());
+            scope.own(hub.rootContainer().watchService(EconomyLedgerService.class, ledger -> attachEconomy(hub, scope, created, ledger)));
         });
     }
 
-    private Registration attachEconomy() {
-        Treasury created = tryAttachEconomy();
-        return () -> {
-            if (created == null) return;
-            var ledger = find(EconomyLedgerService.class);
-            if (ledger != null && ledger.routingPolicy() == created) ledger.setRoutingPolicy(null);
-            if (bank == created) bank = null;
-        };
-    }
-
-    private @Nullable Treasury tryAttachEconomy() {
-        BankBooks b = books;
-        var ledger = find(EconomyLedgerService.class);
-        if (b == null || ledger == null || bank != null || ledger.routingPolicy() != null) return bank;
-        Treasury created = new Treasury(this, sky, ledger, get(PermissionService.class), b, configHandle);
-        bank = created;
-        ledger.setRoutingPolicy(created);
-        return created;
+    private Registration attachEconomy(AetherServiceHub hub, ResourceScope scope, BankBooks loaded, EconomyLedgerService ledger) {
+        Treasury created = new Treasury(this, sky, ledger, get(PermissionService.class), loaded, configHandle);
+        var routing = ledger.registerRoutingPolicy(created);
+        try {
+            var service = hub.rootContainer().registerScoped(IslandBankService.class, created, scope);
+            bank = created;
+            return () -> {
+                bank = null;
+                routing.close();
+                service.close();
+            };
+        } catch (RuntimeException | Error failure) {
+            routing.close();
+            throw failure;
+        }
     }
 
     private final class PurgeListener implements Listener {
@@ -140,34 +134,12 @@ public final class BankPlugin extends AetherPlugin {
         }
     }
 
-    private final class BankFacade implements IslandBankService {
-        @Override public CurrencyId currency() { return sky.currency(); }
-        @Override public long balance(UUID island) {
-            Treasury active = bank;
-            return active == null ? 0L : active.balance(island);
-        }
-        @Override public CompletableFuture<TransferResult> creditPrepaid(UUID tx, Island island, UUID visitor, long amount, int taxPpm) {
-            Treasury active = bank;
-            return active == null ? CompletableFuture.failedFuture(new SkyProblem("errors.economy"))
-                    : active.creditPrepaid(tx, island, visitor, amount, taxPpm);
-        }
-        @Override public void expenseRefunded(UUID island, UUID actor, long amount, LocalDate chargedDayUtc) {
-            Treasury active = bank;
-            if (active != null) active.expenseRefunded(island, actor, amount, chargedDayUtc);
-        }
-        @Override public CompletableFuture<Integer> flushContributions() {
-            BankBooks b = books;
-            return b == null ? CompletableFuture.completedFuture(0) : b.flush();
-        }
-    }
-
     private void daily() {
         Treasury active = bank;
         BankBooks activeBooks = books;
         if (active == null || activeBooks == null || !sky.ready()) return;
         long today = MoneyMath128.utcEpochDay(System.currentTimeMillis());
         if (today <= activeBooks.lastSettledDay() || !settling.compareAndSet(false, true)) return;
-        AtomicBoolean complete = new AtomicBoolean(true);
         List<Island> all = List.copyOf(sky.islands());
         CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
         for (int i = 0; i < all.size(); i += 16) {
@@ -176,23 +148,21 @@ public final class BankPlugin extends AetherPlugin {
                 CompletableFuture<?>[] tasks = new CompletableFuture<?>[wave.size()];
                 for (int j = 0; j < wave.size(); j++) {
                     Island island = wave.get(j);
-                    tasks[j] = settleOne(active, island, today).exceptionally(error -> {
-                        complete.set(false);
-                        getSLF4JLogger().error("Daily settlement failed for {}", island.id(), error);
-                        return null;
-                    });
+                    tasks[j] = settleOne(active, island, today);
                 }
                 return CompletableFuture.allOf(tasks);
             });
         }
-        chain.whenComplete((v, ex) -> {
-            settling.set(false);
-            if (ex == null && complete.get()) activeBooks.markSettledDay(today);
-        });
+        chain.thenCompose(v -> active.flushSettlement())
+                .thenCompose(v -> activeBooks.markSettledDay(today))
+                .whenComplete((v, error) -> {
+                    settling.set(false);
+                    if (error != null) getSLF4JLogger().error("Daily settlement failed for day {}", today, error);
+                });
     }
 
     private CompletableFuture<Void> settleOne(Treasury active, Island island, long today) {
-        return lane.supply(() -> active.funds(island.id())).thenCompose(funds -> {
+        return lane.supply(() -> active.balance(island.id())).thenCompose(funds -> {
             if (funds <= 0L) return CompletableFuture.completedFuture(null);
             if (!active.needsVipForSettle(island, funds)) {
                 return lane.run(() -> active.settle(island, today, funds, false));
@@ -238,7 +208,7 @@ public final class BankPlugin extends AetherPlugin {
         var actor = player.getUniqueId();
         Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
         var view = lane.supply(() -> Map.of(
-                "balance", sky.formatMoney(active.funds(island.id())),
+                "balance", sky.formatMoney(active.balance(island.id())),
                 "capacity", sky.formatMoney(active.capacity(island)),
                 "wallet", sky.formatMoney(active.wallet(actor)),
                 "is_owner", String.valueOf(island.owner().equals(actor))
@@ -260,7 +230,7 @@ public final class BankPlugin extends AetherPlugin {
         if ("half".equals(token) || "all".equals(token)) {
             boolean all = "all".equals(token);
             Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
-            var base = lane.supply(() -> op == Action.DEPOSIT ? active.wallet(actor) : active.funds(island.id()));
+            var base = lane.supply(() -> op == Action.DEPOSIT ? active.wallet(actor) : active.balance(island.id()));
             dispatch(p, guard, base.thenCompose(total -> scheduler().supplyOnEntity(p, () -> {
                 long amount = all ? total : total / 2L;
                 if (amount <= 0L) throw new SkyProblem("addons.amount");
@@ -280,10 +250,17 @@ public final class BankPlugin extends AetherPlugin {
         String title = sky.text(p, "addons.money", sky.text(p, "addons." + opKey), sky.formatMoney(amount));
         String permission = op == Action.DEPOSIT ? "sky_bank:deposit" : "sky_bank:withdraw";
         sky.commands().confirm(p, title, sky.formatMoney(amount), () ->
-                sky.commands().done(p, sky.exclusive(island, actor, permission, () -> lane.run(() -> {
-                    if (op == Action.DEPOSIT || op == Action.WITHDRAW) active.transfer(island, actor, amount, op == Action.DEPOSIT);
-                    else active.dividends(island, actor, amount, op == Action.WEIGHTED);
-                }))));
+                sky.commands().done(p, sky.exclusive(island, actor, permission, () -> {
+                    if (active != requireBank()) throw new SkyProblem("errors.stale");
+                    return lane.supply(() -> switch (op) {
+                        case DEPOSIT, WITHDRAW -> active.transfer(island, actor, amount, op == Action.DEPOSIT);
+                        case DIVIDE, WEIGHTED -> active.dividends(island, actor, amount, op == Action.WEIGHTED);
+                    }).thenCompose(active::confirm).thenRun(() -> {
+                        if (op == Action.DEPOSIT && amount >= configHandle.get().notifyAbove()) {
+                            sky.notifyPlayer(island.owner(), "addons.deposit-alert", sky.formatMoney(amount));
+                        }
+                    });
+                })));
     }
 
     private void history(Player p, Island island, int page) {

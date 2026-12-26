@@ -32,9 +32,9 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     private final ServiceWatcherRegistry watchers = new ServiceWatcherRegistry();
     private final List<ComponentContainer> children = new ArrayList<>();
     private final List<ComponentLifecycle> started = new ArrayList<>();
-    private final List<Reloadable> reloadables = new ArrayList<>();
+    private volatile List<Reloadable> reloadables = List.of();
     private final AtomicReference<ResourceScope> activeRevisionScope;
-    private final Object commitCloseGate = new Object();
+    private final Object commitCloseGate;
     private volatile boolean closed;
 
     private ComponentContainer(String ownerName, @Nullable ComponentContainer parent, Consumer<Throwable> errorHandler) {
@@ -42,6 +42,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         this.parent = parent;
         this.errorHandler = Objects.requireNonNull(errorHandler, "errorHandler");
         this.scope = new ResourceScope(errorHandler);
+        this.commitCloseGate = parent != null ? parent.commitCloseGate : new Object();
         this.reloadLock = parent != null ? parent.reloadLock : new ReentrantLock();
         this.activeRevisionScope = new AtomicReference<>(new ResourceScope(errorHandler));
     }
@@ -90,8 +91,13 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         if (services.putIfAbsent(type, instance) != null) {
             throw new IllegalStateException("Service already registered in " + ownerName + ": " + type.getName());
         }
-        if (instance instanceof Reloadable reloadable) addReloadableUnique(reloadable);
-        watchers.notifyAttached(type, instance, services);
+        try {
+            if (instance instanceof Reloadable reloadable) addReloadable(reloadable);
+            watchers.notifyAttached(type, instance, services);
+        } catch (RuntimeException | Error failure) {
+            unregister(type, instance);
+            throw failure;
+        }
     }
 
     /**
@@ -111,16 +117,19 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
     public ResourceScope.Registration registerReloadable(Reloadable reloadable) {
         ensureActive();
         Objects.requireNonNull(reloadable, "reloadable");
-        addReloadableUnique(reloadable);
+        addReloadable(reloadable);
         return scope.register(() -> removeReloadable(reloadable));
     }
 
     public <T> ResourceScope.Registration registerScoped(Class<T> type, T instance, ResourceScope ownerScope) {
         register(type, instance);
-        return ownerScope.register(() -> {
-            if (services.remove(type, instance)) watchers.notifyDetached(type, instance);
-            if (instance instanceof Reloadable reloadable) removeReloadable(reloadable);
-        });
+        return ownerScope.register(() -> unregister(type, instance));
+    }
+
+    private void unregister(Class<?> type, Object instance) {
+        if (!services.remove(type, instance)) return;
+        if (instance instanceof Reloadable reloadable) removeReloadable(reloadable);
+        watchers.notifyDetached(type, instance);
     }
 
     @Override
@@ -146,7 +155,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         List<ComponentLifecycle> ordered = new ArrayList<>();
         for (Object component : components) {
             Objects.requireNonNull(component, "component");
-            if (component instanceof Reloadable reloadable) addReloadableUnique(reloadable);
+            if (component instanceof Reloadable reloadable) addReloadable(reloadable);
             if (component instanceof ComponentLifecycle lifecycle) ordered.add(lifecycle);
         }
         ordered.sort(Comparator.comparingInt(ComponentLifecycle::priority));
@@ -187,31 +196,19 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         Objects.requireNonNull(ioExecutor, "ioExecutor");
         lockReload("reload:" + ownerName);
         try {
-            return reloadUnlocked(ioExecutor);
+            return reloadUnlocked(ioExecutor, List.of(this));
         } finally {
             reloadLock.unlock();
         }
     }
 
     private ReloadReport reloadCascade(Executor ioExecutor) {
-        long startNanos = System.nanoTime();
         lockReload("reload-cascade:" + ownerName);
         try {
-            ReloadReport selfReport = reloadUnlocked(ioExecutor);
-            if (selfReport instanceof ReloadReport.Failure) return selfReport;
-            int reloaded = ((ReloadReport.Success) selfReport).reloadedCount();
-            List<String> errors = new ArrayList<>();
-            for (ComponentContainer child : children()) {
-                ReloadReport childReport = child.reloadUnlocked(ioExecutor);
-                if (childReport instanceof ReloadReport.Success s) reloaded += s.reloadedCount();
-                else if (childReport instanceof ReloadReport.Failure f) {
-                    for (String err : f.errors()) errors.add(child.ownerName + " -> " + err);
-                }
-            }
-            long elapsed = System.nanoTime() - startNanos;
-            return errors.isEmpty()
-                    ? new ReloadReport.Success(reloaded, elapsed)
-                    : new ReloadReport.Failure("cascade", errors, elapsed);
+            List<ComponentContainer> group = new ArrayList<>();
+            group.add(this);
+            group.addAll(children());
+            return reloadUnlocked(ioExecutor, group);
         } finally {
             reloadLock.unlock();
         }
@@ -226,27 +223,36 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
 
     ReentrantLock reloadLock() { return reloadLock; }
 
-    private ReloadReport reloadUnlocked(Executor ioExecutor) {
-        if (closed) {
-            return new ReloadReport.Failure("closed", List.of("ComponentContainer '" + ownerName + "' is closed"), 0L);
+    private ReloadReport reloadUnlocked(Executor ioExecutor, List<ComponentContainer> group) {
+        var seen = new java.util.IdentityHashMap<Reloadable, Boolean>();
+        var batches = new ArrayList<ReloadGraph.Batch>(group.size());
+        var retired = new ArrayList<ResourceScope>(group.size());
+        var snapshots = group.stream().map(owner -> owner.reloadables).toList();
+        for (int i = 0; i < group.size(); i++) {
+            var items = snapshots.get(i).stream().filter(r -> seen.put(r, true) == null).toList();
+            batches.add(new ReloadGraph.Batch(items, new ResourceScope(group.get(i).errorHandler)));
         }
-        List<Reloadable> snapshot;
-        synchronized (reloadables) {
-            snapshot = List.copyOf(reloadables);
+        try {
+            return ReloadGraph.executeBatches(batches, ioExecutor, commitCloseGate,
+                    () -> {
+                        for (int i = 0; i < group.size(); i++) {
+                            var owner = group.get(i);
+                            if (owner.closed || owner.reloadables != snapshots.get(i)) return true;
+                        }
+                        return false;
+                    }, "Container closed or registrations changed in " + ownerName,
+                    errorHandler, () -> {
+                        for (int i = 0; i < group.size(); i++) {
+                            retired.add(group.get(i).activeRevisionScope.getAndSet(batches.get(i).scope()));
+                        }
+                    });
+        } finally {
+            if (retired.isEmpty()) {
+                for (var batch : batches.reversed()) batch.scope().close();
+            } else {
+                for (var scope : retired.reversed()) scope.close();
+            }
         }
-        ResourceScope nextScope = new ResourceScope(errorHandler);
-        AtomicReference<@Nullable ResourceScope> retired = new AtomicReference<>();
-        ReloadReport report = ReloadGraph.execute(
-                snapshot, nextScope, ioExecutor, commitCloseGate,
-                () -> closed, "ComponentContainer '" + ownerName + "' is closed",
-                errorHandler, () -> retired.set(activeRevisionScope.getAndSet(nextScope))
-        );
-        if (report instanceof ReloadReport.Success) {
-            Objects.requireNonNull(retired.get(), "retired scope missing after commit").close();
-        } else {
-            nextScope.close();
-        }
-        return report;
     }
 
     @Override
@@ -254,6 +260,7 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         synchronized (commitCloseGate) {
             if (closed) return;
             closed = true;
+            reloadables = List.of();
         }
         if (parent != null) parent.detachChild(this);
         List<ComponentLifecycle> toStop;
@@ -266,9 +273,6 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         activeRevisionScope.get().close();
         scope.close();
         services.clear();
-        synchronized (reloadables) {
-            reloadables.clear();
-        }
     }
 
     private void detachChild(ComponentContainer child) {
@@ -300,22 +304,23 @@ public final class ComponentContainer implements ComponentContext, AutoCloseable
         }
     }
 
-    private void addReloadableUnique(Reloadable reloadable) {
-        synchronized (reloadables) {
-            for (int i = 0, n = reloadables.size(); i < n; i++) {
-                if (reloadables.get(i) == reloadable) return;
-            }
-            reloadables.add(reloadable);
+    private void addReloadable(Reloadable reloadable) {
+        synchronized (commitCloseGate) {
+            ensureActive();
+            var next = new ArrayList<>(reloadables);
+            next.add(reloadable);
+            reloadables = List.copyOf(next);
         }
     }
 
     private void removeReloadable(Reloadable reloadable) {
-        synchronized (reloadables) {
+        synchronized (commitCloseGate) {
             for (int i = reloadables.size() - 1; i >= 0; i--) {
-                if (reloadables.get(i) == reloadable) {
-                    reloadables.remove(i);
-                    return;
-                }
+                if (reloadables.get(i) != reloadable) continue;
+                var next = new ArrayList<>(reloadables);
+                next.remove(i);
+                reloadables = List.copyOf(next);
+                return;
             }
         }
     }

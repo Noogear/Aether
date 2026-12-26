@@ -185,7 +185,7 @@ public final class PetEquipmentController {
 
     private static @Nullable Sound feedback(String raw, float volume) {
         if (raw.isBlank()) return null;
-        Sound sound = com.aether.pets.app.action.ActionMotionParser.parseCompactSound(raw);
+        Sound sound = com.aether.pets.app.config.PetsVisualConfig.parseCompactSound(raw);
         return Sound.sound(sound.name(), sound.source(), sound.volume() * volume, sound.pitch());
     }
 

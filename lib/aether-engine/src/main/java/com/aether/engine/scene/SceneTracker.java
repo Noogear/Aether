@@ -31,7 +31,7 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
 
     private static final int MAX_SWAPS_PER_SCAN = 2;
 
-    private final class RingScanScratch implements SceneSpatialIndex.BucketVisitor {
+    private final class RingScanScratch implements SceneSpatialIndex.BucketVisitor<ManagedScene> {
         @Nullable UUID playerId;
         @Nullable ViewerVisibility state;
         @Nullable Player player;
@@ -88,7 +88,7 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
     private final SessionKey<ViewerVisibility> viewerKey;
     private final ShardedEventLoopGroup loops;
     private final SceneQuotaTracker quotas;
-    private final SceneSpatialIndex index = new SceneSpatialIndex();
+    private final SceneSpatialIndex<ManagedScene> index = new SceneSpatialIndex<>();
     private final FastThreadLocal<RingScanScratch> scanScratch = new FastThreadLocal<>() {
         @Override
         protected RingScanScratch initialValue() {
@@ -111,9 +111,13 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
     }
 
     SceneQuotaTracker quotas() { return quotas; }
-    void addScene(ManagedScene scene) { index.add(scene); }
-    void removeScene(ManagedScene scene) { index.remove(scene); }
-    void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) { index.relocate(scene, prevChunk, nextChunk); }
+    void addScene(ManagedScene scene) {
+        index.add(scene.worldId(), scene.chunkKey(), scene.viewers().viewRadiusBlocks(), scene);
+    }
+    void removeScene(ManagedScene scene) {
+        index.remove(scene.worldId(), scene.chunkKey(), scene.viewers().viewRadiusBlocks(), scene);
+    }
+    void relocateScene(ManagedScene scene, long prevChunk, long nextChunk) { index.relocate(scene.worldId(), scene, prevChunk, nextChunk); }
     void removeWorld(UUID worldId) { index.removeWorld(worldId); }
 
     @Nullable ViewerEntry tryClaimSceneViewer(
@@ -149,8 +153,6 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
         index.clear();
     }
 
-    @Override public void onWorldReset(UUID playerId, UUID wid) { onDisconnected(playerId); }
-
     @Override
     public void onChunkSent(UUID playerId, UUID wid, int cx, int cz) {
         Set<ManagedScene> scenes = index.bucketSet(wid, PackedPos.packChunk(cx, cz));
@@ -184,7 +186,7 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
     }
 
     @Override
-    public void onDisconnected(UUID playerId) {
+    public void onWorldReset(UUID playerId, UUID worldId) {
         AetherSession session = sessions.find(playerId);
         ViewerVisibility removed = session != null ? session.remove(viewerKey) : null;
         if (removed != null) detachVisibilityState(removed);

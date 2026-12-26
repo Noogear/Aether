@@ -34,6 +34,12 @@ public final class Java25Convention implements Plugin<Project> {
                     "-Xlint:all,-serial,-processing,-try,-classfile",
                     "-Werror"
             ));
+            task.doFirst(t -> {
+                var args = ((JavaCompile) t).getOptions().getCompilerArgs();
+                if (!args.contains("-Werror") || args.contains("-nowarn") || args.contains("-Xlint:none")) {
+                    throw new org.gradle.api.GradleException("BUILD-03: compiler strictness disabled on " + t.getPath());
+                }
+            });
         });
 
         project.getTasks().withType(Javadoc.class).configureEach(task -> {

@@ -1,6 +1,7 @@
 package com.aether.sky.app;
 
 import com.aether.core.kernel.ReloadReport;
+import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
@@ -39,7 +40,7 @@ final class SkyAdminCommands {
         cmd.admin("import", (sender, arg) -> sky.blueprints.importFile(requirePlayer(sender), arg));
         cmd.admin("reloadblueprints", this::reloadBlueprints);
         cmd.admin("backup", this::backup, sender -> List.of("list"));
-        cmd.admin("restore", this::restore, sender -> sky.archive == null ? List.of() : sky.archive.list());
+        cmd.admin("restore", this::restore, sender -> sky.storage == null ? List.of() : sky.storage().archive().suggestions());
         cmd.admin("listdeleted", this::listDeleted);
         cmd.admin("undelete", this::undelete);
         cmd.admin("purge", this::purge);
@@ -73,8 +74,14 @@ final class SkyAdminCommands {
     }
 
     private void reload(CommandSender sender) {
+        sky.plugin.reloadComponentsAsync().whenCompleteAsync((report, ex) -> {
+            if (ex != null) reportFailure(sender, ex);
+            else reportReload(sender, report);
+        }, sky.plugin.scheduler().replies(sender));
+    }
+
+    private void reportReload(CommandSender sender, ReloadReport report) {
         Player p = viewer(sender);
-        ReloadReport report = sky.reload();
         if (report instanceof ReloadReport.Success ok) {
             sender.sendMessage(Component.text(sky.text(p, "admin-reloaded", ok.reloadedCount(), ok.elapsedNanos() / 1_000_000L), NamedTextColor.GREEN));
         } else if (report instanceof ReloadReport.Failure fail) {
@@ -84,55 +91,62 @@ final class SkyAdminCommands {
 
     private void reloadBlueprints(CommandSender sender, String arg) {
         Player p = viewer(sender);
-        sky.blueprints.load().whenComplete((v, ex) -> {
+        sky.blueprints.load().whenCompleteAsync((v, ex) -> {
             if (ex != null) {
                 sky.log(ex);
                 sender.sendMessage(Component.text(sky.text(p, "admin-blueprints-failed", String.valueOf(ex.getMessage())), NamedTextColor.RED));
             } else {
                 sender.sendMessage(Component.text(sky.text(p, "admin-blueprints-reloaded", sky.blueprints.catalog().size()), NamedTextColor.GREEN));
             }
-        });
+        }, sky.plugin.scheduler().replies(sender));
     }
 
     private void backup(CommandSender sender, String arg) {
         Player p = viewer(sender);
-        if (sky.archive == null) {
+        if (sky.storage == null) {
             sender.sendMessage(sky.text(p, "loading"));
             return;
         }
         if ("list".equalsIgnoreCase(arg)) {
-            List<String> files = sky.archive.list();
-            sender.sendMessage(Component.text(files.isEmpty() ? sky.text(p, "admin-no-backups") : String.join("\n", files), NamedTextColor.AQUA));
+            sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).supply(sky.storage().archive()::list)
+                    .whenCompleteAsync((files, error) -> {
+                        if (error != null) reportFailure(sender, error);
+                        else sender.sendMessage(Component.text(files.isEmpty()
+                                ? sky.text(p, "admin-no-backups") : String.join("\n", files), NamedTextColor.AQUA));
+                    }, sky.plugin.scheduler().replies(sender));
             return;
         }
-        if (!sky.ready() || sky.players == null || sky.journal == null || !archiving.compareAndSet(false, true)) {
+        if (!sky.ready() || !archiving.compareAndSet(false, true)) {
             sender.sendMessage(sky.text(p, "backup-busy"));
             return;
         }
         int retain = sky.config.storage().backupRetain();
         var bank = AetherServiceHub.find(IslandBankService.class);
         var books = bank == null ? CompletableFuture.completedFuture(0) : bank.flushContributions();
-        CompletableFuture.allOf(sky.players.store.flushAsync(), sky.journal.flushAll(), books)
-                .thenCompose(v -> sky.db().readAsync(s -> sky.archive.capture(s, retain)))
-                .whenComplete((file, failure) -> {
-                    archiving.set(false);
+        CompletableFuture.allOf(sky.storage().players().store.flushAsync(), sky.storage().journal().flushAll(), books)
+                .thenCompose(v -> sky.db().readAsync(s -> sky.storage().archive().capture(s, retain)))
+                .whenComplete((file, failure) -> archiving.set(false))
+                .whenCompleteAsync((file, failure) -> {
                     if (failure != null) sky.log(failure);
                     sender.sendMessage(failure == null ? sky.text(p, "archived", file) : sky.text(p, "errors.failed"));
-                });
+                }, sky.plugin.scheduler().replies(sender));
     }
 
     private void restore(CommandSender sender, String file) {
-        if (sky.archive == null) {
+        if (sky.storage == null) {
             sender.sendMessage(sky.text(viewer(sender), "loading"));
             return;
         }
-        sky.archive.requestRestore(file);
-        sender.sendMessage(Component.text(sky.text(viewer(sender), "admin-restore-queued", file), NamedTextColor.YELLOW));
+        sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).run(() -> sky.storage().archive().requestRestore(file))
+                .whenCompleteAsync((v, error) -> {
+                    if (error != null) reportFailure(sender, error);
+                    else sender.sendMessage(Component.text(sky.text(viewer(sender), "admin-restore-queued", file), NamedTextColor.YELLOW));
+                }, sky.plugin.scheduler().replies(sender));
     }
 
     private void listDeleted(CommandSender sender, String arg) {
         Player p = viewer(sender);
-        sky.db().readAsync(sky.repo.store::softDeleted).whenComplete((list, ex) -> {
+        sky.db().readAsync(sky.repo.store::softDeleted).whenCompleteAsync((list, ex) -> {
             if (ex != null) {
                 sky.log(ex);
                 sender.sendMessage(Component.text(sky.text(p, "admin-deleted-failed"), NamedTextColor.RED));
@@ -146,7 +160,7 @@ final class SkyAdminCommands {
                 sender.sendMessage(Component.text(sky.text(p, "admin-deleted-row",
                         island.id(), island.name(), sky.team.playerName(island.owner()), island.area().sizeChunks()), NamedTextColor.AQUA));
             }
-        });
+        }, sky.plugin.scheduler().replies(sender));
     }
 
     private static UUID parseUuid(String raw) {
@@ -167,8 +181,8 @@ final class SkyAdminCommands {
 
     private void undelete(CommandSender sender, String arg) {
         UUID id = parseUuid(arg.split(" +")[0]);
-        sky.lifecycle.undelete(id).whenComplete((data, ex) ->
-                report(sender, ex, sky.text(viewer(sender), "admin-restored-island", id)));
+        sky.lifecycle.undelete(id).whenCompleteAsync((data, ex) ->
+                report(sender, ex, sky.text(viewer(sender), "admin-restored-island", id)), sky.plugin.scheduler().replies(sender));
     }
 
     private void purge(CommandSender sender, String arg) {
@@ -177,21 +191,25 @@ final class SkyAdminCommands {
             sky.commands.confirm(p, sky.text(p, "purge"), sky.text(p, "menus.purge-info", id),
                     () -> sky.commands.done(p, sky.lifecycle.purge(id)));
         } else {
-            sky.lifecycle.purge(id).whenComplete((v, ex) ->
-                    report(sender, ex, sky.text(null, "admin-purged-island", id)));
+            sky.lifecycle.purge(id).whenCompleteAsync((v, ex) ->
+                    report(sender, ex, sky.text(null, "admin-purged-island", id)), sky.plugin.scheduler().replies(sender));
         }
     }
 
     private void info(CommandSender sender, String arg) {
         Player p = viewer(sender);
-        resolveTarget(sender, arg).thenAccept(island -> {
+        resolveTarget(sender, arg).whenCompleteAsync((island, failure) -> {
+            if (failure != null) {
+                reportFailure(sender, failure);
+                return;
+            }
             var a = island.area();
             sender.sendMessage(Component.text(sky.text(p, "admin-info",
                     island.name(), island.id(), sky.team.playerName(island.owner()), island.blueprint(),
                     a.sizeChunks(), sky.members(island.id()).size(),
                     sky.text(p, island.locked() ? "menus.private" : "menus.public"),
                     a.centerX(), a.centerZ()), NamedTextColor.AQUA));
-        }).exceptionally(ex -> reportFailure(sender, ex));
+        }, sky.plugin.scheduler().replies(sender));
     }
 
     private void tp(CommandSender sender, String arg) {
@@ -199,10 +217,10 @@ final class SkyAdminCommands {
         resolveTarget(sender, arg)
                 .thenCompose(island -> sky.repo.load(island.id()))
                 .thenCompose(data -> sky.lifecycle.home(admin, data, "", false))
-                .whenComplete((ok, ex) -> {
+                .whenCompleteAsync((ok, ex) -> {
                     if (ex != null) sky.commands.failure(admin, ex);
                     else admin.sendMessage(sky.message(admin, Boolean.TRUE.equals(ok) ? "done" : "cancelled"));
-                });
+                }, sky.plugin.scheduler().replies(sender));
     }
 
     private void size(CommandSender sender, String arg) {
@@ -212,7 +230,8 @@ final class SkyAdminCommands {
         String target = parts.length > 1 ? parts[0] : "";
         resolveTarget(sender, target)
                 .thenCompose(island -> sky.resize(island.id(), chunks, sender instanceof Player p ? p.getUniqueId() : null))
-                .whenComplete((updated, ex) -> report(sender, ex, sky.text(viewer(sender), "admin-resized", chunks)));
+                .whenCompleteAsync((updated, ex) -> report(sender, ex, sky.text(viewer(sender), "admin-resized", chunks)),
+                        sky.plugin.scheduler().replies(sender));
     }
 
     private static @org.jspecify.annotations.Nullable Player viewer(CommandSender sender) {

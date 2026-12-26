@@ -62,7 +62,7 @@ public final class PlayerSpatialService implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(out, "out");
         PlayerSpatialRecord rec = findRecord(playerId);
-        return rec != null && !rec.disconnected && rec.readPose(out);
+        return rec != null && rec.readPose(out);
     }
 
     public @Nullable PlayerSpatialSnapshot snapshot(UUID playerId) {
@@ -141,12 +141,6 @@ public final class PlayerSpatialService implements AutoCloseable {
         publicListeners.clear();
         scaleObservers.clear();
         internalObservers.clear();
-        for (AetherSession session : sessions.onlineSnapshot()) {
-            PlayerSpatialRecord rec = session.remove(spatialKey);
-            if (rec != null) {
-                detachRecord(rec);
-            }
-        }
         sessions.keys().unregister(spatialKey);
         chunkIndex.clear();
     }
@@ -183,8 +177,8 @@ public final class PlayerSpatialService implements AutoCloseable {
             PlayerSpatialRecord created = new PlayerSpatialRecord(playerId, player, conn, worldId);
             rec = Objects.requireNonNull(session.update(spatialKey, cur -> cur != null ? cur : created));
         }
-        if (player != null) rec.player = player;
-        if (conn != null) rec.connection = conn;
+        if (player != null && player != rec.player) rec.player = player;
+        if (conn != null && conn != rec.connection) rec.connection = conn;
         return rec;
     }
 
@@ -294,12 +288,6 @@ public final class PlayerSpatialService implements AutoCloseable {
 
         @Override
         public void onPlayerDisconnected(UUID playerId) {
-            AetherSession session = sessions.find(playerId);
-            PlayerSpatialRecord removed = session != null ? session.remove(spatialKey) : null;
-            if (removed != null) {
-                detachRecord(removed);
-            }
-            for (SpatialTrackAccess.SpatialObserver obs : internalObservers) obs.onDisconnected(playerId);
             if (!publicListeners.isEmpty()) {
                 loops.executeFor(playerId, () -> {
                     for (PlayerSpatialListener l : publicListeners) l.onDisconnected(playerId);

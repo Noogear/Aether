@@ -36,6 +36,39 @@ final class IslandStoreTest {
     };
 
     @Test
+    void expansionAndAddonUpdatesShareTheVersionedIslandTransaction() {
+        try (var io = new BackgroundIoExecutor("sky-upgrade", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("growth.db"), "sky"), io)) {
+            var schema = new SkySchema(db);
+            schema.migrate();
+            var store = new IslandStore(schema, PROFILE);
+            var flags = new IslandPermissions();
+            UUID owner = UUID.randomUUID();
+            var id = db.writeTransaction(s -> {
+                store.init(s);
+                flags.persist(schema, s);
+                s.execute("CREATE TABLE upgrades(tier INT NOT NULL)");
+                return store.reserve(s, owner, "A", "classic", flags);
+            });
+            var old = transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
+            var failed = old.copy();
+            failed.area = old.area.resize(5);
+            var resize = com.aether.sky.api.SkyEvents.Changed.Kind.RESIZE;
+            assertThrows(java.util.concurrent.CompletionException.class, () -> store.commit(old, failed, owner, resize, s -> {
+                s.execute("INSERT INTO upgrades VALUES(1)");
+                throw new IllegalStateException("delivery failed");
+            }).join());
+            assertEquals(old.view(), db.read(s -> store.load(s, id)).view());
+            var next = old.copy();
+            next.area = old.area.resize(5);
+            store.commit(old, next, owner, resize, s -> s.execute("INSERT INTO upgrades VALUES(1)")).join();
+            assertEquals(next.view(), db.read(s -> store.load(s, id)).view());
+            Integer tiers = db.read(s -> s.queryOne("SELECT COUNT(*) FROM upgrades", SqlSession.ParamBinder.NONE, r -> r.getInt(1)));
+            assertEquals(1, tiers);
+        }
+    }
+
+    @Test
     void activeUniquenessRecoveryVersioningAndCascades() {
         try (var io = new BackgroundIoExecutor("sky-test", 4);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "sky"), io)) {

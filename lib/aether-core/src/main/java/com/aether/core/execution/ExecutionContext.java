@@ -165,6 +165,9 @@ public final class ExecutionContext {
         ContextSchema.NamespaceBinding binding = param.namespace != null && param.suffix != null
                 ? param.resolveBinding(schema)
                 : null;
+        if (parent == null && fallbackParams == null && !param.isVar && binding != null) {
+            return resolveBinding(binding, param.suffix, param.qualifier);
+        }
         return walkResolveParam(param.key, param.isVar, binding, param.suffix, param.qualifier);
     }
 

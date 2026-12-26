@@ -168,9 +168,9 @@ final class ManagedBlockBucket {
         return new TempComputeResult(created, true);
     }
 
-    boolean isCurrentTemp(long packedPos, TempEntry expected) {
-        ConcurrentChainedLong2ObjectHashTable<TempEntry> t = temp;
-        return t != null && t.get(packedPos) == expected;
+    @Nullable TempEntry currentTemp(long packedPos) {
+        var map = temp;
+        return map == null ? null : map.get(packedPos);
     }
 
     synchronized @Nullable TempEntry removeTemp(long packedPos, long expectedToken) {
@@ -179,7 +179,7 @@ final class ManagedBlockBucket {
             return null;
         }
         TempEntry current = map.get(packedPos);
-        if (current == null || (expectedToken != 0L && current.token() != expectedToken)) {
+        if (current == null || current.token() != expectedToken) {
             return null;
         }
         map.remove(packedPos);
@@ -190,7 +190,7 @@ final class ManagedBlockBucket {
         return current;
     }
 
-    void collectTempSnapshots(List<TempBlockJournal.SavedBlock> out) {
+    synchronized void collectTempSnapshots(List<TempBlockJournal.SavedBlock> out) {
         ConcurrentChainedLong2ObjectHashTable<TempEntry> map = temp;
         if (map == null) {
             return;
@@ -205,14 +205,15 @@ final class ManagedBlockBucket {
     }
 
     synchronized boolean tryRetireIfEmpty() {
-        if (totalCount != 0) {
+        if (retired || totalCount != 0) {
             return false;
         }
         retired = true;
         return true;
     }
 
-    synchronized void drainTempAndClearAll(List<TempEntry> tempOut) {
+    synchronized int drainTempAndClearAll(List<TempEntry> tempOut) {
+        int drained = totalCount;
         ConcurrentChainedLong2ObjectHashTable<TempEntry> t = temp;
         if (t != null) {
             var it = t.valueIterator();
@@ -232,5 +233,6 @@ final class ManagedBlockBucket {
         }
         totalCount = 0;
         retired = true;
+        return drained;
     }
 }

@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -158,6 +159,29 @@ final class AetherCoreKernelTest {
             root.close();
         }
         assertTrue(root.isShutdown());
+    }
+
+    @Test
+    void interruptedShutdownStillCompletesAcceptedExecutorCommands() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var io = new BackgroundIoExecutor("accepted", 1);
+        try {
+            io.execute(() -> {
+                entered.countDown();
+                awaitLatch(release);
+            });
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            var queued = java.util.concurrent.CompletableFuture.supplyAsync(() -> 42, io);
+            Thread.currentThread().interrupt();
+            io.close();
+            assertTrue(Thread.interrupted());
+            release.countDown();
+            assertEquals(42, queued.get(3, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            io.close();
+        }
     }
 
     private static void awaitLatch(CountDownLatch latch) {
@@ -347,6 +371,24 @@ final class AetherCoreKernelTest {
             assertEquals("closed", closedFail.phase());
             assertEquals(0, lateCommits.get());
             assertEquals(1, lateAborts.get());
+        }
+    }
+
+    @Test
+    void failedAttachReleasesPublicationAndFailedSubscriptionIsNotRetained() {
+        try (var root = ComponentContainer.root("watch", ex -> { throw new AssertionError(ex); })) {
+            var reject = root.watchService(String.class, value -> { throw new IllegalStateException(value); });
+            assertThrows(IllegalStateException.class, () -> root.register(String.class, "failed"));
+            assertNull(root.find(String.class));
+            reject.close();
+            try (var first = new ResourceScope(ex -> { throw new AssertionError(ex); })) {
+                root.registerScoped(String.class, "old", first);
+                assertThrows(IllegalStateException.class, () -> root.watchService(String.class, value -> {
+                    throw new IllegalStateException(value);
+                }));
+            }
+            root.register(String.class, "new");
+            assertEquals("new", root.get(String.class));
         }
     }
 

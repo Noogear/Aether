@@ -3,6 +3,7 @@ package com.aether.economy.app;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.AccountId;
+import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.LedgerTransfer;
@@ -72,9 +73,11 @@ final class EconomyPlayerCommands {
                         .requires(AetherBrigadier.requirePlayerWithPermission("aethereco.pay"))
                         .then(Commands.literal("toggle").executes(ctx -> {
                             Player player = (Player) ctx.getSource().getSender();
-                            boolean blocked = support.ledger().togglePayBlocked(player.getUniqueId(), player.getName());
-                            support.messages().send(player, blocked ? "pay.toggle-on" : "pay.toggle-off");
-                            return 1;
+                            UUID id = player.getUniqueId();
+                            String name = player.getName();
+                            return support.reply(player, support.lane().supply(() -> support.ledger().togglePayBlocked(id, name))
+                                    .thenCompose(value -> support.ledger().flush().thenApply(v -> value)),
+                                    blocked -> support.messages().send(player, blocked ? "pay.toggle-on" : "pay.toggle-off"));
                         }))
                         .then(Commands.argument("target", StringArgumentType.word())
                                 .suggests(AetherBrigadier.suggestOnlinePlayers())
@@ -115,42 +118,49 @@ final class EconomyPlayerCommands {
     }
 
     private int showBalance(CommandSender sender, @Nullable String targetArg, @Nullable CurrencySpec chosen) {
-        UUID targetId = resolveTargetUuid(sender, targetArg);
-        if (targetId == null) return 0;
-        String displayTarget = targetArg != null ? targetArg : sender.getName();
-        var specs = chosen != null ? List.of(chosen) : support.ledger().currencies().all();
-        AccountId account = AccountId.player(targetId);
-        for (CurrencySpec spec : specs) {
-            long bal = support.ledger().balanceMinor(account, spec.id());
-            support.messages().send(sender, "money.balance",
-                    TextTags.of("target", displayTarget, "currency", spec.displayName(), "balance", spec.format(bal)));
+        if (targetArg == null) {
+            if (sender instanceof Player p) return balances(sender, p.getUniqueId(), p.getName(), chosen);
+            support.messages().send(sender, "common.player-only");
+            return 0;
         }
-        return 1;
+        if (!sender.hasPermission("aethereco.balance.others") && !(sender instanceof Player p && p.getName().equalsIgnoreCase(targetArg))) {
+            support.messages().send(sender, "common.no-permission");
+            return 0;
+        }
+        return support.resolve(sender, targetArg, id -> balances(sender, id, targetArg, chosen));
+    }
+
+    private int balances(CommandSender sender, UUID id, String name, @Nullable CurrencySpec chosen) {
+        var specs = chosen == null ? support.ledger().currencies().all() : List.of(chosen);
+        var account = AccountId.player(id);
+        return support.reply(sender, support.lane().supply(() -> specs.stream().map(spec ->
+                TextTags.of("target", name, "currency", spec.displayName(), "balance",
+                        spec.format(support.ledger().balanceMinor(account, spec.id())))).toList()),
+                rows -> rows.forEach(tags -> support.messages().send(sender, "money.balance", tags)));
+    }
+
+    static java.util.OptionalLong payableTax(long gross, int rate) {
+        long tax = MoneyMath128.multiplyPpm(gross, rate, MoneyMath128.Rounding.HALF_UP);
+        return tax < gross ? java.util.OptionalLong.of(tax) : java.util.OptionalLong.empty();
     }
 
     private int executePay(Player sender, String targetName, String rawAmount, @Nullable CurrencySpec explicit) {
-        UUID targetId = support.resolvePlayerUuid(targetName);
-        if (targetId == null) {
-            support.messages().send(sender, "common.unknown-player", TextTags.of("player", targetName));
-            return 0;
-        }
-        if (targetId.equals(sender.getUniqueId())) {
-            support.messages().send(sender, "pay.self-forbidden");
-            return 0;
-        }
         CurrencySpec spec = explicit != null ? explicit : support.ledger().currencies().primaryVault();
         if (!spec.rules().payable()) {
             support.messages().send(sender, "pay.not-payable", TextTags.of("currency", spec.displayName()));
             return 0;
         }
-        if (support.ledger().isPayBlocked(targetId)) {
-            support.messages().send(sender, "pay.target-blocked", TextTags.of("target", targetName));
-            return 0;
-        }
         Long gross = support.parseNonNegativeMinor(sender, rawAmount, spec, false);
         if (gross == null) return 0;
-        long tax = MoneyMath128.multiplyPpm(gross, spec.rules().payTaxPpm(), MoneyMath128.Rounding.HALF_UP);
-        return dispatchPay(sender, targetId, targetName, spec, gross, tax);
+        var tax = payableTax(gross, spec.rules().payTaxPpm());
+        if (tax.isEmpty()) {
+            support.messages().send(sender, "pay.zero-net");
+            return 0;
+        }
+        return support.resolve(sender, targetName, id -> {
+            if (id.equals(sender.getUniqueId())) support.messages().send(sender, "pay.self-forbidden");
+            else dispatchPay(sender, id, targetName, spec, gross, tax.getAsLong());
+        });
     }
 
     private int dispatchPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
@@ -177,10 +187,6 @@ final class EconomyPlayerCommands {
         ActionButton yes = ActionButton.builder(support.messages().render("pay.confirm-yes"))
                 .action(DialogAction.customClick((view, aud) -> {
                     if (!consumed.compareAndSet(false, true) || !sender.isOnline()) return;
-                    if (support.ledger().isPayBlocked(targetId)) {
-                        support.messages().send(sender, "pay.target-blocked", TextTags.of("target", targetName));
-                        return;
-                    }
                     commitPay(sender, targetId, targetName, spec, gross, tax);
                 }, opts))
                 .build();
@@ -190,7 +196,15 @@ final class EconomyPlayerCommands {
 
     private int commitPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
         LedgerTransfer tx = LedgerTransfer.pay(UUID.randomUUID(), "AetherEconomy", sender.getUniqueId(), targetId, spec, gross, tax, "pay");
-        return reportPayOutcome(sender, targetId, targetName, spec, gross, tax, support.ledger().executeAtomic(tx));
+        return support.transfer(sender, () -> {
+            if (!spec.equals(support.ledger().currencies().find(spec.id()))) {
+                return new TransferResult.Rejected(tx.txId(), EconomyError.UNKNOWN_CURRENCY, spec.id().code());
+            }
+            if (support.ledger().isPayBlocked(targetId)) {
+                return new TransferResult.Rejected(tx.txId(), EconomyError.PAY_BLOCKED, targetName);
+            }
+            return support.ledger().executeAtomic(tx);
+        }, result -> reportPayOutcome(sender, targetId, targetName, spec, gross, tax, result));
     }
 
     private int reportPayOutcome(
@@ -202,12 +216,18 @@ final class EconomyPlayerCommands {
                 support.messages().send(sender, "pay.sent", TextTags.of("target", targetName, "amount", spec.format(gross), "tax", spec.format(tax)));
                 Player receiver = Bukkit.getPlayer(targetId);
                 if (receiver != null) {
-                    support.messages().send(receiver, "pay.received", TextTags.of("sender", sender.getName(), "amount", spec.format(gross - tax)));
+                    String name = sender.getName();
+                    support.plugin().scheduler().replies(receiver).execute(() ->
+                            support.messages().send(receiver, "pay.received", TextTags.of("sender", name, "amount", spec.format(gross - tax))));
                 }
                 yield 1;
             }
             case TransferResult.Rejected rej -> {
-                support.messages().send(sender, "pay.rejected", TextTags.of("reason", rej.error().name()));
+                switch (rej.error()) {
+                    case PAY_BLOCKED -> support.messages().send(sender, "pay.target-blocked", TextTags.of("target", targetName));
+                    case UNKNOWN_CURRENCY -> support.messages().send(sender, "common.changed");
+                    default -> support.messages().send(sender, "pay.rejected", TextTags.of("reason", rej.error().name()));
+                }
                 yield 0;
             }
         };
@@ -215,7 +235,7 @@ final class EconomyPlayerCommands {
 
     private int showBaltop(CommandSender sender, @Nullable CurrencySpec explicit, int page) {
         CurrencySpec spec = explicit != null ? explicit : support.ledger().currencies().primaryVault();
-        support.reports().leaderboard(spec.id(), page, 10).thenAccept(rows -> {
+        return support.reply(sender, support.reports().leaderboard(spec.id(), page, 10), rows -> {
             if (rows.isEmpty()) {
                 support.messages().send(sender, "baltop.empty");
                 return;
@@ -228,27 +248,6 @@ final class EconomyPlayerCommands {
                 support.messages().send(sender, "baltop.entry",
                         TextTags.of("rank", rankBase + i, "player", name, "balance", spec.format(row.balanceMinor())));
             }
-        }).exceptionally(ex -> {
-            support.plugin().getSLF4JLogger().error("Failed querying economy leaderboard for {}", spec.id().code(), ex);
-            return null;
         });
-        return 1;
-    }
-
-    private @Nullable UUID resolveTargetUuid(CommandSender sender, @Nullable String targetArg) {
-        if (targetArg == null) {
-            if (sender instanceof Player self) return self.getUniqueId();
-            support.messages().send(sender, "common.player-only");
-            return null;
-        }
-        if (!sender.hasPermission("aethereco.balance.others") && !(sender instanceof Player p && p.getName().equalsIgnoreCase(targetArg))) {
-            support.messages().send(sender, "common.no-permission");
-            return null;
-        }
-        UUID found = support.resolvePlayerUuid(targetArg);
-        if (found == null) {
-            support.messages().send(sender, "common.unknown-player", TextTags.of("player", targetArg));
-        }
-        return found;
     }
 }

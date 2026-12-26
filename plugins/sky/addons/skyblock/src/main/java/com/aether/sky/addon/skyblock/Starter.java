@@ -24,17 +24,21 @@ final class Starter {
             new SlotItem(5, "minecraft:melon_slice", 1)
     );
 
+    private final List<SlotItem> chestItems;
+
+    Starter(List<SlotItem> chestItems) {
+        this.chestItems = List.copyOf(chestItems);
+    }
+
     private final Map<World.Environment, ChunkTemplate> cache = new ConcurrentHashMap<>();
 
     @Nullable ChunkTemplate getCached(World.Environment env) { return cache.get(env); }
 
-    ChunkTemplate load(Path path, World.Environment env, List<SlotItem> chestItems) {
+    ChunkTemplate load(Path path, World.Environment env) {
         ChunkTemplate cached = cache.get(env);
         if (cached != null) return cached;
         return cache.computeIfAbsent(env, key -> loadOrCreate(path, key, chestItems));
     }
-
-    void invalidate() { cache.clear(); }
 
     private static ChunkTemplate loadOrCreate(Path path, World.Environment env, List<SlotItem> chestItems) {
         try {

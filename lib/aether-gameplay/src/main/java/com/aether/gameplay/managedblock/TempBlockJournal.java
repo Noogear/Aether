@@ -6,8 +6,6 @@ import com.aether.core.spatial.PackedPos;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -36,7 +34,8 @@ final class TempBlockJournal {
 
     private static final int MAGIC = 0x4154_424A; // "ATBJ"
     private static final int MIN_FILE_BYTES = 12; // 4B magic + 4B count + 4B CRC32
-    private static final Logger LOGGER = LoggerFactory.getLogger(TempBlockJournal.class);
+
+    private record Position(UUID worldId, long packedPos) {}
 
     record SavedBlock(UUID worldId, long packedPos, String blockData) {
         SavedBlock {
@@ -44,6 +43,7 @@ final class TempBlockJournal {
             Objects.requireNonNull(blockData, "blockData");
         }
 
+        private Position position() { return new Position(worldId, packedPos); }
         int x() { return PackedPos.blockX(packedPos); }
         int y() { return PackedPos.blockY(packedPos); }
         int z() { return PackedPos.blockZ(packedPos); }
@@ -51,7 +51,9 @@ final class TempBlockJournal {
 
     private final @Nullable BackgroundIoExecutor io;
     private final @Nullable Path file;
-    private final ConcurrentHashMap<UUID, List<SavedBlock>> pendingRecovery = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Position, SavedBlock> pendingRecovery = new ConcurrentHashMap<>();
+    private final java.util.Set<SavedBlock> dispatched = ConcurrentHashMap.newKeySet();
+    private volatile boolean readFailed;
     private final ReentrantLock writeLock = new ReentrantLock();
     private final AtomicBoolean flushScheduled = new AtomicBoolean(false);
     private final AtomicBoolean flushDirty = new AtomicBoolean(false);
@@ -62,17 +64,21 @@ final class TempBlockJournal {
         this.file = file;
     }
 
-    int pendingCount() {
-        int total = 0;
-        for (List<SavedBlock> list : pendingRecovery.values()) {
-            total += list.size();
-        }
-        return total;
+    int pendingCount() { return pendingRecovery.size(); }
+
+    boolean isPending(UUID worldId, long packedPos) {
+        return !pendingRecovery.isEmpty() && pendingRecovery.containsKey(new Position(worldId, packedPos));
     }
 
-    void deferBlock(SavedBlock entry) {
-        pendingRecovery.compute(entry.worldId(), (ignored, list) -> appendPending(list, entry));
+    void deferBlock(SavedBlock entry) { pendingRecovery.putIfAbsent(entry.position(), entry); }
+
+    void restored(SavedBlock entry, Supplier<List<SavedBlock>> liveSnapshot) {
+        pendingRecovery.remove(entry.position(), entry);
+        dispatched.remove(entry);
+        scheduleFlush(liveSnapshot);
     }
+
+    void failed(SavedBlock entry) { dispatched.remove(entry); }
 
     void scheduleFlush(Supplier<List<SavedBlock>> liveSnapshot) {
         if (file == null || closed) {
@@ -90,53 +96,56 @@ final class TempBlockJournal {
 
     int recoverFromDisk(
             BiConsumer<World, SavedBlock> restoreAction,
-            Runnable onNeedsListener,
-            Supplier<List<SavedBlock>> liveSnapshot
+            Runnable onNeedsListener
     ) {
         if (file == null) {
             return 0;
         }
+        readFailed = true;
         List<SavedBlock> saved = read(file);
+        saved.forEach(this::deferBlock);
+        readFailed = false;
         if (saved.isEmpty()) {
             AtomicFiles.deleteQuietly(file);
             return 0;
         }
         int scheduled = 0;
-        for (SavedBlock entry : saved) {
+        for (SavedBlock entry : pendingRecovery.values()) {
             World world = Bukkit.getServer() != null ? Bukkit.getWorld(entry.worldId()) : null;
-            if (world != null) {
-                restoreAction.accept(world, entry);
-                scheduled++;
-            } else {
-                deferBlock(entry);
-            }
+            if (world != null && dispatch(world, entry, restoreAction)) scheduled++;
         }
         if (!pendingRecovery.isEmpty()) {
             onNeedsListener.run();
         }
-        writeSnapshotLocked(liveSnapshot);
         return scheduled;
     }
 
-    int recoverWorld(
-            World world,
-            BiConsumer<World, SavedBlock> restoreAction,
-            Supplier<List<SavedBlock>> liveSnapshot
-    ) {
-        List<SavedBlock> entries = pendingRecovery.remove(world.getUID());
-        if (entries == null || entries.isEmpty()) {
-            return 0;
+    int recoverWorld(World world, BiConsumer<World, SavedBlock> restoreAction) {
+        int scheduled = 0;
+        for (var entry : pendingRecovery.values()) {
+            if (world.getUID().equals(entry.worldId()) && dispatch(world, entry, restoreAction)) scheduled++;
         }
-        for (int i = 0, n = entries.size(); i < n; i++) {
-            restoreAction.accept(world, entries.get(i));
+        return scheduled;
+    }
+
+    private boolean dispatch(World world, SavedBlock entry, BiConsumer<World, SavedBlock> restoreAction) {
+        if (!dispatched.add(entry)) return false;
+        if (pendingRecovery.get(entry.position()) != entry) {
+            dispatched.remove(entry);
+            return false;
         }
-        scheduleFlush(liveSnapshot);
-        return entries.size();
+        try {
+            restoreAction.accept(world, entry);
+            return true;
+        } catch (RuntimeException | Error error) {
+            failed(entry);
+            throw error;
+        }
     }
 
     void closeAndFlush() {
         closed = true;
-        if (file != null) {
+        if (file != null && !readFailed) {
             writeLock.lock();
             try {
                 write(file, snapshotPendingOnly());
@@ -145,6 +154,7 @@ final class TempBlockJournal {
             }
         }
         pendingRecovery.clear();
+        dispatched.clear();
     }
 
     static void write(Path target, List<SavedBlock> entries) {
@@ -181,19 +191,17 @@ final class TempBlockJournal {
     }
 
     static List<SavedBlock> read(Path source) {
-        if (!Files.exists(source)) {
+        if (Files.notExists(source)) {
             return List.of();
         }
         byte[] framed;
         try {
             framed = Files.readAllBytes(source);
         } catch (IOException ex) {
-            LOGGER.warn("Failed reading temp-block journal {}", source, ex);
-            return List.of();
+            throw new UncheckedIOException("Cannot read journal " + source, ex);
         }
         if (framed.length < MIN_FILE_BYTES || !verifyChecksum(framed)) {
-            LOGGER.warn("Discarding corrupt temp-block journal {}", source);
-            return List.of();
+            throw new IllegalStateException("Corrupt temp-block journal " + source);
         }
         return decodePayload(source, framed);
     }
@@ -217,32 +225,24 @@ final class TempBlockJournal {
         }
         writeLock.lock();
         try {
-            if (closed) {
+            if (closed || readFailed) {
                 return;
             }
-            List<SavedBlock> merged = snapshotPendingOnly();
-            merged.addAll(liveSnapshot.get());
-            write(file, merged);
+            var live = liveSnapshot.get();
+            if (pendingRecovery.isEmpty()) {
+                write(file, live);
+            } else {
+                var merged = new java.util.HashMap<>(pendingRecovery);
+                for (var entry : live) merged.putIfAbsent(entry.position(), entry);
+                write(file, new ArrayList<>(merged.values()));
+            }
         } finally {
             writeLock.unlock();
         }
     }
 
     private List<SavedBlock> snapshotPendingOnly() {
-        List<SavedBlock> out = new ArrayList<>(pendingCount());
-        for (List<SavedBlock> deferred : pendingRecovery.values()) {
-            out.addAll(deferred);
-        }
-        return out;
-    }
-
-    private static List<SavedBlock> appendPending(@Nullable List<SavedBlock> existing, SavedBlock entry) {
-        List<SavedBlock> next = existing == null ? new ArrayList<>(4) : new ArrayList<>(existing.size() + 1);
-        if (existing != null) {
-            next.addAll(existing);
-        }
-        next.add(entry);
-        return List.copyOf(next);
+        return new ArrayList<>(pendingRecovery.values());
     }
 
     private static boolean verifyChecksum(byte[] framed) {
@@ -259,12 +259,11 @@ final class TempBlockJournal {
     private static List<SavedBlock> decodePayload(Path source, byte[] framed) {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(framed, 0, framed.length - 4))) {
             if (in.readInt() != MAGIC) {
-                LOGGER.warn("Invalid temp-block journal header in {}", source);
-                return List.of();
+                throw new IOException("Bad journal header");
             }
             int count = in.readInt();
-            if (count < 0 || count > framed.length) {
-                return List.of();
+            if (count < 0 || count > (framed.length - MIN_FILE_BYTES) / 26) {
+                throw new IOException("Invalid journal entry count");
             }
             List<SavedBlock> out = new ArrayList<>(count);
             for (int i = 0; i < count; i++) {
@@ -274,10 +273,10 @@ final class TempBlockJournal {
                 String data = in.readUTF();
                 out.add(new SavedBlock(new UUID(most, least), packedPos, data));
             }
+            if (in.read() != -1) throw new IOException("Trailing journal payload");
             return out;
         } catch (IOException ex) {
-            LOGGER.warn("Truncated temp-block journal {}", source, ex);
-            return List.of();
+            throw new UncheckedIOException("Malformed temp-block journal " + source, ex);
         }
     }
 }

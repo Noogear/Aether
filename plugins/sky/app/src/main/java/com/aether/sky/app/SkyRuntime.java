@@ -2,8 +2,8 @@ package com.aether.sky.app;
 
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.db.DatabasePool;
+import com.aether.core.db.SqlSession;
 import com.aether.core.kernel.ComponentContext;
-import com.aether.core.kernel.ReloadReport;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
@@ -43,6 +43,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class SkyRuntime implements SkyService {
@@ -70,12 +71,9 @@ final class SkyRuntime implements SkyService {
     private final AetherRegistry<Supplier<List<MapPoi>>> mapPoiSources = AetherRegistry.create("sky_map_pois");
     private final AtomicReference<@Nullable GameModeProfile> active = new AtomicReference<>();
     private final Set<Runnable> readyCallbacks = ConcurrentHashMap.newKeySet();
-    volatile @Nullable SkySchema tables;
-    volatile @Nullable SkyArchive archive;
-    volatile @Nullable SkyPlayers players;
-    volatile @Nullable ChunkJournal journal;
+    record Storage(SkySchema tables, SkyArchive archive, SkyPlayers players, ChunkJournal journal) {}
+    volatile @Nullable Storage storage;
     volatile boolean installed;
-    volatile boolean storageReady;
     private volatile boolean ready;
     volatile @Nullable IslandRepository repo;
     volatile @Nullable Location spawn;
@@ -107,14 +105,16 @@ final class SkyRuntime implements SkyService {
     }
 
     void setReady(boolean value) { ready = value; }
-    DatabasePool db() { return Objects.requireNonNull(tables, "Storage not initialized").db; }
+    Storage storage() { return Objects.requireNonNull(storage, "Storage not initialized"); }
+    DatabasePool db() { return storage().tables.db; }
+    private @Nullable SkyPlayers players() { return storage == null ? null : storage.players; }
 
     void fireReadyCallbacks() {
-        for (Runnable callback : readyCallbacks) callback.run();
-        readyCallbacks.clear();
+        for (Runnable callback : readyCallbacks) {
+            if (readyCallbacks.remove(callback)) callback.run();
+        }
     }
 
-    ReloadReport reload() { return plugin.container().reloadAll(); }
 
     @Override
     public Registration bind(GameModeProfile profile) {
@@ -123,24 +123,23 @@ final class SkyRuntime implements SkyService {
             plugin.getSLF4JLogger().warn(text(null, "profile-log", mode().id(), profile.id()));
             throw new IllegalStateException("Only one game mode may be active");
         }
-        if (installed && storageReady) plugin.scheduler().runGlobalDelayed(1, bootstrap::tryStart);
+        if (installed && storage != null) plugin.scheduler().runGlobalDelayed(1, bootstrap::tryStart);
         return () -> {
-            if (active.compareAndSet(profile, null)) {
-                ready = false;
-                bootstrap.resetStarted();
-            }
+            if (active.compareAndSet(profile, null)) bootstrap.resetStarted();
         };
     }
 
     @Override
     public Registration onReady(Runnable action) {
         Objects.requireNonNull(action);
-        if (ready) {
-            plugin.scheduler().runGlobal(action);
-            return () -> {};
-        }
         readyCallbacks.add(action);
+        if (ready && readyCallbacks.remove(action)) plugin.scheduler().runGlobal(action);
         return () -> readyCallbacks.remove(action);
+    }
+
+    @Override
+    public Registration onReset(String id, Function<Island, @Nullable ResetChange> prepare) {
+        return lifecycle.resets.register(id, prepare);
     }
 
     @Override public void refreshMapPois() { bootstrap.refreshMapPois(); }
@@ -177,20 +176,20 @@ final class SkyRuntime implements SkyService {
     @Override public long parseMoney(String input) { return payments.parse(input); }
     @Override public long parseMoney(String input, @Nullable CurrencyId cur) { return payments.parse(input, cur); }
     @Override public CompletableFuture<@Nullable UUID> findPlayerByName(String name) {
-        SkyPlayers p = players;
+        SkyPlayers p = players();
         return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.byName(name);
     }
-    @Override public @Nullable String playerName(UUID player) { return players == null ? null : players.cachedName(player); }
+    @Override public @Nullable String playerName(UUID player) { return storage == null ? null : storage.players.cachedName(player); }
     @Override public CompletableFuture<Integer> playerStat(UUID player, String key) {
-        SkyPlayers p = players;
+        SkyPlayers p = players();
         return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.stat(player, key);
     }
     @Override public CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta) {
-        SkyPlayers p = players;
+        SkyPlayers p = players();
         return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.incrementStat(player, key, delta);
     }
     @Override public CompletableFuture<Void> clearPlayerStat(UUID player, String key) {
-        SkyPlayers p = players;
+        SkyPlayers p = players();
         return p == null ? CompletableFuture.failedFuture(new SkyProblem("loading")) : p.clearStat(player, key);
     }
 
@@ -213,13 +212,26 @@ final class SkyRuntime implements SkyService {
     }
 
     @Override
+    public CompletableFuture<Island> expand(Island expected, UUID actor, int size, long price, SqlSession.SqlVoidWork tier, Runnable committed) {
+        return withAccess(expected, actor, "upgrade", old -> skyWorlds.expand(old, actor, size, price, tier, committed));
+    }
+
+    @Override
+    public CompletableFuture<Void> purchase(UUID actor, Island island, long amount, String reason, SqlSession.SqlVoidWork update) {
+        return payments.purchase(actor, island, amount, null, reason, delivered -> db().writeVoidAsync(session -> {
+            update.execute(session);
+            delivered.execute(session);
+        }));
+    }
+
+    @Override
     public void previewExpansion(Player viewer, Island island, int nextSizeChunks) {
         skyWorlds.previewExpansion(viewer, island, nextSizeChunks);
     }
 
     @Override
     public void notifyPlayer(UUID player, String key, Object... args) {
-        SkyPlayers p = players;
+        SkyPlayers p = players();
         if (p != null) {
             p.notify(player, locale -> messages.rich(locale, key, args), locale -> messages.text(locale, key, args));
         }
@@ -241,8 +253,8 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public String language(UUID player) {
-        if (players == null) return config.defaultLocale();
-        var data = players.store.getCached(player);
+        if (storage == null) return config.defaultLocale();
+        var data = storage.players.store.getCached(player);
         return data == null ? config.defaultLocale() : data.prefs().language();
     }
 
@@ -322,8 +334,8 @@ final class SkyRuntime implements SkyService {
     }
 
     private void persistFlags() {
-        if (ready && tables != null) {
-            db().writeVoidAsync(s -> flags.persist(tables, s, config.autoMigratePermissionParents())).exceptionally(this::log);
+        if (ready && storage != null) {
+            db().writeVoidAsync(s -> flags.persist(storage().tables, s, config.autoMigratePermissionParents())).exceptionally(this::log);
         }
     }
 
@@ -360,19 +372,24 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public <T> CompletableFuture<T> exclusive(Island expected, UUID actor, String permission, Supplier<CompletableFuture<T>> task) {
+        return withAccess(expected, actor, permission, ignored -> task.get());
+    }
+
+    private <T> CompletableFuture<T> withAccess(Island expected, UUID actor, String permission,
+                                                 Function<IslandData, CompletableFuture<T>> task) {
         IslandRepository r = repo;
         if (!ready || r == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
         UUID id = expected.id();
         return r.locked(id, () -> r.load(id).thenCompose(data -> {
             if (!expected.equals(data.view()) || !data.members.containsKey(actor)) throw new SkyProblem("errors.stale");
             if (!flags.allowed(data, actor, permission)) throw new SkyProblem("errors.denied", permission);
-            return task.get();
+            return task.apply(data);
         }));
     }
 
     @Override
     public CompletableFuture<Void> dirty(UUID id, World world, long[] keys, boolean biomes) {
-        ChunkJournal j = journal;
+        ChunkJournal j = storage == null ? null : storage.journal;
         if (j == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
         Island island = island(id);
         if (island == null) throw new SkyProblem("errors.stale");
@@ -388,13 +405,13 @@ final class SkyRuntime implements SkyService {
     @Override
     public <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID islandId, long amount, String reason,
                                           Supplier<CompletableFuture<T>> work) {
-        return payments.spend(payer, islandId == null ? null : island(islandId), amount, reason, work);
+        return spend(payer, islandId, amount, null, reason, ignored -> work.get());
     }
 
     @Override
     public <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID islandId, long amount,
                                           @Nullable CurrencyId cur, String reason,
-                                          Supplier<CompletableFuture<T>> work) {
+                                          Function<UUID, CompletableFuture<T>> work) {
         return payments.spend(payer, islandId == null ? null : island(islandId), amount, cur, reason, work);
     }
 

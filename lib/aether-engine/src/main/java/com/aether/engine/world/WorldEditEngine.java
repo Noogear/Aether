@@ -100,7 +100,7 @@ public final class WorldEditEngine implements AutoCloseable {
     /** Optional entity removal and replacement biome for cleared chunks. */
     public record ClearOptions(boolean clearEntities, @Nullable Biome resetBiome) {}
 
-    /** Biome writes can skip unloaded, ungenerated chunks and suppress viewer updates. */
+    /** Biome writes roll back on missing chunks when generation is disabled. */
     public record BiomeFillOptions(boolean generateMissing, boolean notifyViewers, int chunksPerWave) {
         public static final BiomeFillOptions DEFAULT = new BiomeFillOptions(true, true, 8);
 
@@ -286,9 +286,8 @@ public final class WorldEditEngine implements AutoCloseable {
         Consumer<LevelChunk> task = chunk -> {
             int cx = chunk.getPos().x(), cz = chunk.getPos().z();
             var before = ChunkBiomeWriter.captureBiomeContainers(chunk);
-            if (ChunkBiomeWriter.fillBiomes(level, chunk, holder, box, transport)) {
-                undo.add(new ChunkWork(cx, cz, target -> ChunkBiomeWriter.restoreBiomeContainers(level, target, before, transport)));
-            }
+            undo.add(new ChunkWork(cx, cz, target -> ChunkBiomeWriter.restoreBiomeContainers(level, target, before, transport)));
+            ChunkBiomeWriter.fillBiomes(level, chunk, holder, box, transport);
         };
         var work = uniqueKeys ? jobsUnique(keys, task) : jobs(keys, task);
         var waves = new PasteOptions(false, false, false, options.chunksPerWave());
@@ -353,7 +352,10 @@ public final class WorldEditEngine implements AutoCloseable {
         AsyncChunkLease.Reservation lease = leases.reserve(world.getUID(), keys);
         CompletableFuture<EditResult> pipeline = lease.ready()
                 .thenCompose(ignored -> executeWaves(world, level, jobs, 0, options.chunksPerWave(), generateMissing, touched))
-                .thenCompose(ignored -> finishPipeline(world, level, new ArrayList<>(touched), blocksTotal, options, startNanos));
+                .thenCompose(ignored -> {
+                    if (undo != null) requireCompleteFill(jobs.size(), touched.size());
+                    return finishPipeline(world, level, new ArrayList<>(touched), blocksTotal, options, startNanos);
+                });
         if (undo != null) {
             pipeline = pipeline.exceptionallyCompose(error ->
                     executeWaves(world, level, new ArrayList<>(undo), 0, options.chunksPerWave(), true, new ConcurrentLinkedQueue<>())
@@ -364,6 +366,10 @@ public final class WorldEditEngine implements AutoCloseable {
         }
         pipeline.whenComplete((ignoredRes, ignoredErr) -> lease.release().run());
         return pipeline.copy();
+    }
+
+    static void requireCompleteFill(int requested, int touched) {
+        if (requested != touched) throw new IllegalStateException("Incomplete biome fill: " + touched + "/" + requested);
     }
 
     private CompletableFuture<Void> executeWaves(

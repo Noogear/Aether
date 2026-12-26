@@ -424,8 +424,12 @@ final class AetherEngineVerificationTest {
             assertEquals("chunk-:2,-3", events.getLast());
 
             // 5. Outbound StartConfiguration resets play session without dropping socket
+            ingress.sessions().attachSynthetic(playerId, worldId);
+            events.clear();
             channel.writeOutbound(ClientboundStartConfigurationPacket.INSTANCE);
-            assertEquals("disconnect:" + playerId, events.getLast());
+            assertNull(ingress.sessions().find(playerId));
+            ingress.sessions().detachPlayer(playerId);
+            assertEquals(List.of("disconnect:" + playerId), events);
 
             // 5b. Inbound container click records exact 15-bit stateId in channel ContainerClickRing without swallowing
             channel.writeInbound(new ServerboundContainerClickPacket(
@@ -434,9 +438,11 @@ final class AetherEngineVerificationTest {
             ContainerClickRing clickRing = channel.attr(ContainerClickRing.CHANNEL_KEY).get();
             assertEquals(42, clickRing.consumeStateId(9, 13, 0));
 
-            // 6. Channel disconnect fires automatic cleanup
+            // 6. Channel disconnect fires automatic cleanup exactly once per play session.
+            ingress.sessions().attachSynthetic(playerId, worldId);
+            events.clear();
             channel.finishAndReleaseAll();
-            assertEquals("disconnect:" + playerId, events.getLast());
+            assertEquals(List.of("disconnect:" + playerId), events);
         }
     }
 

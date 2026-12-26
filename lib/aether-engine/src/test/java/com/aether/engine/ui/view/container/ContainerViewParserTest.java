@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
+import com.aether.engine.ui.view.core.ViewDataSource;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -414,6 +415,50 @@ final class ContainerViewParserTest {
     }
 
     @Test
+    void leadingActionConsumesOneSlotOnlyOnFirstPage() {
+        var items = List.of(1, 2, 3);
+        var rendered = new java.util.ArrayList<Integer>();
+        java.util.function.Function<Integer, ViewDataSource.Entry> render = i -> {
+            rendered.add(i);
+            return ViewDataSource.Entry.of(null, java.util.Map.of());
+        };
+        var first = ViewDataSource.mapPage(items, 0, 2, () -> render.apply(0), render);
+        assertEquals(4, first.totalCount());
+        assertEquals(List.of(0, 1), rendered);
+        rendered.clear();
+        ViewDataSource.mapPage(items, 2, 2, () -> render.apply(0), render);
+        assertEquals(List.of(2, 3), rendered);
+        assertTrue(ViewDataSource.mapPage(items, 0, 0, () -> { throw new AssertionError(); }, render).entries().isEmpty());
+    }
+
+    @Test
+    void slicedSourceRendersOnlyVisibleEntries() {
+        var items = java.util.stream.IntStream.range(0, 1000).boxed().toList();
+        var rendered = new java.util.ArrayList<Integer>();
+        var page = ViewDataSource.mapPage(items, 28, 28, index -> {
+            rendered.add(index);
+            return ViewDataSource.Entry.of(null, java.util.Map.of("id", index.toString()));
+        });
+        assertEquals(items.subList(28, 56), rendered);
+        assertEquals(1000, page.totalCount());
+        assertEquals(28, page.entries().size());
+        assertTrue(ViewDataSource.mapPage(items, 1001, 28, i -> { throw new AssertionError(i); }).entries().isEmpty());
+    }
+
+    @Test
+    void malformedSoundFailsBeforeCrossReferences() {
+        ConfigDiagnostics bad = new ConfigDiagnostics();
+        assertNull(ContainerTemplate.parse(YamlLoader.parseString("""
+                events:
+                  open: ["sound: ui.button.click;1.0;1.0"]
+                layout:
+                  main: ["#########"]
+                """), bad));
+        assertEquals(1, bad.errorCount(), bad::formatReport);
+        assertTrue(bad.errors().getFirst().message().contains("Invalid sound key"), bad::formatReport);
+    }
+
+    @Test
     void templateValidationAndViewCatalogEnforceConstraintsAndPluginIsolation() {
         ConfigDiagnostics bad = new ConfigDiagnostics();
         assertNull(ContainerTemplate.parse(YamlLoader.parseString("""
@@ -422,7 +467,7 @@ final class ContainerViewParserTest {
                 events:
                   open:
                     - "arm: 2000"
-                    - "sound: ui.button.click;1.0;1.0"
+                    - "sound: ui.button.click 1.0 1.0"
                 layout:
                   main: ["#########"]
                 icons:
@@ -432,7 +477,12 @@ final class ContainerViewParserTest {
                       - "layout: missing_tab"
                       - "refresh: Z"
                 """), bad));
-        assertTrue(bad.errorCount() >= 4, bad::formatReport);
+        assertEquals(java.util.List.of(
+                "options.primary-source: Unknown primary-source 'ghost'",
+                "events.open: Action 'arm' is only valid inside slot click actions",
+                "icons.A: layout action targets unknown tab 'missing_tab'",
+                "icons.A: refresh targets unknown symbol 'Z'"),
+                bad.errors().stream().map(e -> e.path() + ": " + e.message()).toList(), bad::formatReport);
 
         ContainerTemplate bag = ContainerTemplate.parse(YamlLoader.parseString(BAG_YAML));
         ContainerTemplate detail = ContainerTemplate.parse(YamlLoader.parseString(DETAIL_YAML));

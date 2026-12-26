@@ -30,6 +30,20 @@ public interface Reloadable {
     interface Prepared {
         void commit() throws Exception;
 
+        /** Restores the previous publication if this commit or a later one failed. */
+        default void rollback() {}
+
+        /** Discards prepared resources on any failed revision. */
         default void abort() {}
+
+        /** Runs irreversible notifications once the whole revision has committed. */
+        default void afterCommit() {}
+
+        static Prepared notification(Runnable action) {
+            return new Prepared() {
+                @Override public void commit() {}
+                @Override public void afterCommit() { action.run(); }
+            };
+        }
     }
 }

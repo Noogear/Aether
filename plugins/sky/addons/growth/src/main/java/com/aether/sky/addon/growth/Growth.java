@@ -19,8 +19,6 @@ import it.unimi.dsi.fastutil.objects.Object2IntMaps;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import org.bukkit.World;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -34,7 +32,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandModifierService.Provider {
-    private static final Logger LOG = LoggerFactory.getLogger(Growth.class);
     private static final Set<String> MODIFIER_ONLY = Set.of("bank_capacity_minor", "machine_boost");
     private static final Comparator<Rank> RANK_ORDER =
             Comparator.comparingLong(Rank::level).reversed().thenComparing(Rank::island);
@@ -45,7 +42,6 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     private final Map<String, IslandTiers> levelsByIdStr = new ConcurrentHashMap<>();
     private final Supplier<UpgradeNode.Config> configSupplier;
     private final SkyService sky;
-    private final SharedDatabaseRegistry.Handle db;
     private final KeyedCoalescer<String> coalescer;
     private final String table;
     private volatile List<Rank> ranks = List.of();
@@ -53,7 +49,6 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
 
     Growth(SkyService sky, SharedDatabaseRegistry.Handle db, Supplier<UpgradeNode.Config> configSupplier, AetherScheduler scheduler) {
         this.sky = sky;
-        this.db = db;
         this.configSupplier = configSupplier;
         this.coalescer = scheduler.asyncCoalescer(1500L, KeyedCoalescer.Mode.DEBOUNCE_TRAILING);
         table = db.table("sky_island_upgrades");
@@ -106,44 +101,25 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     }
 
     CompletableFuture<Island> purchase(Island island, UUID actor, UpgradeNode node, int next, int size) {
-        if (level(island.id(), node.id()) != next - 1) return CompletableFuture.failedFuture(new SkyProblem("errors.stale"));
-        if ("size".equals(node.id())) {
-            return sky.load(island.id()).thenCompose(latest -> {
-                if (!latest.equals(island)) return CompletableFuture.failedFuture(new SkyProblem("errors.stale"));
-                return sky.allowedAsync(island.id(), actor, "upgrade").thenCompose(ok -> {
-                    if (!ok) return CompletableFuture.failedFuture(new SkyProblem("errors.denied", "upgrade"));
-                    return sky.spend(actor, island.id(), node.price(next), "upgrade/size",
-                            () -> db.pool().writeVoidAsync(s -> persist(s, island.id(), node.id(), next))
-                                    .thenCompose(v -> sky.resize(island.id(), size, actor)
-                                            .exceptionallyCompose(ex -> revertTier(island.id(), node.id(), next)
-                                                    .thenCompose(ignored -> CompletableFuture.failedFuture(ex)))));
-                });
-            }).thenApply(updated -> finishPurchase(updated, actor, node.id(), next));
-        }
-        return sky.exclusive(island, actor, "upgrade", () -> sky.spend(actor, island.id(), node.price(next),
-                        "upgrade/" + node.id(), () -> db.pool().writeVoidAsync(s -> persist(s, island.id(), node.id(), next))))
-                .thenApply(v -> finishPurchase(island, actor, node.id(), next));
-    }
-
-    private Island finishPurchase(Island updated, UUID actor, String nodeId, int next) {
-        setLevel(updated.id(), nodeId, next);
-        scheduleRebuild();
-        sky.changed(updated, SkyEvents.Changed.Kind.GROWTH, actor);
-        return updated;
-    }
-
-    private CompletableFuture<Void> revertTier(UUID id, String node, int failedNext) {
-        return db.pool().writeVoidAsync(s -> {
-            if (failedNext == 1) {
-                s.update("DELETE FROM " + table + " WHERE island_id=? AND node_id=? AND tier=1",
-                        p -> p.setString(1, id.toString()).setString(2, node));
-            } else {
-                s.update("UPDATE " + table + " SET tier=? WHERE island_id=? AND node_id=? AND tier=?",
-                        p -> p.setInt(1, failedNext - 1).setString(2, id.toString()).setString(3, node).setInt(4, failedNext));
+        UUID id = island.id();
+        String key = node.id();
+        if (tree().require(key) != node || level(id, key) != next - 1) throw new SkyProblem("errors.stale");
+        SqlSession.SqlVoidWork write = session -> {
+            if (tree().require(key) != node || level(id, key) != next - 1) throw new SkyProblem("errors.stale");
+            for (String required : node.requires()) {
+                if (level(id, required) == 0) throw new SkyProblem("errors.stale");
             }
-        }).exceptionally(ex -> {
-            LOG.error("Failed to roll back upgrade tier {}={} for {}", node, failedNext, id, ex);
-            return null;
+            persist(session, id, key, next);
+        };
+        Runnable committed = () -> setLevel(id, key, next);
+        CompletableFuture<Island> purchase = "size".equals(key)
+                ? sky.expand(island, actor, size, node.price(next), write, committed)
+                : sky.exclusive(island, actor, "upgrade", () ->
+                        sky.purchase(actor, island, node.price(next), "upgrade/" + key, write).thenRun(committed).thenApply(v -> island));
+        return purchase.thenApply(updated -> {
+            scheduleRebuild();
+            sky.changed(updated, SkyEvents.Changed.Kind.GROWTH, actor);
+            return updated;
         });
     }
 
@@ -159,6 +135,14 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
         if (written != 1) throw new SkyProblem("errors.stale");
     }
 
+    SkyService.@Nullable ResetChange reset(Island island) {
+        if (configSupplier.get().resetKeepsUpgrades()) return null;
+        UUID id = island.id();
+        return new SkyService.ResetChange(
+                s -> s.update("DELETE FROM " + table + " WHERE island_id=?", p -> p.setString(1, id.toString())),
+                () -> removeIsland(id), level(id, "size") > 0);
+    }
+
     void change(SkyEvents.Changed event) {
         UUID id = event.island().id();
         switch (event.kind()) {
@@ -166,18 +150,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
                 removeIsland(id);
                 scheduleRebuild();
             }
-            case RESET -> {
-                if (!configSupplier.get().resetKeepsUpgrades()) {
-                    removeIsland(id);
-                    db.pool().writeVoidAsync(s -> s.update("DELETE FROM " + table + " WHERE island_id=?",
-                            p -> p.setString(1, id.toString()))).exceptionally(ex -> {
-                        LOG.error("Failed to reset upgrades for {}", id, ex);
-                        return null;
-                    });
-                    scheduleRebuild();
-                }
-            }
-            case CREATE, DELETE, RESTORE -> scheduleRebuild();
+            case CREATE, DELETE, RESET, RESTORE -> scheduleRebuild();
             default -> {}
         }
     }

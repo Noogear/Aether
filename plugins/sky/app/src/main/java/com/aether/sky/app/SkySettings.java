@@ -106,7 +106,7 @@ final class SkySettings {
     private enum Preference { FLY, BORDER, MODE, LANGUAGE }
 
     private void preference(Player p, String key, String value) {
-        var old = sky.players.current(p).prefs();
+        var old = sky.storage().players().current(p).prefs();
         String border = old.border();
         String mode = old.mode();
         String language = old.language();
@@ -125,7 +125,7 @@ final class SkySettings {
             case LANGUAGE -> language = option(value, language, new ArrayList<>(sky.messages.locales()));
         }
         var next = new SkyPlayerData.Preferences(language, mode, border, flying);
-        sky.players.preferences(p, ignored -> next);
+        sky.storage().players().preferences(p, ignored -> next);
         sky.presence.update(p, true);
         p.sendMessage(sky.message(p, "prefs", sky.text(p, "actions." + mode), sky.text(p, "actions." + border),
                 sky.text(p, "actions." + language), sky.text(p, flying ? "yes" : "no")));

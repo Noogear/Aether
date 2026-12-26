@@ -2,12 +2,17 @@ import io.papermc.paperweight.userdev.ReobfArtifactConfiguration
 
 plugins {
     id("com.aether.library")
+    `java-test-fixtures`
     id("io.papermc.paperweight.userdev")
 }
 
 // NMS-06: Paper 26.3+ Mojang-Mapped Production only (the single native module in Aether)
 paperweight.reobfArtifactConfiguration = ReobfArtifactConfiguration.MOJANG_PRODUCTION
 tasks.named("reobfJar") { enabled = false }
+
+sourceSets.testFixtures {
+    compileClasspath += sourceSets.main.get().compileClasspath
+}
 
 dependencies {
     paperweight.paperDevBundle(libs.versions.paper.get())

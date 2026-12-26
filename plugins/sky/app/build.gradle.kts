@@ -23,6 +23,9 @@ dependencies {
     testImplementation(project(":lib:aether-gameplay"))
     testImplementation(project(":plugins:sky:api"))
     testImplementation(project(":plugins:sky:domain"))
+    listOf("bank", "biomes", "decor", "growth", "skyblock", "warps").forEach {
+        testImplementation(project(":plugins:sky:addons:$it"))
+    }
     testImplementation(libs.fastutil)
     testImplementation(libs.caffeine)
     testImplementation(testFixtures(project(":lib:aether-core")))

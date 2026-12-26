@@ -1,7 +1,5 @@
 package com.aether.pets.app.action;
 
-import net.kyori.adventure.key.Key;
-import net.kyori.adventure.sound.Sound;
 import org.bukkit.Particle;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
@@ -213,16 +211,6 @@ public final class ActionMotionParser {
     private static @Nullable CompiledFormula compileFormula(YamlFieldReader r, String key) {
         String raw = r.optNullable(key, YamlCodec.STRING);
         return (raw == null || raw.isBlank()) ? null : FormulaEngine.compileSafe(raw, "t", "p", "env");
-    }
-
-    /** Shared parser helper converting Adventure sound keys without throwing. */
-    static @Nullable Key parseSoundKey(@Nullable String raw) {
-        return com.aether.pets.app.config.PetsVisualConfig.parseSoundKey(raw);
-    }
-
-    /** Parses {@code "key;volume;pitch"} feedback specs into an Adventure {@link Sound}. */
-    public static Sound parseCompactSound(String spec) {
-        return com.aether.pets.app.config.PetsVisualConfig.parseCompactSound(spec);
     }
 
     static float parseFloat(String raw) {

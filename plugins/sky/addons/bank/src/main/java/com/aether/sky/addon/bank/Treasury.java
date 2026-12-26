@@ -15,7 +15,7 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
-import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
@@ -34,8 +34,8 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     private final PermissionService permissions;
     private final Supplier<BankBooks.BankConfig> configSupplier;
     private final BackgroundIoExecutor io;
-    private final Cache<UUID, Boolean> vipCache = Caffeine.newBuilder()
-            .maximumSize(4096).expireAfterWrite(Duration.ofMinutes(10)).build();
+    private final AsyncCache<UUID, Boolean> vipCache = Caffeine.newBuilder()
+            .maximumSize(4096).expireAfterWrite(Duration.ofMinutes(10)).buildAsync();
     final BankBooks books;
 
     Treasury(BankPlugin plugin, SkyService sky, EconomyLedgerService ledger,
@@ -58,36 +58,31 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
 
     void refreshVip(UUID player) {
         if (cfg().vipBonus() == 0L) return;
-        permissions.hasPermissionAsync(player, "aethersky.bank.vip").thenAccept(ok -> vipCache.put(player, ok));
+        vipCache.synchronous().invalidate(player);
+        isVipAsync(player);
     }
 
     CompletableFuture<Boolean> isVipAsync(UUID owner) {
         if (cfg().vipBonus() == 0L) return CompletableFuture.completedFuture(false);
-        Boolean cached = vipCache.getIfPresent(owner);
-        if (cached != null) return CompletableFuture.completedFuture(cached);
-        return permissions.hasPermissionAsync(owner, "aethersky.bank.vip").thenApply(ok -> {
-            vipCache.put(owner, ok);
-            return ok;
-        });
+        return vipCache.get(owner, (id, ignored) -> permissions.hasPermissionAsync(id, "aethersky.bank.vip")).copy();
     }
 
     private boolean isVip(UUID owner) {
         if (cfg().vipBonus() == 0L) return false;
-        Boolean cached = vipCache.getIfPresent(owner);
+        Boolean cached = vipCache.synchronous().getIfPresent(owner);
         if (cached != null) return cached;
-        refreshVip(owner);
+        isVipAsync(owner);
         return false;
     }
 
     @Override
-    public void expenseRefunded(UUID island, UUID actor, long amount, LocalDate chargedDayUtc) {
-        books.get(island, actor).refund(amount, chargedDayUtc.toEpochDay());
+    public void expenseRefunded(UUID refundId, UUID island, UUID actor, long amount, LocalDate chargedDayUtc) {
+        books.get(island, actor).refund(refundId, amount, chargedDayUtc.toEpochDay());
     }
 
     @Override public CompletableFuture<Integer> flushContributions() { return books.flush(); }
     @Override public long balance(UUID island) { return ledger.balanceMinor(AccountId.island(island), sky.currency()); }
     long wallet(UUID actor) { return ledger.balanceMinor(AccountId.player(actor), sky.currency()); }
-    long funds(UUID island) { return balance(island); }
 
     long capacity(Island island) {
         return capacity(island, isVip(island.owner()));
@@ -108,54 +103,51 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
 
     private void credit(List<Leg> legs, Island island, long amount) {
         long cap = capacity(island);
-        long deposit = Math.min(amount, Math.max(0L, cap - funds(island.id())));
+        long deposit = Math.min(amount, Math.max(0L, cap - balance(island.id())));
         if (deposit > 0L) legs.add(new Leg(AccountId.island(island.id()), sky.currency(), deposit, true, cap));
         if (amount > deposit) legs.add(leg(AccountId.player(island.owner()), amount - deposit));
     }
 
-    private TransferResult execute(UUID tx, UUID actor, List<Leg> legs, String reason) {
+    private TransferResult.Committed execute(UUID tx, UUID actor, List<Leg> legs, String reason) {
         var result = ledger.executeAtomic(new LedgerTransfer(tx, TxChannel.ISLAND_BANK, "AetherSky-Bank", actor, legs, reason));
         if (result instanceof TransferResult.Rejected failure) throw new SkyProblem("errors.charge", failure.error());
-        return result;
+        return (TransferResult.Committed) result;
     }
 
     @Override
-    public CompletableFuture<TransferResult> creditPrepaid(UUID tx, Island island, UUID visitor, long amount, int taxPpm) {
-        if (amount <= 0L || taxPpm < 0 || taxPpm >= 1_000_000) throw new SkyProblem("addons.amount");
+    public CompletableFuture<TransferResult> creditPrepaid(Island island, VisitorFee fee) {
         return io.supply(() -> {
-            var legs = new ArrayList<Leg>();
-            long tax = MoneyMath128.multiplyPpm(amount, taxPpm, MoneyMath128.Rounding.FLOOR);
-            legs.add(leg(AccountId.SYSTEM_SINK, -amount));
-            if (tax > 0L) legs.add(leg(AccountId.SYSTEM_TAX, tax));
-            credit(legs, island, amount - tax);
-            var result = execute(tx, visitor, legs, "warp");
-            if (result instanceof TransferResult.Committed c && !c.idempotentReplay()) {
-                sky.notifyPlayer(island.owner(), "addons.warped", sky.formatMoney(amount - tax));
-            }
-            return result;
-        });
+            var legs = new ArrayList<Leg>(2);
+            credit(legs, island, fee.net());
+            return fee.payout(legs);
+        }).thenCompose(ledger::submit);
     }
 
-    void transfer(Island island, UUID actor, long amount, boolean deposit) {
+    CompletableFuture<Integer> flushSettlement() { return ledger.flush(); }
+
+    CompletableFuture<Integer> confirm(TransferResult.Committed receipt) {
+        return ledger.confirm(receipt).thenCompose(ignored -> books.flush());
+    }
+
+    TransferResult.Committed transfer(Island island, UUID actor, long amount, boolean deposit) {
         if (amount <= 0L) throw new IllegalArgumentException("Transfer amount must be positive: " + amount);
         BankBooks.Member member = books.get(island.id(), actor);
         if (deposit) {
-            execute(UUID.randomUUID(), actor, transferLegs(island, actor, amount, true), "deposit");
+            var receipt = execute(UUID.randomUUID(), actor, transferLegs(island, actor, amount, true), "deposit");
             member.recordDeposit(amount);
-            if (amount >= cfg().notifyAbove()) {
-                sky.notifyPlayer(island.owner(), "addons.deposit-alert", sky.formatMoney(amount));
-            }
-            return;
+            return receipt;
         }
         BankBooks.Reservation res = member.reserve(amount);
         if (res == null) throw new SkyProblem("addons.budget");
+        TransferResult.Committed receipt;
         try {
-            execute(UUID.randomUUID(), actor, transferLegs(island, actor, amount, false), "withdraw");
+            receipt = execute(UUID.randomUUID(), actor, transferLegs(island, actor, amount, false), "withdraw");
         } catch (RuntimeException ex) {
             member.release(res);
             throw ex;
         }
         member.commitWithdrawal(res, amount, -amount);
+        return receipt;
     }
 
     private List<Leg> transferLegs(Island island, UUID actor, long amount, boolean deposit) {
@@ -166,7 +158,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         return List.of(leg(AccountId.player(actor), -delta), islandLeg);
     }
 
-    void dividends(Island island, UUID actor, long amount, boolean weighted) {
+    TransferResult.Committed dividends(Island island, UUID actor, long amount, boolean weighted) {
         if (!island.owner().equals(actor)) throw new SkyProblem("errors.owner");
         List<UUID> eligible = new ArrayList<>();
         LongArrayList rawWeights = new LongArrayList();
@@ -184,8 +176,9 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         for (int i = 0; i < eligible.size(); i++) {
             if (shares[i] > 0L) legs.add(leg(AccountId.player(eligible.get(i)), shares[i]));
         }
-        execute(UUID.randomUUID(), actor, legs, weighted ? "weighted" : "divide");
+        var receipt = execute(UUID.randomUUID(), actor, legs, weighted ? "weighted" : "divide");
         if (weighted) deductDistributed(island.id(), eligible, shares);
+        return receipt;
     }
 
     private void deductDistributed(UUID islandId, List<UUID> eligible, long[] shares) {
@@ -202,7 +195,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
             var member = sky.member(actor);
             if (member != null && member.id().equals(id) && sky.allowed(id, actor, "sky_bank:spend")) {
                 long amount = request.amountMinor();
-                if (funds(id) >= amount) {
+                if (balance(id) >= amount) {
                     var budget = books.get(id, actor);
                     var res = budget.reserve(amount);
                     if (res != null) {
@@ -212,11 +205,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
                 }
             }
         }
-        var ctx = request.context();
-        var currency = service.currencies().require(request.currency());
-        var direct = LedgerTransfer.burn(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), actor,
-                AccountId.player(request.ownerId()), currency, request.amountMinor(), ctx.note());
-        return new Decision.Allow(direct.legs(), null);
+        return Decision.Direct.INSTANCE;
     }
 
     @Override
@@ -238,10 +227,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
                 return new Decision.Allow(legs, null);
             }
         }
-        var currency = service.currencies().require(request.currency());
-        var direct = LedgerTransfer.mint(ctx.txId(), ctx.channel(), ctx.sourcePlugin(), request.actorId(),
-                AccountId.player(request.ownerId()), currency, request.amountMinor(), ctx.note());
-        return new Decision.Allow(direct.legs(), null);
+        return Decision.Direct.INSTANCE;
     }
 
     boolean needsVipForSettle(Island island, long amount) {

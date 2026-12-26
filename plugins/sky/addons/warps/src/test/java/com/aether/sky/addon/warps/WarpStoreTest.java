@@ -6,6 +6,16 @@ import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.kernel.ComponentContainer;
+import com.aether.engine.runtime.AetherServiceHub;
+import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.EconomyError;
+import com.aether.gameplay.economy.TransferResult;
+import com.aether.sky.api.IslandBankService;
+import org.bukkit.plugin.Plugin;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyService;
@@ -23,6 +33,92 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class WarpStoreTest {
+    private static SharedDatabaseRegistry.Handle handle(DatabasePool pool) {
+        return new SharedDatabaseRegistry.Handle() {
+            @Override public DatabasePool pool() { return pool; }
+            @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
+            @Override public String table(String logicalName) { return logicalName; }
+        };
+    }
+
+    @Test
+    void deliveredFeesSurviveRejectionAndNotificationFailure(@TempDir Path dir) {
+        var log = org.slf4j.LoggerFactory.getLogger(WarpStoreTest.class);
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "home",
+                new Island.Area(0, 0, 32, 3, 31, 80), "classic", false, 1);
+        var payment = new WarpPayouts.Payment(UUID.randomUUID(), island.id(), island.owner(), UUID.randomUUID(),
+                CurrencyId.COINS, 100L, 100_000);
+        var fee = IslandBankService.VisitorFee.of(payment.tx(), payment.actor(), payment.coin(), payment.fee(), payment.tax());
+        var wallet = fee.payout(List.of(new com.aether.gameplay.economy.LedgerTransfer.Leg(
+                com.aether.gameplay.economy.AccountId.player(payment.owner()), payment.coin(), fee.net(), true, 1_000L)));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> fee.payout(List.of()));
+        assertEquals(90L, wallet.legs().getLast().deltaMinor());
+        assertEquals(0L, wallet.legs().stream().mapToLong(l -> l.deltaMinor()).sum());
+        assertEquals(payment.tx(), wallet.txId());
+        var notices = new AtomicInteger();
+        var sky = (SkyService) Proxy.newProxyInstance(SkyService.class.getClassLoader(), new Class<?>[]{SkyService.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "ready" -> true;
+                    case "island" -> island;
+                    case "formatMoney" -> "90";
+                    case "notifyPlayer" -> {
+                        notices.incrementAndGet();
+                        throw new IllegalStateException("offline");
+                    }
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        try (var io = new BackgroundIoExecutor("warp-retry", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("payment.db"), "warps"), io);
+             var root = ComponentContainer.root("test", ex -> { throw new AssertionError(ex); })) {
+            pool.writeTransactionVoid(s -> s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)"));
+            var db = handle(pool);
+            var sink = new WarpStore.VisitSink() {
+                @Override public void enqueue(UUID id) {}
+                @Override public void close() {}
+            };
+            try (var store = new WarpStore(sky, db, ignored -> {}, ignored -> sink)) {
+                var calls = new AtomicInteger();
+                root.register(IslandBankService.class, bank(payment, calls));
+                var host = (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(),
+                        new Class<?>[]{Plugin.class}, (p, m, a) -> null);
+                AetherServiceHub.install(host, root);
+                try {
+                    var payouts = new WarpPayouts(sky, db, log);
+                    var charge = UUID.randomUUID();
+                    payouts.prepare(payment, charge).join();
+                    assertEquals(charge.toString(), pool.read(s -> s.queryOne("SELECT charge_id FROM sky_warp_payouts",
+                            SqlSession.ParamBinder.NONE, r -> r.getString(1))));
+                    payouts.retry().join();
+                    assertEquals(0, calls.get());
+                    payouts.arrived(payment).join();
+                    assertEquals(1, calls.get());
+                    var restarted = new WarpPayouts(sky, db, log);
+                    restarted.retry().join();
+                    restarted.retry().join();
+                    assertEquals(2, calls.get());
+                    assertEquals(1, notices.get());
+                } finally {
+                    AetherServiceHub.uninstall(host);
+                }
+            }
+        }
+    }
+
+    private static IslandBankService bank(WarpPayouts.Payment payment, AtomicInteger calls) {
+        return (IslandBankService) Proxy.newProxyInstance(IslandBankService.class.getClassLoader(),
+                new Class<?>[]{IslandBankService.class}, (p, m, args) -> switch (m.getName()) {
+                    case "currency" -> payment.coin();
+                    case "creditPrepaid" -> {
+                        assertEquals(payment.tx(), ((IslandBankService.VisitorFee) args[1]).tx());
+                        TransferResult result = calls.incrementAndGet() == 1
+                                ? new TransferResult.Rejected(payment.tx(), EconomyError.BALANCE_CAP_EXCEEDED, "full")
+                                : new TransferResult.Committed(payment.tx(), Map.of(), false, Map.of());
+                        yield CompletableFuture.completedFuture(result);
+                    }
+                    default -> throw new UnsupportedOperationException(m.getName());
+                });
+    }
+
     @Test
     void labelIndexReverseFavoritesDirtySortAndBatchedVisitsWork(@TempDir Path dir) {
         try (var io = new BackgroundIoExecutor("warp-test", 2);
@@ -30,11 +126,7 @@ final class WarpStoreTest {
             pool.writeTransactionVoid(s -> s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)"));
             UUID islandId = UUID.randomUUID();
             pool.writeTransactionVoid(s -> s.update("INSERT INTO sky_islands(id) VALUES(?)", p -> p.setString(1, islandId.toString())));
-            var handle = new SharedDatabaseRegistry.Handle() {
-                @Override public DatabasePool pool() { return pool; }
-                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
-                @Override public String table(String logicalName) { return logicalName; }
-            };
+            var handle = handle(pool);
             SkyService sky = (SkyService) Proxy.newProxyInstance(
                     SkyService.class.getClassLoader(), new Class<?>[]{SkyService.class},
                     (proxy, method, args) -> switch (method.getName()) {

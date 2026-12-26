@@ -39,7 +39,11 @@ public interface LedgerRoutingPolicy {
         }
     }
 
-    sealed interface Decision permits Decision.Allow, Decision.Deny {
+    sealed interface Decision permits Decision.Allow, Decision.Deny, Decision.Direct {
+        /** Uses the ledger's standard player transfer without a custom split. */
+        enum Direct implements Decision { INSTANCE }
+
+        /** Completion hooks must be idempotent. A failed hook can be retried independently of the debit. */
         record Allow(List<LedgerTransfer.Leg> legs, @Nullable Runnable onCommitted, @Nullable Runnable onRejected) implements Decision {
             public Allow(List<LedgerTransfer.Leg> legs, @Nullable Runnable onCommitted) {
                 this(legs, onCommitted, null);

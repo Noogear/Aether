@@ -1,6 +1,7 @@
 package com.aether.sky.api;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.db.SqlSession;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.gameplay.economy.CurrencyId;
@@ -17,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.function.Function;
 
 /** Scoped cross-plugin entry point published by AetherSky. */
 @ThreadSafe
@@ -39,6 +41,14 @@ public interface SkyService {
     SkyViews views();
     IslandModifierService modifiers();
     CompletableFuture<Island> resize(UUID islandId, int newSizeChunks, @Nullable UUID actor);
+    /** Stages extension data for the reset transaction and publishes its cache changes on success. */
+    record ResetChange(SqlSession.SqlVoidWork write, Runnable publish, boolean resetSize) {}
+    Registration onReset(String id, Function<Island, @Nullable ResetChange> prepare);
+
+    /** Rechecks upgrade access and commits the tier alongside the new area under the island lock. */
+    CompletableFuture<Island> expand(Island expected, UUID actor, int size, long price, SqlSession.SqlVoidWork tier, Runnable committed);
+    /** Persists a paid update in the shared Sky database. Call inside the island's exclusive operation. */
+    CompletableFuture<Void> purchase(UUID actor, Island island, long amount, String reason, SqlSession.SqlVoidWork update);
     void previewExpansion(Player viewer, Island island, int nextSizeChunks);
     Collection<Island> islands();
     Collection<World> worlds();
@@ -80,7 +90,7 @@ public interface SkyService {
                                    Supplier<CompletableFuture<T>> action);
     <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor,
                                    @Nullable CurrencyId currency, String reason,
-                                   Supplier<CompletableFuture<T>> action);
+                                   Function<UUID, CompletableFuture<T>> action);
     default Registration registerReloadable(Reloadable reloadable) { return () -> {}; }
     void notifyPlayer(UUID player, String key, Object... args);
     void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor);

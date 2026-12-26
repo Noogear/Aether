@@ -8,7 +8,7 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandGrowthService;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
-import com.aether.sky.app.AetherSkyPlugin;
+import com.aether.engine.runtime.AetherPlugin;
 import com.aether.sky.app.config.SkyConfig;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -20,12 +20,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Built-in soft bridge forwarding Sky island scopes and mutations to an external quest provider. */
 public final class SkyQuests implements IslandQuestBridge {
-    private final AetherSkyPlugin plugin;
+    private final AetherPlugin plugin;
     private final SkyService sky;
     private final java.util.function.Supplier<SkyConfig.Integrations> cfgSupplier;
     private final AtomicReference<@Nullable Provider> active = new AtomicReference<>();
 
-    public SkyQuests(AetherSkyPlugin plugin, SkyService sky, java.util.function.Supplier<SkyConfig.Integrations> cfgSupplier) {
+    public SkyQuests(AetherPlugin plugin, SkyService sky, java.util.function.Supplier<SkyConfig.Integrations> cfgSupplier) {
         this.plugin = plugin;
         this.sky = sky;
         this.cfgSupplier = cfgSupplier;

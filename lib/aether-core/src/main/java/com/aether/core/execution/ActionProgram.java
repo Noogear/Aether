@@ -41,11 +41,13 @@ public final class ActionProgram {
     private final List<ActionNode> nodes;
     private final ActionNode[] nodeArray;
     private final boolean maySuspend;
+    private final boolean immediateReturn;
 
     private ActionProgram(List<ActionNode> nodes) {
         this.nodes = nodes;
         this.nodeArray = nodes.toArray(ActionNode[]::new);
         this.maySuspend = containsSuspendable(nodes);
+        this.immediateReturn = nodes.size() == 1 && nodes.getFirst() instanceof ActionNode.Return;
     }
 
     private static boolean containsSuspendable(List<ActionNode> list) {
@@ -143,9 +145,7 @@ public final class ActionProgram {
             return runSyncChild(branch.condition().test(ctx) ? branch.actions() : branch.deny(), ctx, runtime);
         }
         if (node instanceof ActionNode.Switch sw) {
-            ActionProgram chosen = sw.cases().get(ctx.eval(sw.source()));
-            ActionProgram target = chosen != null ? chosen : sw.fallback();
-            return runSyncChild(target, ctx, runtime);
+            return runSyncChild(sw.select(ctx), ctx, runtime);
         }
         executeLeaf(node, ctx, runtime);
         return null;
@@ -157,8 +157,8 @@ public final class ActionProgram {
         if (child == null || child.nodeArray.length == 0) {
             return null;
         }
-        if (child.nodeArray.length == 1 && child.nodeArray[0] instanceof ActionNode.Return) {
-            return ActionOutcome.RETURNED;
+        if (child.immediateReturn) {
+            return ctx.isCancelled() ? ActionOutcome.CANCELLED : ActionOutcome.RETURNED;
         }
         ActionOutcome out = runSync(child.nodeArray, ctx, runtime);
         return out == ActionOutcome.COMPLETED ? null : out;
@@ -207,11 +207,7 @@ public final class ActionProgram {
             return runNested(chosen.nodes(), list, nextIndex, state, after);
         }
         if (node instanceof ActionNode.Switch sw) {
-            String key = state.ctx.eval(sw.source());
-            ActionProgram chosen = sw.cases().get(key);
-            if (chosen == null) {
-                chosen = sw.fallback();
-            }
+            ActionProgram chosen = sw.select(state.ctx);
             return chosen == null ? null : runNested(chosen.nodes(), list, nextIndex, state, after);
         }
         executeLeaf(node, state.ctx, state.runtime);

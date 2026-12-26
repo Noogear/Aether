@@ -35,9 +35,9 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     private final @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
     private final StageId stage;
     private final Set<StageId> dependsOn;
-    private final AtomicReference<T> current;
-    private final AtomicReference<ConfigDiagnostics> lastDiagnostics;
-    private final AtomicReference<YamlSync.SyncResult> lastSyncResult;
+    private final AtomicReference<LoadOutcome<T>> current;
+    private final java.util.function.BiConsumer<T, T> validateReload;
+    private final @Nullable Consumer<T> afterCommit;
 
     private ConfigHandle(Builder<T> b) {
         this.name = b.name;
@@ -53,9 +53,9 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         this.stage = b.stage;
         this.dependsOn = b.dependsOn;
         LoadOutcome<T> initial = loadFresh();
-        this.current = new AtomicReference<>(initial.value());
-        this.lastDiagnostics = new AtomicReference<>(initial.diagnostics());
-        this.lastSyncResult = new AtomicReference<>(initial.syncResult());
+        this.current = new AtomicReference<>(initial);
+        this.validateReload = b.validateReload;
+        this.afterCommit = b.afterCommit;
         notifyAuxiliary(initial);
     }
 
@@ -71,10 +71,10 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         return new Builder<>(name, file, codec::decode);
     }
 
-    @Override public T get() { return current.get(); }
+    @Override public T get() { return current.get().value(); }
     public Path file() { return file; }
-    public ConfigDiagnostics lastDiagnostics() { return lastDiagnostics.get(); }
-    public YamlSync.SyncResult lastSyncResult() { return lastSyncResult.get(); }
+    public ConfigDiagnostics lastDiagnostics() { return current.get().diagnostics(); }
+    public YamlSync.SyncResult lastSyncResult() { return current.get().syncResult(); }
     @Override public String reloadName() { return name; }
     @Override public StageId stage() { return stage; }
     @Override public Set<StageId> dependsOn() { return dependsOn; }
@@ -82,13 +82,19 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
     @Override
     public Prepared prepareReload() {
         LoadOutcome<T> candidate = loadFresh();
-        return () -> {
-            current.set(candidate.value());
-            lastDiagnostics.set(candidate.diagnostics());
-            lastSyncResult.set(candidate.syncResult());
-            notifyAuxiliary(candidate);
-            if (onCommit != null) {
-                onCommit.accept(candidate.value());
+        var previous = current.get();
+        validateReload.accept(previous.value(), candidate.value());
+        return new Prepared() {
+            @Override public void commit() { bind(candidate); }
+            @Override public void rollback() { bind(previous); }
+            @Override public void afterCommit() {
+                notifyAuxiliary(candidate);
+                if (afterCommit != null) afterCommit.accept(candidate.value());
+            }
+
+            private void bind(LoadOutcome<T> outcome) {
+                current.set(outcome);
+                if (onCommit != null) onCommit.accept(outcome.value());
             }
         };
     }
@@ -129,6 +135,8 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
         private int maxBackups = YamlSync.DEFAULT_MAX_BACKUPS;
         private ConfigInterpolator interpolator = ConfigInterpolator.ENV;
         private @Nullable Consumer<T> onCommit;
+        private @Nullable Consumer<T> afterCommit;
+        private java.util.function.BiConsumer<T, T> validateReload = (old, next) -> {};
         private @Nullable Consumer<YamlSync.SyncResult> onSync;
         private @Nullable Consumer<ConfigDiagnostics> onDiagnostics;
         private StageId stage = StageId.CORE_CONFIG;
@@ -163,6 +171,17 @@ public final class ConfigHandle<T> implements Reloadable, Supplier<T> {
             return this;
         }
 
+        public Builder<T> validateReload(java.util.function.BiConsumer<T, T> validator) {
+            validateReload = Objects.requireNonNull(validator);
+            return this;
+        }
+
+        public Builder<T> afterCommit(Consumer<T> callback) {
+            afterCommit = callback;
+            return this;
+        }
+
+        /** Rebinds the live value, including the previous value on rollback. */
         public Builder<T> onCommit(@Nullable Consumer<T> onCommit) {
             this.onCommit = onCommit;
             return this;

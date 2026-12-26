@@ -206,7 +206,11 @@ final class PlaceholderServiceTest {
             CompiledPlaceholderTemplate nullTpl = service.compile("%ext_missing:-none%");
             CompiledPlaceholderTemplate balTpl = service.compile("%shop_bal%");
 
+            org.junit.jupiter.api.Assertions.assertNull(PlaceholderEvalScope.current());
             PlaceholderEvalScope.run(() -> {
+                var frame = PlaceholderEvalScope.current();
+                org.junit.jupiter.api.Assertions.assertNotNull(frame);
+                PlaceholderEvalScope.run(() -> org.junit.jupiter.api.Assertions.assertSame(frame, PlaceholderEvalScope.current()));
                 for (int i = 0; i < 50; i++) {
                     assertEquals("Bronze", extTpl.render(service, alice, alice));
                     assertEquals("none", nullTpl.render(service, alice, alice));
@@ -223,6 +227,7 @@ final class PlaceholderServiceTest {
                 assertEquals(2, localCalls.get());
             });
 
+            org.junit.jupiter.api.Assertions.assertNull(PlaceholderEvalScope.current());
             // Scope exited -> next frame immediately reflects external plugin changes
             extRank.set("Diamond");
             PlaceholderEvalScope.run(() -> assertEquals("Diamond", extTpl.render(service, alice, alice)));

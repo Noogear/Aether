@@ -49,6 +49,9 @@ final class MessageCatalogTest {
         var staticList1 = catalog.renderList("help");
         var staticList2 = catalog.renderList("help");
         assertSame(staticList1, staticList2);
+        assertSame(catalog.render("help"), catalog.render("help"));
+        assertEquals("[Aether] Line 1 {ctx.tag}\nUser: <user>",
+                PlainTextComponentSerializer.plainText().serialize(catalog.render("help")));
         assertEquals(2, staticList1.size());
         assertEquals("[Aether] Line 1 {ctx.tag}", PlainTextComponentSerializer.plainText().serialize(staticList1.get(0)));
         var dynamicList = catalog.renderList("help", TextTags.of("user", "Alice"));

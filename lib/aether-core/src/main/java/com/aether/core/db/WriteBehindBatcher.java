@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -110,9 +111,14 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
      * Guarantees post-commit visibility before returning.
      */
     public int flushNow() {
+        return flushWhile(() -> true);
+    }
+
+    /** Drains ordered batches until the caller's write has been acknowledged or the queue is empty. */
+    public int flushWhile(BooleanSupplier pending) {
         drainLock.lock();
         try {
-            return drainWhileOwned();
+            return drainWhileOwned(pending);
         } finally {
             drainLock.unlock();
         }
@@ -181,9 +187,9 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
         }
     }
 
-    private int drainWhileOwned() {
+    private int drainWhileOwned(BooleanSupplier pending) {
         int flushed = 0;
-        while (true) {
+        while (pending.getAsBoolean()) {
             if (retained.isEmpty()) {
                 while (retained.size() < maxBatchSize) {
                     T item = queue.poll();
@@ -205,5 +211,6 @@ public final class WriteBehindBatcher<T> implements AutoCloseable {
             pendingCount.addAndGet(-retained.size());
             retained.clear();
         }
+        return flushed;
     }
 }

@@ -63,11 +63,10 @@ public interface GameModeProfile {
     /** Display, access and pricing information for a template pack. Zero uses means unlimited. */
     @ThreadSafe
     record Blueprint(String id, Display display, String permission, Pricing pricing,
-                     List<String> commands, Map<World.Environment, Biome> biomes) {
+                     Map<World.Environment, Biome> biomes) {
         private static final Pattern ID_PATTERN = Pattern.compile("[a-z0-9_-]{1,40}");
 
         public Blueprint {
-            commands = List.copyOf(commands);
             biomes = Map.copyOf(biomes);
             Objects.requireNonNull(display, "display");
             Objects.requireNonNull(permission, "permission");

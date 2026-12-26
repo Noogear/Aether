@@ -9,6 +9,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PlayerSpatialRecordTest {
     @Test
+    void snapshotsPublishOnePoseAndInputVersionAcrossWorldChanges() {
+        UUID world = UUID.randomUUID(), nextWorld = UUID.randomUUID();
+        var record = new PlayerSpatialRecord(UUID.randomUUID(), null, null, world);
+        record.updatePose(world, 1, 2, 3, 90, 15, true);
+        var first = record.readSnapshot();
+        record.updateInput(PlayerPose.INPUT_JUMP, true);
+        var second = record.readSnapshot();
+        assertEquals(0, first.inputFlags());
+        assertEquals(PlayerPose.INPUT_JUMP, second.inputFlags());
+        assertEquals(1, second.jumpSeq());
+        assertTrue(second.poseSeq() > first.poseSeq());
+        record.updatePose(nextWorld, 20, 2, 30, 0, 0, false);
+        var next = record.readSnapshot();
+        assertEquals(nextWorld, next.worldId());
+        assertEquals(20, next.x());
+        assertTrue(next.poseSeq() > second.poseSeq());
+    }
+
+    @Test
     void distanceSquaredAndResolveReflectUpdatedPoseAndSnapshotFallback() {
         UUID worldId = UUID.randomUUID();
         UUID playerId = UUID.randomUUID();

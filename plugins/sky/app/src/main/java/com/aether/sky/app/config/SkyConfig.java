@@ -7,7 +7,7 @@ import com.aether.core.config.YamlSync;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.gameplay.economy.CurrencyId;
-import com.aether.sky.app.AetherSkyPlugin;
+import com.aether.engine.runtime.AetherPlugin;
 
 import java.nio.file.Path;
 import java.util.function.Consumer;
@@ -110,7 +110,7 @@ public record SkyConfig(
             Integrations::new);
 
     public static ConfigHandle<SkyConfig> createHandle(
-            AetherSkyPlugin plugin, ComponentContext context, Consumer<SkyConfig> onCommit
+            AetherPlugin plugin, ComponentContext context, Consumer<SkyConfig> onCommit
     ) {
         Path dataPath = plugin.getDataPath();
         YamlCodec<DatabaseConfig> dbCodec = DatabaseConfig.codec(dataPath, "sky.db", "aether-sky-v3");
@@ -137,6 +137,13 @@ public record SkyConfig(
                 .defaultResource(() -> plugin.getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
                 .interpolator(ConfigInterpolator.ENV)
+                .validateReload((previous, next) -> {
+                    if (!previous.database.equals(next.database) || previous.crossIslandHoppers != next.crossIslandHoppers
+                            || previous.storage.preload != next.storage.preload || previous.storage.hotCacheSize != next.storage.hotCacheSize
+                            || previous.storage.hotCacheMinutes != next.storage.hotCacheMinutes || !previous.currency.equals(next.currency)) {
+                        throw new IllegalArgumentException("Database, cache, currency and cross-island hopper changes require restart");
+                    }
+                })
                 .onCommit(onCommit)
                 .build();
         context.registerReloadable(handle);

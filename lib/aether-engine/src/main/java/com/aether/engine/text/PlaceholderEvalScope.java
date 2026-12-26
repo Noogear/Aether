@@ -23,6 +23,7 @@ public final class PlaceholderEvalScope {
 
     private static final int MAX_ENTRIES = 4_096;
     private static final Object NULL_SENTINEL = new Object();
+    private static final PlaceholderEvalScope UNBOUND = new PlaceholderEvalScope();
     private static final ScopedValue<PlaceholderEvalScope> ACTIVE = ScopedValue.newInstance();
 
     private record EvalKey(
@@ -35,7 +36,6 @@ public final class PlaceholderEvalScope {
             String params
     ) {}
 
-    private boolean hasLast;
     private @Nullable PlaceholderService lastService;
     private long lastEpoch;
     private boolean lastRelational;
@@ -65,7 +65,8 @@ public final class PlaceholderEvalScope {
     public static boolean isActive() { return ACTIVE.isBound(); }
 
     static @Nullable PlaceholderEvalScope current() {
-        return ACTIVE.isBound() ? ACTIVE.get() : null;
+        var frame = ACTIVE.orElse(UNBOUND);
+        return frame == UNBOUND ? null : frame;
     }
 
     @Nullable String resolveSingleToken(
@@ -158,8 +159,7 @@ public final class PlaceholderEvalScope {
             PlaceholderService service, long epoch, boolean relational,
             @Nullable UUID firstId, @Nullable UUID secondId, String namespace, String params
     ) {
-        return hasLast
-                && lastService == service
+        return lastService == service
                 && lastEpoch == epoch
                 && lastRelational == relational
                 && Objects.equals(lastFirstId, firstId)
@@ -181,7 +181,7 @@ public final class PlaceholderEvalScope {
             @Nullable EvalKey key, PlaceholderService service, long epoch, boolean relational,
             @Nullable UUID firstId, @Nullable UUID secondId, String namespace, String params, @Nullable String resolved
     ) {
-        if (!hasLast && cache == null) {
+        if (lastService == null) {
             recordLast(service, epoch, relational, firstId, secondId, namespace, params, resolved);
             return;
         }
@@ -198,9 +198,9 @@ public final class PlaceholderEvalScope {
         if (map == null) {
             map = new HashMap<>(8);
             cache = map;
-            if (hasLast) {
+            if (lastService != null) {
                 EvalKey prev = new EvalKey(
-                        Objects.requireNonNull(lastService), lastEpoch, lastRelational, lastFirstId, lastSecondId,
+                        lastService, lastEpoch, lastRelational, lastFirstId, lastSecondId,
                         Objects.requireNonNull(lastNamespace), Objects.requireNonNull(lastParams)
                 );
                 map.put(prev, lastValue != null ? lastValue : NULL_SENTINEL);
@@ -213,7 +213,6 @@ public final class PlaceholderEvalScope {
             PlaceholderService service, long epoch, boolean relational,
             @Nullable UUID firstId, @Nullable UUID secondId, String namespace, String params, @Nullable String value
     ) {
-        this.hasLast = true;
         this.lastService = service;
         this.lastEpoch = epoch;
         this.lastRelational = relational;

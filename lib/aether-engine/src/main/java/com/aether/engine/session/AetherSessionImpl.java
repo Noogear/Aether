@@ -17,16 +17,19 @@ import java.util.function.UnaryOperator;
 final class AetherSessionImpl implements AetherSession {
 
     private final UUID playerId;
+    private volatile boolean closed;
     private final Consumer<Throwable> errorHandler;
     private volatile @Nullable Connection connection;
     private volatile @Nullable Player bukkitPlayer;
     private volatile @Nullable UUID clientWorldId;
-    private volatile AtomicReferenceArray<@Nullable Object> slots;
+    private static final int PAGE_SIZE = 32;
+    private final AtomicReferenceArray<@Nullable Object> first = new AtomicReferenceArray<>(PAGE_SIZE);
+    private volatile java.util.List<AtomicReferenceArray<@Nullable Object>> extra = java.util.List.of();
 
     AetherSessionImpl(UUID playerId, int initialSlotCapacity, Consumer<Throwable> errorHandler) {
         this.playerId = playerId;
         this.errorHandler = errorHandler;
-        this.slots = new AtomicReferenceArray<>(initialSlotCapacity);
+        if (initialSlotCapacity > PAGE_SIZE) page(initialSlotCapacity - 1);
     }
 
     @Override public UUID playerId() { return playerId; }
@@ -36,16 +39,17 @@ final class AetherSessionImpl implements AetherSession {
     @Override
     @SuppressWarnings("unchecked")
     public <T> @Nullable T get(SessionKey<T> key) {
-        AtomicReferenceArray<@Nullable Object> arr = this.slots;
         int idx = key.slot();
-        return idx < arr.length() ? (T) arr.get(idx) : null;
+        var arr = findPage(idx);
+        return arr == null ? null : (T) arr.get(idx % PAGE_SIZE);
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public <T> T getOrCreate(SessionKey<T> key) {
         int idx = key.slot();
-        AtomicReferenceArray<@Nullable Object> arr = ensureCapacity(idx);
+        var arr = page(idx);
+        idx %= PAGE_SIZE;
         Object existing = arr.get(idx);
         if (existing != null) {
             return (T) existing;
@@ -56,8 +60,8 @@ final class AetherSessionImpl implements AetherSession {
         }
         T created = Objects.requireNonNull(init.apply(this), () -> "SessionKey initializer returned null: " + key.id());
         while (true) {
-            arr = ensureCapacity(idx);
             if (arr.compareAndSet(idx, null, created)) {
+                checkPublished(key, created);
                 return created;
             }
             Object winner = arr.get(idx);
@@ -72,29 +76,32 @@ final class AetherSessionImpl implements AetherSession {
 
     @Override
     public <T> void set(SessionKey<T> key, @Nullable T value) {
-        ensureCapacity(key.slot()).set(key.slot(), value);
+        page(key.slot()).set(key.slot() % PAGE_SIZE, value);
+        checkPublished(key, value);
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public <T> @Nullable T getAndSet(SessionKey<T> key, @Nullable T value) {
         int idx = key.slot();
-        return (T) ensureCapacity(idx).getAndSet(idx, value);
+        T previous = (T) page(idx).getAndSet(idx % PAGE_SIZE, value);
+        if (closed && value != null && remove(key, value)) invokeDetach(key, value);
+        return previous;
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public <T> @Nullable T remove(SessionKey<T> key) {
-        AtomicReferenceArray<@Nullable Object> arr = this.slots;
         int idx = key.slot();
-        return idx < arr.length() ? (T) arr.getAndSet(idx, null) : null;
+        var arr = findPage(idx);
+        return arr == null ? null : (T) arr.getAndSet(idx % PAGE_SIZE, null);
     }
 
     @Override
     public <T> boolean remove(SessionKey<T> key, T expected) {
-        AtomicReferenceArray<@Nullable Object> arr = this.slots;
         int idx = key.slot();
-        return idx < arr.length() && arr.compareAndSet(idx, expected, null);
+        var arr = findPage(idx);
+        return arr != null && arr.compareAndSet(idx % PAGE_SIZE, expected, null);
     }
 
     @Override
@@ -102,11 +109,13 @@ final class AetherSessionImpl implements AetherSession {
     public <T> @Nullable T update(SessionKey<T> key, UnaryOperator<@Nullable T> updater) {
         Objects.requireNonNull(updater, "updater");
         int idx = key.slot();
+        var arr = page(idx);
+        idx %= PAGE_SIZE;
         while (true) {
-            AtomicReferenceArray<@Nullable Object> arr = ensureCapacity(idx);
             T current = (T) arr.get(idx);
             T next = updater.apply(current);
             if (arr.compareAndSet(idx, current, next)) {
+                checkPublished(key, next);
                 return next;
             }
         }
@@ -136,7 +145,14 @@ final class AetherSessionImpl implements AetherSession {
         }
     }
 
+    private <T> void checkPublished(SessionKey<T> key, @Nullable T value) {
+        if (!closed || value == null) return;
+        if (remove(key, value)) invokeDetach(key, value);
+        throw new IllegalStateException("Detached session " + playerId);
+    }
+
     void closeAndDetach(SessionKey<?>[] activeKeys) {
+        closed = true;
         for (SessionKey<?> key : activeKeys) {
             detachSlot(key);
         }
@@ -144,24 +160,26 @@ final class AetherSessionImpl implements AetherSession {
         this.bukkitPlayer = null;
     }
 
-    private AtomicReferenceArray<@Nullable Object> ensureCapacity(int slot) {
-        AtomicReferenceArray<@Nullable Object> arr = this.slots;
-        if (slot < arr.length()) {
-            return arr;
+    private @Nullable AtomicReferenceArray<@Nullable Object> findPage(int slot) {
+        if (slot < PAGE_SIZE) return first;
+        int index = slot / PAGE_SIZE - 1;
+        var snapshot = extra;
+        return index < snapshot.size() ? snapshot.get(index) : null;
+    }
+
+    private AtomicReferenceArray<@Nullable Object> page(int slot) {
+        var existing = findPage(slot);
+        return existing != null ? existing : grow(slot / PAGE_SIZE);
+    }
+
+    // Only the page directory moves. In-flight updates always CAS the original cells.
+    private synchronized AtomicReferenceArray<@Nullable Object> grow(int count) {
+        if (extra.size() < count) {
+            var pages = new java.util.ArrayList<>(extra);
+            while (pages.size() < count) pages.add(new AtomicReferenceArray<>(PAGE_SIZE));
+            extra = java.util.List.copyOf(pages);
         }
-        synchronized (this) {
-            arr = this.slots;
-            if (slot < arr.length()) {
-                return arr;
-            }
-            int nextSize = Math.max(slot + 1, arr.length() * 2);
-            AtomicReferenceArray<@Nullable Object> grown = new AtomicReferenceArray<>(nextSize);
-            for (int i = 0; i < arr.length(); i++) {
-                grown.set(i, arr.get(i));
-            }
-            this.slots = grown;
-            return grown;
-        }
+        return extra.get(count - 1);
     }
 
     @SuppressWarnings("unchecked")

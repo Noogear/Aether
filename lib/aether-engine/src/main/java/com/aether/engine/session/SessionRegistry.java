@@ -85,9 +85,7 @@ public final class SessionRegistry implements AutoCloseable {
     /** Creates or returns a synthetic session (useful for headless tests and simulated actors). */
     public AetherSession attachSynthetic(UUID playerId, @Nullable UUID worldId) {
         Objects.requireNonNull(playerId, "playerId");
-        AetherSessionImpl session = getOrCreateSession(playerId);
-        session.bindChannel(null, null, worldId);
-        return session;
+        return bindSession(playerId, null, null, worldId);
     }
 
     public AetherSession[] onlineSnapshot() {
@@ -124,8 +122,10 @@ public final class SessionRegistry implements AutoCloseable {
         UUID playerId = player.getUniqueId();
         UUID worldId = NativeSessionBridge.worldIdOf(player);
         Connection conn = NativeSessionBridge.connectionOf(player);
-        AetherSessionImpl session = getOrCreateSession(playerId);
-        session.bindChannel(player, conn, worldId);
+        var previous = sessions.get(playerId);
+        Player current = previous == null ? null : previous.bukkitPlayer();
+        if (current != null && current != player) detachPlayer(current);
+        AetherSessionImpl session = bindSession(playerId, player, conn, worldId);
         notifyJoin(session, player);
         return session;
     }
@@ -134,20 +134,35 @@ public final class SessionRegistry implements AutoCloseable {
         Objects.requireNonNull(player, "player");
         UUID playerId = player.getUniqueId();
         UUID newWorldId = Objects.requireNonNull(NativeSessionBridge.worldIdOf(player), "newWorldId");
-        AetherSessionImpl session = getOrCreateSession(playerId);
-        session.bindChannel(player, NativeSessionBridge.connectionOf(player), newWorldId);
+        AetherSessionImpl session = bindSession(playerId, player, NativeSessionBridge.connectionOf(player), newWorldId);
         session.onWorldSwitch(newWorldId, keys.snapshot());
         notifyWorldSwitch(session, player, previousWorldId, newWorldId);
     }
 
     public void detachPlayer(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
-        AetherSessionImpl removed = removeSession(playerId);
-        if (removed == null) {
-            return;
+        detach(playerId, null, null);
+    }
+
+    void detachPlayer(Player player) {
+        detach(player.getUniqueId(), player, null);
+    }
+
+    private void detach(UUID playerId, @Nullable Player player, @Nullable Connection connection) {
+        AetherSessionImpl removed;
+        synchronized (snapshotLock) {
+            removed = sessions.get(playerId);
+            if (removed == null || player != null && removed.bukkitPlayer() != player
+                    || connection != null && removed.connection() != connection) return;
+            sessions.remove(playerId);
+            rebuildSnapshotLocked();
         }
-        removed.closeAndDetach(keys.snapshot());
-        notifyQuit(removed);
+        finish(removed, keys.snapshot());
+    }
+
+    private void finish(AetherSessionImpl session, SessionKey<?>[] activeKeys) {
+        session.closeAndDetach(activeKeys);
+        notifyQuit(session);
     }
 
     public <T> void bindCapability(Class<T> type, T instance) {
@@ -171,42 +186,30 @@ public final class SessionRegistry implements AutoCloseable {
     public void close() {
         HandlerList.unregisterAll(lifecycleListener);
         SessionKey<?>[] activeKeys = keys.snapshot();
-        AetherSessionImpl[] snapshot = onlineSnapshot;
-        sessions.clear();
-        onlineSnapshot = EMPTY_SESSIONS;
-        for (AetherSessionImpl impl : snapshot) {
-            impl.closeAndDetach(activeKeys);
-            notifyQuit(impl);
+        AetherSessionImpl[] snapshot;
+        synchronized (snapshotLock) {
+            snapshot = onlineSnapshot;
+            sessions.clear();
+            onlineSnapshot = EMPTY_SESSIONS;
         }
+        for (AetherSessionImpl impl : snapshot) finish(impl, activeKeys);
         listeners.clear();
         keys.clear();
         capabilities.clear();
     }
 
-    private AetherSessionImpl getOrCreateSession(UUID playerId) {
-        AetherSessionImpl existing = sessions.get(playerId);
-        if (existing != null) {
-            return existing;
-        }
+    private AetherSessionImpl bindSession(UUID id, @Nullable Player player, @Nullable Connection connection, @Nullable UUID world) {
         synchronized (snapshotLock) {
-            existing = sessions.get(playerId);
-            if (existing != null) {
-                return existing;
-            }
-            AetherSessionImpl created = new AetherSessionImpl(playerId, Math.max(16, keys.size() + 4), errorHandler);
-            sessions.put(playerId, created);
-            rebuildSnapshotLocked();
-            return created;
-        }
-    }
-
-    private @Nullable AetherSessionImpl removeSession(UUID playerId) {
-        synchronized (snapshotLock) {
-            AetherSessionImpl removed = sessions.remove(playerId);
-            if (removed != null) {
+            var session = sessions.get(id);
+            if (session == null) {
+                session = new AetherSessionImpl(id, Math.max(16, keys.size() + 4), errorHandler);
+                session.bindChannel(player, connection, world);
+                sessions.put(id, session);
                 rebuildSnapshotLocked();
+            } else {
+                session.bindChannel(player, connection, world);
             }
-            return removed;
+            return session;
         }
     }
 
@@ -245,6 +248,7 @@ public final class SessionRegistry implements AutoCloseable {
     }
 
     private void notifyQuit(AetherSession session) {
+        if (listeners.isEmpty()) return;
         for (SessionListener listener : listeners) {
             try {
                 listener.onQuit(session);
@@ -270,12 +274,12 @@ public final class SessionRegistry implements AutoCloseable {
 
         @Override
         public void bindChannel(UUID playerId, @Nullable Player player, @Nullable Connection conn, @Nullable UUID worldId) {
-            getOrCreateSession(playerId).bindChannel(player, conn, worldId);
+            bindSession(playerId, player, conn, worldId);
         }
 
         @Override
-        public void onChannelInactive(UUID playerId) {
-            detachPlayer(playerId);
+        public void endPlaySession(UUID playerId, @Nullable Connection connection) {
+            detach(playerId, null, connection);
         }
 
         @Override

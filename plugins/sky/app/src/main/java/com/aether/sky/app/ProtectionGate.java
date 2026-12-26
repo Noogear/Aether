@@ -142,7 +142,7 @@ final class ProtectionGate implements Listener {
         var data = (IslandData) entry.hot;
         String denied = checkAllowed(player, data, key, second);
         if (denied == null) {
-            if (mark) sky.journal.mark(entry.id, world, x, z);
+            if (mark) sky.storage().journal().mark(entry.id, world, x, z);
             return true;
         }
         return notify && deny(player, entry.island, denied);
@@ -387,7 +387,7 @@ final class ProtectionGate implements Listener {
         if (!sky.skyWorlds.managed(w)) return true;
         Island island = active(block.getX(), block.getZ());
         if (island == null) return false;
-        sky.journal.mark(island.id(), w, block.getX(), block.getZ());
+        sky.storage().journal().mark(island.id(), w, block.getX(), block.getZ());
         return true;
     }
 }

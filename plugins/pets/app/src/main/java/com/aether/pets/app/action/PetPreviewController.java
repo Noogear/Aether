@@ -123,7 +123,7 @@ public final class PetPreviewController implements AutoCloseable {
             if (playerSession == null || retired) return 0;
             PreviewSlot displaced = playerSession.getAndSet(deps.previewSlot(), session);
             if (displaced != null) displaced.close();
-            if (retired || playerSession.get(deps.previewSlot()) != session) return 0;
+            if (retired || deps.sessions().find(uid) != playerSession || playerSession.get(deps.previewSlot()) != session) return 0;
             if (!session.bind()) return 0;
             published = true;
             return count;
@@ -156,8 +156,10 @@ public final class PetPreviewController implements AutoCloseable {
     public void close() {
         retired = true;
         for (AetherSession playerSession : deps.sessions().onlineSnapshot()) {
-            PreviewSlot removed = playerSession.remove(deps.previewSlot());
-            if (removed != null) removed.close();
+            if (playerSession.get(deps.previewSlot()) instanceof PreviewSession session
+                    && session.controller() == this && playerSession.remove(deps.previewSlot(), session)) {
+                session.close();
+            }
         }
     }
 
@@ -166,9 +168,9 @@ public final class PetPreviewController implements AutoCloseable {
         return s != null ? (PreviewSession) s.get(deps.previewSlot()) : null;
     }
 
-    private boolean removeIfSame(UUID playerId, PreviewSession expected) {
+    private void removeIfSame(UUID playerId, PreviewSession expected) {
         AetherSession s = deps.sessions().find(playerId);
-        return s != null && s.remove(deps.previewSlot(), expected);
+        if (s != null) s.remove(deps.previewSlot(), expected);
     }
 
     private List<String> resolveQueue(EntityType type, String actionOrAll) {
@@ -202,12 +204,12 @@ public final class PetPreviewController implements AutoCloseable {
         private volatile ResourceScope.@Nullable Registration tickReg;
         private volatile @Nullable String currentActionId;
         private int queueIdx = -1;
-        private int ticks;
-        private int currentLimitTicks;
         private boolean manual;
         private int gapTicks;
         private final AtomicBoolean closed = new AtomicBoolean();
         private final Key hudKey = Key.key("aetherpets", "preview/" + UUID.randomUUID());
+
+        private PetPreviewController controller() { return PetPreviewController.this; }
 
         PreviewSession(
                 Anchor anchor, CompiledPetTemplate tpl, @Nullable EntityStatePatch basePatch,
@@ -237,7 +239,7 @@ public final class PetPreviewController implements AutoCloseable {
                 finishOnShard(PetAction.StopReason.DESPAWNED);
                 return;
             }
-            if (machine.isRunning() && currentLimitTicks > 0 && ++ticks >= currentLimitTicks) {
+            if (machine.indefiniteFor(45)) {
                 machine.stop(PetAction.StopReason.COMPLETED);
             }
             if (!manual && !machine.isRunning()) {
@@ -266,7 +268,6 @@ public final class PetPreviewController implements AutoCloseable {
 
         private void startAt(int idx) {
             String actionId = queue.get(idx);
-            ticks = 0;
             start(actionId);
             gapTicks = 12;
             if (queue.size() > 1) {
@@ -285,7 +286,8 @@ public final class PetPreviewController implements AutoCloseable {
         }
 
         private boolean finishOnShard(PetAction.StopReason reason) {
-            if (!removeIfSame(ownerUuid(), this) || !closed.compareAndSet(false, true)) return false;
+            if (!closed.compareAndSet(false, true)) return false;
+            removeIfSame(ownerUuid(), this);
             dispose(reason);
             return true;
         }
@@ -365,15 +367,12 @@ public final class PetPreviewController implements AutoCloseable {
                 var status = start(id);
                 if (status == PetAction.Result.STARTED) {
                     manual = true;
-                    ticks = 0;
                 }
                 return status;
             }, 5, TimeUnit.SECONDS);
         }
 
         private PetAction.Result start(String actionId) {
-            var compiled = deps.actions().catalog().find(actionId);
-            currentLimitTicks = compiled == null ? 0 : (compiled.durationTicks() > 0 ? 0 : 45);
             return deps.actions().start(machine, actionId, definition().appearance().entityType(), -1);
         }
 
@@ -423,5 +422,4 @@ public final class PetPreviewController implements AutoCloseable {
         );
     }
 
-    static boolean limitReached(int ticks) { return ticks >= 45; }
 }

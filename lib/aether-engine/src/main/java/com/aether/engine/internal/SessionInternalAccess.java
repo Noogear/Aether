@@ -16,7 +16,7 @@ public interface SessionInternalAccess {
 
     void bindChannel(UUID playerId, @Nullable Player player, @Nullable Connection connection, @Nullable UUID worldId);
 
-    void onChannelInactive(UUID playerId);
+    void endPlaySession(UUID playerId, @Nullable Connection connection);
 
     @Nullable PlayerPacketObserver packetObserver();
 

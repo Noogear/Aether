@@ -1,4 +1,4 @@
-package com.aether.sky.app.storage;
+package com.aether.sky.app;
 
 import com.aether.sky.api.IslandSpot;
 import org.junit.jupiter.api.Test;

@@ -184,7 +184,7 @@ final class VaultEconomyBridge extends AbstractEconomy {
                 : LedgerTransfer.burn(UUID.randomUUID(), TxChannel.VAULT, "Vault", playerId, account, spec, minor, "vault-withdraw");
         return switch (ledger.executeAtomic(tx)) {
             case TransferResult.Committed ok -> {
-                long after = Objects.requireNonNull(ok.postBalances().get(account),
+                long after = Objects.requireNonNull(ok.postBalances().get(new TransferResult.BalanceKey(account, spec.id())),
                         () -> "Committed transfer " + ok.txId() + " missing post-balance for " + account);
                 yield new EconomyResponse(spec.toMajorDouble(minor), spec.toMajorDouble(after), EconomyResponse.ResponseType.SUCCESS, "");
             }

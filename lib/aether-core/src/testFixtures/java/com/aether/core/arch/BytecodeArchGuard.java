@@ -130,14 +130,13 @@ public final class BytecodeArchGuard {
     }
 
     public void assertNoPackageCycles(String basePackage) {
-        String prefix = basePackage + ".";
         Map<String, Set<String>> edges = new LinkedHashMap<>();
         for (AnalyzedClass cls : classes) {
-            String srcSlice = sliceOf(cls.packageName(), prefix);
+            String srcSlice = sliceOf(cls.packageName(), basePackage);
             if (srcSlice == null) continue;
             Set<String> targets = edges.computeIfAbsent(srcSlice, ignored -> new HashSet<>());
             for (String ref : cls.referencedClasses()) {
-                String dstSlice = sliceOf(packageOf(ref), prefix);
+                String dstSlice = sliceOf(packageOf(ref), basePackage);
                 if (dstSlice != null && !dstSlice.equals(srcSlice)) {
                     targets.add(dstSlice);
                 }
@@ -344,7 +343,8 @@ public final class BytecodeArchGuard {
             }
         }
 
-        Set<String> publicApiTypes = isPublic ? collectPublicApiTypes(model, superName) : Set.of();
+        Set<String> publicApiTypes = isPublic ? collectTypes(model, superName, true) : Set.of();
+        refs.addAll(collectTypes(model, superName, false));
 
         Set<String> anns = new HashSet<>();
         for (var attr : model.attributes()) {
@@ -370,7 +370,7 @@ public final class BytecodeArchGuard {
         );
     }
 
-    private static Set<String> collectPublicApiTypes(ClassModel model, String superName) {
+    private static Set<String> collectTypes(ClassModel model, String superName, boolean publicOnly) {
         Set<String> exposed = new HashSet<>();
         if (!superName.isEmpty()) exposed.add(superName);
         for (ClassEntry iface : model.interfaces()) {
@@ -380,12 +380,12 @@ public final class BytecodeArchGuard {
             collectPublicAttrTypes(attr, exposed);
         }
         for (FieldModel field : model.fields()) {
-            if (!isExternallyVisible(field.flags())) continue;
+            if (publicOnly && !isExternallyVisible(field.flags())) continue;
             addClassDesc(field.fieldTypeSymbol(), exposed);
             for (var attr : field.attributes()) collectPublicAttrTypes(attr, exposed);
         }
         for (MethodModel method : model.methods()) {
-            if (!isExternallyVisible(method.flags())) continue;
+            if (publicOnly && !isExternallyVisible(method.flags())) continue;
             MethodTypeDesc desc = method.methodTypeSymbol();
             addClassDesc(desc.returnType(), exposed);
             for (int i = 0; i < desc.parameterCount(); i++) addClassDesc(desc.parameterType(i), exposed);
@@ -510,10 +510,7 @@ public final class BytecodeArchGuard {
         return idx > 0 ? className.substring(0, idx) : "";
     }
 
-    private static String sliceOf(String pkg, String basePrefix) {
-        if (!pkg.startsWith(basePrefix)) return null;
-        String rest = pkg.substring(basePrefix.length());
-        int dot = rest.indexOf('.');
-        return dot >= 0 ? rest.substring(0, dot) : rest;
+    private static String sliceOf(String pkg, String base) {
+        return pkg.equals(base) || pkg.startsWith(base + ".") ? pkg : null;
     }
 }

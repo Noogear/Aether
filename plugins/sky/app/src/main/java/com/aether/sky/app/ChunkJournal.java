@@ -6,10 +6,10 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.sky.api.Island;
-import com.aether.sky.app.storage.IslandBinary;
 import com.aether.sky.app.storage.SkySchema;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.bukkit.World;
 import org.jspecify.annotations.Nullable;
@@ -59,7 +59,8 @@ final class ChunkJournal {
         }
     }
 
-    private static final class FastDirty {
+    static final class FastDirty {
+        private final Int2ObjectOpenHashMap<LongOpenHashSet> queued = new Int2ObjectOpenHashMap<>(2);
         private volatile LongOpenHashSet[] blockSets;
         private volatile LongOpenHashSet[] biomeSets;
 
@@ -76,17 +77,31 @@ final class ChunkJournal {
             return set != null && set.contains(key);
         }
 
-        synchronized boolean add(int worldIdx, long key, boolean biome) {
+        synchronized void enqueue(int worldIdx, long key, Runnable submit) {
+            if (contains(worldIdx, key, false)) return;
+            var pending = queued.computeIfAbsent(worldIdx, (int ignored) -> new LongOpenHashSet());
+            if (pending.contains(key)) return;
+            submit.run();
+            pending.add(key);
+        }
+
+        synchronized void confirm(int worldIdx, LongOpenHashSet keys, boolean biome) {
+            if (!biome) {
+                var pending = queued.get(worldIdx);
+                if (pending != null) {
+                    pending.removeAll(keys);
+                    if (pending.isEmpty()) queued.remove(worldIdx);
+                }
+            }
             LongOpenHashSet[] arr = biome ? biomeSets : blockSets;
-            LongOpenHashSet cur = worldIdx < arr.length ? arr[worldIdx] : null;
-            if (cur != null && cur.contains(key)) return false;
-            LongOpenHashSet next = cur == null ? new LongOpenHashSet(8) : cur.clone();
-            next.add(key);
-            LongOpenHashSet[] updated = worldIdx < arr.length ? arr.clone() : java.util.Arrays.copyOf(arr, worldIdx + 1);
+            var cur = worldIdx < arr.length ? arr[worldIdx] : null;
+            if (cur != null && cur.containsAll(keys)) return;
+            var next = cur == null ? keys.clone() : cur.clone();
+            if (cur != null) next.addAll(keys);
+            var updated = java.util.Arrays.copyOf(arr, Math.max(arr.length, worldIdx + 1));
             updated[worldIdx] = next;
             if (biome) biomeSets = updated;
             else blockSets = updated;
-            return true;
         }
     }
 
@@ -100,9 +115,9 @@ final class ChunkJournal {
     private final Cache<UUID, FastDirty> knownDirty;
     private CompletableFuture<Void> draining = CompletableFuture.completedFuture(null);
 
-    ChunkJournal(SkyRuntime sky) {
+    ChunkJournal(SkyRuntime sky, SkySchema schema) {
         this.sky = sky;
-        t = sky.tables;
+        t = schema;
         edits = sky.plugin.get(WorldEditEngine.class);
         long max = Math.max(4096L, sky.config.storage().hotCacheSize() * 2L);
         knownDirty = Caffeine.newBuilder().maximumSize(max).build();
@@ -121,8 +136,7 @@ final class ChunkJournal {
         FastDirty seen = knownDirty.getIfPresent(id);
         if (seen != null && seen.contains(worldIdx, key, false)) return;
         if (seen == null) seen = knownDirty.get(id, ignored -> new FastDirty(sky.skyWorlds.worldCount()));
-        if (!seen.add(worldIdx, key, false)) return;
-        batcher.enqueue(new Entry(id, world.getName(), key, false));
+        seen.enqueue(worldIdx, key, () -> batcher.enqueue(new Entry(id, world.getName(), key, false)));
     }
 
     CompletableFuture<Void> record(UUID island, World world, long[] keys, boolean biomes) {
@@ -132,10 +146,12 @@ final class ChunkJournal {
         FastDirty seen = knownDirty.get(island, ignored -> new FastDirty(sky.skyWorlds.worldCount()));
         Dirty delta = new Dirty();
         for (long key : keys) {
-            if (seen.add(worldIdx, key, biomes)) delta.add(worldName, key, biomes);
+            if (!seen.contains(worldIdx, key, biomes)) delta.add(worldName, key, biomes);
         }
         if (delta.blocks.isEmpty() && delta.biomes.isEmpty()) return CompletableFuture.completedFuture(null);
-        return t.db.writeVoidAsync(s -> appendSync(s, island, delta));
+        return t.db.writeVoidAsync(s -> {
+            if (!appendSync(s, island, delta)) throw new IllegalStateException("Missing island " + island);
+        }).thenRun(() -> seedFastDirty(island, delta));
     }
 
     void evict(UUID island) {
@@ -160,36 +176,34 @@ final class ChunkJournal {
             grouped.computeIfAbsent(e.island, ignored -> new Dirty()).add(e.world, e.key, e.biome);
         }
         if (grouped.isEmpty()) return;
-        t.db.writeTransactionVoid(s -> {
-            for (var item : grouped.entrySet()) {
-                appendSync(s, item.getKey(), item.getValue());
-            }
-        });
+        t.db.writeTransactionVoid(s -> grouped.entrySet().removeIf(item ->
+                !appendSync(s, item.getKey(), item.getValue())));
+        grouped.forEach(this::seedFastDirty);
     }
 
-    private void appendSync(SqlSession s, UUID island, Dirty changes) {
+    private boolean appendSync(SqlSession s, UUID island, Dirty changes) {
         Dirty previous = read(s, island, true);
         if (previous == null) {
             knownDirty.invalidate(island);
-            return;
+            return false;
         }
-        seedFastDirty(island, previous);
-        if (!previous.merge(changes)) return;
+        if (!previous.merge(changes)) return true;
         s.update("UPDATE " + t.islands + " SET dirty_chunks_blob=?,dirty_biomes=? WHERE id=?",
                 p -> p.setBytes(1, IslandBinary.chunks(previous.blocks))
                         .setBytes(2, IslandBinary.chunks(previous.biomes))
                         .setString(3, island.toString()));
+        return true;
     }
 
     private void seedFastDirty(UUID island, Dirty dirty) {
         FastDirty seen = knownDirty.get(island, ignored -> new FastDirty(sky.skyWorlds.worldCount()));
         for (var e : dirty.blocks.entrySet()) {
             int idx = indexByName(e.getKey());
-            if (idx >= 0) e.getValue().forEach((long k) -> seen.add(idx, k, false));
+            if (idx >= 0) seen.confirm(idx, e.getValue(), false);
         }
         for (var e : dirty.biomes.entrySet()) {
             int idx = indexByName(e.getKey());
-            if (idx >= 0) e.getValue().forEach((long k) -> seen.add(idx, k, true));
+            if (idx >= 0) seen.confirm(idx, e.getValue(), true);
         }
     }
 

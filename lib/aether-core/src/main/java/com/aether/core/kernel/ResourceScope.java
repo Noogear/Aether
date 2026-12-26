@@ -82,9 +82,17 @@ public final class ResourceScope implements AutoCloseable {
             snapshot = new ArrayList<>(handles);
             handles.clear();
         }
-        for (int i = snapshot.size() - 1; i >= 0; i--) {
-            snapshot.get(i).closeFromScope();
+        Throwable first = null;
+        for (var handle : snapshot.reversed()) {
+            try {
+                handle.closeFromScope();
+            } catch (RuntimeException | Error failure) {
+                if (first == null) first = failure;
+                else if (failure != first) first.addSuppressed(failure);
+            }
         }
+        if (first instanceof Error fatal) throw fatal;
+        if (first instanceof RuntimeException failure) throw failure;
     }
 
     private synchronized void detach(Handle handle) {

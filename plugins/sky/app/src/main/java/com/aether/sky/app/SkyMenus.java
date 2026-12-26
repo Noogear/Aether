@@ -199,7 +199,7 @@ final class SkyMenus implements SkyViews {
     private void populateStateArgs(Player p, String name, Map<String, String> args) {
         int invites = sky.team.inbox(p.getUniqueId()).size();
         args.put("invite_count", String.valueOf(invites));
-        var prefs = sky.players.current(p).prefs();
+        var prefs = sky.storage().players().current(p).prefs();
         args.put("flight_state", sky.text(p, prefs.flight() ? "yes" : "no"));
         args.put("is_flight_on", String.valueOf(prefs.flight()));
         args.put("border_state", sky.text(p, "actions." + prefs.border()));

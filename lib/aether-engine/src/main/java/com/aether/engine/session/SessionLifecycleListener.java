@@ -31,6 +31,6 @@ final class SessionLifecycleListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
-        registry.detachPlayer(event.getPlayer().getUniqueId());
+        registry.detachPlayer(event.getPlayer());
     }
 }

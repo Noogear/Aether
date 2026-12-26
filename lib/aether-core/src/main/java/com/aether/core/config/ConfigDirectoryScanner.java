@@ -1,5 +1,6 @@
 package com.aether.core.config;
 
+import com.aether.core.exec.BackgroundIoExecutor;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -17,7 +18,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -94,24 +95,16 @@ final class ConfigDirectoryScanner {
         }
         AtomicInteger cursor = new AtomicInteger();
         AtomicReference<@Nullable Throwable> failure = new AtomicReference<>();
-        CountDownLatch latch = new CountDownLatch(workers - 1);
-        Runnable workerLoop = () -> drainWorkLoop(count, cursor, task, output, failure);
-        for (int w = 1; w < workers; w++) {
-            Runnable wrapped = () -> {
-                try {
-                    workerLoop.run();
-                } finally {
-                    latch.countDown();
-                }
-            };
-            try { executor.execute(wrapped); } catch (Throwable rejected) {
-                latch.countDown();
-                failure.compareAndSet(null, rejected);
-                if (rejected instanceof Error err) throw err;
-            }
+        var tasks = BackgroundIoExecutor.cooperativeBatch(executor, workers, ignored -> {
+            drainWorkLoop(count, cursor, task, output, failure);
+            return null;
+        });
+        try {
+            CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
+        } catch (java.util.concurrent.CompletionException ex) {
+            if (ex.getCause() instanceof Error fatal) throw fatal;
+            throw ex;
         }
-        workerLoop.run();
-        awaitUninterruptibly(latch);
         rethrowIfPresent(failure.get());
     }
 
@@ -192,19 +185,6 @@ final class ConfigDirectoryScanner {
 
     private static String stripYamlExtension(String relPath) {
         return relPath.substring(0, relPath.lastIndexOf('.'));
-    }
-
-    private static void awaitUninterruptibly(CountDownLatch latch) {
-        boolean interrupted = false;
-        while (true) {
-            try {
-                latch.await();
-                break;
-            } catch (InterruptedException ex) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private static void rethrowIfPresent(@Nullable Throwable t) {

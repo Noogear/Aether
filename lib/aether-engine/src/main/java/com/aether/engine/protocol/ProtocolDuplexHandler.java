@@ -160,14 +160,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        UUID playerId = resolvePlayerId();
-        if (playerId != null) {
-            PlayerPacketObserver obs = sessions.packetObserver();
-            if (obs != null) {
-                obs.onPlayerDisconnected(playerId);
-            }
-            sessions.onChannelInactive(playerId);
-        }
+        endPlaySession();
         super.channelInactive(ctx);
     }
 
@@ -290,7 +283,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             }
             case PacketTags.OUT_RESPAWN -> observeWorldReset(obs, ((ClientboundRespawnPacket) msg).commonPlayerSpawnInfo());
             case PacketTags.OUT_LOGIN -> observeWorldReset(obs, ((ClientboundLoginPacket) msg).commonPlayerSpawnInfo());
-            case PacketTags.OUT_CONFIG -> observeConfigurationReset(obs);
+            case PacketTags.OUT_CONFIG -> endPlaySession();
             case PacketTags.OUT_ATTRS -> {
                 if (obs != null) observeAttributes(obs, (ClientboundUpdateAttributesPacket) msg);
             }
@@ -325,13 +318,13 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         }
     }
 
-    private void observeConfigurationReset(@Nullable PlayerPacketObserver obs) {
-        this.lastWorldId = null;
-        pose.reset();
+    private void endPlaySession() {
         UUID playerId = resolvePlayerId();
-        if (obs != null && playerId != null) {
-            obs.onPlayerDisconnected(playerId);
-        }
+        lastWorldId = null;
+        cachedPlayer = null;
+        cachedPlayerId = null;
+        pose.reset();
+        if (playerId != null) sessions.endPlaySession(playerId, connection);
     }
 
     private void observeAttributes(PlayerPacketObserver obs, ClientboundUpdateAttributesPacket packet) {

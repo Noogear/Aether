@@ -151,12 +151,6 @@ public final class ProtocolPipeline implements AutoCloseable {
             removeHandlerFromChannel(channel);
         }
         installedChannels.clear();
-        for (AetherSession session : sessions.onlineSnapshot()) {
-            Connection conn = sessionInternal.connectionOf(session.playerId());
-            if (conn != null) {
-                removeHandler(conn);
-            }
-        }
         routes.clear();
         externalMounts.clear();
     }
@@ -181,20 +175,8 @@ public final class ProtocolPipeline implements AutoCloseable {
         ServerPlayer sp = ((CraftPlayer) player).getHandle();
         Connection conn = sp.connection.connection;
         UUID worldId = sp.level().uuid;
-        sessionInternal.bindChannel(playerId, player, conn, worldId);
         ensureHandlerInstalled(conn, playerId, player, worldId,
                 sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot(), sp.onGround());
-    }
-
-    private void detachPlayer(UUID playerId) {
-        Connection conn = sessionInternal.connectionOf(playerId);
-        if (conn != null) {
-            removeHandler(conn);
-        }
-        PlayerPacketObserver obs = sessionInternal.packetObserver();
-        if (obs != null) {
-            obs.onPlayerDisconnected(playerId);
-        }
     }
 
     private void onInitChannel(Channel channel) {
@@ -244,13 +226,6 @@ public final class ProtocolPipeline implements AutoCloseable {
         });
     }
 
-    private static void removeHandler(Connection conn) {
-        Channel channel = conn.channel;
-        if (channel != null) {
-            removeHandlerFromChannel(channel);
-        }
-    }
-
     private static void removeHandlerFromChannel(Channel channel) {
         if (!channel.isActive()) {
             return;
@@ -276,7 +251,9 @@ public final class ProtocolPipeline implements AutoCloseable {
 
         @Override
         public void onQuit(AetherSession session) {
-            detachPlayer(session.playerId());
+            // A play session may end while its channel stays connected for configuration.
+            PlayerPacketObserver obs = sessionInternal.packetObserver();
+            if (obs != null) obs.onPlayerDisconnected(session.playerId());
         }
     }
 }

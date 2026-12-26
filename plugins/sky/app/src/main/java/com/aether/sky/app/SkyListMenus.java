@@ -68,10 +68,6 @@ final class SkyListMenus {
         return entries;
     }
 
-    List<Entry> candidates(Player p, String search, String branch) {
-        return candidatesPaged(p, search, branch, 0, Integer.MAX_VALUE).entries();
-    }
-
     ViewDataSource.PageResult candidatesPaged(Player p, String search, String branch, int offset, int limit) {
         var visible = sky.plugin.get(PlayerVisibilityService.class);
         var filter = QueryFilterState.EMPTY.withQuery(search);
@@ -83,18 +79,11 @@ final class SkyListMenus {
             if (!eligibleCandidate(p, ownData, target.getUniqueId(), branch)) continue;
             filtered.add(target);
         }
-        int total = filtered.size();
-        int start = Math.clamp(offset, 0, total);
-        int end = limit <= 0 ? total : Math.min(total, start + limit);
-        var entries = new ArrayList<Entry>(end - start);
-        for (int i = start; i < end; i++) {
-            Player target = filtered.get(i);
-            entries.add(head(target.getUniqueId(), sky.text(p, "actions." + branch), click -> {
-                if ("coop".equals(branch)) menus.open(p, "coop", Map.of("target", target.getName()));
-                else sky.commands.run(p, branch, target.getName());
-            }));
-        }
-        return new ViewDataSource.PageResult(entries, total, total);
+        return ViewDataSource.mapPage(filtered, offset, limit, target ->
+                head(target.getUniqueId(), sky.text(p, "actions." + branch), click -> {
+                    if ("coop".equals(branch)) menus.open(p, "coop", Map.of("target", target.getName()));
+                    else sky.commands.run(p, branch, target.getName());
+                }));
     }
 
     private boolean eligibleCandidate(Player viewer, @Nullable IslandData ownData, UUID target, String branch) {
@@ -123,23 +112,19 @@ final class SkyListMenus {
 
     void pick(Player p, String branch, IslandData data) {
         if (PICK_TARGET_BRANCHES.contains(branch)) {
-            Set<UUID> ids = "uncoop".equals(branch) ? data.coops.keySet()
-                    : "unban".equals(branch) ? data.bans : data.members.keySet();
+            UUID islandId = data.id;
             menus.liveSlicedList(p, sky.text(p, "actions." + branch), (ctx, offset, limit) -> {
+                var latest = sky.repo.cached(islandId);
+                if (latest == null) return ViewDataSource.PageResult.EMPTY;
+                Set<UUID> ids = "uncoop".equals(branch) ? latest.coops.keySet()
+                        : "unban".equals(branch) ? latest.bans : latest.members.keySet();
                 List<UUID> filtered = new ArrayList<>(ids.size());
                 for (UUID id : ids) {
-                    if (!id.equals(p.getUniqueId()) && !id.equals(data.owner)) filtered.add(id);
+                    if (!id.equals(p.getUniqueId()) && !id.equals(latest.owner)) filtered.add(id);
                 }
-                int total = filtered.size();
-                int start = Math.clamp(offset, 0, total);
-                int end = limit <= 0 ? total : Math.min(total, start + limit);
-                List<Entry> page = new ArrayList<>(end - start);
-                for (int i = start; i < end; i++) {
-                    UUID id = filtered.get(i);
-                    page.add(head(id, sky.text(p, "actions." + branch), click -> sky.commands.run(p, branch, id.toString())));
-                }
-                return new ViewDataSource.PageResult(page, total, total);
-            }, data.id);
+                return ViewDataSource.mapPage(filtered, offset, limit, id ->
+                        head(id, sky.text(p, "actions." + branch), click -> sky.commands.run(p, branch, id.toString())));
+            }, islandId);
         } else {
             menus.liveSlicedList(p, sky.text(p, "actions." + branch),
                     (ctx, offset, limit) -> candidatesPaged(p, "", branch, offset, limit), data.id);
@@ -185,15 +170,7 @@ final class SkyListMenus {
     private ViewDataSource.PageResult buildPeoplePaged(Player p, UUID islandId, String tab, int offset, int limit) {
         var data = sky.repo.cached(islandId);
         if (data == null) return ViewDataSource.PageResult.EMPTY;
-        List<UUID> ids = collectPeopleIds(data, tab);
-        int total = ids.size();
-        int start = Math.clamp(offset, 0, total);
-        int end = limit <= 0 ? total : Math.min(total, start + limit);
-        var entries = new ArrayList<Entry>(end - start);
-        for (int i = start; i < end; i++) {
-            entries.add(buildPersonEntry(p, data, ids.get(i), tab));
-        }
-        return new ViewDataSource.PageResult(entries, total, total);
+        return ViewDataSource.mapPage(collectPeopleIds(data, tab), offset, limit, id -> buildPersonEntry(p, data, id, tab));
     }
 
     private List<UUID> collectPeopleIds(IslandData data, String tab) {
@@ -260,29 +237,31 @@ final class SkyListMenus {
 
     void snapshots(Player p) {
         var island = sky.commands.island(p);
-        boolean owner = island.owner().equals(p.getUniqueId());
-        boolean restore = owner && p.hasPermission("aethersky.rollback");
-        boolean capture = owner && p.hasPermission("aethersky.snapshot");
         menus.liveAsyncList(p, sky.text(p, "menus.snapshots"),
-                ViewDataSource.async((ctx, offset, limit) -> sky.snapshots.listMeta(island.id()).thenApply(metas -> {
-                    List<Entry> entries = new ArrayList<>();
-                    if (capture) {
-                        entries.add(Entry.extension(SkyMenus.icon(Material.CLOCK, sky.text(p, "menus.capture"), sky.text(p, "menus.all")),
-                                c -> sky.commands.run(p, "snapshot", "")));
-                    }
-                    for (IslandSnapshots.SnapshotMeta meta : metas) {
-                        String time = LOCAL_TS.format(Instant.ofEpochMilli(meta.createdMillis()));
-                        String chunks = sky.text(p, "menus.snapshot-chunks", meta.chunkCount());
-                        var icon = ItemFactory.of(Material.RECOVERY_COMPASS)
-                                .name(Component.text(time, NamedTextColor.AQUA))
-                                .lore(Component.text(chunks, NamedTextColor.GRAY),
-                                        Component.text(sky.text(p, restore ? "menus.restore" : "menus.readonly"), NamedTextColor.GOLD))
-                                .build();
-                        entries.add(Entry.extension(icon, c -> {
-                            if (restore) sky.commands.run(p, "rollback", meta.id());
-                        }));
-                    }
-                    return ViewDataSource.slice(entries, entries.size(), offset, limit);
-                })), island.id());
+                ViewDataSource.async((ctx, offset, limit) -> sky.snapshots.listMeta(island.id()).thenCompose(metas ->
+                        sky.plugin.scheduler().supplyOnEntity(p, () -> {
+                            Island current = sky.island(island.id());
+                            if (current == null) return ViewDataSource.PageResult.EMPTY;
+                            boolean owner = current.owner().equals(p.getUniqueId());
+                            boolean restore = owner && p.hasPermission("aethersky.rollback");
+                            boolean capture = owner && p.hasPermission("aethersky.snapshot");
+                            return ViewDataSource.mapPage(metas, offset, limit, capture ? () ->
+                                    Entry.extension(SkyMenus.icon(Material.CLOCK, sky.text(p, "menus.capture"), sky.text(p, "menus.all")),
+                                            c -> sky.commands.run(p, "snapshot", "")) : null,
+                                    meta -> snapshotEntry(p, meta, restore));
+                        }))), island.id());
+    }
+
+    private Entry snapshotEntry(Player p, IslandSnapshots.SnapshotMeta meta, boolean restore) {
+        String time = LOCAL_TS.format(Instant.ofEpochMilli(meta.createdMillis()));
+        String chunks = sky.text(p, "menus.snapshot-chunks", meta.chunkCount());
+        var icon = ItemFactory.of(Material.RECOVERY_COMPASS)
+                .name(Component.text(time, NamedTextColor.AQUA))
+                .lore(Component.text(chunks, NamedTextColor.GRAY),
+                        Component.text(sky.text(p, restore ? "menus.restore" : "menus.readonly"), NamedTextColor.GOLD))
+                .build();
+        return Entry.extension(icon, c -> {
+            if (restore) sky.commands.run(p, "rollback", meta.id());
+        });
     }
 }

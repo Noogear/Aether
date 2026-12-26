@@ -18,7 +18,7 @@ import com.aether.sky.api.GameModeProfile.Blueprint;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
-import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -68,9 +68,9 @@ final class SkyBlueprints implements Listener {
     private final SessionRegistry sessions;
     private final Path folder;
     private final BackgroundIoExecutor disk;
-    private final Map<String, Path> custom = new ConcurrentHashMap<>();
-    private final Cache<String, ChunkTemplate> cache = Caffeine.newBuilder()
-            .maximumSize(32).expireAfterAccess(Duration.ofMinutes(30)).build();
+    private volatile Map<String, Path> custom = new ConcurrentHashMap<>();
+    private final AsyncCache<String, ChunkTemplate> cache = Caffeine.newBuilder()
+            .maximumSize(32).expireAfterAccess(Duration.ofMinutes(30)).buildAsync();
     private SessionKey<BlueprintSessionState> stateKey;
 
     SkyBlueprints(SkyRuntime sky) {
@@ -97,9 +97,8 @@ final class SkyBlueprints implements Listener {
                                 if (!reserved(id)) found.put(id, path);
                             });
                 }
-                custom.clear();
-                custom.putAll(found);
-                cache.invalidateAll();
+                custom = new ConcurrentHashMap<>(found);
+                cache.synchronous().invalidateAll();
             } catch (IOException ex) {
                 throw new UncheckedIOException(ex);
             }
@@ -120,7 +119,7 @@ final class SkyBlueprints implements Listener {
         List<Blueprint> list = new ArrayList<>(sky.mode().blueprints());
         custom.keySet().stream().sorted().forEach(id ->
                 list.add(new Blueprint(id, new GameModeProfile.Display(id, "custom", "GRASS_BLOCK"),
-                        "", new GameModeProfile.Pricing(0, null, 0), List.of(), Map.of())));
+                        "", new GameModeProfile.Pricing(0, null, 0), Map.of())));
         return list;
     }
 
@@ -130,7 +129,7 @@ final class SkyBlueprints implements Listener {
     }
 
     void check(Player player, Blueprint blueprint, boolean reset) {
-        var progress = sky.players.current(player).progress();
+        var progress = sky.storage().players().current(player).progress();
         if (!blueprint.permission().isEmpty() && !player.hasPermission(blueprint.permission())) throw new SkyProblem("errors.unlock");
         if (blueprint.maxUses() > 0 && progress.used(blueprint.id()) >= blueprint.maxUses()) throw new SkyProblem("errors.uses");
         long remaining = (reset ? progress.resetUntil() : progress.createUntil()) - System.currentTimeMillis();
@@ -143,12 +142,7 @@ final class SkyBlueprints implements Listener {
         if (env != World.Environment.NORMAL) {
             return sky.mode().template(sky.mode().blueprints().getFirst().id(), env);
         }
-        ChunkTemplate cached = cache.getIfPresent(id);
-        if (cached != null) return CompletableFuture.completedFuture(cached);
-        return ChunkTemplate.loadFromFileAsync(path, disk).thenApply(tpl -> {
-            cache.put(id, tpl);
-            return tpl;
-        });
+        return cache.get(id, (key, ignored) -> ChunkTemplate.loadFromFileAsync(path, disk)).copy();
     }
 
     CompletableFuture<Void> paste(IslandData data, World world) {
@@ -157,7 +151,7 @@ final class SkyBlueprints implements Listener {
         var dim = Objects.requireNonNull(sky.dimension(world), () -> "Unbound world " + world.getName());
         return template(data.blueprint, dim.environment())
                 .thenApplyAsync(t -> prepare(data.area, world, t), disk)
-                .thenCompose(batch -> sky.journal.record(data.id, world, batch.chunkKeys(), false)
+                .thenCompose(batch -> sky.storage().journal().record(data.id, world, batch.chunkKeys(), false)
                         .thenCompose(v -> edits.applyBatch(world, batch, WorldEditEngine.PasteOptions.ISLAND_PASTE))
                         .thenCompose(result -> {
                             if (result.chunksTouched() != batch.chunkCount()) throw new SkyProblem("errors.paste");
@@ -312,7 +306,7 @@ final class SkyBlueprints implements Listener {
             ChunkTemplate built = builder.build();
             return built.saveToFileAsync(file, disk).thenRun(() -> {
                 custom.put(id, file);
-                cache.put(id, built);
+                cache.put(id, CompletableFuture.completedFuture(built));
             });
         }).thenRun(() -> player.sendMessage(sky.text(player, "saved", id)))
                 .exceptionally(ex -> sky.commands.failure(player, ex));
@@ -345,7 +339,7 @@ final class SkyBlueprints implements Listener {
         sky.plugin.get(ChunkTemplateImporters.class).load(folder.resolve(name))
                 .thenCompose(t -> t.saveToFileAsync(output, disk).thenRun(() -> {
                     custom.put(id, output);
-                    cache.put(id, t);
+                    cache.put(id, CompletableFuture.completedFuture(t));
                 }))
                 .thenRun(() -> player.sendMessage(sky.text(player, "imported", id)))
                 .exceptionally(ex -> sky.commands.failure(player, ex));

@@ -3,14 +3,16 @@ package com.aether.core.db;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 import java.util.function.Consumer;
 
 /**
@@ -23,111 +25,123 @@ import java.util.function.Consumer;
  */
 @ThreadSafe
 public final class SharedDatabaseRegistry {
-    private static final Logger LOG = LoggerFactory.getLogger(SharedDatabaseRegistry.class);
 
     /** Scoped handle granting extensions access to a domain database pool and table ordering. */
     public interface Handle {
         DatabasePool pool();
 
+        /** Registers restorable domain data and its startup loader. */
         Registration registerTable(String tableName, List<String> dependsOn, SqlSession.SqlVoidWork loader);
 
+        /** Resolves the physical name without enrolling the table in a domain restore. */
         String table(String logicalName);
     }
 
     private static final class DomainState {
         @Nullable Handle handle;
-        final Set<Consumer<Handle>> listeners = new HashSet<>();
+        final Set<Function<Handle, CompletableFuture<Void>>> listeners = new HashSet<>();
+        final List<CompletableFuture<Void>> pending = new ArrayList<>();
+        boolean sealed;
 
-        boolean isEmpty() {
-            return handle == null && listeners.isEmpty();
+        CompletableFuture<Void> reserve() {
+            if (sealed) throw new IllegalStateException("Database initialization already sealed");
+            var ticket = new CompletableFuture<Void>();
+            pending.add(ticket);
+            return ticket;
         }
     }
 
-    private final ConcurrentHashMap<String, DomainState> domains = new ConcurrentHashMap<>();
+    private record Attachment(Function<Handle, CompletableFuture<Void>> listener, CompletableFuture<Void> ticket) {
+        void start(Handle handle) {
+            try {
+                listener.apply(handle).whenComplete((v, ex) -> {
+                    if (ex == null) ticket.complete(null);
+                    else ticket.completeExceptionally(ex);
+                });
+            } catch (RuntimeException ex) {
+                ticket.completeExceptionally(ex);
+            }
+        }
+    }
+
+    private final Map<String, DomainState> domains = new HashMap<>();
 
     public Registration publish(String domain, Handle handle) {
         Objects.requireNonNull(domain, "domain");
         Objects.requireNonNull(handle, "handle");
-        List<Consumer<Handle>> snapshot;
-        DomainState state = domains.compute(domain, (k, existing) -> {
-            DomainState s = existing != null ? existing : new DomainState();
-            synchronized (s) {
-                if (s.handle != null) {
-                    throw new IllegalStateException("Database domain already published: " + domain);
-                }
-                s.handle = handle;
+        var calls = new ArrayList<Attachment>();
+        synchronized (domains) {
+            var state = domains.computeIfAbsent(domain, ignored -> new DomainState());
+            if (state.handle != null) throw new IllegalStateException("Database domain already published: " + domain);
+            state.handle = handle;
+            state.sealed = false;
+            for (var listener : state.listeners) calls.add(new Attachment(listener, state.reserve()));
+        }
+        calls.forEach(call -> call.start(handle));
+        return () -> {
+            List<CompletableFuture<Void>> pending;
+            synchronized (domains) {
+                var state = domains.get(domain);
+                if (state == null || state.handle != handle) return;
+                state.handle = null;
+                pending = List.copyOf(state.pending);
+                state.pending.clear();
+                if (state.listeners.isEmpty()) domains.remove(domain);
             }
-            return s;
-        });
-        synchronized (state) {
-            snapshot = List.copyOf(state.listeners);
-        }
-        for (Consumer<Handle> listener : snapshot) {
-            invokeSafe(domain, listener, handle);
-        }
-        return () -> unpublish(domain, state, handle);
+            for (var ticket : pending) ticket.cancel(false);
+        };
     }
 
-    /** Registers a persistent listener invoked immediately if already published, and on future re-publishes. */
+    /** Closes registration for this publication and awaits every reserved migration. */
+    public CompletableFuture<Void> initialized(String domain) {
+        synchronized (domains) {
+            var state = domains.get(domain);
+            if (state == null || state.handle == null) throw new IllegalStateException("Unpublished domain " + domain);
+            state.sealed = true;
+            return CompletableFuture.allOf(state.pending.toArray(CompletableFuture[]::new));
+        }
+    }
+
     public Registration onPublish(String domain, Consumer<Handle> action) {
+        return onPublishAsync(domain, handle -> {
+            action.accept(handle);
+            return CompletableFuture.completedFuture(null);
+        });
+    }
+
+    /** Reserves one completion per publication before invoking the listener outside the registry lock. */
+    public Registration onPublishAsync(String domain, Function<Handle, CompletableFuture<Void>> action) {
         Objects.requireNonNull(domain, "domain");
         Objects.requireNonNull(action, "action");
-        @Nullable Handle current;
-        DomainState state = domains.compute(domain, (k, existing) -> {
-            DomainState s = existing != null ? existing : new DomainState();
-            synchronized (s) {
-                s.listeners.add(action);
-            }
-            return s;
-        });
-        synchronized (state) {
+        Handle current;
+        Attachment call;
+        synchronized (domains) {
+            var state = domains.computeIfAbsent(domain, ignored -> new DomainState());
             current = state.handle;
+            call = current == null ? null : new Attachment(action, state.reserve());
+            state.listeners.add(action);
         }
-        if (current != null) invokeSafe(domain, action, current);
-        return () -> removeListener(domain, state, action);
+        if (call != null) call.start(Objects.requireNonNull(current));
+        return () -> {
+            synchronized (domains) {
+                var state = domains.get(domain);
+                if (state == null) return;
+                state.listeners.remove(action);
+                if (state.listeners.isEmpty() && state.handle == null) domains.remove(domain);
+            }
+        };
     }
 
     public @Nullable Handle find(String domain) {
-        DomainState state = domains.get(Objects.requireNonNull(domain, "domain"));
-        if (state == null) return null;
-        synchronized (state) {
-            return state.handle;
+        synchronized (domains) {
+            var state = domains.get(Objects.requireNonNull(domain));
+            return state != null ? state.handle : null;
         }
     }
 
     public Handle require(String domain) {
         Handle found = find(domain);
-        if (found == null) {
-            throw new IllegalStateException("Database domain not published: " + domain);
-        }
+        if (found == null) throw new IllegalStateException("Database domain not published: " + domain);
         return found;
-    }
-
-    private void unpublish(String domain, DomainState state, Handle handle) {
-        domains.computeIfPresent(domain, (k, existing) -> {
-            if (existing != state) return existing;
-            synchronized (state) {
-                if (state.handle == handle) state.handle = null;
-                return state.isEmpty() ? null : state;
-            }
-        });
-    }
-
-    private void removeListener(String domain, DomainState state, Consumer<Handle> action) {
-        domains.computeIfPresent(domain, (k, existing) -> {
-            if (existing != state) return existing;
-            synchronized (state) {
-                state.listeners.remove(action);
-                return state.isEmpty() ? null : state;
-            }
-        });
-    }
-
-    private static void invokeSafe(String domain, Consumer<Handle> listener, Handle handle) {
-        try {
-            listener.accept(handle);
-        } catch (RuntimeException ex) {
-            LOG.error("SharedDatabaseRegistry listener failed for domain {}", domain, ex);
-        }
     }
 }

@@ -1,5 +1,6 @@
 package com.aether.core.kernel;
 
+import com.aether.core.exec.BackgroundIoExecutor;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -31,6 +32,8 @@ public final class ReloadGraph {
             super("Reload stage dependency cycle detected: " + remaining);
         }
     }
+
+    record Batch(List<Reloadable> items, ResourceScope scope) {}
 
     private record PreparedEntry(Reloadable reloadable, Reloadable.Prepared prepared) {}
 
@@ -73,23 +76,32 @@ public final class ReloadGraph {
             Consumer<Throwable> errorHandler,
             @Nullable Runnable onCommitSuccess
     ) {
+        return executeBatches(List.of(new Batch(items, nextScope)), ioExecutor, commitCloseGate,
+                isClosed, closedMessage, errorHandler, onCommitSuccess);
+    }
+
+    static ReloadReport executeBatches(List<Batch> batches, Executor ioExecutor, Object commitCloseGate,
+                                       BooleanSupplier isClosed, String closedMessage,
+                                       Consumer<Throwable> errorHandler, @Nullable Runnable onCommitSuccess) {
         long startNanos = System.nanoTime();
-        List<List<Reloadable>> layers;
+        List<Batch> layers = new ArrayList<>();
         try {
-            layers = planLayers(items);
+            for (var batch : batches) {
+                for (var layer : planLayers(batch.items())) layers.add(new Batch(layer, batch.scope()));
+            }
         } catch (CycleException ex) {
             return new ReloadReport.Failure("plan", List.of(ex.getMessage()), System.nanoTime() - startNanos);
         }
-        List<PreparedEntry> prepared = new ArrayList<>(items.size());
-        for (List<Reloadable> layer : layers) {
+        List<PreparedEntry> prepared = new ArrayList<>();
+        for (var layer : layers) {
             if (isClosed.getAsBoolean()) {
-                abortAll(prepared, errorHandler);
+                discard(prepared, 0, errorHandler);
                 return new ReloadReport.Failure("closed", List.of(closedMessage), System.nanoTime() - startNanos);
             }
-            List<String> layerErrors = prepareLayer(layer, nextScope, ioExecutor, prepared, errorHandler);
-            if (!layerErrors.isEmpty()) {
-                abortAll(prepared, errorHandler);
-                return new ReloadReport.Failure("prepare", layerErrors, System.nanoTime() - startNanos);
+            var errors = prepareLayer(layer.items(), layer.scope(), ioExecutor, prepared, errorHandler);
+            if (!errors.isEmpty()) {
+                discard(prepared, 0, errorHandler);
+                return new ReloadReport.Failure("prepare", errors, System.nanoTime() - startNanos);
             }
         }
         return commitUnderGate(prepared, commitCloseGate, isClosed, closedMessage, errorHandler, onCommitSuccess, startNanos);
@@ -163,22 +175,20 @@ public final class ReloadGraph {
                 return List.of();
             } catch (Throwable failure) {
                 if (failure instanceof Error err) {
-                    abortAll(prepared, errorHandler);
+                    discard(prepared, 0, errorHandler);
                     throw err;
                 }
                 return List.of(formatError(single, failure));
             }
         }
-        List<CompletableFuture<PreparedEntry>> futures = new ArrayList<>(layer.size());
-        for (Reloadable item : layer) {
-            futures.add(CompletableFuture.supplyAsync(() -> {
-                try {
-                    return new PreparedEntry(item, item.prepareReload(nextScope));
-                } catch (Exception ex) {
-                    throw new CompletionException(ex);
-                }
-            }, ioExecutor));
-        }
+        var futures = BackgroundIoExecutor.cooperativeBatch(ioExecutor, layer.size(), index -> {
+            var item = layer.get(index);
+            try {
+                return new PreparedEntry(item, item.prepareReload(nextScope));
+            } catch (Exception ex) {
+                throw new CompletionException(ex);
+            }
+        });
         return collectFutures(layer, futures, prepared, errorHandler);
     }
 
@@ -200,7 +210,7 @@ public final class ReloadGraph {
             }
         }
         if (fatal != null) {
-            abortAll(prepared, errorHandler);
+            discard(prepared, 0, errorHandler);
             throw fatal;
         }
         return errors;
@@ -215,38 +225,43 @@ public final class ReloadGraph {
             @Nullable Runnable onCommitSuccess,
             long startNanos
     ) {
-        List<String> errors = new ArrayList<>();
         synchronized (commitCloseGate) {
             if (isClosed.getAsBoolean()) {
-                abortAll(prepared, errorHandler);
+                discard(prepared, 0, errorHandler);
                 return new ReloadReport.Failure("closed", List.of(closedMessage), System.nanoTime() - startNanos);
             }
-            for (int i = 0, n = prepared.size(); i < n; i++) {
-                PreparedEntry entry = prepared.get(i);
-                try {
-                    entry.prepared().commit();
-                } catch (Throwable failure) {
-                    errors.add(formatError(entry.reloadable(), failure));
-                    errorHandler.accept(failure);
-                    if (failure instanceof Error err) throw err;
-                }
-            }
-            if (errors.isEmpty() && onCommitSuccess != null) onCommitSuccess.run();
-        }
-        long elapsed = System.nanoTime() - startNanos;
-        return errors.isEmpty()
-                ? new ReloadReport.Success(prepared.size(), elapsed)
-                : new ReloadReport.Failure("commit", List.copyOf(errors), elapsed);
-    }
-
-    private static void abortAll(List<PreparedEntry> prepared, Consumer<Throwable> errorHandler) {
-        for (int i = prepared.size() - 1; i >= 0; i--) {
+            int attempted = 0;
             try {
-                prepared.get(i).prepared().abort();
+                for (var entry : prepared) {
+                    attempted++;
+                    entry.prepared().commit();
+                }
+                if (onCommitSuccess != null) onCommitSuccess.run();
             } catch (Throwable failure) {
+                discard(prepared, attempted, error -> {
+                    if (error != failure) failure.addSuppressed(error);
+                });
+                String message = attempted == 0 ? failure.toString()
+                        : formatError(prepared.get(attempted - 1).reloadable(), failure);
                 errorHandler.accept(failure);
                 if (failure instanceof Error err) throw err;
+                return new ReloadReport.Failure("commit", List.of(message), System.nanoTime() - startNanos);
             }
+            for (var entry : prepared) {
+                try {
+                    entry.prepared().afterCommit();
+                } catch (RuntimeException failure) {
+                    errorHandler.accept(failure);
+                }
+            }
+        }
+        return new ReloadReport.Success(prepared.size(), System.nanoTime() - startNanos);
+    }
+
+    private static void discard(List<PreparedEntry> prepared, int attempted, Consumer<Throwable> errorHandler) {
+        try (var cleanup = new ResourceScope(errorHandler)) {
+            for (var entry : prepared) cleanup.onClose(entry.prepared()::abort);
+            for (int i = 0; i < attempted; i++) cleanup.onClose(prepared.get(i).prepared()::rollback);
         }
     }
 

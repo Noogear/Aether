@@ -29,6 +29,7 @@ import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -52,10 +53,12 @@ public final class MessageCatalog implements Reloadable {
     private static final Logger LOG = LoggerFactory.getLogger(MessageCatalog.class);
     private static final MiniMessage MINI = MiniMessage.miniMessage();
 
+    private record Rendered(Component component, @Nullable String plain, @Nullable List<Component> lines) {}
+
     private record Snapshot(
             Map<String, CompiledRichText> templates,
             Map<String, List<CompiledRichText>> listTemplates,
-            Map<String, List<Component>> staticListCache, Map<String, String> plain
+            HashMap<String, Rendered> rendered
     ) {}
 
     private static final class GlobalBinding {
@@ -76,12 +79,7 @@ public final class MessageCatalog implements Reloadable {
             TranslationStore<Component> store = TranslationStore.component(storeKey);
             store.defaultLocale(locale);
             String prefix = keyPrefix.isEmpty() ? "" : keyPrefix + ".";
-            for (var entry : snapshot.templates().entrySet()) {
-                store.register(prefix + entry.getKey(), locale, entry.getValue().staticComponent());
-            }
-            for (var entry : snapshot.staticListCache().entrySet()) {
-                store.register(prefix + entry.getKey(), locale, Component.join(JoinConfiguration.newlines(), entry.getValue()));
-            }
+            snapshot.rendered().forEach((key, value) -> store.register(prefix + key, locale, value.component()));
             TranslationStore<Component> prev = this.activeStore;
             if (prev != null) GlobalTranslator.translator().removeSource(prev);
             GlobalTranslator.translator().addSource(store);
@@ -134,8 +132,8 @@ public final class MessageCatalog implements Reloadable {
 
     /** Returns a precompiled single-line message without formatting, or its key when absent. */
     public String plain(String key) {
-        String value = handle.get().plain().get(key);
-        if (value != null) return value;
+        var value = handle.get().rendered().get(key);
+        if (value != null && value.plain() != null) return value.plain();
         warnMissing(key);
         return key;
     }
@@ -184,10 +182,8 @@ public final class MessageCatalog implements Reloadable {
     }
 
     private Component renderStatic(Snapshot snap, String key) {
-        CompiledRichText rich = snap.templates().get(key);
-        if (rich != null) return rich.staticComponent();
-        List<Component> list = snap.staticListCache().get(key);
-        if (list != null) return Component.join(JoinConfiguration.newlines(), list);
+        var value = snap.rendered().get(key);
+        if (value != null) return value.component();
         warnMissing(key);
         return Component.text(key);
     }
@@ -215,8 +211,8 @@ public final class MessageCatalog implements Reloadable {
     /** O(1) pre-rendered multi-line YAML list lookup (for item lore, help pages, and dialog bodies). */
     @HotPath
     public List<Component> renderList(String key) {
-        List<Component> cached = handle.get().staticListCache().get(key);
-        if (cached != null) return cached;
+        var value = handle.get().rendered().get(key);
+        if (value != null && value.lines() != null) return value.lines();
         warnMissing(key);
         return List.of();
     }
@@ -288,13 +284,16 @@ public final class MessageCatalog implements Reloadable {
         String rawPrefix = flat.getOrDefault(prefixKey, "");
         Component prefixComponent = rawPrefix.isEmpty() ? Component.empty() : MINI.deserialize(rawPrefix);
         TagResolver prefixResolver = Placeholder.component("prefix", prefixComponent);
+        var rendered = HashMap.<String, Rendered>newHashMap(flat.size() + flatLists.size());
         Map<String, CompiledRichText> compiled = new LinkedHashMap<>(Math.max(1, flat.size() - flatLists.size()));
         for (var entry : flat.entrySet()) {
             if (flatLists.containsKey(entry.getKey())) continue;
-            compiled.put(entry.getKey(), CompiledRichText.compile(entry.getValue(), MINI, prefixResolver));
+            var template = CompiledRichText.compile(entry.getValue(), MINI, prefixResolver);
+            compiled.put(entry.getKey(), template);
+            var text = template.staticComponent();
+            rendered.put(entry.getKey(), new Rendered(text, SafeMiniMessage.plainText(text), null));
         }
         Map<String, List<CompiledRichText>> listTemplates = new LinkedHashMap<>(flatLists.size());
-        Map<String, List<Component>> staticLists = new LinkedHashMap<>(flatLists.size());
         for (var entry : flatLists.entrySet()) {
             List<String> rawLines = entry.getValue();
             List<CompiledRichText> richLines = new ArrayList<>(rawLines.size());
@@ -305,15 +304,10 @@ public final class MessageCatalog implements Reloadable {
                 staticLines.add(rt.staticComponent());
             }
             listTemplates.put(entry.getKey(), List.copyOf(richLines));
-            staticLists.put(entry.getKey(), List.copyOf(staticLines));
+            var text = Component.join(JoinConfiguration.newlines(), staticLines);
+            rendered.put(entry.getKey(), new Rendered(text, null, List.copyOf(staticLines)));
         }
-        var plain = new LinkedHashMap<String, String>();
-        compiled.forEach((key, rich) -> plain.put(key, SafeMiniMessage.plainText(rich.staticComponent())));
-        return new Snapshot(
-                Collections.unmodifiableMap(compiled),
-                Collections.unmodifiableMap(listTemplates),
-                Collections.unmodifiableMap(staticLists), Map.copyOf(plain)
-        );
+        return new Snapshot(Collections.unmodifiableMap(compiled), Collections.unmodifiableMap(listTemplates), rendered);
     }
 
     /** Fluent builder for configuring and loading a {@link MessageCatalog}. */

@@ -157,15 +157,15 @@ final class IslandRepository {
 
     CompletableFuture<IslandData> save(IslandData old, IslandData next, @Nullable UUID actor, @Nullable Kind kind,
                                        SqlSession.SqlVoidWork onCommit, Runnable committedState) {
-        return store.t.db.writeAsync(s -> {
-            store.update(s, old, next);
-            onCommit.execute(s);
-            if (kind != null) store.audit(s, next.id, actor, kind.name(), next.name);
-            return next;
-        }).thenApply(committed -> {
-            committedState.run();
+        return store.commit(old, next, actor, kind, onCommit).thenApply(committed -> {
             publish(old, committed);
-            if (kind != null) sky.changed(old.view(), committed.view(), kind, actor);
+            try {
+                committedState.run();
+                if (kind != null) sky.changed(old.view(), committed.view(), kind, actor);
+            } catch (RuntimeException failure) {
+                sky.plugin.getSLF4JLogger().error("Island {} committed at revision {} but publication failed",
+                        committed.id, committed.version, failure);
+            }
             return committed;
         });
     }

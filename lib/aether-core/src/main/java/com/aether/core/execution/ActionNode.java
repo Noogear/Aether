@@ -52,6 +52,11 @@ public sealed interface ActionNode permits
             Objects.requireNonNull(source, "source");
             cases = Map.copyOf(Objects.requireNonNull(cases, "cases"));
         }
+
+        @Nullable ActionProgram select(ExecutionContext ctx) {
+            ActionProgram selected = cases.get(ctx.eval(source));
+            return selected == null ? fallback : selected;
+        }
     }
 
     record Delay(long ticks) implements ActionNode {}

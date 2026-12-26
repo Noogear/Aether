@@ -10,7 +10,6 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
-import com.aether.sky.app.storage.IslandBinary;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
@@ -135,14 +134,28 @@ final class SkyWorlds {
     }
 
     CompletableFuture<Island> resize(UUID islandId, int newSizeChunks, @Nullable UUID actor) {
-        int checked = sky.repo.store.grid.checkedSize(newSizeChunks);
         return sky.repo.locked(islandId, () -> sky.repo.load(islandId).thenCompose(old -> {
-            if (checked < old.area.sizeChunks()) throw new SkyProblem("errors.shrink");
-            if (checked == old.area.sizeChunks()) return CompletableFuture.completedFuture(old.view());
-            IslandData next = old.copy();
-            next.area = old.area.resize(checked);
-            return sky.repo.save(old, next, actor, SkyEvents.Changed.Kind.RESIZE).thenApply(IslandData::view);
+            if (newSizeChunks == old.area.sizeChunks()) return CompletableFuture.completedFuture(old.view());
+            return sky.repo.save(old, expanded(old, newSizeChunks), actor, SkyEvents.Changed.Kind.RESIZE).thenApply(IslandData::view);
         }));
+    }
+
+    private IslandData expanded(IslandData old, int size) {
+        int checked = sky.repo.store.grid.checkedSize(size);
+        if (checked <= old.area.sizeChunks()) throw new SkyProblem("errors.shrink");
+        IslandData next = old.copy();
+        next.area = old.area.resize(checked);
+        return next;
+    }
+
+    CompletableFuture<Island> expand(IslandData old, UUID actor, int size, long price,
+                                      SqlSession.SqlVoidWork tier, Runnable committed) {
+        IslandData next = expanded(old, size);
+        return sky.payments.purchase(actor, old.view(), price, null, "upgrade/size", delivered ->
+                sky.repo.save(old, next, actor, SkyEvents.Changed.Kind.RESIZE, session -> {
+                    tier.execute(session);
+                    delivered.execute(session);
+                }, committed)).thenApply(IslandData::view);
     }
 
     void previewExpansion(Player viewer, Island island, int nextSizeChunks) {
@@ -159,7 +172,7 @@ final class SkyWorlds {
     }
 
     void readSpawn(SqlSession s) {
-        var row = s.queryOne("SELECT meta_value FROM " + sky.tables.system + " WHERE meta_key='server_spawn'",
+        var row = s.queryOne("SELECT meta_value FROM " + sky.storage().tables().system + " WHERE meta_key='server_spawn'",
                 SqlSession.ParamBinder.NONE, r -> r.getString(1));
         if (row != null) IslandBinary.homes(Base64.getDecoder().decode(row), savedSpawn);
     }
@@ -189,8 +202,8 @@ final class SkyWorlds {
             if (safe == null) throw new SkyProblem("spawn-outside");
             byte[] bytes = IslandBinary.homes(Map.of("server_spawn", IslandSpot.at(safe)));
             return sky.db().writeVoidAsync(s -> {
-                s.update("DELETE FROM " + sky.tables.system + " WHERE meta_key='server_spawn'", SqlSession.ParamBinder.NONE);
-                s.update("INSERT INTO " + sky.tables.system + "(meta_key,meta_value) VALUES('server_spawn',?)",
+                s.update("DELETE FROM " + sky.storage().tables().system + " WHERE meta_key='server_spawn'", SqlSession.ParamBinder.NONE);
+                s.update("INSERT INTO " + sky.storage().tables().system + "(meta_key,meta_value) VALUES('server_spawn',?)",
                         q -> q.setString(1, Base64.getEncoder().encodeToString(bytes)));
             }).thenRun(() -> sky.spawn = safe);
         }).thenRun(() -> player.sendMessage(sky.message(player, "admin-spawn")))

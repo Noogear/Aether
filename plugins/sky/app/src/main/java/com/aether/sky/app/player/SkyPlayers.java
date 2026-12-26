@@ -7,7 +7,7 @@ import com.aether.gameplay.common.BatchedPlayerNotifier;
 import com.aether.gameplay.player.PlayerDataCodec;
 import com.aether.gameplay.player.PlayerDataStore;
 import com.aether.sky.api.SkyProblem;
-import com.aether.sky.app.AetherSkyPlugin;
+import com.aether.engine.runtime.AetherPlugin;
 import com.aether.sky.app.storage.SkySchema;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
@@ -24,13 +24,13 @@ import java.util.function.UnaryOperator;
 /** Loads and persists player state through the shared player data store with UPSERT batching. */
 public final class SkyPlayers {
     public final PlayerDataStore<SkyPlayerData> store;
-    private final AetherSkyPlugin plugin;
+    private final AetherPlugin plugin;
     private final SkySchema t;
     private final Supplier<String> defaultLocale;
     private record Notice(String locale, Component text) {}
     private final BatchedPlayerNotifier<Notice> messages;
 
-    public SkyPlayers(AetherSkyPlugin plugin, SkySchema tables, ResourceScope scope, Supplier<String> defaultLocale) {
+    public SkyPlayers(AetherPlugin plugin, SkySchema tables, ResourceScope scope, Supplier<String> defaultLocale) {
         this.plugin = plugin;
         this.defaultLocale = defaultLocale;
         t = tables;

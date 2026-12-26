@@ -3,6 +3,8 @@ package com.aether.core.exec;
 import com.aether.core.contract.ThreadContracts.AsyncOnly;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -10,9 +12,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
 /**
@@ -99,6 +104,35 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
         return child;
     }
 
+    /** Runs independent I/O jobs, letting the caller claim queued work before waiting on the same pool. */
+    public static <T> List<CompletableFuture<T>> cooperativeBatch(Executor executor, int count, IntFunction<T> action) {
+        var results = new ArrayList<CompletableFuture<T>>(count);
+        var jobs = new ArrayList<FutureTask<Void>>(count);
+        Executor schedule = command -> {
+            var job = new FutureTask<Void>(command, null);
+            jobs.add(job);
+            if (jobs.size() == count) return;
+            try {
+                executor.execute(job);
+            } catch (RejectedExecutionException busy) {
+                job.run();
+            } catch (IllegalStateException closed) {
+                job.cancel(false);
+                throw closed;
+            }
+        };
+        for (int slot = 0; slot < count; slot++) {
+            int index = slot;
+            try {
+                results.add(CompletableFuture.supplyAsync(() -> action.apply(index), schedule));
+            } catch (IllegalStateException closed) {
+                results.add(CompletableFuture.failedFuture(closed));
+            }
+        }
+        jobs.reversed().forEach(FutureTask::run);
+        return results;
+    }
+
     public String name() { return name; }
     public int maxConcurrency() { return maxConcurrency; }
     public int availablePermits() { return concurrencyLimit.availablePermits(); }
@@ -108,7 +142,15 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
     public void execute(Runnable command) {
         Objects.requireNonNull(command, "command");
         ensureOpen();
-        virtualExecutor.execute(() -> runBounded(command, false));
+        virtualExecutor.execute(() -> {
+            // Executor.execute has no cancellation handle: every accepted command must run.
+            concurrencyLimit.acquireUninterruptibly();
+            try {
+                command.run();
+            } finally {
+                concurrencyLimit.release();
+            }
+        });
     }
 
     public <T> CompletableFuture<T> supply(Supplier<T> supplier) {
@@ -119,8 +161,10 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
 
     public CompletableFuture<Void> run(Runnable action) {
         Objects.requireNonNull(action, "action");
-        ensureOpen();
-        return CompletableFuture.runAsync(() -> runBounded(action, true), virtualExecutor);
+        return supply(() -> {
+            action.run();
+            return null;
+        });
     }
 
     public boolean isShutdown() {
@@ -165,22 +209,6 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
     private void ensureOpen() {
         if (isShutdown()) {
             throw new IllegalStateException("BackgroundIoExecutor '" + name + "' is shut down");
-        }
-    }
-
-    private void runBounded(Runnable action, boolean failOnInterrupt) {
-        boolean acquired = false;
-        try {
-            concurrencyLimit.acquire();
-            acquired = true;
-            action.run();
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            if (failOnInterrupt) {
-                throw new IllegalStateException("Background I/O task interrupted", interrupted);
-            }
-        } finally {
-            if (acquired) concurrencyLimit.release();
         }
     }
 

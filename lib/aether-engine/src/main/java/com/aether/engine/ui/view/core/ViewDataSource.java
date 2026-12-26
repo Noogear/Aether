@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Synchronous and asynchronous data source contracts feeding paginated and scrollable declarative
@@ -162,6 +163,24 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
 
     static ViewDataSource async(AsyncLoader loader) { return new Async(loader); }
 
+    /** Maps only visible items while retaining the complete source count. */
+    static <T> PageResult mapPage(List<T> items, int offset, int limit, Function<T, Entry> mapper) {
+        return mapPage(items, offset, limit, null, mapper);
+    }
+
+    /** Maps a page with an optional leading action that consumes one slot. */
+    static <T> PageResult mapPage(List<T> items, int offset, int limit, @Nullable Supplier<Entry> first, Function<T, Entry> mapper) {
+        if (offset < 0 || limit < 0) throw new IllegalArgumentException("Negative page range");
+        int prefix = first == null ? 0 : 1;
+        int total = items.size() + prefix;
+        int start = Math.min(total, offset);
+        int size = Math.min(limit, total - start);
+        var entries = new ArrayList<Entry>(size);
+        if (first != null && start == 0 && size > 0) entries.add(first.get());
+        for (int i = entries.size(); i < size; i++) entries.add(mapper.apply(items.get(start + i - prefix)));
+        return new PageResult(entries, total, total);
+    }
+
     static PageResult slice(List<Entry> filtered, int totalCount, int offset, int limit) {
         Objects.requireNonNull(filtered, "filtered");
         int count = filtered.size();
@@ -169,7 +188,7 @@ public sealed interface ViewDataSource permits ViewDataSource.Sync, ViewDataSour
         if (offset < 0) throw new IllegalArgumentException("offset must be >= 0: " + offset);
         if (limit < 0) throw new IllegalArgumentException("limit must be >= 0: " + limit);
         if (count == 0 || limit == 0 || offset >= count) return new PageResult(List.of(), count, totalCount);
-        int end = Math.min(count, offset + limit);
+        int end = offset + Math.min(count - offset, limit);
         return new PageResult(filtered.subList(offset, end), count, totalCount);
     }
 }

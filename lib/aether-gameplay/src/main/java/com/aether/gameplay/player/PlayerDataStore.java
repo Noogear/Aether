@@ -85,7 +85,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     private final ConcurrentHashMap<UUID, DirtyEntry<T>> uncommitted = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, T> online = new ConcurrentHashMap<>();
     private final Cache<UUID, T> cold;
-    private final PlayerDataStoreListener<T> listener = new PlayerDataStoreListener<>(this);
+    private final PlayerDataStoreListener listener = new PlayerDataStoreListener(this::preloadPlayer, this::releasePlayer);
 
     public PlayerDataStore(
             PlayerDataCodec<T> codec, BackgroundIoExecutor io, Options options, Consumer<Throwable> errorHandler
@@ -275,8 +275,13 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     /** Registers Bukkit login/quit persistence hooks for this store; close handle to unregister. */
     public ResourceScope.Registration registerEvents(Plugin owner) {
         Objects.requireNonNull(owner, "owner");
-        owner.getServer().getPluginManager().registerEvents(listener, owner);
-        return () -> HandlerList.unregisterAll(listener);
+        return listener.register(owner);
+    }
+
+    /** Shares login and abandoned-connection cleanup with multi-account stores. */
+    public static ResourceScope.Registration registerLoginHooks(
+            Plugin owner, java.util.function.BiConsumer<UUID, String> preload, Consumer<UUID> release) {
+        return new PlayerDataStoreListener(preload, release).register(owner);
     }
 
     public CompletableFuture<Integer> flushAsync() { return batcher.flushAsync(); }

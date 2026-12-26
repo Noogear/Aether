@@ -7,8 +7,8 @@ import com.aether.core.spatial.PackedPos;
 import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.app.grid.IslandGridDirectory;
-import com.aether.sky.app.storage.IslandBinary;
 import com.aether.sky.app.storage.SkySchema;
 import com.aether.sky.domain.IslandStatus;
 import com.aether.sky.domain.SpiralGrid;
@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static com.aether.core.db.SqlSession.ParamBinder.NONE;
 
@@ -162,6 +163,16 @@ final class IslandStore {
                 p -> fields(p, d, d.version).setString(13, d.mode).setInt(14, d.area.gridX())
                         .setInt(15, d.area.gridZ()).setLong(16, d.slot).setLong(17, d.created));
         sync(s, new IslandData(d.view(), d.status, d.slot, d.mode, d.created), d);
+    }
+
+    CompletableFuture<IslandData> commit(IslandData previous, IslandData next, @Nullable UUID actor, @Nullable Kind kind,
+                                         SqlSession.SqlVoidWork changes) {
+        return t.db.writeAsync(s -> {
+            update(s, previous, next);
+            changes.execute(s);
+            if (kind != null) audit(s, next.id, actor, kind.name(), next.name);
+            return next;
+        });
     }
 
     void update(SqlSession s, IslandData previous, IslandData d) {

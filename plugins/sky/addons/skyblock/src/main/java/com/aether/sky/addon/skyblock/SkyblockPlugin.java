@@ -67,7 +67,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
     private record RawBlueprint(String titleKey, String descriptionKey, String icon, long priceMinor, String currency) {}
     private record RawChestItem(int slot, String item, int amount) {}
     private record Config(Grid grid, List<Dimension> dimensions, Blueprint blueprint,
-                          List<SlotItem> chestItems, boolean lavaReclaim, boolean welcomeHologram) {}
+                          Starter starter, boolean lavaReclaim, boolean welcomeHologram) {}
 
     private static final YamlCodec<Grid> GRID_CODEC = YamlCodec.record(
             YamlCodec.intRange(4, 8192).optional("spacing", 32),
@@ -124,10 +124,10 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         Blueprint blueprint = new Blueprint("classic",
                 new Display(bp.titleKey(), bp.descriptionKey(), bp.icon()), "",
                 new Pricing(bp.priceMinor(), cur.isEmpty() ? null : CurrencyId.of(cur), 0),
-                List.of(), biomes);
+                biomes);
         List<SlotItem> chest = rawChest.isEmpty() ? Starter.DEFAULT_CHEST
                 : rawChest.stream().map(i -> new SlotItem(i.slot, i.item, i.amount)).toList();
-        return new Config(grid, dims, blueprint, chest, lavaReclaim, welcomeHologram);
+        return new Config(grid, dims, blueprint, new Starter(chest), lavaReclaim, welcomeHologram);
     }
 
     private static List<Dimension> defaultDimensions() {
@@ -139,7 +139,6 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
     }
 
     private final Map<UUID, List<Registration>> welcomes = new ConcurrentHashMap<>();
-    private final Starter starter = new Starter();
     private SessionRegistry sessions;
     private SessionKey<AtomicInteger> resetKey;
     private ConfigHandle<Config> configHandle;
@@ -152,7 +151,11 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         configHandle = ConfigHandle.ofCodec("skyblock-config", getDataPath().resolve("config.yml"), CONFIG_CODEC)
                 .defaultResource(() -> getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .onCommit(ignored -> starter.invalidate())
+                .validateReload((previous, next) -> {
+                    if (!previous.grid().equals(next.grid()) || !previous.dimensions().equals(next.dimensions())) {
+                        throw new IllegalArgumentException("Island grid and dimension changes require restart");
+                    }
+                })
                 .build();
         ctx.registerReloadable(configHandle);
         ctx.scope().own(sky.registerReloadable(configHandle));
@@ -238,11 +241,11 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         if (!"classic".equals(id)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown blueprint: " + id));
         }
+        Starter starter = configHandle.get().starter();
         ChunkTemplate cached = starter.getCached(env);
         if (cached != null) return CompletableFuture.completedFuture(cached);
         var file = getDataPath().resolve("classic_" + env.name().toLowerCase(Locale.ROOT) + ".aeth");
-        List<SlotItem> chest = configHandle.get().chestItems();
-        return io(BackgroundIoExecutor.IoDomain.DISK).supply(() -> starter.load(file, env, chest));
+        return io(BackgroundIoExecutor.IoDomain.DISK).supply(() -> starter.load(file, env));
     }
 
     private static boolean adjacentToPortal(Block block) {

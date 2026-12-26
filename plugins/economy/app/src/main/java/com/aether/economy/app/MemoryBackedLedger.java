@@ -3,7 +3,7 @@ package com.aether.economy.app;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.economy.app.LedgerPersistence.BalanceKey;
+import com.aether.gameplay.economy.TransferResult.BalanceKey;
 import com.aether.economy.app.LedgerPersistence.LoadedPref;
 import com.aether.economy.app.LedgerPersistence.PersistOp;
 import com.aether.economy.app.LedgerPersistence.TransactionWrite;
@@ -22,11 +22,11 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import com.aether.core.kernel.ResourceScope.Registration;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -47,6 +47,8 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     private final LedgerPersistence persistence;
     private final WriteBehindBatcher<PersistOp> batcher;
     private final LedgerCaches caches;
+    private final BackgroundIoExecutor io;
+    private final ConcurrentHashMap<UUID, Runnable> notifications = new ConcurrentHashMap<>();
     private final AccountStripes stripes = new AccountStripes();
     private final AtomicReference<@Nullable LedgerRoutingPolicy> routingPolicy = new AtomicReference<>();
 
@@ -65,6 +67,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             BackgroundIoExecutor io,
             Consumer<Throwable> errorHandler
     ) {
+        this.io = io;
         this.currencySupplier = Objects.requireNonNull(currencySupplier, "currencySupplier");
         this.persistence = new LedgerPersistence(Objects.requireNonNull(pool, "pool"));
         this.batcher = new WriteBehindBatcher<>(io, 256, 32, this::persist, errorHandler);
@@ -72,7 +75,13 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     }
 
     @Override public CurrencyRegistry currencies() { return currencySupplier.get(); }
-    @Override public void setRoutingPolicy(@Nullable LedgerRoutingPolicy policy) { routingPolicy.set(policy); }
+    @Override
+    public Registration registerRoutingPolicy(LedgerRoutingPolicy policy) {
+        if (!routingPolicy.compareAndSet(null, Objects.requireNonNull(policy))) {
+            throw new IllegalStateException("An economy routing policy is already active");
+        }
+        return () -> routingPolicy.compareAndSet(policy, null);
+    }
     @Override public @Nullable LedgerRoutingPolicy routingPolicy() { return routingPolicy.get(); }
     @Override public boolean isPayBlocked(UUID playerId) { return caches.isPayBlocked(playerId); }
     @Override public boolean togglePayBlocked(UUID playerId, String playerName) { return caches.togglePayBlocked(playerId, playerName); }
@@ -95,9 +104,40 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
         }
     }
     @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) { return caches.totalSupply(currency); }
-    @Override public void close() { batcher.close(); }
+    @Override public void close() {
+        batcher.close();
+        retryNotifications();
+    }
+    @Override
+    public CompletableFuture<TransferResult.@Nullable Committed> durableReceipt(UUID txId) {
+        return io.supply(() -> persistence.loadReceipt(txId));
+    }
+
+    @Override public void retryNotification(UUID id, Runnable action) { notifications.putIfAbsent(id, action); }
+    @Override public CompletableFuture<Integer> flush() {
+        return batcher.flushAsync().thenApply(count -> {
+            retryNotifications();
+            return count;
+        });
+    }
+
+    private void retryNotifications() {
+        notifications.forEach((id, action) -> {
+            if (!notifications.remove(id, action)) return;
+            try {
+                action.run();
+            } catch (RuntimeException ex) {
+                retryNotification(id, action);
+                org.slf4j.LoggerFactory.getLogger(getClass()).error("Routing hook retry failed {}", id, ex);
+            }
+        });
+    }
+
     void flushPending() { batcher.flushNow(); }
-    void flushPendingAsync() { batcher.flushIfPending(); }
+    void flushPendingAsync() {
+        batcher.flushIfPending();
+        if (!notifications.isEmpty()) io.execute(this::retryNotifications);
+    }
     boolean isOnlineLoaded(UUID playerId) { return onlineGenerations.containsKey(AccountId.player(playerId)); }
 
     void onPlayerJoin(UUID playerId, String playerName) {
@@ -223,10 +263,17 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
 
     @Override
     public CompletableFuture<TransferResult> submit(LedgerTransfer transfer) {
-        TransferResult immediate = executeAtomic(transfer);
-        return immediate.isCommitted()
-                ? batcher.flushAsync().thenApply(ignored -> immediate)
-                : CompletableFuture.completedFuture(immediate);
+        return submit(() -> executeAtomic(transfer));
+    }
+
+    CompletableFuture<TransferResult> submit(Supplier<TransferResult> operation) {
+        return io.supply(operation).thenCompose(result -> result instanceof TransferResult.Committed paid
+                ? confirm(paid).thenApply(ignored -> result) : CompletableFuture.completedFuture(result));
+    }
+
+    @Override
+    public CompletableFuture<Void> confirm(TransferResult.Committed paid) {
+        return io.run(() -> batcher.flushWhile(() -> caches.pending(paid.txId())));
     }
 
     @Override
@@ -245,7 +292,6 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
             var replay = caches.lookupIdempotency(txId);
             if (replay != null) return replay;
             long delta = targetMinor - balanceMinor(account, currency);
-            if (delta == 0L) return new TransferResult.Committed(txId, Map.of(account, targetMinor), false);
             return applyLockedTransfer(new LedgerTransfer(
                     txId, TxChannel.ADMIN, sourcePlugin, actorId,
                     List.of(new LedgerTransfer.Leg(account, currency, delta, true, maxBalance)), note
@@ -291,16 +337,12 @@ final class MemoryBackedLedger implements EconomyLedgerService, EconomyReportSer
     private TransferResult commitStagedTransfer(
             LedgerTransfer transfer, Object2LongLinkedOpenHashMap<BalanceKey> staged
     ) {
-        var postBalances = new Object2LongLinkedOpenHashMap<AccountId>(staged.size());
-        for (var entry : staged.object2LongEntrySet()) {
-            postBalances.put(entry.getKey().account(), entry.getLongValue());
+        var deltas = new Object2LongLinkedOpenHashMap<BalanceKey>(staged.size());
+        for (var leg : transfer.legs()) {
+            deltas.addTo(new BalanceKey(leg.account(), leg.currency()), leg.deltaMinor());
         }
-        var deltas = new Object2LongLinkedOpenHashMap<AccountId>(transfer.legs().size());
-        for (LedgerTransfer.Leg leg : transfer.legs()) {
-            deltas.addTo(leg.account(), leg.deltaMinor());
-        }
-        var committed = new TransferResult.Committed(transfer.txId(), postBalances, false, deltas);
-        var write = new TransactionWrite(transfer, staged, committed, System.currentTimeMillis());
+        var committed = new TransferResult.Committed(transfer.txId(), staged, false, deltas);
+        var write = new TransactionWrite(transfer, staged, System.currentTimeMillis());
         try {
             batcher.enqueue(write);
         } catch (java.util.concurrent.RejectedExecutionException unavailable) {

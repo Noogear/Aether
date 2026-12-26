@@ -55,12 +55,17 @@ final class PlayerChunkIndex {
     /** Iterates every tracked player within horizontal Euclidean {@code radiusBlocks} of {@code (x, z)}. */
     @HotPath
     void forEachInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<UUID> visitor) {
-        forEachRecordInRadius(worldId, x, z, radiusBlocks, rec -> visitor.accept(rec.playerId));
+        scan(worldId, x, z, radiusBlocks, visitor, (v, rec) -> v.accept(rec.playerId));
     }
 
     /** Iterates matching {@link PlayerSpatialRecord} entries directly without secondary map lookups. */
     @HotPath
     void forEachRecordInRadius(UUID worldId, double x, double z, double radiusBlocks, Consumer<PlayerSpatialRecord> visitor) {
+        scan(worldId, x, z, radiusBlocks, visitor, Consumer::accept);
+    }
+
+    private <T> void scan(UUID worldId, double x, double z, double radiusBlocks,
+                          T visitor, java.util.function.BiConsumer<T, PlayerSpatialRecord> deliver) {
         if (!Double.isFinite(radiusBlocks) || radiusBlocks < 0.0D) {
             throw new IllegalArgumentException("radiusBlocks must be finite and >= 0: " + radiusBlocks);
         }
@@ -75,7 +80,7 @@ final class PlayerChunkIndex {
             for (int cz = minCz; cz <= maxCz; cz++) {
                 Set<PlayerSpatialRecord> bucket = world.get(PackedPos.packChunk(cx, cz));
                 if (bucket != null) {
-                    visitBucket(bucket, worldId, x, z, radiusSq, visitor);
+                    visitBucket(bucket, worldId, x, z, radiusSq, visitor, deliver);
                 }
             }
         }
@@ -101,13 +106,14 @@ final class PlayerChunkIndex {
         }
     }
 
-    private static void visitBucket(
-            Set<PlayerSpatialRecord> bucket, UUID worldId, double x, double z, double radiusSq, Consumer<PlayerSpatialRecord> visitor
+    private static <T> void visitBucket(
+            Set<PlayerSpatialRecord> bucket, UUID worldId, double x, double z, double radiusSq,
+            T visitor, java.util.function.BiConsumer<T, PlayerSpatialRecord> deliver
     ) {
         for (PlayerSpatialRecord rec : bucket) {
             if (rec.disconnected || !worldId.equals(rec.worldId)) continue;
             double distSq = rec.distanceSquared2D(x, z, rec.player);
-            if (distSq <= radiusSq) visitor.accept(rec);
+            if (distSq <= radiusSq) deliver.accept(visitor, rec);
         }
     }
 }

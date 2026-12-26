@@ -5,7 +5,7 @@ import org.bukkit.entity.Display;
 import static com.aether.pets.app.action.ActionMotionParser.parseFloat;
 import static com.aether.pets.app.action.ActionMotionParser.parseInt;
 import static com.aether.pets.app.action.ActionMotionParser.parseDouble;
-import static com.aether.pets.app.action.ActionMotionParser.parseSoundKey;
+import static com.aether.pets.app.config.PetsVisualConfig.parseSoundKey;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 import com.aether.engine.particle.ParticleBudget;

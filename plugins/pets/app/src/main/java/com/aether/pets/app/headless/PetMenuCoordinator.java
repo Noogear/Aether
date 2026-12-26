@@ -23,7 +23,6 @@ import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -114,16 +113,12 @@ public final class PetMenuCoordinator {
     }
 
     private ViewDataSource unlockedSource() {
-        return ViewDataSource.sync(ctx -> {
+        return ViewDataSource.syncSliced((ctx, offset, limit) -> {
             Player viewer = ctx.viewer();
             PetUserData data = manager.userData(viewer.getUniqueId()).orElse(null);
             String selected = data != null ? data.selectedPetId() : "";
             List<PetDefinition> unlocked = manager.unlockedDefinitions(viewer);
-            List<ViewDataSource.Entry> entries = new ArrayList<>(unlocked.size());
-            for (PetDefinition def : unlocked) {
-                entries.add(buildPetEntry(viewer, def, selected));
-            }
-            return entries;
+            return ViewDataSource.mapPage(unlocked, offset, limit, def -> buildPetEntry(viewer, def, selected));
         });
     }
 

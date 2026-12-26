@@ -10,8 +10,6 @@ import com.aether.engine.world.WorldEditEngine;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
-import com.aether.sky.app.storage.IslandBinary;
-import com.aether.sky.app.storage.SnapshotEntity;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.NamespacedKey;
@@ -116,7 +114,7 @@ final class IslandSnapshots {
     CompletableFuture<String> capture(IslandData data) {
         String name = System.currentTimeMillis() + "-" + SEQ.incrementAndGet();
         Path folder = root.resolve(data.id.toString()).resolve(name);
-        return sky.journal.snapshot(data.id).thenCompose(dirty -> {
+        return sky.storage().journal().snapshot(data.id).thenCompose(dirty -> {
             List<Column> columns = new ArrayList<>();
             dirty.union().forEach((world, keys) -> keys.forEach((long key) ->
                     columns.add(new Column(sky.world(world), key, folder.resolve(columns.size() + ".bin")))));
@@ -323,7 +321,7 @@ final class IslandSnapshots {
             World world = entry.getKey();
             List<Column> cols = entry.getValue();
             long[] keys = cols.stream().mapToLong(Column::key).toArray();
-            chain = chain.thenCompose(v -> sky.journal.record(data.id, world, keys, false))
+            chain = chain.thenCompose(v -> sky.storage().journal().record(data.id, world, keys, false))
                     .thenCompose(v -> restoreWorldBatch(world, cols, entities));
         }
         return chain.thenCompose(v -> restoreEntities(entities));

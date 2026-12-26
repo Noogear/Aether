@@ -77,41 +77,38 @@ final class EconomyAdminCommands {
     }
 
     private int executeAdjust(CommandSender sender, AdjustOp op, String targetName, String rawAmount, @Nullable CurrencySpec explicit) {
-        UUID targetId = support.resolvePlayerUuid(targetName);
-        if (targetId == null) {
-            support.messages().send(sender, "common.unknown-player", TextTags.of("player", targetName));
-            return 0;
-        }
         CurrencySpec spec = explicit != null ? explicit : support.ledger().currencies().primaryVault();
         Long minor = support.parseNonNegativeMinor(sender, rawAmount, spec, op == AdjustOp.SET);
         if (minor == null) return 0;
         UUID actorId = sender instanceof Player p ? p.getUniqueId() : null;
-        AccountId account = AccountId.player(targetId);
-        TransferResult res = switch (op) {
-            case GIVE -> support.ledger().executeAtomic(LedgerTransfer.mint(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-give"));
-            case TAKE -> support.ledger().executeAtomic(LedgerTransfer.burn(UUID.randomUUID(), TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-take"));
-            case SET -> support.ledger().setBalance(UUID.randomUUID(), "AetherEconomy", actorId, account, spec.id(), minor, "eco-set");
-        };
-        return switch (res) {
-            case TransferResult.Committed ignored -> {
-                long bal = support.ledger().balanceMinor(account, spec.id());
-                support.messages().send(sender, "eco.updated", TextTags.of("target", targetName, "currency", spec.displayName(), "balance", spec.format(bal)));
-                yield 1;
-            }
-            case TransferResult.Rejected rej -> {
-                support.messages().send(sender, "eco.rejected", TextTags.of("reason", rej.error().name()));
-                yield 0;
-            }
+        return support.resolve(sender, targetName, targetId -> {
+            AccountId account = AccountId.player(targetId);
+            support.transfer(sender, () -> adjust(op, actorId, account, spec, minor), result -> {
+                if (result instanceof TransferResult.Committed paid) {
+                    long bal = paid.postBalances().get(new TransferResult.BalanceKey(account, spec.id()));
+                    support.messages().send(sender, "eco.updated",
+                            TextTags.of("target", targetName, "currency", spec.displayName(), "balance", spec.format(bal)));
+                } else if (result instanceof TransferResult.Rejected rej) {
+                    support.messages().send(sender, "eco.rejected", TextTags.of("reason", rej.error().name()));
+                }
+            });
+        });
+    }
+
+    private TransferResult adjust(AdjustOp op, @Nullable UUID actorId, AccountId account, CurrencySpec spec, long minor) {
+        UUID id = UUID.randomUUID();
+        if (!spec.equals(support.ledger().currencies().find(spec.id()))) {
+            return new TransferResult.Rejected(id, com.aether.gameplay.economy.EconomyError.UNKNOWN_CURRENCY, spec.id().code());
+        }
+        return switch (op) {
+            case GIVE -> support.ledger().executeAtomic(LedgerTransfer.mint(id, TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-give"));
+            case TAKE -> support.ledger().executeAtomic(LedgerTransfer.burn(id, TxChannel.ADMIN, "AetherEconomy", actorId, account, spec, minor, "eco-take"));
+            case SET -> support.ledger().setBalance(id, "AetherEconomy", actorId, account, spec.id(), minor, "eco-set");
         };
     }
 
     private int showLog(CommandSender sender, String targetName, int page) {
-        UUID targetId = support.resolvePlayerUuid(targetName);
-        if (targetId == null) {
-            support.messages().send(sender, "common.unknown-player", TextTags.of("player", targetName));
-            return 0;
-        }
-        support.reports().playerHistory(targetId, page, 10).thenAccept(rows -> {
+        return support.resolve(sender, targetName, id -> support.reply(sender, support.reports().playerHistory(id, page, 10), rows -> {
             if (rows.isEmpty()) {
                 support.messages().send(sender, "eco.log-empty");
                 return;
@@ -123,15 +120,11 @@ final class EconomyAdminCommands {
                         TextTags.of("channel", rec.meta().channel().name(), "currency", rec.currency().code(), "delta", deltaStr),
                         TextTags.of("after", rec.balanceAfterMinor(), "note", rec.meta().note()));
             }
-        }).exceptionally(ex -> {
-            support.plugin().getSLF4JLogger().error("Failed querying economy audit history for {}", targetName, ex);
-            return null;
-        });
-        return 1;
+        }));
     }
 
     private int executeReload(CommandSender sender) {
-        support.plugin().reloadComponentsAsync().whenComplete((report, error) -> {
+        support.plugin().reloadComponentsAsync().whenCompleteAsync((report, error) -> {
             if (error != null) {
                 support.plugin().getSLF4JLogger().error("Async economy reload failed", error);
                 support.messages().send(sender, "common.reload-failed",
@@ -145,7 +138,7 @@ final class EconomyAdminCommands {
                         support.messages().send(sender, "common.reload-failed",
                                 TextTags.of("phase", fail.phase(), "errors", String.join("; ", fail.errors())));
             }
-        });
+        }, support.plugin().scheduler().replies(sender));
         return 1;
     }
 }

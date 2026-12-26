@@ -85,13 +85,12 @@ public final class AetherChunk {
         synchronized (this) {
             ensureNotUnloaded();
             int slot = key.slot();
-            @Nullable Object[] arr = ensureCapacityLocked(slot);
-            Object current = arr[slot];
+            Object current = get(key);
             if (current != null) {
                 return (T) current;
             }
             T created = Objects.requireNonNull(factory.get(), "factory returned null");
-            arr[slot] = created;
+            publish(slot, created);
             nonNullCount.incrementAndGet();
             return created;
         }
@@ -105,9 +104,9 @@ public final class AetherChunk {
         synchronized (this) {
             ensureNotUnloaded();
             int slot = key.slot();
-            @Nullable Object[] arr = ensureCapacityLocked(slot);
-            previous = arr[slot];
-            arr[slot] = value;
+            previous = get(key);
+            if (previous == value) return (T) previous;
+            publish(slot, value);
             if (previous == null && value != null) {
                 nonNullCount.incrementAndGet();
             } else if (previous != null && value == null) {
@@ -137,7 +136,7 @@ public final class AetherChunk {
         int prunedCount = 0;
         boolean retired;
         synchronized (this) {
-            @Nullable Object[] arr = this.slots;
+            @Nullable Object[] arr = this.slots.clone();
             int len = keys.length;
             prunedValues = new Object[len];
             prunedKeys = new ChunkKey<?>[len];
@@ -154,6 +153,7 @@ public final class AetherChunk {
                     prunedCount++;
                 }
             }
+            if (prunedCount > 0) slots = arr;
             retired = nonNullCount.get() == 0 && state.compareAndSet(STATE_INACTIVE, STATE_UNLOADED);
         }
         for (int i = 0; i < prunedCount; i++) {
@@ -196,7 +196,7 @@ public final class AetherChunk {
             if (slot >= arr.length) return;
             removed = arr[slot];
             if (removed != null) {
-                arr[slot] = null;
+                publish(slot, null);
                 nonNullCount.decrementAndGet();
             }
         }
@@ -222,11 +222,10 @@ public final class AetherChunk {
         }
     }
 
-    private @Nullable Object[] ensureCapacityLocked(int slot) {
-        @Nullable Object[] arr = this.slots;
-        if (slot < arr.length) return arr;
-        @Nullable Object[] grown = Arrays.copyOf(arr, Math.max(slot + 1, arr.length * 2));
-        this.slots = grown;
-        return grown;
+    private void publish(int slot, @Nullable Object value) {
+        var current = slots;
+        var next = slot < current.length ? current.clone() : Arrays.copyOf(current, Math.max(slot + 1, current.length * 2));
+        next[slot] = value;
+        slots = next;
     }
 }

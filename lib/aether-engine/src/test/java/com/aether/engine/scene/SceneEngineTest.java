@@ -388,7 +388,7 @@ final class SceneEngineTest {
 
                 assertTrue(done.await(10, TimeUnit.SECONDS));
                 for (UUID pid : playerIds) {
-                    obs.onPlayerDisconnected(pid);
+                    ingress.sessions().detachPlayer(pid);
                 }
                 drainShards(loops, playerIds.toArray(UUID[]::new));
 

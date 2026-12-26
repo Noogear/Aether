@@ -3,19 +3,11 @@ package com.aether.pets.app.action;
 import org.junit.jupiter.api.Test;
 import com.aether.engine.scene.SceneSpec;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PetPreviewTest {
-    @Test
-    void previewCapsEvenInfiniteActions() {
-        assertFalse(PetPreviewController.limitReached(44));
-        assertTrue(PetPreviewController.limitReached(45));
-        assertTrue(PetPreviewController.limitReached(200));
-    }
-
     @Test
     void preparedRotationMatchesTheCurveAndPreservesThePayload() {
         var motion = new ActionMotion(ActionMotion.Kind.DISPLAY_GYRO, new ActionMotion.Window(2, 82, 0, 0),

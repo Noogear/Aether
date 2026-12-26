@@ -87,7 +87,7 @@ final class TemplateLibrary {
         }
 
         private void persist(SkyRuntime sky, SqlSession s, TriStateBitSet bits) {
-            String table = sky.tables.templates;
+            String table = sky.storage().tables().templates;
             if ("delete".equals(action)) {
                 s.update("DELETE FROM " + table + " WHERE id=?", p -> p.setString(1, id));
             } else if (sky.flags.hasTemplate(id)) {
@@ -259,7 +259,7 @@ final class TemplateLibrary {
             case DENY -> TriStateBitSet.Value.INHERIT;
         };
         TriStateBitSet nextBits = sky.flags.template(id).with(sky.flags.id(key), nextVal);
-        sky.db().writeVoidAsync(s -> s.update("UPDATE " + sky.tables.templates + " SET entries_bits=? WHERE id=?",
+        sky.db().writeVoidAsync(s -> s.update("UPDATE " + sky.storage().tables().templates + " SET entries_bits=? WHERE id=?",
                 ps -> ps.setBytes(1, nextBits.encode()).setString(2, id)))
                 .thenRun(() -> {
                     sky.flags.templateChanged(id, nextBits);

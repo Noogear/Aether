@@ -22,14 +22,13 @@ import org.bukkit.Bukkit;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
+import java.util.concurrent.CompletableFuture;
 
 /** Wires async database initialization, shared DB handle publication, placeholders, and integrations. */
 final class SkyBootstrap {
     static final String DB_DOMAIN = "aether-sky";
     private final SkyRuntime sky;
-    private final AtomicBoolean started = new AtomicBoolean();
+    private CompletableFuture<Void> startup = CompletableFuture.completedFuture(null);
     private volatile @Nullable ResourceScope activeTasks;
     private volatile @Nullable Throwable startupError;
     private SkyMaps maps;
@@ -60,10 +59,10 @@ final class SkyBootstrap {
         sky.installed = true;
         sky.plugin.io(BackgroundIoExecutor.IoDomain.DATABASE).supply(() -> initStorage(scope))
                 .thenRun(() -> sky.plugin.scheduler().runGlobalDelayed(1, this::tryStart))
-                .exceptionally(sky::log);
+                .exceptionally(this::recordStartupFailure);
         scope.onClose(() -> {
-            sky.setReady(false);
-            stopActiveTasks();
+            sky.installed = false;
+            resetStarted();
         });
     }
 
@@ -72,12 +71,11 @@ final class SkyBootstrap {
         DatabasePool pool = scope.own(new DatabasePool(sky.config.database(), io));
         SkySchema schema = new SkySchema(pool);
         schema.migrate();
-        sky.tables = schema;
-        sky.archive = new SkyArchive(schema, sky.plugin.getDataPath());
-        sky.players = new SkyPlayers(sky.plugin, schema, scope, () -> sky.config.defaultLocale());
+        var archive = new SkyArchive(schema, sky.plugin.getDataPath());
+        var players = new SkyPlayers(sky.plugin, schema, scope, () -> sky.config.defaultLocale());
+        var journal = new ChunkJournal(sky, schema);
+        scope.onClose(journal::shutdown);
         sky.payments.attachSchema(schema);
-        sky.journal = new ChunkJournal(sky);
-        scope.onClose(sky.journal::shutdown);
         SharedDatabaseRegistry.Handle handle = new SharedDatabaseRegistry.Handle() {
             @Override public DatabasePool pool() { return schema.db; }
 
@@ -88,10 +86,10 @@ final class SkyBootstrap {
                 return loaders.register(tableName, loader);
             }
 
-            @Override public String table(String logicalName) { return schema.extension(logicalName); }
+            @Override public String table(String logicalName) { return schema.table(logicalName); }
         };
         scope.own(sky.plugin.get(SharedDatabaseRegistry.class).publish(DB_DOMAIN, handle));
-        sky.storageReady = true;
+        sky.storage = new SkyRuntime.Storage(schema, archive, players, journal);
         return null;
     }
 
@@ -116,56 +114,62 @@ final class SkyBootstrap {
         if (maps != null) maps.refreshPois();
     }
 
-    void stopActiveTasks() {
-        ResourceScope prev = activeTasks;
-        activeTasks = null;
-        if (prev != null) prev.close();
-    }
-
     @Nullable Throwable startupError() {
         return startupError;
     }
 
-    void resetStarted() {
-        started.set(false);
+    synchronized void resetStarted() {
+        sky.setReady(false);
         startupError = null;
-        stopActiveTasks();
+        ResourceScope previous = activeTasks;
+        activeTasks = null;
+        if (previous != null) previous.close();
     }
 
-    private void replaceActiveTasks(Consumer<ResourceScope> installer) {
-        stopActiveTasks();
-        ResourceScope tasks = new ResourceScope(sky::log);
-        activeTasks = tasks;
-        installer.accept(tasks);
-    }
-
-    void tryStart() {
-        if (!sky.storageReady) return;
+    synchronized void tryStart() {
+        if (!sky.installed || sky.storage == null || activeTasks != null) return;
         if (sky.profile() == null) {
             sky.plugin.getSLF4JLogger().warn(sky.text(null, "standby-log"));
             return;
         }
-        if (!started.compareAndSet(false, true)) return;
         startupError = null;
-        try {
-            sky.spawn = Bukkit.getWorlds().getFirst().getSpawnLocation();
-            IslandRepository repo = new IslandRepository(sky, new IslandStore(sky.tables, sky.mode()), sky.config.storage());
-            sky.repo = repo;
-            sky.skyWorlds.bind();
-            int retain = sky.config.storage().backupRetain();
-            SkyArchive archive = sky.archive;
-            sky.blueprints.load().thenCompose(v -> sky.db().writeVoidAsync(s -> {
-                archive.restoreRequested(s, retain);
-                sky.skyWorlds.readSpawn(s);
-                repo.start(s, sky.config.preload());
-                for (var loader : loaders.values()) loader.execute(s);
-            })).thenRun(archive::clearRequest)
-                    .thenCompose(v -> sky.lifecycle.recover())
-                    .thenRun(() -> sky.plugin.scheduler().runGlobal(this::bringOnline))
-                    .exceptionally(ex -> recordStartupFailure(ex));
-        } catch (RuntimeException ex) {
-            recordStartupFailure(ex);
-        }
+        ResourceScope tasks = new ResourceScope(sky::log);
+        activeTasks = tasks;
+        // A retiring profile must finish its database and world work before the next one starts.
+        startup = startup.thenCompose(v -> sky.plugin.scheduler().supplyGlobal(() -> start(tasks)))
+                .thenCompose(stage -> stage)
+                .thenCompose(v -> sky.plugin.scheduler().<Void>supplyGlobal(() -> {
+                    bringOnline(tasks);
+                    return null;
+                })).exceptionally(error -> failed(tasks, error));
+    }
+
+    private CompletableFuture<Void> start(ResourceScope tasks) {
+        if (tasks.isClosed()) return CompletableFuture.completedFuture(null);
+        sky.spawn = Bukkit.getWorlds().getFirst().getSpawnLocation();
+        IslandRepository repo = new IslandRepository(sky, new IslandStore(sky.storage().tables(), sky.mode()), sky.config.storage());
+        sky.repo = repo;
+        sky.skyWorlds.bind();
+        int retain = sky.config.storage().backupRetain();
+        SkyArchive archive = sky.storage().archive();
+        return sky.plugin.get(SharedDatabaseRegistry.class).initialized(DB_DOMAIN)
+                .thenCompose(v -> sky.blueprints.load())
+                .thenCompose(v -> sky.db().writeAsync(s -> {
+                    if (tasks.isClosed()) throw new java.util.concurrent.CancellationException();
+                    String token = archive.restoreRequested(s);
+                    sky.skyWorlds.readSpawn(s);
+                    repo.start(s, sky.config.preload());
+                    for (var loader : loaders.values()) loader.execute(s);
+                    return token;
+                })).thenAccept(token -> archive.completeRestore(token, retain))
+                .thenCompose(v -> tasks.isClosed() ? CompletableFuture.completedFuture(null) : sky.lifecycle.recover());
+    }
+
+    private synchronized @Nullable Void failed(ResourceScope tasks, Throwable error) {
+        if (activeTasks != tasks) return null;
+        sky.setReady(false);
+        tasks.close();
+        return recordStartupFailure(error);
     }
 
     private @Nullable Void recordStartupFailure(Throwable ex) {
@@ -178,18 +182,22 @@ final class SkyBootstrap {
 
     void startActiveTasks(ResourceScope tasks) {
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 1000, sky.team::expire));
-        tasks.own(sky.plugin.scheduler().runAsyncRepeating(5000, 5000, sky.journal::periodicFlush));
-        tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 15000, () -> sky.journal.drain().exceptionally(sky::log)));
+        tasks.own(sky.plugin.scheduler().runAsyncRepeating(5000, 5000, sky.storage().journal()::periodicFlush));
+        tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 15000, () -> sky.storage().journal().drain().exceptionally(sky::log)));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 86_400_000, this::cleanupAudit));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(2000, 60_000, sky.payments::retryPendingRefunds));
     }
 
-    void bringOnline() {
+    private void bringOnline(ResourceScope tasks) {
+        if (tasks.isClosed()) return;
         sky.skyWorlds.applySpawn();
-        sky.setReady(true);
-        sky.presence.players().forEach(p -> sky.players.ensureJoined(p).thenRun(() ->
+        startActiveTasks(tasks);
+        synchronized (this) {
+            if (activeTasks != tasks) return;
+            sky.setReady(true);
+        }
+        sky.presence.players().forEach(p -> sky.storage().players().ensureJoined(p).thenRun(() ->
                 sky.plugin.scheduler().runOnEntity(p, () -> sky.presence.arrived(p), null)).exceptionally(sky::log));
-        replaceActiveTasks(this::startActiveTasks);
         new com.aether.sky.api.SkyEvents.Ready(sky).callEvent();
         sky.fireReadyCallbacks();
         sky.plugin.getSLF4JLogger().info("Sky ready: mode={}, worlds={}, islands={}",
@@ -197,8 +205,7 @@ final class SkyBootstrap {
     }
 
     void cleanupAudit() {
-        SkySchema tables = sky.tables;
-        if (tables == null) return;
+        SkySchema tables = sky.storage().tables();
         long cutoff = System.currentTimeMillis() - sky.config.storage().auditRetentionDays() * 86_400_000L;
         tables.db.writeVoidAsync(s -> s.update("DELETE FROM " + tables.audit + " WHERE created_at<?",
                 p -> p.setLong(1, cutoff))).exceptionally(sky::log);

@@ -12,6 +12,8 @@ import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.EconomyReportService;
+import com.aether.gameplay.economy.EconomyLedgerService;
+import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
@@ -84,6 +86,45 @@ final class AetherEconomyTest {
         guard.assertNoMethodCall("org.bukkit.Server", "getScheduler");
         guard.assertNoMethodCall("org.bukkit.World", "getNearbyEntities");
         guard.assertNoMethodCall("org.bukkit.inventory.ItemStack", "getItemMeta");
+    }
+
+    @Test
+    void receiptsKeepCurrencyAndZeroAdjustmentsAcrossRestart(@TempDir Path dir) throws Exception {
+        var config = EconomyConfig.codec(dir).decode(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")), new ConfigDiagnostics());
+        var user = UUID.randomUUID();
+        var wallet = AccountId.player(user);
+        var zero = UUID.randomUUID();
+        var coins = CurrencyId.COINS;
+        var dust = CurrencyId.of("stardust");
+        var tx = new LedgerTransfer(UUID.randomUUID(), TxChannel.ADMIN, "test", user, List.of(
+                new LedgerTransfer.Leg(wallet, coins, 50, true, 100000),
+                new LedgerTransfer.Leg(wallet, dust, 7, true, 100000),
+                new LedgerTransfer.Leg(AccountId.system("project=x;y|z"), coins, -50, false, Long.MAX_VALUE)), "mixed");
+        try (var io = new BackgroundIoExecutor("receipts", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("eco.db"), "eco"), io)) {
+            pool.migrate(EconomyMigrations.ALL);
+            for (boolean restart : List.of(false, true)) {
+                try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
+                    var adjustment = ledger.setBalance(zero, "test", user, wallet, coins, 10000, "noop");
+                    assertEquals(restart, assertInstanceOf(TransferResult.Committed.class, adjustment).idempotentReplay());
+                    var receipt = assertInstanceOf(TransferResult.Committed.class, ledger.submit(tx).get(5, TimeUnit.SECONDS));
+                    assertEquals(restart, receipt.idempotentReplay());
+                    assertEquals(50L, receipt.deltas().get(new TransferResult.BalanceKey(wallet, coins)));
+                    assertEquals(7L, receipt.deltas().get(new TransferResult.BalanceKey(wallet, dust)));
+                    assertEquals(10050L, ledger.balanceMinor(wallet, coins));
+                    assertEquals(10050L, receipt.postBalances().get(new TransferResult.BalanceKey(wallet, coins)));
+                    if (!restart) {
+                        ledger.recordPlayerName(user, "OldName");
+                        ledger.flushPending();
+                        assertEquals(user, ledger.findPlayerByName("oldname"));
+                        ledger.recordPlayerName(user, "NewName");
+                    }
+                    assertNull(ledger.findPlayerByName("OldName"));
+                    assertEquals(user, ledger.findPlayerByName("newname"));
+                }
+            }
+        }
     }
 
     @Test
@@ -242,6 +283,111 @@ final class AetherEconomyTest {
                 assertEquals(10_000L, ledger.balanceMinor(account, CurrencyId.COINS));
                 ledger.onPlayerQuit(player);
                 assertFalse(ledger.isOnlineLoaded(player));
+            }
+        }
+    }
+
+    @Test
+    void zeroNetIsRejectedBeforeConfirmationAndOnlySqliteIsAccepted(@TempDir Path dir) {
+        assertEquals(0L, EconomyPlayerCommands.payableTax(1, 0).orElseThrow());
+        assertEquals(0L, EconomyPlayerCommands.payableTax(1, 499_999).orElseThrow());
+        assertTrue(EconomyPlayerCommands.payableTax(1, 500_000).isEmpty());
+        assertEquals(1L, EconomyPlayerCommands.payableTax(2, 500_000).orElseThrow());
+        assertTrue(EconomyPlayerCommands.payableTax(100, 1_000_000).isEmpty());
+        for (String type : List.of("mariadb", "postgresql")) {
+            var diag = new ConfigDiagnostics();
+            var node = YamlLoader.parseString("database: {type: " + type + ", database: test}");
+            assertNull(EconomyConfig.codec(dir).decode(node, diag));
+            assertTrue(diag.formatReport().contains("requires SQLite"), diag::formatReport);
+        }
+    }
+
+    @Test
+    void liveLedgerKeepsTheSameDenominationAndBankEligibility(@TempDir Path dir) throws Exception {
+        var codec = EconomyConfig.codec(dir);
+        String yaml;
+        try (var stream = AetherEconomyPlugin.class.getResourceAsStream("/config.yml")) {
+            yaml = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        var live = codec.decodeOrThrow(YamlLoader.parseString(yaml));
+        EconomyConfig.validateReload(live, codec.decodeOrThrow(YamlLoader.parseString(yaml)));
+        for (String changed : List.of(yaml.replace("scale: 2", "scale: 3"),
+                yaml.replace("island-bank-allowed: true", "island-bank-allowed: false"))) {
+            var candidate = codec.decodeOrThrow(YamlLoader.parseString(changed));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> EconomyConfig.validateReload(live, candidate));
+        }
+    }
+
+    @Test
+    void invalidExpenseReleasesReservationBeforeAnythingIsPosted(@TempDir Path dir) {
+        var config = EconomyConfig.codec(dir).decodeOrThrow(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")));
+        var coin = config.currencies().require(CurrencyId.COINS);
+        var released = new java.util.concurrent.atomic.AtomicInteger();
+        UUID actor = UUID.randomUUID(), tx = UUID.randomUUID();
+        var account = AccountId.player(actor);
+        var context = new LedgerRoutingPolicy.Context(tx, TxChannel.ISLAND_BANK, "test", "cost");
+        var request = new LedgerRoutingPolicy.RoutingRequest(context, actor, actor, null, coin.id(), 100L);
+        try (var io = new BackgroundIoExecutor("route", 1);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("amount.db"), "routes"), io)) {
+            pool.migrate(EconomyMigrations.ALL);
+            try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
+                var binding = ledger.registerRoutingPolicy(new LedgerRoutingPolicy() {
+                    public Decision planIncome(RoutingRequest req, EconomyLedgerService service) { return Decision.Direct.INSTANCE; }
+                    public Decision planExpense(RoutingRequest req, EconomyLedgerService service) {
+                        var wrong = LedgerTransfer.burn(tx, context.channel(), "test", actor, account, coin, 101L, "cost");
+                        return new Decision.Allow(wrong.legs(), null, released::incrementAndGet);
+                    }
+                });
+                var rejected = assertInstanceOf(TransferResult.Rejected.class, ledger.routeExpense(request));
+                assertEquals(EconomyError.ROUTING_REJECTED, rejected.error());
+                assertEquals(1, released.get());
+                assertEquals(10000L, ledger.balanceMinor(account, coin.id()));
+                assertNull(ledger.durableReceipt(tx).join());
+                binding.close();
+                var paid = assertInstanceOf(TransferResult.Committed.class, ledger.routeExpense(request));
+                ledger.confirm(paid).join();
+                assertEquals(paid.deltas(), ledger.durableReceipt(tx).join().deltas());
+            }
+        }
+    }
+
+    @Test
+    void failedRouteHookPreservesDebitsAndRetriesWithoutAnotherCharge(@TempDir Path dir) {
+        var config = EconomyConfig.codec(dir).decodeOrThrow(YamlLoader.loadStream(
+                AetherEconomyPlugin.class.getResourceAsStream("/config.yml")));
+        var coin = config.currencies().require(CurrencyId.COINS);
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        UUID actor = UUID.randomUUID(), tx = UUID.randomUUID();
+        var account = AccountId.player(actor);
+        var context = new LedgerRoutingPolicy.Context(tx, TxChannel.ISLAND_BANK, "test", "cost");
+        var request = new LedgerRoutingPolicy.RoutingRequest(context, actor, actor, null, coin.id(), 100L);
+        try (var io = new BackgroundIoExecutor("route", 1);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("routes.db"), "routes"), io)) {
+            pool.migrate(EconomyMigrations.ALL);
+            try (var ledger = new MemoryBackedLedger(config::currencies, pool, io, ex -> { throw new AssertionError(ex); })) {
+                ledger.registerRoutingPolicy(new LedgerRoutingPolicy() {
+                    public Decision planIncome(RoutingRequest req, EconomyLedgerService service) {
+                        throw new AssertionError("Expected an expense");
+                    }
+
+                    public Decision planExpense(RoutingRequest req, EconomyLedgerService service) {
+                        var expense = LedgerTransfer.burn(tx, context.channel(), "test", actor, account, coin, 100L, "cost");
+                        return new Decision.Allow(expense.legs(), () -> {
+                            if (attempts.incrementAndGet() == 1) throw new IllegalStateException("retry");
+                        });
+                    }
+                });
+                assertNull(ledger.durableReceipt(tx).join());
+                var paid = assertInstanceOf(TransferResult.Committed.class, ledger.routeExpense(request));
+                assertEquals(-100L, paid.deltas().get(new TransferResult.BalanceKey(account, coin.id())));
+                ledger.flush().join();
+                assertEquals(paid.deltas(), ledger.durableReceipt(tx).join().deltas());
+                assertTrue(assertInstanceOf(TransferResult.Committed.class, ledger.routeExpense(request)).idempotentReplay());
+                ledger.flush().join();
+                assertEquals(2, attempts.get());
+                assertEquals(9900L, ledger.balanceMinor(account, coin.id()));
             }
         }
     }

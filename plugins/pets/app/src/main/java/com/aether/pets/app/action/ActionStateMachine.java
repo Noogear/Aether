@@ -79,6 +79,13 @@ public final class ActionStateMachine {
     public @Nullable String currentActionId() { return currentId; }
     public boolean isRunning() { return currentId != null; }
 
+    /** Checks the running action without resetting its clock when a replacement was rejected. */
+    public boolean indefiniteFor(int ticks) {
+        if (elapsedTick < ticks) return false;
+        if (currentCompiled != null) return currentCompiled.durationTicks() <= 0;
+        return currentSpi != null && currentSpi.durationTicks() <= 0;
+    }
+
     /** Attempts to start a compiled YAML action, honoring entity support, priority, and start event. */
     public PetAction.Result startCompiled(CompiledAction action) {
         return startCompiled(action, -1);

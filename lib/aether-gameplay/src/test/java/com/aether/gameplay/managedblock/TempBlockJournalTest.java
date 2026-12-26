@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Verifies {@link TempBlockJournal} round-trip serialization, CRC32 corruption/truncation
@@ -36,17 +37,22 @@ final class TempBlockJournalTest {
         assertTrue(Files.exists(file));
         assertEquals(entries, TempBlockJournal.read(file));
 
-        // Flip a byte in payload -> CRC32 rejects cleanly without throwing
+        // Flip a byte in payload
         byte[] bytes = Files.readAllBytes(file);
         bytes[10] ^= 0x01;
         Files.write(file, bytes);
-        assertEquals(List.of(), TempBlockJournal.read(file));
+        assertThrows(IllegalStateException.class, () -> TempBlockJournal.read(file));
 
-        // Truncated file -> rejected cleanly without throwing
+        // Truncated file
         byte[] truncated = new byte[Math.max(1, bytes.length - 7)];
         System.arraycopy(bytes, 0, truncated, 0, truncated.length);
         Files.write(file, truncated);
-        assertEquals(List.of(), TempBlockJournal.read(file));
+        assertThrows(IllegalStateException.class, () -> TempBlockJournal.read(file));
+
+        var journal = new TempBlockJournal(null, file);
+        assertThrows(IllegalStateException.class, () -> journal.recoverFromDisk((world, entry) -> {}, () -> {}));
+        journal.closeAndFlush();
+        org.junit.jupiter.api.Assertions.assertArrayEquals(truncated, Files.readAllBytes(file));
 
         // Writing empty list removes the journal file
         TempBlockJournal.write(file, List.of());

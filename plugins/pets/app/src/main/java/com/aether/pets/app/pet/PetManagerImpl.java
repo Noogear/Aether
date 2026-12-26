@@ -141,16 +141,18 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         return PetPack.load(owner, config, services, messages, views, actions, appearances, revision, previewSlot);
     }
 
+    public PetPack currentPack() { return pack; }
+
     public void publish(PetPack next) {
         if (closed) throw new IllegalStateException("Pets closed");
-        var previous = pack;
         pack = next;
         syncSceneBudget(next.config().get().runtime().performance().crowd().maxVisibleOtherPets());
         unlockedCache.invalidateAll();
-        if (previous != null) {
-            previous.previews().close();
-            owner.scheduler().runGlobal(listener::refreshOnline);
-        }
+    }
+
+    public void retire(PetPack previous) {
+        previous.previews().close();
+        owner.scheduler().runGlobal(listener::refreshOnline);
     }
 
     private void syncSceneBudget(int maxVisibleOtherPets) {
@@ -302,12 +304,11 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     public void restoreFromPreview(Player player) {
         UUID uid = player.getUniqueId();
-        boolean hadPreview = previewController().hasPreview(uid);
         previewController().clearPreview(uid);
-        if (!hadPreview && livePet(uid) != null) return;
+        if (livePet(uid) != null) return;
         owner.scheduler().runOnEntity(player, () -> {
             PetUserData data = userStore.getOnline(uid);
-            if (!closed && player.isOnline() && data != null && data.enabled()) {
+            if (!closed && player.isOnline() && livePet(uid) == null && data != null && data.enabled()) {
                 spawnForPlayerIfAllowed(player, data);
             }
         }, null);
@@ -425,8 +426,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
             pet.close();
             return;
         }
-        st.activePet.set(pet);
-        if (closed) {
+        if (!st.activePet.compareAndSet(null, pet) || closed || findSessionState(uid) != st) {
             st.activePet.compareAndSet(pet, null);
             pet.close();
             return;

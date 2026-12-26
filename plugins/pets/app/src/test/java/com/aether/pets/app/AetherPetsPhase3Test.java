@@ -175,10 +175,18 @@ final class AetherPetsPhase3Test {
         assertEquals("low_idle", host.lastActionId);
         assertTrue(host.visualUpdates > 0);
 
-        // Moving owner stops OWNER_MOVED action and clears visual override
+        var unsupported = new PetAction() {
+            public String id() { return "unavailable"; }
+            public Category category() { return Category.EMOTE; }
+            public int durationTicks() { return 1; }
+            public boolean supports(EntityType type) { return false; }
+            public void onTick(Context ctx) { throw new AssertionError("rejected action ran"); }
+        };
         long original = sm.sequence();
         for (int tick = 2; tick <= 200; tick++) {
             sm.tick(frame);
+            if (tick == 44) assertEquals(PetAction.Result.UNSUPPORTED, sm.startSpi(unsupported));
+            assertEquals(tick >= 45, sm.indefiniteFor(45));
             assertTrue(frame.active, "infinite action tick " + tick);
             assertEquals(original, sm.sequence());
             assertEquals(0.75, frame.up, 0.00001, "motion tick " + tick);

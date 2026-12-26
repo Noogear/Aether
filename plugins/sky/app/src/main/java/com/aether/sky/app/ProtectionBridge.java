@@ -102,7 +102,7 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
         if (!sky.skyWorlds.managed(world)) return;
         Island island = gate.active(blockX, blockZ);
         if (island != null) {
-            sky.journal.mark(island.id(), world, blockX, blockZ);
+            sky.storage().journal().mark(island.id(), world, blockX, blockZ);
         }
     }
 

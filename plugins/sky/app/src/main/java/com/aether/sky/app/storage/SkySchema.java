@@ -40,12 +40,7 @@ public final class SkySchema {
         pendingRefunds = table("sky_pending_refunds");
     }
 
-    public synchronized String extension(String logicalName) {
-        return extension(logicalName, List.of());
-    }
-
     public synchronized String extension(String logicalName, List<String> dependsOn) {
-        if (!logicalName.matches("sky_[a-z_]{1,48}")) throw new IllegalArgumentException(logicalName);
         String physical = table(logicalName);
         if (!all().contains(physical)) {
             List<String> resolved = new ArrayList<>(dependsOn.size());
@@ -57,6 +52,8 @@ public final class SkySchema {
 
     public synchronized List<String> archiveTables() {
         List<String> result = new ArrayList<>(all());
+        // The external ledger keeps advancing across island restores. Its live obligations must follow it.
+        result.remove(pendingRefunds);
         Set<String> core = new LinkedHashSet<>(result);
         Object2IntOpenHashMap<String> inDegree = new Object2IntOpenHashMap<>();
         Map<String, List<String>> dependents = new LinkedHashMap<>();
@@ -89,7 +86,8 @@ public final class SkySchema {
         return List.copyOf(result);
     }
 
-    private String table(String name) {
+    public String table(String name) {
+        if (!name.matches("sky_[a-z_]{1,48}")) throw new IllegalArgumentException(name);
         return db.tables().getOrDefault(name, name);
     }
 
@@ -134,6 +132,9 @@ public final class SkySchema {
                 index(audit, "created_at"),
                 index(audit, "island_id,created_at DESC"),
                 index(recycled, "drain_lease_until")
+        )), new SchemaMigration(2, "Track debit and delivery before refund", List.of(
+                "ALTER TABLE " + pendingRefunds + " ADD COLUMN stage VARCHAR(16) NOT NULL DEFAULT 'REFUND'",
+                "ALTER TABLE " + pendingRefunds + " ADD COLUMN reason VARCHAR(128)"
         ))));
     }
 

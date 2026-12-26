@@ -332,7 +332,7 @@ public final class ActionDslCompiler {
             YamlFieldReader r, ActionTriggers.GlobalSettings global, ConfigDiagnostics diag
     ) {
         String rawSound = r.optNullable("sound", YamlCodec.STRING);
-        Key sk = ActionMotionParser.parseSoundKey(rawSound);
+        Key sk = com.aether.pets.app.config.PetsVisualConfig.parseSoundKey(rawSound);
         if (rawSound != null && !rawSound.isBlank() && sk == null) {
             diag.error(r.mapping().span(), r.mapping().fullPath("sound"), "Invalid dash_strike sound key '" + rawSound + "'");
         }
