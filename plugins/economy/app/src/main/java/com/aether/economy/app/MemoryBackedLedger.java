@@ -31,7 +31,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -53,8 +52,8 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     private final AtomicReference<@Nullable LedgerRoutingPolicy> routingPolicy = new AtomicReference<>();
 
     private final ConcurrentHashMap<AccountId, AetherSession> sessions = new ConcurrentHashMap<>();
-    private final KeyedCoalescer.SingleFlight<String> names = new KeyedCoalescer.SingleFlight<>();
-    private final Cache<AccountId, FutureTask<Void>> loads = Caffeine.newBuilder().maximumSize(50_000).build();
+    private final KeyedCoalescer.Loads<String, @Nullable UUID> names;
+    private final KeyedCoalescer.Loads<AccountId, Void> loads;
     private final ConcurrentHashMap<BalanceKey, Long> onlineBalances = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<BalanceKey, TransactionWrite> outstanding = new ConcurrentHashMap<>();
     private final Cache<BalanceKey, Long> coldBalances = Caffeine.newBuilder()
@@ -69,6 +68,8 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
             Consumer<Throwable> errorHandler
     ) {
         this.io = io;
+        names = new KeyedCoalescer.Loads<>(io);
+        loads = new KeyedCoalescer.Loads<>(io);
         this.currencySupplier = Objects.requireNonNull(currencySupplier, "currencySupplier");
         this.persistence = new LedgerPersistence(Objects.requireNonNull(pool, "pool"));
         this.batcher = new WriteBehindBatcher<>(io, 256, 32, this::persist, errorHandler);
@@ -128,7 +129,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     }
 
     void preload(UUID id) {
-        warm(AccountId.player(id), null);
+        warm(AccountId.player(id));
         caches.isPayBlocked(id);
     }
 
@@ -154,7 +155,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
         if (sessions.get(account) != session) return;
         int stripe = stripes.stripeOf(account);
         try {
-            warm(account, null);
+            warm(account);
             boolean blocked = caches.isPayBlocked(session.playerId());
             stripes.lockSingle(stripe);
             try {
@@ -193,35 +194,25 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
         currencies().require(currency);
         var key = new BalanceKey(account, currency);
         Long value;
-        while ((value = cachedBalance(key)) == null) warm(account, key);
+        while ((value = cachedBalance(key)) == null) loads.claim(account, () -> loadBalances(account, key));
         return value;
     }
 
-    private void warm(AccountId account, @Nullable BalanceKey miss) {
-        var task = loads.get(account, id -> {
-            // A previous load may have completed and removed its task since the initial cache miss.
-            if (miss != null && cachedBalance(miss) != null) return null;
-            return new FutureTask<>(() -> loadBalances(id), null);
-        });
-        // Claim queued Vault work inline so an I/O worker cannot wait on its own pool.
-        if (task != null) runLoad(account, task);
+    private void warm(AccountId account) {
+        loads.claim(account, () -> loadBalances(account, null));
     }
 
-    private void runLoad(AccountId account, FutureTask<Void> task) {
-        task.run();
-        try {
-            task.get();
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Balance load interrupted", ex);
-        } catch (java.util.concurrent.ExecutionException ex) {
-            throw new java.util.concurrent.CompletionException(ex.getCause());
-        } finally {
-            if (task.isDone()) loads.asMap().remove(account, task);
-        }
+    @Override public CompletableFuture<Long> balanceAsync(AccountId account, CurrencyId currency) {
+        currencies().require(currency);
+        var key = new BalanceKey(account, currency);
+        Long hit = cachedBalance(key);
+        if (hit != null) return CompletableFuture.completedFuture(hit);
+        return loads.async(account, () -> loadBalances(account, key)).thenApply(v ->
+                Objects.requireNonNull(cachedBalance(key), "Account currency missing after load"));
     }
 
-    private void loadBalances(AccountId account) {
+    private @Nullable Void loadBalances(AccountId account, @Nullable BalanceKey miss) {
+        if (miss != null && cachedBalance(miss) != null) return null;
         int stripe = stripes.stripeOf(account);
         for (;;) {
             long version = stripes.version(stripe);
@@ -241,7 +232,7 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
                     if (value == null) missing = true;
                     else storeBalance(key, value);
                 }
-                if (!missing) return;
+                if (!missing) return null;
             } finally {
                 stripes.unlockSingle(stripe);
             }
@@ -260,29 +251,24 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     @Override public @Nullable Long balanceIfReady(AccountId account, CurrencyId currency) {
         BalanceKey key = new BalanceKey(account, currency);
         Long balance = cachedBalance(key);
-        if (balance == null && loads.getIfPresent(account) == null) {
-            var task = new FutureTask<Void>(() -> loadBalances(account), null);
-            if (loads.asMap().putIfAbsent(account, task) == null) {
-                try {
-                    io.execute(() -> runLoad(account, task));
-                } catch (RuntimeException failure) {
-                    loads.asMap().remove(account, task);
-                    throw failure;
-                }
-            }
-        }
+        if (balance == null) loads.async(account, () -> loadBalances(account, key));
         return balance;
+    }
+
+    CompletableFuture<@Nullable UUID> lookup(String name) {
+        UUID id = caches.cachedPlayer(name);
+        if (id != null) return CompletableFuture.completedFuture(id);
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        return names.async(key, () -> {
+            UUID found = findPlayerByName(key);
+            if (found != null) warm(AccountId.player(found));
+            return found;
+        });
     }
 
     @Override public @Nullable UUID playerIfReady(String name) {
         UUID id = caches.cachedPlayer(name);
-        if (id == null) {
-            String key = name.toLowerCase(java.util.Locale.ROOT);
-            if (!names.busy(key)) names.run(key, () -> io.run(() -> {
-                UUID found = caches.findPlayerByName(key);
-                if (found != null) warm(AccountId.player(found), null);
-            }));
-        }
+        if (id == null) lookup(name);
         return id;
     }
 
@@ -314,8 +300,11 @@ final class MemoryBackedLedger implements EconomyLedgerService, AutoCloseable {
     }
 
     CompletableFuture<TransferResult> submit(Supplier<TransferResult> operation) {
-        return io.supply(operation).thenCompose(result -> result instanceof TransferResult.Committed paid
-                ? confirm(paid).thenApply(ignored -> result) : CompletableFuture.completedFuture(result));
+        return io.supply(() -> {
+            var result = operation.get();
+            if (result instanceof TransferResult.Committed paid) batcher.flushWhile(() -> caches.pending(paid.txId()));
+            return result;
+        });
     }
 
     @Override

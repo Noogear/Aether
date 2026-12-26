@@ -21,7 +21,6 @@ final class PetSessionState {
     final UUID playerId;
     final AtomicReference<@Nullable ActivePetImpl> activePet = new AtomicReference<>();
     final AtomicReference<@Nullable GameMode> gameMode = new AtomicReference<>();
-    final AtomicReference<@Nullable Object> combatCheck = new AtomicReference<>();
     final AtomicReference<@Nullable Player> respawning = new AtomicReference<>();
     final AtomicReference<@Nullable Player> checkingPermissions = new AtomicReference<>();
     volatile boolean showOthers;
@@ -60,7 +59,6 @@ final class PetSessionState {
     }
 
     static @Nullable ActivePetImpl detachState(PetSessionState state, CooldownStore cooldowns) {
-        state.combatCheck.set(null);
         state.respawning.set(null);
         state.checkingPermissions.set(null);
         state.showOthers = false;

@@ -18,6 +18,9 @@ public interface EconomyLedgerService {
     /** Reads minor units. A cold account may require database I/O. */
     long balanceMinor(AccountId account, CurrencyId currency);
 
+    /** Shares an account load with synchronous ledger operations and completes inline on cache hits. */
+    CompletableFuture<Long> balanceAsync(AccountId account, CurrencyId currency);
+
     /** Returns a cached balance or schedules warming and returns null. Never reads storage on the caller. */
     @Nullable Long balanceIfReady(AccountId account, CurrencyId currency);
 

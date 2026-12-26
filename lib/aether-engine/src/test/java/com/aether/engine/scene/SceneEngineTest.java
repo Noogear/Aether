@@ -1,11 +1,11 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.engine.spatial.PlayerSpatialListener;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.spatial.PlayerSpatialSnapshot;
 import net.kyori.adventure.text.Component;
@@ -185,19 +185,13 @@ final class SceneEngineTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger ids = new AtomicInteger(10_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("scene-flow", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             List<PlayerSpatialSnapshot> publicSnapshots = new CopyOnWriteArrayList<>();
-            var listenerReg = spatial.addListener(new PlayerSpatialListener() {
-                @Override
-                public void onPositionChanged(PlayerSpatialSnapshot snap) {
-                    publicSnapshots.add(snap);
-                }
-            });
+            var listenerReg = spatial.onPositionChanged(publicSnapshots::add);
             try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet())) {
                 SceneSpec.TextNode title = SceneSpec.TextNode.simple(Component.text("Static Title"));
                 SceneSpec.MobNode pet = SceneSpec.MobNode.simple(
@@ -330,10 +324,9 @@ final class SceneEngineTest {
         AtomicInteger ids = new AtomicInteger(50_000);
         AtomicReference<Throwable> failure = new AtomicReference<>();
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("folia-stress", 4, null, ex -> failure.compareAndSet(null, ex));
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 4, ex -> failure.compareAndSet(null, ex));
              ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet());
                  ExecutorService pool = Executors.newFixedThreadPool(8)) {
@@ -510,11 +503,10 @@ final class SceneEngineTest {
         var ids = new AtomicInteger(22_000);
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
-        try (var loops = new ShardedEventLoopGroup("frames", 2, null, e -> { throw new AssertionError(e); });
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, e -> { throw new AssertionError(e); });
              var ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              var spatial = new PlayerSpatialService(ingress);
              var engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             var node = SceneSpec.TextNode.simple(Component.text("pet"));
             var frame = node.withDisplayTransform(
                     new Vector3f(1.5F, 1.5F, 1.5F),

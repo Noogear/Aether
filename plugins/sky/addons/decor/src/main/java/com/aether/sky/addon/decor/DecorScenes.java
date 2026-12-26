@@ -1,6 +1,7 @@
 package com.aether.sky.addon.decor;
 
 import com.aether.core.kernel.ResourceScope;
+import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.scene.ActorAppearance.MannequinStyle;
@@ -14,7 +15,7 @@ import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.skin.SkinService;
-import com.aether.engine.spatial.PlayerSpatialListener;
+import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.spatial.PlayerSpatialSnapshot;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents;
@@ -30,6 +31,7 @@ import org.bukkit.util.NumberConversions;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /** Manages lazy per-island hologram/NPC spawning, spatial tracking, and idle despawn sweeps. */
-final class DecorScenes implements Listener, PlayerSpatialListener {
+final class DecorScenes implements Listener {
     private record LastCell(UUID worldId, long chunkKey, @Nullable UUID islandId) {}
     private record LiveDecor(SceneHandle handle, int viewRange) {}
 
@@ -70,40 +72,35 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
     void installSessions(ResourceScope scope) {
         this.lastCellKey = sessions.keys().register("aethersky_decor:last_cell", null, null, false, scope);
         sessions.addListener(new SessionListener() {
-            @Override public void onJoin(AetherSession session, Player player) { ensureIsland(player); }
+            @Override public void onJoin(AetherSession session, Player player) { observe(session, player.getWorld().getUID(), player.getX(), player.getZ()); }
             @Override public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID prev, UUID next) {
-                ensureIsland(player);
+                observe(session, player.getWorld().getUID(), player.getX(), player.getZ());
             }
         }, scope);
     }
 
-    void ensureIsland(Player p) {
-        if (!sky.ready()) return;
-        int bx = NumberConversions.floor(p.getX()), bz = NumberConversions.floor(p.getZ());
-        UUID wid = p.getWorld().getUID();
-        Island island = sky.at(wid, bx, bz);
-        UUID islandId = island == null ? null : island.id();
-        AetherSession session = sessions.find(p.getUniqueId());
-        if (session != null) {
-            session.set(lastCellKey, new LastCell(wid, PackedPos.packChunkFromBlock(bx, bz), islandId));
+    void attachOnline(PlayerSpatialService spatial) {
+        var loops = plugin.get(ShardedEventLoopGroup.class);
+        for (var session : sessions.onlineSnapshot()) {
+            UUID id = session.playerId();
+            loops.executeFor(id, () -> {
+                if (closed || sessions.find(id) != session) return;
+                var snapshot = spatial.snapshot(id);
+                if (snapshot != null) onPositionChanged(snapshot);
+            });
         }
-        if (islandId != null) spawnForIsland(islandId);
     }
 
-    void markSpawned(UUID islandId) {
-        spawnedIslands.add(islandId);
+    boolean markSpawned(UUID islandId) {
         synchronized (emptySweeps) {
             emptySweeps.removeInt(islandId);
+            return spawnedIslands.add(islandId);
         }
     }
 
-    void spawnForIsland(UUID islandId) {
+    private void spawnForIsland(UUID islandId) {
         var grp = elements.get(islandId);
-        if (grp == null || grp.isEmpty() || !spawnedIslands.add(islandId)) return;
-        synchronized (emptySweeps) {
-            emptySweeps.removeInt(islandId);
-        }
-        grp.values().forEach(this::show);
+        if (grp != null && !grp.isEmpty() && markSpawned(islandId)) grp.values().forEach(this::show);
     }
 
     void sweepIdle() {
@@ -113,6 +110,7 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
             LastCell cell = s.get(lastCellKey);
             if (cell != null && cell.islandId() != null) occupied.add(cell.islandId());
         }
+        List<LiveDecor> expired = new ArrayList<>();
         synchronized (emptySweeps) {
             for (UUID id : List.copyOf(spawnedIslands)) {
                 if (occupied.contains(id)) {
@@ -122,10 +120,15 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
                 int count = emptySweeps.addTo(id, 1) + 1;
                 if (count >= 2 && spawnedIslands.remove(id)) {
                     emptySweeps.removeInt(id);
-                    hideIsland(id);
+                    var group = elements.get(id);
+                    if (group != null) for (UUID key : group.keySet()) {
+                        var old = scenes.remove(key);
+                        if (old != null) expired.add(old);
+                    }
                 }
             }
         }
+        expired.forEach(live -> live.handle().close());
     }
 
     void rerenderSpawned() {
@@ -181,7 +184,7 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
     }
 
     private boolean isCurrent(DecorPlugin.Element e) {
-        if (closed || sky.island(e.island()) == null) return false;
+        if (closed || !spawnedIslands.contains(e.island()) || sky.island(e.island()) == null) return false;
         var grp = elements.get(e.island());
         return grp != null && grp.get(e.id()) == e;
     }
@@ -209,9 +212,11 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
     }
 
     private void installHandle(DecorPlugin.Element e, LiveDecor live) {
-        LiveDecor prev = scenes.put(e.id(), live);
-        if (prev != null) prev.handle().close();
-        if (!isCurrent(e) && scenes.remove(e.id(), live)) live.handle().close();
+        LiveDecor retire;
+        synchronized (emptySweeps) {
+            retire = isCurrent(e) ? scenes.put(e.id(), live) : live;
+        }
+        if (retire != null) retire.handle().close();
     }
 
     void hide(UUID id) {
@@ -231,14 +236,15 @@ final class DecorScenes implements Listener, PlayerSpatialListener {
         spawnedIslands.clear();
     }
 
-    @Override
-    public void onPositionChanged(PlayerSpatialSnapshot snapshot) {
-        if (!sky.ready() || elements.isEmpty()) return;
-        int bx = NumberConversions.floor(snapshot.x()), bz = NumberConversions.floor(snapshot.z());
+    void onPositionChanged(PlayerSpatialSnapshot snapshot) {
+        var session = sessions.find(snapshot.playerId());
+        if (session != null) observe(session, snapshot.worldId(), snapshot.x(), snapshot.z());
+    }
+
+    private void observe(AetherSession session, UUID wid, double x, double z) {
+        if (closed || !sky.ready()) return;
+        int bx = NumberConversions.floor(x), bz = NumberConversions.floor(z);
         long chunkKey = PackedPos.packChunkFromBlock(bx, bz);
-        UUID uid = snapshot.playerId(), wid = snapshot.worldId();
-        AetherSession session = sessions.find(uid);
-        if (session == null) return;
         LastCell prev = session.get(lastCellKey);
         if (prev != null && prev.chunkKey() == chunkKey && prev.worldId().equals(wid)) return;
         Island island = sky.at(wid, bx, bz);

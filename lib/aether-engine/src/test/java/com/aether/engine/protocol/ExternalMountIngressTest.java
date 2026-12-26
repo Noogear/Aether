@@ -2,6 +2,7 @@ package com.aether.engine.protocol;
 
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.session.SessionRegistry;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -49,7 +50,7 @@ final class ExternalMountIngressTest {
         int virtualPetId = 0x2000_0500;
 
         SessionRegistry sessions = SessionRegistry.forStandalone();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ext-mount-net", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions)) {
             ExternalMountAccess access = sessions.requireCapability(ExternalMountAccess.class);

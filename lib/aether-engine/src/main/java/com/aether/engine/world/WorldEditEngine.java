@@ -43,6 +43,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * Folia-native, non-blocking, wave-throttled asynchronous world edit, template paste, and island reset engine.
@@ -378,12 +379,23 @@ public final class WorldEditEngine implements AutoCloseable {
     ) {
         if (offset >= jobs.size()) return CompletableFuture.completedFuture(null);
         int end = Math.min(offset + waveSize, jobs.size());
-        List<CompletableFuture<Void>> waveFutures = new ArrayList<>(end - offset);
+        var wave = submitWave(offset, end, i -> scheduleChunkMutation(world, level, jobs.get(i), generateMissing, touched));
+        return end == jobs.size() ? wave : wave.thenCompose(ignored ->
+                executeWaves(world, level, jobs, end, waveSize, generateMissing, touched));
+    }
+
+    static CompletableFuture<Void> submitWave(int offset, int end, IntFunction<CompletableFuture<Void>> submit) {
+        var accepted = new CompletableFuture<?>[end - offset];
         for (int i = offset; i < end; i++) {
-            waveFutures.add(scheduleChunkMutation(world, level, jobs.get(i), generateMissing, touched));
+            try {
+                accepted[i - offset] = submit.apply(i);
+            } catch (RuntimeException | Error failure) {
+                // Already accepted mutations own the lease until the entire submitted prefix settles.
+                accepted[i - offset] = CompletableFuture.failedFuture(failure);
+                return CompletableFuture.allOf(java.util.Arrays.copyOf(accepted, i - offset + 1));
+            }
         }
-        CompletableFuture<Void> waveDone = CompletableFuture.allOf(waveFutures.toArray(CompletableFuture[]::new));
-        return end >= jobs.size() ? waveDone : waveDone.thenCompose(ignored -> executeWaves(world, level, jobs, end, waveSize, generateMissing, touched));
+        return CompletableFuture.allOf(accepted);
     }
 
     private CompletableFuture<Void> scheduleChunkMutation(

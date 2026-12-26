@@ -3,8 +3,8 @@ package com.aether.economy.app;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.AccountId;
-import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.CurrencySpec;
+import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.MoneyMath128;
@@ -27,6 +27,7 @@ import org.jspecify.annotations.Nullable;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -133,10 +134,11 @@ final class EconomyPlayerCommands {
     private int balances(CommandSender sender, UUID id, String name, @Nullable CurrencySpec chosen) {
         var specs = chosen == null ? support.ledger().currencies().all() : List.of(chosen);
         var account = AccountId.player(id);
-        return support.reply(sender, support.lane().supply(() -> specs.stream().map(spec ->
-                TextTags.of("target", name, "currency", spec.displayName(), "balance",
-                        spec.format(support.ledger().balanceMinor(account, spec.id())))).toList()),
-                rows -> rows.forEach(tags -> support.messages().send(sender, "money.balance", tags)));
+        var rows = specs.stream().map(spec -> support.ledger().balanceAsync(account, spec.id())
+                .thenApply(amount -> TextTags.of("target", name, "currency", spec.displayName(),
+                        "balance", spec.format(amount)))).toList();
+        return support.reply(sender, CompletableFuture.allOf(rows.toArray(CompletableFuture[]::new)),
+                ignored -> rows.forEach(row -> support.messages().send(sender, "money.balance", row.resultNow())));
     }
 
     static java.util.OptionalLong payableTax(long gross, int rate) {
@@ -163,13 +165,14 @@ final class EconomyPlayerCommands {
         });
     }
 
-    private int dispatchPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
+    private void dispatchPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
         long threshold = configSupplier.get().payConfirmThresholdMinor();
         if (threshold > 0L && gross >= threshold) {
-            sender.showDialog(buildPayConfirmDialog(sender, targetId, targetName, spec, gross, tax));
-            return 1;
+            support.plugin().scheduler().runOnEntity(sender, () ->
+                    sender.showDialog(buildPayConfirmDialog(sender, targetId, targetName, spec, gross, tax)), null);
+            return;
         }
-        return commitPay(sender, targetId, targetName, spec, gross, tax);
+        commitPay(sender, targetId, targetName, spec, gross, tax);
     }
 
     private Dialog buildPayConfirmDialog(
@@ -194,9 +197,10 @@ final class EconomyPlayerCommands {
         return Dialog.create(factory -> factory.empty().base(base).type(DialogType.confirmation(yes, no)));
     }
 
-    private int commitPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
+    private void commitPay(Player sender, UUID targetId, String targetName, CurrencySpec spec, long gross, long tax) {
         LedgerTransfer tx = LedgerTransfer.pay(UUID.randomUUID(), "AetherEconomy", sender.getUniqueId(), targetId, spec, gross, tax, "pay");
-        return support.transfer(sender, () -> {
+        String payer = sender.getName();
+        var payment = support.ledger().submit(() -> {
             if (!spec.equals(support.ledger().currencies().find(spec.id()))) {
                 return new TransferResult.Rejected(tx.txId(), EconomyError.UNKNOWN_CURRENCY, spec.id().code());
             }
@@ -204,23 +208,34 @@ final class EconomyPlayerCommands {
                 return new TransferResult.Rejected(tx.txId(), EconomyError.PAY_BLOCKED, targetName);
             }
             return support.ledger().executeAtomic(tx);
-        }, result -> reportPayOutcome(sender, targetId, targetName, spec, gross, tax, result));
+        });
+        notifyPayee(payment, () -> {
+            Player receiver = Bukkit.getPlayer(targetId);
+            if (receiver != null) support.messages().send(receiver, "pay.received",
+                    TextTags.of("sender", payer, "amount", spec.format(gross - tax)));
+        });
+        support.reply(sender, payment, result -> reportPayOutcome(sender, targetName, spec, gross, tax, result));
     }
 
-    private int reportPayOutcome(
-            Player sender, UUID targetId, String targetName, CurrencySpec spec,
-            long gross, long tax, TransferResult result
+    static void notifyPayee(CompletableFuture<TransferResult> payment, Runnable deliver) {
+        payment.thenAccept(result -> {
+            if (result instanceof TransferResult.Committed paid && !paid.idempotentReplay()) {
+                try {
+                    deliver.run();
+                } catch (RuntimeException failure) {
+                    org.slf4j.LoggerFactory.getLogger(EconomyPlayerCommands.class)
+                            .error("Failed to deliver payment receipt {}", paid.txId(), failure);
+                }
+            }
+        });
+    }
+
+    private void reportPayOutcome(
+            Player sender, String targetName, CurrencySpec spec, long gross, long tax, TransferResult result
     ) {
-        return switch (result) {
+        switch (result) {
             case TransferResult.Committed ignored -> {
                 support.messages().send(sender, "pay.sent", TextTags.of("target", targetName, "amount", spec.format(gross), "tax", spec.format(tax)));
-                Player receiver = Bukkit.getPlayer(targetId);
-                if (receiver != null) {
-                    String name = sender.getName();
-                    support.plugin().scheduler().replies(receiver).execute(() ->
-                            support.messages().send(receiver, "pay.received", TextTags.of("sender", name, "amount", spec.format(gross - tax))));
-                }
-                yield 1;
             }
             case TransferResult.Rejected rej -> {
                 switch (rej.error()) {
@@ -228,9 +243,8 @@ final class EconomyPlayerCommands {
                     case UNKNOWN_CURRENCY -> support.messages().send(sender, "common.changed");
                     default -> support.messages().send(sender, "pay.rejected", TextTags.of("reason", rej.error().message()));
                 }
-                yield 0;
             }
-        };
+        }
     }
 
     private int showBaltop(CommandSender sender, @Nullable CurrencySpec explicit, int page) {

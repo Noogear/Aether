@@ -31,7 +31,6 @@ import java.util.function.IntFunction;
  */
 final class ConfigDirectoryScanner {
 
-    private static final int PARALLEL_SORT_THRESHOLD = 4_096;
     private static final Comparator<ScannedFile> BY_RELATIVE_PATH = Comparator.comparing(ScannedFile::relativePath);
 
     /** Single-stat YAML file descriptor captured directly from {@link BasicFileAttributes}. */
@@ -82,7 +81,7 @@ final class ConfigDirectoryScanner {
         int pos = 0;
         for (int i = 0, n = rootFiles.size(); i < n; i++) merged[pos++] = rootFiles.get(i);
         for (List<ScannedFile> b : buckets) for (int j = 0, m = b.size(); j < m; j++) merged[pos++] = b.get(j);
-        sortArray(merged);
+        Arrays.sort(merged, BY_RELATIVE_PATH);
         return Arrays.asList(merged);
     }
 
@@ -142,16 +141,8 @@ final class ConfigDirectoryScanner {
 
     private static List<ScannedFile> sortScanned(List<ScannedFile> list) {
         ScannedFile[] arr = list.toArray(ScannedFile[]::new);
-        sortArray(arr);
+        Arrays.sort(arr, BY_RELATIVE_PATH);
         return Arrays.asList(arr);
-    }
-
-    private static void sortArray(ScannedFile[] arr) {
-        if (arr.length >= PARALLEL_SORT_THRESHOLD) {
-            Arrays.parallelSort(arr, BY_RELATIVE_PATH);
-        } else {
-            Arrays.sort(arr, BY_RELATIVE_PATH);
-        }
     }
 
     private static <R> void drainWorkLoop(

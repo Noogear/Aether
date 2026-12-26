@@ -1,21 +1,21 @@
 package com.aether.sky.app;
 
-import com.aether.engine.text.TextParams;
-import com.aether.engine.ui.view.ViewTemplates;
-import com.aether.engine.text.MessageBundle;
-import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.item.ItemFactory;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherServiceHub;
+import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuExtensionRegistry;
 import com.aether.engine.ui.menu.MenuRefreshBus;
+import com.aether.engine.ui.view.ViewTemplates;
 import com.aether.engine.ui.view.container.ContainerTemplate;
 import com.aether.engine.ui.view.container.ContainerView;
 import com.aether.engine.ui.view.core.ViewCatalog;
-import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import com.aether.engine.ui.view.dialog.DialogTemplate;
@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -48,7 +49,6 @@ final class SkyMenus implements SkyViews {
     private static final Key GROWTH = Key.key("sky_growth:growth");
     private static final Set<String> NO_PROFILE_VIEWS = Set.of(
             "confirm", "create-role", "role-edit", "template-name", "filter", "addhome", "gallery", "invite", "permission-editor");
-    private static final Set<String> STATS_VIEWS = Set.of("hub");
 
     private final SkyRuntime sky;
     private final SkyListMenus listsHelper;
@@ -158,7 +158,7 @@ final class SkyMenus implements SkyViews {
         if (d != null && !NO_PROFILE_VIEWS.contains(name)) profile(p, name, args, d);
         if (template instanceof DialogTemplate dialog) return openDialog(request, dialog, args, d);
         var view = bind(ContainerView.from(request), args, d == null ? null : d.id);
-        attachSources(view, p, name, template.sourceIds(), args, branch);
+        attachSources(view, p, name, template.sourceIds(), args, branch, island);
         return view.open(p) != null;
     }
 
@@ -176,7 +176,7 @@ final class SkyMenus implements SkyViews {
     }
 
     private void attachSources(ContainerView view, Player p, String name, Set<String> sources,
-                               Map<String, String> args, String branch) {
+                               Map<String, String> args, String branch, @Nullable Island island) {
         if (sources.contains("sky:gallery")) view.source("sky:gallery", ViewDataSource.sync(ctx -> listsHelper.gallery(p)));
         if (sources.contains("sky:presets")) view.source("sky:presets", ViewDataSource.sync(ctx -> listsHelper.presets(p)));
         if (sources.contains("sky:online")) {
@@ -186,7 +186,24 @@ final class SkyMenus implements SkyViews {
                     (ctx, offset, limit) -> listsHelper.candidatesPaged(p, filter, mode, offset, limit)));
         }
         if (sources.contains("@ext:sky_growth:growth")) view.source("@ext:sky_growth:growth", ViewDataSource.sync(ctx -> growth(p)));
-        if ("hub".equals(name)) view.extensions(extensions, HUB, Set.of(GROWTH));
+        if ("hub".equals(name)) {
+            view.extensions(extensions, HUB, Set.of(GROWTH));
+            view.source("sky:profile", ViewDataSource.async((ctx, offset, limit) -> profileBalance(p, island)));
+        }
+    }
+
+    private CompletableFuture<ViewDataSource.PageResult> profileBalance(Player player, @Nullable Island island) {
+        var bank = AetherServiceHub.find(IslandBankService.class);
+        if (island == null || bank == null) return CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
+        UUID viewer = player.getUniqueId();
+        return bank.balanceAsync(island.id()).thenApply(amount -> {
+            if (!sky.presence.current(player) || !island.sameIsland(sky.member(viewer))) {
+                return ViewDataSource.PageResult.EMPTY;
+            }
+            var line = sky.message("menus.balance", sky.formatMoney(amount));
+            var entry = Entry.of(null, TextParams.ofComponents(Map.of("profile.bank", line)));
+            return new ViewDataSource.PageResult(List.of(entry), 1, 1);
+        });
     }
 
     private void populateStateArgs(Player p, String name, Map<String, String> args) {
@@ -241,12 +258,10 @@ final class SkyMenus implements SkyViews {
         args.put("is_home_main", String.valueOf(isMain));
         args.put("is_home_primary", String.valueOf(isPrimary));
         args.put("can_delete_home", String.valueOf(!isMain && !isPrimary));
-        if (STATS_VIEWS.contains(viewName)) {
+        if ("hub".equals(viewName)) {
             var growth = AetherServiceHub.find(IslandGrowthService.class);
             var rank = growth == null ? null : growth.rank(d.id);
             args.put("growth", rank == null ? "" : sky.text(p, "menus.growth", rank.level(), rank.position()));
-            var bank = AetherServiceHub.find(IslandBankService.class);
-            args.put("bank", bank == null ? "" : sky.text(p, "menus.balance", sky.formatMoney(bank.balance(d.id))));
         }
     }
 

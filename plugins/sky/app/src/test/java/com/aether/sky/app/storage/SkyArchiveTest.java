@@ -56,7 +56,7 @@ class SkyArchiveTest {
             var archive = new SkyArchive(t, folder);
             var directory = folder.resolve("backups");
             var oldest = "sky-backup-20000101-000000-00000000.sky.gz";
-            String saved = db.writeTransaction(s -> archive.capture(s, 1));
+            String saved = db.readSnapshot(s -> archive.capture(s, 1));
             Files.move(directory.resolve(saved), directory.resolve(oldest));
             archive.requestRestore(oldest);
             db.writeTransactionVoid(s -> archive.capture(s, 1));

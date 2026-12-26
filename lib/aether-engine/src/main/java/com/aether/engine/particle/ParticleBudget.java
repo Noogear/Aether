@@ -2,12 +2,15 @@ package com.aether.engine.particle;
 
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.ParticleAccess;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import org.bukkit.Bukkit;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -89,7 +92,7 @@ public final class ParticleBudget implements AutoCloseable {
     private final ParticleAccess particleAccess = ParticleBudget::buildPacketForSpec;
     private final AtomicLong globalState = new AtomicLong(INITIAL_STATE);
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final AtomicBoolean serverMetricsUnsupported = new AtomicBoolean(false);
+    private @Nullable Registration metrics;
     private volatile Config config;
     private volatile LoadTier tier = LoadTier.FULL;
 
@@ -171,9 +174,20 @@ public final class ParticleBudget implements AutoCloseable {
         else tier = LoadTier.CRITICAL;
     }
 
+    public synchronized void start(ShardedEventLoopGroup.Scheduler scheduler) {
+        if (!closed.get() && metrics == null) {
+            metrics = scheduler.runAsyncRepeating(1000, 1000, this::refreshFromServerTps);
+        }
+    }
+
+    private synchronized void stopSampling() {
+        if (metrics != null) metrics.close();
+        metrics = null;
+    }
+
     /** Samples Paper's 5-second rolling MSPT (or 1-minute TPS fallback) to adapt load tier off-thread. */
-    public void refreshFromServerTps() {
-        if (closed.get() || serverMetricsUnsupported.get() || Bukkit.getServer() == null) return;
+    private void refreshFromServerTps() {
+        if (closed.get() || Bukkit.getServer() == null) return;
         try {
             double mspt = Bukkit.getAverageTickTime();
             if (Double.isFinite(mspt) && mspt > 0.0D) {
@@ -185,9 +199,8 @@ public final class ParticleBudget implements AutoCloseable {
                 updateFromTps(tps[0]);
             }
         } catch (UnsupportedOperationException unsupported) {
-            if (serverMetricsUnsupported.compareAndSet(false, true)) {
-                LOG.debug("Global TPS/MSPT polling unsupported on this server runtime; keeping manual LoadTier", unsupported);
-            }
+            stopSampling();
+            LOG.debug("Global TPS/MSPT polling unsupported on this server runtime", unsupported);
         }
     }
 
@@ -269,6 +282,7 @@ public final class ParticleBudget implements AutoCloseable {
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
+            stopSampling();
             sessions.unbindCapability(ParticleAccess.class, particleAccess);
             sessions.keys().unregister(quotaKey);
         }

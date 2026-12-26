@@ -127,7 +127,7 @@ final class SkySettings {
         }
         var next = new SkyPlayerData.Preferences(mode, border, flying);
         sky.storage().players().preferences(p, ignored -> next);
-        sky.presence.update(p, true);
+        sky.presence.update(p);
         p.sendMessage(sky.message("prefs", sky.message("actions." + mode), sky.message("actions." + border),
                 sky.message(flying ? "yes" : "no")));
     }

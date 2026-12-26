@@ -2,6 +2,7 @@ package com.aether.engine.scene;
 
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -70,12 +71,11 @@ final class SceneAsyncAndVisibilityTest {
         Player far = stubPlayer(farId, world);
         RecordingDelivery delivery = new RecordingDelivery();
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("async-scene-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, null)) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             long topo0 = spatial.topologyVersion();
@@ -116,7 +116,7 @@ final class SceneAsyncAndVisibilityTest {
             delivery.clear();
             CountDownLatch moved = new CountDownLatch(3);
             AtomicInteger step = new AtomicInteger();
-            Registration tick = loops.registerTick(ownerId, () -> {
+            Registration tick = loops.registerTick(ownerId, 1, () -> {
                 int s = step.incrementAndGet();
                 if (s <= 3) {
                     handle.move(8.0, 64.0 + s * 0.1, 8.0, 0.0F, 0.0F, 0.0F);
@@ -152,12 +152,11 @@ final class SceneAsyncAndVisibilityTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger idSeq = new AtomicInteger(50_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("node-vis-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(viewerAId, viewerA, null, worldId, 0, 0);
             obs.onPlayerPose(viewerAId, viewerA, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
@@ -299,12 +298,11 @@ final class SceneAsyncAndVisibilityTest {
             }
         };
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("stopped-shard-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             UUID ownerId = UUID.randomUUID();
             var ownerShard = loops.shardFor(ownerId);
             UUID viewerId = UUID.randomUUID();
@@ -320,7 +318,7 @@ final class SceneAsyncAndVisibilityTest {
             handleRef.set(handle);
 
             ownerShard.close();
-            assertTrue(ownerShard.awaitTermination(3, TimeUnit.SECONDS));
+            ownerShard.termination().get(3, TimeUnit.SECONDS);
             assertFalse(ownerShard.isRunning());
 
             obs.onPlayerPose(viewerId, viewer, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);
@@ -346,12 +344,11 @@ final class SceneAsyncAndVisibilityTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger idSeq = new AtomicInteger(60_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("cross-shard-test", 4, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 4, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             UUID ownerId = UUID.randomUUID();
             var ownerShard = loops.shardFor(ownerId);
             // Pick a viewer guaranteed to hash to a DIFFERENT shard than ownerId

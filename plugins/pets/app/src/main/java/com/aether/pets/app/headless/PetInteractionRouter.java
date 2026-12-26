@@ -149,7 +149,7 @@ public final class PetInteractionRouter {
             equipActions.feed(actor, pet, picked, hand);
             return true;
         }
-        pet.playAction(picked);
+        pet.triggerAction(picked);
         return true;
     }
 
@@ -167,7 +167,7 @@ public final class PetInteractionRouter {
         if (picked == null) {
             return false;
         }
-        pet.playAction(picked);
+        pet.triggerAction(picked);
         return true;
     }
 

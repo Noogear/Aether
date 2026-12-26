@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -75,12 +76,16 @@ final class PetVisibilityPolicy {
         }
     }
 
-    long combatRemaining(UUID playerId) {
-        return cooldowns.remainingNanos(playerId, COMBAT_HIDE_KEY);
+    boolean isCombatHidden(UUID playerId) {
+        return cooldowns.remainingNanos(playerId, COMBAT_HIDE_KEY) > 0L;
     }
 
-    boolean isCombatHidden(UUID playerId) {
-        return combatRemaining(playerId) > 0L;
+    boolean endCombat(UUID playerId, AtomicBoolean hidden) {
+        if (!hidden.get() || isCombatHidden(playerId)) return false;
+        hidden.set(false);
+        // A hit between the first read and clearing the watch must renew it.
+        if (isCombatHidden(playerId)) hidden.set(true);
+        return true;
     }
 
     void forgetPlayer(UUID playerId) {

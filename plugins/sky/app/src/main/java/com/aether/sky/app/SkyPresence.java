@@ -6,7 +6,6 @@ import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.engine.spatial.PlayerSpatialListener;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.spatial.PlayerSpatialSnapshot;
 import com.aether.engine.ui.hud.HudArbitrator;
@@ -39,7 +38,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
-final class SkyPresence implements Listener, PlayerSpatialListener {
+final class SkyPresence implements Listener {
     private final SkyRuntime sky;
     private final SessionRegistry sessions;
     private final BorderService borders;
@@ -73,7 +72,7 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
             public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID previousWorldId, UUID newWorldId) {
                 SkyPresenceState st = session.get(stateKey);
                 if (st != null) st.borderIsland = null;
-                sky.plugin.scheduler().deferOnEntity(player, () -> update(player, true), null);
+                scheduleRefresh(session.playerId(), true);
             }
 
             @Override
@@ -82,7 +81,7 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
             }
         }, scope);
         sky.plugin.registerListener(this);
-        scope.own(sky.plugin.get(PlayerSpatialService.class).addListener(this));
+        scope.own(sky.plugin.get(PlayerSpatialService.class).onPositionChanged(this::onPositionChanged));
         scope.own(permissions.onUserChanged(this::refreshPlayer));
     }
 
@@ -108,8 +107,15 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
     }
 
     void join(Player player) {
-        sky.storage().players().ensureJoined(player).thenRun(() ->
-                sky.plugin.scheduler().deferOnEntity(player, () -> arrived(player), null)).exceptionally(sky::log);
+        var players = sky.storage().players();
+        var session = sessions.find(player.getUniqueId());
+        if (session == null || session.bukkitPlayer() != player) return;
+        players.store.attachAsync(session.playerId(), player.getName()).thenAccept(loaded ->
+                sky.plugin.scheduler().deferOnEntity(player, () -> {
+                    if (!sky.ready() || sessions.find(session.playerId()) != session || sky.storage().players() != players) return;
+                    players.finishJoin(player);
+                    arrived(player);
+                }, null)).exceptionally(sky::log);
     }
 
     boolean current(Player player) {
@@ -135,11 +141,10 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
             return;
         }
         if (!pending.isEmpty()) sky.storage().players().store.mutateLoaded(id, old -> old.arrived(pending));
-        update(player, true);
+        update(player);
     }
 
-    @Override
-    public void onPositionChanged(PlayerSpatialSnapshot snapshot) {
+    void onPositionChanged(PlayerSpatialSnapshot snapshot) {
         if (!sky.ready()) return;
         UUID id = snapshot.playerId();
         if (rescuing.busy(id)) return;
@@ -153,12 +158,22 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         if (outOrVoid || (current != null && !current.id().equals(old))) refreshPlayer(id);
     }
 
-    private void refreshPlayer(UUID id) {
-        AetherSession s = sessions.find(id);
-        Player player = s == null ? null : s.bukkitPlayer();
-        if (player != null) sky.plugin.scheduler().runOnEntity(player, () -> {
-            if (sessions.find(id) == s) update(player, true);
-        }, null);
+    void refreshPlayer(UUID id) { scheduleRefresh(id, false); }
+
+    private void scheduleRefresh(UUID id, boolean nextTick) {
+        if (!sky.ready() || sky.storage().players().store.getOnline(id) == null) return;
+        var session = sessions.find(id);
+        if (session == null) return;
+        var player = session.bukkitPlayer();
+        if (player == null) return;
+        var state = session.getOrCreate(stateKey);
+        var scheduler = sky.plugin.scheduler();
+        state.refresh((dispatch, retired) -> {
+            if (nextTick) scheduler.deferOnEntity(player, dispatch, retired);
+            else scheduler.runOnEntity(player, dispatch, retired);
+        }, () -> {
+            if (sessions.find(id) == session) update(player);
+        });
     }
 
     void refresh(UUID island) {
@@ -166,13 +181,10 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
     }
 
     void refreshAll() {
-        if (!sky.ready()) return;
-        for (Player player : players()) {
-            sky.plugin.scheduler().runOnEntity(player, () -> update(player, true), null);
-        }
+        for (var session : sessions.onlineSnapshot()) refreshPlayer(session.playerId());
     }
 
-    void update(Player player, boolean force) {
+    void update(Player player) {
         if (!sky.ready()) return;
         UUID id = player.getUniqueId();
         World world = player.getWorld();
@@ -193,19 +205,23 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
         }
         IslandData data = (IslandData) entry.hot;
         if (data == null) {
-            SkyPresenceState st = state(player);
-            if (st != null && st.loadingPos.compareAndSet(false, true)) {
-                sky.repo.load(entry.id).whenComplete((d, ex) -> {
-                    st.loadingPos.set(false);
-                    if (ex == null) refreshPlayer(id);
-                });
-            }
+            loadPosition(player, entry.id);
             return;
         }
-        enter(player, data, old, force);
+        enter(player, data, old);
     }
 
-    private void enter(Player player, IslandData data, @Nullable UUID old, boolean force) {
+    private void loadPosition(Player player, UUID island) {
+        SkyPresenceState st = state(player);
+        if (st == null || !st.loadingPos.compareAndSet(false, true)) return;
+        sky.repo.load(island).whenComplete((d, error) -> {
+            st.loadingPos.set(false);
+            if (error != null) sky.log(error);
+            else if (current(player)) refreshPlayer(player.getUniqueId());
+        });
+    }
+
+    private void enter(Player player, IslandData data, @Nullable UUID old) {
         UUID id = player.getUniqueId();
         Island at = data.view();
         String worldKey = sky.skyWorlds.canonicalKey(player.getWorld());
@@ -214,7 +230,6 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
             evict(player, at.id(), false).exceptionally(sky::log);
             return;
         }
-        if (!force && at.id().equals(old)) return;
         sky.repo.directory.track(id, at.id());
         apply(player, data);
         if (!at.id().equals(old) && sky.config.welcome()) {
@@ -224,7 +239,7 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
 
     private @Nullable SkyPresenceState state(Player player) {
         AetherSession s = sessions.find(player.getUniqueId());
-        if (s == null) return null;
+        if (s == null || s.bukkitPlayer() != player) return null;
         SkyPresenceState st = s.getOrCreate(stateKey);
         st.player = player;
         return st;
@@ -364,7 +379,7 @@ final class SkyPresence implements Listener, PlayerSpatialListener {
             e.getPlayer().sendMessage(sky.message("errors.locked"));
             return;
         }
-        sky.plugin.scheduler().deferOnEntity(e.getPlayer(), () -> update(e.getPlayer(), true), null);
+        scheduleRefresh(e.getPlayer().getUniqueId(), true);
     }
 
     @EventHandler

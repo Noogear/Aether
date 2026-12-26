@@ -20,6 +20,7 @@ dependencies {
     compileOnly(libs.fastutil)
     compileOnly(libs.caffeine)
 
+    testFixturesImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(testFixtures(project(":lib:aether-core")))
     testImplementation(libs.paper.api)
     testImplementation(libs.fastutil)

@@ -44,24 +44,26 @@ final class PetMotion {
     private long sampleRequestedTick;
     private boolean sampling;
     private final AtomicBoolean readingSize = new AtomicBoolean();
-    private double sampledEye;
     private final int phaseSeed;
+    private final int idleInterval;
     private final double heightOffset;
     private final PetsRuntimeConfig.PerformanceConfig perf;
     private final double width, height;
     private final PetSceneFactory.RuntimeDeps deps;
     private long lastForceSyncTick;
-    private double eyeHeight;
+    private volatile double eyeHeight;
     private boolean headMounted;
     volatile double lastSentX, lastSentY, lastSentZ;
     volatile float lastSentBodyYaw, lastSentPitch, lastSentHeadYaw;
     private boolean firstMove = true;
     private int stationaryTicksSinceMove;
 
-    PetMotion(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, PetNavigator navigator, PetMode initialMode) {
+    PetMotion(PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps, PetNavigator navigator,
+              PetMode initialMode, int idleInterval) {
         this.ctx = ctx;
+        this.idleInterval = idleInterval;
         worldId = ctx.scene().world().getUID();
-        this.eyeHeight = sampledEye = ctx.owner().eyeHeight();
+        this.eyeHeight = ctx.owner().eyeHeight();
         this.deps = deps;
         this.navigator = navigator;
         this.headMounted = initialMode == PetMode.HEAD_MOUNT;
@@ -128,6 +130,7 @@ final class PetMotion {
     }
 
     private void tickFlight(long tick, PlayerPose pose, ActionStateMachine.FrameOutput actionFrame) {
+        boolean fullRate = firstMove || sampling || actionFrame.active || smoother.isRecovering() || forceSyncDue(tick);
         if (sampling) acceptSample(tick);
         double worldOffX = 0.0D;
         double worldOffZ = 0.0D;
@@ -142,12 +145,15 @@ final class PetMotion {
         if (actionFrame.blockingMovement) {
             navigator.stepFrozen(worldOffX, worldOffY, worldOffZ, navOut);
         } else {
-            navigator.step(tick, phaseSeed, pose.x(), pose.y(), pose.z(),
-                    eyeHeight, pose.yaw(), actionFrame.suppressBobbing,
-                    heightOffset, worldOffX, worldOffY, worldOffZ, navOut);
+            if (!navigator.step(tick, phaseSeed, fullRate ? 1 : idleInterval,
+                    pose.x(), pose.y() + eyeHeight + heightOffset, pose.z(), pose.yaw(),
+                    actionFrame.suppressBobbing, worldOffX, worldOffY, worldOffZ, navOut)) {
+                maybeSettleFarTail();
+                return;
+            }
             if (!sampling) requestSample(tick);
         }
-        dispatchFlightMove(tick, actionFrame.active);
+        dispatchFlightMove(tick);
     }
 
     private void acceptSample(long tick) {
@@ -176,10 +182,7 @@ final class PetMotion {
         }
     }
 
-    private void dispatchFlightMove(long tick, boolean actionActive) {
-        if (shouldThrottleIdle(tick, actionActive)) {
-            return;
-        }
+    private void dispatchFlightMove(long tick) {
         float tb = navOut.bodyYaw + smoother.bodyYaw();
         float tp = navOut.pitch + smoother.pitch();
         float th = navOut.headYaw + smoother.headYaw();
@@ -207,11 +210,8 @@ final class PetMotion {
         }
     }
 
-    private boolean shouldThrottleIdle(long tick, boolean actionActive) {
-        int lodIdle = perf.lodIdleIntervalTicks();
-        return lodIdle > 1 && !firstMove && !navOut.teleported
-                && !actionActive && !smoother.isRecovering()
-                && navigator.isIdle() && (tick % lodIdle) != 0L;
+    private boolean forceSyncDue(long tick) {
+        return perf.forceTeleportIntervalTicks() > 0 && tick - lastForceSyncTick >= perf.forceTeleportIntervalTicks();
     }
 
     private void recordPose(double x, double y, double z, float tb, float tp, float th) {
@@ -227,7 +227,7 @@ final class PetMotion {
 
     private boolean hasMovedFlight(long tick) {
         return firstMove || navOut.teleported || exceedsMoveEpsilon(navOut.renderX, navOut.renderY, navOut.renderZ)
-                || (perf.forceTeleportIntervalTicks() > 0 && tick - lastForceSyncTick >= perf.forceTeleportIntervalTicks());
+                || forceSyncDue(tick);
     }
 
     private boolean exceedsMoveEpsilon(double x, double y, double z) {
@@ -247,15 +247,8 @@ final class PetMotion {
         deps.scheduler().deferOnEntity(player, () -> {
             readingSize.set(false);
             if (!pet.isActive()) return;
-            double eye = player.getEyeHeight();
-            if (sampledEye == eye) return;
-            sampledEye = eye;
-            deps.loops().executeFor(pet.ownerUuid(), () -> pet.applyEyeHeight(eye));
+            eyeHeight = player.getEyeHeight();
         }, () -> readingSize.set(false));
-    }
-
-    void applyEyeHeight(double eye) {
-        eyeHeight = eye;
     }
 
     ActivePet.State snapshot(ActivePet pet, org.bukkit.entity.@Nullable Pose pose, java.util.Set<EquipmentSlot> equipped) {

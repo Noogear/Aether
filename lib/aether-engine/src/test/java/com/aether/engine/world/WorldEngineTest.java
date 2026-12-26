@@ -1,7 +1,10 @@
 package com.aether.engine.world;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -186,7 +189,7 @@ final class WorldEngineTest {
         assertThrows(IllegalArgumentException.class, () -> new WorldEditEngine.PasteOptions(true, false, true, 0));
 
         try (ResourceScope scope = new ResourceScope(ex -> { throw new AssertionError(ex); });
-             ShardedEventLoopGroup loops = new ShardedEventLoopGroup("world-test", 2, null, ex -> {
+             ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
                  throw new AssertionError(ex);
              }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             PacketTransport transport = new PacketTransport(loops, ingress);
@@ -270,4 +273,21 @@ final class WorldEngineTest {
                 }
         );
     }
+
+    @Test
+    void failedInlineMutationWaitsForAcceptedPrefixBeforeRollbackAndRelease() {
+        var first = new CompletableFuture<Void>();
+        var order = new ArrayList<String>();
+        var result = WorldEditEngine.submitWave(5, 8, index -> {
+            order.add("submit" + index);
+            if (index == 6) throw new IllegalStateException("inline");
+            return first;
+        }).whenComplete((v, error) -> order.add("rollback")).whenComplete((v, error) -> order.add("release"));
+        assertFalse(result.isDone());
+        assertEquals(List.of("submit5", "submit6"), order);
+        first.complete(null);
+        assertEquals("inline", assertThrows(CompletionException.class, result::join).getCause().getMessage());
+        assertEquals(List.of("submit5", "submit6", "rollback", "release"), order);
+    }
+
 }

@@ -139,19 +139,19 @@ final class AetherPetsPhase2Test {
                 1.5D, 65.62D, 0.0D, PetsRuntimeConfig.MovementConfig.DEFAULT, false, new BoundedAStar3D()
         );
         PetNavigator.NavStepResult step = new PetNavigator.NavStepResult();
-        nav.step(1L, 0, 0.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        nav.step(1L, 0, 1, 0.0D, 65.62D, 0.0D, 0.0F, false, 0.0D, 0.0D, 0.0D, step);
         assertFalse(step.teleported);
         assertFalse(nav.isShoulderFollow());
 
-        nav.step(2L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        nav.step(2L, 0, 1, 100.0D, 65.62D, 0.0D, 0.0F, false, 0.0D, 0.0D, 0.0D, step);
         assertFalse(step.teleported, "Unknown destinations must be sampled before teleport");
         nav.publish(com.aether.engine.spatial.FlightSpace.empty(nav.sample(2, java.util.UUID.randomUUID(), 0.6, 0.8)), 2);
-        nav.step(3L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 0.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        nav.step(3L, 0, 1, 100.0D, 65.62D, 0.0D, 0.0F, false, 0.0D, 0.0D, 0.0D, step);
         assertTrue(step.teleported);
 
         nav.setShoulderFollow(true);
         assertTrue(nav.isShoulderFollow());
-        nav.step(4L, 0, 100.0D, 64.0D, 0.0D, 1.62D, 45.0F, false, 0.0D, 0.0D, 0.0D, 0.0D, step);
+        nav.step(4L, 0, 1, 100.0D, 65.62D, 0.0D, 45.0F, false, 0.0D, 0.0D, 0.0D, step);
         assertFalse(step.teleported);
     }
 

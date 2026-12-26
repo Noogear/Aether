@@ -29,6 +29,7 @@ import java.util.function.Predicate;
 
 /** Builds viewer-local rotating surface models and 12-edge wireframe selection prisms. */
 public final class SceneOverlayKit {
+    private static final int PREVIEW_INTERVAL = 5;
     private final SceneEngine scenes;
     private final ShardedEventLoopGroup loops;
     private final PlayerSpatialService spatial;
@@ -47,7 +48,8 @@ public final class SceneOverlayKit {
         List<SceneSpec> nodes = new ArrayList<>();
         Map<String, BlockData> palette = new HashMap<>();
         float scale = 2.2f / Math.max(template.sizeX(), Math.max(template.sizeY(), template.sizeZ()));
-        var base = SceneSpec.DisplayTransform.DEFAULT_FIXED.withScale(new Vector3f(scale)).withInterpolation(5, 5);
+        var base = SceneSpec.DisplayTransform.DEFAULT_FIXED.withScale(new Vector3f(scale))
+                .withInterpolation(PREVIEW_INTERVAL, PREVIEW_INTERVAL);
         for (int index : surface(template, 192)) {
             int x = index % template.sizeX();
             int z = index / template.sizeX() % template.sizeZ();
@@ -68,14 +70,15 @@ public final class SceneOverlayKit {
             if (r != null) r.close();
             scene.close();
         };
-        Registration tick = loops.registerTick(viewer, new Runnable() {
-            private int frame;
+        Registration tick = loops.registerTick(viewer, PREVIEW_INTERVAL, new Runnable() {
+            private int yaw;
             @Override public void run() {
                 if (closed.get() || !scene.isAlive() || isViewerGone(viewer)) {
                     stop.run();
                     return;
                 }
-                if (++frame % 5 == 0) scene.move(x, y, z, frame % 360, 0);
+                yaw = (yaw + PREVIEW_INTERVAL) % 360;
+                scene.move(x, y, z, yaw, 0);
             }
         });
         ref.set(tick);
@@ -179,12 +182,8 @@ public final class SceneOverlayKit {
             if (r != null) r.close();
             handle.close();
         };
-        Registration watch = loops.registerTick(viewer, new Runnable() {
-            private int ticks;
-            @Override public void run() {
-                if (++ticks % 20 != 0) return;
-                if (closed.get() || !handle.isAlive() || isViewerGone(viewer)) stop.run();
-            }
+        Registration watch = loops.registerTick(viewer, 20, () -> {
+            if (closed.get() || !handle.isAlive() || isViewerGone(viewer)) stop.run();
         });
         ref.set(watch);
         if (closed.get() && ref.compareAndSet(watch, null)) watch.close();

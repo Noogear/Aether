@@ -115,7 +115,7 @@ public final class PetEvents {
         public static HandlerList getHandlerList() { return HANDLERS; }
     }
 
-    /** Fired before a pet action starts playing; cancellable. May fire asynchronously on shard threads. */
+    /** Fired before a pet action starts playing; cancellable. May fire asynchronously in shard callbacks. */
     public static final class ActionStart extends Event implements Cancellable {
         private static final HandlerList HANDLERS = new HandlerList();
 
@@ -141,7 +141,7 @@ public final class PetEvents {
         public static HandlerList getHandlerList() { return HANDLERS; }
     }
 
-    /** Fired when a pet action finishes, is preempted, or is cancelled. May fire asynchronously on shard threads. */
+    /** Fired when a pet action finishes, is preempted, or is cancelled. May fire asynchronously in shard callbacks. */
     public static final class ActionEnd extends Event {
         private static final HandlerList HANDLERS = new HandlerList();
 

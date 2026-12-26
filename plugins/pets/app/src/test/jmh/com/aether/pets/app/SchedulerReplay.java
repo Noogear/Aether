@@ -2,6 +2,7 @@ package com.aether.pets.app;
 
 import com.aether.core.config.WeightedPool;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.pets.app.action.ActionTriggers.ImpulseRule;
 
 import java.util.Arrays;
@@ -19,10 +20,9 @@ public final class SchedulerReplay {
     private SchedulerReplay() {}
 
     public static void main(String[] args) throws InterruptedException {
-        try (var loops = new ShardedEventLoopGroup("pets-replay", 4, null, error -> {
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 4, error -> {
             throw new AssertionError(error);
         })) {
-            loops.startAll();
             run(loops, 100);
             run(loops, 10_000);
         }
@@ -63,8 +63,8 @@ public final class SchedulerReplay {
             queued++;
         }
         if (queued != (early ? owners.length / 4 : owners.length)) throw new AssertionError(queued);
-        var drained = new CountDownLatch(loops.workerCount());
-        for (int i = 0; i < loops.workerCount(); i++) loops.executeFor(i, drained::countDown);
+        var drained = new CountDownLatch(loops.shardCount());
+        for (int i = 0; i < loops.shardCount(); i++) loops.executeFor(i, drained::countDown);
         if (!drained.await(5, TimeUnit.SECONDS)) throw new AssertionError("Shard stalled");
     }
 

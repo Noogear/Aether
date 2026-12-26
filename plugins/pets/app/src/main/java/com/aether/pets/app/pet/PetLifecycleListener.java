@@ -184,26 +184,7 @@ final class PetLifecycleListener implements Listener {
     private void markCombatHidden(Player player, int seconds) {
         UUID uid = player.getUniqueId();
         manager.visibilityPolicy().markCombatHidden(uid, seconds);
-        PetSessionState st = manager.sessionState(uid);
-        if (st == null || st.combatCheck.get() != null) return;
-        Object token = new Object();
-        if (!st.combatCheck.compareAndSet(null, token)) return;
-        manager.refreshActiveVisibility(uid);
-        checkCombat(st, token, uid, seconds * 1000L);
-    }
-
-    private void checkCombat(PetSessionState st, Object token, UUID uid, long millis) {
-        manager.plugin().scheduler().runAsyncDelayed(millis, () -> {
-            if (manager.closed() || st.combatCheck.get() != token) return;
-            long remaining = manager.visibilityPolicy().combatRemaining(uid);
-            if (remaining <= 0) {
-                if (!st.combatCheck.compareAndSet(token, null)) return;
-                manager.refreshActiveVisibility(uid);
-                remaining = manager.visibilityPolicy().combatRemaining(uid);
-                if (remaining <= 0 || !st.combatCheck.compareAndSet(null, token)) return;
-            }
-            checkCombat(st, token, uid, 1 + remaining / 1_000_000L);
-        });
+        manager.withLive(uid, ActivePetImpl::hideForCombat);
     }
 
     boolean summon(Player player, PetUserData data, @Nullable String id, boolean automatic) {
@@ -214,21 +195,28 @@ final class PetLifecycleListener implements Listener {
             return false;
         }
         var current = manager.livePet(uid);
-        if (id != null && !switchAllowed(player, current, target)) return false;
-        if (!authorize(player, data, current, target)) return false;
+        if (!authorize(player, data, current, target, id != null)) return false;
         PetUserData next = automatic ? data : data.withSelectedPet(target.definition().id());
-        manager.spawnPetNow(player, target, next);
+        var pet = manager.spawnPetNow(player, target, next);
+        if (pet == null) return false;
+        if (PetEvents.Spawn.getHandlerList().getRegisteredListeners().length > 0) {
+            new PetEvents.Spawn(player, pet).callEvent();
+        }
         if (!automatic) manager.publishRefresh(uid);
         return true;
     }
 
     private static boolean switchAllowed(Player owner, @Nullable ActivePetImpl previous, CompiledPetTemplate target) {
-        return new PetEvents.Switch(owner, previous == null ? null : previous.definition(), target.definition()).callEvent();
+        return PetEvents.Switch.getHandlerList().getRegisteredListeners().length == 0
+                || new PetEvents.Switch(owner, previous == null ? null : previous.definition(), target.definition()).callEvent();
     }
 
-    private boolean authorize(Player player, PetUserData data, @Nullable ActivePetImpl current, CompiledPetTemplate target) {
+    private boolean authorize(Player player, PetUserData data, @Nullable ActivePetImpl current,
+                              CompiledPetTemplate target, boolean switching) {
+        if (switching && !switchAllowed(player, current, target)) return false;
         UUID uid = data.uuid();
-        return new PetEvents.PreSpawn(player, target.definition()).callEvent() && !manager.closed()
+        return (PetEvents.PreSpawn.getHandlerList().getRegisteredListeners().length == 0
+                || new PetEvents.PreSpawn(player, target.definition()).callEvent()) && !manager.closed()
                 && data == manager.userStore().getOnline(uid) && current == manager.livePet(uid)
                 && target == manager.catalog().find(target.definition().id()) && allowed(player, target.definition());
     }
@@ -264,6 +252,7 @@ final class PetLifecycleListener implements Listener {
     }
 
     void notifyDespawn(ActivePetImpl pet) {
+        if (PetEvents.Despawn.getHandlerList().getRegisteredListeners().length == 0) return;
         var owner = Bukkit.getPlayer(pet.ownerUuid());
         var scheduler = manager.plugin().scheduler();
         Runnable notify = () -> new PetEvents.Despawn(pet).callEvent();
@@ -272,16 +261,17 @@ final class PetLifecycleListener implements Listener {
         else scheduler.runOnEntity(owner, notify, fallback);
     }
 
-    void refreshOnline() {
-        if (Bukkit.getServer() == null) return;
-        for (var player : Bukkit.getOnlinePlayers()) {
-            var id = player.getUniqueId();
+    void refreshOnline(com.aether.engine.session.AetherSession[] online) {
+        for (var session : online) {
+            var id = session.playerId();
+            var player = session.bukkitPlayer();
+            if (player == null) continue;
             var data = manager.userStore().getOnline(id);
             if ((data == null || !data.enabled()) && manager.livePet(id) == null) continue;
             try {
                 manager.plugin().scheduler().runOnEntity(player, () -> refresh(player), null);
             } catch (RuntimeException failure) {
-                manager.plugin().getSLF4JLogger().error("Pet refresh failed for {}", player.getUniqueId(), failure);
+                manager.plugin().getSLF4JLogger().error("Pet refresh failed for {}", id, failure);
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.aether.engine.protocol;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.session.SessionRegistry;
 import io.netty.buffer.ByteBuf;
@@ -262,10 +263,9 @@ final class ProtocolOptimizationTest {
     @Test
     void connectionScratchIsReusedSequentiallyIsolatedWhenNestedAndShardOffloadWorks() throws Exception {
         SessionRegistry sessions = SessionRegistry.forStandalone();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("opt-proto", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions)) {
-            loops.startAll();
             PacketTransport transport = new PacketTransport(loops, ingress);
             NativePacketAccess access = sessions.requireCapability(NativePacketAccess.class);
 

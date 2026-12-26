@@ -4,6 +4,7 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.WeightedPool;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.FlightSpace;
@@ -128,7 +129,7 @@ public class PetsBenchmark {
     }
 
     private double step(double x) {
-        navigator.step(++ticks, 1, x, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
+        navigator.step(++ticks, 1, 2, x, 65.6, 0, 0, false, 0, 0, 0, out);
         return out.renderX + out.renderY + out.renderZ;
     }
 
@@ -160,8 +161,8 @@ public class PetsBenchmark {
             p.frame++;
         }
         var nav = p.active[p.index++];
-        nav.step(p.frame, p.index, 0, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
-        return out.renderY;
+        return nav.step(p.frame, p.index, 2, 0, 65.6, 0, 0, false, 0, 0, 0, out)
+                ? out.renderY : nav.physicsY();
     }
 
     /** Replay a fixed input burst with filtering before or after shard admission. */
@@ -170,7 +171,7 @@ public class PetsBenchmark {
         @Param({"before", "after"}) public String policy;
         private final ImpulseRule[] rules = new ImpulseRule[256];
         private final UUID owner = UUID.randomUUID();
-        private final ShardedEventLoopGroup loops = new ShardedEventLoopGroup("swing", 1, null, ex -> {
+        private final ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         });
         private int accepted;
@@ -181,7 +182,6 @@ public class PetsBenchmark {
             for (int i = 0; i < rules.length; ++i) {
                 rules[i] = new ImpulseRule(true, 0, 18, 30, false, -1, WeightedPool.EMPTY);
             }
-            loops.startAll();
         }
 
         @TearDown public void stop() { loops.close(); }

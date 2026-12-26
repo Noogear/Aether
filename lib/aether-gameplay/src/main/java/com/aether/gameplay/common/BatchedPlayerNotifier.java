@@ -2,7 +2,7 @@ package com.aether.gameplay.common;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
-import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
@@ -26,7 +26,7 @@ import java.util.function.Function;
 /**
  * Shared batched/throttled player notification aggregator replacing per-plugin {@code *SellNotifier*}
  * and progress spam loops ({@code SINK-03}). Merges high-frequency per-player deltas lock-free via
- * {@link ConcurrentHashMap#merge} and periodically delivers a single formatted Adventure {@link Component}
+ * {@link ConcurrentHashMap#merge} and delivers a single formatted Adventure {@link Component}
  * to chat or {@link HudArbitrator}.
  *
  * @param <A> immutable per-player accumulated summary type
@@ -55,7 +55,7 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
     private final Function<A, @Nullable Component> formatter;
     private final BiConsumer<UUID, Component> delivery;
     private final ConcurrentHashMap<UUID, A> pending = new ConcurrentHashMap<>();
-    private final AtomicReference<@Nullable Registration> flushTask = new AtomicReference<>();
+    private final AtomicReference<@Nullable KeyedCoalescer<Boolean>> flushTask = new AtomicReference<>();
 
     public BatchedPlayerNotifier(
             BinaryOperator<A> merger,
@@ -102,18 +102,19 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(delta, "delta");
         pending.merge(playerId, delta, merger);
+        var timer = flushTask.get();
+        if (timer != null && timer.pendingCount() == 0) timer.submit(true, this::flushAll);
     }
 
-    /** Starts periodic asynchronous draining at {@code flushIntervalMs} via {@link AetherScheduler}. */
-    public void start(AetherScheduler scheduler, long flushIntervalMs) {
-        Objects.requireNonNull(scheduler, "scheduler");
+    /** The first notification in each batch starts one timer. Idle notifiers have no clock. */
+    public void start(KeyedCoalescer.DelayScheduler scheduler, long flushIntervalMs) {
         if (flushIntervalMs < 50L) {
             throw new IllegalArgumentException("flushIntervalMs must be >= 50: " + flushIntervalMs);
         }
-        Registration prev = flushTask.getAndSet(scheduler.runAsyncRepeating(flushIntervalMs, flushIntervalMs, this::flushAll));
-        if (prev != null) {
-            prev.close();
-        }
+        var timer = new KeyedCoalescer<Boolean>(flushIntervalMs, KeyedCoalescer.Mode.COALESCE_LEADING, scheduler);
+        var prev = flushTask.getAndSet(timer);
+        if (prev != null) prev.close();
+        if (!pending.isEmpty()) timer.submit(true, this::flushAll);
     }
 
     /** Subscribes quit cleanup onto {@link SessionRegistry}. */
@@ -175,7 +176,7 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
 
     @Override
     public void close() {
-        Registration prev = flushTask.getAndSet(null);
+        var prev = flushTask.getAndSet(null);
         if (prev != null) {
             prev.close();
         }

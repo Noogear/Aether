@@ -326,11 +326,17 @@ final class PermissionWorkflowTest {
                 var compiled = assertInstanceOf(DialogTemplate.class, ViewTemplates.parse(parsed));
                 if ("coop".equals(view)) assertTrue(compiled.sourceIds().contains("sky:coop_roles"));
             }
-            for (String panel : List.of("perms", "advanced", "permission-editor", "team")) {
+            for (String panel : List.of("perms", "advanced", "permission-editor", "team", "hub")) {
                 var diag = new ConfigDiagnostics();
                 var parsed = YamlLoader.loadFile(panel, resources.resolve("views/panels/" + panel + ".yml"), opts, diag);
                 diag.throwIfErrors(locale + ":" + panel);
                 var compiled = assertInstanceOf(ContainerTemplate.class, ViewTemplates.parse(parsed));
+                if ("hub".equals(panel)) {
+                    var profile = compiled.slotRule('P');
+                    assertEquals("sky:profile", profile.sourceId());
+                    assertEquals(2, profile.branches().size());
+                    assertTrue(profile.branches().stream().noneMatch(icon -> icon.actions().isEmpty()));
+                }
                 if ("perms".equals(panel)) assertTrue(compiled.sourceIds().contains("sky:presets"));
             }
         }

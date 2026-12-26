@@ -1,5 +1,6 @@
 package com.aether.economy.app;
 
+import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
@@ -17,9 +18,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
-import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.gameplay.economy.TransferResult;
 
 /**
  * Shared command parsing and resolution utilities used unidirectionally by
@@ -46,25 +44,21 @@ record EconomyCommandSupport(
             found.accept(online.getUniqueId());
             return 1;
         }
-        return reply(sender, lane.supply(() -> ledger.findPlayerByName(name)), id -> {
+        return reply(sender, ledger.lookup(name), id -> {
             if (id == null) messages.send(sender, "common.unknown-player", TextTags.of("player", name));
             else found.accept(id);
         });
     }
 
-    int transfer(CommandSender sender, Supplier<TransferResult> submit, Consumer<TransferResult> report) {
-        return reply(sender, ledger.submit(submit), report);
-    }
-
     <T> int reply(CommandSender sender, CompletableFuture<T> stage, Consumer<T> report) {
-        stage.whenCompleteAsync((value, error) -> {
-            if (error == null) {
-                report.accept(value);
-            } else {
-                plugin.getSLF4JLogger().error("Economy command failed", error);
-                messages.send(sender, "common.unconfirmed");
-            }
-        }, plugin.scheduler().replies(sender));
+        var feedback = plugin.scheduler().replies(sender);
+        stage.whenComplete((value, error) -> {
+            if (error != null) plugin.getSLF4JLogger().error("Economy command failed", error);
+            feedback.execute(() -> {
+                if (error == null) report.accept(value);
+                else messages.send(sender, "common.unconfirmed");
+            });
+        });
         return 1;
     }
 

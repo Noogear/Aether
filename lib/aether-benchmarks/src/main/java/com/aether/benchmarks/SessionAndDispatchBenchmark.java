@@ -1,6 +1,7 @@
 package com.aether.benchmarks;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.protocol.ProtocolPipeline;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
@@ -45,7 +46,7 @@ public class SessionAndDispatchBenchmark {
 
     @Setup(Level.Trial)
     public void setUp() {
-        ShardedEventLoopGroup group = new ShardedEventLoopGroup("bench-dispatch", 1, null, ex -> {
+        ShardedEventLoopGroup group = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         });
         SessionRegistry registry = SessionRegistry.forStandalone();

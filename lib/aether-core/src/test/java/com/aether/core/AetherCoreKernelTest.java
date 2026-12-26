@@ -9,6 +9,7 @@ import com.aether.core.kernel.ReloadReport;
 import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.core.spatial.PackedPos;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -93,25 +94,27 @@ final class AetherCoreKernelTest {
     }
 
     @Test
-    void shardedEventLoopOwnsOnlyItsDedicatedShardThreadsAndFiresFrameEnd() throws Exception {
+    void shardedEventLoopOwnsOnlyItsDispatchScopeAndFiresFrameEnd() throws Exception {
         AtomicInteger frameEnds = new AtomicInteger();
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<Boolean> ownedInside = new AtomicReference<>(false);
 
         try (ShardedEventLoopGroup group = new ShardedEventLoopGroup(
-                "test-loop", 4, frameEnds::incrementAndGet, ex -> {
+                TestShardScheduler.INSTANCE, 4, ex -> {
             throw new AssertionError(ex);
         })) {
-            group.startAll();
-            assertFalse(group.isCurrentThreadOwned());
+            group.setFrameEndHook(frameEnds::incrementAndGet);
+            assertNull(group.currentShard());
             group.executeFor(UUID.randomUUID(), () -> {
-                ownedInside.set(group.isCurrentThreadOwned());
+                ownedInside.set(group.currentShard() != null);
                 latch.countDown();
             });
             assertTrue(latch.await(3, TimeUnit.SECONDS));
+            group.close();
+            group.termination().get(3, TimeUnit.SECONDS);
         }
         assertTrue(ownedInside.get());
-        assertTrue(frameEnds.get() >= 1);
+        assertEquals(1, frameEnds.get());
     }
 
     @Test

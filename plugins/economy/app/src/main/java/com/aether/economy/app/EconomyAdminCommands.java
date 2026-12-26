@@ -83,7 +83,7 @@ final class EconomyAdminCommands {
         UUID actorId = sender instanceof Player p ? p.getUniqueId() : null;
         return support.resolve(sender, targetName, targetId -> {
             AccountId account = AccountId.player(targetId);
-            support.transfer(sender, () -> adjust(op, actorId, account, spec, minor), result -> {
+            support.reply(sender, support.ledger().submit(() -> adjust(op, actorId, account, spec, minor)), result -> {
                 if (result instanceof TransferResult.Committed paid) {
                     long bal = paid.postBalances().get(new TransferResult.BalanceKey(account, spec.id()));
                     support.messages().send(sender, "eco.updated",

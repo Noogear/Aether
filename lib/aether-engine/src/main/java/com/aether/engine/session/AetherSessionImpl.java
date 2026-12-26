@@ -18,6 +18,7 @@ final class AetherSessionImpl implements AetherSession {
 
     private final UUID playerId;
     private volatile boolean closed;
+    private boolean joined;
     private final Consumer<Throwable> errorHandler;
     private volatile @Nullable Connection connection;
     private volatile @Nullable Player bukkitPlayer;
@@ -122,6 +123,13 @@ final class AetherSessionImpl implements AetherSession {
     }
 
     @Nullable Connection connection() { return connection; }
+
+    // Netty can bind a channel before either the login event or the host's online-player scan.
+    synchronized boolean beginJoin() {
+        if (joined || closed) return false;
+        joined = true;
+        return true;
+    }
 
     void bindChannel(@Nullable Player player, @Nullable Connection conn, @Nullable UUID worldId) {
         if (player != null) this.bukkitPlayer = player;

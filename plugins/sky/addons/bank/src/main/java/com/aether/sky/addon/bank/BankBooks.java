@@ -11,7 +11,6 @@ import com.aether.sky.api.SkyService;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -74,8 +73,9 @@ final class BankBooks implements AutoCloseable {
         Logger log = plugin.getSLF4JLogger();
         var books = new BankBooks(db, budgetsSupplier, sky::role, sky::rolePriority,
                 plugin.io(BackgroundIoExecutor.IoDomain.DATABASE));
+        scope.own(books);
         scope.own(plugin.scheduler().runAsyncRepeating(5000, 5000, () -> {
-            if (!books.dirty.isEmpty() || books.postings.hasPending()) books.flush().exceptionally(ex -> {
+            if (books.needsFlush()) books.flush().exceptionally(ex -> {
                 log.error("Cannot persist contribution totals", ex);
                 return 0;
             });
@@ -143,20 +143,27 @@ final class BankBooks implements AutoCloseable {
         if (postings.apply(this, tx, receipt)) consumed.add(tx);
     }
 
-    private synchronized int persist() {
-        List<Row> unique = new ArrayList<>(dirty.values());
-        if (unique.isEmpty() && consumed.isEmpty()) return 0;
-        db.pool().writeTransactionVoid(s -> {
-            for (var row : unique) writeMember(s, row);
-            postings.consume(s, consumed);
-        });
-        postings.forget(consumed);
-        consumed.clear();
-        for (var row : unique) {
-            get(row.key.island, row.key.member).persisted = true;
-            dirty.remove(row.key, row);
+    private int persist() {
+        List<Row> rows;
+        Set<UUID> receipts;
+        synchronized (this) {
+            if (dirty.isEmpty() && consumed.isEmpty()) return 0;
+            rows = List.copyOf(dirty.values());
+            receipts = Set.copyOf(consumed);
         }
-        return unique.size();
+        db.pool().writeTransactionVoid(s -> {
+            for (Row row : rows) writeMember(s, row);
+            postings.consume(s, receipts);
+        });
+        synchronized (this) {
+            postings.forget(receipts);
+            consumed.removeAll(receipts);
+            for (Row row : rows) {
+                get(row.key.island, row.key.member).persisted = true;
+                dirty.computeIfPresent(row.key, (key, current) -> current == row ? null : current);
+            }
+        }
+        return rows.size();
     }
 
     private void writeMember(SqlSession s, Row row) {
@@ -188,8 +195,36 @@ final class BankBooks implements AutoCloseable {
         return entries.computeIfAbsent(island, ignored -> new ConcurrentHashMap<>())
                 .computeIfAbsent(player, p -> new Member(new Key(island, p)));
     }
-    CompletableFuture<Integer> flush() { return io.supply(this::persist); }
-    @Override public void close() { persist(); }
+    private CompletableFuture<Integer> writer = CompletableFuture.completedFuture(0);
+    private boolean closed;
+
+    private synchronized boolean needsFlush() {
+        return !closed && writer.isDone() && (!dirty.isEmpty() || !consumed.isEmpty());
+    }
+
+    CompletableFuture<Integer> flush() { return flush(null); }
+
+    synchronized CompletableFuture<Integer> flush(@Nullable Runnable posting) {
+        if (closed) return CompletableFuture.failedFuture(new IllegalStateException("Bank books closed"));
+        if (posting == null && dirty.isEmpty() && consumed.isEmpty() && writer.isDone()) {
+            return CompletableFuture.completedFuture(0);
+        }
+        writer = writer.handleAsync((previous, failure) -> {
+            if (posting != null) posting.run();
+            return persist();
+        }, io);
+        return writer.copy();
+    }
+
+    @Override public void close() {
+        CompletableFuture<Integer> drain;
+        synchronized (this) {
+            if (closed) return;
+            drain = flush();
+            closed = true;
+        }
+        drain.join();
+    }
 
     final class Member {
         private final Key key;

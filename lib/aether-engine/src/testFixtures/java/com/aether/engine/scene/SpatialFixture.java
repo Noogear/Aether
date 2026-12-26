@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -16,7 +17,7 @@ public final class SpatialFixture implements AutoCloseable {
     private final UUID world = new UUID(1, 1);
     private final UUID center = new UUID(2, 1);
     private final SessionRegistry sessions = SessionRegistry.forStandalone();
-    private final ShardedEventLoopGroup loops = new ShardedEventLoopGroup("spatial", 1, null, ex -> {
+    private final ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
         throw new AssertionError(ex);
     });
     private final ProtocolPipeline pipeline = new ProtocolPipeline(loops, sessions);

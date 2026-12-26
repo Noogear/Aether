@@ -178,11 +178,17 @@ public final class PlayerVisibilityService implements AutoCloseable {
         return () -> changeListeners.remove(token);
     }
 
-    public void attachOnlinePlayers(Iterable<? extends Player> players) {
-        Objects.requireNonNull(players, "players");
-        for (Player player : players) syncFromEntityThread(player);
-        if (vanishedPlayers.isEmpty()) return;
-        for (Player viewer : players) reconcileViewerAgainstVanished(viewer);
+    /** Existing viewers can have joined before the last vanished player's initial sample. */
+    public void reconcileOnlineViewers() {
+        if (closed.get() || vanishedPlayers.isEmpty()) return;
+        var dispatch = Objects.requireNonNull(scheduler);
+        for (var session : sessions.onlineSnapshot()) {
+            var viewer = session.bukkitPlayer();
+            if (viewer == null) continue;
+            dispatch.runOnEntity(viewer, () -> {
+                if (!closed.get() && sessions.find(session.playerId()) == session) reconcileViewerAgainstVanished(viewer);
+            }, null);
+        }
     }
 
     public void syncFromEntityThread(Player player) {

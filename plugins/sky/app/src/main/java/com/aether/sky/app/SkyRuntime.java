@@ -346,13 +346,21 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor) {
+        if (SkyEvents.Changed.getHandlerList().getRegisteredListeners().length == 0) {
+            publishChange(island.id());
+            return;
+        }
         plugin.scheduler().runGlobal(() -> {
             new SkyEvents.Changed(before, island, kind, actor).callEvent();
-            MenuRefreshBus bus = plugin.get(MenuRefreshBus.class);
-            bus.publish(SkyMenus.islandTopic(island.id()));
-            bus.publish(SkyMenus.HUB);
-            presence.refresh(island.id());
+            publishChange(island.id());
         });
+    }
+
+    private void publishChange(UUID id) {
+        MenuRefreshBus bus = plugin.get(MenuRefreshBus.class);
+        bus.publish(SkyMenus.islandTopic(id));
+        bus.publish(SkyMenus.HUB);
+        presence.refresh(id);
     }
 
     @Nullable Void log(Throwable ex) {

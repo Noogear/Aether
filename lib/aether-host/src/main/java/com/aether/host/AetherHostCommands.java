@@ -62,7 +62,7 @@ final class AetherHostCommands {
     }
 
     private int sendInfo(ShardedEventLoopGroup loops, Supplier<String> hookSummary, CommandSourceStack source) {
-        source.sendReply(messages.render("info", plugin.getPluginMeta().getVersion(), loops.workerCount(),
+        source.sendReply(messages.render("info", plugin.getPluginMeta().getVersion(), loops.shardCount(),
                 plugin.registries().size(), hookSummary.get()));
         return 1;
     }
@@ -92,7 +92,7 @@ final class AetherHostCommands {
             default -> plugin.container().reloadPluginAsync(target, ioExecutor);
         };
         future.whenCompleteAsync((report, error) -> reportOutcome(source, norm, report, error),
-                plugin.scheduler().replies(source.getSender()));
+                plugin.scheduler().senderThread(source.getSender()));
         return 1;
     }
 

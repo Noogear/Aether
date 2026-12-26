@@ -70,4 +70,85 @@ final class KeyedCoalescerTest {
             assertTrue(executed.contains("other"));
         }
     }
+
+    @Test
+    void orderedWorkKeepsAcceptedOperationsThroughCancellationFailureAndReentry() {
+        var ordered = new KeyedCoalescer.Ordered<String>();
+        var gate = new java.util.concurrent.CompletableFuture<Integer>();
+        var order = new ArrayList<String>();
+        var first = ordered.submit("x", () -> gate);
+        var second = ordered.submit("x", () -> {
+            order.add("second");
+            throw new IllegalArgumentException("failed during submission");
+        });
+        var third = ordered.submit("x", () -> {
+            order.add("third");
+            ordered.submit("x", () -> {
+                order.add("nested");
+                return java.util.concurrent.CompletableFuture.completedFuture(1);
+            });
+            order.add("before exit");
+            return java.util.concurrent.CompletableFuture.completedFuture(2);
+        });
+        first.cancel(false);
+        assertFalse(second.isDone());
+        assertFalse(third.isDone());
+        assertEquals(3, ordered.submit("y", () -> java.util.concurrent.CompletableFuture.completedFuture(3)).join());
+        gate.completeExceptionally(new IllegalStateException());
+        assertTrue(second.isCompletedExceptionally());
+        assertEquals(2, third.join());
+        assertEquals(List.of("second", "third", "before exit", "nested"), order);
+    }
+
+
+    @Test
+    void rejectedTimerDoesNotPoisonTheKeyOrLetAnOldCallbackConsumeARetry() {
+        var callbacks = new ArrayList<Runnable>();
+        var calls = new AtomicInteger();
+        try (var clock = new KeyedCoalescer<String>(50, KeyedCoalescer.Mode.COALESCE_LEADING, (delay, task) -> {
+            callbacks.add(task);
+            if (callbacks.size() == 1) throw new java.util.concurrent.RejectedExecutionException();
+            return () -> callbacks.remove(task);
+        })) {
+            org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                    () -> clock.submit("a", calls::incrementAndGet));
+            assertEquals(0, clock.pendingCount());
+            clock.submit("a", calls::incrementAndGet);
+            callbacks.getFirst().run();
+            assertEquals(0, calls.get());
+            callbacks.getLast().run();
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test
+    void loadsUnblockAllObserversAfterFailureAndRetryWithoutStaleResults() {
+        var jobs = new ArrayList<Runnable>();
+        var loads = new KeyedCoalescer.Loads<String, Integer>(jobs::add);
+        var failure = new IllegalStateException("offline");
+        var first = loads.async("id", () -> { throw failure; });
+        var second = loads.async("id", () -> 7);
+        assertEquals(1, jobs.size());
+        jobs.removeFirst().run();
+        assertTrue(first.isCompletedExceptionally());
+        assertTrue(second.isCompletedExceptionally());
+        var retry = loads.async("id", () -> 9);
+        assertEquals(9, loads.claim("id", () -> 10));
+        assertEquals(9, retry.resultNow());
+        jobs.removeFirst().run();
+        assertEquals(11, loads.claim("id", () -> 11));
+    }
+
+    @Test
+    void orderedQueueDrainsLongInlineBacklogWithoutRecursiveCompletion() {
+        var ordered = new KeyedCoalescer.Ordered<String>();
+        var gate = new java.util.concurrent.CompletableFuture<Integer>();
+        var end = ordered.submit("x", () -> gate);
+        var count = new AtomicInteger();
+        for (int i = 0; i < 4096; i++) {
+            end = ordered.submit("x", () -> java.util.concurrent.CompletableFuture.completedFuture(count.incrementAndGet()));
+        }
+        gate.complete(0);
+        assertEquals(4096, end.resultNow());
+    }
 }

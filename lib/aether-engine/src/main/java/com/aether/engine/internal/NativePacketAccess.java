@@ -49,7 +49,7 @@ public interface NativePacketAccess {
     /** Dispatches off-tick packet generation/encoding onto the transport's shared engine shard loops. */
     void executeOnShard(long routingKey, Runnable task);
 
-    /** Returns whether the caller is currently running on a shard thread owned by this transport. */
+    /** Returns whether the caller is inside a frame owned by this transport. */
     boolean isOnEngineShard();
 
     @Nullable Connection resolveConnection(Player player);

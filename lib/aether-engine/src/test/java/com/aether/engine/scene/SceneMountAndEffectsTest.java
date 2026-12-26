@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.particle.ParticleFx;
@@ -115,12 +116,11 @@ final class SceneMountAndEffectsTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger idSeq = new AtomicInteger(40_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("mount-fx-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             // 3-node pet composition: [0]=Mob, [1]=Mounted Nametag, [2]=Detached Hitbox

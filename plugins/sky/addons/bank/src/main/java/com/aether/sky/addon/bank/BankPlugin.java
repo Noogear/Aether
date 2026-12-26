@@ -81,7 +81,7 @@ public final class BankPlugin extends AetherPlugin {
     private CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
         return lane.run(() -> {
             var scope = ctx.scope();
-            BankBooks created = scope.own(BankBooks.create(this, sky, scope, db, () -> configHandle.get().daily()));
+            BankBooks created = BankBooks.create(this, sky, scope, db, () -> configHandle.get().daily());
             var hub = java.util.Objects.requireNonNull(AetherServiceHub.shared());
             scope.own(hub.rootContainer().watchService(EconomyLedgerService.class, ledger -> attachEconomy(hub, scope, created, ledger)));
         });
@@ -142,14 +142,16 @@ public final class BankPlugin extends AetherPlugin {
     }
 
     private CompletableFuture<Void> settleOne(Treasury active, Island island, long today) {
-        return lane.supply(() -> active.balance(island.id())).thenCompose(funds -> {
-            if (funds <= 0L) return CompletableFuture.completedFuture(null);
+        return lane.supply(() -> {
+            long funds = active.balance(island.id());
+            if (funds <= 0L) return CompletableFuture.<Void>completedFuture(null);
             if (!active.needsVipForSettle(island, funds)) {
-                return lane.run(() -> active.settle(island, today, funds, false));
+                active.settle(island, today, funds, false);
+                return CompletableFuture.<Void>completedFuture(null);
             }
             return active.isVipAsync(island.owner())
                     .thenAcceptAsync(vip -> active.settle(island, today, funds, vip), lane);
-        });
+        }).thenCompose(stage -> stage);
     }
 
     private Treasury requireBank() {
@@ -187,12 +189,15 @@ public final class BankPlugin extends AetherPlugin {
     private void overview(Treasury active, Player player, Island island) {
         var actor = player.getUniqueId();
         Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
-        var view = active.isVipAsync(island.owner()).thenApplyAsync(vip -> Map.of(
-                "balance", sky.formatMoney(active.balance(island.id())),
-                "capacity", sky.formatMoney(active.capacity(island, vip)),
-                "wallet", sky.formatMoney(active.wallet(actor)),
-                "is_owner", String.valueOf(island.owner().equals(actor))
-        ), lane);
+        var funds = active.balanceAsync(island.id());
+        var wallet = active.wallet(actor);
+        var vip = active.isVipAsync(island.owner());
+        var view = CompletableFuture.allOf(funds, wallet, vip).thenApply(ignored -> Map.of(
+                "balance", sky.formatMoney(funds.resultNow()),
+                "capacity", sky.formatMoney(active.capacity(island, vip.resultNow())),
+                "is_owner", String.valueOf(island.owner().equals(actor)),
+                "wallet", sky.formatMoney(wallet.resultNow())
+        ));
         dispatch(player, guard, view.thenCompose(args -> scheduler().supplyOnEntity(player, () -> {
             if (island.sameIsland(sky.member(actor))) sky.views().open(player, "treasury", args);
             return true;
@@ -210,7 +215,7 @@ public final class BankPlugin extends AetherPlugin {
         if ("half".equals(token) || "all".equals(token)) {
             boolean all = "all".equals(token);
             Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
-            var base = lane.supply(() -> op == Action.DEPOSIT ? active.wallet(actor) : active.balance(island.id()));
+            var base = op == Action.DEPOSIT ? active.wallet(actor) : active.balanceAsync(island.id());
             dispatch(p, guard, base.thenCompose(total -> scheduler().supplyOnEntity(p, () -> {
                 long amount = all ? total : total / 2L;
                 if (amount <= 0L) throw new SkyProblem("addons.amount");

@@ -39,7 +39,6 @@ import com.aether.pets.app.headless.PetPlayerCommands;
 import com.aether.pets.app.pet.PetManagerImpl;
 import com.aether.pets.app.pet.PetPack;
 import com.aether.pets.app.storage.PetDatabaseCodec;
-import org.bukkit.Bukkit;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -110,7 +109,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
                 }
             });
             publishService(PetService.class, manager);
-            manager.attachOnlinePlayers(Bukkit.getOnlinePlayers());
+            manager.attachOnlinePlayers();
             getSLF4JLogger().info("AetherPets {} enabled (pets={}, actions={}, views={})",
                     getPluginMeta().getVersion(), manager.definitions().size(),
                     manager.actionCoordinator().actionIds().size(), menus.registeredViewIds().size());
@@ -163,7 +162,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
                     loops,
                     ctx.get(PlaceholderService.class),
                     ctx.get(ItemRegistry.class),
-                    java.util.stream.IntStream.range(0, loops.workerCount()).mapToObj(i -> new BoundedAStar3D()).toList(),
+                    java.util.stream.IntStream.range(0, loops.shardCount()).mapToObj(i -> new BoundedAStar3D()).toList(),
                     ctx.get(MenuRefreshBus.class),
                     ctx.get(SessionRegistry.class)
             );

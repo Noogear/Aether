@@ -3,192 +3,384 @@ package com.aether.core.loop;
 import com.aether.core.kernel.ResourceScope.Registration;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayDeque;
+import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 final class ShardedEventLoopTickTest {
+    private final ManualScheduler scheduler = new ManualScheduler();
+    private final AtomicInteger errors = new AtomicInteger();
+
+    private static final class ManualScheduler implements ShardedEventLoopGroup.Scheduler {
+        final Queue<Runnable> callbacks = new ArrayDeque<>();
+        Runnable pulse;
+        int clocks;
+        boolean reject;
+
+        @Override
+        public void runAsync(Runnable task) {
+            if (reject) throw new RejectedExecutionException();
+            callbacks.add(task);
+        }
+
+        @Override
+        public Registration runAsyncRepeating(long delay, long period, Runnable task) {
+            assertEquals(50, delay);
+            assertEquals(50, period);
+            assertNull(pulse);
+            clocks++;
+            pulse = task;
+            return () -> pulse = null;
+        }
+
+        void dispatch() {
+            callbacks.remove().run();
+            assertNull(ShardedEventLoop.current());
+        }
+    }
 
     @Test
-    void periodicTicksRunOnShardCoalesceFlushAndDetachCleanly() throws Exception {
-        AtomicInteger flushCount = new AtomicInteger();
-        AtomicInteger errors = new AtomicInteger();
-        ShardedEventLoop loop = new ShardedEventLoop(
-                0, "test-tick-shard", flushCount::incrementAndGet, ex -> errors.incrementAndGet(), 10_000_000L
-        );
-        loop.start();
-        try {
-            AtomicInteger ticksA = new AtomicInteger();
-            AtomicInteger ticksB = new AtomicInteger();
-            CountDownLatch reached = new CountDownLatch(1);
+    void evenlyStaggersMixedPeriodsOnOneClock() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> fail(ex))) {
+            var key = UUID.randomUUID();
+            int[] periods = {1, 2, 4, 5, 20};
+            int[] runs = new int[periods.length];
+            int[] last = new int[periods.length * 20];
+            var tick = new AtomicInteger();
+            for (int i = 0; i < last.length; i++) {
+                int slot = i, kind = slot / 20, period = periods[kind];
+                group.registerTick(key, period, () -> {
+                    if (last[slot] != 0) assertEquals(period, tick.get() - last[slot]);
+                    last[slot] = tick.get();
+                    runs[kind]++;
+                });
+            }
+            scheduler.dispatch();
+            assertEquals(1, scheduler.clocks);
+            for (int t = 1; t <= 80; t++) {
+                tick.set(t);
+                scheduler.pulse.run();
+                for (int i = 0; i < periods.length; i++) assertEquals(t * 20 / periods[i], runs[i]);
+            }
+            for (int t : last) assertTrue(t > 60);
+        }
+    }
 
-            Registration regA = loop.registerTick(() -> {
-                assertTrue(loop.inEventLoop());
-                if (ticksA.incrementAndGet() >= 5) {
-                    reached.countDown();
+    @Test
+    void firstSubscriptionOfEachShardStartsAtADifferentPhase() {
+        var runs = new AtomicInteger();
+        for (int i = 0; i < 4; i++) {
+            try (var group = new ShardedEventLoopGroup(scheduler, 4, ex -> fail(ex))) {
+                group.shardFor(i).registerTick(20, runs::incrementAndGet);
+                scheduler.dispatch();
+                for (int t = 0; t < 20; t++) {
+                    scheduler.pulse.run();
+                    assertEquals(t < i * 5 ? i : i + 1, runs.get());
                 }
-            });
-            Registration regB = loop.registerTick(() -> {
-                if (ticksB.incrementAndGet() == 2) {
-                    throw new IllegalStateException("isolated failure");
-                }
-            });
+            }
+        }
+    }
 
-            assertTrue(reached.await(2, TimeUnit.SECONDS), "Periodic tick should fire");
-            assertEquals(1, errors.get(), "Single tick failure must be isolated via errorHandler");
-            assertTrue(ticksB.get() >= 3, "Failing task must not stall subsequent ticks");
-            assertTrue(flushCount.get() >= ticksA.get(), "Each tick frame must invoke frameEndHook");
-
-            regA.close();
-            regB.close();
-            CountDownLatch synced = new CountDownLatch(1);
-            loop.execute(synced::countDown);
-            assertTrue(synced.await(2, TimeUnit.SECONDS));
+    @Test
+    void sparsePeriodsDoNotFlushEmptyFramesAndCanBeCancelledAcrossCycles() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> fail(ex))) {
+            var loop = group.shardFor(0);
+            assertThrows(IllegalArgumentException.class, () -> loop.registerTick(0, () -> {}));
+            assertThrows(IllegalArgumentException.class, () -> loop.registerTick(-1, () -> {}));
+            var flush = new AtomicInteger();
+            var calls = new AtomicInteger();
+            var second = new AtomicReference<Registration>();
+            group.setFrameEndHook(flush::incrementAndGet);
+            var first = loop.registerTick(Integer.MAX_VALUE, () -> {
+                calls.incrementAndGet();
+                second.get().close();
+                second.set(loop.registerTick(2, calls::incrementAndGet));
+            });
+            second.set(loop.registerTick(5, () -> fail("cancelled before its turn")));
+            scheduler.dispatch();
+            scheduler.pulse.run();
+            assertEquals(1, calls.get());
+            scheduler.pulse.run();
+            assertEquals(2, calls.get());
+            int frames = flush.get();
+            scheduler.pulse.run();
+            assertEquals(frames, flush.get());
+            scheduler.pulse.run();
+            assertEquals(3, calls.get());
+            first.close();
+            second.get().close();
+            scheduler.dispatch();
+            assertNull(scheduler.pulse);
             assertEquals(0, loop.registeredTickCount());
-
-            int snapshotA = ticksA.get();
-            Thread.sleep(40);
-            assertEquals(snapshotA, ticksA.get(), "Cancelled task must not execute again");
-        } finally {
-            loop.close();
-            assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
         }
     }
 
     @Test
-    void selfCancellationDuringTickDoesNotSkipSwappedTailTask() throws Exception {
-        AtomicReference<Registration> firstRef = new AtomicReference<>();
-        AtomicInteger secondRuns = new AtomicInteger();
-        CountDownLatch secondRan = new CountDownLatch(3);
-        ShardedEventLoop loop = new ShardedEventLoop(
-                0, "test-self-cancel", null, ex -> {}, 10_000_000L
-        );
-        loop.start();
-        try {
-            firstRef.set(loop.registerTick(() -> {
-                Registration reg = firstRef.get();
-                if (reg != null) {
-                    reg.close();
-                }
-            }));
-            Registration second = loop.registerTick(() -> {
-                secondRuns.incrementAndGet();
-                secondRan.countDown();
+    void oneClockPerActiveShardAndOneFlushPerFrame() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 2, ex -> errors.incrementAndGet())) {
+            var loop = group.shardFor(0);
+            var flushes = new AtomicInteger();
+            group.setFrameEndHook(() -> {
+                assertSame(loop, group.currentShard());
+                flushes.incrementAndGet();
             });
-            assertTrue(secondRan.await(2, TimeUnit.SECONDS), "Tail task swapped into slot 0 must still execute");
-            assertEquals(1, loop.registeredTickCount());
+            var ticks = new AtomicInteger();
+            Registration first = loop.registerTick(1, () -> {
+                assertTrue(loop.inEventLoop());
+                throw new IllegalStateException("isolated");
+            });
+            Registration second = loop.registerTick(1, ticks::incrementAndGet);
+            assertEquals(1, scheduler.callbacks.size());
+            scheduler.dispatch();
+            assertEquals(1, scheduler.clocks);
+            assertEquals(2, loop.registeredTickCount());
+            Runnable old = scheduler.pulse;
+            old.run();
+            assertEquals(1, errors.get());
+            assertEquals(1, ticks.get());
+            assertEquals(2, flushes.get());
+            first.close();
             second.close();
-        } finally {
-            loop.close();
-            assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
+            second.close();
+            scheduler.dispatch();
+            assertNull(scheduler.pulse);
+            assertEquals(0, loop.registeredTickCount());
+            loop.registerTick(1, ticks::incrementAndGet);
+            scheduler.dispatch();
+            old.run();
+            assertEquals(1, ticks.get());
+            scheduler.pulse.run();
+            assertEquals(2, ticks.get());
+        }
+        assertNull(scheduler.pulse);
+    }
+
+    @Test
+    void cancellationInsideTickSkipsCancelledSlotsWithoutSkippingTheTail() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> fail(ex))) {
+            var first = new AtomicReference<Registration>();
+            var next = new AtomicReference<Registration>();
+            var tail = new AtomicInteger();
+            var loop = group.shardFor(0);
+            first.set(loop.registerTick(1, () -> {
+                first.get().close();
+                next.get().close();
+                loop.registerTick(1, tail::incrementAndGet);
+            }));
+            next.set(loop.registerTick(1, () -> fail("cancelled")));
+            loop.registerTick(1, tail::incrementAndGet);
+            scheduler.dispatch();
+            scheduler.pulse.run();
+            assertEquals(1, tail.get());
+            assertEquals(2, loop.registeredTickCount());
+            scheduler.pulse.run();
+            assertEquals(3, tail.get());
         }
     }
 
     @Test
-    void executeWakesParkedTickShardImmediatelyWithoutWaitingForNextTick() throws Exception {
-        ShardedEventLoop loop = new ShardedEventLoop(0, "test-wakeup", null, ex -> {}, 500_000_000L);
-        loop.start();
-        try {
-            Registration tick = loop.registerTick(() -> {});
-            // Ensure tick slot is mounted and shard is parked waiting for 500ms tick
-            CountDownLatch mounted = new CountDownLatch(1);
-            loop.execute(mounted::countDown);
-            assertTrue(mounted.await(1, TimeUnit.SECONDS));
-            Thread.sleep(20);
-
-            long startNanos = System.nanoTime();
-            AtomicLong elapsedNanos = new AtomicLong(-1L);
-            CountDownLatch executed = new CountDownLatch(1);
+    void immediateWorkDoesNotWaitForClockAndPulsesCoalesceWhileBusy() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> fail(ex))) {
+            var tick = new AtomicInteger();
+            var loop = group.shardFor(0);
+            var cancelled = loop.registerTick(1, () -> fail("cancelled before first dispatch"));
+            cancelled.close();
+            loop.registerTick(1, tick::incrementAndGet);
+            scheduler.dispatch();
             loop.execute(() -> {
-                elapsedNanos.set(System.nanoTime() - startNanos);
-                executed.countDown();
+                scheduler.pulse.run();
+                scheduler.pulse.run();
+                assertEquals(0, tick.get());
             });
-            assertTrue(executed.await(1, TimeUnit.SECONDS));
-            assertTrue(elapsedNanos.get() < TimeUnit.MILLISECONDS.toNanos(150),
-                    "execute() must unpark immediately instead of waiting for 500ms tick: " + elapsedNanos.get());
-            tick.close();
-        } finally {
-            loop.close();
-            assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
+            assertEquals(1, scheduler.callbacks.size());
+            scheduler.dispatch();
+            assertEquals(1, tick.get());
+            assertTrue(scheduler.callbacks.isEmpty());
         }
     }
 
     @Test
-    void groupRegisterTickPinsToSameShardAsExecuteFor() throws Exception {
-        try (ShardedEventLoopGroup group = new ShardedEventLoopGroup("test-group", 4, null, ex -> {})) {
-            group.startAll();
-            UUID owner = UUID.randomUUID();
-            AtomicReference<Thread> execThread = new AtomicReference<>();
-            AtomicReference<Thread> tickThread = new AtomicReference<>();
-            CountDownLatch execLatch = new CountDownLatch(1);
-            CountDownLatch tickLatch = new CountDownLatch(1);
-
-            group.executeFor(owner, () -> {
-                execThread.set(Thread.currentThread());
-                execLatch.countDown();
+    void tickAndCommandCanUseDifferentWorkersWithoutLeakingOwnership() throws Exception {
+        try (var group = new ShardedEventLoopGroup(scheduler, 4, ex -> fail(ex));
+             var other = new ShardedEventLoopGroup(scheduler, 4, ex -> fail(ex))) {
+            UUID key = UUID.randomUUID();
+            var caller = Thread.currentThread();
+            var ticks = new AtomicInteger();
+            group.executeFor(key, () -> {
+                assertSame(caller, Thread.currentThread());
+                assertSame(group.shardFor(key), group.currentShard());
+                assertNull(other.currentShard());
             });
-            Registration reg = group.registerTick(owner, () -> {
-                tickThread.set(Thread.currentThread());
-                tickLatch.countDown();
+            group.registerTick(key, 1, () -> {
+                assertNotSame(caller, Thread.currentThread());
+                assertSame(group.shardFor(key), group.currentShard());
+                assertNull(other.currentShard());
+                ticks.incrementAndGet();
             });
-
-            assertTrue(execLatch.await(2, TimeUnit.SECONDS));
-            assertTrue(tickLatch.await(2, TimeUnit.SECONDS));
-            assertNotNull(execThread.get());
-            assertSame(execThread.get(), tickThread.get());
-            reg.close();
+            scheduler.dispatch();
+            CompletableFuture.runAsync(() -> {
+                scheduler.pulse.run();
+                assertNull(ShardedEventLoop.current());
+            }).get(3, TimeUnit.SECONDS);
+            assertEquals(1, ticks.get());
+            assertNull(group.currentShard());
         }
     }
 
     @Test
-    void orderedRequestsDrainBeforeShutdownAndRejectLateWork() throws Exception {
-        var loop = new ShardedEventLoop(0, "ordered", null, ex -> {});
-        loop.start();
-        var first = loop.submit(loop::inEventLoop, 5, TimeUnit.SECONDS);
-        loop.close();
-        assertTrue(first.get(2, TimeUnit.SECONDS));
-        assertTrue(loop.submit(() -> 1, 5, TimeUnit.SECONDS).isCompletedExceptionally());
-        assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
-    }
-
-    @Test
-    void expiredRequestsDoNotRunAndTeardownWaitsForTheLastFrame() throws Exception {
-        var loop = new ShardedEventLoop(0, "late-request", null, ex -> {});
-        var release = new java.util.concurrent.CompletableFuture<Void>();
-        var done = new CountDownLatch(1);
-        var ran = new AtomicInteger();
-        loop.start();
-        try {
-            loop.execute(() -> release.orTimeout(4, TimeUnit.SECONDS).join());
-            var late = loop.submit(ran::incrementAndGet, 20, TimeUnit.MILLISECONDS);
-            org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
-                    () -> late.get(2, TimeUnit.SECONDS));
-            loop.close();
-            loop.dispose(done::countDown);
-            assertEquals(1, done.getCount());
-        } finally {
-            release.complete(null);
-            loop.close();
+    void yieldsAfterEightFramesAndPreservesRequestOrder() throws Exception {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> fail(ex))) {
+            var loop = group.shardFor(0);
+            var calls = new AtomicInteger();
+            var flushes = new AtomicInteger();
+            group.setFrameEndHook(flushes::incrementAndGet);
+            for (int i = 0; i < 2050; i++) loop.execute(calls::incrementAndGet);
+            var tail = loop.submit(calls::get, 3, TimeUnit.SECONDS);
+            scheduler.dispatch();
+            assertEquals(2048, calls.get());
+            assertEquals(8, flushes.get());
+            assertFalse(tail.isDone());
+            scheduler.dispatch();
+            assertEquals(2050, tail.get(1, TimeUnit.SECONDS));
+            assertEquals(9, flushes.get());
+            assertTrue(scheduler.callbacks.isEmpty());
         }
-        assertTrue(done.await(2, TimeUnit.SECONDS));
-        assertTrue(loop.awaitTermination(2, TimeUnit.SECONDS));
-        assertEquals(0, ran.get());
     }
 
     @Test
-    void publicLoopAndGroupConstructorsFailFastOnNullBoundaryArgs() {
-        assertThrows(NullPointerException.class, () -> new ShardedEventLoop(0, null, null, ex -> {}));
-        assertThrows(NullPointerException.class, () -> new ShardedEventLoop(0, "loop", null, null));
-        assertThrows(NullPointerException.class, () -> new ShardedEventLoopGroup(null, 2, null, ex -> {}));
-        assertThrows(NullPointerException.class, () -> new ShardedEventLoopGroup("grp", 2, null, null));
+    void shutdownTakesBackCancelledCallbackAndRejectsLateWork() throws Exception {
+        var group = new ShardedEventLoopGroup(scheduler, 1, ex -> fail(ex));
+        var loop = group.shardFor(0);
+        var calls = new AtomicInteger();
+        var first = loop.submit(loop::inEventLoop, 3, TimeUnit.SECONDS);
+        loop.execute(calls::incrementAndGet);
+        group.close();
+        group.termination().get(1, TimeUnit.SECONDS);
+        assertTrue(first.get(1, TimeUnit.SECONDS));
+        scheduler.dispatch();
+        assertEquals(1, calls.get());
+        assertThrows(RejectedExecutionException.class, () -> loop.execute(calls::incrementAndGet));
+        assertThrows(RejectedExecutionException.class, () -> loop.registerTick(1, calls::incrementAndGet));
+        assertTrue(loop.submit(calls::get, 1, TimeUnit.SECONDS).isCompletedExceptionally());
+        assertFalse(loop.tryExecute(calls::incrementAndGet));
+    }
+
+    @Test
+    void rejectedDispatchDoesNotPublishAndRejectedHandoffDrainsAcceptedWork() throws Exception {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> errors.incrementAndGet())) {
+            var loop = group.shardFor(0);
+            var calls = new AtomicInteger();
+            scheduler.reject = true;
+            assertFalse(loop.tryExecute(() -> fail("rejected command ran")));
+            scheduler.reject = false;
+            for (int i = 0; i < 2051; i++) loop.execute(calls::incrementAndGet);
+            scheduler.reject = true;
+            scheduler.dispatch();
+            group.termination().get(1, TimeUnit.SECONDS);
+            assertEquals(2051, calls.get());
+            assertEquals(2, errors.get());
+            assertFalse(loop.isRunning());
+        }
+    }
+
+    @Test
+    void fatalFailureRestoresContextAndReleasesClockAndCleanup() {
+        var group = new ShardedEventLoopGroup(scheduler, 1, ex -> errors.incrementAndGet());
+        var loop = group.shardFor(0);
+        var cleaned = new AtomicInteger();
+        loop.registerTick(1, () -> fail("clock should be cancelled"));
+        loop.execute(() -> {
+            loop.close();
+            loop.dispose(cleaned::incrementAndGet);
+            throw new AssertionError("fatal");
+        });
+        assertThrows(AssertionError.class, scheduler::dispatch);
+        assertEquals(1, errors.get());
+        assertNull(ShardedEventLoop.current());
+        assertNull(scheduler.pulse);
+        assertEquals(1, cleaned.get());
+        assertTrue(group.termination().isCompletedExceptionally());
+    }
+
+    @Test
+    void expiredRequestsAreSkippedAndCleanupWaitsForRunningFrame() throws Exception {
+        try (var group = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> fail(ex))) {
+            var release = new CompletableFuture<Void>();
+            var entered = new CountDownLatch(1);
+            var done = new CountDownLatch(1);
+            var ran = new AtomicInteger();
+            var flushes = new AtomicInteger();
+            group.setFrameEndHook(flushes::incrementAndGet);
+            var loop = group.shardFor(0);
+            try {
+                loop.execute(() -> {
+                    entered.countDown();
+                    release.orTimeout(5, TimeUnit.SECONDS).join();
+                });
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                var late = loop.submit(ran::incrementAndGet, 20, TimeUnit.MILLISECONDS);
+                var error = assertThrows(ExecutionException.class, () -> late.get(2, TimeUnit.SECONDS));
+                assertInstanceOf(TimeoutException.class, error.getCause());
+                loop.close();
+                loop.dispose(() -> {
+                    assertEquals(1, flushes.get());
+                    done.countDown();
+                });
+                assertEquals(1, done.getCount());
+            } finally {
+                release.complete(null);
+            }
+            assertTrue(done.await(2, TimeUnit.SECONDS));
+            loop.termination().get(2, TimeUnit.SECONDS);
+            assertEquals(0, ran.get());
+        }
+    }
+
+    @Test
+    void closeRacingProducersDrainsEveryAcceptedJobExactlyOnce() throws Exception {
+        for (int round = 0; round < 20; round++) {
+            var group = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> fail(ex));
+            var loop = group.shardFor(0);
+            var accepted = new AtomicInteger();
+            var ran = new AtomicInteger();
+            var active = new AtomicInteger();
+            Runnable command = () -> {
+                assertEquals(1, active.incrementAndGet());
+                ran.incrementAndGet();
+                active.decrementAndGet();
+            };
+            var producers = new CompletableFuture<?>[6];
+            for (int i = 0; i < producers.length; i++) {
+                producers[i] = CompletableFuture.runAsync(() -> {
+                    for (int n = 0; n < 2000 && loop.tryExecute(command); n++) accepted.incrementAndGet();
+                });
+            }
+            CompletableFuture.anyOf(producers).get(3, TimeUnit.SECONDS);
+            group.close();
+            CompletableFuture.allOf(producers).get(3, TimeUnit.SECONDS);
+            group.termination().get(3, TimeUnit.SECONDS);
+            assertEquals(accepted.get(), ran.get());
+        }
+    }
+
+    @Test
+    void groupRejectsInvalidDependenciesAndSizes() {
+        assertThrows(NullPointerException.class, () -> new ShardedEventLoopGroup(null, 2, ex -> {}));
+        assertThrows(NullPointerException.class, () -> new ShardedEventLoopGroup(scheduler, 2, null));
+        assertThrows(IllegalArgumentException.class, () -> new ShardedEventLoopGroup(scheduler, -1, ex -> {}));
+        assertThrows(IllegalArgumentException.class, () -> new ShardedEventLoopGroup(scheduler, 65, ex -> {}));
+        try (var group = new ShardedEventLoopGroup(scheduler, 3, ex -> fail(ex))) {
+            assertEquals(4, group.shardCount());
+        }
     }
 }

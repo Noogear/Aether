@@ -1,7 +1,6 @@
 package com.aether.sky.app;
 
 import com.aether.core.kernel.ReloadReport;
-import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
 import net.kyori.adventure.text.Component;
@@ -87,7 +86,6 @@ final class SkyAdminCommands {
     }
 
     private void reportReload(CommandSender sender, ReloadReport report) {
-        Player p = viewer(sender);
         if (report instanceof ReloadReport.Success ok) {
             sender.sendMessage(sky.message("admin-reloaded", ok.reloadedCount(), ok.elapsedNanos() / 1_000_000L).colorIfAbsent(NamedTextColor.GREEN));
         } else if (report instanceof ReloadReport.Failure fail) {
@@ -96,7 +94,6 @@ final class SkyAdminCommands {
     }
 
     private void reloadBlueprints(CommandSender sender, String arg) {
-        Player p = viewer(sender);
         sky.blueprints.load().whenCompleteAsync((v, ex) -> {
             if (ex != null) {
                 sky.log(ex);
@@ -108,13 +105,12 @@ final class SkyAdminCommands {
     }
 
     private void backup(CommandSender sender, String arg) {
-        Player p = viewer(sender);
         if (sky.storage == null) {
             sender.sendMessage(sky.message("loading"));
             return;
         }
         if ("list".equalsIgnoreCase(arg)) {
-            sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).supply(sky.storage().archive()::list)
+            sky.bootstrap.archiveIo.supply(sky.storage().archive()::list)
                     .whenCompleteAsync((files, error) -> {
                         if (error != null) sky.commands.failure(sender, error);
                         else sender.sendMessage((files.isEmpty()
@@ -128,7 +124,8 @@ final class SkyAdminCommands {
         }
         int retain = sky.config.storage().backupRetain();
         CompletableFuture.allOf(sky.storage().players().store.flushAsync(), sky.storage().journal().flushAll())
-                .thenCompose(v -> sky.db().readAsync(s -> sky.storage().archive().capture(s, retain)))
+                .thenCompose(v -> sky.bootstrap.archiveIo.supply(() ->
+                    sky.db().readSnapshot(s -> sky.storage().archive().capture(s, retain))))
                 .whenComplete((file, failure) -> archiving.set(false))
                 .whenCompleteAsync((file, failure) -> report(sender, failure, "archived", file),
                         sky.plugin.scheduler().replies(sender));
@@ -139,7 +136,7 @@ final class SkyAdminCommands {
             sender.sendMessage(sky.message("loading"));
             return;
         }
-        sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK).run(() -> sky.storage().archive().requestRestore(file))
+        sky.bootstrap.archiveIo.run(() -> sky.storage().archive().requestRestore(file))
                 .whenCompleteAsync((v, error) -> {
                     if (error != null) sky.commands.failure(sender, error);
                     else sender.sendMessage(sky.message("admin-restore-queued", file).colorIfAbsent(NamedTextColor.YELLOW));
@@ -147,7 +144,6 @@ final class SkyAdminCommands {
     }
 
     private void listDeleted(CommandSender sender, String arg) {
-        Player p = viewer(sender);
         sky.db().readAsync(sky.repo.store::softDeleted).whenCompleteAsync((list, ex) -> {
             if (ex != null) {
                 sky.log(ex);
@@ -239,8 +235,9 @@ final class SkyAdminCommands {
         if (parts.length == 0 || parts[0].isBlank()) throw new SkyProblem("errors.invalid");
         int chunks = parseInt(parts[parts.length - 1]);
         String target = parts.length > 1 ? parts[0] : "";
+        UUID actor = sender instanceof Player p ? p.getUniqueId() : null;
         resolveTarget(sender, target)
-                .thenCompose(island -> sky.resize(island.id(), chunks, sender instanceof Player p ? p.getUniqueId() : null))
+                .thenCompose(island -> sky.resize(island.id(), chunks, actor))
                 .whenCompleteAsync((updated, ex) -> report(sender, ex, "admin-resized", chunks),
                         sky.plugin.scheduler().replies(sender));
     }

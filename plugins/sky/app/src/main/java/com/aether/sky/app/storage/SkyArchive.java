@@ -23,6 +23,7 @@ import java.util.zip.GZIPOutputStream;
 
 /** Relational archives with UTC timestamps, retention pruning, and nonce-verified startup restore. */
 public final class SkyArchive {
+    // All file mutations share the single-permit archive executor, including post-commit cleanup.
     private static final DateTimeFormatter FILE_TS = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
     private final SkySchema schema;
     private final Path directory;
@@ -36,9 +37,7 @@ public final class SkyArchive {
 
     public String capture(SqlSession session, int retainCount) {
         String name = writeArchive(session);
-        synchronized (this) {
-            if (Files.notExists(directory.resolve("restore.request"))) prune(retainCount, name, name);
-        }
+        if (Files.notExists(directory.resolve("restore.request"))) prune(retainCount, name, name);
         return name;
     }
 
@@ -77,7 +76,7 @@ public final class SkyArchive {
         }
     }
 
-    public synchronized void requestRestore(String fileName) {
+    public void requestRestore(String fileName) {
         if (!validName(fileName)) throw new IllegalArgumentException("Invalid archive name: " + fileName);
         Path target = directory.resolve(fileName);
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new IllegalArgumentException("Archive not found: " + fileName);
@@ -121,7 +120,7 @@ public final class SkyArchive {
     }
 
     /** Acknowledges only the request whose database transaction has committed. */
-    public synchronized void completeRestore(@Nullable String token, int retainCount) {
+    public void completeRestore(@Nullable String token, int retainCount) {
         if (token == null) return;
         Path request = directory.resolve("restore.request");
         try {

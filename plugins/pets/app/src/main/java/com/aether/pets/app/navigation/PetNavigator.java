@@ -16,6 +16,7 @@ import org.jspecify.annotations.Nullable;
  */
 @HotPath
 public final class PetNavigator {
+    private static final long IDLE_SAMPLE_GRACE = 180L;
 
     /** Reusable primitive step output carrier filled on every flight simulation tick. */
     public static final class NavStepResult {
@@ -28,6 +29,9 @@ public final class PetNavigator {
     private @Nullable FlightSpace voxels;
     private final BoundedAStar3D search;
     private int idleTicks;
+    private boolean resting;
+    private double restX, restY, restZ;
+    private float restYaw;
     private double probeX, probeY, probeZ;
     private boolean wide;
     private boolean resampleNeeded;
@@ -38,6 +42,7 @@ public final class PetNavigator {
         if (sample.request().revision() + 20 <= tick) return;
         if (voxels != null && sample.request().revision() <= voxels.request().revision()) return;
         voxels = sample;
+        resting = false;
         expires = sample.request().revision() + 20;
     }
 
@@ -47,7 +52,7 @@ public final class PetNavigator {
         if (!resampleNeeded && voxels != null) {
             var s = voxels.request();
             boolean same = x == s.x() && y == s.y() && z == s.z() && (!needWide || s.radius() == 3) && s.world().equals(world);
-            if (same && (tick < expires || (isIdle() && tick < expires + 180L))) return null;
+            if (same && (tick < expires || (isIdle() && tick < expires + IDLE_SAMPLE_GRACE))) return null;
         }
         resampleNeeded = false;
         return new FlightSpace.Request(world, x, y, z, needWide ? 3 : 1, width, height, tick);
@@ -97,6 +102,7 @@ public final class PetNavigator {
     }
 
     public void setShoulderFollow(boolean shoulderFollow) {
+        resting = false;
         this.shoulderFollow = shoulderFollow;
         this.pathCount = 0;
         this.pathIndex = 0;
@@ -106,6 +112,8 @@ public final class PetNavigator {
     /** Snaps pet physics and yaw trackers immediately to a new world coordinate. */
     @ZeroAlloc
     public void snapTo(double x, double y, double z, float yaw, float pitch) {
+        resting = false;
+        idleTicks = 0;
         spring.snapTo(x, y, z, yaw, pitch);
         lockedYaw = yaw;
         lastAnchorX = x;
@@ -116,26 +124,33 @@ public final class PetNavigator {
         stallTicks = 0;
     }
 
-    /** Steps flight navigation for one 20Hz simulation tick writing output into {@code out}. */
+    /** Returns false only when an unchanged hover can be interpolated without advancing physics. */
     @ZeroAlloc
-    public void step(
-            long tick, int phaseSeed,
-            double ownerX, double ownerY, double ownerZ, double ownerEyeHeight,
-            float ownerYaw, boolean suppressBobbing, double heightOffset,
+    public boolean step(
+            long tick, int phaseSeed, int idleInterval,
+            double ownerX, double anchorY, double ownerZ, float ownerYaw, boolean suppressBobbing,
             double offX, double offY, double offZ, NavStepResult out
     ) {
         out.teleported = false;
-        double anchorY = ownerY + ownerEyeHeight + heightOffset;
-        if (!anchorInit) {
-            snapTo(ownerX, anchorY, ownerZ, ownerYaw, 0.0F);
+        if (resting && idleInterval > 1 && !suppressBobbing && spring.bobbingFactor() == 1 && tick < expires + IDLE_SAMPLE_GRACE
+                && unchanged(ownerX, anchorY, ownerZ, ownerYaw)) {
+            if ((tick + (phaseSeed >>> 3)) % idleInterval != 0) return false;
+        } else {
+            stepFlight(tick, ownerX, anchorY, ownerZ, ownerYaw, idleInterval, out);
         }
-        updateLockedYaw(ownerX, ownerZ, ownerYaw);
-        stepFlight(tick, phaseSeed, ownerX, anchorY, ownerZ, ownerYaw, suppressBobbing, offX, offY, offZ, out);
+        spring.computeRenderPosition(tick, phaseSeed, offX, offY, offZ, suppressBobbing, renderScratch);
+        writeResult(out);
+        return true;
+    }
+
+    private boolean unchanged(double x, double y, double z, float yaw) {
+        return x == restX && y == restY && z == restZ && yaw == restYaw;
     }
 
     /** Holds the physics anchor stationary while applying local action lunge/recoil offsets. */
     @ZeroAlloc
     public void stepFrozen(double offX, double offY, double offZ, NavStepResult out) {
+        resting = false;
         renderScratch[0] = spring.x() + offX;
         renderScratch[1] = spring.y() + offY;
         renderScratch[2] = spring.z() + offZ;
@@ -144,9 +159,12 @@ public final class PetNavigator {
     }
 
     private void stepFlight(
-            long tick, int phaseSeed, double ownerX, double anchorY, double ownerZ,
-            float ownerYaw, boolean suppressBobbing, double offX, double offY, double offZ, NavStepResult out
+            long tick, double ownerX, double anchorY, double ownerZ,
+            float ownerYaw, int idleInterval, NavStepResult out
     ) {
+        resting = false;
+        if (!anchorInit) snapTo(ownerX, anchorY, ownerZ, ownerYaw, 0.0F);
+        updateLockedYaw(ownerX, ownerZ, ownerYaw);
         double dx = ownerX - spring.x();
         double dy = anchorY - spring.y();
         double dz = ownerZ - spring.z();
@@ -160,10 +178,23 @@ public final class PetNavigator {
             probeX = spring.x();
             probeY = spring.y();
             probeZ = spring.z();
-            if (voxels != null) stepSteering(ownerX, anchorY, ownerZ, dx * dx + dz * dz);
+            if (voxels == null) return;
+            float yaw = spring.yaw(), pitch = spring.pitch();
+            stepSteering(ownerX, anchorY, ownerZ, dx * dx + dz * dz);
+            if (idleInterval > 1 && canRest(yaw, pitch)) {
+                resting = true;
+                restX = ownerX;
+                restY = anchorY;
+                restZ = ownerZ;
+                restYaw = ownerYaw;
+            }
         }
-        spring.computeRenderPosition(tick, phaseSeed, offX, offY, offZ, suppressBobbing, renderScratch);
-        writeResult(out);
+    }
+
+    private boolean canRest(float yaw, float pitch) {
+        return idleTicks >= moveCfg.idleDelayTicks() && spring.velocityLengthSq() == 0
+                && spring.yaw() == yaw && spring.pitch() == pitch
+                && !resampleNeeded && !routing() && stallTicks == 0 && !wide && teleportFails == 0;
     }
 
     private void teleportNearOwner(double ownerX, double anchorY, double ownerZ, float ownerYaw, NavStepResult out) {

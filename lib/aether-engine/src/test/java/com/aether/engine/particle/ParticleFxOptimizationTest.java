@@ -3,6 +3,7 @@ package com.aether.engine.particle;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.core.math.FastTrig;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
@@ -159,12 +160,11 @@ final class ParticleFxOptimizationTest {
 
     @Test
     void bakedParticleShapesPreserveGeometryMetadataAndCloseIdempotently() throws Exception {
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-bake", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions())) {
-            loops.startAll();
             PacketTransport transport = new PacketTransport(loops, ingress);
             ParticleFx fx = new ParticleFx(transport, spatial, budget);
             ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
@@ -198,7 +198,7 @@ final class ParticleFxOptimizationTest {
             AtomicInteger filterCalls = new AtomicInteger();
             CountDownLatch asyncDone = new CountDownLatch(1);
             fx.burstAsync(worldId, 10.0, 70.0, -5.0, flame, directional, p -> {
-                if (loops.isCurrentThreadOwned()) filterCalls.incrementAndGet();
+                if (loops.currentShard() != null) filterCalls.incrementAndGet();
                 asyncDone.countDown();
                 return false;
             });
@@ -272,12 +272,11 @@ final class ParticleFxOptimizationTest {
         assertNull(ParametricParticleSpec.codec().decode(YamlLoader.parseString("x: \"foo + 1\""), badDiag));
         assertTrue(badDiag.hasErrors());
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pfx-param", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions())) {
-            loops.startAll();
             ParticleFx fx = new ParticleFx(new PacketTransport(loops, ingress), spatial, budget);
             ParticleFx.ParticleSpec flame = ParticleFx.ParticleSpec.of(Particle.FLAME).prewarm();
             UUID worldId = UUID.randomUUID();

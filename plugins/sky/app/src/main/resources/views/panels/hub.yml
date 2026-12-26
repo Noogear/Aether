@@ -17,10 +17,18 @@ icons:
       name: ' '
       hide-tooltip: true
   'P':
+    source: 'sky:profile'
+    icons:
+      - condition: "!{slot.has_item}"
+        display:
+          lore: ['<gray>{arg.description}', '${hub-owner-players}', '${hub-chunks}', '<green>{arg.growth}', '${hub-edit-profile}']
+        actions:
+          all:
+            - 'player: is profile'
     display:
       material: NETHER_STAR
       name: '<aqua>{arg.name}'
-      lore: ['<gray>{arg.description}', '${hub-owner-players}', '${hub-chunks}', '<green>{arg.growth}', '<gold>{arg.bank}', '${hub-edit-profile}']
+      lore: ['<gray>{arg.description}', '${hub-owner-players}', '${hub-chunks}', '<green>{arg.growth}', '<gold>{profile.bank}', '${hub-edit-profile}']
     actions:
       all:
         - 'player: is profile'

@@ -2,6 +2,7 @@ package com.aether.engine.scene;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
+import com.aether.core.loop.ShardedEventLoop;
 import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.runtime.AetherScheduler;
 import com.mojang.serialization.JavaOps;
@@ -117,21 +118,12 @@ final class NativeEntityCompiler {
         if (requests.isEmpty()) return CompletableFuture.completedFuture(List.of());
         List<EntityStatePatch.CompileRequest> snapshot = List.copyOf(requests);
         MinecraftServer server = MinecraftServer.getServer();
-        if (TickThread.isTickThread() || (server != null && server.getRunningThread() == Thread.currentThread())) {
+        if (server != null && server.getRunningThread() == Thread.currentThread()) {
             return CompletableFuture.completedFuture(compileBatchSync(templateWorld, snapshot));
         }
-        CompletableFuture<List<EntityStatePatch>> future = new CompletableFuture<>();
-        // A fresh virtual prototype lives at the origin until configured. Folia checks its region on Bukkit access.
+        // Fresh prototypes live at the origin. Only its owning region can inline this work.
         World world = templateWorld != null ? templateWorld : ((ServerLevel) resolveTemplateLevel(null)).getWorld();
-        scheduler.runAtChunk(world, 0, 0, () -> {
-            try {
-                future.complete(compileBatchSync(world, snapshot));
-            } catch (Throwable failure) {
-                future.completeExceptionally(failure);
-                if (failure instanceof Error err) throw err;
-            }
-        });
-        return future;
+        return scheduler.supplyAtChunk(world, 0, 0, () -> compileBatchSync(world, snapshot));
     }
 
     private static List<EntityStatePatch> compileBatchSync(
@@ -245,20 +237,20 @@ final class NativeEntityCompiler {
     }
 
     static void ensureNotEventLoopOrShardThread() {
-        if (Thread.currentThread() instanceof FastThreadLocalThread) {
+        if (ShardedEventLoop.current() != null || Thread.currentThread() instanceof FastThreadLocalThread) {
             throw new IllegalStateException(
-                    "EntityStatePatch compilation is a cold-path operation and must not run on Netty or engine shard threads"
+                    "EntityStatePatch compilation must run outside Netty and engine shard callbacks"
             );
         }
     }
 
     static void ensureServerLevelAccessSafe(Level level) {
-        if (!(level instanceof ServerLevel)) return;
-        if (TickThread.isTickThread()) return;
+        if (!(level instanceof ServerLevel serverLevel)) return;
+        if (TickThread.isTickThreadFor(serverLevel, 0, 0)) return;
         MinecraftServer server = MinecraftServer.getServer();
         if (server != null && server.getRunningThread() == Thread.currentThread()) return;
         throw new IllegalStateException(
-                "EntityStatePatch compilation touches ServerLevel and must run on a tick or server startup thread"
+                "EntityStatePatch compilation touches ServerLevel and requires the origin region or server startup thread"
         );
     }
 

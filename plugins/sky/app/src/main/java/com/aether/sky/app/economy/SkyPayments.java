@@ -3,11 +3,13 @@ package com.aether.sky.app.economy;
 import com.aether.core.db.SqlSession;
 import com.aether.core.db.UncheckedSqlException;
 import com.aether.core.db.WriteBehindBatcher;
-import com.aether.core.kernel.ResourceScope;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.core.kernel.ResourceScope;
 import com.aether.core.registry.AetherRegistry;
+import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.runtime.AetherServiceHub;
+import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencySpec;
@@ -22,11 +24,11 @@ import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.IslandModifierService;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
-import com.aether.engine.runtime.AetherPlugin;
 import com.aether.sky.app.storage.SkySchema;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -129,6 +131,7 @@ public final class SkyPayments implements IslandModifierService {
         }
     }
 
+    private final KeyedCoalescer.SingleFlight<SkySchema> recovering = new KeyedCoalescer.SingleFlight<>();
     private final AetherPlugin plugin;
     private final BackgroundIoExecutor lane;
     private final Supplier<CurrencyId> currencySupplier;
@@ -331,27 +334,32 @@ public final class SkyPayments implements IslandModifierService {
         if (s == null) return;
         var ledger = AetherServiceHub.find(EconomyLedgerService.class);
         if (ledger == null) return;
-        var rows = s.db.read(session -> session.queryList(
-                "SELECT tx_id,refund_id,actor_uuid,currency_code FROM " + s.pendingRefunds + " WHERE stage IN ('UNCONFIRMED','REFUND')",
-                SqlSession.ParamBinder.NONE,
-                r -> new PendingRefund(r.getString(1), r.getString(2), r.getString(3), r.getString(4))));
-        if (rows.isEmpty()) return;
-        var flushed = ledger.flush();
-        for (var row : rows) {
-            flushed.thenCompose(ignored -> ledger.durableReceipt(row.chargeId())).thenCompose(paid -> {
-                if (paid == null) return row.discardUnconfirmed(s);
-                var spec = ledger.currencies().require(CurrencyId.of(row.currencyCode()));
-                return settle(s, ledger, row.recover(paid, spec.rules().maxBalanceMinor()));
-            }).exceptionally(ex -> {
-                plugin.getSLF4JLogger().error("Refund {} still pending", row.key(), ex);
-                recordRefundFailure(s, row.key(), ex.toString());
-                return null;
+        if (recovering.busy(s)) return;
+        recovering.run(s, () -> s.db.readAsync(session -> session.queryList(
+                    "SELECT tx_id,refund_id,actor_uuid,currency_code FROM " + s.pendingRefunds + " WHERE stage IN ('UNCONFIRMED','REFUND')",
+                    SqlSession.ParamBinder.NONE,
+                    r -> new PendingRefund(r.getString(1), r.getString(2), r.getString(3), r.getString(4))))
+                    .thenCompose(rows -> retry(s, ledger, rows))).whenComplete((v, failure) -> {
+                if (failure != null) plugin.getSLF4JLogger().error("Refund recovery failed", failure);
             });
-        }
     }
 
-    private void recordRefundFailure(SkySchema s, String txId, String error) {
-        s.db.writeVoidAsync(session -> session.update(
+    private CompletableFuture<Void> retry(SkySchema s, EconomyLedgerService ledger, List<PendingRefund> rows) {
+        if (rows.isEmpty()) return CompletableFuture.completedFuture(null);
+        var flushed = ledger.flush();
+        return CompletableFuture.allOf(rows.stream().map(row ->
+                flushed.thenCompose(ignored -> ledger.durableReceipt(row.chargeId())).thenCompose(paid -> {
+                    if (paid == null) return row.discardUnconfirmed(s);
+                    var spec = ledger.currencies().require(CurrencyId.of(row.currencyCode()));
+                    return settle(s, ledger, row.recover(paid, spec.rules().maxBalanceMinor()));
+                }).exceptionallyCompose(ex -> {
+                    plugin.getSLF4JLogger().error("Refund {} still pending", row.key(), ex);
+                    return recordRefundFailure(s, row.key(), ex.toString());
+                })).toArray(CompletableFuture[]::new));
+    }
+
+    private CompletableFuture<Void> recordRefundFailure(SkySchema s, String txId, String error) {
+        return s.db.writeVoidAsync(session -> session.update(
                 "UPDATE " + s.pendingRefunds + " SET attempts=attempts+1,last_error=? WHERE tx_id=?",
                 p -> p.setString(1, error).setString(2, txId))).exceptionally(ex -> {
             plugin.getSLF4JLogger().error("Failed to update refund attempt {}", txId, ex);

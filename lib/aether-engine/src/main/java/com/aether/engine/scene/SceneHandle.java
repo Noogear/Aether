@@ -140,7 +140,7 @@ public interface SceneHandle extends AutoCloseable {
      * Sets an optional per-player visibility predicate (e.g. private holograms or quest NPCs).
      * <p>
      * Must be thread-safe and non-blocking: evaluated both on region tick threads and on off-main
-     * engine shard threads driven by Netty movement/chunk observation.
+     * engine shards driven by Netty movement/chunk observation.
      */
     void setVisibilityFilter(@Nullable Predicate<Player> filter);
 

@@ -3,6 +3,7 @@ package com.aether.engine.protocol;
 import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import com.aether.core.arch.BytecodeArchGuard;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.ContainerClickRing;
 import com.aether.engine.internal.PlayerPacketObserver;
@@ -187,10 +188,9 @@ final class AetherEngineVerificationTest {
         CountDownLatch latch = new CountDownLatch(2);
         AtomicInteger passedThrough = new AtomicInteger();
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("proto-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
-            loops.startAll();
             ingress.registerEntities(new int[]{9001, 9002}, interaction -> {
                 synchronized (received) {
                     received.add(interaction);
@@ -229,7 +229,7 @@ final class AetherEngineVerificationTest {
         RecordingSink sink1 = new RecordingSink();
         RecordingSink sink2 = new RecordingSink();
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("tx-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             PacketTransport transport = new PacketTransport(loops, ingress);
@@ -243,6 +243,11 @@ final class AetherEngineVerificationTest {
             assertEquals(10, sink1.packets.size());
             assertEquals(0, sink1.immediateFlushes);
             assertEquals(1, sink1.explicitFlushes);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> transport.runInFrame(() -> {
+                transport.runInFrame(() -> transport.writePacketToSink(sink1, new ClientboundSetTitlesAnimationPacket(1, 2, 3)));
+                throw new IllegalStateException("aborted manual frame");
+            }));
+            assertEquals(2, sink1.explicitFlushes);
 
             List<Packet<? super ClientGamePacketListener>> huge = new ArrayList<>(5000);
             for (int i = 0; i < 5000; i++) {
@@ -257,11 +262,35 @@ final class AetherEngineVerificationTest {
     }
 
     @Test
+    void shardFrameFlushesOnceOnTaskFailureAndNeverLeaksToCaller() throws Exception {
+        var failures = new AtomicInteger();
+        var sink = new RecordingSink();
+        var packet = new ClientboundSetTitlesAnimationPacket(1, 7, 1);
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> failures.incrementAndGet());
+             var ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
+            var transport = new PacketTransport(loops, ingress);
+            loops.executeFor(0, () -> {
+                transport.writePacketToSink(sink, packet);
+                transport.runInFrame(() -> transport.writePacketToSink(sink, packet));
+                throw new IllegalStateException("failed frame task");
+            });
+            loops.close();
+            loops.termination().get(2, TimeUnit.SECONDS);
+            assertEquals(1, failures.get());
+            assertEquals(1, sink.explicitFlushes);
+            assertEquals(0, sink.immediateFlushes);
+            transport.writePacketToSink(sink, packet);
+            assertEquals(1, sink.immediateFlushes);
+            assertEquals(3, sink.packets.size());
+        }
+    }
+
+    @Test
     void foreignFastThreadLocalThreadNeverLeaksIntoShardFrameBuffer() throws Exception {
         RecordingSink sink = new RecordingSink();
         AtomicReference<Throwable> error = new AtomicReference<>();
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ftl-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             PacketTransport transport = new PacketTransport(loops, ingress);
@@ -285,7 +314,7 @@ final class AetherEngineVerificationTest {
 
     @Test
     void protocolIngressBatchDiffAndPlayReadyGuardWorkDeterministically() {
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("diff-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             assertFalse(PreEncodedPacket.isPlayReady(null));
@@ -355,7 +384,7 @@ final class AetherEngineVerificationTest {
         UUID worldId = UUID.randomUUID();
         List<String> events = new ArrayList<>();
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("duplex-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             ingress.sessions().requireCapability(SessionInternalAccess.class).setPacketObserver(new PlayerPacketObserver() {
@@ -383,11 +412,6 @@ final class AetherEngineVerificationTest {
                     if (emitCoarse) {
                         events.add("pos:" + (int) x + "," + (int) y + "," + (int) z);
                     }
-                }
-
-                @Override
-                public void onPlayerDisconnected(UUID pid) {
-                    events.add("disconnect:" + pid);
                 }
             });
 
@@ -423,6 +447,11 @@ final class AetherEngineVerificationTest {
             assertEquals("pos:25,66,10", events.get(events.size() - 2));
             assertEquals("chunk-:2,-3", events.getLast());
 
+            ingress.sessions().addListener(new com.aether.engine.session.SessionListener() {
+                @Override public void onQuit(com.aether.engine.session.AetherSession session) {
+                    events.add("disconnect:" + session.playerId());
+                }
+            });
             // 5. Outbound StartConfiguration resets play session without dropping socket
             ingress.sessions().attachSynthetic(playerId, worldId);
             events.clear();

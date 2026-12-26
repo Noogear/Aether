@@ -4,6 +4,7 @@ plugins {
 
 dependencies {
     implementation(project(":lib:aether-core"))
+    implementation(testFixtures(project(":lib:aether-core")))
     implementation(project(":lib:aether-engine"))
     implementation(testFixtures(project(":lib:aether-engine")))
     implementation(project(":lib:aether-gameplay"))

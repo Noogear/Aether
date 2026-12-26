@@ -1,5 +1,6 @@
 package com.aether.sky.app;
 
+import com.aether.gameplay.map.WebMapService;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.db.SqlSession;
@@ -14,7 +15,6 @@ import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
 import com.aether.sky.api.Island;
-import com.aether.sky.app.integration.SkyMaps;
 import com.aether.sky.app.integration.SkyQuests;
 import com.aether.sky.app.player.SkyPlayers;
 import com.aether.sky.app.storage.SkyArchive;
@@ -29,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 final class SkyBootstrap {
     static final String DB_DOMAIN = "aether-sky";
     private final SkyRuntime sky;
+    final BackgroundIoExecutor archiveIo;
     private CompletableFuture<Void> startup = CompletableFuture.completedFuture(null);
     private volatile @Nullable ResourceScope activeTasks;
     private volatile @Nullable Throwable startupError;
@@ -37,6 +38,7 @@ final class SkyBootstrap {
 
     SkyBootstrap(SkyRuntime sky) {
         this.sky = sky;
+        archiveIo = sky.plugin.createIoBulkhead("sky-archive", 1);
     }
 
     void initPolicies(ComponentContext context) {
@@ -56,12 +58,12 @@ final class SkyBootstrap {
         scope.own(sky.plugin.get(CombatProtectionService.class).registerTeamProvider(sky.bridge));
         scope.own(sky.plugin.get(RegionQuotaService.class).registerProvider(sky.bridge));
         registerPlaceholders(scope);
-        maps = new SkyMaps(sky.plugin, sky, () -> sky.config.integrations(),
-                sky::collectMapPois);
-        maps.install(scope);
+        maps = scope.own(new SkyMaps(sky.plugin.scheduler()::runAsync, sky.plugin.get(WebMapService.class),
+                sky, () -> sky.config.integrations(), sky::collectMapPois));
+        sky.plugin.registerListener(maps);
         new SkyQuests(sky.plugin, sky, () -> sky.config.integrations()).install(scope);
         sky.installed = true;
-        sky.plugin.io(BackgroundIoExecutor.IoDomain.DATABASE).supply(() -> initStorage(scope))
+        archiveIo.supply(() -> initStorage(scope))
                 .thenRun(() -> sky.plugin.scheduler().runGlobalDelayed(1, this::tryStart))
                 .exceptionally(this::recordStartupFailure);
         scope.onClose(() -> {
@@ -159,15 +161,18 @@ final class SkyBootstrap {
         SkyArchive archive = sky.storage().archive();
         return sky.plugin.get(SharedDatabaseRegistry.class).initialized(DB_DOMAIN)
                 .thenCompose(v -> sky.blueprints.load())
-                .thenCompose(v -> sky.db().writeAsync(s -> {
+                .thenCompose(v -> archiveIo.run(() -> {
+                String token = sky.db().writeTransaction(s -> {
                     if (tasks.isClosed()) throw new java.util.concurrent.CancellationException();
-                    String token = archive.restoreRequested(s);
+                    String request = archive.restoreRequested(s);
                     sky.skyWorlds.readSpawn(s);
                     repo.start(s, sky.config.preload());
                     for (var loader : loaders.values()) loader.execute(s);
-                    return token;
-                })).thenAccept(token -> archive.completeRestore(token, retain))
-                .thenCompose(v -> tasks.isClosed() ? CompletableFuture.completedFuture(null) : sky.lifecycle.recover());
+                    return request;
+                });
+                archive.completeRestore(token, retain);
+            }))
+            .thenCompose(v -> tasks.isClosed() ? CompletableFuture.completedFuture(null) : sky.lifecycle.recover());
     }
 
     private synchronized @Nullable Void failed(ResourceScope tasks, Throwable error) {
@@ -191,7 +196,7 @@ final class SkyBootstrap {
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(5000, 5000, sky.storage().journal()::periodicFlush));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 15000, () -> sky.storage().journal().drain().exceptionally(sky::log)));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 86_400_000, this::cleanupAudit));
-        tasks.own(sky.plugin.scheduler().runAsyncRepeating(2000, 60_000, () -> sky.plugin.io(BackgroundIoExecutor.IoDomain.DATABASE).execute(sky.payments::retryPendingRefunds)));
+        tasks.own(sky.plugin.scheduler().runAsyncRepeating(2000, 60_000, sky.payments::retryPendingRefunds));
     }
 
     private void bringOnline(ResourceScope tasks) {
@@ -202,8 +207,11 @@ final class SkyBootstrap {
             if (activeTasks != tasks) return;
             sky.setReady(true);
         }
+        maps.syncAll();
         sky.presence.players().forEach(sky.presence::join);
-        new com.aether.sky.api.SkyEvents.Ready(sky).callEvent();
+        if (com.aether.sky.api.SkyEvents.Ready.getHandlerList().getRegisteredListeners().length != 0) {
+            new com.aether.sky.api.SkyEvents.Ready(sky).callEvent();
+        }
         sky.fireReadyCallbacks();
         sky.plugin.getSLF4JLogger().info("Sky ready: mode={}, worlds={}, islands={}",
                 sky.mode().id(), sky.skyWorlds.all().size(), sky.islands().size());

@@ -1,6 +1,8 @@
 package com.aether.engine.protocol;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.ContainerClickRing;
 import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.session.SessionRegistry;
@@ -69,10 +71,24 @@ final class ProtocolPipelineTest {
     }
 
     @Test
+    void stoppingIngressClearsRoutesButPreservesMountStateUntilFinalClose() {
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
+            throw new AssertionError(ex);
+        }); var sessions = SessionRegistry.forStandalone();
+             var pipeline = new ProtocolPipeline(loops, sessions)) {
+            pipeline.registerEntity(7, ignored -> {});
+            assertEquals(1, pipeline.registeredRouteCount());
+            pipeline.stopIngress();
+            assertEquals(0, pipeline.registeredRouteCount());
+            assertSame(pipeline.externalMounts(), sessions.requireCapability(ExternalMountAccess.class));
+        }
+    }
+
+    @Test
     void preservesUntouchedBundleIdentityRewritesMatchingAndWarnsOnMisplacedHandler() {
         UUID playerId = UUID.randomUUID();
         UUID worldId = UUID.randomUUID();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pipe-test", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); SessionRegistry sessions = SessionRegistry.forStandalone();
              ProtocolPipeline pipeline = new ProtocolPipeline(loops, sessions)) {
@@ -120,12 +136,12 @@ final class ProtocolPipelineTest {
     void channelClickRingReceivesClicksAfterEntityThreadSeedingWithAttachedSession() {
         UUID playerId = UUID.randomUUID();
         UUID worldId = UUID.randomUUID();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ring-test", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); SessionRegistry sessions = SessionRegistry.forStandalone();
              ProtocolPipeline pipeline = new ProtocolPipeline(loops, sessions)) {
             sessions.attachSynthetic(playerId, worldId);
-            ProtocolDuplexHandler handler = (ProtocolDuplexHandler) pipeline.createDuplexHandler(playerId, null, worldId);
+            ProtocolDuplexHandler handler = pipeline.createDuplexHandler(playerId, null, worldId);
             EmbeddedChannel channel = new EmbeddedChannel();
             channel.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter() {
                 @Override public void channelRead(ChannelHandlerContext ctx, Object msg) {}
@@ -144,4 +160,28 @@ final class ProtocolPipelineTest {
             }
         }
     }
+
+    @Test
+    void queuedInstallCannotSurviveShutdownOrRemoveNextOwner() {
+        var channel = new EmbeddedChannel();
+        channel.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter());
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> { throw new AssertionError(ex); });
+             var pipeline = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
+             var next = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
+            var id = UUID.randomUUID();
+            pipeline.install(channel, pipeline.createDuplexHandler(id, null, null));
+            channel.eventLoop().execute(() -> pipeline.install(channel, pipeline.createDuplexHandler(id, null, null)));
+            pipeline.stopIngress();
+            var owner = next.createDuplexHandler(id, null, null);
+            next.install(channel, owner);
+            channel.runPendingTasks();
+            assertSame(owner, channel.pipeline().get(ProtocolPipeline.HANDLER_NAME));
+            next.stopIngress();
+            channel.runPendingTasks();
+            assertNull(channel.pipeline().get(ProtocolPipeline.HANDLER_NAME));
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
 }

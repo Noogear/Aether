@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -66,12 +67,11 @@ final class SceneExternalMountTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger idSeq = new AtomicInteger(70_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("init-vis-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
 
             // Both players already stand inside chunk (0, 0) BEFORE scene spawns
@@ -107,12 +107,11 @@ final class SceneExternalMountTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger idSeq = new AtomicInteger(75_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("ext-scene-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             obs.onPlayerChunkSent(ownerId, owner, null, worldId, 0, 0);
             obs.onPlayerPose(ownerId, owner, null, worldId, 8.0, 64.0, 8.0, 0.0F, 0.0F, true, true, true);

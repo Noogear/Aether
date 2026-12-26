@@ -1,7 +1,5 @@
 package com.aether.pets.app.pet;
 
-import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import org.bukkit.command.CommandSender;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
@@ -32,7 +30,6 @@ import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
-import com.aether.pets.api.PetEvents;
 import com.aether.pets.api.PetInteractionHandler;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.api.PetService;
@@ -155,7 +152,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     public void retire(PetPack previous) {
         previous.previews().close();
-        owner.scheduler().runGlobal(listener::refreshOnline);
+        listener.refreshOnline(sessions.onlineSnapshot());
     }
 
     private void syncSceneBudget(int maxVisibleOtherPets) {
@@ -173,9 +170,6 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     public ConfigHandle<PetsConfig> configHandle() { return pack.config(); }
     public MessageBundle messages() { return messages; }
 
-    public void send(CommandSender sender, boolean silent, String key, TagResolver... tags) {
-        if (!silent) owner.scheduler().replies(sender).execute(() -> messages.send(sender, key, tags));
-    }
     public com.aether.engine.ui.view.core.ViewCatalog views() { return pack.views(); }
     public CooldownStore cooldowns() { return gameplay.cooldowns(); }
     public PermissionService permissions() { return gameplay.permissions(); }
@@ -195,8 +189,10 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         return Key.key("aetherpets", "player/" + playerId);
     }
 
-    public void attachOnlinePlayers(Collection<? extends Player> players) {
-        for (Player player : players) {
+    public void attachOnlinePlayers() {
+        for (var session : sessions.onlineSnapshot()) {
+            var player = session.bukkitPlayer();
+            if (player == null) continue;
             owner.scheduler().runOnEntity(player, () -> listener.handleJoin(player), null);
         }
     }
@@ -410,7 +406,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         if (!closed && data == userStore.getOnline(player.getUniqueId())) listener.summon(player, data, null, true);
     }
 
-    void spawnPetNow(Player player, CompiledPetTemplate tpl, PetUserData data) {
+    @Nullable ActivePetImpl spawnPetNow(Player player, CompiledPetTemplate tpl, PetUserData data) {
         UUID uid = player.getUniqueId();
         PetPack snapshot = pack;
         if (closed || snapshot.catalog().find(tpl.definition().id()) != tpl) throw new IllegalStateException("Stale template");
@@ -420,7 +416,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         try {
             if (closed) {
                 pet.close();
-                return;
+                return null;
             }
             if (userStore.getOnline(uid) != data) userStore.mutateLoaded(uid, current -> current.withSelectedPet(data.selectedPetId()));
         } catch (RuntimeException | Error failure) {
@@ -431,21 +427,21 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         PetSessionState st = sessionState(uid);
         if (closed || st == null) {
             pet.close();
-            return;
+            return null;
         }
         if (!st.activePet.compareAndSet(null, pet) || closed || findSessionState(uid) != st) {
             st.activePet.compareAndSet(pet, null);
             pet.close();
-            return;
+            return null;
         }
         var filter = visibilityPolicy.buildFilter(uid, pet::mode, () -> configHandle().get());
-        if (!pet.bindTick(filter)) {
+        if (!pet.bindTick(filter, visibilityPolicy)) {
             st.activePet.compareAndSet(pet, null);
             pet.close();
             throw new IllegalStateException("Pet shard stopped");
         }
         PetSceneFactory.resolveDeferredSkinAsync(engine.skins(), pet, tpl, player);
-        new PetEvents.Spawn(player, pet).callEvent();
+        return pet;
     }
 
     private void onSkinChanged(UUID playerId, ResolvedSkin skin) {

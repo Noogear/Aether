@@ -127,4 +127,30 @@ final class GameplayCommonTest {
             assertEquals(0, notifier.pendingPlayerCount());
         }
     }
+
+    @Test
+    void notifierSleepsWhenIdleAndCancelsOutstandingBatchOnClose() {
+        var timers = new ArrayList<Runnable>();
+        var delivered = new ArrayList<Component>();
+        UUID id = UUID.randomUUID();
+        try (var notifier = new BatchedPlayerNotifier<Integer>(Integer::sum, Component::text,
+                (player, text) -> delivered.add(text))) {
+            notifier.start((delay, task) -> {
+                assertEquals(1500L, delay);
+                timers.add(task);
+                return () -> timers.remove(task);
+            }, 1500);
+            assertTrue(timers.isEmpty());
+            notifier.record(id, 1);
+            notifier.record(id, 2);
+            assertEquals(1, timers.size());
+            timers.removeFirst().run();
+            assertEquals(List.of(Component.text(3)), delivered);
+            assertTrue(timers.isEmpty());
+            notifier.record(id, 4);
+            assertEquals(1, timers.size());
+        }
+        assertTrue(timers.isEmpty());
+        assertEquals(1, delivered.size());
+    }
 }

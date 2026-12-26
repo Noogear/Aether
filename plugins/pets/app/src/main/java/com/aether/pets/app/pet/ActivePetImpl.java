@@ -59,12 +59,14 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private @Nullable ResolvedSkin currentSkin;
     private volatile @Nullable ResolvedSkin desiredSkin;
     private volatile PetEquipmentController.ResolvedEquipment desiredEquipment;
+    private final AtomicBoolean combatHidden = new AtomicBoolean();
     private final AtomicBoolean modelPending = new AtomicBoolean();
     private volatile @Nullable String currentActionId;
     private volatile int currentActionPriority;
     private PetEquipmentController.ResolvedEquipment currentEquipment;
     private volatile boolean gliding, swimming, sleeping, riding;
-    private volatile ResourceScope.@Nullable Registration tickRegistration;
+    private ResourceScope.@Nullable Registration tickRegistration;
+    private ResourceScope.@Nullable Registration nametagRegistration;
     private ActionHost.@Nullable ActionVisualState activeVisual;
     ActivePetImpl(
             PetSceneFactory.SpawnContext ctx, PetSceneFactory.RuntimeDeps deps,
@@ -84,7 +86,9 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         var effectiveMove = ctx.config().runtime().movement().withOverrides(def.visual(), def.movement());
         this.navigator = new PetNavigator(ctx.scene().x(), ctx.scene().y(), ctx.scene().z(),
                 effectiveMove, initialMode == PetMode.SHOULDER_FOLLOW, deps.search());
-        this.motion = new PetMotion(ctx, deps, navigator, initialMode);
+        int interval = ctx.config().runtime().performance().lodIdleIntervalTicks();
+        if (isDisplay) interval = Math.clamp(initialPrimary.displayTransformOf().posRotInterpolationTicks(), 1, interval);
+        this.motion = new PetMotion(ctx, deps, navigator, initialMode, interval);
         this.navigator.snapTo(ctx.scene().x(), ctx.scene().y(), ctx.scene().z(), ctx.scene().yaw(), 0.0F);
         this.actionMachine = new ActionStateMachine(this);
         if (isDisplay) {
@@ -92,11 +96,17 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         }
     }
 
-    boolean bindTick(java.util.function.Predicate<Player> filter) {
+    boolean bindTick(java.util.function.Predicate<Player> filter, PetVisibilityPolicy policy) {
         var loop = deps.loops().shardFor(ownerUuid());
         return loop.tryExecute(() -> {
             if (!active.get()) return;
-            tickRegistration = loop.registerTick(this::onShardTick);
+            if (policy.isCombatHidden(ownerUuid())) combatHidden.set(true);
+            tickRegistration = loop.registerTick(1, () -> onShardTick(policy));
+            if (nametagSampleInFlight != null) {
+                nametagRegistration = loop.registerTick(20, () -> {
+                    if (readOwnerPose()) PetSceneFactory.refreshDynamicNametagAsync(ctx, deps, nametagSampleInFlight, active);
+                });
+            }
             ctx.scene().setVisibilityFilter(filter);
         });
     }
@@ -190,6 +200,10 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
 
     int currentActionPriority() { return currentActionPriority; }
 
+    public void triggerAction(String id) {
+        deps.loops().executeFor(ownerUuid(), () -> playActionOnShard(id, -1));
+    }
+
     @Override
     public CompletableFuture<PetAction.Result> playAction(String id) {
         return deps.loops().shardFor(ownerUuid()).submit(() -> playActionOnShard(id, -1), 5, TimeUnit.SECONDS);
@@ -257,9 +271,8 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     }
 
     private void dispose() {
-        var registration = tickRegistration;
-        tickRegistration = null;
-        if (registration != null) registration.close();
+        if (tickRegistration != null) tickRegistration.close();
+        if (nametagRegistration != null) nametagRegistration.close();
         try {
             actionMachine.stop(PetAction.StopReason.DESPAWNED);
         } finally {
@@ -285,19 +298,16 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         ctx.scene().updateNode(0, node);
     }
 
-    private void onShardTick() {
-        if (!active.get() || !ctx.scene().isAlive() || !deps.spatial().readPose(ctx.owner().uuid(), poseScratch)) {
-            return;
-        }
-        UUID worldId = poseScratch.worldId();
-        if (worldId == null || !worldId.equals(ctx.scene().world().getUID())) {
-            return;
-        }
+    private boolean readOwnerPose() {
+        return active.get() && ctx.scene().isAlive() && deps.spatial().readPose(ownerUuid(), poseScratch)
+                && ctx.scene().world().getUID().equals(poseScratch.worldId());
+    }
+
+    private void onShardTick(PetVisibilityPolicy policy) {
+        if (active.get() && policy.endCombat(ownerUuid(), combatHidden)) refreshVisibility();
+        if (!readOwnerPose()) return;
         long tick = ++tickCounter;
         if (tick == 1 && !actionMachine.isRunning()) playIfPresent(definition().behavior().defaultAction(), -1);
-        if (nametagSampleInFlight != null && tick % 20L == 0L) {
-            PetSceneFactory.refreshDynamicNametagAsync(ctx, deps, nametagSampleInFlight, active);
-        }
         stepGesturesAndAction();
         motion.tick(tick, poseScratch, actionFrame);
     }
@@ -382,8 +392,8 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         motion.requestEyeHeight(owner, this);
     }
 
-    void applyEyeHeight(double eye) {
-        if (active.get()) motion.applyEyeHeight(eye);
+    void hideForCombat() {
+        if (combatHidden.compareAndSet(false, true)) refreshVisibility();
     }
 
     boolean needsColorRefresh(Player player) {

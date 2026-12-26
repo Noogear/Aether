@@ -1,8 +1,9 @@
 package com.aether.engine.ui.hud;
 
-import net.kyori.adventure.bossbar.BossBar;
+import com.aether.engine.session.AetherSession;
 import net.kyori.adventure.bossbar.BossBar.Color;
 import net.kyori.adventure.bossbar.BossBar.Overlay;
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.jspecify.annotations.Nullable;
@@ -10,7 +11,6 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,7 +70,7 @@ final class HudPlayerState {
         boolean isExpired(long now) { return !persistent && (now - expiresAtNanos) >= 0L; }
     }
 
-    final UUID playerId;
+    final AetherSession session;
     private final Map<Key, ActionLayer> actionLayers = new LinkedHashMap<>();
     private final Map<Key, BossLayer> bossLayers = new LinkedHashMap<>();
     private final ArrayDeque<HudDiff> pendingDiffs = new ArrayDeque<>(4);
@@ -79,9 +79,10 @@ final class HudPlayerState {
     private @Nullable Component activeActionMessage;
     private long lastActionSentNanos;
     private long sequence;
+    private boolean expiringActions, expiringBossBars;
 
-    HudPlayerState(UUID playerId) {
-        this.playerId = playerId;
+    HudPlayerState(AetherSession session) {
+        this.session = session;
     }
 
     synchronized void setActionBar(Key key, int priority, Component message, long now, long ttlMillis) {
@@ -118,15 +119,18 @@ final class HudPlayerState {
         enqueueDiff(reconcileBossBars(maxVisible, evictExpiredBossBars(now, toHide)));
     }
 
-    synchronized void tick(long now, int maxVisible) {
+    synchronized boolean tick(long now, int maxVisible) {
+        if (!expiringActions && !expiringBossBars && pendingDiffs.isEmpty()
+                && (activeActionKey == null || now - lastActionSentNanos < ACTION_BAR_REFRESH_NANOS)) return false;
         Component action = computeActionBar(now);
-        List<BossBar> expiredHides = evictExpiredBossBars(now, null);
+        List<BossBar> expiredHides = expiringBossBars ? evictExpiredBossBars(now, null) : null;
         if (expiredHides == null) {
             enqueueAction(action);
-            return;
+        } else {
+            HudDiff bossDiff = reconcileBossBars(maxVisible, expiredHides);
+            enqueueDiff(new HudDiff(action, bossDiff.barsToHide(), bossDiff.barsToApply()));
         }
-        HudDiff bossDiff = reconcileBossBars(maxVisible, expiredHides);
-        enqueueDiff(new HudDiff(action, bossDiff.barsToHide(), bossDiff.barsToApply()));
+        return !pendingDiffs.isEmpty() || (actionLayers.isEmpty() && bossLayers.isEmpty());
     }
 
     synchronized void clearAllAndQueueHides() {
@@ -188,11 +192,19 @@ final class HudPlayerState {
     }
 
     private @Nullable Component computeActionBar(long now) {
-        if (!actionLayers.isEmpty()) {
-            Iterator<ActionLayer> it = actionLayers.values().iterator();
-            while (it.hasNext()) { if (it.next().isExpired(now)) it.remove(); }
+        ActionLayer winner = null;
+        expiringActions = false;
+        var it = actionLayers.values().iterator();
+        while (it.hasNext()) {
+            var layer = it.next();
+            if (layer.isExpired(now)) {
+                it.remove();
+                continue;
+            }
+            expiringActions |= !layer.persistent;
+            if (winner == null || layer.priority > winner.priority
+                    || (layer.priority == winner.priority && layer.seq > winner.seq)) winner = layer;
         }
-        ActionLayer winner = pickActionWinner();
         if (winner == null) {
             if (activeActionKey == null) return null;
             activeActionKey = null;
@@ -209,18 +221,8 @@ final class HudPlayerState {
         return null;
     }
 
-    private @Nullable ActionLayer pickActionWinner() {
-        ActionLayer best = null;
-        for (ActionLayer layer : actionLayers.values()) {
-            if (best == null || layer.priority > best.priority
-                    || (layer.priority == best.priority && layer.seq > best.seq)) {
-                best = layer;
-            }
-        }
-        return best;
-    }
-
     private @Nullable List<BossBar> evictExpiredBossBars(long now, @Nullable List<BossBar> hides) {
+        expiringBossBars = false;
         if (bossLayers.isEmpty()) return hides;
         var it = bossLayers.values().iterator();
         while (it.hasNext()) {
@@ -230,6 +232,8 @@ final class HudPlayerState {
                     hides = appendHide(hides, layer.activeBar);
                 }
                 it.remove();
+            } else {
+                expiringBossBars |= !layer.persistent;
             }
         }
         return hides;

@@ -50,7 +50,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     Growth(SkyService sky, SharedDatabaseRegistry.Handle db, Supplier<UpgradeNode.Config> configSupplier, AetherScheduler scheduler) {
         this.sky = sky;
         this.configSupplier = configSupplier;
-        this.coalescer = scheduler.asyncCoalescer(1500L, KeyedCoalescer.Mode.DEBOUNCE_TRAILING);
+        this.coalescer = scheduler.asyncCoalescer(1500L, KeyedCoalescer.Mode.COALESCE_LEADING);
         table = db.table("sky_island_upgrades");
         db.pool().migrate("sky_growth", List.of(new SchemaMigration(1, "Upgrade progress", List.of(
                 "CREATE TABLE " + table + " (island_id VARCHAR(36) NOT NULL,node_id VARCHAR(64) NOT NULL,tier INT NOT NULL,"
@@ -171,7 +171,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
         return computed;
     }
 
-    synchronized void rebuild() {
+    private synchronized void rebuild() {
         UpgradeNode.Config cfg = configSupplier.get();
         var islands = sky.islands();
         List<Rank> ordered = new ArrayList<>(islands.size());
@@ -192,7 +192,8 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     @Override
     public Rank rank(UUID id) {
         var rank = index.get(id);
-        return rank == null ? new Rank(id, score(id, configSupplier.get()), 0) : rank;
+        long level = score(id, configSupplier.get());
+        return rank == null || rank.level() != level ? new Rank(id, level, 0) : rank;
     }
 
     @Override

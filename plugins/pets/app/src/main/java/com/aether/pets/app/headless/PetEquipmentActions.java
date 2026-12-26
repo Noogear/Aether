@@ -1,5 +1,6 @@
 package com.aether.pets.app.headless;
 
+import com.aether.pets.app.headless.PetCommandSupport.Feedback;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.InventoryOps;
 import com.aether.engine.text.TextTags;
@@ -56,33 +57,34 @@ public final class PetEquipmentActions {
 
     /** Attempts to equip or unequip {@code handItem} on {@code owner}'s selected pet. */
     public boolean handleClickEquip(Player owner, ItemStack handItem, boolean silent) {
+        var feedback = new Feedback(manager, owner, silent);
         if (manager.equipmentController().isUnequipItem(handItem)) {
-            return clearEquipment(owner, owner, null, silent);
+            return remove(feedback, owner, null, null);
         }
-        return equipItem(owner, owner, handItem, null, true, silent);
+        return equipItem(feedback, owner, handItem, null);
     }
 
     /** Equips {@code item} onto {@code target}'s selected pet in COSMETIC or PHYSICAL mode. */
-    public boolean equipItem(
-            CommandSender feedback, Player target, ItemStack item,
-            @Nullable EquipmentSlot explicitSlot, boolean consumeFromMainHand, boolean silent
+    boolean equipItem(
+            Feedback feedback, Player target, ItemStack item,
+            @Nullable EquipmentSlot explicitSlot
     ) {
         PetUserData data = manager.userStore().getOnline(target.getUniqueId());
         CompiledPetTemplate tpl = data != null ? manager.catalog().find(data.selectedPetId()) : null;
         if (data == null || tpl == null) {
-            manager.send(feedback, silent, "pet.no-active");
+            feedback.send("pet.no-active");
             return false;
         }
         PetsVisualConfig.InteractionConfig interCfg = manager.configHandle().get().visual().interaction();
         if (!interCfg.equip().enabled() || !target.hasPermission("aetherpets.equip")
                 || !manager.equipmentController().isAllowed(item, interCfg.filter(), manager.items())) {
-            manager.send(feedback, silent, "pet.equip-blocked");
+            feedback.send("pet.equip-blocked");
             return false;
         }
         EntityType entityType = tpl.definition().appearance().entityType();
         EquipmentSlot slot = EntityCapabilityTable.resolveTargetSlot(entityType, item, interCfg.filter().allowCustomHats()).orElse(null);
         if (!validSlot(explicitSlot, slot)) {
-            manager.send(feedback, silent, "pet.equip-unsupported");
+            feedback.send("pet.equip-unsupported");
             return false;
         }
         String petId = tpl.definition().id();
@@ -91,43 +93,36 @@ public final class PetEquipmentActions {
         copy.setAmount(1);
         String encoded = manager.equipmentController().encodeItem(copy);
         boolean physical = interCfg.equip().mode() == PetsVisualConfig.EquipMode.PHYSICAL
-                && target.getGameMode() != GameMode.CREATIVE && consumeFromMainHand;
+                && target.getGameMode() != GameMode.CREATIVE;
         Slot key = new Slot(petId, slotKey);
         var next = data.replace(key, new Equipment(encoded, physical, copy.getType().name()));
-        return replace(feedback, target, data, next, new ReplaceSpec.Equip(key, petId, physical, copy), silent);
+        return replace(feedback, target, data, next, new ReplaceSpec.Equip(key, petId, physical, copy));
     }
 
     public static boolean validSlot(@Nullable EquipmentSlot requested, @Nullable EquipmentSlot resolved) {
         return resolved != null && (requested == null || requested == resolved);
     }
 
-    public boolean clearEquipment(
-            CommandSender feedback, Player target, @Nullable EquipmentSlot slot, boolean silent
-    ) {
-        return remove(feedback, target, null, slot, silent);
-    }
-
-    boolean remove(CommandSender feedback, Player target, @Nullable String storedId,
-                   @Nullable EquipmentSlot slot, boolean silent) {
+    boolean remove(Feedback feedback, Player target, @Nullable String storedId, @Nullable EquipmentSlot slot) {
         var data = manager.userStore().getOnline(target.getUniqueId());
         if (data == null || !target.isOnline()) return false;
         String id = storedId != null ? storedId : data.selectedPetId();
         Slot targetSlot = slot == null ? null : new Slot(id, canonicalSlotKey(slot));
         var next = targetSlot == null ? data.withoutEquipmentForPet(id) : data.replace(targetSlot, null);
         if (next.equals(data)) {
-            manager.send(feedback, silent, "pet.equip-unsupported");
+            feedback.send("pet.equip-unsupported");
             return false;
         }
-        return replace(feedback, target, data, next, new ReplaceSpec.Clear(targetSlot, id), silent);
+        return replace(feedback, target, data, next, new ReplaceSpec.Clear(targetSlot, id));
     }
 
     private boolean replace(
-            CommandSender sender, Player target, PetUserData before, PetUserData after,
-            ReplaceSpec spec, boolean silent
+            Feedback feedback, Player target, PetUserData before, PetUserData after,
+            ReplaceSpec spec
     ) {
         UUID uid = before.uuid();
         if (!busy.add(uid)) {
-            manager.send(sender, silent, "pet.transfer-busy");
+            feedback.send("pet.transfer-busy");
             return false;
         }
         try {
@@ -139,10 +134,10 @@ public final class PetEquipmentActions {
                 case ReplaceSpec.Clear clr -> storage.commitEquipment(before, after, clr.targetSlot(), null);
             };
             write.exceptionallyCompose(error -> rollbackEquipment(uid, target, spec.affectedPetId(), error))
-                    .thenCompose(tickets -> announceAndDeliver(sender, target, after, spec, tickets, silent))
+                    .thenCompose(tickets -> announceAndDeliver(feedback, target, after, spec, tickets))
                     .whenComplete((v, error) -> {
                         busy.remove(uid);
-                        if (error != null) report(sender, error);
+                        if (error != null) report(feedback, error);
                     });
             return true;
         } catch (RuntimeException | Error failure) {
@@ -162,8 +157,8 @@ public final class PetEquipmentActions {
     }
 
     private CompletableFuture<Void> announceAndDeliver(
-            CommandSender sender, Player target, PetUserData after,
-            ReplaceSpec spec, List<ItemTransferLedger.Ticket> tickets, boolean silent
+            Feedback feedback, Player target, PetUserData after,
+            ReplaceSpec spec, List<ItemTransferLedger.Ticket> tickets
     ) {
         publish(after.uuid(), after.customEquipment());
         return manager.plugin().scheduler().supplyOnEntity(target, () -> {
@@ -171,11 +166,11 @@ public final class PetEquipmentActions {
             switch (spec) {
                 case ReplaceSpec.Clear ignored -> {
                     manager.equipmentController().feedback(target, true);
-                    manager.send(sender, silent, "pet.equip-cleared");
+                    feedback.send("pet.equip-cleared");
                 }
                 case ReplaceSpec.Equip eq -> {
                     manager.equipmentController().feedback(target, false);
-                    manager.send(sender, silent, "pet.equipped", TextTags.of("item", ItemSpec.itemParams(eq.copy(), null).component("item.name"),
+                    feedback.send("pet.equipped", TextTags.of("item", ItemSpec.itemParams(eq.copy(), null).component("item.name"),
                             "slot", manager.messages().render("equipment.slot." + eq.targetSlot().name())));
                 }
             }
@@ -183,7 +178,7 @@ public final class PetEquipmentActions {
         }).thenCompose(ready -> deliverAll(target, ready).thenAccept(delivered -> {
             int remaining = ready.size() - delivered;
             if (remaining > 0) {
-                manager.send(target, false, "pet.claim-pending", TextTags.of("count", Integer.toString(remaining)));
+                new Feedback(manager, target, false).send("pet.claim-pending", TextTags.of("count", Integer.toString(remaining)));
             }
         }));
     }
@@ -213,8 +208,8 @@ public final class PetEquipmentActions {
         try {
             ledger.readyForOwner(uid).thenCompose(tickets -> deliverAll(target, tickets)).whenComplete((count, error) -> {
                 busy.remove(uid);
-                if (error != null) report(target, error);
-                else manager.send(target, silent, "pet.claimed", TextTags.of("count", count.toString()));
+                if (error != null) report(new Feedback(manager, target, false), error);
+                else new Feedback(manager, target, silent).send("pet.claimed", TextTags.of("count", count.toString()));
             });
             return 1;
         } catch (RuntimeException | Error failure) {
@@ -270,22 +265,22 @@ public final class PetEquipmentActions {
             }
             return 1;
         } catch (IllegalArgumentException invalid) {
-            manager.plugin().scheduler().replies(sender).execute(() ->
-                    sender.sendMessage(manager.messages().render("audit.invalid", invalid.getMessage())));
+            sender.sendMessage(manager.messages().render("audit.invalid", invalid.getMessage()));
             return 0;
         }
     }
 
     private void auditResult(CommandSender sender, CompletableFuture<Component> result) {
+        var feedback = new Feedback(manager, sender, false);
         result.whenComplete((value, ex) -> {
-            if (ex != null) report(sender, ex);
-            else manager.plugin().scheduler().replies(sender).execute(() -> sender.sendMessage(value));
+            if (ex != null) report(feedback, ex);
+            else feedback.dispatch().execute(() -> sender.sendMessage(value));
         });
     }
 
-    private void report(CommandSender sender, Throwable error) {
+    private void report(Feedback feedback, Throwable error) {
         manager.plugin().getSLF4JLogger().error("Pet transfer failed", error);
-        manager.send(sender, false, "common.operation-failed");
+        feedback.send("common.operation-failed");
     }
 
     public static String canonicalSlotKey(EquipmentSlot slot) {
@@ -340,9 +335,9 @@ public final class PetEquipmentActions {
                                     }))))
                     .whenComplete((pendingCount, failure) -> {
                         busy.remove(uid);
-                        if (failure != null) report(player, failure);
+                        if (failure != null) report(new Feedback(manager, player, false), failure);
                         else if (pendingCount != null && pendingCount > 0) {
-                            manager.send(player, false, "pet.claim-pending", TextTags.of("count", pendingCount.toString()));
+                            new Feedback(manager, player, false).send("pet.claim-pending", TextTags.of("count", pendingCount.toString()));
                         }
                     });
         } catch (RuntimeException | Error failure) {
@@ -352,9 +347,11 @@ public final class PetEquipmentActions {
     }
 
     private void detail(CommandSender sender, UUID id) {
+        var dispatch = manager.plugin().scheduler().senderThread(sender);
+        var feedback = new Feedback(manager.messages(), sender, dispatch, false);
         ledger.findById(id).whenComplete((ticket, error) -> {
-            if (error != null) report(sender, error);
-            else manager.plugin().scheduler().replies(sender).execute(() -> {
+            if (error != null) report(feedback, error);
+            else dispatch.execute(() -> {
                 if (ticket == null) {
                     sender.sendMessage(manager.messages().render("audit.unknown", id));
                     return;

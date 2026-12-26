@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
@@ -149,7 +150,7 @@ final class SceneActorAndActionTest {
         assertEquals(20, diff[1].id());
         assertEquals(Boolean.TRUE, diff[1].value());
 
-        // Cold-path runtime guard MUST reject Netty / ShardedEventLoop FastThreadLocalThread invocations
+        // Netty callbacks are unsafe even without an engine shard binding.
         var rejected = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         FastThreadLocalThread shardLike = new FastThreadLocalThread(() -> {
             try {
@@ -165,6 +166,18 @@ final class SceneActorAndActionTest {
             Thread.currentThread().interrupt();
         }
         assertInstanceOf(IllegalStateException.class, rejected.get());
+    }
+
+    @Test
+    void nativeCompilationRejectsBorrowedWorkersInsideShardScope() throws Exception {
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
+            throw new AssertionError(ex);
+        })) {
+            loops.shardFor(0).submit(() -> assertThrows(IllegalStateException.class,
+                    NativeEntityCompiler::ensureNotEventLoopOrShardThread), 2, TimeUnit.SECONDS)
+                    .get(3, TimeUnit.SECONDS);
+            NativeEntityCompiler.ensureNotEventLoopOrShardThread();
+        }
     }
 
     @Test
@@ -337,12 +350,11 @@ final class SceneActorAndActionTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger idSeq = new AtomicInteger(30_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("head-yaw-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             SceneSpec.MannequinNode npc = new SceneSpec.MannequinNode(
                     SceneSpec.ZERO_VEC, null, MannequinStyle.DEFAULT, Map.of(), null
@@ -464,12 +476,11 @@ final class SceneActorAndActionTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger idSeq = new AtomicInteger(20_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("actor-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> idSeq.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             ItemStack sword = CraftItemStack.asBukkitMirror(
                     new net.minecraft.world.item.ItemStack(Holder.direct(Items.DIAMOND_SWORD), 1, DataComponentPatch.EMPTY)

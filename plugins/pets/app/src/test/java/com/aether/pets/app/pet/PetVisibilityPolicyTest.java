@@ -78,6 +78,15 @@ final class PetVisibilityPolicyTest {
         policy.markCombatHidden(owner, 10);
         assertTrue(policy.isCombatHidden(owner));
         assertFalse(policy.canSee(owner, viewer, PetMode.COMFORT_HOVER, cfg));
+        var hidden = new java.util.concurrent.atomic.AtomicBoolean(true);
+        policy.markCombatHidden(owner, 20);
+        assertFalse(policy.endCombat(owner, hidden));
+        assertTrue(hidden.get());
+        cooldowns.reset(owner, PetVisibilityPolicy.COMBAT_HIDE_KEY);
+        assertTrue(policy.endCombat(owner, hidden));
+        assertFalse(policy.endCombat(owner, hidden));
+        assertFalse(hidden.get());
+        policy.markCombatHidden(owner, 10);
         policy.forgetPlayer(owner);
         assertFalse(policy.isCombatHidden(owner));
         assertTrue(cooldowns.remainingNanos(owner, "other_plugin:skill") > 0L);

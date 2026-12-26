@@ -5,6 +5,7 @@ import net.kyori.adventure.text.Component;
 import com.aether.pets.app.action.ActionCoordinator;
 import com.aether.engine.spatial.BoundedAStar3D;
 import com.aether.engine.spatial.FlightSpace;
+import com.aether.engine.spatial.SpringMover;
 import com.aether.pets.app.appearance.PetAppearanceCompiler;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
@@ -345,6 +346,81 @@ final class AetherPetsPhase3Test {
     }
 
     @Test
+    void restingFlightSkipsOnlyUnchangedFramesAndKeepsAbsoluteBobbingTime() {
+        var nav = new PetNavigator(1, 65.35, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
+                false, new BoundedAStar3D());
+        var out = new PetNavigator.NavStepResult();
+        var world = UUID.randomUUID();
+        nav.snapTo(1, 65.35, 0, 90, SpringMover.computePitchTo(1, 65.35, 0, 0, 65, 0));
+        nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 1, 65, 0, 3, 0.5, 1, 1)), 2);
+        for (int t = 2; t <= 20; t++) {
+            assertTrue(nav.step(t, 0, 2, 0, 65, 0, 0, false, 0, 0, 0, out));
+        }
+        nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 1, 65, 0, 3, 0.5, 1, 20)), 21);
+        assertTrue(nav.step(21, 0, 2, 0, 65, 0, 0, false, 0, 0, 0, out));
+        assertTrue(nav.isIdle());
+        assertTrue(nav.step(22, 0, 2, 0, 65, 0, 0, false, 0, 0, 0, out));
+        assertFalse(nav.step(23, 0, 2, 0, 65, 0, 0, false, 0, 0, 0, out));
+        assertTrue(nav.step(24, 0, 2, 0, 65, 0, 0, false, 0, 0, 0, out));
+        var bob = PetsRuntimeConfig.MovementConfig.DEFAULT.bobbing();
+        assertEquals(65.35 + bob.amplitude() * Math.sin(24 * bob.frequency()), out.renderY, 1e-4);
+        assertTrue(nav.step(25, 0, 2, 0, 65, 0, 45, false, 0, 0, 0, out));
+        assertTrue(nav.step(26, 0, 1, 0, 65, 0, 45, false, 0, 0, 0, out));
+        assertTrue(nav.step(27, 0, 2, 0, 65, 0, 45, false, 0, 0, 0, out));
+        nav.stepFrozen(1, 0, 0, out);
+        assertTrue(nav.step(29, 0, 2, 0, 65, 0, 45, false, 0, 0, 0, out));
+        assertTrue(nav.step(31, 0, 2, 0, 65.5, 0, 45, false, 0, 0, 0, out));
+        assertTrue(out.physicsY > 65.35);
+        assertTrue(nav.step(33, 0, 2, 100, 65.5, 0, 45, false, 0, 0, 0, out));
+        assertEquals(100, nav.sample(33, world, 0.5, 1).x());
+    }
+
+    @Test
+    void staggeredHoverMatchesContinuousPhysicsThroughResamplingAndWakeup() {
+        var world = UUID.randomUUID();
+        var search = new BoundedAStar3D();
+        var movement = PetsRuntimeConfig.MovementConfig.DEFAULT;
+        var baseline = new PetNavigator(1, 65.35, 0, movement, false, search);
+        var staggered = new PetNavigator(1, 65.35, 0, movement, false, search);
+        var expected = new PetNavigator.NavStepResult();
+        var actual = new PetNavigator.NavStepResult();
+        for (var nav : java.util.List.of(baseline, staggered)) {
+            nav.snapTo(1, 65.35, 0, 90, SpringMover.computePitchTo(1, 65.35, 0, 0, 65, 0));
+        }
+        int skipped = 0;
+        for (int t = 1; t <= 400; t++) {
+            boolean suppress = t == 241;
+            double x = t >= 280 ? 6 : 0;
+            if (t == 250) {
+                baseline.setShoulderFollow(true);
+                staggered.setShoulderFollow(true);
+            }
+            assertTrue(baseline.step(t, 8, 1, x, 65, 0, 0, suppress, 0, 0, 0, expected));
+            boolean advanced = staggered.step(t, 8, 4, x, 65, 0, 0, suppress, 0, 0, 0, actual);
+            assertEquals(expected.physicsX, staggered.physicsX());
+            assertEquals(expected.physicsY, staggered.physicsY());
+            assertEquals(expected.physicsZ, staggered.physicsZ());
+            var request = baseline.sample(t, world, 0.5, 1);
+            if (!advanced) {
+                assertNull(request);
+                assertTrue(t > 20 && t != 241 && t != 250 && t != 280 && (t + 1) % 4 != 0);
+                skipped++;
+                continue;
+            }
+            assertEquals(expected.renderY, actual.renderY);
+            assertEquals(expected.bodyYaw, actual.bodyYaw);
+            assertEquals(expected.pitch, actual.pitch);
+            assertEquals(request, staggered.sample(t, world, 0.5, 1));
+            if (request != null) {
+                var sample = FlightSpace.empty(request);
+                baseline.publish(sample, t);
+                staggered.publish(sample, t);
+            }
+        }
+        assertTrue(skipped > 120);
+    }
+
+    @Test
     void recoveryWaitsForRemoteSnapshotAndRejectsLateOrUnrelatedMasks() {
         var nav = new PetNavigator(0, 64, 0, PetsRuntimeConfig.MovementConfig.DEFAULT,
                 false, new BoundedAStar3D());
@@ -352,7 +428,7 @@ final class AetherPetsPhase3Test {
         var out = new PetNavigator.NavStepResult();
         var world = UUID.randomUUID();
         nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 0, 64, 0, 3, 0.5, 1, 1)), 2);
-        nav.step(2, 1, 512, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
+        nav.step(2, 1, 1, 512, 65.6, 0, 0, false, 0, 0, 0, out);
         assertFalse(out.teleported);
         var target = nav.sample(2, world, 0.5, 1);
         assertEquals(512, target.x());
@@ -361,7 +437,7 @@ final class AetherPetsPhase3Test {
         assertNotNull(nav.sample(3, world, 0.5, 1));
         nav.publish(FlightSpace.empty(target), 3);
         nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 0, 64, 0, 3, 0.5, 1, 1)), 2);
-        nav.step(3, 1, 512, 64, 0, 1.6, 0, false, 0, 0, 0, 0, out);
+        nav.step(3, 1, 1, 512, 65.6, 0, 0, false, 0, 0, 0, out);
         assertTrue(out.teleported);
         assertTrue(out.physicsX > 508);
     }
@@ -407,7 +483,7 @@ final class AetherPetsPhase3Test {
         var world = UUID.randomUUID();
         var out = new PetNavigator.NavStepResult();
         nav.publish(FlightSpace.empty(new FlightSpace.Request(world, 100, 65, 100, 3, 0.5, 1, 5)), 5);
-        nav.step(6, 0, 101.2, 64.0, 99.4, 1.6, 0, false, 0, 0, 0, 0, out);
+        nav.step(6, 0, 1, 101.2, 65.6, 99.4, 0, false, 0, 0, 0, out);
         assertTrue(out.teleported);
     }
 }

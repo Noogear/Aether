@@ -166,19 +166,30 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         }
     }
 
+    /** Mutators run under the player stripe, including inline on a cache hit, and must not block. */
     public CompletableFuture<T> mutateAsync(UUID playerId, String fallbackName, UnaryOperator<T> mutator) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(fallbackName, "fallbackName");
         Objects.requireNonNull(mutator, "mutator");
+        var lock = stripeFor(playerId);
+        if (lock.tryLock()) {
+            try {
+                T data = getCached(playerId);
+                if (data != null) {
+                    return CompletableFuture.completedFuture(applyAndEnqueueLocked(playerId, sessions.get(playerId), data, mutator));
+                }
+            } catch (RuntimeException failure) {
+                return CompletableFuture.failedFuture(failure);
+            } finally {
+                lock.unlock();
+            }
+        }
         return io.supply(() -> {
-            T preloaded = getCached(playerId);
-            if (preloaded == null) preloaded = loadAndCacheCold(playerId, fallbackName);
-            ReentrantLock lock = stripeFor(playerId);
+            T loaded = loadAndCacheCold(playerId, fallbackName);
             lock.lock();
             try {
-                SessionSlot slot = sessions.get(playerId);
-                T current = slot != null ? online.get(playerId) : getCached(playerId);
-                return applyAndEnqueueLocked(playerId, slot, current != null ? current : preloaded, mutator);
+                T current = getCached(playerId);
+                return applyAndEnqueueLocked(playerId, sessions.get(playerId), current != null ? current : loaded, mutator);
             } finally {
                 lock.unlock();
             }

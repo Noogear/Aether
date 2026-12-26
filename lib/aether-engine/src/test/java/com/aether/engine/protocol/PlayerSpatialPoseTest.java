@@ -1,6 +1,8 @@
 package com.aether.engine.protocol;
 
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerPose;
@@ -47,7 +49,7 @@ final class PlayerSpatialPoseTest {
     void disconnectNotificationsDoNotRemoveTheReplacementPlayersPose() {
         UUID id = UUID.randomUUID(), world = UUID.randomUUID();
         try (var sessions = SessionRegistry.forStandalone();
-             var loops = new ShardedEventLoopGroup("pose-reconnect", 1, null, ex -> { throw new AssertionError(ex); });
+             var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> { throw new AssertionError(ex); });
              var ingress = new ProtocolPipeline(loops, sessions);
              var spatial = new PlayerSpatialService(ingress)) {
             var rejoin = sessions.keys().<Boolean>register("test:rejoin", null, _ -> {
@@ -71,11 +73,10 @@ final class PlayerSpatialPoseTest {
         AtomicInteger coarseMoves = new AtomicInteger();
 
         SessionRegistry sessions = SessionRegistry.forStandalone();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("pose-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
-            loops.startAll();
             sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
 
             EmbeddedChannel ch = new EmbeddedChannel();
@@ -161,11 +162,10 @@ final class PlayerSpatialPoseTest {
         AtomicInteger coarseMoves = new AtomicInteger();
 
         SessionRegistry sessions = SessionRegistry.forStandalone();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("input-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
-            loops.startAll();
             sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
 
             AtomicReference<VirtualInteraction> lastAttack = new AtomicReference<>();
@@ -234,11 +234,10 @@ final class PlayerSpatialPoseTest {
         AtomicInteger coarseMoves = new AtomicInteger();
 
         SessionRegistry sessions = SessionRegistry.forStandalone();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("tp-gate-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
-            loops.startAll();
             sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
             EmbeddedChannel ch = createEmbeddedChannel(ingress, playerId, worldId);
             PlayerPose pose = new PlayerPose();
@@ -287,11 +286,10 @@ final class PlayerSpatialPoseTest {
         AtomicInteger coarseMoves = new AtomicInteger();
 
         SessionRegistry sessions = SessionRegistry.forStandalone();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("bounds-dedup-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
-            loops.startAll();
             sessions.requireCapability(SpatialTrackAccess.class).addInternalObserver(countingObserver(coarseMoves));
             EmbeddedChannel ch = createEmbeddedChannel(ingress, playerId, worldId);
             PlayerPose pose = new PlayerPose();
@@ -339,11 +337,10 @@ final class PlayerSpatialPoseTest {
         AtomicInteger coarseMoves = new AtomicInteger();
 
         SessionRegistry sessions = SessionRegistry.forStandalone();
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("3d-deadband-test", 2, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, sessions);
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
-            loops.startAll();
             EmbeddedChannel ch = createEmbeddedChannel(ingress, playerId, worldId);
             PlayerPose pose = new PlayerPose();
 
@@ -385,5 +382,39 @@ final class PlayerSpatialPoseTest {
                 coarseMoves.incrementAndGet();
             }
         };
+    }
+
+    @Test
+    void onlyPositionsReachThePublicQueueAndStalePositionsNeverSurviveQuit() {
+        var tasks = new java.util.ArrayDeque<Runnable>();
+        var scheduler = new ShardedEventLoopGroup.Scheduler() {
+            @Override public void runAsync(Runnable task) { tasks.add(task); }
+            @Override public Registration runAsyncRepeating(long delay, long period, Runnable task) {
+                throw new AssertionError("A position observer must not start a clock");
+            }
+        };
+        UUID id = UUID.randomUUID(), world = UUID.randomUUID();
+        var calls = new AtomicInteger();
+        try (var sessions = SessionRegistry.forStandalone();
+             var loops = new ShardedEventLoopGroup(scheduler, 1, ex -> { throw new AssertionError(ex); });
+             var ingress = new ProtocolPipeline(loops, sessions);
+             var spatial = new PlayerSpatialService(ingress);
+             var listener = spatial.onPositionChanged(snapshot -> calls.incrementAndGet())) {
+            var observer = sessions.requireCapability(SpatialTrackAccess.class).packetObserver();
+            sessions.attachSynthetic(id, world);
+            observer.onPlayerWorldReset(id, null, null, world);
+            observer.onPlayerChunkSent(id, null, null, world, 0, 0);
+            observer.onPlayerChunkForgotten(id, null, null, world, 0, 0);
+            sessions.detachPlayer(id);
+            assertTrue(tasks.isEmpty());
+            sessions.attachSynthetic(id, world);
+            observer.onPlayerPose(id, null, null, world, 4, 80, 0, 0, 0, true, true, true);
+            observer.onPlayerPose(id, null, null, world, 9, 80, 0, 0, 0, true, true, true);
+            assertEquals(1, tasks.size());
+            sessions.detachPlayer(id);
+            tasks.removeFirst().run();
+            assertEquals(0, calls.get());
+            assertTrue(tasks.isEmpty());
+        }
     }
 }

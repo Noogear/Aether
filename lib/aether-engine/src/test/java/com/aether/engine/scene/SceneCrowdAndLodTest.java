@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.particle.ParticleBudget;
@@ -63,13 +64,12 @@ final class SceneCrowdAndLodTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger ids = new AtomicInteger(80_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("crowd-cap", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions());
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, budget, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             engine.setBudgetPolicy("pets", new SceneBudgetPolicy(2, true));
 
             // Spawn viewer's own pet plus 4 third-party pets across concentric chunks (0..2)
@@ -138,13 +138,12 @@ final class SceneCrowdAndLodTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger ids = new AtomicInteger(90_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("move-lod", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions());
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, budget, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             // Owner stands far (x=32) to verify owner exemption; near at x=10; far at x=30
             attachViewer(obs, ownerId, owner, worldId, 32.0, 8.0);
@@ -220,13 +219,12 @@ final class SceneCrowdAndLodTest {
         AtomicInteger ids = new AtomicInteger(95_000);
 
         java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(1L);
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("scene-particle", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions(), new ParticleBudget.Config(100, 1, true), clock::get);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, budget, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             attachViewer(obs, ownerId, owner, worldId, 9.0, 8.0);
             attachViewer(obs, nearBystanderId, nearBystander, worldId, 12.0, 8.0);
@@ -282,13 +280,12 @@ final class SceneCrowdAndLodTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger ids = new AtomicInteger(96_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("late-policy", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions());
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, budget, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             SceneSpec.MobNode fox = SceneSpec.MobNode.simple(EntityType.FOX, null);
             SceneHandle s1 = engine.spawn(world, 6.0, 64.0, 8.0, 0, 0, List.of(fox),
                     SceneOptions.DEFAULT.withOwner(UUID.randomUUID()).withViewRadius(48.0D).withBudgetGroup("pets"));
@@ -327,13 +324,12 @@ final class SceneCrowdAndLodTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger ids = new AtomicInteger(97_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("xshard-swap", 4, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 4, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions());
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, budget, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             UUID viewerId = uuidForShard(loops, 0);
             UUID victimOwner = uuidForShard(loops, 1);
             UUID candidateOwner = uuidForShard(loops, 2);
@@ -372,13 +368,12 @@ final class SceneCrowdAndLodTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger ids = new AtomicInteger(98_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("lod-tail", 1, null, ex -> {
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> {
             throw new AssertionError(ex);
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              ParticleBudget budget = new ParticleBudget(ingress.sessions());
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, budget, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
             attachViewer(obs, ownerId, owner, worldId, 8.0, 8.0);
             drain(loops, ownerId);

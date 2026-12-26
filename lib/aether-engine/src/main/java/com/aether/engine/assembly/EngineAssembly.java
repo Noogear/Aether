@@ -62,8 +62,6 @@ public final class EngineAssembly {
         AetherWorldManager worlds = ctx.get(AetherWorldManager.class);
         HudArbitrator hud = installUiAndItems(hostPlugin, ctx, registryHub, scheduler, sessions);
         installTextAndSkins(ctx, sessions, io);
-        sessions.attachOnlinePlayers(Bukkit.getOnlinePlayers());
-        spatial.attachPlayers(Bukkit.getOnlinePlayers());
         return new Bundle(sessions, worlds, hud);
     }
 
@@ -90,7 +88,7 @@ public final class EngineAssembly {
     ) {
         ParticleBudget particleBudget = ctx.scope().own(new ParticleBudget(pipeline.sessions()));
         ctx.register(ParticleBudget.class, particleBudget);
-        scheduler.runAsyncRepeating(1_000L, 1_000L, particleBudget::refreshFromServerTps);
+        particleBudget.start(scheduler);
         SceneEngine scenes = ctx.scope().own(new SceneEngine(transport, pipeline, spatial, particleBudget));
         ctx.scope().own(scenes.registerEvents(hostPlugin));
         ctx.register(SceneEngine.class, scenes);

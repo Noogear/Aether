@@ -360,12 +360,17 @@ final class AetherEconomyTest {
                 calls.set(0);
                 io.run(() -> {
                     assertNull(ledger.balanceIfReady(account, CurrencyId.COINS));
-                    assertNull(ledger.balanceIfReady(account, CurrencyId.COINS));
+                    var cancelled = ledger.balanceAsync(account, CurrencyId.COINS);
+                    var waiting = ledger.balanceAsync(account, CurrencyId.COINS);
+                    assertFalse(waiting.isDone());
+                    assertTrue(cancelled.cancel(false));
                     assertEquals(10_000L, ledger.balanceMinor(account, CurrencyId.COINS));
+                    assertEquals(10_000L, waiting.resultNow());
+                    assertEquals(10_000L, ledger.balanceAsync(account, CurrencyId.COINS).resultNow());
                     assertEquals(10_000L, ledger.balanceIfReady(account, CurrencyId.COINS));
                 }).get(5, TimeUnit.SECONDS);
                 io.run(() -> {}).get(5, TimeUnit.SECONDS);
-                assertEquals(2, calls.get());
+                assertEquals(5, calls.get());
             }
         }
     }

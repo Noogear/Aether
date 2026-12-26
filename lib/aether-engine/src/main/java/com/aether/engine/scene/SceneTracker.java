@@ -12,7 +12,6 @@ import com.aether.engine.scene.SceneViewerState.ViewerVisibility;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
-import io.netty.util.concurrent.FastThreadLocal;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import org.bukkit.entity.Player;
@@ -41,11 +40,8 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
         double pz;
         int swapsLeft;
         @Nullable ClaimBatch batch;
-        boolean inUse;
 
-        boolean tryAcquire(UUID pid, ViewerVisibility st, Player p, Object conn, UUID wid, double x, double z) {
-            if (inUse) return false;
-            inUse = true;
+        void begin(UUID pid, ViewerVisibility st, Player p, Object conn, UUID wid, double x, double z) {
             this.playerId = pid;
             this.state = st;
             this.player = p;
@@ -55,7 +51,6 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
             this.pz = z;
             this.swapsLeft = MAX_SWAPS_PER_SCAN;
             this.batch = null;
-            return true;
         }
 
         @Override
@@ -78,7 +73,6 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
             readyConn = null;
             worldId = null;
             batch = null;
-            inUse = false;
         }
     }
 
@@ -89,18 +83,15 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
     private final ShardedEventLoopGroup loops;
     private final SceneQuotaTracker quotas;
     private final SceneSpatialIndex<ManagedScene> index = new SceneSpatialIndex<>();
-    private final FastThreadLocal<RingScanScratch> scanScratch = new FastThreadLocal<>() {
-        @Override
-        protected RingScanScratch initialValue() {
-            return new RingScanScratch();
-        }
-    };
+    private final RingScanScratch[] scans;
 
     SceneTracker(SceneDelivery delivery, SpatialTrackAccess spatial, SessionRegistry sessions) {
         this.delivery = delivery;
         this.spatial = spatial;
         this.sessions = sessions;
         this.loops = spatial.eventLoops();
+        this.scans = new RingScanScratch[loops.shardCount()];
+        for (int i = 0; i < scans.length; i++) scans[i] = new RingScanScratch();
         this.viewerKey = sessions.keys().register(
                 "aether:scene_viewer",
                 _ -> new ViewerVisibility(),
@@ -209,14 +200,13 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
         if (readyConn == null) return;
         double px = spatial.resolveX(playerId, player), pz = spatial.resolveZ(playerId, player);
         if (Double.isNaN(px) || Double.isNaN(pz)) return;
-        RingScanScratch borrowed = scanScratch.get();
-        boolean pooled = borrowed.tryAcquire(playerId, state, player, readyConn, worldId, px, pz);
-        RingScanScratch scan = pooled ? borrowed : createScan(playerId, state, player, readyConn, worldId, px, pz);
+        RingScanScratch scan = scans[loops.shardFor(playerId).index()];
+        scan.begin(playerId, state, player, readyConn, worldId, px, pz);
         try {
             collectFromBucket(scenes, scan);
             if (scan.batch != null) flushClaimedBatch(playerId, state, player, readyConn, scan.batch);
         } finally {
-            if (pooled) borrowed.release();
+            scan.release();
         }
     }
 
@@ -283,9 +273,8 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
             UUID playerId, ViewerVisibility state, Player player, Object readyConn,
             UUID worldId, double px, double pz
     ) {
-        RingScanScratch borrowed = scanScratch.get();
-        boolean pooled = borrowed.tryAcquire(playerId, state, player, readyConn, worldId, px, pz);
-        RingScanScratch scan = pooled ? borrowed : createScan(playerId, state, player, readyConn, worldId, px, pz);
+        RingScanScratch scan = scans[loops.shardFor(playerId).index()];
+        scan.begin(playerId, state, player, readyConn, worldId, px, pz);
         try {
             int centerCx = ((int) Math.floor(px)) >> 4;
             int centerCz = ((int) Math.floor(pz)) >> 4;
@@ -293,7 +282,7 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
             collectLongRangeOutliers(scan);
             if (scan.batch != null) flushClaimedBatch(playerId, state, player, readyConn, scan.batch);
         } finally {
-            if (pooled) borrowed.release();
+            scan.release();
         }
     }
 
@@ -361,14 +350,6 @@ final class SceneTracker implements SpatialTrackAccess.SpatialObserver {
             var resync = SceneViewerState.finalizeUnpinnedSpawns(playerId, state, batch.unpinned);
             if (resync != null && !resync.isEmpty()) delivery.sendBundle(player, readyConn, resync);
         }
-    }
-
-    private RingScanScratch createScan(
-            UUID pid, ViewerVisibility st, Player p, Object conn, UUID wid, double x, double z
-    ) {
-        RingScanScratch fallback = new RingScanScratch();
-        fallback.tryAcquire(pid, st, p, conn, wid, x, z);
-        return fallback;
     }
 
     private @Nullable ViewerVisibility currentViewerState(UUID playerId) {

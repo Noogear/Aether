@@ -77,7 +77,7 @@ public final class GrowthPlugin extends AetherPlugin {
             growth = created;
             scope.own(db.registerTable("sky_island_upgrades", List.of(), created::load));
             scope.own(sky.onReset("sky_growth", created::reset));
-            scope.own(sky.onReady(() -> scheduler().runAsync(created::rebuild)));
+            scope.own(sky.onReady(created::scheduleRebuild));
             publishService(IslandGrowthService.class, created);
             scope.own(get(RegionQuotaService.class).registerProvider(created));
             scope.own(sky.modifiers().register("sky_growth", created));
@@ -175,13 +175,11 @@ public final class GrowthPlugin extends AetherPlugin {
     private void menu(Player p, Growth g, Island island) {
         UUID actor = p.getUniqueId();
         Registration guard = get(ViewNavHub.class).beginAsyncTransition(actor);
-        io(BackgroundIoExecutor.IoDomain.DATABASE).supply(() -> computeAvailableFunds(actor, island)).whenComplete((funds, ex) -> {
+        computeAvailableFunds(actor, island).whenComplete((funds, ex) -> {
             if (ex != null) {
                 getSLF4JLogger().error("Failed to query available funds for {}", actor, ex);
-                scheduler().runOnEntity(p, () -> {
-                    guard.close();
-                    sky.commands().done(p, CompletableFuture.failedFuture(ex));
-                }, guard::close);
+                guard.close();
+                if (p.isOnline()) sky.commands().done(p, CompletableFuture.failedFuture(ex));
                 return;
             }
             long available = funds;
@@ -200,18 +198,13 @@ public final class GrowthPlugin extends AetherPlugin {
         });
     }
 
-    private long computeAvailableFunds(UUID actor, Island island) {
+    private CompletableFuture<Long> computeAvailableFunds(UUID actor, Island island) {
         var ledger = find(EconomyLedgerService.class);
-        if (ledger == null) return Long.MAX_VALUE;
-        if (sky.allowed(island.id(), actor, "sky_bank:spend")) {
-            var bank = find(IslandBankService.class);
-            if (bank != null) {
-                long islandBal = bank.balance(island.id());
-                long wallet = ledger.balanceMinor(AccountId.player(actor), sky.currency());
-                return Math.max(islandBal, wallet);
-            }
-        }
-        return ledger.balanceMinor(AccountId.player(actor), sky.currency());
+        if (ledger == null) return CompletableFuture.completedFuture(Long.MAX_VALUE);
+        var wallet = ledger.balanceAsync(AccountId.player(actor), sky.currency());
+        var bank = find(IslandBankService.class);
+        if (bank == null || !sky.allowed(island.id(), actor, "sky_bank:spend")) return wallet;
+        return wallet.thenCombine(bank.balanceAsync(island.id()), Math::max);
     }
 
     private record Visual(NamedTextColor color, Material icon) {}

@@ -102,7 +102,7 @@ public final class PetPlayerCommands {
                         ? support.equipActions().claim(p, silent) : 0))
                 .then(Commands.literal("recover").then(Commands.argument("pet", StringArgumentType.greedyString())
                         .executes(ctx -> ctx.getSource().getSender() instanceof Player p
-                                && support.equipActions().remove(p, p, StringArgumentType.getString(ctx, "pet"), null, silent) ? 1 : 0)))
+                                && support.equipActions().remove(support.feedback(p, silent), p, StringArgumentType.getString(ctx, "pet"), null) ? 1 : 0)))
                 .then(Commands.literal("hand").requires(AetherBrigadier.requirePermission("aetherpets.equip"))
                         .executes(ctx -> execEquipHand(ctx.getSource().getSender(), null, silent))
                         .then(Commands.argument("slot", StringArgumentType.word())
@@ -149,7 +149,7 @@ public final class PetPlayerCommands {
             return support.menus().openDefault(p) ? 1 : 0;
         }
         if (sender.hasPermission("aetherpets.admin")) return adminCommands.showStatus(sender, false);
-        support.manager().send(sender, false, "common.help");
+        support.manager().messages().send(sender, "common.help");
         return 1;
     }
 
@@ -159,12 +159,12 @@ public final class PetPlayerCommands {
             return 0;
         }
         if (!support.menus().isEnabled()) {
-            support.manager().send(p, silent, "pet.menus-disabled");
+            support.feedback(p, silent).send("pet.menus-disabled");
             return 0;
         }
         String target = viewId != null ? viewId : PetMenuCoordinator.DEFAULT_VIEW;
         if (!support.menus().openView(p, target)) {
-            support.manager().send(p, silent, "pet.not-found", TextTags.of("pet", target));
+            support.feedback(p, silent).send("pet.not-found", TextTags.of("pet", target));
             return 0;
         }
         return 1;
@@ -177,15 +177,15 @@ public final class PetPlayerCommands {
         }
         PetDefinition def = support.manager().definition(petId).orElse(null);
         if (def == null) {
-            support.manager().send(p, silent, "pet.not-found", TextTags.of("pet", petId));
+            support.feedback(p, silent).send("pet.not-found", TextTags.of("pet", petId));
             return 0;
         }
         if (!def.permission().isEmpty() && !p.hasPermission(def.permission())) {
-            support.manager().send(p, silent, "pet.no-permission", TextTags.of("pet", def.id()));
+            support.feedback(p, silent).send("pet.no-permission", TextTags.of("pet", def.id()));
             return 0;
         }
         support.manager().switchPet(p, def.id()).thenAccept(ok ->
-                support.result(p, silent, ok, "pet.switched", TextTags.of("pet", def.id(), "pet_name", def.displayName())));
+                support.feedback(p, silent).result(ok, "pet.switched", TextTags.of("pet", def.id(), "pet_name", def.displayName())));
         return 1;
     }
 
@@ -198,18 +198,18 @@ public final class PetPlayerCommands {
         if (explicit != null) {
             next = explicit;
         } else {
-            var data = support.requireOnlineUser(p, p, silent);
+            var data = support.requireOnlineUser(support.feedback(p, silent), p);
             if (data == null) return 0;
             next = !data.enabled();
         }
         support.manager().setEnabled(p, next).thenAccept(ok ->
-                support.result(p, silent, ok, next ? "pet.enabled" : "pet.disabled"));
+                support.feedback(p, silent).result(ok, next ? "pet.enabled" : "pet.disabled"));
         return 1;
     }
 
     private int execRename(CommandSender sender, String name, boolean silent) {
         Player p = support.requirePlayer(sender, silent);
-        return p != null && support.applyRename(p, p, name, false, silent) ? 1 : 0;
+        return p != null && support.applyRename(support.feedback(p, silent), p, name, false) ? 1 : 0;
     }
 
     private int execNametag(CommandSender sender, String state, boolean silent) {
@@ -217,15 +217,15 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        var data = support.requireOnlineUser(p, p, silent);
+        var data = support.requireOnlineUser(support.feedback(p, silent), p);
         if (data == null) return 0;
         Boolean next = PetCommandSupport.parseToggle(state, data.nicknameVisible());
         if (next == null) {
-            support.manager().send(p, silent, "common.operation-failed");
+            support.feedback(p, silent).send("common.operation-failed");
             return 0;
         }
         support.manager().setNicknameVisible(p, next);
-        support.manager().send(p, silent, next ? "pet.nametag-shown" : "pet.nametag-hidden");
+        support.feedback(p, silent).send(next ? "pet.nametag-shown" : "pet.nametag-hidden");
         return 1;
     }
 
@@ -234,15 +234,15 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        var data = support.requireOnlineUser(p, p, silent);
+        var data = support.requireOnlineUser(support.feedback(p, silent), p);
         if (data == null) return 0;
         Boolean next = PetCommandSupport.parseToggle(state, data.randomOnRespawn());
         if (next == null) {
-            support.manager().send(p, silent, "common.operation-failed");
+            support.feedback(p, silent).send("common.operation-failed");
             return 0;
         }
         support.manager().setRandomOnRespawn(p, next);
-        support.manager().send(p, silent, next ? "pet.random-enabled" : "pet.random-disabled");
+        support.feedback(p, silent).send(next ? "pet.random-enabled" : "pet.random-disabled");
         return 1;
     }
 
@@ -251,15 +251,15 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        var data = support.requireOnlineUser(p, p, silent);
+        var data = support.requireOnlineUser(support.feedback(p, silent), p);
         if (data == null) return 0;
         Boolean next = PetCommandSupport.parseToggle(state, data.hideOthers());
         if (next == null) {
-            support.manager().send(p, silent, "common.operation-failed");
+            support.feedback(p, silent).send("common.operation-failed");
             return 0;
         }
         support.manager().setHideOthers(p, next);
-        support.manager().send(p, silent, next ? "pet.hide-others-enabled" : "pet.hide-others-disabled");
+        support.feedback(p, silent).send(next ? "pet.hide-others-enabled" : "pet.hide-others-disabled");
         return 1;
     }
 
@@ -270,16 +270,16 @@ public final class PetPlayerCommands {
         }
         PetMode next = support.resolveModeInput(rawMode, support.currentMode(p));
         if (next == null) {
-            support.manager().send(p, silent, "pet.mode-invalid", TextTags.of("mode", rawMode));
+            support.feedback(p, silent).send("pet.mode-invalid", TextTags.of("mode", rawMode));
             return 0;
         }
         String modePerm = PetCommandSupport.PERM_MODE + "." + next.id();
         if (!p.hasPermission(PetCommandSupport.PERM_MODE) && !p.hasPermission(modePerm)) {
-            support.manager().send(p, silent, "common.no-permission");
+            support.feedback(p, silent).send("common.no-permission");
             return 0;
         }
         support.manager().setMode(p, next);
-        support.manager().send(p, silent, "pet.mode-changed", TextTags.of("mode", support.manager().messages().render("mode." + next.id())));
+        support.feedback(p, silent).send("pet.mode-changed", TextTags.of("mode", support.manager().messages().render("mode." + next.id())));
         return 1;
     }
 
@@ -291,10 +291,10 @@ public final class PetPlayerCommands {
         ItemStack hand = p.getInventory().getItemInMainHand();
         EquipmentSlot slot = rawSlot != null ? support.parseSlot(rawSlot) : null;
         if (rawSlot != null && slot == null) {
-            support.manager().send(sender, silent, "pet.equip-unsupported");
+            support.feedback(sender, silent).send("pet.equip-unsupported");
             return 0;
         }
-        return support.equipActions().equipItem(p, p, hand, slot, true, silent) ? 1 : 0;
+        return support.equipActions().equipItem(support.feedback(p, silent), p, hand, slot) ? 1 : 0;
     }
 
     private int execEquipClear(CommandSender sender, @Nullable String rawSlot, boolean silent) {
@@ -304,10 +304,10 @@ public final class PetPlayerCommands {
         }
         EquipmentSlot slot = rawSlot != null ? support.parseSlot(rawSlot) : null;
         if (rawSlot != null && slot == null) {
-            support.manager().send(sender, silent, "pet.equip-unsupported");
+            support.feedback(sender, silent).send("pet.equip-unsupported");
             return 0;
         }
-        return support.equipActions().clearEquipment(p, p, slot, silent) ? 1 : 0;
+        return support.equipActions().remove(support.feedback(p, silent), p, null, slot) ? 1 : 0;
     }
 
     private int execActionPlay(CommandSender sender, String actionId, boolean silent) {
@@ -317,7 +317,7 @@ public final class PetPlayerCommands {
         }
         var pet = support.actionTarget(p);
         if (pet == null) {
-            support.manager().send(p, silent, "pet.no-active");
+            support.feedback(p, silent).send("pet.no-active");
             return 0;
         }
         pet.playAction(actionId).whenComplete((res, error) -> {
@@ -327,7 +327,7 @@ public final class PetPlayerCommands {
                 case NOT_FOUND, UNSUPPORTED -> "action.not-found";
                 default -> "common.operation-failed";
             };
-            support.manager().send(p, silent, key, TextTags.of("action", actionId));
+            support.feedback(p, silent).send(key, TextTags.of("action", actionId));
         });
         return 1;
     }
@@ -339,11 +339,11 @@ public final class PetPlayerCommands {
         }
         var pet = support.actionTarget(p);
         if (pet == null) {
-            support.manager().send(p, silent, "pet.no-active");
+            support.feedback(p, silent).send("pet.no-active");
             return 0;
         }
         pet.stopAction(PetAction.StopReason.CANCELLED).whenComplete((stopped, failure) ->
-                support.result(p, silent, Boolean.TRUE.equals(stopped), "action.stopped"));
+                support.feedback(p, silent).result(Boolean.TRUE.equals(stopped), "action.stopped"));
         return 1;
     }
 
@@ -353,7 +353,7 @@ public final class PetPlayerCommands {
             return 0;
         }
         support.manager().restoreFromPreview(p);
-        support.manager().send(p, silent, "action.restored");
+        support.feedback(p, silent).send("action.restored");
         return 1;
     }
 

@@ -14,8 +14,11 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -47,6 +50,7 @@ public final class HudArbitrator implements AutoCloseable {
         }
     }
 
+    private final Set<HudPlayerState> active = ConcurrentHashMap.newKeySet();
     private final SessionRegistry sessions;
     private final SessionKey<HudPlayerState> hudKey;
     private final int maxVisibleBossBars;
@@ -68,7 +72,7 @@ public final class HudArbitrator implements AutoCloseable {
         this(SessionRegistry.forStandalone(), maxVisibleBossBars, nanoClock, sink);
     }
 
-    private HudArbitrator(
+    HudArbitrator(
             SessionRegistry sessions, int maxVisibleBossBars, LongSupplier nanoClock, HudPlayerState.HudSink sink
     ) {
         if (maxVisibleBossBars < 1) throw new IllegalArgumentException("maxVisibleBossBars must be >= 1: " + maxVisibleBossBars);
@@ -76,7 +80,7 @@ public final class HudArbitrator implements AutoCloseable {
         this.maxVisibleBossBars = maxVisibleBossBars;
         this.nanoClock = nanoClock;
         this.sink = sink;
-        this.hudKey = sessions.keys().register("aether:hud_state", null, this::detachState, false);
+        this.hudKey = sessions.keys().register("aether:hud_state", HudPlayerState::new, this::detachState, false);
     }
 
     public void start(AetherScheduler scheduler) {
@@ -89,10 +93,7 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(sourceKey, "sourceKey");
         Objects.requireNonNull(message, "message");
-        HudPlayerState state = getOrCreateState(playerId);
-        if (state == null) return;
-        state.setActionBar(sourceKey, priority, message, nanoClock.getAsLong(), ttlMillis);
-        state.dispatchPending(sink, playerId);
+        publish(playerId, state -> state.setActionBar(sourceKey, priority, message, nanoClock.getAsLong(), ttlMillis));
     }
 
     public void clearActionBar(UUID playerId, Key sourceKey) {
@@ -110,10 +111,7 @@ public final class HudArbitrator implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(barKey, "barKey");
         Objects.requireNonNull(spec, "spec");
-        HudPlayerState state = getOrCreateState(playerId);
-        if (state == null) return;
-        state.setBossBar(barKey, spec, nanoClock.getAsLong(), maxVisibleBossBars);
-        state.dispatchPending(sink, playerId);
+        publish(playerId, state -> state.setBossBar(barKey, spec, nanoClock.getAsLong(), maxVisibleBossBars));
     }
 
     public void clearBossBar(UUID playerId, Key barKey) {
@@ -129,15 +127,15 @@ public final class HudArbitrator implements AutoCloseable {
 
     public void tick() {
         long now = nanoClock.getAsLong();
-        for (AetherSession session : sessions.onlineSnapshot()) {
-            HudPlayerState state = session.get(hudKey);
-            if (state == null) continue;
-            UUID playerId = state.playerId;
+        for (HudPlayerState state : active) {
+            AetherSession session = state.session;
+            if (session.get(hudKey) != state) continue;
+            UUID playerId = session.playerId();
             if (!sink.isPlayerOnline(playerId)) {
-                detachFromSession(session);
+                if (session.remove(hudKey, state)) detachState(state);
                 continue;
             }
-            state.tick(now, maxVisibleBossBars);
+            if (!state.tick(now, maxVisibleBossBars)) continue;
             state.dispatchPending(sink, playerId);
             pruneIfEmpty(session, state);
         }
@@ -150,19 +148,15 @@ public final class HudArbitrator implements AutoCloseable {
     }
 
     public int trackedPlayerCount() {
-        int count = 0;
-        for (AetherSession session : sessions.onlineSnapshot()) {
-            if (session.get(hudKey) != null) count++;
-        }
-        return count;
+        return active.size();
     }
 
     @Override
     public void close() {
         Registration reg = ticker.getAndSet(null);
         if (reg != null) reg.close();
-        for (AetherSession session : sessions.onlineSnapshot()) {
-            detachFromSession(session);
+        for (HudPlayerState state : active) {
+            if (state.session.remove(hudKey, state)) detachState(state);
         }
         sessions.keys().unregister(hudKey);
     }
@@ -172,23 +166,32 @@ public final class HudArbitrator implements AutoCloseable {
         if (removed != null) detachState(removed);
     }
 
-    private @Nullable HudPlayerState getOrCreateState(UUID playerId) {
+    private void publish(UUID playerId, Consumer<HudPlayerState> update) {
         AetherSession session = sessions.findOrAttachSynthetic(playerId);
-        if (session == null) return null;
-        HudPlayerState existing = session.get(hudKey);
-        if (existing != null) return existing;
-        HudPlayerState created = new HudPlayerState(playerId);
-        return session.update(hudKey, cur -> cur != null ? cur : created);
+        if (session == null) return;
+        while (sessions.find(playerId) == session) {
+            var state = session.getOrCreate(hudKey);
+            synchronized (state) {
+                if (session.get(hudKey) != state) continue;
+                update.accept(state);
+                active.add(state);
+            }
+            state.dispatchPending(sink, playerId);
+            return;
+        }
     }
 
     private void detachState(HudPlayerState state) {
+        synchronized (state) {
+            active.remove(state);
+        }
         state.clearAllAndQueueHides();
-        state.dispatchPending(sink, state.playerId);
+        state.dispatchPending(sink, state.session.playerId());
     }
 
     private void pruneIfEmpty(AetherSession session, HudPlayerState expected) {
-        if (expected.isEmpty()) {
-            session.remove(hudKey, expected);
+        synchronized (expected) {
+            if (expected.isEmpty() && session.remove(hudKey, expected)) active.remove(expected);
         }
     }
 

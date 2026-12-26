@@ -88,6 +88,17 @@ public final class DatabasePool implements AutoCloseable {
         }
     }
 
+    /** Keeps a multi-table export on one consistent snapshot without acquiring the SQLite writer. */
+    public <T> T readSnapshot(SqlSession.SqlWork<T> work) {
+        Objects.requireNonNull(work, "work");
+        try (Connection conn = readPool.getConnection()) {
+            if (dialect() != SqlDialect.SQLITE) conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            return runTransaction(conn, work);
+        } catch (SQLException ex) {
+            throw new UncheckedSqlException("Database snapshot failed in " + config.poolName(), ex);
+        }
+    }
+
     public <T> CompletableFuture<T> writeAsync(SqlSession.SqlWork<T> work) {
         return io.supply(() -> writeTransaction(work));
     }

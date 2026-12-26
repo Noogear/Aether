@@ -1,22 +1,21 @@
 package com.aether.engine.ui.view.container;
 
-import com.aether.engine.text.TextParams;
-import com.aether.engine.ui.view.internal.ViewBridge;
-import com.aether.engine.ui.menu.MenuExtensionRegistry;
-import com.aether.engine.ui.view.core.ViewCatalog;
-import com.aether.engine.ui.view.core.ViewDataSource;
-import com.aether.engine.ui.view.core.ViewDataSource.Entry;
-import com.aether.engine.ui.view.core.ViewDataSource.PageResult;
-import com.aether.engine.ui.view.core.ViewNavHub;
-
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuClick;
+import com.aether.engine.ui.menu.MenuExtensionRegistry;
 import com.aether.engine.ui.menu.MenuScreen;
 import com.aether.engine.ui.menu.MenuSession;
+import com.aether.engine.ui.view.core.ViewCatalog;
+import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.engine.ui.view.core.ViewDataSource.PageResult;
+import com.aether.engine.ui.view.core.ViewDataSource;
+import com.aether.engine.ui.view.core.ViewNavHub;
+import com.aether.engine.ui.view.internal.ViewBridge;
 import io.papermc.paper.datacomponent.DataComponentType;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.ItemLore;
@@ -45,6 +44,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -434,6 +434,16 @@ final class ContainerViewRuntimeTest {
         assertEquals("FRESH", bridge.slotName(0));
         futures.get(0).complete(new PageResult(List.of(Entry.of(null, Map.of("row.label", "STALE"))), 1, 1));
         assertEquals("FRESH", bridge.slotName(0));
+
+        session.refresh();
+        futures.get(2).completeExceptionally(new IllegalStateException("failed read"));
+        assertNotEquals("FRESH", bridge.slotName(0));
+        session.refresh();
+        var late = futures.get(3);
+        session.close();
+        var before = bridge.slotName(0);
+        late.complete(new PageResult(List.of(Entry.of(null, Map.of("row.label", "LATE"))), 1, 1));
+        assertEquals(before, bridge.slotName(0));
     }
 
     @Test

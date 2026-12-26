@@ -4,7 +4,7 @@ import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import net.minecraft.network.Connection;
 
 /**
- * Package-private per-thread dirty-connection coalescer ensuring at most 1 Netty flush per viewer per frame.
+ * Dirty connections for one logical shard or one explicit frame, flushed once per viewer.
  */
 final class FrameFlushBuffer implements PreEncodedPacket.FrameBatch {
 
@@ -24,8 +24,11 @@ final class FrameFlushBuffer implements PreEncodedPacket.FrameBatch {
         if (count == 0) {
             return 0;
         }
-        EventLoopFanOutBatcher.flushMixed(dirty, EncodedPacketFrame.CONNECTION_OPS);
-        dirty.clear();
-        return count;
+        try {
+            EventLoopFanOutBatcher.flushMixed(dirty, EncodedPacketFrame.CONNECTION_OPS);
+            return count;
+        } finally {
+            dirty.clear();
+        }
     }
 }

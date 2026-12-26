@@ -110,13 +110,6 @@ public final class SessionRegistry implements AutoCloseable {
         return () -> HandlerList.unregisterAll(lifecycleListener);
     }
 
-    public void attachOnlinePlayers(Iterable<? extends Player> players) {
-        Objects.requireNonNull(players, "players");
-        for (Player player : players) {
-            attachPlayer(player);
-        }
-    }
-
     public AetherSession attachPlayer(Player player) {
         Objects.requireNonNull(player, "player");
         UUID playerId = player.getUniqueId();
@@ -126,7 +119,7 @@ public final class SessionRegistry implements AutoCloseable {
         Player current = previous == null ? null : previous.bukkitPlayer();
         if (current != null && current != player) detachPlayer(current);
         AetherSessionImpl session = bindSession(playerId, player, conn, worldId);
-        notifyJoin(session, player);
+        if (session.beginJoin()) notifyJoin(session, player);
         return session;
     }
 

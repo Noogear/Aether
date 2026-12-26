@@ -228,7 +228,7 @@ public final class PetPreviewController implements AutoCloseable {
             var loop = deps.loops().shardFor(ownerUuid());
             return loop.tryExecute(() -> {
                 if (closed.get()) return;
-                tickReg = loop.registerTick(this::onTick);
+                tickReg = loop.registerTick(1, this::onTick);
                 handle.setVisibilityFilter(player -> player.getUniqueId().equals(ownerUuid()));
             });
         }

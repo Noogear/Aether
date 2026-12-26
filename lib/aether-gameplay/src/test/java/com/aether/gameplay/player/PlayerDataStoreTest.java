@@ -264,7 +264,12 @@ final class PlayerDataStoreTest {
             });
             try {
                 assertTrue(occupied.await(3, TimeUnit.SECONDS));
-                for (int i = 0; i < 65_536; i++) store.mutateLoaded(id, p -> p.addXp(1));
+                var hit = store.mutateAsync(id, "Alice", p -> p.addXp(1));
+            assertEquals(new Profile("Alice", 1), hit.resultNow());
+            var failed = store.mutateAsync(id, "Alice", p -> { throw new IllegalArgumentException("invalid"); });
+            assertTrue(failed.isCompletedExceptionally());
+            assertEquals(hit.resultNow(), store.getOnline(id));
+            for (int i = 1; i < 65_536; i++) store.mutateLoaded(id, p -> p.addXp(1));
                 assertThrows(java.util.concurrent.RejectedExecutionException.class, () -> store.mutateLoaded(id, p -> p.addXp(5)));
                 store.publishCommitted(id, p -> new Profile("equipped", p.xp()));
                 assertEquals(new Profile("equipped", 65_536), store.getOnline(id));

@@ -145,15 +145,14 @@ public final class WarpsPlugin extends AetherPlugin {
         if (island == null) throw new SkyProblem("errors.unknown");
         Warp updated = target.promote(0L);
         sky.exclusiveSystem(island, () -> s.save(island, updated))
-                .whenComplete((v, ex) -> {
-                    Player viewer = sender instanceof Player p ? p : null;
+                .whenCompleteAsync((v, ex) -> {
                     if (ex != null) {
                         getSLF4JLogger().warn("Admin unpromote failed for {}", updated.id(), ex);
                         sender.sendMessage(sky.message("errors.failed"));
                     } else {
                         sender.sendMessage(sky.message("admin-warp-unpromoted", updated.listing().label()));
                     }
-                });
+                }, scheduler().replies(sender));
     }
 
     private static @Nullable Warp findAny(WarpStore s, String key) {

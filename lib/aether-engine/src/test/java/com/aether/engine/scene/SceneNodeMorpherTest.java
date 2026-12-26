@@ -1,6 +1,7 @@
 package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
+import com.aether.core.loop.TestShardScheduler;
 import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
@@ -63,7 +64,7 @@ final class SceneNodeMorpherTest {
         SceneSpec box = new SceneSpec.HitboxNode(new Vector3f(), 1.0F, 1.0F, true, null);
 
         AtomicInteger seq = new AtomicInteger(900);
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("morph-plan", 1, null, ex -> { throw new AssertionError(ex); });
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> { throw new AssertionError(ex); });
              ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             ExternalMountAccess ext = ingress.sessions().requireCapability(ExternalMountAccess.class);
             SceneSpec[] prev = {tA, tB, mobPig};
@@ -91,11 +92,10 @@ final class SceneNodeMorpherTest {
         RecordingDelivery delivery = new RecordingDelivery();
         AtomicInteger ids = new AtomicInteger(30_000);
 
-        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup("morph-test", 2, null, ex -> { throw new AssertionError(ex); });
+        try (ShardedEventLoopGroup loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 2, ex -> { throw new AssertionError(ex); });
              ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress);
              SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet())) {
-            loops.startAll();
             SceneSpec.TextNode title = SceneSpec.TextNode.simple(Component.text("Old"));
             SceneSpec.HitboxNode box = new SceneSpec.HitboxNode(new Vector3f(), 1.0F, 1.0F, true, ev -> {});
             SceneHandle handle = engine.spawn(world, 8, 64, 8, 0, 0, List.of(title, box),

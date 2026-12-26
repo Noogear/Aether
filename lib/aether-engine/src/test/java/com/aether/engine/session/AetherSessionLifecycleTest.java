@@ -1,6 +1,7 @@
 package com.aether.engine.session;
 
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.internal.SessionInternalAccess;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
@@ -125,7 +126,11 @@ final class AetherSessionLifecycleTest {
                 }
             });
 
+            registry.requireCapability(SessionInternalAccess.class).bindChannel(playerId, player, null, worldA);
+            assertTrue(events.isEmpty());
             AetherSession session = registry.attachPlayer(player);
+            assertSame(session, registry.attachPlayer(player));
+            assertEquals(List.of("join:" + playerId), events);
             assertEquals(1, registry.onlineSnapshot().length);
             assertSame(session, registry.onlineSnapshot()[0]);
 

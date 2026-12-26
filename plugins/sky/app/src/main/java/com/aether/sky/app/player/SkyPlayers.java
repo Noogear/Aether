@@ -45,7 +45,7 @@ public final class SkyPlayers {
                 BatchedPlayerNotifier.chatDelivery()
         ));
         messages.bindSessions(sessions, scope, false);
-        messages.start(plugin.scheduler(), 1500);
+        messages.start(plugin.scheduler()::runAsyncDelayed, 1500);
     }
 
     public SkyPlayerData current(Player player) {
@@ -75,19 +75,13 @@ public final class SkyPlayers {
         return true;
     }
 
-    public CompletableFuture<Void> ensureJoined(Player player) {
+    public void finishJoin(Player player) {
         UUID id = player.getUniqueId();
-        return store.attachAsync(id, player.getName()).thenCompose(loaded ->
-                plugin.scheduler().supplyOnEntity(player, () -> {
-                    var session = plugin.get(SessionRegistry.class).find(id);
-                    if (session == null || session.bukkitPlayer() != player) throw new SkyProblem("errors.stale");
-                    SkyPlayerData data = current(player);
-                    if (!data.pending().isEmpty()) {
-                        player.sendMessage(Component.join(JoinConfiguration.newlines(), data.pending()));
-                    }
-                    store.mutateLoaded(id, old -> old.entered(player.getName()));
-                    return null;
-                }));
+        SkyPlayerData data = current(player);
+        if (!data.pending().isEmpty()) {
+            player.sendMessage(Component.join(JoinConfiguration.newlines(), data.pending()));
+        }
+        store.mutateLoaded(id, old -> old.entered(player.getName()));
     }
 
     public CompletableFuture<@Nullable UUID> byName(String name) {

@@ -3,19 +3,25 @@ package com.aether.engine.runtime;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
-import com.aether.core.kernel.ResourceScope;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.core.kernel.ResourceScope;
+import com.aether.core.loop.ShardedEventLoopGroup;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.minecraft.server.level.ServerLevel;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.command.CommandSender;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -28,7 +34,7 @@ import java.util.function.Supplier;
  * hang-proof {@code supply*} futures and {@link KeyedCoalescer} factories.
  */
 @ThreadSafe
-public final class AetherScheduler {
+public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
 
     private final Plugin owner;
     private final ResourceScope scope;
@@ -71,12 +77,26 @@ public final class AetherScheduler {
         runAtChunk(world, blockX >> 4, blockZ >> 4, task);
     }
 
-    /** Routes terminal command replies to the sender's owner thread. */
-    public java.util.concurrent.Executor replies(org.bukkit.command.CommandSender sender) {
+    /** Terminal feedback only. A departed player must never be a prerequisite for another operation. */
+    public Executor replies(CommandSender sender) {
+        if (sender instanceof Player player) {
+            var server = player.getServer();
+            var id = player.getUniqueId();
+            return action -> {
+                if (server.getPlayer(id) == player) action.run();
+            };
+        }
+        return senderThread(sender);
+    }
+
+    /** Capture the command origin before starting work that must return to its owner. */
+    public Executor senderThread(CommandSender sender) {
         if (sender instanceof Entity entity) return task -> runOnEntity(entity, task, null);
         if (sender instanceof org.bukkit.command.BlockCommandSender command) {
             var block = command.getBlock();
-            return task -> runAtBlock(block.getWorld(), block.getX(), block.getZ(), task);
+            World world = block.getWorld();
+            int cx = block.getX() >> 4, cz = block.getZ() >> 4;
+            return task -> runAtChunk(world, cx, cz, task);
         }
         return this::runGlobal;
     }
@@ -222,6 +242,7 @@ public final class AetherScheduler {
         return bindOneShot(handle, ref, finished);
     }
 
+    @Override
     public Registration runAsyncRepeating(long initialDelayMs, long periodMs, Runnable task) {
         Objects.requireNonNull(task, "task");
         requireNonNegative(initialDelayMs, "initialDelayMs");
@@ -251,9 +272,14 @@ public final class AetherScheduler {
         if (value < 0L) throw new IllegalArgumentException(name + " must be >= 0: " + value);
     }
 
+    @Override
     public void runAsync(Runnable task) {
         Objects.requireNonNull(task, "task");
-        Bukkit.getAsyncScheduler().runNow(owner, ignored -> task.run());
+        try {
+            Bukkit.getAsyncScheduler().runNow(owner, ignored -> task.run());
+        } catch (IllegalPluginAccessException disabled) {
+            throw new RejectedExecutionException("Plugin disabled", disabled);
+        }
     }
 
     private static <T> void completeFrom(CompletableFuture<T> future, Supplier<T> supplier) {

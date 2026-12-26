@@ -1,5 +1,6 @@
 package com.aether.engine.ui.hud;
 
+import com.aether.engine.session.SessionRegistry;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -109,5 +110,45 @@ final class HudArbitratorTest {
         @Override public void sendActionBar(UUID playerId, Component message) { actionBars.add(message); }
         @Override public void showBossBar(UUID playerId, BossBar bar) { visibleBars.add(bar); showCalls++; }
         @Override public void hideBossBar(UUID playerId, BossBar bar) { visibleBars.remove(bar); hideCalls++; }
+    }
+
+    @Test
+    void sessionCleanupDropsOnlyTheOldHudOnReconnect() {
+        try (var sessions = SessionRegistry.forStandalone(); var hud = new HudArbitrator(sessions, 1, System::nanoTime, new RecordingSink())) {
+            UUID id = UUID.randomUUID();
+            var key = Key.key("test", "active");
+            hud.setActionBar(id, key, 1, Component.text("first"), 0);
+            assertEquals(1, hud.trackedPlayerCount());
+            sessions.detachPlayer(id);
+            assertEquals(0, hud.trackedPlayerCount());
+            hud.setActionBar(id, key, 1, Component.text("second"), 0);
+            assertEquals(1, hud.trackedPlayerCount());
+            hud.clearActionBar(id, key);
+            assertEquals(0, hud.trackedPlayerCount());
+        }
+    }
+
+    @Test
+    void expiringBossBarRevealsPersistentLayerAndLastExpiryUntracksPlayer() {
+        var clock = new AtomicLong();
+        var sink = new RecordingSink();
+        var id = UUID.randomUUID();
+        var base = Key.key("test", "base");
+        var tmp = Key.key("test", "temporary");
+        var persistent = new HudArbitrator.BossBarSpec(1, Component.text("A"), 1, BossBar.Color.RED, BossBar.Overlay.PROGRESS, 0);
+        var timed = new HudArbitrator.BossBarSpec(2, Component.text("B"), 1, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS, 10);
+        try (var hud = new HudArbitrator(1, clock::get, sink)) {
+            hud.setBossBar(id, base, persistent);
+            hud.setBossBar(id, tmp, timed);
+            clock.addAndGet(10_000_000);
+            hud.tick();
+            assertEquals(3, sink.showCalls);
+            assertEquals(1, sink.visibleBars.size());
+            hud.setBossBar(id, base, timed);
+            clock.addAndGet(10_000_000);
+            hud.tick();
+            assertTrue(sink.visibleBars.isEmpty());
+            assertEquals(0, hud.trackedPlayerCount());
+        }
     }
 }

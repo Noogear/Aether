@@ -83,6 +83,7 @@ performance:
   max-visible-other-pets: 24
   far-move-radius: 16.0
   far-move-interval-ticks: 4
+  # 仅在悬停稳定后降频，Display 间隔受位置插值时长限制。1 表示每 Tick 更新。
   lod-idle-interval-ticks: 2
   move-epsilon: 0.002
   rotation-epsilon: 1.0

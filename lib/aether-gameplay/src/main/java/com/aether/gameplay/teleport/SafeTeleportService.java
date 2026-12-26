@@ -270,20 +270,22 @@ public final class SafeTeleportService {
         Warmup wait = new Warmup(player.getLocation());
         state.warmup.set(wait);
         showWarmupHud(id, ticks);
-        int[] left = {ticks};
-        Registration ticker = scheduler.runOnEntityRepeating(player, 5, 5, () -> {
-            if (state.warmup.get() != wait || wait.done.get()) {
-                wait.closeHandles();
-                return;
-            }
-            if (hasMoved(wait.origin, player.getLocation())) {
-                finish(id, state, wait, FAILED_MOVED);
-                return;
-            }
-            left[0] = Math.max(0, left[0] - 5);
-            if (left[0] > 0) showWarmupHud(id, left[0]);
-        }, () -> finish(id, state, wait, FAILED_OFFLINE));
-        wait.setHandle(wait.ticker, ticker);
+        if (ticks > 5) {
+            int[] left = {ticks};
+            Registration ticker = scheduler.runOnEntityRepeating(player, 5, 5, () -> {
+                if (state.warmup.get() != wait || wait.done.get()) {
+                    wait.closeHandles();
+                    return;
+                }
+                if (hasMoved(wait.origin, player.getLocation())) {
+                    finish(id, state, wait, FAILED_MOVED);
+                    return;
+                }
+                left[0] = Math.max(0, left[0] - 5);
+                if (left[0] > 0) showWarmupHud(id, left[0]);
+            }, () -> finish(id, state, wait, FAILED_OFFLINE));
+            wait.setHandle(wait.ticker, ticker);
+        }
         Registration timer = scheduler.runOnEntityDelayed(player, ticks, () -> {
             if (hasMoved(wait.origin, player.getLocation())) finish(id, state, wait, FAILED_MOVED);
             else finish(id, state, wait, new Result.Success(wait.origin, false));

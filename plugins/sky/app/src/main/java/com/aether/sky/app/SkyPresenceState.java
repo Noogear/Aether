@@ -15,6 +15,8 @@ import org.jspecify.annotations.Nullable;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 /** Per-player border, flight, and climate state tracked in {@code SessionRegistry}. */
 final class SkyPresenceState {
@@ -28,7 +30,21 @@ final class SkyPresenceState {
     boolean climate;
     @Nullable String timeMode;
     @Nullable String weatherMode;
+    private final AtomicReference<Runnable> refreshPending = new AtomicReference<>();
     final AtomicBoolean loadingPos = new AtomicBoolean();
+
+    void refresh(BiConsumer<Runnable, Runnable> dispatch, Runnable update) {
+        if (!refreshPending.compareAndSet(null, update)) return;
+        Runnable release = () -> refreshPending.compareAndSet(update, null);
+        try {
+            dispatch.accept(() -> {
+                if (refreshPending.compareAndSet(update, null)) update.run();
+            }, release);
+        } catch (RuntimeException failure) {
+            release.run();
+            throw failure;
+        }
+    }
 
     void applyBorder(BorderService borders, Player target, IslandData data, String border) {
         var area = data.area;

@@ -104,6 +104,10 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         this.lastWorldId = initialWorldId;
     }
 
+    boolean belongsTo(Shared owner) {
+        return routes == owner.routes();
+    }
+
     void seedFromEntityThread(
             UUID playerId, Player player, UUID worldId,
             double x, double y, double z, float yaw, float pitch, boolean onGround

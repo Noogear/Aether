@@ -344,4 +344,35 @@ final class BankBooksTest {
             assertNull(books.get(islandId, treasurer).reserve(1L, 1L));
         }
     }
+
+    @Test
+    void cancellationCannotReleaseTheWriterAndShutdownDrainsNewerDeposits(@TempDir Path dir) throws Exception {
+        try (var io = new BackgroundIoExecutor("book-order", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("bank.db"), "bank"), io)) {
+            var db = handle(pool);
+            UUID island = UUID.randomUUID(), player = UUID.randomUUID();
+            var started = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var books = new BankBooks(db, Map::of, (i, p) -> "member", (i, p) -> 0, io);
+            var member = books.get(island, player);
+            var first = books.flush(() -> {
+                started.complete(null);
+                release.join();
+                member.recordDeposit(10);
+            });
+            try {
+                started.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertTrue(first.cancel(false));
+                var second = books.flush(() -> member.recordDeposit(20));
+                assertFalse(second.isDone());
+            } finally {
+                release.complete(null);
+                books.close();
+            }
+            assertTrue(books.flush().isCompletedExceptionally());
+            try (var reopened = new BankBooks(db, Map::of, (i, p) -> "member", (i, p) -> 0, io)) {
+                assertEquals(30, reopened.get(island, player).contribution());
+            }
+        }
+    }
 }

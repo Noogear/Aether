@@ -61,20 +61,24 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     @Override
     public CompletableFuture<Integer> expenseRefunded(UUID chargeId, UUID island, UUID actor, long amount) {
         if (!ready) throw new SkyProblem("errors.economy");
-        return io.run(() -> {
+        return books.flush(() -> {
             books.complete(chargeId, null);
             books.get(island, actor).refund(chargeId, amount);
-        }).thenCompose(v -> books.flush());
+        });
     }
 
     @Override
     public CompletableFuture<Integer> confirmExpense(TransferResult.Committed paid) {
         if (!ready) throw new SkyProblem("errors.economy");
-        return io.run(() -> books.complete(paid.txId(), paid)).thenCompose(v -> books.flush());
+        return books.flush(() -> books.complete(paid.txId(), paid));
     }
 
-    @Override public long balance(UUID island) { return ledger.balanceMinor(AccountId.island(island), sky.currency()); }
-    long wallet(UUID actor) { return ledger.balanceMinor(AccountId.player(actor), sky.currency()); }
+    @Override public CompletableFuture<Long> balanceAsync(UUID island) {
+        return ledger.balanceAsync(AccountId.island(island), sky.currency());
+    }
+
+    long balance(UUID island) { return ledger.balanceMinor(AccountId.island(island), sky.currency()); }
+    CompletableFuture<Long> wallet(UUID actor) { return ledger.balanceAsync(AccountId.player(actor), sky.currency()); }
 
     long capacity(Island island, boolean vip) {
         BankBooks.BankConfig c = cfg();

@@ -18,8 +18,8 @@ import java.util.concurrent.CompletableFuture;
 public interface IslandBankService {
     /** Returns the currency used by the island treasury. */
     CurrencyId currency();
-    /** Returns the cached balance of the island treasury in minor units of {@link #currency()}. */
-    long balance(UUID island);
+    /** Reads the treasury balance without blocking the caller on a cold account. */
+    CompletableFuture<Long> balanceAsync(UUID island);
     /** Persists a routed expense against its original durable transaction. */
     CompletableFuture<Integer> confirmExpense(TransferResult.Committed paid);
     /** Returns only the allowance consumed by this original charge. */

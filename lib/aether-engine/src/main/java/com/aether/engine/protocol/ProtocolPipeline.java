@@ -6,13 +6,11 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.ExternalMountAccess;
-import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SessionInternalAccess;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
@@ -49,7 +47,8 @@ public final class ProtocolPipeline implements AutoCloseable {
             new ConcurrentChainedInt2ObjectHashTable<>();
     private final ExternalMountRegistry externalMounts = new ExternalMountRegistry();
     private final ChannelGroup installedChannels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-    private final AtomicBoolean channelListenerInstalled = new AtomicBoolean(false);
+    private volatile boolean stopped;
+    private boolean channelListenerInstalled;
     private final AtomicBoolean pipelineOrderWarning = new AtomicBoolean(false);
     private final ProtocolDuplexHandler.Shared duplexShared;
     private final Registration sessionListenerReg;
@@ -73,9 +72,10 @@ public final class ProtocolPipeline implements AutoCloseable {
         return sessions;
     }
 
-    public void installChannelListener() {
-        if (channelListenerInstalled.compareAndSet(false, true)) {
+    public synchronized void installChannelListener() {
+        if (!stopped && !channelListenerInstalled) {
             ChannelInitializeListenerHolder.addListener(LISTENER_KEY, this::onInitChannel);
+            channelListenerInstalled = true;
         }
     }
 
@@ -139,19 +139,26 @@ public final class ProtocolPipeline implements AutoCloseable {
         return PacketTags.hasOutbound(packetType);
     }
 
-    @Override
-    public void close() {
-        if (channelListenerInstalled.compareAndSet(true, false)) {
-            ChannelInitializeListenerHolder.removeListener(LISTENER_KEY);
+    /** Stop packet callbacks before the host drains accepted frames and releases scene state. */
+    public void stopIngress() {
+        synchronized (this) {
+            if (stopped) return;
+            stopped = true;
+            if (channelListenerInstalled) ChannelInitializeListenerHolder.removeListener(LISTENER_KEY);
         }
         sessionListenerReg.close();
         sessionInternal.setPacketObserver(null);
-        sessions.unbindCapability(ExternalMountAccess.class, externalMounts);
         for (Channel channel : installedChannels) {
             removeHandlerFromChannel(channel);
         }
         installedChannels.clear();
         routes.clear();
+    }
+
+    @Override
+    public void close() {
+        stopIngress();
+        sessions.unbindCapability(ExternalMountAccess.class, externalMounts);
         externalMounts.clear();
     }
 
@@ -164,7 +171,7 @@ public final class ProtocolPipeline implements AutoCloseable {
         return externalMounts;
     }
 
-    ChannelDuplexHandler createDuplexHandler(UUID playerId, @Nullable Player player, @Nullable UUID initialWorldId) {
+    ProtocolDuplexHandler createDuplexHandler(UUID playerId, @Nullable Player player, @Nullable UUID initialWorldId) {
         return new ProtocolDuplexHandler(
                 duplexShared, null, Objects.requireNonNull(playerId, "playerId"), player, initialWorldId
         );
@@ -180,18 +187,20 @@ public final class ProtocolPipeline implements AutoCloseable {
     }
 
     private void onInitChannel(Channel channel) {
+        if (channel.pipeline().get(HandlerNames.PACKET_HANDLER) instanceof Connection connection) {
+            install(channel, new ProtocolDuplexHandler(duplexShared, connection, null, null, null));
+        }
+    }
+
+    void install(Channel channel, ProtocolDuplexHandler handler) {
+        if (stopped) return;
         var pipeline = channel.pipeline();
-        ChannelHandler packetHandler = pipeline.get(HandlerNames.PACKET_HANDLER);
-        if (packetHandler instanceof Connection connection) {
-            if (pipeline.get(HANDLER_NAME) != null) {
-                pipeline.remove(HANDLER_NAME);
-            }
-            pipeline.addBefore(
-                    HandlerNames.PACKET_HANDLER,
-                    HANDLER_NAME,
-                    new ProtocolDuplexHandler(duplexShared, connection, null, null, null)
-            );
-            installedChannels.add(channel);
+        if (pipeline.get(HANDLER_NAME) != null) pipeline.remove(HANDLER_NAME);
+        pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME, handler);
+        installedChannels.add(channel);
+        if (stopped) {
+            installedChannels.remove(channel);
+            if (pipeline.get(HANDLER_NAME) == handler) pipeline.remove(handler);
         }
     }
 
@@ -200,40 +209,40 @@ public final class ProtocolPipeline implements AutoCloseable {
             double x, double y, double z, float yaw, float pitch, boolean onGround
     ) {
         Channel channel = conn.channel;
-        if (channel == null || !channel.isActive()) {
+        if (stopped || channel == null || !channel.isActive()) {
             return;
         }
         ChannelHandler existing = channel.pipeline().get(HANDLER_NAME);
-        if (existing instanceof ProtocolDuplexHandler duplex) {
+        if (existing instanceof ProtocolDuplexHandler duplex && duplex.belongsTo(duplexShared)) {
             duplex.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
             return;
         }
         channel.eventLoop().execute(() -> {
+            if (stopped || !channel.isActive()) return;
             var pipeline = channel.pipeline();
             ChannelHandler cur = pipeline.get(HANDLER_NAME);
-            if (cur instanceof ProtocolDuplexHandler duplex) {
+            if (cur instanceof ProtocolDuplexHandler duplex && duplex.belongsTo(duplexShared)) {
                 duplex.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
                 return;
             }
-            if (cur == null && pipeline.get(HandlerNames.PACKET_HANDLER) != null) {
+            if (pipeline.get(HandlerNames.PACKET_HANDLER) != null) {
                 ProtocolDuplexHandler handler = new ProtocolDuplexHandler(
                         duplexShared, conn, playerId, player, worldId
                 );
                 handler.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
-                pipeline.addBefore(HandlerNames.PACKET_HANDLER, HANDLER_NAME, handler);
-                installedChannels.add(channel);
+                install(channel, handler);
             }
         });
     }
 
-    private static void removeHandlerFromChannel(Channel channel) {
+    private void removeHandlerFromChannel(Channel channel) {
         if (!channel.isActive()) {
             return;
         }
         channel.eventLoop().execute(() -> {
             var pipeline = channel.pipeline();
-            if (pipeline.get(HANDLER_NAME) != null) {
-                pipeline.remove(HANDLER_NAME);
+            if (pipeline.get(HANDLER_NAME) instanceof ProtocolDuplexHandler handler && handler.belongsTo(duplexShared)) {
+                pipeline.remove(handler);
             }
         });
     }
@@ -249,11 +258,6 @@ public final class ProtocolPipeline implements AutoCloseable {
             attachPlayer(player);
         }
 
-        @Override
-        public void onQuit(AetherSession session) {
-            // A play session may end while its channel stays connected for configuration.
-            PlayerPacketObserver obs = sessionInternal.packetObserver();
-            if (obs != null) obs.onPlayerDisconnected(session.playerId());
-        }
+
     }
 }

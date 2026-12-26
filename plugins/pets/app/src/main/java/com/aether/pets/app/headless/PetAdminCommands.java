@@ -107,9 +107,9 @@ public final class PetAdminCommands {
                         .suggests(AetherBrigadier.suggestOnlinePlayers())
                         .then(Commands.argument("pet", StringArgumentType.greedyString())
                                 .executes(ctx -> support.onTarget(ctx.getSource().getSender(),
-                                        StringArgumentType.getString(ctx, "player"), silent, target ->
-                                                support.equipActions().remove(ctx.getSource().getSender(), target,
-                                                        StringArgumentType.getString(ctx, "pet"), null, silent))))))
+                                        StringArgumentType.getString(ctx, "player"), silent, (target, feedback) ->
+                                                support.equipActions().remove(feedback, target,
+                                                        StringArgumentType.getString(ctx, "pet"), null))))))
                 .then(Commands.literal("clear")
                         .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
                                 .executes(ctx -> adminEquipClear(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"), null, silent))
@@ -138,43 +138,44 @@ public final class PetAdminCommands {
     }
 
     private int adminSet(CommandSender sender, String targetName, String petId, boolean silent) {
+        var feedback = support.feedback(sender, silent);
         Player target = support.findOnlineTarget(sender, targetName, silent);
         if (target == null) {
             return 0;
         }
         PetDefinition def = support.manager().definition(petId).orElse(null);
         if (def == null) {
-            support.manager().send(sender, silent, "pet.not-found", TextTags.of("pet", petId));
+            feedback.send("pet.not-found", TextTags.of("pet", petId));
             return 0;
         }
         support.manager().switchPet(target, def.id()).thenAccept(ok ->
-                support.result(sender, silent, ok, "admin.target-updated", TextTags.of("player", target.getName(), "detail", "pet=" + def.id())));
+                feedback.result(ok, "admin.target-updated", TextTags.of("player", target.getName(), "detail", "pet=" + def.id())));
         return 1;
     }
 
     private int adminToggleEnabled(CommandSender sender, String targetName, @Nullable Boolean explicit, boolean silent) {
-        return support.onTarget(sender, targetName, silent, target -> {
+        return support.onTarget(sender, targetName, silent, (target, feedback) -> {
             boolean next;
             if (explicit != null) {
                 next = explicit;
             } else {
-                var data = support.requireOnlineUser(sender, target, silent);
+                var data = support.requireOnlineUser(feedback, target);
                 if (data == null) return;
                 next = !data.enabled();
             }
             support.manager().setEnabled(target, next).thenAccept(ok ->
-                    support.result(sender, silent, ok, "admin.target-updated", TextTags.of("player", targetName, "detail", "enabled=" + next)));
+                    feedback.result(ok, "admin.target-updated", TextTags.of("player", targetName, "detail", "enabled=" + next)));
         });
     }
 
     private int adminRename(CommandSender sender, String targetName, String rawName, boolean silent) {
-        return support.onTarget(sender, targetName, silent, target ->
-                support.applyRename(sender, target, rawName, true, silent));
+        return support.onTarget(sender, targetName, silent, (target, feedback) ->
+                support.applyRename(feedback, target, rawName, true));
     }
 
     private int adminFlag(CommandSender sender, String targetName, String flag, String state, boolean silent) {
-        return support.onTarget(sender, targetName, silent, target -> {
-            var data = support.requireOnlineUser(sender, target, silent);
+        return support.onTarget(sender, targetName, silent, (target, feedback) -> {
+            var data = support.requireOnlineUser(feedback, target);
             if (data == null) return;
             boolean cur = switch (flag) {
                 case "nametag" -> data.nicknameVisible();
@@ -183,7 +184,7 @@ public final class PetAdminCommands {
             };
             Boolean next = PetCommandSupport.parseToggle(state, cur);
             if (next == null) {
-                support.manager().send(sender, silent, "common.operation-failed");
+                feedback.send("common.operation-failed");
                 return;
             }
             switch (flag) {
@@ -191,99 +192,104 @@ public final class PetAdminCommands {
                 case "random" -> support.manager().setRandomOnRespawn(target, next);
                 default -> support.manager().setHideOthers(target, next);
             }
-            support.manager().send(sender, silent, "admin.target-updated", TextTags.of("player", targetName, "detail", flag + "=" + next));
+            feedback.send("admin.target-updated", TextTags.of("player", targetName, "detail", flag + "=" + next));
         });
     }
 
     private int adminMode(CommandSender sender, String targetName, String rawMode, boolean silent) {
-        return support.onTarget(sender, targetName, silent, target -> {
+        return support.onTarget(sender, targetName, silent, (target, feedback) -> {
             PetMode next = support.resolveModeInput(rawMode, support.currentMode(target));
             if (next == null) {
-                support.manager().send(sender, silent, "pet.mode-invalid", TextTags.of("mode", rawMode));
+                feedback.send("pet.mode-invalid", TextTags.of("mode", rawMode));
                 return;
             }
             support.manager().setMode(target, next);
-            support.manager().send(sender, silent, "admin.target-updated", TextTags.of("player", targetName, "detail", "mode=" + next.id()));
+            feedback.send("admin.target-updated", TextTags.of("player", targetName, "detail", "mode=" + next.id()));
         });
     }
 
     private int adminEquipClear(CommandSender sender, String targetName, @Nullable String rawSlot, boolean silent) {
         EquipmentSlot slot = rawSlot == null ? null : support.parseSlot(rawSlot);
         if (rawSlot != null && slot == null) {
-            support.manager().send(sender, silent, "pet.equip-unsupported");
+            support.feedback(sender, silent).send("pet.equip-unsupported");
             return 0;
         }
-        return support.onTarget(sender, targetName, silent, target ->
-                support.equipActions().clearEquipment(sender, target, slot, silent));
+        return support.onTarget(sender, targetName, silent, (target, reply) ->
+                support.equipActions().remove(reply, target, null, slot));
     }
 
     private int adminAction(CommandSender sender, String targetName, String actionId, boolean silent) {
+        var feedback = support.feedback(sender, silent);
         Player target = support.findOnlineTarget(sender, targetName, silent);
         if (target == null) {
             return 0;
         }
         var pet = support.actionTarget(target);
         if (pet == null) {
-            support.manager().send(sender, silent, "pet.no-active");
+            feedback.send("pet.no-active");
             return 0;
         }
         if ("stop".equalsIgnoreCase(actionId)) {
             pet.stopAction(PetAction.StopReason.CANCELLED).whenComplete((stopped, failure) ->
-                    support.result(sender, silent, Boolean.TRUE.equals(stopped), "admin.target-updated",
+                    feedback.result(Boolean.TRUE.equals(stopped), "admin.target-updated",
                             TextTags.of("player", targetName, "detail", "action=stop")));
             return 1;
         }
         pet.playAction(actionId).whenComplete((res, error) ->
-                support.result(sender, silent, error == null && res == PetAction.Result.STARTED, "admin.target-updated",
+                feedback.result(error == null && res == PetAction.Result.STARTED, "admin.target-updated",
                         TextTags.of("player", targetName, "detail", "action=" + actionId + " (" + res + ")")));
         return 1;
     }
 
     private int listPets(CommandSender sender, boolean silent) {
+        var feedback = support.feedback(sender, silent);
         var defs = support.manager().definitions();
-        support.manager().send(sender, silent, "list.header", TextTags.of("count", Integer.toString(defs.size())));
+        feedback.send("list.header", TextTags.of("count", Integer.toString(defs.size())));
         for (PetDefinition def : defs) {
-            support.manager().send(sender, silent, "list.entry", TextTags.of(
+            feedback.send("list.entry", TextTags.of(
                     "id", def.id(), "entity", Component.translatable(def.appearance().entityType().translationKey()), "display", def.displayName()));
         }
         return 1;
     }
 
     private int showInfo(CommandSender sender, String petId, boolean silent) {
+        var feedback = support.feedback(sender, silent);
         PetDefinition def = support.manager().definition(petId).orElse(null);
         if (def == null) {
-            support.manager().send(sender, silent, "pet.not-found", TextTags.of("pet", petId));
+            feedback.send("pet.not-found", TextTags.of("pet", petId));
             return 0;
         }
-        support.manager().send(sender, silent, "info.header", TextTags.of("id", def.id()));
-        support.manager().send(sender, silent, "info.line", TextTags.of("key", "entity", "value", Component.translatable(def.appearance().entityType().translationKey())));
-        support.manager().send(sender, silent, "info.line", TextTags.of("key", "permission", "value", def.permission()));
-        support.manager().send(sender, silent, "info.line", TextTags.of("key", "scale", "value", Double.toString(def.visual().scale())));
-        support.manager().send(sender, silent, "info.line", TextTags.of("key", "type", "value", def.appearance().type()));
+        feedback.send("info.header", TextTags.of("id", def.id()));
+        feedback.send("info.line", TextTags.of("key", "entity", "value", Component.translatable(def.appearance().entityType().translationKey())));
+        feedback.send("info.line", TextTags.of("key", "permission", "value", def.permission()));
+        feedback.send("info.line", TextTags.of("key", "scale", "value", Double.toString(def.visual().scale())));
+        feedback.send("info.line", TextTags.of("key", "type", "value", def.appearance().type()));
         if (!def.appearance().properties().isEmpty()) {
-            support.manager().send(sender, silent, "info.line", TextTags.of("key", "properties", "value", def.appearance().properties().toString()));
+            feedback.send("info.line", TextTags.of("key", "properties", "value", def.appearance().properties().toString()));
         }
         var lists = support.manager().actionCoordinator().actionsForEntity(def.appearance().entityType());
-        support.manager().send(sender, silent, "info.line", TextTags.of("key", "actions",
+        feedback.send("info.line", TextTags.of("key", "actions",
                 "value", "species=" + lists.speciesActions().size() + ", general=" + lists.generalActions().size()));
-        support.manager().send(sender, silent, "info.footer");
+        feedback.send("info.footer");
         return 1;
     }
 
     private int flushSave(CommandSender sender, boolean silent) {
-        support.manager().send(sender, silent, "common.save-started");
+        var feedback = support.feedback(sender, silent);
+        feedback.send("common.save-started");
         support.manager().userStore().flushAsync().whenComplete((count, error) ->
-                support.result(sender, silent, error == null, "common.save-finished", TextTags.of("count", String.valueOf(count))));
+                feedback.result(error == null, "common.save-finished", TextTags.of("count", String.valueOf(count))));
         return 1;
     }
 
     private int reloadAll(CommandSender sender, boolean silent) {
+        var feedback = support.manager().plugin().scheduler().replies(sender);
         support.manager().plugin().reloadComponentsAsync().whenComplete((report, error) -> {
             if (error != null) {
                 support.manager().plugin().getSLF4JLogger().error("Pet reload failed", error);
             }
             if (silent) return;
-            support.manager().plugin().scheduler().replies(sender).execute(() -> {
+            feedback.execute(() -> {
                 if (report instanceof com.aether.core.kernel.ReloadReport.Failure failure) {
                     support.manager().messages().send(sender, "info.line", TextTags.of("key", failure.phase(),
                             "value", String.join(" | ", failure.errors())));
@@ -297,31 +303,33 @@ public final class PetAdminCommands {
     }
 
     int showStatus(CommandSender sender, boolean silent) {
-        support.manager().send(sender, silent, "debug.header");
-        support.manager().send(sender, silent, "debug.summary", TextTags.of(
+        var feedback = support.feedback(sender, silent);
+        feedback.send("debug.header");
+        feedback.send("debug.summary", TextTags.of(
                 "active_pets", Integer.toString(support.manager().activeCount()),
                 "tracked_players", Integer.toString(support.manager().userStore().onlineCount()),
                 "definitions", Integer.toString(support.manager().definitions().size())
         ));
         if (!silent) support.diagnostics(sender);
-        support.manager().send(sender, silent, "debug.footer");
+        feedback.send("debug.footer");
         return 1;
     }
 
     int execActionList(CommandSender sender, @Nullable String targetArg, boolean silent) {
+        var feedback = support.feedback(sender, silent);
         EntityType type = resolveListTarget(sender, targetArg);
         if (type == null) {
-            support.manager().send(sender, silent, "action.test-unsupported", TextTags.of("entity", targetArg != null ? targetArg : "none"));
+            feedback.send("action.test-unsupported", TextTags.of("entity", targetArg != null ? targetArg : "none"));
             return 0;
         }
         var lists = support.manager().actionCoordinator().actionsForEntity(type);
         String arch = com.aether.pets.app.appearance.EntityCapabilityTable.archetype(type).name();
-        support.manager().send(sender, silent, "action.list-header", TextTags.of("entity", type.name(), "archetype", arch));
+        feedback.send("action.list-header", TextTags.of("entity", type.name(), "archetype", arch));
         if (!silent) {
             actionRows(sender, "action.species", lists.speciesActions());
             actionRows(sender, "action.general", lists.generalActions());
         }
-        support.manager().send(sender, silent, "action.list-footer");
+        feedback.send("action.list-footer");
         return 1;
     }
 

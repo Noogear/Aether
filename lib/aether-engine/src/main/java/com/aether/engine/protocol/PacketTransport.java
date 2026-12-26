@@ -6,7 +6,6 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.CompiledPacketFrame;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.session.SessionRegistry;
-import io.netty.util.concurrent.FastThreadLocal;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -49,10 +48,8 @@ public final class PacketTransport {
         boolean inUse;
     }
 
-    private final FastThreadLocal<FrameFlushBuffer> shardFrame = new FastThreadLocal<>() {
-        @Override
-        protected FrameFlushBuffer initialValue() { return new FrameFlushBuffer(); }
-    };
+    private final FrameFlushBuffer[] shardFrames;
+    private final ConnectionScratch[] shardScratch;
     private final ThreadLocal<@Nullable ManualFrameState> manualFrame = new ThreadLocal<>();
     private final ThreadLocal<ConnectionScratch> connectionScratch = ThreadLocal.withInitial(ConnectionScratch::new);
     private final NativePacketAccess nativeAccess = new NativeAccessBridge();
@@ -61,6 +58,12 @@ public final class PacketTransport {
         this.loops = Objects.requireNonNull(loops, "loops");
         this.pipeline = Objects.requireNonNull(pipeline, "pipeline");
         this.sessions = pipeline.sessions();
+        this.shardFrames = new FrameFlushBuffer[loops.shardCount()];
+        this.shardScratch = new ConnectionScratch[loops.shardCount()];
+        for (int i = 0; i < shardFrames.length; i++) {
+            shardFrames[i] = new FrameFlushBuffer();
+            shardScratch[i] = new ConnectionScratch();
+        }
         this.loops.setFrameEndHook(this::flushCurrentShardFrame);
         this.sessions.bindCapability(NativePacketAccess.class, this.nativeAccess);
     }
@@ -69,17 +72,16 @@ public final class PacketTransport {
         return sessions;
     }
 
-    /** Flushes coalesced writes queued on the current owned engine shard thread. */
     @HotPath
-    public int flushCurrentShardFrame() {
-        FrameFlushBuffer buffer = shardFrame.getIfExists();
-        return buffer != null ? buffer.flushAll() : 0;
+    private void flushCurrentShardFrame() {
+        var shard = loops.currentShard();
+        if (shard != null) shardFrames[shard.index()].flushAll();
     }
 
     /** Executes {@code work} while coalescing all packet writes into 1 Netty flush per dirty viewer. */
     public int runInFrame(Runnable work) {
         Objects.requireNonNull(work, "work");
-        if (loops.isCurrentThreadOwned()) {
+        if (loops.currentShard() != null) {
             work.run();
             return 0;
         }
@@ -89,13 +91,17 @@ public final class PacketTransport {
             manualFrame.set(state);
         }
         state.depth++;
+        int flushed = 0;
         try {
             work.run();
         } finally {
             state.depth--;
-            if (state.depth == 0) manualFrame.remove();
+            if (state.depth == 0) {
+                manualFrame.remove();
+                flushed = state.buffer.flushAll();
+            }
         }
-        return state.depth == 0 ? state.buffer.flushAll() : 0;
+        return flushed;
     }
 
     /** Package-private test seam avoiding NMS {@code Connection.<clinit>} in headless unit tests. */
@@ -225,8 +231,13 @@ public final class PacketTransport {
         }
     }
 
+    private ConnectionScratch currentScratch() {
+        var shard = loops.currentShard();
+        return shard == null ? connectionScratch.get() : shardScratch[shard.index()];
+    }
+
     List<Connection> borrowConnectionScratch() {
-        ConnectionScratch scratch = connectionScratch.get();
+        ConnectionScratch scratch = currentScratch();
         if (!scratch.inUse) {
             scratch.inUse = true;
             scratch.list.clear();
@@ -236,7 +247,7 @@ public final class PacketTransport {
     }
 
     void releaseConnectionScratch(List<Connection> borrowed) {
-        ConnectionScratch scratch = connectionScratch.get();
+        ConnectionScratch scratch = currentScratch();
         if (borrowed == scratch.list) {
             boolean oversized = scratch.list.size() > MAX_RETAINED_SCRATCH_CAPACITY;
             scratch.list.clear();
@@ -252,7 +263,8 @@ public final class PacketTransport {
     }
 
     private @Nullable FrameFlushBuffer activeFrame() {
-        if (loops.isCurrentThreadOwned()) return shardFrame.get();
+        var shard = loops.currentShard();
+        if (shard != null) return shardFrames[shard.index()];
         ManualFrameState state = manualFrame.get();
         return (state != null && state.depth > 0) ? state.buffer : null;
     }
@@ -274,7 +286,7 @@ public final class PacketTransport {
         @Override public List<Connection> borrowConnectionScratch() { return PacketTransport.this.borrowConnectionScratch(); }
         @Override public void releaseConnectionScratch(List<Connection> s) { PacketTransport.this.releaseConnectionScratch(s); }
         @Override public void executeOnShard(long key, Runnable task) { loops.executeFor(key, task); }
-        @Override public boolean isOnEngineShard() { return loops.isCurrentThreadOwned(); }
+        @Override public boolean isOnEngineShard() { return loops.currentShard() != null; }
         @Override public @Nullable Connection resolveConnection(Player p) { return PacketTransport.this.resolveConnection(p); }
         @Override public boolean isPlayReady(@Nullable Connection c) { return PreEncodedPacket.isPlayReady(c); }
     }

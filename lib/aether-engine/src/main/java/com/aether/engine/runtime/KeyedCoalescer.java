@@ -9,9 +9,11 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Supplier;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * First-class keyed coalescer / debouncer merging rapid burst updates per key into a single
@@ -44,6 +46,93 @@ public final class KeyedCoalescer<K> implements AutoCloseable {
         }
     }
 
+    /** Shares one in-flight read. A worker may claim a queued read without waiting for another I/O permit. */
+    public static final class Loads<K, V> {
+        private final ConcurrentHashMap<K, Read> pending = new ConcurrentHashMap<>();
+        private final Executor executor;
+
+        public Loads(Executor executor) { this.executor = Objects.requireNonNull(executor); }
+
+        public CompletableFuture<V> async(K key, Supplier<V> work) {
+            Read candidate = new Read(key, work);
+            Read current = pending.putIfAbsent(key, candidate);
+            if (current != null) return current.result.copy();
+            try {
+                executor.execute(candidate);
+            } catch (RuntimeException | Error failure) {
+                if (candidate.claimed.compareAndSet(false, true)) candidate.fail(failure);
+                if (failure instanceof Error fatal) throw fatal;
+            }
+            return candidate.result.copy();
+        }
+
+        /** For callers already on the backing I/O lane only. */
+        public V claim(K key, Supplier<V> work) {
+            Read read = pending.computeIfAbsent(key, k -> new Read(k, work));
+            read.run();
+            return read.result.join();
+        }
+
+        public void clear() { pending.clear(); }
+
+        private final class Read implements Runnable {
+            final K key;
+            final Supplier<V> work;
+            final AtomicBoolean claimed = new AtomicBoolean();
+            final CompletableFuture<V> result = new CompletableFuture<>();
+
+            Read(K key, Supplier<V> work) {
+                this.key = key;
+                this.work = work;
+            }
+
+            @Override public void run() {
+                if (!claimed.compareAndSet(false, true)) return;
+                try {
+                    V value = work.get();
+                    pending.remove(key, this);
+                    result.complete(value);
+                } catch (Throwable failure) {
+                    fail(failure);
+                    if (failure instanceof Error fatal) throw fatal;
+                }
+            }
+
+            void fail(Throwable failure) {
+                pending.remove(key, this);
+                result.completeExceptionally(failure);
+            }
+        }
+    }
+
+    /** Starts asynchronous operations in arrival order per key, including across failures and caller cancellation. */
+    public static final class Ordered<K> {
+        private final java.util.Map<K, CompletableFuture<Void>> tails = new java.util.HashMap<>();
+
+        public <T> CompletableFuture<T> submit(K key, Supplier<CompletableFuture<T>> operation) {
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(operation, "operation");
+            var admitted = new CompletableFuture<Void>();
+            CompletableFuture<T> result;
+            CompletableFuture<Void> tail;
+            synchronized (tails) {
+                var previous = tails.get(key);
+                var ready = previous == null ? admitted : CompletableFuture.allOf(previous, admitted);
+                result = ready.thenCompose(ignored -> operation.get());
+                tail = result.handle((v, failure) -> null);
+                tails.put(key, tail);
+            }
+            tail.thenRun(() -> {
+                synchronized (tails) {
+                    tails.remove(key, tail);
+                }
+            });
+            // Start outside the lock. One completion chain can drain a long backlog without recursion.
+            admitted.complete(null);
+            return result.copy();
+        }
+    }
+
     /** Scheduling strategy determining whether bursts coalesce on leading or trailing edges. */
     public enum Mode {
         /** Fires once after {@code delayMs} from the first submission in a burst (keeps latest action). */
@@ -60,12 +149,10 @@ public final class KeyedCoalescer<K> implements AutoCloseable {
 
     private static final class PendingSlot {
         volatile Runnable action;
-        volatile long generation;
         final AtomicReference<ResourceScope.@Nullable Registration> handle = new AtomicReference<>();
 
-        PendingSlot(Runnable action, long generation) {
+        PendingSlot(Runnable action) {
             this.action = action;
-            this.generation = generation;
         }
     }
 
@@ -87,27 +174,27 @@ public final class KeyedCoalescer<K> implements AutoCloseable {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(action, "action");
         if (closed) return;
-        PendingSlot[] toSchedule = new PendingSlot[1];
-        long[] expectedGen = new long[1];
-        pending.compute(key, (ignored, existing) -> {
+        PendingSlot slot = new PendingSlot(action);
+        PendingSlot current = pending.compute(key, (ignored, existing) -> {
             if (closed) return null;
-            if (existing == null) {
-                PendingSlot created = new PendingSlot(action, 1L);
-                toSchedule[0] = created;
-                expectedGen[0] = 1L;
-                return created;
-            }
-            existing.action = action;
+            if (existing == null) return slot;
             if (mode == Mode.DEBOUNCE_TRAILING) {
                 cancelHandle(existing);
-                existing.generation++;
-                toSchedule[0] = existing;
-                expectedGen[0] = existing.generation;
+                return slot;
             }
+            existing.action = action;
             return existing;
         });
-        if (toSchedule[0] != null) {
-            scheduleSlot(key, toSchedule[0], expectedGen[0]);
+        if (current != slot) return;
+        try {
+            var reg = delayScheduler.scheduleDelayed(delayMs, () -> {
+                if (pending.remove(key, slot) && !closed) slot.action.run();
+            });
+            slot.handle.set(reg);
+            if (closed || pending.get(key) != slot) cancelHandle(slot);
+        } catch (RuntimeException | Error failure) {
+            pending.remove(key, slot);
+            throw failure;
         }
     }
 
@@ -146,30 +233,6 @@ public final class KeyedCoalescer<K> implements AutoCloseable {
             cancelHandle(slot);
         }
         pending.clear();
-    }
-
-    private void scheduleSlot(K key, PendingSlot slot, long expectedGen) {
-        ResourceScope.Registration reg = delayScheduler.scheduleDelayed(delayMs, () -> fireSlot(key, slot, expectedGen));
-        ResourceScope.Registration prev = slot.handle.getAndSet(reg);
-        if (prev != null) prev.close();
-        if ((closed || slot.generation != expectedGen || pending.get(key) != slot)
-                && slot.handle.compareAndSet(reg, null)) {
-            reg.close();
-        }
-    }
-
-    private void fireSlot(K key, PendingSlot slot, long expectedGen) {
-        Runnable[] actionToRun = new Runnable[1];
-        pending.computeIfPresent(key, (ignored, current) -> {
-            if (current != slot || current.generation != expectedGen || closed) {
-                return current;
-            }
-            actionToRun[0] = current.action;
-            return null;
-        });
-        if (actionToRun[0] != null) {
-            actionToRun[0].run();
-        }
     }
 
     private static void cancelHandle(PendingSlot slot) {

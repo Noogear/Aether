@@ -2,6 +2,7 @@ package com.aether.engine.skin;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.engine.runtime.KeyedCoalescer;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -19,7 +20,6 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -38,13 +38,12 @@ final class SkinCacheStore {
 
     record Entry(@Nullable ResolvedSkin skin, long ttlNanos) {}
 
-    private final BackgroundIoExecutor networkIo;
     private final BooleanSupplier closed;
     private final Cache<String, Entry> cache;
-    private final ConcurrentHashMap<String, CompletableFuture<Optional<ResolvedSkin>>> inFlight = new ConcurrentHashMap<>();
+    private final KeyedCoalescer.Loads<String, Optional<ResolvedSkin>> inFlight;
 
     SkinCacheStore(BackgroundIoExecutor networkIo, BooleanSupplier closed) {
-        this.networkIo = networkIo;
+        inFlight = new KeyedCoalescer.Loads<>(networkIo);
         this.closed = closed;
         this.cache = Caffeine.newBuilder().maximumSize(SkinService.DEFAULT_MAX_ENTRIES).expireAfter(new Expiry<String, Entry>() {
             @Override public long expireAfterCreate(String k, Entry v, long now) { return v.ttlNanos(); }
@@ -67,29 +66,8 @@ final class SkinCacheStore {
     }
 
     CompletableFuture<Optional<ResolvedSkin>> singleFlight(String key, Supplier<Optional<ResolvedSkin>> work) {
-        if (closed.getAsBoolean() || networkIo.isShutdown()) {
-            return CompletableFuture.completedFuture(Optional.empty());
-        }
-        CompletableFuture<Optional<ResolvedSkin>> existing = inFlight.get(key);
-        if (existing != null) return existing;
-        CompletableFuture<Optional<ResolvedSkin>> promise = new CompletableFuture<>();
-        CompletableFuture<Optional<ResolvedSkin>> raced = inFlight.putIfAbsent(key, promise);
-        if (raced != null) return raced;
-        networkIo.execute(() -> runSingleFlight(key, promise, work));
-        return promise;
-    }
-
-    private void runSingleFlight(
-            String key, CompletableFuture<Optional<ResolvedSkin>> promise, Supplier<Optional<ResolvedSkin>> work
-    ) {
-        try {
-            promise.complete(work.get());
-        } catch (Throwable ex) {
-            promise.completeExceptionally(ex);
-            if (ex instanceof Error err) throw err;
-        } finally {
-            inFlight.remove(key, promise);
-        }
+        if (closed.getAsBoolean()) return CompletableFuture.completedFuture(Optional.empty());
+        return inFlight.async(key, work);
     }
 
     /** In-memory lookup into Paper 26.3's server-wide {@link PaperFilledProfileCache}. */

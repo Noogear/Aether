@@ -22,7 +22,6 @@ import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -80,13 +79,14 @@ public final class DecorPlugin extends AetherPlugin {
         scope.own(sky.registerReloadable(configHandle));
         sceneManager.installSessions(scope);
         registerListener(sceneManager);
-        scope.own(get(PlayerSpatialService.class).addListener(sceneManager));
+        var spatial = get(PlayerSpatialService.class);
+        scope.own(spatial.onPositionChanged(sceneManager::onPositionChanged));
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", handle -> attachDatabase(ctx, handle)));
         scope.own(sky.commands().player("decor", this::command));
         scope.own(sky.views().extension(this, "sky_decor:edit", Material.ARMOR_STAND, "addons.decor", "decor"));
         sky.views().register(this, scope, "ornament");
         scope.own(sky.views().submission("apply_decor", this::apply));
-        scope.own(sky.onReady(() -> Bukkit.getOnlinePlayers().forEach(sceneManager::ensureIsland)));
+        scope.own(sky.onReady(() -> sceneManager.attachOnline(spatial)));
         scope.own(scheduler().runAsyncRepeating(60_000L, 60_000L, sceneManager::sweepIdle));
         scope.onClose(sceneManager::shutdown);
     }

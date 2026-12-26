@@ -188,4 +188,34 @@ final class SkinServiceTest {
             default -> null;
         });
     }
+
+    @Test
+    void cancelledCallerCannotStrandFlightAndRejectedSubmissionCompletes() throws Exception {
+        var io = new BackgroundIoExecutor("skin-rejection", 1);
+        var cache = new SkinCacheStore(io, () -> false);
+        var gate = new CountDownLatch(1);
+        try (io) {
+            var a = cache.singleFlight("x", () -> {
+                awaitGate(gate);
+                return Optional.of(new ResolvedSkin("one", "s"));
+            });
+            var b = cache.singleFlight("x", Optional::empty);
+            a.cancel(false);
+            gate.countDown();
+            assertTrue(b.get(5, TimeUnit.SECONDS).isPresent());
+        } finally {
+            gate.countDown();
+        }
+        assertTrue(cache.singleFlight("x", Optional::empty).isCompletedExceptionally());
+        assertTrue(cache.singleFlight("y", Optional::empty).isCompletedExceptionally());
+    }
+
+    private static void awaitGate(CountDownLatch gate) {
+        try {
+            assertTrue(gate.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
 }
