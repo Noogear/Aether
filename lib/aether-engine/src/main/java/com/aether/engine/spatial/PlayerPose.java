@@ -31,10 +31,11 @@ public final class PlayerPose {
     private byte inputFlags;
     private long jumpSeq;
     private long poseSeq;
+    private double eyeHeight = Double.NaN;
 
     void assign(
             UUID playerId, UUID worldId, double x, double y, double z,
-            float yaw, float pitch, boolean onGround, byte inputFlags, long jumpSeq, long poseSeq
+            float yaw, float pitch, boolean onGround, byte inputFlags, long jumpSeq, long poseSeq, double eyeHeight
     ) {
         this.playerId = playerId;
         this.worldId = worldId;
@@ -47,6 +48,7 @@ public final class PlayerPose {
         this.inputFlags = inputFlags;
         this.jumpSeq = jumpSeq;
         this.poseSeq = poseSeq;
+        this.eyeHeight = eyeHeight;
     }
 
     public @Nullable UUID playerId() { return playerId; }
@@ -61,6 +63,8 @@ public final class PlayerPose {
     /** Monotonic counter incremented strictly on client jump-key rising edges (safe for multiple independent consumers). */
     public long jumpSeq() { return jumpSeq; }
     public long poseSeq() { return poseSeq; }
+    /** Last authoritative sample, or NaN when unavailable. Independent of the packet sequence. */
+    public double eyeHeight() { return eyeHeight; }
     public boolean forward() { return (inputFlags & INPUT_FORWARD) != 0; }
     public boolean backward() { return (inputFlags & INPUT_BACKWARD) != 0; }
     public boolean left() { return (inputFlags & INPUT_LEFT) != 0; }

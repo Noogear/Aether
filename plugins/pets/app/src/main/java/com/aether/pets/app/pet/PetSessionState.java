@@ -6,6 +6,8 @@ import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.common.CooldownStore;
 import org.bukkit.GameMode;
+import org.bukkit.event.player.PlayerRespawnEvent.RespawnReason;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -21,12 +23,24 @@ final class PetSessionState {
     final UUID playerId;
     final AtomicReference<@Nullable ActivePetImpl> activePet = new AtomicReference<>();
     final AtomicReference<@Nullable GameMode> gameMode = new AtomicReference<>();
-    final Refresh respawning = new Refresh();
+    final AtomicReference<@Nullable RespawnReason> respawn = new AtomicReference<>();
     final Refresh checkingPermissions = new Refresh();
     volatile boolean showOthers;
 
     PetSessionState(UUID playerId) {
         this.playerId = playerId;
+    }
+
+    // Only the End return can finish on a world switch without a subsequent post-respawn event.
+    @Nullable RespawnReason onWorldSwitch() {
+        return respawn.getAndUpdate(reason -> reason == RespawnReason.END_PORTAL ? null : reason);
+    }
+
+    void onTeleport(PlayerTeleportEvent event) {
+        if (respawn.get() != RespawnReason.END_PORTAL) return;
+        if (event.isCancelled() || event.getFrom().getWorld() == event.getTo().getWorld()) {
+            respawn.compareAndSet(RespawnReason.END_PORTAL, null);
+        }
     }
 
     static @Nullable PetSessionState findState(SessionRegistry sessions, SessionKey<PetSessionState> key, UUID ownerUuid) {
@@ -59,7 +73,7 @@ final class PetSessionState {
     }
 
     static @Nullable ActivePetImpl detachState(PetSessionState state, CooldownStore cooldowns) {
-        state.respawning.cancel();
+        state.respawn.set(null);
         state.checkingPermissions.cancel();
         state.showOthers = false;
         state.gameMode.set(null);

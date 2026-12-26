@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import static com.aether.engine.internal.EngineInternals.toNmsPose;
 import static com.aether.engine.scene.NativeEntityAccessors.*;
 import static com.aether.engine.scene.SceneMetadataCodec.ID_CUSTOM_NAME;
 import static com.aether.engine.scene.SceneMetadataCodec.ID_CUSTOM_NAME_VISIBLE;

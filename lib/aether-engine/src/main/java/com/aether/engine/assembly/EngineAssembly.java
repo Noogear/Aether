@@ -57,6 +57,7 @@ public final class EngineAssembly {
         PacketTransport transport = new PacketTransport(loops, pipeline);
         ctx.register(PacketTransport.class, transport);
         PlayerSpatialService spatial = ctx.scope().own(new PlayerSpatialService(pipeline));
+        spatial.registerEvents(hostPlugin, scheduler);
         ctx.register(PlayerSpatialService.class, spatial);
         SceneEngine scenes = installSceneAndWorld(hostPlugin, ctx, loops, scheduler, io, pipeline, transport, spatial);
         AetherWorldManager worlds = ctx.get(AetherWorldManager.class);

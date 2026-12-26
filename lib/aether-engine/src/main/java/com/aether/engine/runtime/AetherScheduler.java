@@ -61,7 +61,7 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
 
     @HotPath
     public boolean isOnEntityThread(Entity entity) {
-        return Bukkit.isOwnedByCurrentRegion(entity);
+        return owner.getServer().isOwnedByCurrentRegion(entity);
     }
 
     /** Runs inline if already on the owning chunk's region thread; otherwise dispatches to RegionScheduler. */

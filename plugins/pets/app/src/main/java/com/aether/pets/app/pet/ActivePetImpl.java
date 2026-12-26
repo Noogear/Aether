@@ -66,6 +66,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     private volatile int currentActionPriority;
     private PetEquipmentController.ResolvedEquipment currentEquipment;
     private volatile boolean gliding, swimming, sleeping, riding;
+    private ResourceScope.@Nullable Registration lifetime;
     private ResourceScope.@Nullable Registration tickRegistration;
     private ResourceScope.@Nullable Registration nametagRegistration;
     private ActionHost.@Nullable ActionVisualState activeVisual;
@@ -99,20 +100,25 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
 
     boolean bindTick(java.util.function.Predicate<Player> filter, PetVisibilityPolicy policy, PetSessionState state) {
         var loop = deps.loops().shardFor(ownerUuid());
+        Runnable detach = () -> {
+            state.activePet.compareAndSet(this, null);
+            close();
+        };
         return loop.tryStart(() -> {
             if (!active.get()) return;
+            lifetime = loop.onStop(detach);
             if (policy.isCombatHidden(ownerUuid())) combatHidden.set(true);
-            tickRegistration = loop.registerTick(1, () -> onShardTick(policy));
+            tickRegistration = loop.registerTick(1, () -> {
+                if (isActive()) onShardTick(policy);
+                else detach.run();
+            });
             if (nametagSample != null) {
                 nametagRegistration = loop.registerTick(20, () -> {
-                    if (ctx.nametag().isVisible() && readOwnerPose()) refreshNametag();
+                    if (isActive() && ctx.nametag().isVisible() && readOwnerPose()) refreshNametag();
                 });
             }
             ctx.scene().setVisibilityFilter(filter);
-        }, () -> {
-            state.activePet.compareAndSet(this, null);
-            close();
-        });
+        }, detach);
     }
 
     void seedOwnerFlags(boolean isGliding, boolean isSwimming, boolean isSleeping, boolean isRiding) {
@@ -273,10 +279,12 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     @Override
     public void close() {
         if (!active.compareAndSet(true, false)) return;
+        ctx.owner().pose().close();
         deps.loops().shardFor(ownerUuid()).dispose(this::dispose);
     }
 
     private void dispose() {
+        if (lifetime != null) lifetime.close();
         if (tickRegistration != null) tickRegistration.close();
         if (nametagRegistration != null) nametagRegistration.close();
         try {
@@ -305,7 +313,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
     }
 
     private boolean readOwnerPose() {
-        return active.get() && ctx.scene().isAlive() && deps.spatial().readPose(ownerUuid(), poseScratch)
+        return ctx.owner().pose().readPose(poseScratch)
                 && ctx.scene().world().getUID().equals(poseScratch.worldId());
     }
 
@@ -392,10 +400,6 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         if (Bukkit.getServer() != null && PetEvents.ActionEnd.getHandlerList().getRegisteredListeners().length > 0) {
             new PetEvents.ActionEnd(this, actionId, reason).callEvent();
         }
-    }
-
-    void updateEyeHeight(Player owner) {
-        motion.requestEyeHeight(owner, this);
     }
 
     void hideForCombat() {

@@ -8,6 +8,7 @@ import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Particle;
 import org.bukkit.craftbukkit.CraftParticle;
@@ -29,6 +30,30 @@ public final class EngineInternals {
             new AtomicReferenceArray<>(Particle.values().length);
 
     private EngineInternals() {}
+
+    /** Maps the target Paper pose, including SNEAKING, to its native counterpart. */
+    public static Pose toNmsPose(org.bukkit.entity.Pose pose) {
+        return switch (pose) {
+            case STANDING -> Pose.STANDING;
+            case FALL_FLYING -> Pose.FALL_FLYING;
+            case SLEEPING -> Pose.SLEEPING;
+            case SWIMMING -> Pose.SWIMMING;
+            case SPIN_ATTACK -> Pose.SPIN_ATTACK;
+            case SNEAKING -> Pose.CROUCHING;
+            case LONG_JUMPING -> Pose.LONG_JUMPING;
+            case DYING -> Pose.DYING;
+            case CROAKING -> Pose.CROAKING;
+            case USING_TONGUE -> Pose.USING_TONGUE;
+            case SITTING -> Pose.SITTING;
+            case ROARING -> Pose.ROARING;
+            case SNIFFING -> Pose.SNIFFING;
+            case EMERGING -> Pose.EMERGING;
+            case DIGGING -> Pose.DIGGING;
+            case SLIDING -> Pose.SLIDING;
+            case SHOOTING -> Pose.SHOOTING;
+            case INHALING -> Pose.INHALING;
+        };
+    }
 
     /** Shared ordinal-indexed Bukkit-to-NMS {@link EntityType} resolver. */
     public static @Nullable EntityType<?> nmsEntityType(org.bukkit.entity.EntityType bukkitType) {

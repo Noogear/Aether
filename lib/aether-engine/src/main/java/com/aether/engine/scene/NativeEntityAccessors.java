@@ -28,7 +28,6 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.HumanoidArm;
-import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.decoration.ArmorStand;
@@ -81,29 +80,6 @@ abstract class NativeEntityAccessors extends Mannequin {
     private NativeEntityAccessors(Level level) {
         super(EntityTypes.MANNEQUIN, level);
         throw new UnsupportedOperationException("Static accessor bridge cannot be instantiated");
-    }
-
-    static Pose toNmsPose(org.bukkit.entity.Pose pose) {
-        return switch (pose) {
-            case STANDING -> Pose.STANDING;
-            case FALL_FLYING -> Pose.FALL_FLYING;
-            case SLEEPING -> Pose.SLEEPING;
-            case SWIMMING -> Pose.SWIMMING;
-            case SPIN_ATTACK -> Pose.SPIN_ATTACK;
-            case SNEAKING -> Pose.CROUCHING;
-            case LONG_JUMPING -> Pose.LONG_JUMPING;
-            case DYING -> Pose.DYING;
-            case CROAKING -> Pose.CROAKING;
-            case USING_TONGUE -> Pose.USING_TONGUE;
-            case SITTING -> Pose.SITTING;
-            case ROARING -> Pose.ROARING;
-            case SNIFFING -> Pose.SNIFFING;
-            case EMERGING -> Pose.EMERGING;
-            case DIGGING -> Pose.DIGGING;
-            case SLIDING -> Pose.SLIDING;
-            case SHOOTING -> Pose.SHOOTING;
-            case INHALING -> Pose.INHALING;
-        };
     }
 
     static Rotations toNmsRotations(Vector3fc vec) {

@@ -50,7 +50,7 @@ final class NativeEntityModifiers {
         Objects.requireNonNull(pose, "pose");
         return entity -> {
             if (entity instanceof CraftEntity craft) {
-                craft.getHandle().setPose(NativeEntityAccessors.toNmsPose(pose));
+                craft.getHandle().setPose(EngineInternals.toNmsPose(pose));
             }
         };
     }

@@ -3,7 +3,6 @@ package com.aether.pets.app.pet;
 import com.aether.core.loop.ShardedEventLoop;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.math.FastTrig;
-import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.scene.SceneInterpolation;
 import com.aether.engine.spatial.FlightSpace;
 import com.aether.engine.spatial.PlayerPose;
@@ -13,7 +12,6 @@ import com.aether.pets.api.PetMode;
 import com.aether.pets.app.action.ActionStateMachine;
 import com.aether.pets.app.config.PetsRuntimeConfig;
 import com.aether.pets.app.navigation.PetNavigator;
-import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -43,7 +41,6 @@ final class PetMotion {
     private static final long SAMPLE_TIMEOUT_TICKS = 40L;
     private long sampleRequestedTick;
     private boolean sampling;
-    private final Refresh readingSize = new Refresh();
     private final int phaseSeed;
     private final int idleInterval;
     private final double heightOffset;
@@ -51,7 +48,6 @@ final class PetMotion {
     private final double width, height;
     private final PetSceneFactory.RuntimeDeps deps;
     private long lastForceSyncTick;
-    private volatile double eyeHeight;
     private boolean headMounted;
     volatile double lastSentX, lastSentY, lastSentZ;
     volatile float lastSentBodyYaw, lastSentPitch, lastSentHeadYaw;
@@ -63,7 +59,6 @@ final class PetMotion {
         this.ctx = ctx;
         this.idleInterval = idleInterval;
         worldId = ctx.scene().world().getUID();
-        this.eyeHeight = ctx.owner().eyeHeight();
         this.deps = deps;
         this.navigator = navigator;
         this.headMounted = initialMode == PetMode.HEAD_MOUNT;
@@ -109,7 +104,7 @@ final class PetMotion {
 
     private void tickHeadMount(PlayerPose pose) {
         double tx = pose.x();
-        double ty = pose.y() + eyeHeight + heightOffset;
+        double ty = pose.y() + pose.eyeHeight() + heightOffset;
         double tz = pose.z();
         float baseYaw = SceneInterpolation.normalizeAngle(pose.yaw());
         float basePitch = pose.pitch();
@@ -146,7 +141,7 @@ final class PetMotion {
             navigator.stepFrozen(worldOffX, worldOffY, worldOffZ, navOut);
         } else {
             if (!navigator.step(tick, phaseSeed, fullRate ? 1 : idleInterval,
-                    pose.x(), pose.y() + eyeHeight + heightOffset, pose.z(), pose.yaw(),
+                    pose.x(), pose.y() + pose.eyeHeight() + heightOffset, pose.z(), pose.yaw(),
                     actionFrame.suppressBobbing, worldOffX, worldOffY, worldOffZ, navOut)) {
                 maybeSettleFarTail();
                 return;
@@ -240,12 +235,6 @@ final class PetMotion {
         return firstMove || Math.abs(SceneInterpolation.angleDelta(lastSentBodyYaw, tb)) >= eps
                 || Math.abs(SceneInterpolation.angleDelta(lastSentHeadYaw, th)) >= eps
                 || Math.abs(tp - lastSentPitch) >= eps;
-    }
-
-    void requestEyeHeight(Player player, ActivePetImpl pet) {
-        readingSize.submit((run, retired) -> deps.scheduler().deferOnEntity(player, run, retired), () -> {
-            if (pet.isActive()) eyeHeight = player.getEyeHeight();
-        });
     }
 
     ActivePet.State snapshot(ActivePet pet, org.bukkit.entity.@Nullable Pose pose, java.util.Set<EquipmentSlot> equipped) {

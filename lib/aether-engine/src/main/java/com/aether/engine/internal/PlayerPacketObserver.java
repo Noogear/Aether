@@ -54,5 +54,6 @@ public interface PlayerPacketObserver {
      */
     default void onPlayerInput(UUID playerId, @Nullable Connection conn, byte inputFlags, boolean jumpEdge) {}
 
-    default void onScaleChanged(Player player) {}
+    /** Unmodified scale from a self attribute packet, or NaN if modifiers require an entity read. */
+    default void onScaleChanged(Player player, float unmodifiedScale) {}
 }

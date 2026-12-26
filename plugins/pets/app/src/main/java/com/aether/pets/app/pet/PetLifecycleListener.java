@@ -6,6 +6,7 @@ import com.aether.pets.api.PetEvents;
 import com.aether.pets.api.PetUserData;
 import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
+import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -25,9 +26,12 @@ import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerRespawnEvent.RespawnReason;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -43,9 +47,14 @@ final class PetLifecycleListener implements Listener {
     }
 
     void handleWorldChange(Player p) {
+        var state = manager.findSessionState(p);
+        if (state == null) return;
         manager.previewController().clearPreview(p.getUniqueId());
-        PetSessionState st = manager.findSessionState(p.getUniqueId());
-        if (st != null && st.respawning.pending()) return;
+        var reason = state.onWorldSwitch();
+        if (reason != null) {
+            if (reason == RespawnReason.END_PORTAL) restoreAfterRespawn(p);
+            return;
+        }
         PetUserData data = manager.userStore().getOnline(p.getUniqueId());
         if (data != null) {
             manager.spawnForPlayerIfAllowed(p, data);
@@ -61,16 +70,25 @@ final class PetLifecycleListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onRespawn(PlayerRespawnEvent event) {
-        Player p = event.getPlayer();
-        UUID id = p.getUniqueId();
-        PetSessionState st = manager.sessionState(id);
-        if (st == null) return;
-        st.respawning.submit((run, retired) -> manager.plugin().scheduler().deferOnEntity(p, run, retired), () -> {
-            if (!manager.closed()) restoreAfterRespawn(p);
-        });
+        var state = manager.findSessionState(event.getPlayer());
+        if (state != null) state.respawn.set(event.getRespawnReason());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPostRespawn(PlayerPostRespawnEvent event) {
+        var player = event.getPlayer();
+        var state = manager.findSessionState(player);
+        if (state != null && state.respawn.compareAndSet(event.getRespawnReason(), null)) restoreAfterRespawn(player);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onTeleport(PlayerTeleportEvent event) {
+        var state = manager.findSessionState(event.getPlayer());
+        if (state != null) state.onTeleport(event);
     }
 
     private void restoreAfterRespawn(Player p) {
+        if (manager.closed() || !p.isOnline()) return;
         PetUserData data = manager.userStore().getOnline(p.getUniqueId());
         if (data == null || !data.enabled()) {
             return;
@@ -81,7 +99,7 @@ final class PetLifecycleListener implements Listener {
             return;
         }
         String picked = PetSceneFactory.pickRandomPetId(unlocked, data.selectedPetId());
-        manager.switchPet(p, picked);
+        summon(p, data, picked, true);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -97,16 +115,6 @@ final class PetLifecycleListener implements Listener {
             boolean swim = event.isSwimming();
             manager.withLive(p.getUniqueId(), pet -> pet.updateOwnerStateFlags(swim, p.isSleeping(), p.isInsideVehicle()));
         }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void poseChanged(org.bukkit.event.entity.EntityPoseChangeEvent event) {
-        if (event.getEntity() instanceof Player player) dimensionsChanged(player);
-    }
-
-    void dimensionsChanged(Player player) {
-        var pet = manager.livePet(player.getUniqueId());
-        if (pet != null) pet.updateEyeHeight(player);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -190,20 +198,21 @@ final class PetLifecycleListener implements Listener {
 
     boolean summon(Player player, PetUserData data, @Nullable String id, boolean automatic) {
         UUID uid = player.getUniqueId();
-        var target = manager.catalog().find(id == null ? data.selectedPetId() : id);
+        var target = manager.catalog().find(Objects.requireNonNullElse(id, data.selectedPetId()));
         if (target == null || automatic && !data.enabled() || !allowed(player, target.definition())) {
             if (automatic) manager.despawnPet(uid);
             return false;
         }
         var current = manager.livePet(uid);
         if (!authorize(player, data, current, target, id != null)) return false;
-        PetUserData next = automatic ? data : data.withSelectedPet(target.definition().id());
+        boolean select = !automatic || id != null;
+        PetUserData next = select ? data.withSelectedPet(target.definition().id()) : data;
         var pet = manager.spawnPetNow(player, target, next);
         if (pet == null) return false;
         if (PetEvents.Spawn.getHandlerList().getRegisteredListeners().length > 0) {
             new PetEvents.Spawn(player, pet).callEvent();
         }
-        if (!automatic) manager.publishRefresh(uid);
+        if (select) manager.publishRefresh(uid);
         return true;
     }
 

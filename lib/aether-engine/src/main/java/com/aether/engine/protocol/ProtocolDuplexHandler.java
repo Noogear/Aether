@@ -344,7 +344,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         if (player == null || player.getEntityId() != packet.getEntityId()) return;
         for (var update : packet.getValues()) {
             if (update.attribute().equals(Attributes.SCALE)) {
-                obs.onScaleChanged(player);
+                obs.onScaleChanged(player, update.modifiers().isEmpty() ? (float) update.base() : Float.NaN);
                 return;
             }
         }

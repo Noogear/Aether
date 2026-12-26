@@ -30,6 +30,10 @@ import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundStartConfigurationPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
@@ -389,6 +393,11 @@ final class AetherEngineVerificationTest {
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             ingress.sessions().requireCapability(SessionInternalAccess.class).setPacketObserver(new PlayerPacketObserver() {
                 @Override
+                public void onScaleChanged(Player player, float unmodifiedScale) {
+                    events.add("scale:" + unmodifiedScale);
+                }
+
+                @Override
                 public void onPlayerWorldReset(UUID pid, @Nullable Player p, @Nullable Connection c, UUID wid) {
                     events.add("reset:" + wid);
                 }
@@ -422,8 +431,13 @@ final class AetherEngineVerificationTest {
                     // swallow inbound movement packets after observation
                 }
             });
+            Player viewer = (Player) java.lang.reflect.Proxy.newProxyInstance(Player.class.getClassLoader(),
+                    new Class<?>[]{Player.class}, (p, method, args) -> {
+                        assertEquals("getEntityId", method.getName());
+                        return 91;
+                    });
             channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "aether_protocol_ingress",
-                    ingress.createDuplexHandler(playerId, null, worldId));
+                    ingress.createDuplexHandler(playerId, viewer, worldId));
 
             // 1. Rotation-only packet must emit 0 position events
             channel.writeInbound(new ServerboundMovePlayerPacket.Rot(45.0F, 10.0F, true, false));
@@ -447,6 +461,7 @@ final class AetherEngineVerificationTest {
             assertEquals("pos:25,66,10", events.get(events.size() - 2));
             assertEquals("chunk-:2,-3", events.getLast());
 
+            verifyScalePackets(channel, events);
             ingress.sessions().addListener(new com.aether.engine.session.SessionListener() {
                 @Override public void onQuit(com.aether.engine.session.AetherSession session) {
                     events.add("disconnect:" + session.playerId());
@@ -473,6 +488,23 @@ final class AetherEngineVerificationTest {
             channel.finishAndReleaseAll();
             assertEquals(List.of("disconnect:" + playerId), events);
         }
+    }
+
+    private static void verifyScalePackets(EmbeddedChannel channel, List<String> events) {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        var scale = new AttributeInstance(Attributes.SCALE, ignored -> {});
+        scale.setBaseValue(1.75);
+        var health = new AttributeInstance(Attributes.MAX_HEALTH, ignored -> {});
+        events.clear();
+        channel.writeOutbound(new ClientboundUpdateAttributesPacket(92, List.of(scale)));
+        channel.writeOutbound(new ClientboundUpdateAttributesPacket(91, List.of(health)));
+        assertTrue(events.isEmpty());
+        channel.writeOutbound(new ClientboundUpdateAttributesPacket(91, List.of(health, scale)));
+        scale.addTransientModifier(new AttributeModifier(net.minecraft.resources.Identifier.parse("test:enlarge"),
+                0.5, AttributeModifier.Operation.ADD_VALUE));
+        channel.writeOutbound(new ClientboundUpdateAttributesPacket(91, List.of(scale)));
+        assertEquals(List.of("scale:1.75", "scale:NaN"), events);
     }
 
     private static int countBundleEntries(ClientboundBundlePacket bundle) {

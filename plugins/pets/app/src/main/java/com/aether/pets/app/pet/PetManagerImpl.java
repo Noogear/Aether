@@ -130,7 +130,6 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         }));
         subscriptions.own(gameplay.visibility().onVisibilityChanged(this::refreshActiveVisibility));
         subscriptions.own(engine.skins().addChangeListener(this::onSkinChanged));
-        subscriptions.own(engine.spatial().onScaleChanged(listener::dimensionsChanged));
         subscriptions.own(engine.items().onContentChange(listener::itemsChanged));
         subscriptions.own(gameplay.permissions().onUserChanged(listener::permissionsChanged));
         owner.getServer().getPluginManager().registerEvents(listener, owner);
@@ -319,11 +318,14 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     @Override
     public void despawnPet(UUID ownerUuid) {
-        PetSessionState st = findSessionState(ownerUuid);
-        ActivePetImpl removed = st != null ? st.activePet.getAndSet(null) : null;
-        if (removed == null) return;
-        removed.close();
-        if (!closed && Bukkit.getServer() != null) listener.notifyDespawn(removed);
+        var state = findSessionState(ownerUuid);
+        if (state != null) despawn(state.activePet.getAndSet(null));
+    }
+
+    private void despawn(@Nullable ActivePetImpl pet) {
+        if (pet == null) return;
+        pet.close();
+        if (!closed && Bukkit.getServer() != null) listener.notifyDespawn(pet);
     }
 
     @Override
@@ -355,17 +357,13 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     @Nullable PetSessionState findSessionState(UUID ownerUuid) { return PetSessionState.findState(sessions, sessionKey, ownerUuid); }
 
-    @Nullable PetSessionState sessionState(UUID ownerUuid) {
-        AetherSession s = sessions.findOrAttachSynthetic(ownerUuid);
-        return s != null ? s.getOrCreate(sessionKey) : null;
+    @Nullable PetSessionState findSessionState(Player owner) {
+        var session = sessions.find(owner.getUniqueId());
+        return session != null && session.bukkitPlayer() == owner ? session.get(sessionKey) : null;
     }
 
     private void onSessionDetached(PetSessionState state) {
-        ActivePetImpl pet = PetSessionState.detachState(state, gameplay.cooldowns());
-        if (pet != null) {
-            pet.close();
-            if (!closed && Bukkit.getServer() != null) listener.notifyDespawn(pet);
-        }
+        despawn(PetSessionState.detachState(state, gameplay.cooldowns()));
     }
 
     void publishRefresh(UUID uid) {
@@ -410,34 +408,28 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         UUID uid = player.getUniqueId();
         PetPack snapshot = pack;
         if (closed || snapshot.catalog().find(tpl.definition().id()) != tpl) throw new IllegalStateException("Stale template");
+        var st = findSessionState(player);
+        if (st == null) return null;
         ActivePetImpl pet = PetSceneFactory.spawnActive(
                 player, tpl, data, snapshot, engine, owner.scheduler(), interactionSink
         );
+        boolean published = false;
         try {
-            if (closed) {
-                pet.close();
-                return null;
-            }
+            if (closed || findSessionState(uid) != st) return null;
             if (userStore.getOnline(uid) != data) userStore.mutateLoaded(uid, current -> current.withSelectedPet(data.selectedPetId()));
-        } catch (RuntimeException | Error failure) {
-            pet.close();
-            throw failure;
+            despawn(st.activePet.getAndSet(null));
+            if (!st.activePet.compareAndSet(null, pet) || closed || findSessionState(uid) != st) return null;
+            var filter = visibilityPolicy.buildFilter(uid, pet::mode, () -> configHandle().get());
+            if (!pet.bindTick(filter, visibilityPolicy, st)) throw new IllegalStateException("Pet shard stopped");
+            PetSceneFactory.resolveDeferredSkinAsync(engine.skins(), pet, tpl, player);
+            published = true;
+            return pet;
+        } finally {
+            if (!published) {
+                st.activePet.compareAndSet(pet, null);
+                pet.close();
+            }
         }
-        despawnPet(uid);
-        PetSessionState st = sessionState(uid);
-        if (closed || st == null) {
-            pet.close();
-            return null;
-        }
-        if (!st.activePet.compareAndSet(null, pet) || closed || findSessionState(uid) != st) {
-            st.activePet.compareAndSet(pet, null);
-            pet.close();
-            return null;
-        }
-        var filter = visibilityPolicy.buildFilter(uid, pet::mode, () -> configHandle().get());
-        if (!pet.bindTick(filter, visibilityPolicy, st)) throw new IllegalStateException("Pet shard stopped");
-        PetSceneFactory.resolveDeferredSkinAsync(engine.skins(), pet, tpl, player);
-        return pet;
     }
 
     private void onSkinChanged(UUID playerId, ResolvedSkin skin) {

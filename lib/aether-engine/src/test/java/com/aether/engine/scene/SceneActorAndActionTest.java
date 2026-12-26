@@ -2,13 +2,14 @@ package com.aether.engine.scene;
 
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.loop.TestShardScheduler;
+import com.aether.engine.internal.EngineInternals;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
-import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.scene.ActorAppearance.ArmorStandRig;
 import com.aether.engine.scene.ActorAppearance.MannequinStyle;
 import com.aether.engine.scene.ActorAppearance.MobProfile;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.spatial.PlayerSpatialService;
 import io.netty.util.concurrent.FastThreadLocalThread;
@@ -107,11 +108,11 @@ final class SceneActorAndActionTest {
         assertEquals(ArmorStand.DATA_CLIENT_FLAGS.id(), NativeEntityAccessors.ID_ARMOR_STAND_FLAGS);
         assertEquals(ArmorStand.DATA_HEAD_POSE.id(), NativeEntityAccessors.ID_ARMOR_STAND_HEAD);
         assertEquals(ArmorStand.DATA_RIGHT_LEG_POSE.id(), NativeEntityAccessors.ID_ARMOR_STAND_RIGHT_LEG);
-        assertEquals(net.minecraft.world.entity.Pose.CROUCHING, NativeEntityAccessors.toNmsPose(Pose.SNEAKING));
-        assertEquals(net.minecraft.world.entity.Pose.ROARING, NativeEntityAccessors.toNmsPose(Pose.ROARING));
+        assertEquals(net.minecraft.world.entity.Pose.CROUCHING, EngineInternals.toNmsPose(Pose.SNEAKING));
+        assertEquals(net.minecraft.world.entity.Pose.ROARING, EngineInternals.toNmsPose(Pose.ROARING));
         assertEquals(Pose.values().length, net.minecraft.world.entity.Pose.values().length);
         for (Pose p : Pose.values()) {
-            assertEquals(p.ordinal(), NativeEntityAccessors.toNmsPose(p).ordinal());
+            assertEquals(p.ordinal(), EngineInternals.toNmsPose(p).ordinal());
         }
     }
 

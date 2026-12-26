@@ -47,7 +47,7 @@ import java.util.function.Function;
  */
 final class PetSceneFactory {
 
-    record OwnerInfo(UUID uuid, String name, int entityId, double eyeHeight) {}
+    record OwnerInfo(UUID uuid, String name, int entityId, PlayerSpatialService.TrackedPose pose) {}
 
     record SpawnContext(
             OwnerInfo owner, CompiledPetTemplate template, PetsConfig config,
@@ -69,8 +69,8 @@ final class PetSceneFactory {
 
     private PetSceneFactory() {}
 
-    static SceneHandle spawnScene(
-            SceneEngine scenes, Player player, List<SceneSpec> nodes, PetsConfig cfg
+    private static SceneHandle spawnScene(
+            SceneEngine scenes, Player player, List<SceneSpec> nodes, PetsConfig cfg, double eyeHeight
     ) {
         var loc = player.getLocation();
         var perf = cfg.runtime().performance();
@@ -85,7 +85,7 @@ final class PetSceneFactory {
                 .withBudgetGroup(PetManagerImpl.PET_BUDGET_GROUP)
                 .withMoveLod(moveLod);
         return scenes.spawn(
-                player.getWorld(), loc.getX(), loc.getY() + player.getEyeHeight(), loc.getZ(),
+                player.getWorld(), loc.getX(), loc.getY() + eyeHeight, loc.getZ(),
                 loc.getYaw(), 0.0F, nodes, options
         );
     }
@@ -275,45 +275,44 @@ final class PetSceneFactory {
         var sitPatch = pack.patches().sittingFor(tpl.definition().id().toLowerCase(java.util.Locale.ROOT));
         var resolvedEquip = pack.equipment().resolve(tpl, data, player, engine.items());
         ResolvedSkin initialSkin = resolveInitialSkin(engine.skins(), tpl, player);
-        float eyeHeight = PetAppearanceCompiler.eyeHeightOf(tpl, basePatch);
+        float primaryEyeHeight = PetAppearanceCompiler.eyeHeightOf(tpl, basePatch);
         PetNametagController nametag = createNametag(cfg, data.nickname(), data.nicknameVisible(), player, engine.placeholders());
         var hitbox = cfg.visual().interaction().hitbox().mode();
         var click = sink != null && hitbox != PetsVisualConfig.HitboxMode.NONE && tpl.definition().behavior().interactable()
                 ? sink.apply(player.getUniqueId()) : null;
         List<SceneSpec> nodes = buildSceneNodes(
-                tpl, basePatch, sitPatch, initialSkin, resolvedEquip, nametag, player, eyeHeight, cfg, mode, engine.placeholders(), click);
-        var ownerInfo = new OwnerInfo(player.getUniqueId(), player.getName(), player.getEntityId(),
-                player.getEyeHeight());
+                tpl, basePatch, sitPatch, initialSkin, resolvedEquip, nametag, player, primaryEyeHeight, cfg, mode, engine.placeholders(), click);
         var deps = new RuntimeDeps(engine.spatial(), scheduler, engine.placeholders(),
-                engine.loops(), pack.actions(), basePatch, searchFor(engine, ownerInfo.uuid()));
+                engine.loops(), pack.actions(), basePatch, searchFor(engine, player.getUniqueId()));
         var visuals = new InitialVisuals(sitPatch, resolvedEquip, initialSkin,
                 hitbox == PetsVisualConfig.HitboxMode.NATIVE ? click : null);
-        SceneHandle handle = spawnScene(engine.scenes(), player, nodes, cfg);
-        var context = new SpawnContext(ownerInfo, tpl, cfg, handle, nodes.size() > 2 ? 2 : -1, nametag);
-        ActivePetImpl pet = initializeScene(context, deps, visuals, nodes.getFirst(), data.nicknameVisible(), mode);
-        pet.seedOwnerFlags(player.isGliding(), player.isSwimming(), player.isSleeping(), player.isInsideVehicle());
-        return pet;
-    }
-
-    private static ActivePetImpl initializeScene(SpawnContext context, RuntimeDeps deps,
-            InitialVisuals visuals, SceneSpec initialPrimary, boolean nicknameVisible, PetMode mode) {
-        var handle = context.scene();
-        var tpl = context.template();
+        var pose = engine.spatial().trackEyeHeight(player);
+        SceneHandle handle = null;
         try {
-            handle.mountNodes(0, 1);
-            handle.setNodeVisible(1, nicknameVisible);
-            if ((tpl.kind() == AppearanceKind.ITEM_DISPLAY || tpl.kind() == AppearanceKind.BLOCK_DISPLAY)
-                    && !tpl.render().displayOptions().visible()) {
-                handle.setNodeVisible(0, false);
-            }
-            if (mode == PetMode.HEAD_MOUNT) {
-                applyHeadMount(context, true);
-            }
-            return new ActivePetImpl(context, deps, visuals, initialPrimary, mode);
+            var owner = new OwnerInfo(player.getUniqueId(), player.getName(), player.getEntityId(), pose);
+            handle = spawnScene(engine.scenes(), player, nodes, cfg, pose.initialEyeHeight());
+            var context = new SpawnContext(owner, tpl, cfg, handle, nodes.size() > 2 ? 2 : -1, nametag);
+            initializeScene(context, data.nicknameVisible(), mode);
+            var pet = new ActivePetImpl(context, deps, visuals, nodes.getFirst(), mode);
+            pet.seedOwnerFlags(player.isGliding(), player.isSwimming(), player.isSleeping(), player.isInsideVehicle());
+            return pet;
         } catch (RuntimeException | Error failure) {
-            handle.close();
+            pose.close();
+            if (handle != null) handle.close();
             throw failure;
         }
+    }
+
+    private static void initializeScene(SpawnContext context, boolean nicknameVisible, PetMode mode) {
+        var handle = context.scene();
+        var tpl = context.template();
+        handle.mountNodes(0, 1);
+        handle.setNodeVisible(1, nicknameVisible);
+        if ((tpl.kind() == AppearanceKind.ITEM_DISPLAY || tpl.kind() == AppearanceKind.BLOCK_DISPLAY)
+                && !tpl.render().displayOptions().visible()) {
+            handle.setNodeVisible(0, false);
+        }
+        if (mode == PetMode.HEAD_MOUNT) applyHeadMount(context, true);
     }
 
     private static BoundedAStar3D searchFor(PetManagerImpl.EngineServices engine, UUID ownerId) {
