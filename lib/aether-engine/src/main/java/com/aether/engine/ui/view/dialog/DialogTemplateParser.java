@@ -1,6 +1,8 @@
 package com.aether.engine.ui.view.dialog;
 
+import com.aether.core.execution.ActionNode;
 import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.CompiledText;
 import com.aether.engine.ui.view.internal.UiActionParser;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
 import com.aether.engine.ui.view.core.UiAction;
@@ -13,11 +15,16 @@ import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.text.CompiledRichText;
+import com.aether.engine.ui.view.dialog.DialogElements.BodyBranch;
 import com.aether.engine.ui.view.dialog.DialogElements.BodyRule;
+import com.aether.engine.ui.view.dialog.DialogElements.ButtonAction;
 import com.aether.engine.ui.view.dialog.DialogElements.ButtonBranch;
 import com.aether.engine.ui.view.dialog.DialogElements.ButtonRule;
+import com.aether.engine.ui.view.dialog.DialogElements.CustomBodyDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.DialogRef;
 import com.aether.engine.ui.view.dialog.DialogElements.InputRule;
+import com.aether.engine.ui.view.dialog.DialogElements.NativeAction;
+import com.aether.engine.ui.view.dialog.DialogElements.NativeActionKind;
 import com.aether.engine.ui.view.dialog.DialogElements.ServerActions;
 import com.aether.engine.ui.view.dialog.DialogTemplate.AfterAction;
 import com.aether.engine.ui.view.dialog.DialogTemplate.Events;
@@ -210,18 +217,111 @@ final class DialogTemplateParser {
         validateProgram(events.close(), layouts, allSources, span, "events.close", diag);
         validateProgram(events.cancel(), layouts, allSources, span, "events.cancel", diag);
         for (var e : layouts.entrySet()) {
-            validatePageButtons(e.getValue(), layouts, allSources, span, "layouts." + e.getKey(), diag);
+            validatePageActions(e.getValue(), layouts, allSources, span, "layouts." + e.getKey(), diag);
         }
     }
 
-    private static void validatePageButtons(
+    private static void validatePageActions(
             Page p, Map<String, Page> layouts, Set<String> allSources, SourceSpan span, String base, ConfigDiagnostics diag
     ) {
-        for (ButtonRule b : p.buttons()) validateButtonActions(b, layouts, allSources, span, base + ".buttons." + b.id(), diag);
+        for (BodyRule body : p.bodies()) {
+            validateBodyActions(body, layouts, allSources, span, base + ".body." + body.id(), diag);
+        }
+        for (ButtonRule b : p.buttons()) {
+            validateButtonActions(b, layouts, allSources, span, base + ".buttons." + b.id(), diag);
+        }
         if (p.yes() != null) validateButtonActions(p.yes(), layouts, allSources, span, base + ".yes", diag);
         if (p.no() != null) validateButtonActions(p.no(), layouts, allSources, span, base + ".no", diag);
         if (p.action() != null) validateButtonActions(p.action(), layouts, allSources, span, base + ".action", diag);
         if (p.exitAction() != null) validateButtonActions(p.exitAction(), layouts, allSources, span, base + ".exit-action", diag);
+    }
+
+    private static void validateBodyActions(
+            BodyRule rule, Map<String, Page> layouts, Set<String> allSources, SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        validateSingleBodyAction(rule.fallbackAction(), layouts, allSources, span, path, diag);
+        for (BodyBranch b : rule.branches()) {
+            validateSingleBodyAction(b.action(), layouts, allSources, span, path, diag);
+            if (b.display() instanceof CustomBodyDisplay custom) {
+                custom.collectActions(act -> validateSingleBodyAction(act, layouts, allSources, span, path, diag));
+            }
+        }
+    }
+
+    private static void validateSingleBodyAction(
+            ButtonAction action, Map<String, Page> layouts, Set<String> allSources, SourceSpan span, String path, ConfigDiagnostics diag
+    ) {
+        if (action instanceof NativeAction na) {
+            if (na.kind() == NativeActionKind.COMMAND_TEMPLATE) {
+                diag.error(span, path, "command_template is only supported on dialog buttons, not body elements");
+            }
+            return;
+        }
+        if (action instanceof ServerActions sa && !sa.isEmpty()) {
+            validateProgram(sa.program(), layouts, allSources, span, path, diag);
+            if (referencesInputParams(sa.program())) {
+                diag.warn(span, path, "Dialog body click actions do not submit current form inputs; '{input.*}' reads only previously submitted draft values");
+            }
+        }
+    }
+
+    private static boolean referencesInputParams(ActionProgram program) {
+        boolean[] found = {false};
+        program.walkNodes(act -> {
+            if (!found[0] && nodeReferencesInput(act)) {
+                found[0] = true;
+            }
+        });
+        return found[0];
+    }
+
+    private static boolean nodeReferencesInput(ActionNode act) {
+        if (act instanceof UiAction ui) {
+            return uiNodeReferencesInput(ui);
+        }
+        return coreNodeReferencesInput(act);
+    }
+
+    private static boolean coreNodeReferencesInput(ActionNode act) {
+        return switch (act) {
+            case ActionNode.PlayerCmd n -> hasInputToken(n.command());
+            case ActionNode.ConsoleCmd n -> hasInputToken(n.command());
+            case ActionNode.Message n -> hasInputToken(n.text());
+            case ActionNode.ActionBar n -> hasInputToken(n.text());
+            case ActionNode.Title n -> hasInputToken(n.title()) || hasInputToken(n.subtitle());
+            case ActionNode.Sound n -> hasInputToken(n.keyExpr())
+                    || hasInputToken(n.volumeExpr())
+                    || hasInputToken(n.pitchExpr());
+            case ActionNode.SetVar n -> hasInputToken(n.value());
+            case ActionNode.Switch n -> hasInputToken(n.source());
+            case ActionNode.Branch n -> n.condition().toString().contains("{input.");
+            default -> false;
+        };
+    }
+
+    private static boolean uiNodeReferencesInput(UiAction act) {
+        return switch (act) {
+            case UiAction.OpenView n -> openViewReferencesInput(n);
+            case UiAction.SwitchLayout n -> hasInputToken(n.layoutId());
+            case UiAction.Filter n -> hasInputToken(n.key()) || hasInputToken(n.value());
+            case UiAction.Prompt n -> hasInputToken(n.title())
+                    || hasInputToken(n.label())
+                    || hasInputToken(n.initial());
+            case UiAction.Confirm n -> hasInputToken(n.title()) || hasInputToken(n.body());
+            default -> false;
+        };
+    }
+
+    private static boolean openViewReferencesInput(UiAction.OpenView open) {
+        if (hasInputToken(open.targetId()) || hasInputToken(open.layoutId())) return true;
+        for (CompiledText val : open.args().values()) {
+            if (hasInputToken(val)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasInputToken(@Nullable CompiledText text) {
+        return text != null && text.raw().contains("{input.");
     }
 
     private static void validateButtonActions(

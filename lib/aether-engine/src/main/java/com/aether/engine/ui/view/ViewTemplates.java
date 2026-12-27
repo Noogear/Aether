@@ -12,6 +12,7 @@ import com.aether.core.config.YamlSection;
 import com.aether.core.registry.AetherRegistry;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistryKey;
+import com.aether.engine.ui.view.canvas.CanvasBodyCodec;
 import com.aether.engine.ui.view.container.ContainerTemplate;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import com.aether.engine.ui.view.dialog.DialogTemplate;
@@ -66,6 +67,7 @@ public final class ViewTemplates {
     }
 
     private static AetherRegistry<YamlCodec<? extends ViewTemplate>> registerDefaults() {
+        CanvasBodyCodec.register();
         AetherRegistry<YamlCodec<? extends ViewTemplate>> reg = new AetherRegistry<>(MODE_KEY);
         reg.register(ContainerTemplate.MODE, ContainerTemplate.codec(), "aether", AetherRegistry.DEFAULT_PRIORITY, List.of("menu"));
         reg.register(DialogTemplate.MODE, DialogTemplate.codec(), "aether", AetherRegistry.DEFAULT_PRIORITY, List.of());

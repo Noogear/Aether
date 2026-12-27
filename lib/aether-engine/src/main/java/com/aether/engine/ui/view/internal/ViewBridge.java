@@ -19,6 +19,7 @@ import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickCallback;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -62,6 +63,8 @@ public interface ViewBridge {
     );
 
     void closeDialog(Player viewer);
+
+    ClickEvent<?> createCallbackClick(Consumer<Player> handler, Duration lifetime);
 
     void sendMessage(Player viewer, Component message);
 
@@ -184,6 +187,22 @@ public interface ViewBridge {
         }
 
         @Override public void closeDialog(Player viewer) { viewer.closeDialog(); }
+
+        @Override
+        public ClickEvent<?> createCallbackClick(Consumer<Player> handler, Duration lifetime) {
+            Objects.requireNonNull(handler, "handler");
+            Objects.requireNonNull(lifetime, "lifetime");
+            ClickCallback.Options opts = ClickCallback.Options.builder()
+                    .uses(ClickCallback.UNLIMITED_USES)
+                    .lifetime(lifetime)
+                    .build();
+            return ClickEvent.callback(audience -> {
+                if (audience instanceof Player player) {
+                    handler.accept(player);
+                }
+            }, opts);
+        }
+
         @Override public void sendMessage(Player viewer, Component message) { viewer.sendMessage(message); }
         @Override public void sendActionBar(Player viewer, Component message) { viewer.sendActionBar(message); }
 

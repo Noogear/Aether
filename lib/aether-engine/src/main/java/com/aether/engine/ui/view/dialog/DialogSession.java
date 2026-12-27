@@ -177,6 +177,22 @@ public final class DialogSession {
         }
     }
 
+    private void onBodyClick(
+            long frameEpoch, @Nullable String sourceId,
+            @Nullable SlotSnapshot snap, @Nullable Entry entry, ActionProgram actions
+    ) {
+        bridge.runOnEntity(viewer, () -> handleBodyClickOnEntity(frameEpoch, sourceId, snap, entry, actions));
+    }
+
+    private void handleBodyClickOnEntity(
+            long frameEpoch, @Nullable String sourceId,
+            @Nullable SlotSnapshot snap, @Nullable Entry entry, ActionProgram actions
+    ) {
+        if (closed || suspended || frameEpoch != sessionEpoch) return;
+        if (isClickThrottled()) return;
+        executor.executeClick(actions, null, sourceId, snap, entry);
+    }
+
     private void onButtonClick(
             long frameEpoch, String buttonId, boolean isCancelSlot, @Nullable String sourceId,
             @Nullable SlotSnapshot snap, @Nullable Entry entry,
@@ -257,7 +273,9 @@ public final class DialogSession {
         if (reloadSources) sources.reloadActive(page.activeSourceWindows(), state::viewContextFor);
         long epoch = ++sessionEpoch;
         state.incrementRefreshCount();
-        currentFrame = renderer.render(state.activeLayoutId(), page, epoch, state.inputsSnapshot(), this, this::onButtonClick);
+        currentFrame = renderer.render(
+                state.activeLayoutId(), page, epoch, state.inputsSnapshot(), this, this::onButtonClick, this::onBodyClick
+        );
         presenter.show(viewer, currentFrame);
         if (fireOpenEvent && !config.template().events().open().isEmpty()) {
             executor.executeLifecycle(config.template().events().open(), false);

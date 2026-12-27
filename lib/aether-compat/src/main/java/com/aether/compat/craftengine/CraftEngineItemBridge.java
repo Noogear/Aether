@@ -1,13 +1,21 @@
 package com.aether.compat.craftengine;
 
+import com.aether.engine.text.SpriteRef;
+import com.aether.engine.text.VanillaSpriteTable;
 import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.momirealms.craftengine.bukkit.api.CraftEngineImages;
 import net.momirealms.craftengine.bukkit.api.CraftEngineItems;
 import net.momirealms.craftengine.bukkit.item.BukkitItemDefinition;
+import net.momirealms.craftengine.core.font.BitmapImage;
+import net.momirealms.craftengine.core.font.Image;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -53,5 +61,48 @@ final class CraftEngineItemBridge {
             out.add(ceKey.namespace() + ":" + ceKey.value());
         }
         return Set.copyOf(out);
+    }
+
+    static @Nullable Component resolveSprite(String localId, CraftEnginePackScanner scanner) {
+        if (!isValidItemId(localId)) return null;
+        net.momirealms.craftengine.core.util.Key ceKey = toCeKey(localId);
+        if (ceKey == null) return null;
+
+        // 1. Dedicated CraftEngine BitmapImage glyph matching this item ID
+        Image img = CraftEngineImages.byId(ceKey);
+        if (img instanceof BitmapImage bi && bi.rows() > 0 && bi.columns() > 0) {
+            int cp = bi.codepointAt(0, 0);
+            Key fontKey = Key.key(bi.font().namespace(), bi.font().value());
+            return Component.text(Character.toString(cp))
+                    .font(fontKey)
+                    .decoration(TextDecoration.BOLD, false);
+        }
+
+        // 2. Auto-extracted pre-built model texture sprite from CraftEngine generated resource pack
+        String canonical = (ceKey.namespace() + ":" + ceKey.value()).toLowerCase(Locale.ROOT);
+        Component extracted = scanner.findItemSpriteComponent(canonical);
+        if (extracted != null) return extracted;
+
+        // 3. Fallback to CraftEngine item definition's clientBoundMaterial
+        BukkitItemDefinition def = CraftEngineItems.byId(ceKey);
+        if (def != null && def.clientBoundMaterial() != null) {
+            return VanillaSpriteTable.resolveComponentById(def.clientBoundMaterial().value());
+        }
+        return null;
+    }
+
+    static net.momirealms.craftengine.core.util.@Nullable Key toCeKey(String raw) {
+        String id = raw.strip();
+        if (id.isEmpty()) return null;
+        int colon = id.indexOf(':');
+        if (colon > 0 && colon < id.length() - 1) {
+            if (!Key.parseable(id)) return null;
+            Key k = Key.key(id);
+            return net.momirealms.craftengine.core.util.Key.of(k.namespace(), k.value());
+        }
+        String qualified = CraftEngineCompatModule.NAMESPACE + ":" + id;
+        if (!Key.parseable(qualified)) return null;
+        Key k = Key.key(qualified);
+        return net.momirealms.craftengine.core.util.Key.of(k.namespace(), k.value());
     }
 }

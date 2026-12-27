@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * Package-private rendered Paper Dialog frame bridging {@link DialogRenderer},
@@ -45,7 +46,17 @@ record DialogFrame(
 
     sealed interface BodyEntry permits TextBodyEntry, ItemBodyEntry {}
 
-    record TextBodyEntry(Component contents, int width) implements BodyEntry {}
+    record TextBodyEntry(
+            Component contents,
+            int width,
+            @Nullable Component tooltip,
+            @Nullable NativeClick nativeClick,
+            @Nullable Consumer<Player> serverClick
+    ) implements BodyEntry {
+        static TextBodyEntry plain(Component contents, int width) {
+            return new TextBodyEntry(contents, width, null, null, null);
+        }
+    }
 
     record ItemBodyEntry(
             ItemStack item,

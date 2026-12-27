@@ -7,6 +7,7 @@ import com.aether.core.execution.ContextSchema;
 import com.aether.core.execution.ExecutionContext;
 import com.aether.core.execution.ExecutionContext.PlaceholderResolver;
 import com.aether.engine.item.ItemSpec;
+import com.aether.engine.item.ItemSpriteResolver;
 import com.aether.engine.text.CompiledPlaceholderTemplate;
 import com.aether.engine.text.CompiledPlaceholderTemplate.CompiledToken;
 import com.aether.engine.text.PlaceholderService;
@@ -185,7 +186,7 @@ public final class ViewExecutionContext {
             ViewServices services
     ) {
         TextParams itemParams = (entry != null && entry.prototype() != null)
-                ? ItemSpec.itemParams(entry.prototype(), entry.customId()) : null;
+                ? ItemSpec.itemParams(entry.prototype(), entry.customId(), services.items()) : null;
         var placeholders = services.placeholders();
         var permissionChecker = services.permissionChecker();
         TextParams entryParams = entry == null ? null : entry.params();
@@ -277,7 +278,12 @@ public final class ViewExecutionContext {
 
         @Override
         public @Nullable Component component(String key) {
-            if ("item.name".equals(key)) return holder.itemParams != null ? holder.itemParams.component(key) : null;
+            if ("item.name".equals(key) || "item.sprite".equals(key)) {
+                return holder.itemParams != null ? holder.itemParams.component(key) : null;
+            }
+            if ("player.head".equals(key)) {
+                return ItemSpriteResolver.playerHead(holder.view.viewer());
+            }
             return holder.entryParams != null && !isBuiltinKey(key) ? holder.entryParams.component(key) : null;
         }
 

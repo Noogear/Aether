@@ -15,11 +15,15 @@ final class PrototypeItemParams implements TextParams {
 
     private final ItemStack base;
     private final String customId;
+    private final @Nullable ItemRegistry items;
     private @Nullable List<Component> cachedLore;
+    private @Nullable Component cachedSprite;
+    private boolean spriteResolved;
 
-    PrototypeItemParams(ItemStack base, String customId) {
+    PrototypeItemParams(ItemStack base, String customId, @Nullable ItemRegistry items) {
         this.base = base;
         this.customId = customId;
+        this.items = items;
     }
 
     @Override
@@ -38,7 +42,15 @@ final class PrototypeItemParams implements TextParams {
 
     @Override
     public @Nullable Component component(String key) {
-        return "item.name".equals(key) ? resolveName() : null;
+        if ("item.name".equals(key)) return resolveName();
+        if ("item.sprite".equals(key)) {
+            if (!spriteResolved) {
+                cachedSprite = ItemSpriteResolver.resolve(base, customId.isEmpty() ? null : customId, items);
+                spriteResolved = true;
+            }
+            return cachedSprite;
+        }
+        return null;
     }
 
     private Component resolveName() {

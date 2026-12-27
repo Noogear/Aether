@@ -1,5 +1,6 @@
 package com.aether.engine.item;
 
+import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
@@ -48,6 +49,12 @@ public interface CustomItemProvider {
         String actual = identifyItem(stack);
         return actual != null && actual.equalsIgnoreCase(localId);
     }
+
+    /**
+     * Resolves an inline MC 26.3 icon {@link Component} (native {@code <sprite>}, player head,
+     * or custom font glyph) for provider-local {@code localId}, or {@code null} to fall back.
+     */
+    default @Nullable Component resolveSprite(String localId, @Nullable ItemStack stack) { return null; }
 
     /** Optional enumeration of provider-local IDs (without prefix) for tab completion and diagnostics. */
     default Set<String> knownItemIds() { return Set.of(); }

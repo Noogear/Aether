@@ -10,9 +10,11 @@ import com.aether.engine.item.CustomBlockProvider;
 import com.aether.engine.item.CustomItemProvider;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.SoftPluginBinder;
+import com.aether.engine.ui.view.canvas.CanvasService;
 import com.aether.gameplay.managedblock.ManagedBlockService;
 import com.aether.gameplay.protection.ProtectionService;
 import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
@@ -58,8 +60,10 @@ public final class CraftEngineCompatModule implements CompatModule {
         BlockRegistry blocks = ctx.service(BlockRegistry.class);
         ProtectionService protection = ctx.service(ProtectionService.class);
         ManagedBlockService managedBlocks = ctx.service(ManagedBlockService.class);
+        CanvasService canvas = ctx.findService(CanvasService.class);
+        CraftEnginePackScanner scanner = new CraftEnginePackScanner();
 
-        Registration itemReg = items.registerProvider(new ItemProvider(), "aether");
+        Registration itemReg = items.registerProvider(new ItemProvider(scanner), "aether");
         Registration blockReg = blocks.registerProvider(new BlockProvider(), "aether");
         Runnable bumpAll = () -> {
             items.bumpEpoch();
@@ -68,11 +72,15 @@ public final class CraftEngineCompatModule implements CompatModule {
         Registration lifecycleReg = SoftPluginBinder.bind(
                 hostPlugin,
                 PLUGIN_NAME,
-                () -> attachBridges(hostPlugin, protection, managedBlocks, bumpAll),
-                bumpAll
+                () -> attachBridges(hostPlugin, protection, managedBlocks, canvas, scanner, bumpAll),
+                () -> {
+                    scanner.clear();
+                    bumpAll.run();
+                }
         );
         return () -> {
             lifecycleReg.close();
+            scanner.clear();
             blockReg.close();
             itemReg.close();
         };
@@ -82,10 +90,16 @@ public final class CraftEngineCompatModule implements CompatModule {
             Plugin hostPlugin,
             ProtectionService protection,
             ManagedBlockService managedBlocks,
+            @Nullable CanvasService canvas,
+            CraftEnginePackScanner scanner,
             Runnable bumpAll
     ) {
+        CraftEngineCanvasBridge canvasBridge = CraftEngineCanvasBridge.attach(hostPlugin, canvas, scanner);
+        Registration canvasReg = canvasBridge.registerProviders();
         Listener guardListener = new CraftEngineGuardBridge(protection, managedBlocks, firstReload -> {
             LOGGER.debug("CraftEngine reload detected (firstReload={})", firstReload);
+            scanner.invalidateDynamicCaches();
+            canvasBridge.invalidateCaches();
             bumpAll.run();
         });
         hostPlugin.getServer().getPluginManager().registerEvents(guardListener, hostPlugin);
@@ -93,10 +107,17 @@ public final class CraftEngineCompatModule implements CompatModule {
         return () -> {
             antiGriefReg.close();
             HandlerList.unregisterAll(guardListener);
+            canvasReg.close();
         };
     }
 
     private static final class ItemProvider implements CustomItemProvider {
+        private final CraftEnginePackScanner scanner;
+
+        ItemProvider(CraftEnginePackScanner scanner) {
+            this.scanner = scanner;
+        }
+
         @Override public String namespace() { return NAMESPACE; }
         @Override public List<String> aliases() { return List.of("ce"); }
         @Override public boolean isAvailable() { return SoftPluginBinder.isEnabled(PLUGIN_NAME); }
@@ -110,6 +131,11 @@ public final class CraftEngineCompatModule implements CompatModule {
         public @Nullable String identifyItem(ItemStack stack) {
             Key key = CraftEngineItemBridge.customItemKey(stack);
             return key != null ? key.asString() : null;
+        }
+
+        @Override
+        public @Nullable Component resolveSprite(String localId, @Nullable ItemStack stack) {
+            return CraftEngineItemBridge.resolveSprite(localId, scanner);
         }
 
         @Override

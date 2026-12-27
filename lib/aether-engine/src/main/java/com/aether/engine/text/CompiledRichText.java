@@ -28,6 +28,9 @@ import java.util.Objects;
 public final class CompiledRichText {
 
     private static final MiniMessage DEFAULT_MINI = MiniMessage.miniMessage();
+    private static final MiniMessage SPRITE_MINI = MiniMessage.builder()
+            .editTags(b -> b.resolver(RichTextCompiler.ITEM_SPRITE_RESOLVER))
+            .build();
     private static final String[] EMPTY_VALUES = new String[0];
 
     sealed interface Part permits LiteralPart, PapiPart, ParamPart {}
@@ -42,6 +45,7 @@ public final class CompiledRichText {
     private final CompiledToken[] papiTokens;
     private final boolean hasPapi;
     private final boolean hasParams;
+    private final boolean hasDynamicSprite;
     private final boolean requiresViewer;
     private final @Nullable String pureParamKey;
     private final Component staticComponent;
@@ -57,6 +61,7 @@ public final class CompiledRichText {
         this.papiTokens = compiled.papiTokens();
         this.hasPapi = papiTokens.length > 0;
         this.hasParams = compiled.hasParams();
+        this.hasDynamicSprite = compiled.hasDynamicSprite();
         this.requiresViewer = compiled.requiresViewer();
         this.pureParamKey = compiled.pureParamKey();
         this.staticComponent = bakedResolver != null
@@ -76,15 +81,17 @@ public final class CompiledRichText {
     public static CompiledRichText compile(String raw, MiniMessage miniMessage, @Nullable TagResolver bakedResolver) {
         Objects.requireNonNull(raw, "raw");
         Objects.requireNonNull(miniMessage, "miniMessage");
-        return new CompiledRichText(raw, miniMessage, bakedResolver, RichTextCompiler.compile(raw));
+        RichTextCompiler.CompiledParts compiled = RichTextCompiler.compile(raw);
+        MiniMessage effectiveMini = (miniMessage == DEFAULT_MINI && compiled.hasSpriteTag()) ? SPRITE_MINI : miniMessage;
+        return new CompiledRichText(raw, effectiveMini, bakedResolver, compiled);
     }
 
     public String raw() { return raw; }
-    public boolean isStatic() { return !hasPapi && !hasParams; }
+    public boolean isStatic() { return !hasPapi && !hasParams && !hasDynamicSprite; }
     public boolean hasPlaceholders() { return hasPapi; }
     public int placeholderCount() { return papiTokens.length; }
     public boolean hasParams() { return hasParams; }
-    public boolean isDynamic() { return hasPapi || hasParams; }
+    public boolean isDynamic() { return hasPapi || hasParams || hasDynamicSprite; }
     public boolean requiresViewer() { return requiresViewer; }
     public @Nullable String pureParamKey() { return pureParamKey; }
     public Component staticComponent() { return staticComponent; }
@@ -140,7 +147,10 @@ public final class CompiledRichText {
     /** Renders using only the pre-compiled static component or extra Adventure {@link TagResolver}s. */
     @HotPath
     public Component render(TagResolver... extraResolvers) {
-        if (extraResolvers.length == 0) return staticComponent;
+        if (extraResolvers.length == 0 && !hasDynamicSprite) return staticComponent;
+        if (extraResolvers.length == 0) {
+            return bakedResolver != null ? miniMessage.deserialize(raw, bakedResolver) : miniMessage.deserialize(raw);
+        }
         return miniMessage.deserialize(raw, combineResolvers(bakedResolver, extraResolvers));
     }
 

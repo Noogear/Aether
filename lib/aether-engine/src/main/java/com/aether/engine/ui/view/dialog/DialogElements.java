@@ -1,14 +1,24 @@
 package com.aether.engine.ui.view.dialog;
 
+import com.aether.core.config.YamlCodec;
 import com.aether.core.execution.ActionProgram;
 import com.aether.core.execution.ConditionExpr;
-
+import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.text.CompiledRichText;
+import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.ui.view.core.ViewDataSource;
+import com.aether.engine.ui.view.internal.UiActionParser;
+import com.aether.engine.ui.view.internal.ViewParseSupport;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * Immutable native MC 26.3 / Paper 26.3 Dialog element IR models (bodies, inputs, buttons, and
@@ -32,46 +42,135 @@ public final class DialogElements {
         }
     }
 
-    /** Sealed native MC 26.3 {@code DialogBody} display payloads ({@code plain_message} and {@code item}). */
-    public sealed interface BodyDisplay permits PlainMessageDisplay, ItemBodyDisplay {}
+    /** Returns the shared {@link YamlCodec} decoding dialog button and body actions. */
+    public static YamlCodec<ButtonAction> actionCodec() {
+        return DialogActionCodec.BUTTON_ACTION_CODEC;
+    }
 
-    /** Plain text message body element with line templates and maximum wrap width. */
-    public record PlainMessageDisplay(List<CompiledRichText> contents, int width) implements BodyDisplay {
-        public PlainMessageDisplay {
-            contents = List.copyOf(Objects.requireNonNull(contents, "contents"));
+    /** Returns the shared {@link YamlCodec} decoding declarative view conditions. */
+    public static YamlCodec<ConditionExpr> conditionCodec() {
+        return UiActionParser.CONDITION_CODEC;
+    }
+
+    /** Returns the shared {@link YamlCodec} decoding a parameterized rich-text scalar. */
+    public static YamlCodec<CompiledRichText> textCodec() {
+        return ViewParseSupport.PARAM_TEXT;
+    }
+
+    /** Returns the shared {@link YamlCodec} decoding a string or list of rich-text lines. */
+    public static YamlCodec<List<CompiledRichText>> textLinesCodec() {
+        return ViewParseSupport.TEXT_LINES;
+    }
+
+    /** Data-source window requirement declared inside a {@link CustomBodyDisplay}. */
+    public record BodySourceWindow(String sourceId, int perPage, int scrollStep) {
+        public BodySourceWindow {
+            Objects.requireNonNull(sourceId, "sourceId");
+            if (sourceId.isBlank()) throw new IllegalArgumentException("BodySourceWindow sourceId cannot be blank");
+            if (perPage < 1) throw new IllegalArgumentException("BodySourceWindow perPage must be >= 1: " + perPage);
+            if (scrollStep < 1) throw new IllegalArgumentException("BodySourceWindow scrollStep must be >= 1: " + scrollStep);
         }
     }
 
-    /** Item preview body element with optional description, decorations, and tooltip toggle. */
+    /** Rendered text body payload returned by a {@link CustomBodyDisplay}. */
+    public record RenderedBody(Component contents, int width) {
+        public RenderedBody {
+            Objects.requireNonNull(contents, "contents");
+            if (width < 1 || width > 1024) {
+                throw new IllegalArgumentException("RenderedBody width out of range: " + width);
+            }
+        }
+    }
+
+    /** Read-only render context provided to extensible {@link CustomBodyDisplay} implementations. */
+    public interface BodyRenderContext {
+        Player viewer();
+        String menuId();
+        @Nullable ItemRegistry items();
+        @Nullable PlaceholderService placeholders();
+        boolean testCondition(ConditionExpr condition);
+        Component renderText(CompiledRichText text);
+        List<Component> renderLines(List<CompiledRichText> lines);
+        String renderPlain(CompiledRichText text);
+        @Nullable ItemStack renderItem(ItemSpec spec);
+        @Nullable Component resolveParamComponent(String key);
+        @Nullable String resolveParamString(String key);
+        List<ViewDataSource.Entry> sourceEntries(String sourceId);
+        int sourceWindowOffset(String sourceId);
+        BodyRenderContext withRow(
+                String sourceId, ViewDataSource.Entry entry, int index, int count, int globalIndex
+        );
+        @Nullable ClickEvent<?> clickEvent(ButtonAction action);
+    }
+
+    /** Sealed native MC 26.3 {@code DialogBody} display payloads plus controlled {@link CustomBodyDisplay} extension. */
+    public sealed interface BodyDisplay permits PlainMessageDisplay, ItemBodyDisplay, CustomBodyDisplay {}
+
+    /** Open extension point for custom declarative dialog body types (such as canvas layouts). */
+    public non-sealed interface CustomBodyDisplay extends BodyDisplay {
+        default void collectSourceWindows(Consumer<BodySourceWindow> out) {}
+        default void collectActions(Consumer<ButtonAction> out) {}
+        List<RenderedBody> render(BodyRenderContext ctx);
+    }
+
+    /** Plain text message body element with line templates, maximum wrap width, and optional hover tooltip. */
+    public record PlainMessageDisplay(
+            List<CompiledRichText> contents, int width, List<CompiledRichText> tooltip
+    ) implements BodyDisplay {
+        public PlainMessageDisplay {
+            contents = List.copyOf(Objects.requireNonNull(contents, "contents"));
+            tooltip = List.copyOf(Objects.requireNonNull(tooltip, "tooltip"));
+        }
+    }
+
+    /** Item preview body element with optional description, decorations, tooltip toggle, and text hover tooltip. */
     public record ItemBodyDisplay(
             ItemSpec item,
             @Nullable PlainMessageDisplay description,
             boolean showDecorations,
             boolean showTooltip,
             int width,
-            int height
+            int height,
+            List<CompiledRichText> tooltip
     ) implements BodyDisplay {
         public ItemBodyDisplay {
             Objects.requireNonNull(item, "item");
+            tooltip = List.copyOf(Objects.requireNonNull(tooltip, "tooltip"));
         }
     }
 
-    /** Conditional branch pairing a {@link ConditionExpr} with a {@link BodyDisplay}. */
-    public record BodyBranch(ConditionExpr condition, BodyDisplay display) {
+    /** Conditional branch pairing a {@link ConditionExpr} with a {@link BodyDisplay} and optional click action. */
+    public record BodyBranch(
+            ConditionExpr condition,
+            BodyDisplay display,
+            ButtonAction action,
+            boolean explicitActions
+    ) {
         public BodyBranch {
             Objects.requireNonNull(condition, "condition");
             Objects.requireNonNull(display, "display");
+            Objects.requireNonNull(action, "action");
         }
     }
 
-    /** Compiled body slot rule supporting static or data-source-backed conditional branches. */
-    public record BodyRule(String id, @Nullable String sourceId, int perPage, int scrollStep, List<BodyBranch> branches) {
+    /** Compiled body slot rule supporting static or data-source-backed conditional branches and click actions. */
+    public record BodyRule(
+            String id,
+            @Nullable String sourceId,
+            int perPage,
+            int scrollStep,
+            List<BodyBranch> branches,
+            ButtonAction fallbackAction
+    ) {
         public BodyRule {
             Objects.requireNonNull(id, "id");
             if (perPage < 1) throw new IllegalArgumentException("BodyRule perPage must be >= 1: " + perPage);
             if (scrollStep < 1) throw new IllegalArgumentException("BodyRule scrollStep must be >= 1: " + scrollStep);
             branches = List.copyOf(Objects.requireNonNull(branches, "branches"));
+            Objects.requireNonNull(fallbackAction, "fallbackAction");
         }
+
+        public boolean isDataSource() { return sourceId != null; }
     }
 
     /** Sealed native MC 26.3 {@code DialogInput} display payloads. */

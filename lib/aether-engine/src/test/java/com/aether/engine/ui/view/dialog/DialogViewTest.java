@@ -818,6 +818,9 @@ final class DialogViewTest {
         @Override public void showConfirm(Player v, Component t, Component b, Component okL, Component cL, Runnable ok, Runnable c) {}
         void showDialogFrame(Player viewer, DialogFrame frame) { this.currentFrame = frame; }
         @Override public void closeDialog(Player viewer) { closeDialogCalls++; }
+        @Override public net.kyori.adventure.text.event.ClickEvent<?> createCallbackClick(Consumer<Player> h, java.time.Duration d) {
+            return net.kyori.adventure.text.event.ClickEvent.runCommand("/__test_callback");
+        }
         @Override public void sendMessage(Player v, Component msg) { messages.add(plain(msg)); }
         @Override public void sendActionBar(Player v, Component msg) { actionBars.add(plain(msg)); }
         @Override public void showTitle(Player v, Component t, Component s, int in, int stay, int out) {}

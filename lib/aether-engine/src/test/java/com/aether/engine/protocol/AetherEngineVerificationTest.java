@@ -104,17 +104,23 @@ final class AetherEngineVerificationTest {
         GUARD.assertNoDependencyOn("com.aether.engine.ui.view.core", List.of(
                 "com.aether.engine.ui.view.internal.",
                 "com.aether.engine.ui.view.container.", "com.aether.engine.ui.view.dialog.",
+                "com.aether.engine.ui.view.canvas.",
                 "com.aether.engine.ui.hud.", "com.aether.engine.internal."
         ));
         GUARD.assertNoDependencyOn("com.aether.engine.ui.view.internal", List.of(
                 "com.aether.engine.ui.view.container.", "com.aether.engine.ui.view.dialog.",
+                "com.aether.engine.ui.view.canvas.",
                 "com.aether.engine.ui.hud."
         ));
         GUARD.assertNoDependencyOn("com.aether.engine.ui.view.container", List.of(
-                "com.aether.engine.ui.view.dialog.", "com.aether.engine.ui.hud."
+                "com.aether.engine.ui.view.dialog.", "com.aether.engine.ui.view.canvas.", "com.aether.engine.ui.hud."
         ));
         GUARD.assertNoDependencyOn("com.aether.engine.ui.view.dialog", List.of(
-                "com.aether.engine.ui.view.container.", "com.aether.engine.ui.hud."
+                "com.aether.engine.ui.view.container.", "com.aether.engine.ui.view.canvas.", "com.aether.engine.ui.hud."
+        ));
+        GUARD.assertNoDependencyOn("com.aether.engine.ui.view.canvas", List.of(
+                "com.aether.engine.ui.view.internal.", "com.aether.engine.ui.view.container.",
+                "com.aether.engine.ui.hud.", "com.aether.engine.internal."
         ));
         GUARD.assertAllPackagesNullMarked();
         GUARD.assertNoMutableStaticFields();

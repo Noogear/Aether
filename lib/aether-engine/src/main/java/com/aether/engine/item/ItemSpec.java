@@ -274,7 +274,7 @@ public final class ItemSpec {
         Objects.requireNonNull(base, "base");
         if (isAir()) return ItemStack.empty();
         @Nullable String customId = items != null ? items.identify(base) : null;
-        TextParams merged = TextParams.layered(params, itemParams(base, customId));
+        TextParams merged = TextParams.layered(params, itemParams(base, customId, items));
         if (placeholders != null && text.hasPlaceholders() && !PlaceholderEvalScope.isActive()) {
             return PlaceholderEvalScope.call(() -> applyOverlayDirect(base, items, placeholders, viewer, merged, resolvers));
         }
@@ -283,8 +283,13 @@ public final class ItemSpec {
 
     /** Extracts {@code item.*} {@link TextParams} from {@code base} using Paper DataComponents. */
     public static TextParams itemParams(ItemStack base, @Nullable String customId) {
+        return itemParams(base, customId, AetherServiceHub.find(ItemRegistry.class));
+    }
+
+    /** Extracts {@code item.*} {@link TextParams} (including {@code item.sprite}) with explicit {@code items}. */
+    public static TextParams itemParams(ItemStack base, @Nullable String customId, @Nullable ItemRegistry items) {
         Objects.requireNonNull(base, "base");
-        return new PrototypeItemParams(base, customId != null ? customId : "");
+        return new PrototypeItemParams(base, customId != null ? customId : "", items);
     }
 
     private boolean canUsePrototypeCache(@Nullable ItemRegistry items, @Nullable Player viewer) {

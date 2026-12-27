@@ -31,6 +31,7 @@ import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -55,7 +56,7 @@ final class DialogPaperAssembler {
                 .uses(uses)
                 .lifetime(frame.callbackLifetime())
                 .build();
-        List<DialogBody> bodies = buildBodies(frame.bodies());
+        List<DialogBody> bodies = buildBodies(frame.bodies(), frame);
         List<DialogInput> inputs = buildInputs(frame.inputs());
         DialogBase.Builder base = DialogBase.builder(frame.title())
                 .body(bodies)
@@ -77,13 +78,13 @@ final class DialogPaperAssembler {
         };
     }
 
-    private static List<DialogBody> buildBodies(List<BodyEntry> entries) {
+    private static List<DialogBody> buildBodies(List<BodyEntry> entries, DialogFrame frame) {
         if (entries.isEmpty()) return List.of();
         List<DialogBody> out = new ArrayList<>(entries.size());
         for (int i = 0, n = entries.size(); i < n; i++) {
             BodyEntry e = entries.get(i);
             if (e instanceof TextBodyEntry t) {
-                out.add(DialogBody.plainMessage(t.contents(), t.width()));
+                out.add(buildPlainBody(t, frame));
             } else if (e instanceof ItemBodyEntry item) {
                 var builder = DialogBody.item(item.item())
                         .showDecorations(item.showDecorations())
@@ -91,12 +92,36 @@ final class DialogPaperAssembler {
                         .width(item.width())
                         .height(item.height());
                 if (item.description() != null) {
-                    builder.description(DialogBody.plainMessage(item.description().contents(), item.description().width()));
+                    builder.description(buildPlainBody(item.description(), frame));
                 }
                 out.add(builder.build());
             }
         }
         return out;
+    }
+
+    private static io.papermc.paper.registry.data.dialog.body.PlainMessageDialogBody buildPlainBody(
+            TextBodyEntry t, DialogFrame frame
+    ) {
+        Component comp = t.contents();
+        if (t.tooltip() != null) {
+            comp = comp.hoverEvent(HoverEvent.showText(t.tooltip()));
+        }
+        if (t.nativeClick() != null) {
+            ClickEvent<?> ce = buildStaticClick(t.nativeClick());
+            if (ce != null) comp = comp.clickEvent(ce);
+        } else if (t.serverClick() != null) {
+            ClickCallback.Options opts = ClickCallback.Options.builder()
+                    .uses(ClickCallback.UNLIMITED_USES)
+                    .lifetime(frame.callbackLifetime())
+                    .build();
+            comp = comp.clickEvent(ClickEvent.callback(audience -> {
+                if (audience instanceof Player player) {
+                    t.serverClick().accept(player);
+                }
+            }, opts));
+        }
+        return DialogBody.plainMessage(comp, t.width());
     }
 
     private static List<DialogInput> buildInputs(List<InputEntry> entries) {
@@ -208,26 +233,42 @@ final class DialogPaperAssembler {
         return builder.build();
     }
 
-    private static @Nullable DialogAction buildNativeAction(NativeClick click) {
+    static @Nullable ClickEvent<?> buildStaticClick(NativeClick click) {
         String val = click.value().strip();
         if (val.isEmpty()) {
-            LOGGER.warn("Skipped empty native dialog action of kind {}", click.kind());
+            LOGGER.warn("Skipped empty native dialog click of kind {}", click.kind());
             return null;
         }
         return switch (click.kind()) {
-            case URL -> DialogAction.staticAction(ClickEvent.openUrl(val));
-            case COPY -> DialogAction.staticAction(ClickEvent.copyToClipboard(val));
-            case SUGGEST -> DialogAction.staticAction(ClickEvent.suggestCommand(val));
+            case URL -> ClickEvent.openUrl(val);
+            case COPY -> ClickEvent.copyToClipboard(val);
+            case SUGGEST -> ClickEvent.suggestCommand(val);
             case SHOW_DIALOG -> {
                 Dialog target = RegistryAccess.registryAccess().getRegistry(RegistryKey.DIALOG).get(Key.key(val));
                 if (target == null) {
                     LOGGER.warn("SHOW_DIALOG target '{}' is not registered", val);
                     yield null;
                 }
-                yield DialogAction.staticAction(ClickEvent.showDialog(target));
+                yield ClickEvent.showDialog(target);
             }
-            case COMMAND_TEMPLATE -> DialogAction.commandTemplate(val);
+            case COMMAND_TEMPLATE -> {
+                LOGGER.warn("COMMAND_TEMPLATE is not supported on ClickEvent");
+                yield null;
+            }
         };
+    }
+
+    private static @Nullable DialogAction buildNativeAction(NativeClick click) {
+        String val = click.value().strip();
+        if (val.isEmpty()) {
+            LOGGER.warn("Skipped empty native dialog action of kind {}", click.kind());
+            return null;
+        }
+        if (click.kind() == com.aether.engine.ui.view.dialog.DialogElements.NativeActionKind.COMMAND_TEMPLATE) {
+            return DialogAction.commandTemplate(val);
+        }
+        ClickEvent<?> ce = buildStaticClick(click);
+        return ce != null ? DialogAction.staticAction(ce) : null;
     }
 
     private static RegistrySet<Dialog> resolveDialogRefs(DialogFrame frame) {

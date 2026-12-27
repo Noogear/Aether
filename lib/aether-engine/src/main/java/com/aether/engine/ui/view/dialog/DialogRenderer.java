@@ -12,20 +12,16 @@ import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 
 import com.aether.engine.text.CompiledRichText;
+import com.aether.engine.ui.view.dialog.DialogBodyRenderer.BodyClickDispatcher;
 import com.aether.engine.ui.view.dialog.DialogFrame.BodyEntry;
 import com.aether.engine.ui.view.dialog.DialogFrame.BooleanInputEntry;
 import com.aether.engine.ui.view.dialog.DialogFrame.ButtonEntry;
 import com.aether.engine.ui.view.dialog.DialogFrame.InputEntry;
-import com.aether.engine.ui.view.dialog.DialogFrame.ItemBodyEntry;
 import com.aether.engine.ui.view.dialog.DialogFrame.NativeClick;
 import com.aether.engine.ui.view.dialog.DialogFrame.NumberRangeInputEntry;
 import com.aether.engine.ui.view.dialog.DialogFrame.OptionEntry;
 import com.aether.engine.ui.view.dialog.DialogFrame.SingleOptionInputEntry;
-import com.aether.engine.ui.view.dialog.DialogFrame.TextBodyEntry;
 import com.aether.engine.ui.view.dialog.DialogFrame.TextInputEntry;
-import com.aether.engine.ui.view.dialog.DialogElements.BodyBranch;
-import com.aether.engine.ui.view.dialog.DialogElements.BodyDisplay;
-import com.aether.engine.ui.view.dialog.DialogElements.BodyRule;
 import com.aether.engine.ui.view.dialog.DialogElements.BooleanInputDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.ButtonAction;
 import com.aether.engine.ui.view.dialog.DialogElements.ButtonBranch;
@@ -34,11 +30,9 @@ import com.aether.engine.ui.view.dialog.DialogElements.DialogRef;
 import com.aether.engine.ui.view.dialog.DialogElements.InputBranch;
 import com.aether.engine.ui.view.dialog.DialogElements.InputDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.InputRule;
-import com.aether.engine.ui.view.dialog.DialogElements.ItemBodyDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.NativeAction;
 import com.aether.engine.ui.view.dialog.DialogElements.NumberRangeInputDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.OptionSpec;
-import com.aether.engine.ui.view.dialog.DialogElements.PlainMessageDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.RefKind;
 import com.aether.engine.ui.view.dialog.DialogElements.ServerActions;
 import com.aether.engine.ui.view.dialog.DialogElements.SingleOptionInputDisplay;
@@ -48,7 +42,6 @@ import com.aether.engine.ui.view.dialog.DialogTemplate.Kind;
 import com.aether.engine.ui.view.dialog.DialogTemplate.Page;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,6 +75,7 @@ final class DialogRenderer {
     private final Player viewer;
     private final ViewBridge bridge;
     private final ViewSourceStore sources;
+    private final DialogBodyRenderer bodyRenderer;
 
     DialogRenderer(
             DialogView.Config config, Player viewer,
@@ -91,17 +85,18 @@ final class DialogRenderer {
         this.viewer = viewer;
         this.bridge = bridge;
         this.sources = sources;
+        this.bodyRenderer = new DialogBodyRenderer(config, viewer, bridge, sources);
     }
 
     DialogFrame render(
             String layoutId, Page page, long frameEpoch, Map<String, String> draft,
-            DialogSession host, ClickDispatcher dispatcher
+            DialogSession host, ClickDispatcher dispatcher, BodyClickDispatcher bodyDispatcher
     ) {
         TextParams rootParams = host.paramsFor(null, null, null);
         Component title = evalComp(config.template().titleFor(layoutId), rootParams);
         CompiledRichText extRaw = config.template().externalTitleFor(layoutId);
         Component extTitle = extRaw != null ? evalComp(extRaw, rootParams) : null;
-        List<BodyEntry> bodies = renderBodies(page.bodies(), host);
+        List<BodyEntry> bodies = bodyRenderer.renderAll(page.bodies(), frameEpoch, host, bodyDispatcher);
         List<InputEntry> inputs = renderInputs(page.inputs(), draft, host);
         boolean[] flags = new boolean[2]; // [0] = hasCallback, [1] = hasNative
         List<ButtonEntry> buttons = renderButtons(page.buttons(), frameEpoch, host, dispatcher, flags);
@@ -110,7 +105,7 @@ final class DialogRenderer {
         ButtonEntry noticeAct = renderSingleButton(page.action(), false, frameEpoch, host, dispatcher, flags);
         ButtonEntry exit = renderSingleButton(page.exitAction(), true, frameEpoch, host, dispatcher, flags);
         AfterAction effectiveAfter = resolveAfterAction(page, flags[0], flags[1]);
-        Map<String, DialogFrame> inlineDialogs = renderInlineDialogs(page, frameEpoch, host, dispatcher);
+        Map<String, DialogFrame> inlineDialogs = renderInlineDialogs(page, frameEpoch, host, dispatcher, bodyDispatcher);
         return new DialogFrame(
                 page.resolvedKind(), title, extTitle, page.canCloseWithEscape(), page.pause(),
                 effectiveAfter, page.columns(), page.buttonWidth(),
@@ -121,7 +116,8 @@ final class DialogRenderer {
     }
 
     private Map<String, DialogFrame> renderInlineDialogs(
-            Page page, long frameEpoch, DialogSession host, ClickDispatcher dispatcher
+            Page page, long frameEpoch, DialogSession host,
+            ClickDispatcher dispatcher, BodyClickDispatcher bodyDispatcher
     ) {
         ViewCatalog catalog = config.services().catalog();
         if (page.resolvedKind() != Kind.DIALOG_LIST || catalog == null || page.dialogs().isEmpty()) return Map.of();
@@ -144,7 +140,9 @@ final class DialogRenderer {
                     config.args(), Map.of(), Map.of(), config.services(), config.dialogSupported()
             );
             var childRenderer = new DialogRenderer(childCfg, viewer, bridge, sources);
-            out.put(ref.id(), childRenderer.render(child.defaultLayoutId(), childPage, frameEpoch, Map.of(), host, dispatcher));
+            out.put(ref.id(), childRenderer.render(
+                    child.defaultLayoutId(), childPage, frameEpoch, Map.of(), host, dispatcher, bodyDispatcher
+            ));
         }
         return out.isEmpty() ? Map.of() : Map.copyOf(out);
     }
@@ -154,56 +152,6 @@ final class DialogRenderer {
         if (!hasCallback) return AfterAction.CLOSE;
         if (!hasNative) return AfterAction.WAIT_FOR_RESPONSE;
         return page.pause() ? AfterAction.WAIT_FOR_RESPONSE : AfterAction.NONE;
-    }
-
-    private List<BodyEntry> renderBodies(List<BodyRule> rules, DialogSession host) {
-        List<BodyEntry> out = new ArrayList<>();
-        for (BodyRule rule : rules) {
-            String sourceId = rule.sourceId();
-            if (sourceId == null) {
-                ExecutionContext evalCtx = host.executionContext(null, null, null);
-                TextParams params = ViewExecutionContext.asTextParams(evalCtx);
-                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
-                if (matched != null) addBody(out, matched.display(), null, params);
-                continue;
-            }
-            List<Entry> entries = sources.entriesOf(sourceId);
-            if (entries.isEmpty()) {
-                SlotSnapshot emptySnap = new SlotSnapshot(0, 1, ' ', 1, 0, 0, false, false);
-                ExecutionContext evalCtx = host.executionContext(sourceId, emptySnap, null);
-                TextParams params = ViewExecutionContext.asTextParams(evalCtx);
-                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
-                if (matched != null) addBody(out, matched.display(), null, params);
-                continue;
-            }
-            int offset = sources.windowOffset(sourceId);
-            for (int i = 0, n = entries.size(); i < n; i++) {
-                Entry entry = entries.get(i);
-                SlotSnapshot snap = new SlotSnapshot(i, 1, ' ', n, i, offset + i, true, false);
-                ExecutionContext evalCtx = host.executionContext(sourceId, snap, entry);
-                TextParams params = ViewExecutionContext.asTextParams(evalCtx);
-                BodyBranch matched = matchFirst(rule.branches(), BodyBranch::condition, evalCtx);
-                if (matched != null) addBody(out, matched.display(), entry, params);
-            }
-        }
-        return out;
-    }
-
-    private void addBody(List<BodyEntry> out, BodyDisplay disp, @Nullable Entry entry, TextParams params) {
-        if (disp instanceof PlainMessageDisplay pm) {
-            Component text = evalLinesJoined(pm.contents(), params);
-            out.add(new TextBodyEntry(text, pm.width()));
-        } else if (disp instanceof ItemBodyDisplay ib) {
-            ItemStack item = bridge.renderItem(ib.item(), entry, config.services().items(),
-                    config.services().placeholders(), viewer, params);
-            if (item == null || item.isEmpty()) {
-                LOGGER.warn("Dialog '{}' skipped empty item body for viewer {}", config.menuId(), viewer.getUniqueId());
-                return;
-            }
-            TextBodyEntry desc = ib.description() != null
-                    ? new TextBodyEntry(evalLinesJoined(ib.description().contents(), params), ib.description().width()) : null;
-            out.add(new ItemBodyEntry(item, desc, ib.showDecorations(), ib.showTooltip(), ib.width(), ib.height()));
-        }
     }
 
     private List<InputEntry> renderInputs(List<InputRule> rules, Map<String, String> draft, DialogSession host) {

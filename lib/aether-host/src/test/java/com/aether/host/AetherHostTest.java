@@ -121,7 +121,7 @@ final class AetherHostTest {
                     "region_quota_provider"
             ), ids);
             assertEquals(2, hub.registry(EngineRegistries.VIEW_MODE).size());
-            assertEquals(2, hub.registry(EngineRegistries.DIALOG_BODY_CODEC).size());
+            assertEquals(3, hub.registry(EngineRegistries.DIALOG_BODY_CODEC).size());
             assertEquals(4, hub.registry(EngineRegistries.DIALOG_INPUT_CODEC).size());
             assertFalse(ids.contains("action_type"));
             assertFalse(ids.contains("config_parser"));

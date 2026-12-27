@@ -6,6 +6,8 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.registry.RegistryHub;
 import com.aether.engine.item.BlockRegistry;
 import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.item.ItemSpriteResolver;
+import com.aether.engine.text.ItemSpriteLookup;
 import com.aether.engine.particle.ParticleBudget;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.protocol.PacketTransport;
@@ -20,6 +22,9 @@ import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuExtensionRegistry;
 import com.aether.engine.ui.menu.MenuRefreshBus;
+import com.aether.engine.ui.view.canvas.CanvasPackAssets;
+import com.aether.engine.ui.view.canvas.CanvasService;
+import com.aether.engine.ui.view.canvas.SpaceFont;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.world.BorderService;
 import com.aether.engine.world.ChunkTemplateImporters;
@@ -61,7 +66,7 @@ public final class EngineAssembly {
         ctx.register(PlayerSpatialService.class, spatial);
         SceneEngine scenes = installSceneAndWorld(hostPlugin, ctx, loops, scheduler, io, pipeline, transport, spatial);
         AetherWorldManager worlds = ctx.get(AetherWorldManager.class);
-        HudArbitrator hud = installUiAndItems(hostPlugin, ctx, registryHub, scheduler, sessions);
+        HudArbitrator hud = installUiAndItems(hostPlugin, ctx, registryHub, scheduler, sessions, io);
         installTextAndSkins(ctx, sessions, io);
         return new Bundle(sessions, worlds, hud);
     }
@@ -111,7 +116,7 @@ public final class EngineAssembly {
 
     private static HudArbitrator installUiAndItems(
             Plugin hostPlugin, ComponentContext ctx, RegistryHub registryHub,
-            AetherScheduler scheduler, SessionRegistry sessions
+            AetherScheduler scheduler, SessionRegistry sessions, BackgroundIoExecutor io
     ) {
         HudArbitrator hud = ctx.scope().own(new HudArbitrator(sessions));
         hud.start(scheduler);
@@ -122,6 +127,19 @@ public final class EngineAssembly {
         ctx.scope().own(blocks.attachOwnerCleanup(hostPlugin));
         ctx.register(ItemRegistry.class, items);
         ctx.register(BlockRegistry.class, blocks);
+        ItemSpriteResolver spriteResolver = new ItemSpriteResolver(items);
+        spriteResolver.reloadOverrides(hostPlugin.getDataPath().resolve("vanilla-sprites-override.tsv"));
+        ctx.register(ItemSpriteResolver.class, spriteResolver);
+        ctx.register(ItemSpriteLookup.class, spriteResolver);
+        CanvasService canvas = ctx.scope().own(new CanvasService(
+                SpaceFont.DEFAULT_NAMESPACE,
+                CanvasPackAssets.DEFAULT_MAX_OFFSETS,
+                hostPlugin.getDataPath().resolve("canvas-pack"),
+                hostPlugin.getDataPath().resolve("glyph-widths.yml"),
+                io.lane(BackgroundIoExecutor.IoDomain.DISK)
+        ));
+        canvas.schedulePackSync();
+        ctx.register(CanvasService.class, canvas);
         ctx.register(MenuRefreshBus.class, ctx.scope().own(new MenuRefreshBus()));
         ctx.register(MenuExtensionRegistry.class, new MenuExtensionRegistry());
         ctx.register(ViewNavHub.class, ctx.scope().own(new ViewNavHub(sessions)));

@@ -60,16 +60,26 @@ final class DialogRuleParser {
         for (int i = 0, n = seq.size(); i < n; i++) {
             CompiledRichText text = ViewParseSupport.PARAM_TEXT.decode(seq.get(i), diag);
             if (text == null) continue;
-            BodyDisplay disp = new PlainMessageDisplay(List.of(text), DialogTemplate.DEFAULT_TEXT_WIDTH);
-            out.add(new BodyRule("line_" + i, null, 1, 1, List.of(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp))));
+            BodyDisplay disp = new PlainMessageDisplay(List.of(text), DialogTemplate.DEFAULT_TEXT_WIDTH, List.of());
+            out.add(new BodyRule(
+                    "line_" + i, null, 1, 1,
+                    List.of(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp, ServerActions.EMPTY, false)),
+                    ServerActions.EMPTY
+            ));
         }
         return out;
     }
 
     private static @Nullable BodyRule decodeBodyRule(String id, YamlNode node, ConfigDiagnostics diag) {
         if (node instanceof YamlNode.Scalar sc) {
-            BodyDisplay disp = new PlainMessageDisplay(List.of(CompiledRichText.compile(sc.asString())), DialogTemplate.DEFAULT_TEXT_WIDTH);
-            return new BodyRule(id, null, 1, 1, List.of(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp)));
+            BodyDisplay disp = new PlainMessageDisplay(
+                    List.of(CompiledRichText.compile(sc.asString())), DialogTemplate.DEFAULT_TEXT_WIDTH, List.of()
+            );
+            return new BodyRule(
+                    id, null, 1, 1,
+                    List.of(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp, ServerActions.EMPTY, false)),
+                    ServerActions.EMPTY
+            );
         }
         if (!(node instanceof YamlNode.Mapping map)) {
             diag.error(node.span(), node.path(), "Dialog body entry must be a mapping or string");
@@ -84,22 +94,28 @@ final class DialogRuleParser {
                 diag.warn(map, "scroll-step", "'scroll-step' has no effect without 'source'");
             }
             YamlNode.Mapping baseDisplay = r.optMapping("display");
+            ButtonAction baseAction = r.opt("actions", DialogActionCodec.BUTTON_ACTION_CODEC, ServerActions.EMPTY);
             YamlNode.Seq branchSeq = r.optSeq("body");
             if (!requireBaseOrBranches(map, baseDisplay, branchSeq, "Body entry requires 'display' or non-empty 'body' override list", diag)) {
                 return null;
             }
+            boolean hasSource = sourceId != null;
             List<BodyBranch> branches = new ArrayList<>();
-            boolean closed = collectBranches(branchSeq, n -> decodeBodyBranch(n, baseType, baseDisplay, diag), BodyBranch::condition, branches);
+            boolean closed = collectBranches(
+                    branchSeq, n -> decodeBodyBranch(n, baseType, baseDisplay, hasSource, diag), BodyBranch::condition, branches
+            );
             if (baseDisplay != null && !closed) {
-                BodyDisplay disp = decodeBodyDisplay(baseType, baseDisplay, diag);
-                if (disp != null) branches.add(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp));
+                BodyDisplay disp = decodeBodyDisplay(baseType, baseDisplay, hasSource, diag);
+                if (disp != null) {
+                    branches.add(new BodyBranch(ConditionExpr.ALWAYS_TRUE, disp, baseAction, false));
+                }
             }
-            return branches.isEmpty() ? null : new BodyRule(id, sourceId, perPage, scrollStep, branches);
+            return branches.isEmpty() ? null : new BodyRule(id, sourceId, perPage, scrollStep, branches, baseAction);
         });
     }
 
     private static @Nullable BodyBranch decodeBodyBranch(
-            YamlNode node, String baseType, YamlNode.@Nullable Mapping baseDisplay, ConfigDiagnostics diag
+            YamlNode node, String baseType, YamlNode.@Nullable Mapping baseDisplay, boolean hasSource, ConfigDiagnostics diag
     ) {
         if (!(node instanceof YamlNode.Mapping map)) {
             diag.error(node.span(), node.path(), "Body override branch must be a YAML mapping");
@@ -109,17 +125,23 @@ final class DialogRuleParser {
             ConditionExpr cond = r.opt("condition", UiActionParser.CONDITION_CODEC, ConditionExpr.ALWAYS_TRUE);
             String type = r.opt("type", YamlCodec.NON_BLANK_STRING, baseType);
             YamlNode.Mapping effective = overlayMaps(baseDisplay, r.optMapping("display"));
+            boolean explicit = r.has("actions");
+            ButtonAction act = explicit
+                    ? r.opt("actions", DialogActionCodec.BUTTON_ACTION_CODEC, ServerActions.EMPTY)
+                    : ServerActions.EMPTY;
             if (effective == null) {
                 diag.error(map.span(), map.path(), "Body branch requires 'display' when parent has no default 'display'");
                 return null;
             }
-            BodyDisplay disp = decodeBodyDisplay(type, effective, diag);
-            return disp == null ? null : new BodyBranch(cond, disp);
+            BodyDisplay disp = decodeBodyDisplay(type, effective, hasSource, diag);
+            return disp == null ? null : new BodyBranch(cond, disp, act, explicit);
         });
     }
 
-    private static @Nullable BodyDisplay decodeBodyDisplay(String type, YamlNode.Mapping display, ConfigDiagnostics diag) {
-        YamlCodec<? extends BodyDisplay> codec = DialogElementsCodec.findBodyCodec(type);
+    private static @Nullable BodyDisplay decodeBodyDisplay(
+            String type, YamlNode.Mapping display, boolean hasSource, ConfigDiagnostics diag
+    ) {
+        YamlCodec<? extends BodyDisplay> codec = DialogElementsCodec.findBodyCodec(type, hasSource);
         if (codec != null) return codec.decode(display, diag);
         diag.error(display.span(), display.path(), "Unknown dialog body type '" + type + "'");
         return null;

@@ -6,6 +6,7 @@ import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.execution.ActionProgram;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistryKey;
 import com.aether.engine.ui.view.internal.ViewParseSupport;
@@ -18,10 +19,13 @@ import com.aether.engine.ui.view.core.UiAction;
 import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewTemplate;
+import com.aether.engine.ui.view.dialog.DialogElements.BodyBranch;
 import com.aether.engine.ui.view.dialog.DialogElements.BodyDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.BodyRule;
+import com.aether.engine.ui.view.dialog.DialogElements.ButtonAction;
 import com.aether.engine.ui.view.dialog.DialogElements.ButtonBranch;
 import com.aether.engine.ui.view.dialog.DialogElements.ButtonRule;
+import com.aether.engine.ui.view.dialog.DialogElements.CustomBodyDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.DialogRef;
 import com.aether.engine.ui.view.dialog.DialogElements.InputDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.InputRule;
@@ -131,9 +135,26 @@ public final class DialogTemplate implements ViewTemplate {
 
         Map<String, ViewSourceStore.WindowSpec> activeSourceWindows() {
             Map<String, ViewSourceStore.WindowSpec> out = new LinkedHashMap<>();
-            for (BodyRule b : bodies) if (b.sourceId() != null) out.put(b.sourceId(), new ViewSourceStore.WindowSpec(b.perPage(), b.scrollStep()));
-            for (InputRule in : inputs) if (in.sourceId() != null) out.putIfAbsent(in.sourceId(), new ViewSourceStore.WindowSpec(Integer.MAX_VALUE, 1));
-            for (ButtonRule btn : buttons) if (btn.sourceId() != null) out.put(btn.sourceId(), new ViewSourceStore.WindowSpec(btn.perPage(), btn.scrollStep()));
+            for (BodyRule b : bodies) {
+                if (b.sourceId() != null) {
+                    out.put(b.sourceId(), new ViewSourceStore.WindowSpec(b.perPage(), b.scrollStep()));
+                }
+                for (BodyBranch br : b.branches()) {
+                    if (br.display() instanceof CustomBodyDisplay custom) {
+                        custom.collectSourceWindows(w -> out.put(w.sourceId(), new ViewSourceStore.WindowSpec(w.perPage(), w.scrollStep())));
+                    }
+                }
+            }
+            for (InputRule in : inputs) {
+                if (in.sourceId() != null) {
+                    out.putIfAbsent(in.sourceId(), new ViewSourceStore.WindowSpec(Integer.MAX_VALUE, 1));
+                }
+            }
+            for (ButtonRule btn : buttons) {
+                if (btn.sourceId() != null) {
+                    out.put(btn.sourceId(), new ViewSourceStore.WindowSpec(btn.perPage(), btn.scrollStep()));
+                }
+            }
             return out;
         }
     }
@@ -182,6 +203,18 @@ public final class DialogTemplate implements ViewTemplate {
         hub.attach(INPUT_CODEC_KEY, DialogElementsCodec.INPUT_CODECS);
     }
 
+    /** Registers an open {@link BodyDisplay} codec (such as {@code canvas}) into the shared body registry. */
+    public static Registration registerBodyCodec(
+            String id, YamlCodec<? extends BodyDisplay> codec, String owner, List<String> aliases
+    ) {
+        return DialogElementsCodec.registerBodyCodec(
+                Objects.requireNonNull(id, "id"),
+                Objects.requireNonNull(codec, "codec"),
+                Objects.requireNonNull(owner, "owner"),
+                Objects.requireNonNull(aliases, "aliases")
+        );
+    }
+
     public static DialogTemplate parse(YamlSection root) {
         return codec().decodeOrThrow(root);
     }
@@ -223,6 +256,7 @@ public final class DialogTemplate implements ViewTemplate {
         ViewTemplate.collectOpenActions(events.close(), out);
         ViewTemplate.collectOpenActions(events.cancel(), out);
         for (Page page : layouts.values()) {
+            for (BodyRule body : page.bodies()) collectFromBody(body, out);
             for (ButtonRule btn : page.buttons()) collectFromButton(btn, out);
             if (page.yes() != null) collectFromButton(page.yes(), out);
             if (page.no() != null) collectFromButton(page.no(), out);
@@ -255,10 +289,26 @@ public final class DialogTemplate implements ViewTemplate {
                 .items(items).navHub(navHub).open(req.viewer()) != null;
     }
 
+    private static void collectFromBody(BodyRule rule, List<UiAction.OpenView> out) {
+        collectFromAction(rule.fallbackAction(), out);
+        for (BodyBranch b : rule.branches()) {
+            collectFromAction(b.action(), out);
+            if (b.display() instanceof CustomBodyDisplay custom) {
+                custom.collectActions(act -> collectFromAction(act, out));
+            }
+        }
+    }
+
     private static void collectFromButton(ButtonRule rule, List<UiAction.OpenView> out) {
-        if (rule.fallbackAction() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.program(), out);
+        collectFromAction(rule.fallbackAction(), out);
         for (ButtonBranch b : rule.branches()) {
-            if (b.action() instanceof ServerActions sa) ViewTemplate.collectOpenActions(sa.program(), out);
+            collectFromAction(b.action(), out);
+        }
+    }
+
+    private static void collectFromAction(ButtonAction action, List<UiAction.OpenView> out) {
+        if (action instanceof ServerActions sa) {
+            ViewTemplate.collectOpenActions(sa.program(), out);
         }
     }
 

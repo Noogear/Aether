@@ -9,7 +9,10 @@ import com.aether.core.registry.Holder;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistryKey;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.SpriteRef;
 import com.aether.engine.text.TextParams;
+import com.aether.engine.text.VanillaSpriteTable;
+import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -167,6 +170,24 @@ public final class ItemRegistry implements AutoCloseable {
         return provider.buildItem(customId.substring(sep + 1).strip(), viewer);
     }
 
+    /** Resolves an inline icon {@link Component} from the provider owning {@code customId}, or {@code null}. */
+    public @Nullable Component resolveSprite(String customId, @Nullable ItemStack stack) {
+        return resolveSpriteDepth(customId, stack, 0);
+    }
+
+    private @Nullable Component resolveSpriteDepth(String customId, @Nullable ItemStack stack, int depth) {
+        if (depth >= MAX_SPEC_CHAIN_DEPTH) return null;
+        int sep = BlockRegistry.separator(customId);
+        if (sep < 0) return null;
+        CustomItemProvider provider = findProvider(customId, sep);
+        if (provider == null || !provider.isAvailable()) return null;
+        String localId = customId.substring(sep + 1).strip();
+        if (provider instanceof SpecProvider specProvider) {
+            return specProvider.resolveSpriteDepth(localId, stack, depth);
+        }
+        return provider.resolveSprite(localId, stack);
+    }
+
     /**
      * Identifies an {@link ItemStack} across active providers, returning {@code "<namespace>:<localId>"}
      * or {@code null}. Plain vanilla items short-circuit directly.
@@ -274,6 +295,22 @@ public final class ItemRegistry implements AutoCloseable {
         public @Nullable ItemStack buildItem(String localId, @Nullable Player viewer) {
             Holder<ItemSpec> ref = specs.findHolder(localId);
             return ref != null ? ItemSpec.build(ref, ItemRegistry.this, null, viewer, null) : null;
+        }
+
+        @Override
+        public @Nullable Component resolveSprite(String localId, @Nullable ItemStack stack) {
+            return resolveSpriteDepth(localId, stack, 0);
+        }
+
+        private @Nullable Component resolveSpriteDepth(String localId, @Nullable ItemStack stack, int depth) {
+            ItemSpec spec = specs.find(localId);
+            if (spec == null) return null;
+            String nestedId = spec.customItemId();
+            if (nestedId != null) {
+                Component nested = ItemRegistry.this.resolveSpriteDepth(nestedId, stack, depth + 1);
+                if (nested != null) return nested;
+            }
+            return VanillaSpriteTable.resolveComponent(spec.material());
         }
 
         @Override public @Nullable String identifyItem(ItemStack stack) { return null; }

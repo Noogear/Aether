@@ -6,9 +6,12 @@ import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlNode;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.AetherRegistry;
+import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.YamlItemParser;
 import com.aether.engine.text.CompiledRichText;
+import org.bukkit.Material;
 import com.aether.engine.ui.view.dialog.DialogElements.BodyDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.BooleanInputDisplay;
 import com.aether.engine.ui.view.dialog.DialogElements.ButtonDisplay;
@@ -38,16 +41,24 @@ import static com.aether.engine.ui.view.internal.ViewParseSupport.TEXT_LINES;
  */
 final class DialogElementsCodec {
 
+    private static final ItemSpec IMPLICIT_OVERLAY_ITEM = new ItemSpec(
+            Material.PAPER, null, 1, false, false, ItemSpec.TextPart.EMPTY, Map.of(), List.of()
+    );
+
+    private static final YamlItemParser.ParseOptions SOURCE_ITEM_OPTIONS =
+            new YamlItemParser.ParseOptions(null, Set.of(), true, false);
+
     static final YamlCodec<PlainMessageDisplay> PLAIN_MESSAGE_CODEC = YamlCodec.record(
             TEXT_LINES.required("contents"),
             YamlCodec.intRange(1, 1024).optional("width", DialogTemplate.DEFAULT_TEXT_WIDTH),
+            TEXT_LINES.optional("tooltip", List.of()),
             PlainMessageDisplay::new
     );
 
     private static final YamlCodec<PlainMessageDisplay> DESCRIPTION_CODEC = YamlCodec.either(
             node -> node instanceof YamlNode.Mapping,
             PLAIN_MESSAGE_CODEC,
-            TEXT_LINES.map(lines -> new PlainMessageDisplay(lines, DialogTemplate.DEFAULT_TEXT_WIDTH))
+            TEXT_LINES.map(lines -> new PlainMessageDisplay(lines, DialogTemplate.DEFAULT_TEXT_WIDTH, List.of()))
     );
 
     private static final YamlCodec<ItemBodyDisplay> ITEM_BODY_CODEC = YamlCodec.record(
@@ -57,6 +68,18 @@ final class DialogElementsCodec {
             YamlCodec.BOOL.optional("show-tooltip", true),
             YamlCodec.intRange(1, 256).optional("width", DialogTemplate.DEFAULT_ITEM_SIZE),
             YamlCodec.intRange(1, 256).optional("height", DialogTemplate.DEFAULT_ITEM_SIZE),
+            TEXT_LINES.optional("tooltip", List.of()),
+            ItemBodyDisplay::new
+    );
+
+    private static final YamlCodec<ItemBodyDisplay> SOURCE_ITEM_BODY_CODEC = YamlCodec.record(
+            YamlItemParser.codec(SOURCE_ITEM_OPTIONS).optional("item", IMPLICIT_OVERLAY_ITEM),
+            DESCRIPTION_CODEC.optionalNullable("description"),
+            YamlCodec.BOOL.optional("show-decorations", true),
+            YamlCodec.BOOL.optional("show-tooltip", true),
+            YamlCodec.intRange(1, 256).optional("width", DialogTemplate.DEFAULT_ITEM_SIZE),
+            YamlCodec.intRange(1, 256).optional("height", DialogTemplate.DEFAULT_ITEM_SIZE),
+            TEXT_LINES.optional("tooltip", List.of()),
             ItemBodyDisplay::new
     );
 
@@ -132,8 +155,17 @@ final class DialogElementsCodec {
 
     private DialogElementsCodec() {}
 
-    static @Nullable YamlCodec<? extends BodyDisplay> findBodyCodec(String rawType) {
+    static @Nullable YamlCodec<? extends BodyDisplay> findBodyCodec(String rawType, boolean hasSource) {
+        if (hasSource && "item".equals(YamlCodec.normalizeKey(rawType))) {
+            return SOURCE_ITEM_BODY_CODEC;
+        }
         return YamlCodec.findAdaptive(BODY_CODECS, rawType);
+    }
+
+    static Registration registerBodyCodec(
+            String id, YamlCodec<? extends BodyDisplay> codec, String owner, List<String> aliases
+    ) {
+        return BODY_CODECS.register(id, codec, owner, AetherRegistry.DEFAULT_PRIORITY, aliases);
     }
 
     static @Nullable YamlCodec<? extends InputDisplay> findInputCodec(String rawType) {

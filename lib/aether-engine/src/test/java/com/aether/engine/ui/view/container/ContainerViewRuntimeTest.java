@@ -725,6 +725,9 @@ final class ContainerViewRuntimeTest {
             pendingConfirmOk = ok; pendingConfirmCancel = cancel;
         }
         @Override public void closeDialog(Player viewer) { closeDialogCalls++; }
+        @Override public net.kyori.adventure.text.event.ClickEvent<?> createCallbackClick(Consumer<Player> h, java.time.Duration d) {
+            return net.kyori.adventure.text.event.ClickEvent.runCommand("/__test_callback");
+        }
         @Override public void sendMessage(Player viewer, Component msg) { messages.add(plain(msg)); }
         @Override public void sendActionBar(Player viewer, Component msg) { actionBars.add(plain(msg)); }
         @Override public void showTitle(Player viewer, Component t, Component sub, int in, int stay, int out) {
