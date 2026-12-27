@@ -172,9 +172,9 @@ public final class ProtocolPipeline implements AutoCloseable {
     }
 
     ProtocolDuplexHandler createDuplexHandler(UUID playerId, @Nullable Player player, @Nullable UUID initialWorldId) {
-        return new ProtocolDuplexHandler(
-                duplexShared, null, Objects.requireNonNull(playerId, "playerId"), player, initialWorldId
-        );
+        var handler = new ProtocolDuplexHandler(duplexShared, null);
+        handler.bindPlayer(Objects.requireNonNull(playerId, "playerId"), player, player == null ? 0 : player.getEntityId(), initialWorldId);
+        return handler;
     }
 
     private void attachPlayer(Player player) {
@@ -182,13 +182,13 @@ public final class ProtocolPipeline implements AutoCloseable {
         ServerPlayer sp = ((CraftPlayer) player).getHandle();
         Connection conn = sp.connection.connection;
         UUID worldId = sp.level().uuid;
-        ensureHandlerInstalled(conn, playerId, player, worldId,
+        ensureHandlerInstalled(conn, playerId, player, sp.getId(), worldId,
                 sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot(), sp.onGround());
     }
 
     private void onInitChannel(Channel channel) {
         if (channel.pipeline().get(HandlerNames.PACKET_HANDLER) instanceof Connection connection) {
-            install(channel, new ProtocolDuplexHandler(duplexShared, connection, null, null, null));
+            install(channel, new ProtocolDuplexHandler(duplexShared, connection));
         }
     }
 
@@ -205,7 +205,7 @@ public final class ProtocolPipeline implements AutoCloseable {
     }
 
     private void ensureHandlerInstalled(
-            Connection conn, UUID playerId, Player player, UUID worldId,
+            Connection conn, UUID playerId, Player player, int entityId, UUID worldId,
             double x, double y, double z, float yaw, float pitch, boolean onGround
     ) {
         Channel channel = conn.channel;
@@ -214,7 +214,7 @@ public final class ProtocolPipeline implements AutoCloseable {
         }
         ChannelHandler existing = channel.pipeline().get(HANDLER_NAME);
         if (existing instanceof ProtocolDuplexHandler duplex && duplex.belongsTo(duplexShared)) {
-            duplex.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
+            duplex.seedFromEntityThread(playerId, player, entityId, worldId, x, y, z, yaw, pitch, onGround);
             return;
         }
         channel.eventLoop().execute(() -> {
@@ -222,14 +222,12 @@ public final class ProtocolPipeline implements AutoCloseable {
             var pipeline = channel.pipeline();
             ChannelHandler cur = pipeline.get(HANDLER_NAME);
             if (cur instanceof ProtocolDuplexHandler duplex && duplex.belongsTo(duplexShared)) {
-                duplex.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
+                duplex.seedFromEntityThread(playerId, player, entityId, worldId, x, y, z, yaw, pitch, onGround);
                 return;
             }
             if (pipeline.get(HandlerNames.PACKET_HANDLER) != null) {
-                ProtocolDuplexHandler handler = new ProtocolDuplexHandler(
-                        duplexShared, conn, playerId, player, worldId
-                );
-                handler.seedFromEntityThread(playerId, player, worldId, x, y, z, yaw, pitch, onGround);
+                var handler = new ProtocolDuplexHandler(duplexShared, conn);
+                handler.seedFromEntityThread(playerId, player, entityId, worldId, x, y, z, yaw, pitch, onGround);
                 install(channel, handler);
             }
         });

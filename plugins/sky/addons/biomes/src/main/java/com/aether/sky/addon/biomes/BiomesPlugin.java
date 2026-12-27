@@ -303,8 +303,7 @@ public final class BiomesPlugin extends AetherPlugin {
         sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, () ->
                 sky.commands().done(p, sky.exclusive(island, world.getName(), actor, CHANGE, () ->
                         sky.spend(actor, island.id(), cost, "biome", () ->
-                                sky.dirty(island.id(), world, chunks, true)
-                                        .thenCompose(v -> edits.fillBiomes(world, box, target, SAFE_FILL)))
+                                edits.fillBiomes(world, box, target, SAFE_FILL))
                                 .thenRun(() -> sky.changed(island, SkyEvents.Changed.Kind.BIOME, actor)))));
     }
 

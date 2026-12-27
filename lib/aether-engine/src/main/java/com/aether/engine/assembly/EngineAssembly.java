@@ -27,6 +27,7 @@ import com.aether.engine.ui.view.canvas.CanvasService;
 import com.aether.engine.ui.view.canvas.SpaceFont;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.world.BorderService;
+import com.aether.engine.world.ChunkOccupancyScanner;
 import com.aether.engine.world.ChunkTemplateImporters;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.engine.world.chunk.AetherWorldManager;
@@ -62,7 +63,7 @@ public final class EngineAssembly {
         PacketTransport transport = new PacketTransport(loops, pipeline);
         ctx.register(PacketTransport.class, transport);
         PlayerSpatialService spatial = ctx.scope().own(new PlayerSpatialService(pipeline));
-        spatial.registerEvents(hostPlugin, scheduler);
+        spatial.registerEvents(hostPlugin);
         ctx.register(PlayerSpatialService.class, spatial);
         SceneEngine scenes = installSceneAndWorld(hostPlugin, ctx, loops, scheduler, io, pipeline, transport, spatial);
         AetherWorldManager worlds = ctx.get(AetherWorldManager.class);
@@ -107,6 +108,7 @@ public final class EngineAssembly {
         WorldEditEngine worldEdit = ctx.scope().own(new WorldEditEngine(scheduler, transport));
         ctx.scope().own(worldEdit.registerEvents(hostPlugin));
         ctx.register(WorldEditEngine.class, worldEdit);
+        ctx.register(ChunkOccupancyScanner.class, new ChunkOccupancyScanner(scheduler, io));
         BorderService borders = new BorderService(transport);
         ctx.scope().own(borders.registerEvents(hostPlugin));
         ctx.register(BorderService.class, borders);

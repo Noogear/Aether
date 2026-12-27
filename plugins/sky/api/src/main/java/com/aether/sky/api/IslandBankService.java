@@ -20,6 +20,8 @@ public interface IslandBankService {
     CurrencyId currency();
     /** Reads the treasury balance without blocking the caller on a cold account. */
     CompletableFuture<Long> balanceAsync(UUID island);
+    /** Returns the maximum single expense minor amount {@code actor} can currently spend from {@code island}'s treasury. */
+    CompletableFuture<Long> spendableAsync(UUID island, UUID actor);
     /** Persists a routed expense against its original durable transaction. */
     CompletableFuture<Integer> confirmExpense(TransferResult.Committed paid);
     /** Returns only the allowance consumed by this original charge. */

@@ -123,7 +123,7 @@ final class SkyAdminCommands {
         int retain = sky.config.storage().backupRetain();
         CompletableFuture<String> archive;
         try {
-            archive = CompletableFuture.allOf(sky.storage().players().store.flushAsync(), sky.storage().journal().flushAll())
+            archive = sky.storage().players().store.flushAsync()
                     .thenCompose(v -> sky.bootstrap.archiveIo.supply(() ->
                             sky.db().readSnapshot(s -> sky.storage().archive().capture(s, retain))))
                     .whenComplete((file, failure) -> archiving.set(false));

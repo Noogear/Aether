@@ -142,8 +142,7 @@ final class SkyBlueprints implements Listener {
         var dim = Objects.requireNonNull(sky.dimension(world), () -> "Unbound world " + world.getName());
         return template(data.blueprint, dim.environment())
                 .thenApplyAsync(t -> prepare(data.area, world, t), disk)
-                .thenCompose(batch -> sky.storage().journal().record(data.id, world, batch.chunkKeys(), false)
-                        .thenCompose(v -> edits.applyBatch(world, batch, WorldEditEngine.PasteOptions.ISLAND_PASTE))
+                .thenCompose(batch -> edits.applyBatch(world, batch, WorldEditEngine.PasteOptions.ISLAND_PASTE)
                         .thenCompose(result -> {
                             if (result.chunksTouched() != batch.chunkCount()) throw new SkyProblem("errors.paste");
                             var biome = plan.biomes().get(dim.environment());

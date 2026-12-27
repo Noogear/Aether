@@ -1,6 +1,7 @@
 package com.aether.engine.internal;
 
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket.AttributeSnapshot;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
@@ -54,6 +55,6 @@ public interface PlayerPacketObserver {
      */
     default void onPlayerInput(UUID playerId, @Nullable Connection conn, byte inputFlags, boolean jumpEdge) {}
 
-    /** Unmodified scale from a self attribute packet, or NaN if modifiers require an entity read. */
-    default void onScaleChanged(Player player, float unmodifiedScale) {}
+    /** Complete self SCALE snapshot in connection write order, including transient modifiers. */
+    default void onPlayerScale(UUID playerId, Player player, @Nullable Connection conn, AttributeSnapshot update) {}
 }

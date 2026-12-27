@@ -1,6 +1,7 @@
 package com.aether.sky.app;
 
 import com.aether.sky.api.IslandSpot;
+import org.bukkit.entity.EntityType;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -10,6 +11,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,5 +51,22 @@ final class SnapshotEntityTest {
             assertEquals(spot, IslandBinary.spot(in));
         }
         assertThrows(IllegalArgumentException.class, () -> new IslandSpot("w", Double.NaN, 0, 0, 0, 0));
+    }
+
+    @Test
+    void eligibleTypeMatchesSnapshotRulesAcrossPaper263Types() {
+        assertFalse(SnapshotEntity.eligibleType(EntityType.PLAYER));
+        assertFalse(SnapshotEntity.eligibleType(EntityType.ITEM));
+        assertFalse(SnapshotEntity.eligibleType(EntityType.ARROW));
+        assertFalse(SnapshotEntity.eligibleType(EntityType.SPLASH_POTION));
+        assertFalse(SnapshotEntity.eligibleType(EntityType.LINGERING_POTION));
+        assertFalse(SnapshotEntity.eligibleType(EntityType.WIND_CHARGE));
+        assertFalse(SnapshotEntity.eligibleType(EntityType.BREEZE_WIND_CHARGE));
+        assertFalse(SnapshotEntity.eligibleType(EntityType.ENDER_DRAGON));
+
+        assertTrue(SnapshotEntity.eligibleType(EntityType.VILLAGER));
+        assertTrue(SnapshotEntity.eligibleType(EntityType.ARMOR_STAND));
+        assertTrue(SnapshotEntity.eligibleType(EntityType.OAK_CHEST_BOAT));
+        assertTrue(SnapshotEntity.eligibleType(EntityType.EXPERIENCE_ORB));
     }
 }

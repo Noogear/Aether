@@ -63,7 +63,7 @@ public final class PlayerPose {
     /** Monotonic counter incremented strictly on client jump-key rising edges (safe for multiple independent consumers). */
     public long jumpSeq() { return jumpSeq; }
     public long poseSeq() { return poseSeq; }
-    /** Last authoritative sample, or NaN when unavailable. Independent of the packet sequence. */
+    /** Last tracked eye height, or NaN when unavailable. Independent of the packet sequence. */
     public double eyeHeight() { return eyeHeight; }
     public boolean forward() { return (inputFlags & INPUT_FORWARD) != 0; }
     public boolean backward() { return (inputFlags & INPUT_BACKWARD) != 0; }

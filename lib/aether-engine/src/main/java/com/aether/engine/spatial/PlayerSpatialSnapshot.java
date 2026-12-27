@@ -7,7 +7,7 @@ import java.util.UUID;
 /**
  * Immutable snapshot of a tracked online player's world, coordinates, and high-frequency
  * head pose, ground state, input flags and sequence numbers from the player's Netty EventLoop.
- * Eye height is sampled independently on the entity thread and is NaN when unavailable.
+ * Eye height combines entity pose dimensions and self scale updates, and is NaN when unavailable.
  */
 public record PlayerSpatialSnapshot(
         UUID playerId,

@@ -1,0 +1,45 @@
+package com.aether.sky.addon.bank;
+
+import com.aether.core.config.YamlCodec;
+import com.aether.sky.api.SkyService;
+
+import java.util.Map;
+
+record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Long> daily,
+                  int machineTaxPpm, int tenantRentPpm, BankConfig.Interest interest, long maintenance) {
+    static final int MANAGER_TIER_PRIORITY = 500;
+    static final int MEMBER_TIER_PRIORITY = 100;
+
+    record Interest(long threshold, int basePpm, int excessPpm) {}
+
+    static final YamlCodec<Interest> INTEREST_CODEC = YamlCodec.record(
+            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("threshold", 1_000_000L),
+            YamlCodec.intRange(0, 999_999).optional("base-ppm", 500),
+            YamlCodec.intRange(0, 999_999).optional("excess-ppm", 100),
+            Interest::new);
+
+    static final YamlCodec<BankConfig> CODEC = YamlCodec.record(
+            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("capacity", 10_000_000L),
+            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("vip-bonus", 0L),
+            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("notify-above", 100_000L),
+            YamlCodec.mapOf(YamlCodec.longRange(0L, Long.MAX_VALUE)).optional("daily", Map.of("default", 0L)),
+            YamlCodec.intRange(0, 999_999).optional("machine-tax-ppm", 50_000),
+            YamlCodec.intRange(0, 999_999).optional("tenant-rent-ppm", 100_000),
+            INTEREST_CODEC.optional("interest", new Interest(1_000_000L, 500, 100)),
+            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("maintenance", 100L),
+            BankConfig::new);
+
+    static long resolveDailyLimit(Map<String, Long> budgets, SkyService.RoleRank rank) {
+        Long exact = budgets.get(rank.role());
+        if (exact != null) return exact;
+        if (rank.priority() >= MANAGER_TIER_PRIORITY) {
+            Long manager = budgets.get("manager");
+            if (manager != null) return manager;
+        }
+        if (rank.priority() >= MEMBER_TIER_PRIORITY) {
+            Long member = budgets.get("member");
+            if (member != null) return member;
+        }
+        return budgets.getOrDefault("default", 0L);
+    }
+}

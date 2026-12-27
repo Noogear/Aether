@@ -399,8 +399,11 @@ final class AetherEngineVerificationTest {
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone())) {
             ingress.sessions().requireCapability(SessionInternalAccess.class).setPacketObserver(new PlayerPacketObserver() {
                 @Override
-                public void onScaleChanged(Player player, float unmodifiedScale) {
-                    events.add("scale:" + unmodifiedScale);
+                public void onPlayerScale(UUID pid, Player player, @Nullable Connection conn,
+                                          ClientboundUpdateAttributesPacket.AttributeSnapshot update) {
+                    assertEquals(playerId, pid);
+                    assertEquals(Attributes.SCALE, update.attribute());
+                    events.add("scale:" + update.base() + ":" + update.modifiers().size());
                 }
 
                 @Override
@@ -442,8 +445,8 @@ final class AetherEngineVerificationTest {
                         assertEquals("getEntityId", method.getName());
                         return 91;
                     });
-            channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "aether_protocol_ingress",
-                    ingress.createDuplexHandler(playerId, viewer, worldId));
+            var handler = ingress.createDuplexHandler(playerId, viewer, worldId);
+            channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, "aether_protocol_ingress", handler);
 
             // 1. Rotation-only packet must emit 0 position events
             channel.writeInbound(new ServerboundMovePlayerPacket.Rot(45.0F, 10.0F, true, false));
@@ -488,8 +491,15 @@ final class AetherEngineVerificationTest {
             ContainerClickRing clickRing = channel.attr(ContainerClickRing.CHANNEL_KEY).get();
             assertEquals(42, clickRing.consumeStateId(9, 13, 0));
 
-            // 6. Channel disconnect fires automatic cleanup exactly once per play session.
+            // 6. Configuration clears the old binding. Only the newly seeded entity can report scale.
             ingress.sessions().attachSynthetic(playerId, worldId);
+            events.clear();
+            var scale = new AttributeInstance(Attributes.SCALE, ignored -> {});
+            channel.writeOutbound(new ClientboundUpdateAttributesPacket(91, List.of(scale)));
+            handler.seedFromEntityThread(playerId, viewer, 92, worldId, 0, 64, 0, 0, 0, true);
+            channel.writeOutbound(new ClientboundUpdateAttributesPacket(91, List.of(scale)));
+            channel.writeOutbound(new ClientboundUpdateAttributesPacket(92, List.of(scale)));
+            assertEquals(List.of("scale:1.0:0"), events);
             events.clear();
             channel.finishAndReleaseAll();
             assertEquals(List.of("disconnect:" + playerId), events);
@@ -509,8 +519,12 @@ final class AetherEngineVerificationTest {
         channel.writeOutbound(new ClientboundUpdateAttributesPacket(91, List.of(health, scale)));
         scale.addTransientModifier(new AttributeModifier(net.minecraft.resources.Identifier.parse("test:enlarge"),
                 0.5, AttributeModifier.Operation.ADD_VALUE));
-        channel.writeOutbound(new ClientboundUpdateAttributesPacket(91, List.of(scale)));
-        assertEquals(List.of("scale:1.75", "scale:NaN"), events);
+        var modified = new ClientboundUpdateAttributesPacket(91, List.of(scale));
+        scale.setBaseValue(0.75);
+        channel.writeOutbound(new ClientboundBundlePacket(List.of(modified,
+                new ClientboundUpdateAttributesPacket(92, List.of(scale)),
+                new ClientboundUpdateAttributesPacket(91, List.of(scale)))));
+        assertEquals(List.of("scale:1.75:0", "scale:1.75:1", "scale:0.75:1"), events);
     }
 
     private static int countBundleEntries(ClientboundBundlePacket bundle) {

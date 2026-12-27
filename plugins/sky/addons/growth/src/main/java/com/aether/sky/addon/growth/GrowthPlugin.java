@@ -13,12 +13,9 @@ import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuClick;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
-import com.aether.gameplay.economy.AccountId;
-import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.gameplay.protection.RegionQuotaService;
 import com.aether.sky.api.Island;
-import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.IslandGrowthService;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
@@ -173,7 +170,7 @@ public final class GrowthPlugin extends AetherPlugin {
 
     private void menu(Player p, Growth g, Island island) {
         UUID actor = p.getUniqueId();
-        get(ViewNavHub.class).openAfter(p, scheduler(), computeAvailableFunds(actor, island), available -> {
+        get(ViewNavHub.class).openAfter(p, scheduler(), sky.availableFundsAsync(actor, island), available -> {
             if (g != growth || !island.sameIsland(sky.member(actor))) return;
             sky.views().list(p, MessageBundle.plain(p, rank(island)), () -> {
                 List<Entry> entries = new ArrayList<>();
@@ -185,15 +182,6 @@ public final class GrowthPlugin extends AetherPlugin {
             sky.commands().done(p, CompletableFuture.failedFuture(failure));
             return null;
         });
-    }
-
-    private CompletableFuture<Long> computeAvailableFunds(UUID actor, Island island) {
-        var ledger = find(EconomyLedgerService.class);
-        if (ledger == null) return CompletableFuture.completedFuture(Long.MAX_VALUE);
-        var wallet = ledger.balanceAsync(AccountId.player(actor), sky.currency());
-        var bank = find(IslandBankService.class);
-        if (bank == null || !sky.allowed(island.id(), actor, "sky_bank:spend")) return wallet;
-        return wallet.thenCombine(bank.balanceAsync(island.id()), Math::max);
     }
 
     private record Visual(NamedTextColor color, Material icon) {}

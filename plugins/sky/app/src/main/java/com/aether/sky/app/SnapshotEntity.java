@@ -7,6 +7,7 @@ import org.bukkit.World;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntitySnapshot;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -44,6 +45,15 @@ record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
         }
         if (entities.size() > 65536) throw new IllegalStateException("Too many entities for snapshot column");
         return entities;
+    }
+
+    static boolean eligibleType(EntityType type) {
+        Class<? extends Entity> cls = type.getEntityClass();
+        return cls != null
+                && !Player.class.isAssignableFrom(cls)
+                && !Item.class.isAssignableFrom(cls)
+                && !Projectile.class.isAssignableFrom(cls)
+                && !EnderDragon.class.isAssignableFrom(cls);
     }
 
     private static boolean eligible(Entity entity) {

@@ -101,6 +101,11 @@ final class IslandStoreTest {
             }
             var restored = transition(store, removed, IslandStatus.ACTIVE);
             assertTrue(restored.members.containsKey(owner));
+            // Recycled slot must remain unavailable (cleaned=0) until physical drain confirms it clean.
+            UUID uncleanedCheck = db.writeTransaction(s -> store.reserve(s, UUID.randomUUID(), "U", "classic", flags, worlds));
+            assertNotEquals(retiring.slot, db.read(s -> store.load(s, uncleanedCheck)).slot);
+            db.writeTransactionVoid(s -> s.update("UPDATE " + t.recycled + " SET cleaned=1 WHERE game_mode=? AND spiral_index=?",
+                    p -> p.setString(1, PROFILE.id()).setLong(2, retiring.slot)));
             UUID c = db.writeTransaction(s -> store.reserve(s, UUID.randomUUID(), "C", "classic", flags, worlds));
             assertEquals(retiring.slot, db.read(s -> store.load(s, c)).slot);
             var blocked = UUID.randomUUID();

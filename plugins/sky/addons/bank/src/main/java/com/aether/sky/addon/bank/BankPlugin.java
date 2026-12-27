@@ -15,6 +15,7 @@ import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.skin.SkinService;
 import com.aether.engine.skin.SkinSource;
 import com.aether.engine.text.MessageBundle;
+import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.economy.AccountId;
@@ -24,17 +25,22 @@ import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
+import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
+import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -50,7 +56,8 @@ public final class BankPlugin extends AetherPlugin {
             .withZone(ZoneId.systemDefault());
 
     private SkyService sky;
-    private ConfigHandle<BankBooks.BankConfig> configHandle;
+    private ConfigHandle<BankConfig> configHandle;
+    private volatile @Nullable BankBooks books;
     private volatile @Nullable Treasury bank;
     private final AtomicBoolean settling = new AtomicBoolean();
     private BackgroundIoExecutor lane;
@@ -59,7 +66,7 @@ public final class BankPlugin extends AetherPlugin {
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
-        configHandle = ConfigHandle.ofCodec("sky-bank", getDataPath().resolve("config.yml"), BankBooks.BankConfig.CODEC)
+        configHandle = ConfigHandle.ofCodec("sky-bank", getDataPath().resolve("config.yml"), BankConfig.CODEC)
                 .defaultResource(() -> getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
                 .interpolator(ConfigInterpolator.ENV)
@@ -67,6 +74,7 @@ public final class BankPlugin extends AetherPlugin {
         ctx.registerReloadable(configHandle);
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
+        registerListener(new PurgeListener());
         lane = io(BackgroundIoExecutor.IoDomain.DATABASE);
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         sky.memberPermission("sky_bank:funds", "", false);
@@ -83,9 +91,20 @@ public final class BankPlugin extends AetherPlugin {
         return lane.run(() -> {
             var scope = ctx.scope();
             BankBooks created = BankBooks.create(this, sky, scope, db, () -> configHandle.get().daily());
+            books = created;
+            scope.onClose(() -> books = null);
             var hub = java.util.Objects.requireNonNull(AetherServiceHub.shared());
             scope.own(hub.rootContainer().watchService(EconomyLedgerService.class, ledger -> attachEconomy(hub, scope, created, ledger)));
         });
+    }
+
+    private final class PurgeListener implements Listener {
+        @EventHandler
+        public void onChanged(SkyEvents.Changed event) {
+            if (event.kind() != SkyEvents.Changed.Kind.PURGE) return;
+            BankBooks loaded = books;
+            if (loaded != null) loaded.evictIslandCold(event.island().id());
+        }
     }
 
     private Registration attachEconomy(AetherServiceHub hub, ResourceScope scope, BankBooks loaded, EconomyLedgerService ledger) {
@@ -278,27 +297,57 @@ public final class BankPlugin extends AetherPlugin {
     }
 
     private void contributions(Treasury active, Player p, Island island) {
-        sky.views().list(p, sky.text(p, "addons.contribute"), () -> {
-            List<Entry> items = new ArrayList<>();
-            items.add(overviewButton(p));
-            if (island.owner().equals(p.getUniqueId())) {
+        UUID islandId = island.id();
+        UUID viewerId = p.getUniqueId();
+        sky.views().list(p, sky.text(p, "addons.contribute"), ViewDataSource.async((ctx, offset, limit) ->
+                sky.membersAsync(islandId).thenCompose(members -> {
+                    Island latest = sky.island(islandId);
+                    if (active != bank || latest == null || !latest.sameIsland(sky.member(viewerId))) {
+                        return CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
+                    }
+                    return active.books.loadContributionsAsync(islandId, members)
+                            .thenApply(totals -> buildContributionPage(p, latest, totals, offset, limit));
+                })), islandId);
+    }
+
+    private ViewDataSource.PageResult buildContributionPage(
+            Player p, Island island, Object2LongMap<UUID> totals, int offset, int limit
+    ) {
+        boolean isOwner = island.owner().equals(p.getUniqueId());
+        List<Object2LongMap.Entry<UUID>> ordered = new ArrayList<>(totals.object2LongEntrySet());
+        ordered.sort(Comparator.<Object2LongMap.Entry<UUID>>comparingLong(Object2LongMap.Entry::getLongValue)
+                .reversed()
+                .thenComparing(Object2LongMap.Entry::getKey));
+        int prefix = isOwner ? 2 : 1;
+        int total = prefix + ordered.size();
+        int start = Math.min(total, offset);
+        int size = Math.min(limit, total - start);
+        List<Entry> items = new ArrayList<>(size);
+        SkinService skins = get(SkinService.class);
+        for (int i = 0; i < size; i++) {
+            int idx = start + i;
+            if (idx == 0) {
+                items.add(overviewButton(p));
+            } else if (isOwner && idx == 1) {
                 items.add(sky.views().button(Material.DIAMOND, sky.text(p, "addons.contribute"), "",
                         () -> sky.commands().run(p, "bank", "payout")));
+            } else {
+                items.add(memberContributionEntry(p, skins, ordered.get(idx - prefix)));
             }
-            SkinService skins = get(SkinService.class);
-            for (UUID member : sky.members(island.id())) {
-                String name = resolveName(member);
-                long net = active.books.get(island.id(), member).contribution();
-                var line = sky.message("addons.net", sky.formatMoney(net));
-                var head = ItemFactory.of(Material.PLAYER_HEAD)
-                        .name(Component.text(name))
-                        .lore(Component.text(MessageBundle.plain(p, line)))
-                        .build();
-                skins.resolveSync(new SkinSource.PlayerId(member, name), null).ifPresent(s -> s.applyTo(head));
-                items.add(Entry.extension(head, click -> p.sendMessage(line)));
-            }
-            return items;
-        }, island.id());
+        }
+        return new ViewDataSource.PageResult(items, total, total);
+    }
+
+    private Entry memberContributionEntry(Player p, SkinService skins, Object2LongMap.Entry<UUID> row) {
+        UUID member = row.getKey();
+        String name = resolveName(member);
+        var line = sky.message("addons.net", sky.formatMoney(row.getLongValue()));
+        var head = ItemFactory.of(Material.PLAYER_HEAD)
+                .name(Component.text(name))
+                .lore(Component.text(MessageBundle.plain(p, line)))
+                .build();
+        skins.resolveSync(new SkinSource.PlayerId(member, name), null).ifPresent(s -> s.applyTo(head));
+        return Entry.extension(head, click -> p.sendMessage(line));
     }
 
     private String resolveName(UUID id) {

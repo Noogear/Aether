@@ -6,12 +6,18 @@ import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SessionInternalAccess;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
-import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.session.SessionRegistry;
 import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
 import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
-import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
-import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.minecraft.SharedConstants;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket.AttributeSnapshot;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import org.bukkit.Server;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
@@ -20,16 +26,22 @@ import org.bukkit.event.entity.EntityPoseChangeEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
-import java.util.ArrayDeque;
+import java.util.AbstractCollection;
+import java.util.Iterator;
+import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.function.Consumer;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class PlayerEyeHeightTest {
@@ -45,29 +57,32 @@ final class PlayerEyeHeightTest {
                 }
             }, 1, error -> { throw new AssertionError(error); }));
     private final ProtocolPipeline pipeline = scope.own(new ProtocolPipeline(loops, sessions));
-    private final PlayerSpatialService spatial = scope.own(new PlayerSpatialService(pipeline, this::targetHeight, owner -> this.scale));
-    private PlayerSpatialService.SpatialListener listener;
+    private final PlayerSpatialService spatial = scope.own(new PlayerSpatialService(pipeline, this::dimensions, this::scale));
     private final PlayerPacketObserver packets = sessions.requireCapability(SpatialTrackAccess.class).packetObserver();
+    private final SessionInternalAccess internal = sessions.requireCapability(SessionInternalAccess.class);
     private final UUID id = UUID.randomUUID();
     private final UUID world = UUID.randomUUID();
     private final PlayerPose pose = new PlayerPose();
-    private final ArrayDeque<Pending> queue = new ArrayDeque<>();
+    private final Thread region = Thread.currentThread();
     private final Player player = player();
+    private PlayerSpatialService.SpatialListener listener;
     private boolean online = true;
     private boolean valid = true;
-    private boolean owningRegion;
-    private float scale = 1.0F;
-    private int poseReads;
-    private net.minecraft.world.entity.Pose target;
-    private double targetHeight = 0.4;
-    private boolean reject;
-    private boolean retire;
-    private boolean failRead;
-    private Runnable duringRead;
+    private float liveScale = 1;
     private int reads;
-    private double height = 1.62;
+    private int scaleReads;
+    private net.minecraft.world.entity.Pose target;
+    private EntityDimensions current = EntityDimensions.scalable(0.6F, 1.8F).withEyeHeight(1.62F);
+    private final EntityDimensions swimming = EntityDimensions.scalable(0.6F, 0.6F).withEyeHeight(0.4F);
+    private final EntityDimensions sleeping = EntityDimensions.fixed(0.2F, 0.2F).withEyeHeight(0.2F);
+    private Runnable duringRead;
+    private boolean failRead;
 
-    private record Pending(Runnable tick, Runnable retire) {}
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
 
     private static <T> T stub(Class<T> type, InvocationHandler handler) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
@@ -75,30 +90,15 @@ final class PlayerEyeHeightTest {
 
     private Player player() {
         var level = level(world);
-        var scheduler = stub(EntityScheduler.class, (p, method, args) -> {
-            assertEquals("run", method.getName());
-            if (reject) throw new RejectedExecutionException();
-            if (retire) return null;
-            var task = stub(ScheduledTask.class, (t, m, a) -> null);
-            @SuppressWarnings("unchecked")
-            var callback = (Consumer<ScheduledTask>) args[1];
-            queue.add(new Pending(() -> callback.accept(task), (Runnable) args[2]));
-            return task;
-        });
-        return stub(Player.class, (p, method, args) -> switch (method.getName()) {
-            case "getUniqueId" -> id;
-            case "getWorld" -> level;
-            case "isOnline" -> online;
-            case "isValid" -> online && valid;
-            case "getScheduler" -> scheduler;
-            case "getEyeHeight" -> {
-                if (failRead) throw new IllegalStateException("failed sample");
-                reads++;
-                double sampled = height;
-                if (duringRead != null) duringRead.run();
-                yield sampled;
-            }
-            default -> throw new AssertionError(method);
+        return stub(Player.class, (p, method, args) -> {
+            assertSame(region, Thread.currentThread(), "packet must not access Bukkit");
+            return switch (method.getName()) {
+                case "getUniqueId" -> id;
+                case "getWorld" -> level;
+                case "isOnline" -> online;
+                case "isValid" -> online && valid;
+                default -> throw new AssertionError(method);
+            };
         });
     }
 
@@ -109,14 +109,12 @@ final class PlayerEyeHeightTest {
             listener = assertInstanceOf(PlayerSpatialService.SpatialListener.class, args[0]);
             return null;
         });
-        var server = stub(Server.class, (p, m, a) -> switch (m.getName()) {
-            case "getPluginManager" -> manager;
-            case "isOwnedByCurrentRegion" -> owningRegion;
-            default -> throw new AssertionError(m);
+        var server = stub(Server.class, (p, method, args) -> {
+            assertEquals("getPluginManager", method.getName());
+            return manager;
         });
-        var host = stub(Plugin.class, (p, m, a) -> server);
-        spatial.registerEvents(host, new AetherScheduler(host, scope));
-        sessions.requireCapability(SessionInternalAccess.class).prebind(id, player, null, world);
+        spatial.registerEvents(stub(Plugin.class, (p, m, a) -> server));
+        internal.prebind(id, player, null, world);
     }
 
     @AfterEach
@@ -124,476 +122,455 @@ final class PlayerEyeHeightTest {
         scope.close();
     }
 
-    private void move(Player owner, UUID dimension) {
-        packets.onPlayerPose(id, owner, null, dimension, 5, 64, 4, 0, 0, true, true, false);
-    }
-
     private World level(UUID dimension) {
         return stub(World.class, (p, m, a) -> dimension);
     }
 
-    private double targetHeight(Player owner, net.minecraft.world.entity.Pose next) {
-        assertSame(player, owner);
-        poseReads++;
-        target = next;
-        if (failRead) throw new IllegalStateException("failed pose sample");
-        double result = targetHeight;
-        if (duringRead != null) duringRead.run();
-        return result;
+    private void move(Player owner, UUID dimension) {
+        packets.onPlayerPose(id, owner, null, dimension, 5, 64, 4, 0, 0, true, true, false);
     }
 
-    private void changePose() {
-        listener.onPoseChange(new EntityPoseChangeEvent(player, Pose.SWIMMING));
+    private void remove(UUID previous) {
+        listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(previous)));
+    }
+
+    private void attach(UUID next) {
+        listener.onWorldAdd(new EntityAddToWorldEvent(player, level(next)));
+    }
+
+    private void change(Pose next) {
+        listener.onPoseChange(new EntityPoseChangeEvent(player, next));
+    }
+
+    private EntityDimensions dimensions(Player owner, net.minecraft.world.entity.Pose next) {
+        assertSame(region, Thread.currentThread());
+        reads++;
+        target = next;
+        if (failRead) throw new IllegalStateException("failed dimension sample");
+        if (next == net.minecraft.world.entity.Pose.SWIMMING) return swimming;
+        if (next == net.minecraft.world.entity.Pose.SLEEPING) return sleeping;
+        return current;
+    }
+
+    private double scale(Player owner) {
+        assertSame(region, Thread.currentThread());
+        scaleReads++;
+        var sample = liveScale;
+        if (duringRead != null) {
+            var action = duringRead;
+            duringRead = null;
+            action.run();
+        }
+        return sample;
+    }
+
+    private static AttributeModifier modifier(String name, double value, AttributeModifier.Operation operation) {
+        return new AttributeModifier(Identifier.parse("test:" + name), value, operation);
+    }
+
+    private void send(AttributeSnapshot update) {
+        packets.onPlayerScale(id, player, null, update);
+    }
+
+    private void send(double base) {
+        send(new AttributeSnapshot(Attributes.SCALE, base, List.of()));
+    }
+
+    private void expect(PlayerSpatialService.TrackedPose tracked, EntityDimensions base, float scale) {
+        assertTrue(tracked.readPose(pose));
+        assertEquals(base.scale(scale).eyeHeight(), pose.eyeHeight());
+        assertEquals(pose.eyeHeight(), spatial.snapshot(id).eyeHeight());
     }
 
     @Test
-    void noSamplingWithoutDemandAndFirstOwnerCanSubscribeBeforeMovement() {
-        changePose();
-        packets.onScaleChanged(player, Float.NaN);
-        listener.onWorldAdd(new EntityAddToWorldEvent(player, level(world)));
+    void noWorkWithoutDemandAndNoSchedulerOrMovementRequiredForInitialSample() {
+        change(Pose.SWIMMING);
+        send(2);
+        attach(world);
         assertFalse(spatial.isTracked(id));
+        liveScale = 1.25F;
         var tracked = spatial.trackEyeHeight(player);
-        assertEquals(height, tracked.initialEyeHeight());
+        assertEquals(current.scale(liveScale).eyeHeight(), tracked.initialEyeHeight());
         assertFalse(tracked.readPose(pose));
+        send(2);
         for (int i = 0; i < 50; i++) {
             move(player, world);
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
+            expect(tracked, current, 2);
         }
         tracked.close();
-        changePose();
-        packets.onScaleChanged(player, Float.NaN);
+        change(Pose.SWIMMING);
+        send(new AttributeSnapshot(Attributes.SCALE, 1, null));
+        remove(world);
         packets.onPlayerWorldReset(id, player, null, world);
-        listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(world)));
-        listener.onWorldAdd(new EntityAddToWorldEvent(player, level(world)));
-        assertEquals(0, poseReads);
+        attach(world);
         assertEquals(1, reads);
-        assertTrue(queue.isEmpty());
+        assertEquals(1, scaleReads);
+        assertNull(spatial.snapshot(id));
+        move(player, world);
+        assertTrue(Double.isNaN(spatial.snapshot(id).eyeHeight()));
     }
 
     @Test
-    void stationaryPosePublishesTheTargetImmediatelyAndInvalidatesOnlyTheHeight() {
-        move(player, world);
-        var untracked = spatial.snapshot(id);
-        assertTrue(Double.isNaN(untracked.eyeHeight()));
+    void stationaryChangesShareOneSampleAndDoNotPublishMovement() {
+        move(null, world);
+        var initial = spatial.snapshot(id);
+        assertTrue(Double.isNaN(initial.eyeHeight()));
         var first = spatial.trackEyeHeight(player);
-        var second = spatial.trackEyeHeight(player);
-        var standing = spatial.snapshot(id);
-        assertEquals(height, standing.eyeHeight());
-        assertEquals(height, second.initialEyeHeight());
-        first.close();
-        first.close();
-        assertFalse(first.readPose(pose));
-        changePose();
-        assertEquals(net.minecraft.world.entity.Pose.SWIMMING, target);
-        assertTrue(queue.isEmpty());
-        assertEquals(1, reads);
-        assertEquals(1, poseReads);
-        assertTrue(second.readPose(pose));
-        assertEquals(targetHeight, pose.eyeHeight());
-        var swimming = spatial.snapshot(id);
-        assertEquals(standing.poseSeq(), swimming.poseSeq());
-        assertEquals(targetHeight, swimming.eyeHeight());
-        assertSame(swimming, spatial.snapshot(id));
-        second.close();
-        assertTrue(Double.isNaN(spatial.snapshot(id).eyeHeight()));
+        try (var second = spatial.trackEyeHeight(player);
+             var observer = spatial.onPositionChanged(snapshot -> fail("height is independent of movement"))) {
+            assertEquals(first.initialEyeHeight(), second.initialEyeHeight());
+            assertEquals(1, reads);
+            first.close();
+            first.close();
+            assertFalse(first.readPose(pose));
+            for (Pose next : Pose.values()) {
+                change(next);
+                assertEquals(next.ordinal(), target.ordinal());
+            }
+            change(Pose.SWIMMING);
+            expect(second, swimming, 1);
+            send(2);
+            expect(second, swimming, 2);
+            var changed = spatial.snapshot(id);
+            send(2);
+            assertSame(changed, spatial.snapshot(id));
+            assertEquals(initial.poseSeq(), changed.poseSeq());
+            assertEquals(2 + Pose.values().length, reads);
+        }
         assertTrue(spatial.readPose(id, pose));
         assertTrue(Double.isNaN(pose.eyeHeight()));
+        assertTrue(Double.isNaN(spatial.snapshot(id).eyeHeight()));
     }
 
     @Test
-    void releasingTheLastOwnerInvalidatesQueuedWorkEvenIfDemandReturns() {
+    void nativeAttributeSnapshotMatchesMixedOperationsResendsClampsAndModifierRemoval() {
         move(player, world);
-        var old = spatial.trackEyeHeight(player);
-        packets.onScaleChanged(player, Float.NaN);
-        old.close();
-        height = 1.3;
-        var current = spatial.trackEyeHeight(player);
-        assertEquals(height, current.initialEyeHeight());
-        height = 1.65;
-        packets.onScaleChanged(player, Float.NaN);
-        queue.remove().tick.run();
-        assertEquals(2, reads);
-        assertTrue(current.readPose(pose));
-        assertEquals(1.3, pose.eyeHeight());
-        queue.remove().tick.run();
-        assertEquals(3, reads);
-        assertTrue(current.readPose(pose));
-        assertEquals(height, pose.eyeHeight());
-        current.close();
+        var source = new AttributeInstance(Attributes.SCALE, ignored -> {});
+        source.addTransientModifier(modifier("plus", 0.5, ADD_VALUE));
+        source.addTransientModifier(modifier("base", 0.25, ADD_MULTIPLIED_BASE));
+        source.addTransientModifier(modifier("total", 1, ADD_MULTIPLIED_TOTAL));
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            for (double base : new double[]{1, 50, -2, Double.NaN, 1}) {
+                source.setBaseValue(base);
+                var update = new ClientboundUpdateAttributesPacket(91, List.of(source)).getValues().getFirst();
+                float expected = (float) source.getValue();
+                source.setBaseValue(0.75);
+                send(update);
+                expect(tracked, current, expected);
+            }
+            for (double base : new double[]{1, -1, 17, Double.NaN, Double.POSITIVE_INFINITY, 1.5}) {
+                send(base);
+                expect(tracked, current, (float) Attributes.SCALE.value().sanitizeValue(base));
+            }
+            assertEquals(1, scaleReads);
+            assertEquals(1, reads);
+        }
     }
 
     @Test
-    void oldConnectionCannotRefreshOrReadTheReplacement() {
+    void fixedDimensionsStayFixedAndFollowingPoseUsesLiveScale() {
         move(player, world);
-        var old = spatial.trackEyeHeight(player);
-        packets.onScaleChanged(player, Float.NaN);
-        var replacement = player();
-        sessions.detachPlayer(id);
-        sessions.requireCapability(SessionInternalAccess.class).prebind(id, replacement, null, world);
-        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
-        move(replacement, world);
-        height = 1.2;
-        var current = spatial.trackEyeHeight(replacement);
-        assertFalse(old.readPose(pose));
-        old.close();
-        changePose();
-        listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(world)));
-        listener.onWorldAdd(new EntityAddToWorldEvent(player, level(world)));
-        assertEquals(0, poseReads);
-        packets.onScaleChanged(player, Float.NaN);
-        queue.remove().tick.run();
-        assertTrue(queue.isEmpty());
-        assertEquals(2, reads);
-        assertTrue(current.readPose(pose));
-        assertEquals(height, pose.eyeHeight());
-        sessions.detachPlayer(id);
-        assertFalse(current.readPose(pose));
-        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(replacement));
-        current.close();
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            change(Pose.SLEEPING);
+            send(3);
+            expect(tracked, sleeping, 3);
+            liveScale = 3;
+            change(Pose.SWIMMING);
+            expect(tracked, swimming, 3);
+            liveScale = 0.5F;
+            change(Pose.STANDING);
+            expect(tracked, current, liveScale);
+        }
     }
 
     @Test
-    void respawnAndWorldTransferUseAttachmentEvenWhenTheResetPacketArrivesLate() {
+    void malformedModifiersNeverPublishPartialStateOrPoisonFollowingPackets() {
+        move(player, world);
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            send(2);
+            var duplicate = modifier("duplicate", 5, ADD_VALUE);
+            var bad = new AttributeSnapshot(Attributes.SCALE, 3, List.of(duplicate, duplicate));
+            assertDoesNotThrow(() -> send(bad));
+            expect(tracked, current, 2);
+            send(3);
+            expect(tracked, current, 3);
+        }
+    }
+
+    @Test
+    void respawnAndDimensionTransferRejectOldPacketsUntilTheCorrectReset() {
         move(player, world);
         try (var tracked = spatial.trackEyeHeight(player)) {
             for (UUID next : new UUID[]{world, UUID.randomUUID()}) {
-                listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(world)));
+                remove(world);
                 valid = false;
                 assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
-                if (next == world) packets.onPlayerWorldReset(id, player, null, next);
-                changePose();
-                packets.onScaleChanged(player, Float.NaN);
-                move(player, next);
+                change(Pose.SWIMMING);
+                send(9);
+                assertFalse(tracked.readPose(pose));
+                valid = true;
+                online = false; // Paper re-adds the online player after attachment.
+                liveScale += 0.25F;
+                attach(next);
+                online = true;
+                send(7);
                 assertFalse(tracked.readPose(pose));
                 assertTrue(Double.isNaN(spatial.snapshot(id).eyeHeight()));
-                height += 0.5;
-                valid = true;
-                online = false; // Paper inserts the player back into the online list after attachment.
-                listener.onWorldAdd(new EntityAddToWorldEvent(player, level(next)));
-                online = true;
-                if (next != world) packets.onPlayerWorldReset(id, null, null, next);
+                packets.onPlayerWorldReset(id, null, null, next);
+                assertFalse(tracked.readPose(pose));
                 move(player, next);
-                assertTrue(tracked.readPose(pose));
+                expect(tracked, current, liveScale);
                 assertEquals(next, pose.worldId());
-                assertEquals(height, pose.eyeHeight());
+                send(2);
+                expect(tracked, current, 2);
             }
-            assertEquals(0, poseReads);
             assertEquals(3, reads);
-            assertTrue(queue.isEmpty());
         }
     }
 
     @Test
-    void failedInitialReadRejectedDispatchRetirementAndBadRefreshAreRetryable() {
-        failRead = true;
-        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
-        changePose();
-        assertTrue(queue.isEmpty());
-        failRead = false;
-        var tracked = spatial.trackEyeHeight(player);
-        reject = true;
-        assertDoesNotThrow(() -> packets.onScaleChanged(player, Float.NaN));
-        reject = false;
-        retire = true;
-        packets.onScaleChanged(player, Float.NaN);
-        retire = false;
-        packets.onScaleChanged(player, Float.NaN);
-        var pending = queue.remove();
-        pending.retire.run();
-        pending.tick.run();
-        packets.onScaleChanged(player, Float.NaN);
-        failRead = true;
-        assertThrows(IllegalStateException.class, queue.remove().tick::run);
-        failRead = false;
-        packets.onScaleChanged(player, Float.NaN);
-        online = false;
-        queue.remove().tick.run();
-        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
-        online = true;
-        assertEquals(1, reads);
-        packets.onScaleChanged(player, Float.NaN);
-        queue.remove().tick.run();
-        assertEquals(2, reads);
-        tracked.close();
-    }
-
-    @Test
-    void shutdownInvalidatesPendingCallbacksAndStopsNewDemand() {
-        var tracked = spatial.trackEyeHeight(player);
-        packets.onScaleChanged(player, Float.NaN);
-        spatial.close();
-        queue.remove().tick.run();
-        assertFalse(tracked.readPose(pose));
-        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
-        assertEquals(1, reads);
-        tracked.close();
-    }
-
-    @Test
-    void sameWorldResetWhileSamplingNeverPublishesThePreRespawnHeight() {
+    void resetBeforeRemovalOrBetweenWorldEventsDoesNotBlockFutureUpdates() {
         move(player, world);
+        var other = UUID.randomUUID();
         try (var tracked = spatial.trackEyeHeight(player)) {
-            packets.onScaleChanged(player, Float.NaN);
-            duringRead = () -> {
-                duringRead = null;
-                listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(world)));
-                height = 0.8;
-                packets.onPlayerWorldReset(id, player, null, world);
-                listener.onWorldAdd(new EntityAddToWorldEvent(player, level(world)));
-                move(player, world);
-            };
-            queue.remove().tick.run();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
-            assertTrue(queue.isEmpty());
+            packets.onPlayerWorldReset(id, player, null, other);
+            remove(world);
+            current = swimming;
+            attach(other);
+            move(player, other);
+            send(2);
+            expect(tracked, swimming, 2);
+            remove(other);
+            packets.onPlayerWorldReset(id, player, null, other);
+            send(8);
+            attach(other);
+            move(player, other);
+            expect(tracked, swimming, 1);
+            send(3);
+            expect(tracked, swimming, 3);
         }
     }
 
     @Test
-    void closingAndReacquiringDuringAReadCannotPublishToNewSubscribers() {
+    void backToBackTransfersRemainFencedAcrossLastCloseAndNewDemand() {
         move(player, world);
         var old = spatial.trackEyeHeight(player);
-        var replacement = new java.util.concurrent.atomic.AtomicReference<PlayerSpatialService.TrackedPose>();
-        packets.onScaleChanged(player, Float.NaN);
-        duringRead = () -> {
-            duringRead = null;
-            old.close();
-            height = 0.32;
-            replacement.set(spatial.trackEyeHeight(player));
-        };
-        queue.remove().tick.run();
-        assertTrue(replacement.get().readPose(pose));
-        assertEquals(height, pose.eyeHeight());
-        replacement.get().close();
-    }
-
-    @Test
-    void subscriptionBindsAPreviouslyAnonymousRecordAndLeavesCoarseObserversIdle() {
-        packets.onPlayerPose(id, null, null, world, 5, 64, 4, 0, 0, true, true, false);
-        var initial = spatial.snapshot(id);
-        try (var tracked = spatial.trackEyeHeight(player);
-             var observer = spatial.onPositionChanged(snapshot -> fail("Eye height is independent of position"))) {
-            assertTrue(tracked.readPose(pose));
-            targetHeight = 0.42;
-            changePose();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(initial.poseSeq(), pose.poseSeq());
-            assertEquals(targetHeight, pose.eyeHeight());
-            assertEquals(1, spatial.trackedPlayerCount());
-        }
-        packets.onScaleChanged(player, Float.NaN);
-        assertTrue(queue.isEmpty());
-    }
-
-    @Test
-    void targetPoseUsesTheSharedNativeMappingAndNeverSchedules() {
-        move(player, world);
+        var other = UUID.randomUUID();
+        remove(world);
+        attach(other);
+        old.close();
+        remove(other);
+        attach(world);
         try (var tracked = spatial.trackEyeHeight(player)) {
-            for (Pose next : Pose.values()) {
-                targetHeight = 0.1 * (1 + next.ordinal());
-                listener.onPoseChange(new EntityPoseChangeEvent(player, next));
-                assertEquals(next.ordinal(), target.ordinal());
-                assertTrue(tracked.readPose(pose));
-                assertEquals(targetHeight, pose.eyeHeight());
-            }
-            assertEquals(1, reads);
-            assertEquals(Pose.values().length, poseReads);
-            assertTrue(queue.isEmpty());
-        }
-    }
-
-    @Test
-    void scaleBurstCoalescesAndNewPoseSupersedesTheQueuedRead() {
-        move(player, world);
-        try (var tracked = spatial.trackEyeHeight(player)) {
-            packets.onScaleChanged(player, Float.NaN);
-            packets.onScaleChanged(player, Float.NaN);
-            assertEquals(1, queue.size());
-            changePose();
-            queue.remove().tick.run();
-            assertEquals(1, reads);
-            assertTrue(tracked.readPose(pose));
-            assertEquals(targetHeight, pose.eyeHeight());
-            height = 0.7;
-            packets.onScaleChanged(player, Float.NaN);
-            packets.onScaleChanged(player, Float.NaN);
-            queue.remove().tick.run();
-            assertTrue(queue.isEmpty());
-            assertEquals(2, reads);
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
-        }
-    }
-
-    @Test
-    void scaleReadCannotOverwriteANewerPoseEvenDuringPublication() {
-        move(player, world);
-        try (var tracked = spatial.trackEyeHeight(player)) {
-            packets.onScaleChanged(player, Float.NaN);
-            duringRead = () -> {
-                duringRead = null;
-                changePose();
-            };
-            queue.remove().tick.run();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(targetHeight, pose.eyeHeight());
-            assertTrue(queue.isEmpty());
-        }
-    }
-
-    @Test
-    void scaleOnOwnerRunsInlineAndRetiredOwnerCanBeRetried() {
-        owningRegion = true;
-        move(player, world);
-        try (var tracked = spatial.trackEyeHeight(player)) {
-            online = false;
-            packets.onScaleChanged(player, Float.NaN);
-            assertEquals(1, reads);
-            online = true;
-            height = 2.0;
-            packets.onScaleChanged(player, Float.NaN);
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
-            assertEquals(2, reads);
-            assertTrue(queue.isEmpty());
-        }
-    }
-
-    @Test
-    void failedTargetCalculationPreservesTheLastSampleAndQueuedScaleCorrection() {
-        move(player, world);
-        try (var tracked = spatial.trackEyeHeight(player)) {
-            packets.onScaleChanged(player, Float.NaN);
-            failRead = true;
-            assertThrows(IllegalStateException.class, this::changePose);
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
-            failRead = false;
-            height = 3.0;
-            queue.remove().tick.run();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
-            changePose();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(targetHeight, pose.eyeHeight());
-        }
-    }
-
-    @Test
-    void failedReattachmentCannotExposeOldHeightAndRecoversOnNextPose() {
-        move(player, world);
-        try (var tracked = spatial.trackEyeHeight(player)) {
-            packets.onScaleChanged(player, Float.NaN);
-            listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(world)));
-            failRead = true;
-            assertThrows(IllegalStateException.class,
-                    () -> listener.onWorldAdd(new EntityAddToWorldEvent(player, level(world))));
-            queue.remove().tick.run();
+            assertEquals(current.eyeHeight(), tracked.initialEyeHeight());
             assertFalse(tracked.readPose(pose));
-            failRead = false;
-            changePose();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(targetHeight, pose.eyeHeight());
+            packets.onPlayerWorldReset(id, player, null, other);
+            move(player, other);
+            send(7);
+            assertFalse(tracked.readPose(pose));
+            packets.onPlayerWorldReset(id, player, null, world);
+            move(player, world);
+            expect(tracked, current, 1);
+            send(3);
+            expect(tracked, current, 3);
         }
     }
 
     @Test
-    void resetOnlyForClientRefreshClearsCoordinatesButKeepsEntitySample() {
+    void clientOnlyWorldRefreshClearsCoordinatesAndKeepsDimensions() {
         move(player, world);
         try (var tracked = spatial.trackEyeHeight(player)) {
-            changePose();
+            change(Pose.SWIMMING);
+            send(1.5);
             packets.onPlayerWorldReset(id, player, null, world);
             assertFalse(tracked.readPose(pose));
             move(player, world);
-            assertTrue(tracked.readPose(pose));
-            assertEquals(targetHeight, pose.eyeHeight());
-            assertTrue(queue.isEmpty());
-            assertEquals(1, reads);
+            expect(tracked, swimming, 1.5F);
+            assertEquals(2, reads);
         }
     }
 
     @Test
-    void obsoletePoseReadCannotWriteIntoReacquiredSubscription() {
+    void failedSamplesPreserveOnlyLiveStateAndRetryWithoutLeakingReaders() {
+        move(player, world);
+        online = false;
+        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
+        online = true;
+        failRead = true;
+        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
+        change(Pose.SWIMMING);
+        failRead = false;
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            send(2);
+            failRead = true;
+            assertThrows(IllegalStateException.class, () -> change(Pose.SWIMMING));
+            expect(tracked, current, 2);
+            remove(world);
+            packets.onPlayerWorldReset(id, player, null, world);
+            assertThrows(IllegalStateException.class, () -> attach(world));
+            move(player, world);
+            send(3);
+            assertFalse(tracked.readPose(pose));
+            failRead = false;
+            change(Pose.SWIMMING);
+            expect(tracked, swimming, 1);
+        }
+        assertTrue(Double.isNaN(spatial.snapshot(id).eyeHeight()));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(5, TimeUnit.SECONDS), "event did not reach the ordering barrier");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
+    }
+
+    private void duringPacket(Runnable later) throws Exception {
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var modifiers = new AbstractCollection<AttributeModifier>() {
+            @Override public int size() { return 1; }
+            @Override public Iterator<AttributeModifier> iterator() {
+                started.countDown();
+                await(resume);
+                return List.of(modifier("plus", 1, ADD_VALUE)).iterator();
+            }
+        };
+        var task = new FutureTask<Void>(() -> send(new AttributeSnapshot(Attributes.SCALE, 4, modifiers)), null);
+        Thread.ofPlatform().start(task);
+        try {
+            await(started);
+            later.run();
+        } finally {
+            resume.countDown();
+            task.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void lateAttributeCalculationCannotUndoANewerPoseOrAnEqualScaleResend() throws Exception {
+        move(player, world);
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            liveScale = 2;
+            duringPacket(() -> change(Pose.SWIMMING));
+            expect(tracked, swimming, 2);
+            duringPacket(() -> send(2));
+            expect(tracked, swimming, 2);
+            duringPacket(() -> send(3));
+            expect(tracked, swimming, 3);
+        }
+    }
+
+    private void runPacketThread(double base) {
+        var task = new FutureTask<Void>(() -> send(base), null);
+        Thread.ofPlatform().start(task);
+        try {
+            task.get(5, TimeUnit.SECONDS);
+        } catch (Exception error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    @Test
+    void packetDuringPoseOrAttachmentRetainsItsScaleAndUsesNewDimensions() {
+        move(player, world);
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            duringRead = () -> runPacketThread(3);
+            change(Pose.SWIMMING);
+            expect(tracked, swimming, 3);
+            remove(world);
+            packets.onPlayerWorldReset(id, player, null, world);
+            duringRead = () -> runPacketThread(2);
+            attach(world);
+            move(player, world);
+            expect(tracked, current, 2);
+            duringRead = () -> change(Pose.SLEEPING);
+            change(Pose.SWIMMING);
+            expect(tracked, sleeping, 1);
+        }
+    }
+
+    @Test
+    void latePacketCannotWriteThroughRespawnOrResubscription() throws Exception {
         move(player, world);
         var old = spatial.trackEyeHeight(player);
-        var replacement = new java.util.concurrent.atomic.AtomicReference<PlayerSpatialService.TrackedPose>();
-        duringRead = () -> {
-            duringRead = null;
+        duringPacket(() -> {
+            remove(world);
+            packets.onPlayerWorldReset(id, player, null, world);
+            liveScale = 3;
+            attach(world);
+            move(player, world);
+        });
+        expect(old, current, 3);
+        var replacement = new AtomicReference<PlayerSpatialService.TrackedPose>();
+        duringPacket(() -> {
             old.close();
-            height = 1.5;
+            liveScale = 2;
+            replacement.set(spatial.trackEyeHeight(player));
+        });
+        assertFalse(old.readPose(pose));
+        expect(replacement.get(), current, 2);
+        replacement.get().close();
+    }
+
+    @Test
+    void latePoseOrWorldReadCannotRestoreAReleasedSample() {
+        move(player, world);
+        var old = spatial.trackEyeHeight(player);
+        var replacement = new AtomicReference<PlayerSpatialService.TrackedPose>();
+        duringRead = () -> {
+            old.close();
+            liveScale = 2;
             replacement.set(spatial.trackEyeHeight(player));
         };
-        changePose();
-        assertTrue(replacement.get().readPose(pose));
-        assertEquals(height, pose.eyeHeight());
-        replacement.get().close();
-        assertTrue(queue.isEmpty());
-    }
-
-
-    @Test
-    void unmodifiedScaleResendsAreFreeAndNeverMaskActualChanges() {
+        change(Pose.SWIMMING);
+        expect(replacement.get(), current, 2);
+        remove(world);
+        packets.onPlayerWorldReset(id, player, null, world);
+        duringRead = replacement.get()::close;
+        attach(world);
         move(player, world);
-        try (var tracked = spatial.trackEyeHeight(player)) {
-            packets.onScaleChanged(player, scale);
-            assertTrue(queue.isEmpty());
-            scale = 2.0F;
-            height *= scale;
-            packets.onScaleChanged(player, scale);
-            queue.remove().tick.run();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
-            packets.onScaleChanged(player, scale);
-            scale = 0.5F;
-            changePose();
-            packets.onScaleChanged(player, scale);
-            listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(world)));
-            scale = 1.0F;
-            listener.onWorldAdd(new EntityAddToWorldEvent(player, level(world)));
-            packets.onScaleChanged(player, scale);
-            assertTrue(queue.isEmpty());
-            assertEquals(3, reads);
-            packets.onScaleChanged(player, Float.NaN);
-            queue.remove().tick.run();
-            assertEquals(4, reads);
-        }
+        assertTrue(Double.isNaN(spatial.snapshot(id).eyeHeight()));
     }
 
     @Test
-    void failedScaleReadDoesNotMarkTheNewScaleAsApplied() {
-        move(player, world);
-        try (var tracked = spatial.trackEyeHeight(player)) {
-            scale = 1.25F;
-            packets.onScaleChanged(player, scale);
-            failRead = true;
-            assertThrows(IllegalStateException.class, queue.remove().tick::run);
-            failRead = false;
-            height *= scale;
-            packets.onScaleChanged(player, scale);
-            queue.remove().tick.run();
-            assertTrue(tracked.readPose(pose));
-            assertEquals(height, pose.eyeHeight());
-        }
-    }
-
-
-    @Test
-    void closingDuringWorldAttachmentCannotResurrectAnUntrackedSample() {
+    void delayedEventsFromOldPlayerOrConnectionCannotTouchAReplacement() throws Exception {
         move(player, world);
         var old = spatial.trackEyeHeight(player);
-        listener.onWorldRemove(new EntityRemoveFromWorldEvent(player, level(world)));
-        duringRead = old::close;
-        listener.onWorldAdd(new EntityAddToWorldEvent(player, level(world)));
-        duringRead = null;
-        assertTrue(Double.isNaN(spatial.snapshot(id).eyeHeight()));
-        height = 2.4;
-        try (var current = spatial.trackEyeHeight(player)) {
-            assertEquals(height, current.initialEyeHeight());
-            changePose();
-            assertTrue(current.readPose(pose));
-            assertEquals(targetHeight, pose.eyeHeight());
+        var replacement = player();
+        duringPacket(() -> {
+            sessions.detachPlayer(id);
+            internal.prebind(id, replacement, null, world);
+            move(replacement, world);
+        });
+        assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
+        assertFalse(old.readPose(pose));
+        old.close();
+        try (var tracked = spatial.trackEyeHeight(replacement)) {
+            change(Pose.SWIMMING);
+            remove(world);
+            attach(world);
+            send(3);
+            assertFalse(sessions.find(id).matches(replacement, new Object()));
+            packets.onPlayerScale(UUID.randomUUID(), replacement, null, new AttributeSnapshot(Attributes.SCALE, 4, List.of()));
+            expect(tracked, current, 1);
+            assertEquals(2, reads);
+            sessions.detachPlayer(id);
+            assertFalse(tracked.readPose(pose));
+            assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(replacement));
         }
     }
 
+    @Test
+    void shutdownInvalidatesInflightPacketsAndStopsNewDemand() throws Exception {
+        move(player, world);
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            duringPacket(spatial::close);
+            send(2);
+            assertFalse(tracked.readPose(pose));
+            assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
+        }
+    }
 }

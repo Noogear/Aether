@@ -3,7 +3,9 @@ package com.aether.engine.world;
 import ca.spottedleaf.moonrise.common.list.ReferenceList;
 import ca.spottedleaf.moonrise.common.misc.NearbyPlayers;
 import ca.spottedleaf.moonrise.common.util.TickThread;
+import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel;
+import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder;
 import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
 import com.aether.engine.internal.NativePacketAccess;
@@ -24,6 +26,7 @@ import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -36,6 +39,7 @@ import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
+import org.bukkit.event.entity.EntityRemoveEvent;
 import org.jspecify.annotations.Nullable;
 
 import java.io.ByteArrayInputStream;
@@ -84,6 +88,17 @@ final class ChunkSectionWriter {
         return written;
     }
 
+    static void discardNonPlayers(ServerLevel level, LevelChunk chunk) {
+        TickThread.ensureTickThread(level, chunk.getPos().x(), chunk.getPos().z(),
+                "ChunkSectionWriter#discardNonPlayers must run on owning region tick thread");
+        ChunkEntitySlices slices = ((ChunkSystemLevel) level).moonrise$getEntityLookup()
+                .getChunk(chunk.getPos().x(), chunk.getPos().z());
+        if (slices == null || slices.isEmpty()) return;
+        for (Entity entity : slices.getAllEntities()) {
+            if (!(entity instanceof ServerPlayer)) entity.discard(EntityRemoveEvent.Cause.PLUGIN);
+        }
+    }
+
     static int clearLoadedChunk(ServerLevel level, LevelChunk chunk, @Nullable Holder<Biome> resetBiome) {
         int cx = chunk.getPos().x(), cz = chunk.getPos().z();
         TickThread.ensureTickThread(level, cx, cz, "ChunkSectionWriter#clearLoadedChunk must run on owning region tick thread");
@@ -121,7 +136,7 @@ final class ChunkSectionWriter {
         return !air;
     }
 
-    private static boolean isUniformBiome(PalettedContainerRO<Holder<Biome>> container, Holder<Biome> target) {
+    static boolean isUniformBiome(PalettedContainerRO<Holder<Biome>> container, Holder<Biome> target) {
         return container.bitsPerEntry() == 0 && target.equals(container.get(0, 0, 0));
     }
 

@@ -287,8 +287,8 @@ final class SkyMenus implements SkyViews {
     }
 
     @Override
-    public void list(Player p, String title, Supplier<List<Entry>> entries, @Nullable UUID islandId) {
-        sky.plugin.scheduler().runOnEntity(p, () -> liveList(p, title, entries, islandId), null);
+    public void list(Player p, String title, ViewDataSource source, @Nullable UUID islandId) {
+        sky.plugin.scheduler().runOnEntity(p, () -> liveList(p, title, source, islandId), null);
     }
 
     ContainerView editor(Player p, String title) {

@@ -71,7 +71,7 @@ final class SkyRuntime implements SkyService {
     private final AetherRegistry<Supplier<List<MapPoi>>> mapPoiSources = AetherRegistry.create("sky_map_pois");
     private final AtomicReference<@Nullable GameModeProfile> active = new AtomicReference<>();
     private final Set<Runnable> readyCallbacks = ConcurrentHashMap.newKeySet();
-    record Storage(SkySchema tables, SkyArchive archive, SkyPlayers players, ChunkJournal journal) {}
+    record Storage(SkySchema tables, SkyArchive archive, SkyPlayers players, IslandSlotCleaner cleaner) {}
     volatile @Nullable Storage storage;
     volatile boolean installed;
     private volatile boolean ready;
@@ -182,6 +182,10 @@ final class SkyRuntime implements SkyService {
     @Override public @Nullable Island member(UUID player) { return ready ? repo.directory.member(player) : null; }
     @Override public CurrencyId currency() { return payments.currency(); }
     @Override
+    public CompletableFuture<Long> availableFundsAsync(UUID actor, @Nullable Island island) {
+        return payments.availableFundsAsync(actor, island);
+    }
+    @Override
     public Registration registerMapPoiSource(String id, Supplier<List<MapPoi>> source) {
         return mapPoiSources.register(id, source);
     }
@@ -279,12 +283,17 @@ final class SkyRuntime implements SkyService {
     }
 
     @Override
-    public int rolePriority(UUID id, UUID player) {
+    public RoleRank roleRank(UUID id, UUID player) {
         var data = ready ? repo.cached(id) : null;
-        return data == null ? 0 : data.priority(player);
+        return data == null ? RoleRank.VISITOR : new RoleRank(data.role(player), data.priority(player));
     }
 
     @Override public CompletableFuture<String> roleAsync(UUID id, UUID player) { return access.withRepo(r -> r.load(id).thenApply(d -> d.role(player))); }
+
+    @Override
+    public CompletableFuture<RoleRank> roleRankAsync(UUID id, UUID player) {
+        return access.withRepo(r -> r.load(id).thenApply(d -> new RoleRank(d.role(player), d.priority(player))));
+    }
     @Override public boolean locked(UUID id, World world) { return access.locked(id, skyWorlds.canonicalKey(world)); }
     @Override public boolean locked(UUID id, String worldKey) { return access.locked(id, skyWorlds.canonicalKey(worldKey)); }
     @Override public boolean allowed(UUID id, UUID player, String permission) { return access.allowed(id, player, permission); }
@@ -337,11 +346,6 @@ final class SkyRuntime implements SkyService {
     @Override
     public <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task) {
         return access.exclusiveSystem(expected, task);
-    }
-
-    @Override
-    public CompletableFuture<Void> dirty(UUID id, World world, long[] keys, boolean biomes) {
-        return access.dirty(id, world, keys, biomes);
     }
 
     @Override

@@ -117,8 +117,8 @@ public final class SkySchema {
                 "CREATE TABLE " + permissions + " (kind VARCHAR(20), key_str VARCHAR(128) NOT NULL UNIQUE, parent_key VARCHAR(128) NOT NULL, id INT NOT NULL UNIQUE, PRIMARY KEY(kind,key_str))",
                 "CREATE TABLE " + templates + " (id VARCHAR(128) PRIMARY KEY, scope VARCHAR(20), source VARCHAR(64), entries_bits " + binary + " NOT NULL)",
                 "CREATE TABLE " + grid + " (game_mode VARCHAR(64) PRIMARY KEY, next_spiral_index BIGINT NOT NULL, spacing INT NOT NULL)",
-                "CREATE TABLE " + recycled + " (game_mode VARCHAR(64), spiral_index BIGINT, dirty_chunks_blob " + binary
-                        + ", dirty_biomes " + binary + ", drain_lease_until BIGINT NOT NULL, PRIMARY KEY(game_mode,spiral_index))",
+                "CREATE TABLE " + recycled + " (game_mode VARCHAR(64), spiral_index BIGINT, cleaned INT NOT NULL"
+                        + ", drain_lease_until BIGINT NOT NULL, PRIMARY KEY(game_mode,spiral_index))",
                 islandTable(binary),
                 child(roles, "role_id VARCHAR(64), priority INT NOT NULL, override_bits " + binary
                         + " NOT NULL, PRIMARY KEY(island_id,role_id)"),
@@ -150,7 +150,7 @@ public final class SkySchema {
                 index(players, "last_name_lower"),
                 index(audit, "created_at"),
                 index(audit, "island_id,created_at DESC"),
-                index(recycled, "drain_lease_until")
+                index(recycled, "game_mode,cleaned,drain_lease_until")
         );
     }
 
@@ -159,7 +159,7 @@ public final class SkySchema {
                 + " game_mode VARCHAR(64) NOT NULL, grid_x INT NOT NULL, grid_z INT NOT NULL, spiral_index BIGINT NOT NULL,"
                 + " size_chunks INT NOT NULL CHECK(size_chunks>0), status VARCHAR(20) NOT NULL, version BIGINT NOT NULL,"
                 + " blueprint VARCHAR(64) NOT NULL, homes_blob " + binary
-                + ", dirty_chunks_blob " + binary + ", dirty_biomes " + binary + ", created_at BIGINT NOT NULL,"
+                + ", created_at BIGINT NOT NULL,"
                 + " UNIQUE(game_mode,grid_x,grid_z), UNIQUE(game_mode,spiral_index))";
     }
 

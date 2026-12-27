@@ -149,7 +149,7 @@ final class ProtocolPipelineTest {
             channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, ProtocolPipeline.HANDLER_NAME, handler);
             try {
                 ContainerClickRing bound = channel.attr(ContainerClickRing.CHANNEL_KEY).get();
-                handler.seedFromEntityThread(playerId, null, worldId, 1.0, 64.0, 2.0, 0.0F, 0.0F, true);
+                handler.seedFromEntityThread(playerId, null, 0, worldId, 1.0, 64.0, 2.0, 0.0F, 0.0F, true);
                 assertSame(bound, channel.attr(ContainerClickRing.CHANNEL_KEY).get());
                 channel.writeInbound(new ServerboundContainerClickPacket(
                         4, 17, (short) 6, (byte) 1, ContainerInput.PICKUP, Int2ObjectMaps.emptyMap(), HashedStack.EMPTY

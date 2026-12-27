@@ -1,14 +1,24 @@
 package com.aether.sky.app.economy;
 
+import com.aether.core.kernel.ComponentContainer;
+import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TransferResult.BalanceKey;
+import com.aether.sky.api.Island;
+import com.aether.sky.api.IslandBankService;
+import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -148,5 +158,48 @@ final class SkyPaymentsTest {
         var other = new SkyPayments.PendingRefund(pending.key(), UUID.randomUUID().toString(),
                 player.toString(), coin.code());
         assertThrows(IllegalStateException.class, () -> other.recover(paid, 1_000L));
+    }
+
+    @Test
+    void availableFundsAsyncCombinesWalletAndSpendableTreasury() {
+        var host = (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(), new Class<?>[]{Plugin.class}, (p, m, a) -> null);
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "home",
+                new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
+        UUID actor = UUID.randomUUID();
+        var wallet = new AtomicLong(300L);
+        var spendable = new AtomicLong(150L);
+        var bankCoin = new AtomicReference<>(CurrencyId.COINS);
+        var ledger = (EconomyLedgerService) Proxy.newProxyInstance(EconomyLedgerService.class.getClassLoader(),
+                new Class<?>[]{EconomyLedgerService.class}, (p, m, a) -> switch (m.getName()) {
+                    case "balanceAsync" -> CompletableFuture.completedFuture(wallet.get());
+                    default -> throw new UnsupportedOperationException(m.getName());
+                });
+        var bank = (IslandBankService) Proxy.newProxyInstance(IslandBankService.class.getClassLoader(),
+                new Class<?>[]{IslandBankService.class}, (p, m, a) -> switch (m.getName()) {
+                    case "currency" -> bankCoin.get();
+                    case "spendableAsync" -> CompletableFuture.completedFuture(spendable.get());
+                    default -> throw new UnsupportedOperationException(m.getName());
+                });
+        try (var root = ComponentContainer.root("test", ex -> { throw new AssertionError(ex); })) {
+            AetherServiceHub.install(host, root);
+            try {
+                // Without economy service installed, funds are unconstrained.
+                assertEquals(Long.MAX_VALUE, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
+
+                root.register(EconomyLedgerService.class, ledger);
+                assertEquals(300L, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
+
+                root.register(IslandBankService.class, bank);
+                assertEquals(300L, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
+                spendable.set(900L);
+                assertEquals(900L, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
+                assertEquals(300L, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, null).join());
+
+                bankCoin.set(CurrencyId.of("gems"));
+                assertEquals(300L, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
+            } finally {
+                AetherServiceHub.uninstall(host);
+            }
+        }
     }
 }

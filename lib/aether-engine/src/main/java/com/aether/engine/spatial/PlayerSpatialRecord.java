@@ -5,23 +5,23 @@ import ca.spottedleaf.moonrise.patches.chunk_system.player.RegionizedPlayerChunk
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.internal.EngineInternals;
-import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket.AttributeSnapshot;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
-import org.bukkit.plugin.IllegalPluginAccessException;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.invoke.VarHandle;
 import java.util.UUID;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.ToDoubleBiFunction;
+import java.util.function.BiFunction;
 import java.util.function.ToDoubleFunction;
 
 /**
@@ -54,12 +54,16 @@ final class PlayerSpatialRecord {
     private volatile @Nullable PlayerSpatialSnapshot cachedSnapshot;
     volatile boolean disconnected;
 
-    // The region owns the sample. Only packet updates advance the live pose sequence.
+    // The monitor orders observation and commit. Only the resulting height crosses into lock-free pose reads.
     private volatile double eyeHeight = Double.NaN;
-    private volatile @Nullable Refresh scaleRefresh;
+    private int pendingResets;
     private int eyeReaders;
-    private volatile int eyeGeneration;
-    private volatile float sampledScale = Float.NaN;
+    private boolean removed;
+    private @Nullable EntityDimensions dimensions;
+    private float scale;
+    private long eyeSequence;
+    private long dimensionsAt;
+    private long scaleAt;
 
     PlayerSpatialRecord(UUID playerId, @Nullable Player player, @Nullable Connection connection, UUID worldId) {
         this.playerId = playerId;
@@ -68,16 +72,15 @@ final class PlayerSpatialRecord {
         this.worldId = worldId;
     }
 
-    synchronized double acquireEyeHeight(Player owner, ToDoubleFunction<Player> scale) {
-        if (disconnected || player != owner) throw new IllegalStateException("Detached spatial record");
-        if (Double.isNaN(eyeHeight)) {
-            double height = owner.getEyeHeight();
-            sampledScale = (float) scale.applyAsDouble(owner);
-            eyeHeight = height;
-            if (scaleRefresh == null) scaleRefresh = new Refresh();
+    synchronized double acquireEyeHeight(Player owner, BiFunction<Player, @Nullable Pose, EntityDimensions> resolve,
+                                         ToDoubleFunction<Player> readScale) {
+        if (disconnected || removed || player != owner) throw new IllegalStateException("Detached spatial record");
+        if (dimensions == null) {
+            publishDimensions(++eyeSequence, resolve.apply(owner, null), (float) readScale.applyAsDouble(owner));
         }
         eyeReaders++;
-        return eyeHeight;
+        // A new consumer may spawn before the client has discarded its old coordinates.
+        return pendingResets == 0 ? eyeHeight : dimensions.scale(scale).eyeHeight();
     }
 
     synchronized void releaseEyeHeight() {
@@ -85,58 +88,80 @@ final class PlayerSpatialRecord {
     }
 
     synchronized void clearEyeHeight() {
-        var refresh = scaleRefresh;
-        scaleRefresh = null;
-        if (refresh != null) refresh.cancel();
+        dimensionsAt = scaleAt = ++eyeSequence;
+        dimensions = null;
         eyeHeight = Double.NaN;
-        sampledScale = Float.NaN;
     }
 
-    void onWorldAdd(Player owner, ToDoubleFunction<Player> scale) {
-        Refresh refresh;
+    synchronized void onWorldRemove(Player owner, UUID previousWorld) {
+        if (player != owner || disconnected || removed) return;
+        removed = true;
+        // Dimension changes can send the reset before removal. Respawns send it afterwards.
+        if (pendingResets > 0 || previousWorld.equals(worldId)) pendingResets++;
+        clearEyeHeight();
+    }
+
+    void updateDimensions(Player owner, org.bukkit.entity.@Nullable Pose target,
+                          BiFunction<Player, @Nullable Pose, EntityDimensions> resolve, ToDoubleFunction<Player> readScale) {
+        long order;
         synchronized (this) {
-            if (eyeReaders == 0 || disconnected || player != owner) return;
-            clearEyeHeight();
-            refresh = new Refresh();
-            scaleRefresh = refresh;
+            if (player != owner || disconnected) return;
+            if (target == null) {
+                removed = false;
+                clearEyeHeight();
+            }
+            if (removed || eyeReaders == 0) return;
+            order = ++eyeSequence;
         }
-        publishDimensions(refresh, eyeGeneration, owner.getEyeHeight(), (float) scale.applyAsDouble(owner), false);
+        var next = resolve.apply(owner, target == null ? null : EngineInternals.toNmsPose(target));
+        publishDimensions(order, next, (float) readScale.applyAsDouble(owner));
     }
 
-    void onPoseChange(Player owner, org.bukkit.entity.Pose pose,
-                      ToDoubleBiFunction<Player, Pose> resolve, ToDoubleFunction<Player> scale) {
-        var refresh = scaleRefresh;
-        if (refresh == null || player != owner || disconnected) return;
-        int generation = eyeGeneration;
-        double height = resolve.applyAsDouble(owner, EngineInternals.toNmsPose(pose));
-        publishDimensions(refresh, generation, height, (float) scale.applyAsDouble(owner), true);
-    }
-
-    private synchronized void publishDimensions(Refresh refresh, int generation, double height, float scale, boolean poseChanged) {
-        if (scaleRefresh != refresh || generation != eyeGeneration) return;
-        if (poseChanged) {
-            // The native pose calculation already includes the current scale.
-            refresh.cancel();
-            eyeGeneration++;
+    private synchronized void publishDimensions(long order, EntityDimensions next, float sampledScale) {
+        if (order <= dimensionsAt) return;
+        dimensionsAt = order;
+        dimensions = next;
+        // A packet observed during the entity read owns only the scale, never the pose.
+        if (order > scaleAt) {
+            scaleAt = order;
+            scale = sampledScale;
         }
-        sampledScale = scale;
-        eyeHeight = height;
+        publishEyeHeight();
     }
 
-    void onScaleChanged(AetherScheduler scheduler, Player owner, float unmodifiedScale, ToDoubleFunction<Player> scale) {
-        var refresh = scaleRefresh;
-        // Respawn and transfers resend all attributes. A modified scale always needs the native value.
-        if (refresh == null || player != owner || unmodifiedScale == sampledScale || refresh.pending()) return;
+    void onPlayerScale(Player owner, AttributeSnapshot update) {
+        long order;
+        synchronized (this) {
+            if (eyeReaders == 0 || removed || pendingResets != 0 || player != owner || disconnected) return;
+            order = ++eyeSequence;
+        }
+        float next;
         try {
-            refresh.submit((run, retired) -> scheduler.runOnEntity(owner, run, retired), () -> {
-                int generation = eyeGeneration;
-                if (disconnected || scaleRefresh != refresh || player != owner || !owner.isOnline()) return;
-                publishDimensions(refresh, generation, owner.getEyeHeight(), (float) scale.applyAsDouble(owner), false);
-            });
-        } catch (RejectedExecutionException | IllegalPluginAccessException | IllegalStateException rejected) {
+            next = packetScale(update);
+        } catch (IllegalArgumentException malformed) {
             org.slf4j.LoggerFactory.getLogger(PlayerSpatialRecord.class)
-                    .warn("Eye height refresh rejected for {}", playerId, rejected);
+                    .warn("Invalid scale modifiers for {}", playerId, malformed);
+            return;
         }
+        synchronized (this) {
+            if (order <= scaleAt) return;
+            scaleAt = order;
+            if (scale == next) return;
+            scale = next;
+            publishEyeHeight();
+        }
+    }
+
+    private static float packetScale(AttributeSnapshot update) {
+        if (update.modifiers().isEmpty()) return (float) update.attribute().value().sanitizeValue(update.base());
+        var attribute = new AttributeInstance(update.attribute(), ignored -> {});
+        attribute.setBaseValue(update.base());
+        for (var modifier : update.modifiers()) attribute.addTransientModifier(modifier);
+        return (float) attribute.getValue();
+    }
+
+    private void publishEyeHeight() {
+        eyeHeight = dimensions != null && pendingResets == 0 ? dimensions.scale(scale).eyeHeight() : Double.NaN;
     }
 
     void updatePose(
@@ -170,12 +195,18 @@ final class PlayerSpatialRecord {
         long base = poseVersion.getPlain();
         poseVersion.setOpaque(base + 1L);
         VarHandle.storeStoreFence();
-        this.worldId = nextWorldId;
         this.x = Double.NaN;
         this.y = Double.NaN;
         this.z = Double.NaN;
         this.inputFlags = 0;
         this.cachedSnapshot = null;
+        synchronized (this) {
+            this.worldId = nextWorldId;
+            if (pendingResets > 0) {
+                pendingResets--;
+                if (pendingResets == 0) publishEyeHeight();
+            }
+        }
         poseVersion.setRelease(base + 2L);
         this.sentChunks.clear();
     }

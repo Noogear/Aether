@@ -2,7 +2,6 @@ package com.aether.engine.world;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel;
-import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices;
 import ca.spottedleaf.moonrise.patches.starlight.light.StarLightLightingProvider;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
@@ -15,8 +14,6 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -30,7 +27,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
-import org.bukkit.event.entity.EntityRemoveEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
@@ -230,6 +226,14 @@ public final class WorldEditEngine implements AutoCloseable {
         return clear(world, keys, false, options, PasteOptions.ISLAND_CLEAR);
     }
 
+    /** Purges disk entity sectors that have no backing chunk data (or clears loaded non-players if loaded concurrently). */
+    public CompletableFuture<Integer> purgeOrphanEntityChunks(World world, long[] keys) {
+        Objects.requireNonNull(world, "world");
+        Objects.requireNonNull(keys, "keys");
+        return RegionStorageProbe.purgeOrphanEntityChunks(
+                world, ((CraftWorld) world).getHandle(), keys, scheduler, leases, ChunkSectionWriter::discardNonPlayers);
+    }
+
     private CompletableFuture<EditResult> clear(
             World world, long[] keys, boolean uniqueKeys, ClearOptions clear, PasteOptions options
     ) {
@@ -239,21 +243,12 @@ public final class WorldEditEngine implements AutoCloseable {
                 ? CraftBiome.bukkitToMinecraftHolder(clear.resetBiome()) : null;
         AtomicInteger clearedTotal = new AtomicInteger();
         Consumer<LevelChunk> task = chunk -> {
-            if (clear.clearEntities()) discardNonPlayers(level, chunk);
+            if (clear.clearEntities()) ChunkSectionWriter.discardNonPlayers(level, chunk);
             clearedTotal.addAndGet(ChunkSectionWriter.clearLoadedChunk(level, chunk, resetHolder));
             if (options.notifyViewers() && !options.relight()) ChunkSectionWriter.broadcastFullChunk(level, chunk, packets);
         };
         List<ChunkWork> jobs = uniqueKeys ? jobsUnique(keys, task) : jobs(keys, task);
         return runLeasedPipeline(world, level, jobs, clearedTotal, options, false, startNanos, null);
-    }
-
-    private static void discardNonPlayers(ServerLevel level, LevelChunk chunk) {
-        ChunkEntitySlices slices = ((ChunkSystemLevel) level).moonrise$getEntityLookup()
-                .getChunk(chunk.getPos().x(), chunk.getPos().z());
-        if (slices == null || slices.isEmpty()) return;
-        for (Entity entity : slices.getAllEntities()) {
-            if (!(entity instanceof ServerPlayer)) entity.discard(EntityRemoveEvent.Cause.PLUGIN);
-        }
     }
 
     public CompletableFuture<EditResult> fillBiomes(World world, RegionBox box, Biome biome, BiomeFillOptions options) {

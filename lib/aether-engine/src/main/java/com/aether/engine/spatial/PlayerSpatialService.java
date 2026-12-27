@@ -10,13 +10,14 @@ import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SessionInternalAccess;
 import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
-import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
 import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket.AttributeSnapshot;
+import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.Pose;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
@@ -32,8 +33,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.ToDoubleBiFunction;
 import java.util.function.ToDoubleFunction;
 
 /**
@@ -49,23 +50,25 @@ public final class PlayerSpatialService implements AutoCloseable {
     private final ShardedEventLoopGroup loops;
     private final SessionKey<PlayerSpatialRecord> spatialKey;
     private final PlayerChunkIndex chunkIndex = new PlayerChunkIndex();
-    private volatile @Nullable AetherScheduler scheduler;
+    private volatile boolean listening;
     private final Set<Consumer<PlayerSpatialSnapshot>> positionObservers = ConcurrentHashMap.newKeySet();
     private final Set<SpatialTrackAccess.SpatialObserver> internalObservers = ConcurrentHashMap.newKeySet();
     private final SpatialListener listener = new SpatialListener();
-    private final ToDoubleBiFunction<Player, Pose> poseHeight;
+    private final BiFunction<Player, @Nullable Pose, EntityDimensions> dimensions;
     private final ToDoubleFunction<Player> scale;
     private final SpatialTrackAccess internalAccess;
 
     public PlayerSpatialService(ProtocolPipeline pipeline) {
-        this(pipeline, (player, pose) -> ((CraftPlayer) player).getHandle().getEyeHeight(pose),
-                player -> ((CraftPlayer) player).getHandle().getScale());
+        this(pipeline, (player, target) -> {
+            var handle = ((CraftPlayer) player).getHandle();
+            return handle.getDefaultDimensions(target != null ? target : handle.getPose());
+        }, player -> ((CraftPlayer) player).getHandle().getScale());
     }
 
-    PlayerSpatialService(ProtocolPipeline pipeline, ToDoubleBiFunction<Player, Pose> poseHeight,
+    PlayerSpatialService(ProtocolPipeline pipeline, BiFunction<Player, @Nullable Pose, EntityDimensions> dimensions,
                          ToDoubleFunction<Player> scale) {
         this.scale = Objects.requireNonNull(scale, "scale");
-        this.poseHeight = Objects.requireNonNull(poseHeight, "poseHeight");
+        this.dimensions = Objects.requireNonNull(dimensions, "dimensions");
         Objects.requireNonNull(pipeline, "pipeline");
         this.sessions = pipeline.sessions();
         this.sessionInternal = sessions.requireCapability(SessionInternalAccess.class);
@@ -146,9 +149,9 @@ public final class PlayerSpatialService implements AutoCloseable {
     }
 
     /** Registers the entity-side source for on-demand pose samples with the host. */
-    public void registerEvents(Plugin host, AetherScheduler scheduler) {
+    public void registerEvents(Plugin host) {
         host.getServer().getPluginManager().registerEvents(listener, host);
-        this.scheduler = scheduler;
+        listening = true;
     }
 
     /**
@@ -158,11 +161,11 @@ public final class PlayerSpatialService implements AutoCloseable {
     @RegionThreadOnly
     public TrackedPose trackEyeHeight(Player player) {
         var session = sessions.find(player.getUniqueId());
-        if (scheduler == null || session == null || session.bukkitPlayer() != player || !player.isOnline() || !player.isValid()) {
+        if (!listening || session == null || session.bukkitPlayer() != player || !player.isOnline() || !player.isValid()) {
             throw new IllegalStateException("Eye height requires an active player session");
         }
         var record = recordFor(session, player, null, player.getWorld().getUID());
-        return new TrackedPose(record, record.acquireEyeHeight(player, scale));
+        return new TrackedPose(record, record.acquireEyeHeight(player, dimensions, scale));
     }
 
     /** Session-bound pose reader. It cannot follow a UUID onto a different connection. */
@@ -194,10 +197,10 @@ public final class PlayerSpatialService implements AutoCloseable {
 
     @Override
     public void close() {
+        listening = false;
         sessionInternal.setPacketObserver(null);
         sessions.unbindCapability(SpatialTrackAccess.class, internalAccess);
         positionObservers.clear();
-        scheduler = null;
         HandlerList.unregisterAll(listener);
         internalObservers.clear();
         sessions.keys().unregister(spatialKey);
@@ -283,14 +286,14 @@ public final class PlayerSpatialService implements AutoCloseable {
             // DATA_POSE still holds the previous pose until this event returns.
             if (!(event.getEntity() instanceof Player player)) return;
             var record = findRecord(player.getUniqueId());
-            if (record != null) record.onPoseChange(player, event.getPose(), poseHeight, scale);
+            if (record != null) record.updateDimensions(player, event.getPose(), dimensions, scale);
         }
 
         @EventHandler(priority = EventPriority.MONITOR)
         public void onWorldRemove(EntityRemoveFromWorldEvent event) {
             if (!(event.getEntity() instanceof Player player)) return;
             var record = findRecord(player.getUniqueId());
-            if (record != null && record.player == player) record.clearEyeHeight();
+            if (record != null) record.onWorldRemove(player, event.getWorld().getUID());
         }
 
         @EventHandler(priority = EventPriority.LOWEST)
@@ -298,14 +301,14 @@ public final class PlayerSpatialService implements AutoCloseable {
             // Both respawn and dimension transfer attach here, before world-switch consumers run.
             if (!(event.getEntity() instanceof Player player)) return;
             var record = findRecord(player.getUniqueId());
-            if (record != null) record.onWorldAdd(player, scale);
+            if (record != null) record.updateDimensions(player, null, dimensions, scale);
         }
 
         @Override
-        public void onScaleChanged(Player player, float unmodifiedScale) {
-            var record = findRecord(player.getUniqueId());
-            var dispatch = scheduler;
-            if (record != null && dispatch != null) record.onScaleChanged(dispatch, player, unmodifiedScale, scale);
+        public void onPlayerScale(UUID playerId, Player player, @Nullable Connection conn, AttributeSnapshot update) {
+            var session = sessions.find(playerId);
+            var record = session != null && session.matches(player, conn) ? session.get(spatialKey) : null;
+            if (record != null) record.onPlayerScale(player, update);
         }
 
         @Override

@@ -82,17 +82,6 @@ final class ProtectionBridge implements ProtectionProvider, RegionQuotaProvider,
     }
 
     @Override
-    public void onCommittedAction(
-            UUID playerId, World world, int blockX, int blockY, int blockZ, ProtectionAction action
-    ) {
-        if (!sky.skyWorlds.managed(world)) return;
-        Island island = gate.active(blockX, blockZ);
-        if (island != null) {
-            sky.storage().journal().mark(island.id(), world, blockX, blockZ);
-        }
-    }
-
-    @Override
     public @Nullable Component denyReason(
             UUID playerId, World world, int x, int y, int z, ProtectionAction action
     ) {

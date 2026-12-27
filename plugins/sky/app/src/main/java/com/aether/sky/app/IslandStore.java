@@ -274,8 +274,8 @@ final class IslandStore {
         Long next = s.queryOne("SELECT next_spiral_index FROM " + t.grid + " WHERE game_mode=?" + t.rowLock(),
                 p -> p.setString(1, mode), r -> r.getLong(1));
         if (next == null) throw new IllegalStateException("Missing grid");
-        Long free = s.queryOne("SELECT spiral_index FROM " + t.recycled + " WHERE game_mode=? AND drain_lease_until=0 AND "
-                + "dirty_chunks_blob IS NULL AND dirty_biomes IS NULL ORDER BY spiral_index LIMIT 1", p -> p.setString(1, mode), r -> r.getLong(1));
+        Long free = s.queryOne("SELECT spiral_index FROM " + t.recycled + " WHERE game_mode=? AND cleaned=1 AND drain_lease_until=0"
+                + " ORDER BY spiral_index LIMIT 1", p -> p.setString(1, mode), r -> r.getLong(1));
         if (free == null) {
             s.update("UPDATE " + t.grid + " SET next_spiral_index=? WHERE game_mode=?", p -> p.setLong(1, next + 1).setString(2, mode));
         } else {
@@ -295,8 +295,8 @@ final class IslandStore {
 
     void recycle(SqlSession s, IslandData d) {
         d.status.transition(IslandStatus.DELETED);
-        int changed = s.update("INSERT INTO " + t.recycled + "(game_mode,spiral_index,dirty_chunks_blob,dirty_biomes,drain_lease_until) "
-                + "SELECT game_mode,spiral_index,dirty_chunks_blob,dirty_biomes,0 FROM " + t.islands + " WHERE id=? AND version=? AND status='DELETING'",
+        int changed = s.update("INSERT INTO " + t.recycled + "(game_mode,spiral_index,cleaned,drain_lease_until) "
+                + "SELECT game_mode,spiral_index,0,0 FROM " + t.islands + " WHERE id=? AND version=? AND status='DELETING'",
                 p -> p.setString(1, d.id.toString()).setLong(2, d.version));
         if (changed != 1) throw new IllegalStateException("Stale retirement");
         s.update("DELETE FROM " + t.islands + " WHERE id=?", p -> p.setString(1, d.id.toString()));

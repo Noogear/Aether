@@ -29,7 +29,7 @@ import java.util.concurrent.CompletableFuture;
 final class SkyWorlds {
     record WorldEntry(
             World world, UUID uid, int voidY, String key, String worldName,
-            String fullKey, GameModeProfile.Dimension dim, int index
+            String fullKey, GameModeProfile.Dimension dim
     ) {}
 
     private final SkyRuntime sky;
@@ -45,7 +45,6 @@ final class SkyWorlds {
 
     Collection<World> all() { return worldList; }
     List<String> keys() { return canonicalKeys; }
-    int worldCount() { return entries.length; }
     String primaryName() { return primaryKey; }
 
     void clear() {
@@ -108,20 +107,6 @@ final class SkyWorlds {
         return false;
     }
 
-    int worldIndex(World world) {
-        for (WorldEntry e : entries) {
-            if (e.world == world) return e.index;
-        }
-        return -1;
-    }
-
-    int worldIndex(String raw) {
-        for (WorldEntry e : entries) {
-            if (e.key.equals(raw) || e.worldName.equals(raw) || e.fullKey.equals(raw)) return e.index;
-        }
-        return -1;
-    }
-
     GameModeProfile.@Nullable Dimension dimension(World world) {
         for (WorldEntry e : entries) {
             if (e.world == world) return e.dim;
@@ -160,7 +145,7 @@ final class SkyWorlds {
                 if (next[j].uid.equals(uid)) throw new IllegalStateException("Duplicate dimensions");
             }
             next[i] = new WorldEntry(world, uid, world.getMinHeight() - 2, spec.name(),
-                    world.getName(), world.key().toString(), spec, i);
+                    world.getName(), world.key().toString(), spec);
             list[i] = world;
             keys[i] = spec.name();
             if (spec.environment() == World.Environment.NORMAL && normalKey == null) normalKey = spec.name();

@@ -4,6 +4,9 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.io.AtomicFiles;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.world.BlockEditBatch;
+import com.aether.engine.world.ChunkOccupancyScanner;
+import com.aether.engine.world.ChunkOccupancyScanner.EntityMode;
+import com.aether.engine.world.ChunkOccupancyScanner.ScanRequest;
 import com.aether.engine.world.ChunkRegionScanner;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.engine.world.WorldEditEngine;
@@ -15,6 +18,7 @@ import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
+import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
 import java.io.ByteArrayInputStream;
@@ -34,11 +38,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.zip.CRC32;
 
 final class IslandSnapshots {
@@ -60,6 +66,7 @@ final class IslandSnapshots {
     private final Path root;
     private final BackgroundIoExecutor disk;
     private final WorldEditEngine edits;
+    private final ChunkOccupancyScanner scanner;
     private final Set<UUID> restoring = ConcurrentHashMap.newKeySet();
 
     boolean restoring(org.bukkit.entity.Entity entity) { return restoring.contains(entity.getUniqueId()); }
@@ -69,6 +76,7 @@ final class IslandSnapshots {
         root = sky.plugin.getDataPath().resolve("snapshots");
         disk = sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK);
         edits = sky.plugin.get(WorldEditEngine.class);
+        scanner = sky.plugin.get(ChunkOccupancyScanner.class);
     }
 
     CompletableFuture<List<String>> list(UUID id) {
@@ -114,11 +122,7 @@ final class IslandSnapshots {
     CompletableFuture<String> capture(IslandData data) {
         String name = System.currentTimeMillis() + "-" + SEQ.incrementAndGet();
         Path folder = root.resolve(data.id.toString()).resolve(name);
-        return sky.storage().journal().snapshot(data.id).thenCompose(dirty -> {
-            List<Column> columns = new ArrayList<>();
-            dirty.union().forEach((world, keys) -> keys.forEach((long key) ->
-                    columns.add(new Column(sky.world(world), key, folder.resolve(columns.size() + ".bin")))));
-            if (columns.isEmpty()) throw new SkyProblem("errors.journal");
+        return discoverColumns(data.area, folder).thenCompose(columns -> {
             var plan = new Plan(name, columns, IslandBinary.homes(data.homes), data.blueprint,
                     data.meta.getOrDefault("dimensions", ""), data.meta.getOrDefault("primary", "main"));
             CompletableFuture<Void> chain = disk.run(() -> createFolder(folder));
@@ -138,6 +142,30 @@ final class IslandSnapshots {
                 if (ex != null) disk.run(() -> deleteFolder(folder));
             });
         });
+    }
+
+    private CompletableFuture<List<Column>> discoverColumns(Island.Area area, Path folder) {
+        List<World> worlds = List.copyOf(sky.skyWorlds.all());
+        if (worlds.isEmpty()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("No managed sky worlds bound"));
+        }
+        int minCx = area.minX() >> 4, maxCx = area.maxX() >> 4;
+        int minCz = area.minZ() >> 4, maxCz = area.maxZ() >> 4;
+        boolean withEntities = sky.config.entitySnapshots();
+        EntityMode mode = withEntities ? EntityMode.PERSISTENT : EntityMode.NONE;
+        Predicate<EntityType> filter = withEntities ? SnapshotEntity::eligibleType : null;
+        List<Column> columns = new ArrayList<>();
+        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
+        for (World world : worlds) {
+            var dim = Objects.requireNonNull(sky.dimension(world), () -> "Unbound world " + world.getName());
+            var req = new ScanRequest(minCx, minCz, maxCx, maxCz, dim.biome(), mode, filter, 16);
+            chain = chain.thenCompose(v -> scanner.scan(world, req)).thenAccept(res -> {
+                for (long key : res.chunkKeys()) {
+                    columns.add(new Column(world, key, folder.resolve(columns.size() + ".bin")));
+                }
+            });
+        }
+        return chain.thenApply(v -> columns);
     }
 
     private static void createFolder(Path folder) {
@@ -303,7 +331,6 @@ final class IslandSnapshots {
             }
             columns.add(c);
         }
-        if (columns.isEmpty()) throw new IOException("Empty snapshot");
         return columns;
     }
 
@@ -320,9 +347,7 @@ final class IslandSnapshots {
         for (var entry : byWorld.entrySet()) {
             World world = entry.getKey();
             List<Column> cols = entry.getValue();
-            long[] keys = cols.stream().mapToLong(Column::key).toArray();
-            chain = chain.thenCompose(v -> sky.storage().journal().record(data.id, world, keys, false))
-                    .thenCompose(v -> restoreWorldBatch(world, cols, entities));
+            chain = chain.thenCompose(v -> restoreWorldBatch(world, cols, entities));
         }
         return chain.thenCompose(v -> restoreEntities(entities));
     }

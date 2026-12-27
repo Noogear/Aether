@@ -79,8 +79,7 @@ final class SkyBootstrap {
         schema.migrate();
         var archive = new SkyArchive(schema, sky.plugin.getDataPath());
         var players = new SkyPlayers(sky.plugin, schema, scope);
-        var journal = new ChunkJournal(sky, schema);
-        scope.onClose(journal::shutdown);
+        var cleaner = new IslandSlotCleaner(sky, schema);
         sky.payments.attachSchema(schema, scope);
         SharedDatabaseRegistry.Handle handle = new SharedDatabaseRegistry.Handle() {
             @Override public DatabasePool pool() { return schema.db; }
@@ -95,7 +94,7 @@ final class SkyBootstrap {
             @Override public String table(String logicalName) { return schema.table(logicalName); }
         };
         scope.own(sky.plugin.get(SharedDatabaseRegistry.class).publish(DB_DOMAIN, handle));
-        sky.storage = new SkyRuntime.Storage(schema, archive, players, journal);
+        sky.storage = new SkyRuntime.Storage(schema, archive, players, cleaner);
         return null;
     }
 
@@ -194,8 +193,7 @@ final class SkyBootstrap {
 
     void startActiveTasks(ResourceScope tasks) {
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 1000, sky.team::expire));
-        tasks.own(sky.plugin.scheduler().runAsyncRepeating(5000, 5000, sky.storage().journal()::periodicFlush));
-        tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 15000, () -> sky.storage().journal().drain().exceptionally(sky::log)));
+        tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 15000, () -> sky.storage().cleaner().drain().exceptionally(sky::log)));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(1000, 86_400_000, this::cleanupAudit));
         tasks.own(sky.plugin.scheduler().runAsyncRepeating(2000, 60_000, sky.payments::retryPendingRefunds));
     }

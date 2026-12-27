@@ -124,9 +124,9 @@ final class SkyLifecycle {
             sky.blueprints.check(player, blueprint, true);
             long cost = resetCost(blueprint);
             hudProgress(player, "progress-snapshot");
-            return exclusive(island.id(), () -> owner(island.id(), actor).thenCompose(old ->
+            return sky.repo.locked(island.id(), () -> owner(island.id(), actor).thenCompose(old ->
                     sky.payments.purchase(actor, old.view(), cost, blueprint.currency(), "reset", delivered ->
-                            replace(old, actor, Kind.RESET, blueprint, null, player, delivered))))
+                            freeze(island.id(), () -> replace(old, actor, Kind.RESET, blueprint, null, player, delivered)))))
                     .thenCompose(data -> progress(blueprint, true, data));
         }).whenComplete((data, ex) -> hud.clearActionBar(actor, PROGRESS_HUD)).thenApply(data -> {
             created(player, data);
@@ -154,16 +154,18 @@ final class SkyLifecycle {
     }
 
     private <T> CompletableFuture<T> exclusive(UUID id, Supplier<CompletableFuture<T>> action) {
-        return sky.repo.locked(id, () -> {
-            frozen.add(id);
-            sky.repo.directory.setFrozen(id, true);
-            return CompletableFuture.completedFuture(id)
-                    .thenCompose(ignored -> action.get())
-                    .whenComplete((data, ex) -> {
-                        frozen.remove(id);
-                        sky.repo.directory.setFrozen(id, false);
-                    });
-        });
+        return sky.repo.locked(id, () -> freeze(id, action));
+    }
+
+    private <T> CompletableFuture<T> freeze(UUID id, Supplier<CompletableFuture<T>> action) {
+        frozen.add(id);
+        sky.repo.directory.setFrozen(id, true);
+        return CompletableFuture.completedFuture(id)
+                .thenCompose(ignored -> action.get())
+                .whenComplete((data, ex) -> {
+                    frozen.remove(id);
+                    sky.repo.directory.setFrozen(id, false);
+                });
     }
 
     private CompletableFuture<IslandData> replace(
@@ -178,7 +180,7 @@ final class SkyLifecycle {
                     pending.meta.put("rollback", snapshot);
                     pending.transition(IslandStatus.MUTATING);
                     return sky.repo.save(old, pending, actor, null);
-                }).thenCompose(pending -> sky.storage().journal().clear(old.view()).thenCompose(v -> {
+                }).thenCompose(pending -> sky.storage().cleaner().clearIsland(old.view()).thenCompose(v -> {
                     if (viewer != null) hudProgress(viewer, "progress-paste");
                     return switch (kind) {
                         case DELETE -> softDelete(pending, actor);
@@ -207,9 +209,9 @@ final class SkyLifecycle {
             IslandData pending = old.copy();
             pending.transition(IslandStatus.MUTATING);
             return sky.repo.save(old, pending, null, null).thenCompose(saved ->
-                    sky.storage().journal().clear(saved.view())
+                    sky.storage().cleaner().clearIsland(saved.view())
                             .thenCompose(v -> finishRestore(saved, plan))
-                            .exceptionallyCompose(error -> sky.storage().journal().clear(saved.view())
+                            .exceptionallyCompose(error -> sky.storage().cleaner().clearIsland(saved.view())
                                     .thenCompose(v -> softDelete(saved, old.owner))
                                     .thenCompose(v -> CompletableFuture.failedFuture(error))));
         })));
@@ -226,7 +228,7 @@ final class SkyLifecycle {
         String name = pending.meta.get("rollback");
         if (name == null) return abandon(pending);
         return sky.snapshots.prepare(pending.view(), name)
-                .thenCompose(plan -> sky.storage().journal().clear(pending.view()).thenCompose(v -> finishRestore(pending, plan)))
+                .thenCompose(plan -> sky.storage().cleaner().clearIsland(pending.view()).thenCompose(v -> finishRestore(pending, plan)))
                 .thenApply(d -> null);
     }
 
@@ -243,9 +245,7 @@ final class SkyLifecycle {
             next.transition(IslandStatus.DELETING);
             return sky.repo.save(data, next, null, null).thenCompose(this::abandon);
         }
-        return sky.storage().journal().flushAll()
-                .thenRun(() -> sky.storage().journal().evict(data.id))
-                .thenCompose(v -> sky.db().writeVoidAsync(s -> sky.repo.store.recycle(s, data)))
+        return sky.db().writeVoidAsync(s -> sky.repo.store.recycle(s, data))
                 .thenCompose(v -> sky.snapshots.deleteAll(data.id))
                 .thenRun(() -> {
                     sky.flags.templates(data.id).forEach(key -> sky.flags.templateChanged(key, null));

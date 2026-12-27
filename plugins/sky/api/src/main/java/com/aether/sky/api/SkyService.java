@@ -13,6 +13,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -57,12 +58,25 @@ public interface SkyService {
     Set<UUID> members(UUID island);
     /** Cold-cache safe member lookup loading the island when evicted. */
     CompletableFuture<Set<UUID>> membersAsync(UUID island);
+    /** Immutable snapshot pairing a player's effective role key with its numeric ladder priority. */
+    @ThreadSafe
+    record RoleRank(String role, int priority) {
+        public static final RoleRank VISITOR = new RoleRank("visitor", 0);
+
+        public RoleRank {
+            Objects.requireNonNull(role, "role");
+            if (role.isBlank()) throw new IllegalArgumentException("role must not be blank");
+        }
+    }
+
     /** Hot-cache lookup returning {@code "visitor"} if the island is currently evicted. */
     String role(UUID island, UUID player);
-    /** Hot-cache lookup returning the player's role priority (0 if visitor or evicted). */
-    int rolePriority(UUID island, UUID player);
+    /** Hot-cache lookup returning the player's role and priority ({@link RoleRank#VISITOR} if visitor or evicted). */
+    RoleRank roleRank(UUID island, UUID player);
     /** Cold-cache safe role lookup loading the island when evicted. */
     CompletableFuture<String> roleAsync(UUID island, UUID player);
+    /** Cold-cache safe lookup loading the island when evicted to return a consistent role and priority. */
+    CompletableFuture<RoleRank> roleRankAsync(UUID island, UUID player);
     boolean banned(UUID island, UUID player);
     /** Returns whether visitor access is locked in {@code worldKey} (dimension key, world name, or namespaced key). */
     boolean locked(UUID island, String worldKey);
@@ -88,8 +102,9 @@ public interface SkyService {
                                        Supplier<CompletableFuture<T>> task);
     /** Runs an exclusive island operation under the island lock without player membership checks (admin/system tasks). */
     <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task);
-    CompletableFuture<Void> dirty(UUID island, World world, long[] chunks, boolean biomes);
     CurrencyId currency();
+    /** Returns the maximum single payment minor amount {@code actor} can currently afford for {@code island}. */
+    CompletableFuture<Long> availableFundsAsync(UUID actor, @Nullable Island island);
     String formatMoney(long minor);
     String formatMoney(long minor, @Nullable CurrencyId currency);
     String formatPlainMoney(long minor);

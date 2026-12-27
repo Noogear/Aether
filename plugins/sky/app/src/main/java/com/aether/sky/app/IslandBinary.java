@@ -1,7 +1,6 @@
 package com.aether.sky.app;
 
 import com.aether.sky.api.IslandSpot;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.jspecify.annotations.Nullable;
 
 import java.io.ByteArrayInputStream;
@@ -10,10 +9,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.HashMap;
 import java.util.Map;
 
-/** Versioned binary codecs for homes and dirty chunks. */
+/** Versioned binary codecs for island homes and spots. */
 final class IslandBinary {
     private static final int MAGIC = 0x534B;
     private static final int VERSION = 1;
@@ -60,38 +58,6 @@ final class IslandBinary {
                 if (homes.putIfAbsent(name, spot) != null) throw new IOException("Duplicate home");
             }
             if (in.available() != 0) throw new IOException("Trailing home data");
-        } catch (IOException ex) {
-            throw new UncheckedIOException(ex);
-        }
-    }
-
-    static byte[] chunks(Map<String, LongOpenHashSet> data) {
-        return write(out -> {
-            out.writeShort(MAGIC);
-            out.writeByte(VERSION);
-            for (var entry : data.entrySet()) {
-                out.writeUTF(entry.getKey());
-                out.writeInt(entry.getValue().size());
-                var keys = entry.getValue().iterator();
-                while (keys.hasNext()) out.writeLong(keys.nextLong());
-            }
-        });
-    }
-
-    static Map<String, LongOpenHashSet> chunks(byte @Nullable [] bytes) {
-        Map<String, LongOpenHashSet> chunks = new HashMap<>();
-        if (bytes == null || bytes.length == 0) return chunks;
-        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            verifyHeader(in);
-            while (in.available() > 0) {
-                String name = in.readUTF();
-                int length = in.readInt();
-                if (length < 0 || length > in.available() / 8) throw new IOException("Invalid dirty chunk count");
-                var set = new LongOpenHashSet(length);
-                for (int i = 0; i < length; i++) set.add(in.readLong());
-                if (chunks.putIfAbsent(name, set) != null) throw new IOException("Duplicate dirty world");
-            }
-            return chunks;
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }

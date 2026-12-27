@@ -75,46 +75,39 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     private final ExternalMountRegistry externalMounts;
     private final AtomicBoolean orderWarningFlag;
     private final @Nullable Connection connection;
-    private final @Nullable UUID fixedPlayerId;
-    private final @Nullable Player fixedPlayer;
     private final ContainerClickRing clickRing = new ContainerClickRing();
     private final IngressPoseState pose = new IngressPoseState();
     private final List<ClientboundSetPassengersPacket> afterOut = new ArrayList<>(4);
     private volatile @Nullable UUID cachedPlayerId;
     private volatile @Nullable Player cachedPlayer;
+    private volatile int entityId;
     private volatile @Nullable UUID lastWorldId;
 
-    ProtocolDuplexHandler(
-            Shared shared,
-            @Nullable Connection connection,
-            @Nullable UUID fixedPlayerId,
-            @Nullable Player fixedPlayer,
-            @Nullable UUID initialWorldId
-    ) {
+    ProtocolDuplexHandler(Shared shared, @Nullable Connection connection) {
         this.sessions = shared.sessions();
         this.loops = shared.loops();
         this.routes = shared.routes();
         this.externalMounts = shared.externalMounts();
         this.orderWarningFlag = shared.orderWarningFlag();
         this.connection = connection;
-        this.fixedPlayerId = fixedPlayerId;
-        this.fixedPlayer = fixedPlayer;
-        this.cachedPlayerId = fixedPlayerId;
-        this.cachedPlayer = fixedPlayer;
-        this.lastWorldId = initialWorldId;
     }
 
     boolean belongsTo(Shared owner) {
         return routes == owner.routes();
     }
 
+    void bindPlayer(UUID playerId, @Nullable Player player, int entityId, @Nullable UUID worldId) {
+        this.cachedPlayerId = playerId;
+        this.entityId = entityId;
+        this.lastWorldId = worldId;
+        this.cachedPlayer = player;
+    }
+
     void seedFromEntityThread(
-            UUID playerId, Player player, UUID worldId,
+            UUID playerId, Player player, int entityId, UUID worldId,
             double x, double y, double z, float yaw, float pitch, boolean onGround
     ) {
-        this.cachedPlayerId = playerId;
-        this.cachedPlayer = player;
-        this.lastWorldId = worldId;
+        bindPlayer(playerId, player, entityId, worldId);
         this.pose.seedFromEntityThread(x, y, z, yaw, pitch, onGround);
     }
 
@@ -178,14 +171,14 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             case PacketTags.IN_MOVE -> {
                 PlayerPacketObserver obs = sessions.packetObserver();
                 if (obs != null) {
-                    pose.observeMove(obs, resolvePlayerId(), resolveBukkitPlayer(), connection, lastWorldId, (ServerboundMovePlayerPacket) msg);
+                    pose.observeMove(obs, resolvePlayerId(), cachedPlayer, connection, lastWorldId, (ServerboundMovePlayerPacket) msg);
                 }
                 yield false;
             }
             case PacketTags.IN_VEHICLE -> {
                 PlayerPacketObserver obs = sessions.packetObserver();
                 if (obs != null) {
-                    pose.observeVehicle(obs, resolvePlayerId(), resolveBukkitPlayer(), connection, lastWorldId, (ServerboundMoveVehiclePacket) msg);
+                    pose.observeVehicle(obs, resolvePlayerId(), cachedPlayer, connection, lastWorldId, (ServerboundMoveVehiclePacket) msg);
                 }
                 yield false;
             }
@@ -232,7 +225,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             VirtualInteraction.Kind kind, EquipmentSlot hand, boolean sneaking
     ) {
         if (target instanceof VirtualInteraction.EntityRoute entityRoute) {
-            Player actor = resolveBukkitPlayer();
+            Player actor = cachedPlayer;
             if (actor != null && entityRoute.accepts(playerId, kind, hand)) {
                 entityRoute.dispatch(actor, new VirtualInteraction(playerId, entityId, kind, hand, sneaking));
             }
@@ -290,7 +283,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             }
             case PacketTags.OUT_TELEPORT -> {
                 if (obs != null) {
-                    pose.observeTeleport(obs, resolvePlayerId(), resolveBukkitPlayer(), connection, lastWorldId, (ClientboundPlayerPositionPacket) msg);
+                    pose.observeTeleport(obs, resolvePlayerId(), cachedPlayer, connection, lastWorldId, (ClientboundPlayerPositionPacket) msg);
                 }
             }
             case PacketTags.OUT_RESPAWN -> observeWorldReset(obs, ((ClientboundRespawnPacket) msg).commonPlayerSpawnInfo());
@@ -307,7 +300,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         UUID playerId = resolvePlayerId();
         UUID worldId = lastWorldId;
         if (playerId != null && worldId != null) {
-            obs.onPlayerChunkSent(playerId, resolveBukkitPlayer(), connection, worldId, chunk.x(), chunk.z());
+            obs.onPlayerChunkSent(playerId, cachedPlayer, connection, worldId, chunk.x(), chunk.z());
         }
     }
 
@@ -316,7 +309,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         UUID worldId = lastWorldId;
         if (playerId != null && worldId != null) {
             var pos = forget.pos();
-            obs.onPlayerChunkForgotten(playerId, resolveBukkitPlayer(), connection, worldId, pos.x(), pos.z());
+            obs.onPlayerChunkForgotten(playerId, cachedPlayer, connection, worldId, pos.x(), pos.z());
         }
     }
 
@@ -326,7 +319,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         pose.reset();
         UUID playerId = resolvePlayerId();
         if (obs != null && playerId != null && worldId != null) {
-            obs.onPlayerWorldReset(playerId, resolveBukkitPlayer(), connection, worldId);
+            obs.onPlayerWorldReset(playerId, cachedPlayer, connection, worldId);
         }
     }
 
@@ -340,11 +333,12 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     }
 
     private void observeAttributes(PlayerPacketObserver obs, ClientboundUpdateAttributesPacket packet) {
-        Player player = resolveBukkitPlayer();
-        if (player == null || player.getEntityId() != packet.getEntityId()) return;
+        Player player = cachedPlayer;
+        UUID playerId = cachedPlayerId;
+        if (player == null || playerId == null || entityId != packet.getEntityId()) return;
         for (var update : packet.getValues()) {
             if (update.attribute().equals(Attributes.SCALE)) {
-                obs.onScaleChanged(player, update.modifiers().isEmpty() ? (float) update.base() : Float.NaN);
+                obs.onPlayerScale(playerId, player, connection, update);
                 return;
             }
         }
@@ -377,7 +371,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     }
 
     private @Nullable UUID resolvePlayerId() {
-        UUID id = fixedPlayerId != null ? fixedPlayerId : cachedPlayerId;
+        UUID id = cachedPlayerId;
         if (id != null) return id;
         if (connection != null) {
             PacketListener listener = connection.getPacketListener();
@@ -391,9 +385,5 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             }
         }
         return null;
-    }
-
-    private @Nullable Player resolveBukkitPlayer() {
-        return fixedPlayer != null ? fixedPlayer : cachedPlayer;
     }
 }

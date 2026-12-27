@@ -51,7 +51,12 @@ public interface SkyViews {
         return button(material, Component.text(title), lines, click -> action.run());
     }
 
-    void list(Player viewer, String title, Supplier<List<ViewDataSource.Entry>> entries, @Nullable UUID islandId);
+    /** Opens a paginated list backed by a custom synchronous or asynchronous {@link ViewDataSource}. */
+    void list(Player viewer, String title, ViewDataSource source, @Nullable UUID islandId);
+
+    default void list(Player viewer, String title, Supplier<List<ViewDataSource.Entry>> entries, @Nullable UUID islandId) {
+        list(viewer, title, ViewDataSource.sync(ctx -> entries.get()), islandId);
+    }
 
     default void list(Player viewer, String title, List<ViewDataSource.Entry> entries) {
         List<ViewDataSource.Entry> frozen = List.copyOf(entries);

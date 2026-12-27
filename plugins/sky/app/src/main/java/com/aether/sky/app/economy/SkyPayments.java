@@ -160,6 +160,20 @@ public final class SkyPayments implements IslandModifierService {
 
     public CurrencyId currency() { return currencySupplier.get(); }
 
+    public CompletableFuture<Long> availableFundsAsync(UUID actor, @Nullable Island island) {
+        return resolveAvailableFunds(currency(), actor, island);
+    }
+
+    static CompletableFuture<Long> resolveAvailableFunds(CurrencyId cur, UUID actor, @Nullable Island island) {
+        var ledger = AetherServiceHub.find(EconomyLedgerService.class);
+        if (ledger == null) return CompletableFuture.completedFuture(Long.MAX_VALUE);
+        var wallet = ledger.balanceAsync(AccountId.player(actor), cur);
+        if (island == null) return wallet;
+        var bank = AetherServiceHub.find(IslandBankService.class);
+        if (bank == null || !cur.equals(bank.currency())) return wallet;
+        return wallet.thenCombine(bank.spendableAsync(island.id(), actor), Math::max);
+    }
+
     public String format(long minor) { return format(minor, null); }
 
     private @Nullable CurrencySpec spec(@Nullable CurrencyId override) {

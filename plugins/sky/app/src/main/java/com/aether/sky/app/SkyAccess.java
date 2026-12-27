@@ -1,6 +1,5 @@
 package com.aether.sky.app;
 
-import com.aether.core.spatial.PackedPos;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
 import org.bukkit.World;
@@ -101,19 +100,5 @@ final class SkyAccess {
             if (!expected.equals(data.view())) throw new SkyProblem("errors.stale");
             return task.apply(checkMember(data, actor, permission, worldKey));
         })));
-    }
-
-    CompletableFuture<Void> dirty(UUID id, World world, long[] keys, boolean biomes) {
-        ChunkJournal j = sky.storage == null ? null : sky.storage.journal();
-        if (j == null) return CompletableFuture.failedFuture(new SkyProblem("loading"));
-        Island island = sky.island(id);
-        if (island == null) throw new SkyProblem("errors.stale");
-        if (!sky.managed(world.getUID())) throw new SkyProblem("errors.world");
-        for (long key : keys) {
-            if (!island.area().contains(PackedPos.chunkX(key) << 4, PackedPos.chunkZ(key) << 4)) {
-                throw new SkyProblem("errors.outside");
-            }
-        }
-        return j.record(id, world, keys, biomes);
     }
 }
