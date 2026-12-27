@@ -79,13 +79,15 @@ public final class PetPreviewController implements AutoCloseable {
 
     /** Spawns or replaces a private preview for {@code viewer} and plays {@code actionOrAll}. */
     public int startPreview(Player viewer, EntityType entityType, boolean baby, String actionOrAll) {
-        UUID uid = viewer.getUniqueId();
+        var login = deps.sessions().findOnline(viewer);
+        if (login == null) return 0;
         List<String> queue = resolveQueue(entityType, actionOrAll);
         if (retired || queue.isEmpty()) return 0;
-        return createPreview(viewer, entityType, baby, uid, queue);
+        return createPreview(viewer, entityType, baby, login, queue);
     }
 
-    private int createPreview(Player viewer, EntityType entityType, boolean baby, UUID uid, List<String> queue) {
+    private int createPreview(Player viewer, EntityType entityType, boolean baby, AetherSession login, List<String> queue) {
+        UUID uid = login.playerId();
         CompiledPetTemplate tpl = previewTemplate(entityType, baby);
         PetsVisualConfig vis = deps.configSupplier().get().visual();
         EntityStatePatch basePatch = baby ? deps.babyPreviews().get(entityType) : null;
@@ -101,32 +103,31 @@ public final class PetPreviewController implements AutoCloseable {
                 new SceneSpec.DisplayTransform(new Vector3f(0.0F, 0.9F, 0.0F), SceneSpec.ZERO_VEC,
                         new Vector3f(0.8F, 0.8F, 0.8F), SceneSpec.IDENTITY_QUAT, Display.Billboard.VERTICAL, 1.0F, 2, 2),
                 SceneSpec.TextStyle.DEFAULT.withBackgroundArgb(0));
-        var anchor = anchor(viewer, uid);
+        var anchor = anchor(viewer);
         SceneOptions previewOpts = SceneOptions.DEFAULT.withOwner(uid).withViewRadius(24.0D)
                 .withVisibilityFilter(SceneEngine.INITIALLY_HIDDEN);
         SceneHandle handle = deps.scenes().spawn(viewer.getWorld(), anchor.x(), anchor.y(), anchor.z(), anchor.yaw(), 0.0F,
                 List.of(primary, tag), previewOpts);
-        var session = new PreviewSession(anchor, tpl, basePatch, handle, queue, vis);
-        return activate(uid, session, handle, primary, queue.size());
+        var session = new PreviewSession(login, anchor, tpl, basePatch, handle, queue, vis);
+        return activate(session, primary);
     }
 
-    private int activate(UUID uid, PreviewSession session, SceneHandle handle, SceneSpec primary, int count) {
+    private int activate(PreviewSession session, SceneSpec primary) {
+        var playerSession = session.login;
         boolean published = false;
         try {
             if (retired) return 0;
-            handle.mountNodes(0, 1);
+            session.handle.mountNodes(0, 1);
             session.machine.prepareDisplay(primary);
-            AetherSession playerSession = deps.sessions().findOrAttachSynthetic(uid);
-            if (playerSession == null || retired) return 0;
             PreviewSlot displaced = playerSession.getAndSet(deps.previewSlot(), session);
             if (displaced != null) displaced.close();
-            if (retired || deps.sessions().find(uid) != playerSession || playerSession.get(deps.previewSlot()) != session) return 0;
+            if (retired || playerSession.get(deps.previewSlot()) != session) return 0;
             if (!session.bind()) return 0;
             published = true;
-            return count;
+            return session.queue.size();
         } finally {
             if (!published) {
-                removeIfSame(uid, session);
+                playerSession.remove(deps.previewSlot(), session);
                 session.close();
             }
         }
@@ -165,11 +166,6 @@ public final class PetPreviewController implements AutoCloseable {
         return s != null ? (PreviewSession) s.get(deps.previewSlot()) : null;
     }
 
-    private void removeIfSame(UUID playerId, PreviewSession expected) {
-        AetherSession s = deps.sessions().find(playerId);
-        if (s != null) s.remove(deps.previewSlot(), expected);
-    }
-
     private List<String> resolveQueue(EntityType type, String actionOrAll) {
         if ("special".equalsIgnoreCase(actionOrAll)) return deps.actions().actionsForEntity(type).speciesActions();
         if (!"all".equalsIgnoreCase(actionOrAll)) {
@@ -182,13 +178,14 @@ public final class PetPreviewController implements AutoCloseable {
         return all;
     }
 
-    private record Anchor(UUID ownerId, double x, double y, double z, float yaw, double sin, double cos) {
-        Anchor(UUID id, double x, double y, double z, float yaw) {
-            this(id, x, y, z, yaw, FastTrig.sin(Math.toRadians(yaw)), FastTrig.cos(Math.toRadians(yaw)));
+    private record Anchor(double x, double y, double z, float yaw, double sin, double cos) {
+        Anchor(double x, double y, double z, float yaw) {
+            this(x, y, z, yaw, FastTrig.sin(Math.toRadians(yaw)), FastTrig.cos(Math.toRadians(yaw)));
         }
     }
 
     private final class PreviewSession implements ActionHost, ActivePet, PreviewSlot {
+        private final AetherSession login;
         private final Anchor anchor;
         private final CompiledPetTemplate tpl;
         private final @Nullable EntityStatePatch basePatch;
@@ -204,15 +201,18 @@ public final class PetPreviewController implements AutoCloseable {
         private boolean manual;
         private int gapTicks;
         private final AtomicBoolean closed = new AtomicBoolean();
-        private final Key hudKey = Key.key("aetherpets", "preview/" + UUID.randomUUID());
+        private static final Key PREVIEW_HUD = Key.key("aetherpets", "preview");
+        private final HudArbitrator.ActionBar display;
 
         private PetPreviewController controller() { return PetPreviewController.this; }
 
         PreviewSession(
-                Anchor anchor, CompiledPetTemplate tpl, @Nullable EntityStatePatch basePatch,
+                AetherSession login, Anchor anchor, CompiledPetTemplate tpl, @Nullable EntityStatePatch basePatch,
                 SceneHandle handle, List<String> queue, PetsVisualConfig visualConfig
         ) {
+            this.login = login;
             this.anchor = anchor;
+            this.display = deps.hud().openActionBar(login, PREVIEW_HUD, 80);
             this.tpl = tpl;
             this.basePatch = basePatch;
             this.handle = handle;
@@ -228,7 +228,7 @@ public final class PetPreviewController implements AutoCloseable {
                 tickReg = loop.registerTick(1, this::onTick);
                 handle.setVisibilityFilter(player -> player.getUniqueId().equals(ownerUuid()));
             }, () -> {
-                removeIfSame(ownerUuid(), this);
+                login.remove(deps.previewSlot(), this);
                 close();
             });
         }
@@ -271,8 +271,7 @@ public final class PetPreviewController implements AutoCloseable {
             start(actionId);
             gapTicks = 12;
             if (queue.size() > 1) {
-                deps.hud().setActionBar(anchor.ownerId(), hudKey, 80,
-                        messages.render("preview.showcase-actionbar",
+                display.show(messages.render("preview.showcase-actionbar",
                                 TextTags.of("current", String.valueOf(idx + 1),
                                         "total", String.valueOf(queue.size()), "action", actionId)),
                         4_000L);
@@ -287,7 +286,7 @@ public final class PetPreviewController implements AutoCloseable {
 
         private boolean finishOnShard(PetAction.StopReason reason) {
             if (!closed.compareAndSet(false, true)) return false;
-            removeIfSame(ownerUuid(), this);
+            login.remove(deps.previewSlot(), this);
             dispose(reason);
             return true;
         }
@@ -295,12 +294,9 @@ public final class PetPreviewController implements AutoCloseable {
         private void dispose(PetAction.StopReason reason) {
             var registration = tickReg;
             tickReg = null;
-            if (registration != null) registration.close();
-            try {
+            try (display; handle) {
+                if (registration != null) registration.close();
                 machine.stop(reason);
-            } finally {
-                handle.close();
-                deps.hud().clearActionBar(ownerUuid(), hudKey);
             }
         }
 
@@ -336,7 +332,7 @@ public final class PetPreviewController implements AutoCloseable {
                     visualConfig, null));
         }
 
-        @Override public UUID ownerUuid() { return anchor.ownerId(); }
+        @Override public UUID ownerUuid() { return login.playerId(); }
         @Override public PetDefinition definition() { return tpl.definition(); }
         @Override public PetMode mode() { return PetMode.COMFORT_HOVER; }
         @Override public boolean isActive() { return !closed.get() && handle.isAlive(); }
@@ -363,7 +359,7 @@ public final class PetPreviewController implements AutoCloseable {
         @Override
         public CompletableFuture<PetAction.Result> playAction(String id) {
             return deps.loops().shardFor(ownerUuid()).submit(() -> {
-                if (!isActive() || findPreview(ownerUuid()) != this) return PetAction.Result.EXPIRED;
+                if (!isActive() || login.get(deps.previewSlot()) != this) return PetAction.Result.EXPIRED;
                 var status = start(id);
                 if (status == PetAction.Result.STARTED) {
                     manual = true;
@@ -389,7 +385,7 @@ public final class PetPreviewController implements AutoCloseable {
         @Override public void refreshEquipment() {}
     }
 
-    private static Anchor anchor(Player viewer, UUID uid) {
+    private static Anchor anchor(Player viewer) {
         Location eye = viewer.getEyeLocation();
         var dir = eye.getDirection().setY(0.0D);
         if (dir.lengthSquared() < 1.0e-4D) {
@@ -400,7 +396,7 @@ public final class PetPreviewController implements AutoCloseable {
         double py = eye.getY() - 0.35D;
         double pz = eye.getZ() + dir.getZ() * 2.2D;
         float facingYaw = eye.getYaw() + 180.0F;
-        return new Anchor(uid, px, py, pz, facingYaw);
+        return new Anchor(px, py, pz, facingYaw);
     }
 
     static CompiledPetTemplate previewTemplate(EntityType type, boolean baby) {

@@ -4,6 +4,7 @@ import com.aether.gameplay.managedblock.ManagedBlockService;
 import com.aether.gameplay.protection.ProtectionAction;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.ProtectionVerdict;
+import net.kyori.adventure.text.Component;
 import net.momirealms.craftengine.bukkit.api.event.CraftEngineReloadEvent;
 import net.momirealms.craftengine.bukkit.api.event.CustomBlockAttemptPlaceEvent;
 import net.momirealms.craftengine.bukkit.api.event.CustomBlockBreakEvent;
@@ -22,6 +23,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 
@@ -33,23 +35,18 @@ final class CraftEngineGuardBridge implements Listener {
 
     private final ProtectionService protection;
     private final BiPredicate<Player, Location> managedChecker;
+    private final BiConsumer<Player, Component> denial;
     private final Consumer<Boolean> onReload;
 
     CraftEngineGuardBridge(
             ProtectionService protection,
-            ManagedBlockService managedBlocks,
-            Consumer<Boolean> onReload
-    ) {
-        this(protection, breakChecker(managedBlocks), onReload);
-    }
-
-    CraftEngineGuardBridge(
-            ProtectionService protection,
             BiPredicate<Player, Location> managedChecker,
+            BiConsumer<Player, Component> denial,
             Consumer<Boolean> onReload
     ) {
         this.protection = Objects.requireNonNull(protection, "protection");
         this.managedChecker = Objects.requireNonNull(managedChecker, "managedChecker");
+        this.denial = Objects.requireNonNull(denial, "denial");
         this.onReload = Objects.requireNonNull(onReload, "onReload");
     }
 
@@ -77,7 +74,7 @@ final class CraftEngineGuardBridge implements Listener {
         ProtectionVerdict verdict = protection.authorizeProviders(player, location, action, preCheck);
         if (!verdict.allowed()) {
             if (verdict.reason() != null) {
-                player.sendActionBar(verdict.reason());
+                denial.accept(player, verdict.reason());
             }
             return false;
         }

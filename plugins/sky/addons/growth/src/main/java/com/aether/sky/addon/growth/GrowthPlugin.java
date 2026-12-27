@@ -140,7 +140,7 @@ public final class GrowthPlugin extends AetherPlugin {
 
     private void startPreview(Player p, Island island, int size) {
         sky.previewExpansion(p, island, size);
-        get(HudArbitrator.class).setActionBar(p.getUniqueId(), PREVIEW_HUD, 65,
+        get(HudArbitrator.class).setActionBar(p, PREVIEW_HUD, 65,
                 sky.message("addons.growth-preview-active"), 5000L);
     }
 

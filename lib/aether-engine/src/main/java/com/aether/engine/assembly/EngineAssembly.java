@@ -26,11 +26,13 @@ import com.aether.engine.ui.view.canvas.CanvasPackAssets;
 import com.aether.engine.ui.view.canvas.CanvasService;
 import com.aether.engine.ui.view.canvas.SpaceFont;
 import com.aether.engine.ui.view.core.ViewNavHub;
+import com.aether.engine.ui.view.core.ViewServices;
 import com.aether.engine.world.BorderService;
 import com.aether.engine.world.ChunkOccupancyScanner;
 import com.aether.engine.world.ChunkTemplateImporters;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.engine.world.chunk.AetherWorldManager;
+import net.kyori.adventure.key.Key;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 
@@ -67,7 +69,7 @@ public final class EngineAssembly {
         ctx.register(PlayerSpatialService.class, spatial);
         SceneEngine scenes = installSceneAndWorld(hostPlugin, ctx, loops, scheduler, io, pipeline, transport, spatial);
         AetherWorldManager worlds = ctx.get(AetherWorldManager.class);
-        HudArbitrator hud = installUiAndItems(hostPlugin, ctx, registryHub, scheduler, sessions, io);
+        HudArbitrator hud = installUiAndItems(hostPlugin, ctx, registryHub, loops, sessions, io);
         installTextAndSkins(ctx, sessions, io);
         return new Bundle(sessions, worlds, hud);
     }
@@ -118,11 +120,13 @@ public final class EngineAssembly {
 
     private static HudArbitrator installUiAndItems(
             Plugin hostPlugin, ComponentContext ctx, RegistryHub registryHub,
-            AetherScheduler scheduler, SessionRegistry sessions, BackgroundIoExecutor io
+            ShardedEventLoopGroup loops, SessionRegistry sessions, BackgroundIoExecutor io
     ) {
-        HudArbitrator hud = ctx.scope().own(new HudArbitrator(sessions));
-        hud.start(scheduler);
+        HudArbitrator hud = ctx.scope().own(new HudArbitrator(sessions, loops));
         ctx.register(HudArbitrator.class, hud);
+        Key viewMessage = Key.key("aether", "view_message");
+        ctx.register(ViewServices.ActionBarOutput.class,
+                (player, text) -> hud.setActionBar(player, viewMessage, 50, text, 3000L));
         ItemRegistry items = ctx.scope().own(new ItemRegistry(registryHub));
         BlockRegistry blocks = ctx.scope().own(new BlockRegistry(registryHub));
         ctx.scope().own(items.attachOwnerCleanup(hostPlugin));

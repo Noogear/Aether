@@ -6,8 +6,6 @@ import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.engine.ui.hud.HudArbitrator;
-import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -25,7 +23,7 @@ import java.util.function.Function;
  * Shared batched/throttled player notification aggregator replacing per-plugin {@code *SellNotifier*}
  * and progress spam loops ({@code SINK-03}). Merges high-frequency per-player deltas lock-free via
  * {@link ConcurrentHashMap#merge} and delivers a single formatted Adventure {@link Component}
- * to chat or {@link HudArbitrator}.
+ * to the configured recipient.
  *
  * @param <A> immutable per-player accumulated summary type
  */
@@ -71,18 +69,6 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
             BiConsumer<UUID, Component> delivery
     ) {
         return new BatchedPlayerNotifier<>(NumericSummary::merge, formatter, delivery);
-    }
-
-    /** Delivery target routing formatted notifications into {@link HudArbitrator}'s prioritized ActionBar. */
-    public static BiConsumer<UUID, Component> actionBarDelivery(
-            HudArbitrator hud,
-            Key sourceKey,
-            int priority,
-            long ttlMillis
-    ) {
-        Objects.requireNonNull(hud, "hud");
-        Objects.requireNonNull(sourceKey, "sourceKey");
-        return (playerId, message) -> hud.setActionBar(playerId, sourceKey, priority, message, ttlMillis);
     }
 
     /** Atomically records and merges a delta for {@code playerId} without blocking. */

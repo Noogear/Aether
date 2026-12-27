@@ -6,6 +6,8 @@ import com.aether.engine.runtime.AetherScheduler;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.menu.MenuRefreshBus;
+import net.kyori.adventure.text.Component;
+import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.function.Predicate;
@@ -25,6 +27,12 @@ public record ViewServices(
         @Nullable Runnable onBack,
         TextParams params
 ) {
+    /** Engine-owned destination for messages emitted by declarative view actions. */
+    @FunctionalInterface
+    public interface ActionBarOutput {
+        void send(Player viewer, Component message);
+    }
+
     /** Resolves optional hub-backed defaults when {@code hubDefaults} is {@code true}. */
     public static ViewServices resolve(ViewServices raw, boolean hubDefaults) {
         if (!hubDefaults) return raw;

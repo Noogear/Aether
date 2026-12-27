@@ -3,8 +3,6 @@ package com.aether.core.loop;
 import com.aether.core.kernel.ResourceScope.Registration;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayDeque;
-import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -18,38 +16,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ShardedEventLoopTickTest {
-    private final ManualScheduler scheduler = new ManualScheduler();
+    private final ManualShardScheduler scheduler = new ManualShardScheduler();
     private final AtomicInteger errors = new AtomicInteger();
-
-    private static final class ManualScheduler implements ShardedEventLoopGroup.Scheduler {
-        final Queue<Runnable> callbacks = new ArrayDeque<>();
-        Runnable pulse;
-        int clocks;
-        boolean reject;
-        boolean rejectClock;
-
-        @Override
-        public void runAsync(Runnable task) {
-            if (reject) throw new RejectedExecutionException();
-            callbacks.add(task);
-        }
-
-        @Override
-        public Registration runAsyncRepeating(long delay, long period, Runnable task) {
-            if (rejectClock) throw new RejectedExecutionException();
-            assertEquals(50, delay);
-            assertEquals(50, period);
-            assertNull(pulse);
-            clocks++;
-            pulse = task;
-            return () -> pulse = null;
-        }
-
-        void dispatch() {
-            callbacks.remove().run();
-            assertNull(ShardedEventLoop.current());
-        }
-    }
 
     @Test
     void evenlyStaggersMixedPeriodsOnOneClock() {
@@ -68,10 +36,10 @@ final class ShardedEventLoopTickTest {
                 });
             }
             scheduler.dispatch();
-            assertEquals(1, scheduler.clocks);
+            assertEquals(1, scheduler.clockStarts());
             for (int t = 1; t <= 80; t++) {
                 tick.set(t);
-                scheduler.pulse.run();
+                scheduler.onlyClock().run();
                 for (int i = 0; i < periods.length; i++) assertEquals(t * 20 / periods[i], runs[i]);
             }
             for (int t : last) assertTrue(t > 60);
@@ -86,7 +54,7 @@ final class ShardedEventLoopTickTest {
                 group.shardFor(i).registerTick(20, runs::incrementAndGet);
                 scheduler.dispatch();
                 for (int t = 0; t < 20; t++) {
-                    scheduler.pulse.run();
+                    scheduler.onlyClock().run();
                     assertEquals(t < i * 5 ? i : i + 1, runs.get());
                 }
             }
@@ -110,19 +78,19 @@ final class ShardedEventLoopTickTest {
             });
             second.set(loop.registerTick(5, () -> fail("cancelled before its turn")));
             scheduler.dispatch();
-            scheduler.pulse.run();
+            scheduler.onlyClock().run();
             assertEquals(1, calls.get());
-            scheduler.pulse.run();
+            scheduler.onlyClock().run();
             assertEquals(2, calls.get());
             int frames = flush.get();
-            scheduler.pulse.run();
+            scheduler.onlyClock().run();
             assertEquals(frames, flush.get());
-            scheduler.pulse.run();
+            scheduler.onlyClock().run();
             assertEquals(3, calls.get());
             first.close();
             second.get().close();
             scheduler.dispatch();
-            assertNull(scheduler.pulse);
+            assertEquals(0, scheduler.activeClocks());
             assertEquals(0, loop.registeredTickCount());
         }
     }
@@ -142,11 +110,11 @@ final class ShardedEventLoopTickTest {
                 throw new IllegalStateException("isolated");
             });
             Registration second = loop.registerTick(1, ticks::incrementAndGet);
-            assertEquals(1, scheduler.callbacks.size());
+            assertEquals(1, scheduler.pending());
             scheduler.dispatch();
-            assertEquals(1, scheduler.clocks);
+            assertEquals(1, scheduler.clockStarts());
             assertEquals(2, loop.registeredTickCount());
-            Runnable old = scheduler.pulse;
+            Runnable old = scheduler.onlyClock();
             old.run();
             assertEquals(1, errors.get());
             assertEquals(1, ticks.get());
@@ -155,16 +123,16 @@ final class ShardedEventLoopTickTest {
             second.close();
             second.close();
             scheduler.dispatch();
-            assertNull(scheduler.pulse);
+            assertEquals(0, scheduler.activeClocks());
             assertEquals(0, loop.registeredTickCount());
             loop.registerTick(1, ticks::incrementAndGet);
             scheduler.dispatch();
             old.run();
             assertEquals(1, ticks.get());
-            scheduler.pulse.run();
+            scheduler.onlyClock().run();
             assertEquals(2, ticks.get());
         }
-        assertNull(scheduler.pulse);
+        assertEquals(0, scheduler.activeClocks());
     }
 
     @Test
@@ -182,10 +150,10 @@ final class ShardedEventLoopTickTest {
             next.set(loop.registerTick(1, () -> fail("cancelled")));
             loop.registerTick(1, tail::incrementAndGet);
             scheduler.dispatch();
-            scheduler.pulse.run();
+            scheduler.onlyClock().run();
             assertEquals(1, tail.get());
             assertEquals(2, loop.registeredTickCount());
-            scheduler.pulse.run();
+            scheduler.onlyClock().run();
             assertEquals(3, tail.get());
         }
     }
@@ -200,14 +168,14 @@ final class ShardedEventLoopTickTest {
             loop.registerTick(1, tick::incrementAndGet);
             scheduler.dispatch();
             loop.execute(() -> {
-                scheduler.pulse.run();
-                scheduler.pulse.run();
+                scheduler.onlyClock().run();
+                scheduler.onlyClock().run();
                 assertEquals(0, tick.get());
             });
-            assertEquals(1, scheduler.callbacks.size());
+            assertEquals(1, scheduler.pending());
             scheduler.dispatch();
             assertEquals(1, tick.get());
-            assertTrue(scheduler.callbacks.isEmpty());
+            assertEquals(0, scheduler.pending());
         }
     }
 
@@ -231,7 +199,7 @@ final class ShardedEventLoopTickTest {
             });
             scheduler.dispatch();
             CompletableFuture.runAsync(() -> {
-                scheduler.pulse.run();
+                scheduler.onlyClock().run();
                 assertNull(ShardedEventLoop.current());
             }).get(3, TimeUnit.SECONDS);
             assertEquals(1, ticks.get());
@@ -255,7 +223,7 @@ final class ShardedEventLoopTickTest {
             scheduler.dispatch();
             assertEquals(2050, tail.get(1, TimeUnit.SECONDS));
             assertEquals(9, flushes.get());
-            assertTrue(scheduler.callbacks.isEmpty());
+            assertEquals(0, scheduler.pending());
         }
     }
 
@@ -296,6 +264,44 @@ final class ShardedEventLoopTickTest {
     }
 
     @Test
+    void rejectedReleaseOwnsAnIsolatedFrameAndFlushesBeforeSubsequentDispatch() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> errors.incrementAndGet())) {
+            var loop = group.shardFor(0);
+            var events = new java.util.ArrayList<String>();
+            group.setFrameEndHook(() -> events.add("flush"));
+            scheduler.reject = true;
+            loop.dispose(() -> {
+                assertSame(loop, ShardedEventLoop.current());
+                assertFalse(Thread.holdsLock(loop));
+                events.add("dispose");
+                scheduler.reject = false;
+                loop.execute(() -> events.add("later"));
+            });
+            assertEquals(java.util.List.of("dispose", "flush"), events);
+            assertNull(ShardedEventLoop.current());
+            assertEquals(1, errors.get());
+            scheduler.dispatch();
+            assertEquals(java.util.List.of("dispose", "flush", "later", "flush"), events);
+            assertTrue(loop.isRunning());
+        }
+    }
+
+    @Test
+    void rejectedTickCancellationReleasesClockWithoutWaitingForShutdown() {
+        try (var group = new ShardedEventLoopGroup(scheduler, 1, ex -> errors.incrementAndGet())) {
+            var loop = group.shardFor(0);
+            var tick = loop.registerTick(10, () -> fail("cancelled tick"));
+            scheduler.dispatch();
+            scheduler.reject = true;
+            tick.close();
+            assertEquals(0, scheduler.activeClocks());
+            assertEquals(0, loop.registeredTickCount());
+            assertEquals(1, errors.get());
+            assertTrue(loop.isRunning());
+        }
+    }
+
+    @Test
     void fatalFailureRestoresContextAndReleasesClockAndCleanup() {
         var group = new ShardedEventLoopGroup(scheduler, 1, ex -> errors.incrementAndGet());
         var loop = group.shardFor(0);
@@ -309,7 +315,7 @@ final class ShardedEventLoopTickTest {
         assertThrows(AssertionError.class, scheduler::dispatch);
         assertEquals(1, errors.get());
         assertNull(ShardedEventLoop.current());
-        assertNull(scheduler.pulse);
+        assertEquals(0, scheduler.activeClocks());
         assertEquals(1, cleaned.get());
         assertTrue(group.termination().isCompletedExceptionally());
     }

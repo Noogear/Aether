@@ -1,5 +1,6 @@
 package com.aether.engine.session;
 
+import com.aether.engine.internal.SessionInternalAccess;
 import net.minecraft.network.Connection;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -14,7 +15,7 @@ import java.util.function.UnaryOperator;
  * Package-private implementation of {@link AetherSession} keeping Netty and NMS primitives
  * encapsulated behind the public interface.
  */
-final class AetherSessionImpl implements AetherSession {
+final class AetherSessionImpl implements AetherSession, SessionInternalAccess.PlaySession {
 
     private final UUID playerId;
     private enum Phase { PREBOUND, JOINED, CLOSED }
@@ -133,6 +134,10 @@ final class AetherSessionImpl implements AetherSession {
     }
 
     @Nullable Connection connection() { return connection; }
+
+    @Override public @Nullable Connection playConnection() {
+        return phase == Phase.JOINED ? connection : null;
+    }
 
     // Netty can bind a channel before either the login event or the host's online-player scan.
     synchronized boolean beginJoin() {

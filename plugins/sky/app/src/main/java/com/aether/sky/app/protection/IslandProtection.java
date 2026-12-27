@@ -141,7 +141,7 @@ public final class IslandProtection {
         var session = sessions.findOnline(player);
         if (session != null && session.getOrCreate(denial).tryAcquire(TimeUnit.MILLISECONDS.toNanos(900))) {
             UUID id = session.playerId();
-            hud.setActionBar(id, DENY_HUD, 60, denial(id, player, entry, flag), 1500L);
+            hud.setActionBar(session, DENY_HUD, 60, denial(id, player, entry, flag), 1500L);
         }
         return false;
     }

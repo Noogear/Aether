@@ -24,12 +24,16 @@ import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -52,7 +56,7 @@ public final class ManagedBlockService implements AutoCloseable {
 
     interface ChunkDispatch {
         void runAtBlock(World world, int blockX, int blockZ, Runnable task);
-        ResourceScope.Registration runAtChunkDelayed(World world, int chunkX, int chunkZ, long delayTicks, Runnable task);
+        ResourceScope.Registration expireAtChunk(World world, int chunkX, int chunkZ, long delayMillis, Runnable task);
     }
 
     private final Plugin owner;
@@ -157,11 +161,24 @@ public final class ManagedBlockService implements AutoCloseable {
         return bucket != null && bucket.contains(PackedPos.packBlock(x, y, z));
     }
 
+    /** Ends when the required first block is restored, replaced or released by its world. */
+    public static final class Placement {
+        private final long deadline;
+        private final CompletableFuture<Void> end = new CompletableFuture<>();
+
+        private Placement(long nanos) { deadline = nanos == 0 ? 0 : System.nanoTime() + nanos; }
+
+        public long deadlineNanos() { return deadline; }
+        public boolean active() { return !end.isDone() && (deadline == 0 || deadline - System.nanoTime() > 0); }
+        public CompletionStage<Void> ended() { return end.minimalCompletionStage(); }
+    }
+
     /** The first block is required. Eligible neighbours in the same chunk share its expiry task. */
     @RegionThreadOnly
-    public boolean placeTemporary(List<Block> blocks, BlockData temporaryData, long durationTicks) {
+    public @Nullable Placement placeTemporary(List<Block> blocks, BlockData temporaryData, Duration lifetime) {
         Objects.requireNonNull(temporaryData, "temporaryData");
-        if (durationTicks < 0L || blocks.isEmpty()) throw new IllegalArgumentException("Invalid temporary placement");
+        long nanos = lifetime.toNanos();
+        if (nanos < 0L || blocks.isEmpty()) throw new IllegalArgumentException("Invalid temporary placement");
         var first = blocks.getFirst();
         var world = first.getWorld();
         int cx = first.getX() >> 4, cz = first.getZ() >> 4;
@@ -176,10 +193,9 @@ public final class ManagedBlockService implements AutoCloseable {
         try {
             for (var block : blocks) {
                 place(block, temporaryData, key, entries);
-                if (entries.isEmpty()) return false;
+                if (entries.isEmpty()) return null;
             }
-            if (durationTicks > 0) scheduleExpiry(world, key, entries, durationTicks);
-            return true;
+            return trackPlacement(world, key, entries, nanos);
         } catch (RuntimeException | Error failure) {
             try {
                 restoreBatch(world, key, entries);
@@ -270,19 +286,30 @@ public final class ManagedBlockService implements AutoCloseable {
         return isProtected(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ());
     }
 
-    private void scheduleExpiry(World world, long key, List<ManagedBlockBucket.TempEntry> entries, long ticks) {
-        var handle = dispatch.runAtChunkDelayed(world, PackedPos.chunkX(key), PackedPos.chunkZ(key), ticks,
-                () -> restoreBatch(world, key, entries));
-        var remaining = new AtomicInteger(entries.size());
-        ResourceScope.Registration release = () -> {
-            if (remaining.decrementAndGet() == 0) handle.close();
-        };
+    private Placement trackPlacement(World world, long key, List<ManagedBlockBucket.TempEntry> entries, long nanos) {
+        var placement = new Placement(nanos);
+        ResourceScope.Registration release;
+        if (nanos == 0) {
+            release = () -> {};
+        } else {
+            long delay = Math.ceilDiv(nanos, TimeUnit.MILLISECONDS.toNanos(1));
+            var handle = dispatch.expireAtChunk(world, PackedPos.chunkX(key), PackedPos.chunkZ(key), delay,
+                    () -> restoreBatch(world, key, entries));
+            var remaining = new AtomicInteger(entries.size());
+            release = () -> {
+                if (remaining.decrementAndGet() == 0) handle.close();
+            };
+        }
         var chunk = worlds.findChunk(world.getUID(), key);
         var bucket = chunk == null ? null : chunk.get(bucketKey);
         for (var entry : entries) {
-            entry.expiryTask().set(release);
+            entry.expiryTask().set(entry == entries.getFirst() ? () -> {
+                release.close();
+                placement.end.complete(null);
+            } : release);
             if (bucket == null || bucket.currentTemp(entry.packedPos()) != entry) cancelExpiry(entry);
         }
+        return placement;
     }
 
     private void restoreBatch(World world, long key, List<ManagedBlockBucket.TempEntry> entries) {
@@ -391,8 +418,8 @@ public final class ManagedBlockService implements AutoCloseable {
     private static ChunkDispatch wrapScheduler(AetherScheduler scheduler) {
         return new ChunkDispatch() {
             @Override public void runAtBlock(World w, int bx, int bz, Runnable t) { scheduler.runAtBlock(w, bx, bz, t); }
-            @Override public ResourceScope.Registration runAtChunkDelayed(World w, int cx, int cz, long d, Runnable t) {
-                return scheduler.runAtChunkDelayed(w, cx, cz, d, t);
+            @Override public ResourceScope.Registration expireAtChunk(World w, int cx, int cz, long millis, Runnable restore) {
+                return scheduler.runAsyncDelayed(millis, () -> scheduler.runAtChunk(w, cx, cz, restore));
             }
         };
     }

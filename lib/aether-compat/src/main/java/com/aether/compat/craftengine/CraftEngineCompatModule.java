@@ -11,6 +11,7 @@ import com.aether.engine.item.CustomItemProvider;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.SoftPluginBinder;
 import com.aether.engine.ui.view.canvas.CanvasService;
+import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.managedblock.ManagedBlockService;
 import com.aether.gameplay.protection.ProtectionService;
 import net.kyori.adventure.key.Key;
@@ -55,6 +56,7 @@ public final class CraftEngineCompatModule implements CompatModule {
 
     @Override
     public Registration install(CompatContext ctx) {
+        HudArbitrator hud = ctx.service(HudArbitrator.class);
         Plugin hostPlugin = ctx.hostPlugin();
         ItemRegistry items = ctx.service(ItemRegistry.class);
         BlockRegistry blocks = ctx.service(BlockRegistry.class);
@@ -72,7 +74,7 @@ public final class CraftEngineCompatModule implements CompatModule {
         Registration lifecycleReg = SoftPluginBinder.bind(
                 hostPlugin,
                 PLUGIN_NAME,
-                () -> attachBridges(hostPlugin, protection, managedBlocks, canvas, scanner, bumpAll),
+                () -> attachBridges(hostPlugin, protection, managedBlocks, hud, canvas, scanner, bumpAll),
                 () -> {
                     scanner.clear();
                     bumpAll.run();
@@ -90,13 +92,16 @@ public final class CraftEngineCompatModule implements CompatModule {
             Plugin hostPlugin,
             ProtectionService protection,
             ManagedBlockService managedBlocks,
+            HudArbitrator hud,
             @Nullable CanvasService canvas,
             CraftEnginePackScanner scanner,
             Runnable bumpAll
     ) {
         CraftEngineCanvasBridge canvasBridge = CraftEngineCanvasBridge.attach(hostPlugin, canvas, scanner);
         Registration canvasReg = canvasBridge.registerProviders();
-        Listener guardListener = new CraftEngineGuardBridge(protection, managedBlocks, firstReload -> {
+        Key denied = Key.key("aether", "craftengine_denied");
+        Listener guardListener = new CraftEngineGuardBridge(protection, CraftEngineGuardBridge.breakChecker(managedBlocks),
+                (player, reason) -> hud.setActionBar(player, denied, 60, reason, 1500L), firstReload -> {
             LOGGER.debug("CraftEngine reload detected (firstReload={})", firstReload);
             scanner.invalidateDynamicCaches();
             canvasBridge.invalidateCaches();

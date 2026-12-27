@@ -97,7 +97,7 @@ final class PlayerPresenceState {
         if (airborne) {
             target.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 80, 0, true, false));
             sky.teleports.protectFall(target);
-            hud.setActionBar(target.getUniqueId(), FLIGHT_HUD, 65, sky.message("flight"), 3000L);
+            hud.setActionBar(target, FLIGHT_HUD, 65, sky.message("flight"), 3000L);
         }
     }
 

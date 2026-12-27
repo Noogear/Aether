@@ -54,7 +54,7 @@ final class SafeTeleportServiceTest {
                     case "getUniqueId" -> id;
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
-        var state = new SafeTeleportService.TeleportState(id);
+        var state = new SafeTeleportService.TeleportState();
         state.protectFall(player);
         assertEquals(0.0F, fall.get());
         assertTrue(state.landingUntilNanos.get() != null);
@@ -73,8 +73,17 @@ final class SafeTeleportServiceTest {
     }
 
     @Test
+    void warmupFramesRoundHalfUpAndReuseConfiguredDurations() {
+        for (int tick = 1; tick <= 1201; tick++) {
+            String text = String.format(java.util.Locale.ROOT, "%.1fs", Math.max(0.1, tick / 20.0));
+            assertEquals(text, ((net.kyori.adventure.text.TextComponent) SafeTeleportService.Warmup.frame(tick)).content());
+        }
+        assertSame(SafeTeleportService.Warmup.frame(1199), SafeTeleportService.Warmup.frame(1200));
+    }
+
+    @Test
     void failedTeleportRevokesOnlyItsOwnFallProtection() {
-        var state = new SafeTeleportService.TeleportState(UUID.randomUUID());
+        var state = new SafeTeleportService.TeleportState();
         var next = new AtomicReference<CompletableFuture<Boolean>>();
         Player player = (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
                 (proxy, method, args) -> switch (method.getName()) {

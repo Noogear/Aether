@@ -10,6 +10,7 @@ import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.world.VoidWorldGenerator;
+import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ProtectionService;
@@ -31,6 +32,7 @@ public final class AetherSkyPlugin extends AetherPlugin {
         return List.of(
                 SessionRegistry.class,
                 CooldownStore.class,
+                HudArbitrator.class,
                 SceneEngine.class,
                 PlayerSpatialService.class,
                 ProtectionService.class,

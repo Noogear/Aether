@@ -12,6 +12,12 @@ import java.util.UUID;
  */
 public interface SessionInternalAccess {
 
+    /** Native view of one session. Identity survives UUID reuse and expires when PLAY ends. */
+    interface PlaySession {
+        UUID playerId();
+        @Nullable Connection playConnection();
+    }
+
     @Nullable Connection connectionOf(UUID playerId);
 
     /** Allows a first world packet to establish a channel before the join event. */

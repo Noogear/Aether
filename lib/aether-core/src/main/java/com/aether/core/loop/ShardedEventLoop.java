@@ -84,7 +84,9 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             if (slot.cancelled) return;
             slot.cancelled = true;
             if (inEventLoop() && !ticker.ticking()) ticker.remove(slot);
-            else tryExecute(() -> ticker.remove(slot));
+            else dispose(() -> {
+                if (!closed) ticker.remove(slot);
+            });
         };
     }
 
@@ -100,6 +102,10 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
      */
     @HotPath
     public boolean tryExecute(Runnable task) {
+        return enqueue(task, false);
+    }
+
+    private boolean enqueue(Runnable task, boolean cleanup) {
         Objects.requireNonNull(task, "task");
         int n = pending.get();
         while (n != 0) {
@@ -111,7 +117,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             }
             n = observed;
         }
-        return startBatch(task);
+        return startBatch(task, cleanup);
     }
 
     /** Roll back a published resource if dispatch fails or its initial shard work cannot finish. */
@@ -134,10 +140,11 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         return false;
     }
 
-    private boolean startBatch(Runnable task) {
-        try {
-            synchronized (this) {
-                if (closed) return false;
+    private boolean startBatch(Runnable task, boolean cleanup) {
+        RejectedExecutionException rejection;
+        synchronized (this) {
+            if (closed) return false;
+            try {
                 if (state == State.IDLE) {
                     scheduler.runAsync(dispatch);
                     state = State.SCHEDULED;
@@ -145,11 +152,18 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
                 pending.incrementAndGet();
                 queue.offer(task);
                 return true;
+            } catch (RejectedExecutionException failure) {
+                rejection = failure;
+                // Only an idle shard can fail to start. Reserve it before another producer can publish.
+                if (cleanup) state = State.RUNNING;
             }
-        } catch (RejectedExecutionException rejected) {
-            errorHandler.accept(rejected);
-            return false;
         }
+        if (cleanup) runDispatch(() -> {
+            runTask(task);
+            flushFrame();
+        });
+        errorHandler.accept(rejection);
+        return cleanup;
     }
 
     /** Releases shard-owned resources after the final frame. Closing a registration releases it early. */
@@ -157,9 +171,12 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
         return lifetime.onClose(release);
     }
 
-    /** Queues cleanup, or runs it after the final flush if shutdown already owns the queue. */
+    /**
+     * Serial cleanup cannot be discarded. An idle owner runs the cleanup frame on the releasing
+     * thread if the host refuses dispatch. A stopped owner releases after its final flush.
+     */
     public void dispose(Runnable cleanup) {
-        if (!tryExecute(cleanup)) stopped.whenComplete((ignored, failure) -> runTask(cleanup));
+        if (!enqueue(cleanup, true)) stopped.whenComplete((ignored, failure) -> runTask(cleanup));
     }
 
     /** FIFO even on this shard. Only queued work can expire. A claimed mutation reports its actual outcome. */
@@ -195,7 +212,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             if (state != State.IDLE) return;
             state = State.RUNNING;
         }
-        runDispatch();
+        runDispatch(frames);
     }
 
     private void dispatch() {
@@ -203,14 +220,13 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             if (state != State.SCHEDULED) return;
             state = State.RUNNING;
         }
-        runDispatch();
+        runDispatch(frames);
     }
 
-    private void runDispatch() {
+    private void runDispatch(Runnable first) {
         try {
-            do {
-                context.run(frames);
-            } while (handoff());
+            context.run(first);
+            while (handoff()) context.run(frames);
         } catch (RuntimeException | Error failure) {
             abort(failure);
             throw failure;
@@ -266,9 +282,13 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             return count != 0 || tick;
         } finally {
             if (count != 0) pending.addAndGet(-count);
-            Runnable hook = frameEndHook;
-            if (hook != null && (count != 0 || tick)) runTask(hook);
+            if (count != 0 || tick) flushFrame();
         }
+    }
+
+    private void flushFrame() {
+        Runnable hook = frameEndHook;
+        if (hook != null) runTask(hook);
     }
 
     private void runTask(Runnable task) {
@@ -302,7 +322,7 @@ public final class ShardedEventLoop implements Executor, AutoCloseable {
             if (state == State.RUNNING) return;
             state = State.RUNNING;
         }
-        runDispatch();
+        runDispatch(frames);
     }
 
     /** Completion without exposing cancellation of the shard's lifecycle signal. */

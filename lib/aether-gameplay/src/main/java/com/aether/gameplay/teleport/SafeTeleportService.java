@@ -10,6 +10,7 @@ import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.ChunkColumnProbe;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.managedblock.ManagedBlockService;
+import com.aether.gameplay.managedblock.ManagedBlockService.Placement;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -26,11 +27,10 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -74,9 +74,23 @@ public final class SafeTeleportService {
     private static final List<? extends Component> PLATFORM_SECONDS = IntStream.rangeClosed(1, 30)
             .mapToObj(i -> Component.text(i + "s", NamedTextColor.AQUA)).toList();
 
-    private record SearchHit(Location location, long platformDeadline) {}
+    private static final Duration PLATFORM_LIFETIME = Duration.ofSeconds(PLATFORM_SECONDS.size());
+
+    private record SearchHit(Location location, @Nullable Placement platform) {}
 
     static final class Warmup {
+        private static final Component[] FRAMES = IntStream.rangeClosed(1, 600)
+                .mapToObj(Warmup::seconds).toArray(Component[]::new);
+
+        static Component frame(int ticks) {
+            int tenths = Math.ceilDiv(ticks, 2);
+            return tenths <= FRAMES.length ? FRAMES[tenths - 1] : seconds(tenths);
+        }
+
+        private static Component seconds(int tenths) {
+            return Component.text((tenths / 10) + "." + (tenths % 10) + "s", NamedTextColor.GOLD);
+        }
+
         final Location origin;
         final CompletableFuture<Result> ready = new CompletableFuture<>();
         volatile @Nullable Registration ticker;
@@ -91,11 +105,8 @@ public final class SafeTeleportService {
     }
 
     static final class TeleportState {
-        final UUID playerId;
         final AtomicReference<@Nullable Warmup> warmup = new AtomicReference<>();
         final AtomicReference<@Nullable Long> landingUntilNanos = new AtomicReference<>();
-
-        TeleportState(UUID playerId) { this.playerId = playerId; }
 
         Long protectFall(Player player) {
             player.setFallDistance(0);
@@ -130,7 +141,8 @@ public final class SafeTeleportService {
         this.blocks = Objects.requireNonNull(blocks, "blocks");
         this.hud = Objects.requireNonNull(hud, "hud");
         this.sessions = Objects.requireNonNull(sessions, "sessions");
-        this.stateKey = sessions.keys().register("aether:teleport_state", null, this::detachState, false);
+        this.stateKey = sessions.keys().register("aether:teleport_state", ignored -> new TeleportState(),
+                state -> cancel(state, FAILED_OFFLINE), false);
     }
 
     public Registration registerEvents(Plugin owner) {
@@ -138,7 +150,9 @@ public final class SafeTeleportService {
             @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
             public void damage(EntityDamageEvent event) {
                 if (!(event.getEntity() instanceof Player player)) return;
-                TeleportState state = findState(player.getUniqueId());
+                var session = sessions.findOnline(player);
+                if (session == null) return;
+                TeleportState state = session.get(stateKey);
                 if (state == null) return;
                 if (event.getCause() == EntityDamageEvent.DamageCause.FALL) {
                     Long until = state.landingUntilNanos.getAndSet(null);
@@ -147,7 +161,7 @@ public final class SafeTeleportService {
                         return;
                     }
                 }
-                cancel(player.getUniqueId(), state, FAILED_DAMAGED);
+                cancel(state, FAILED_DAMAGED);
             }
         };
         owner.getServer().getPluginManager().registerEvents(listener, owner);
@@ -158,8 +172,8 @@ public final class SafeTeleportService {
     }
 
     public void protectFall(Player player) {
-        var state = stateOf(player.getUniqueId());
-        if (state != null) state.protectFall(player);
+        var session = sessions.findOnline(player);
+        if (session != null) session.getOrCreate(stateKey).protectFall(player);
     }
 
     public CompletableFuture<Boolean> teleport(Player player, Location target, Options options) {
@@ -175,11 +189,13 @@ public final class SafeTeleportService {
     ) {
         Location anchor = target.clone();
         anchor.checkFinite();
-        return scheduler.supplyOnEntity(player, () -> warmup(player, options.warmupTicks()))
+        var session = sessions.findOnline(player);
+        if (session == null) return CompletableFuture.completedFuture(FAILED_OFFLINE);
+        return scheduler.supplyOnEntity(player, () -> warmup(session, player, options.warmupTicks()))
                 .thenCompose(ready -> ready)
                 .thenCompose(status -> !status.succeeded()
                         ? CompletableFuture.completedFuture(status)
-                        : findHit(anchor, options, allowed).thenCompose(hit -> commitTeleport(player, hit, allowed)));
+                        : findHit(anchor, options, allowed).thenCompose(hit -> commitTeleport(session, player, hit, allowed)));
     }
 
     public CompletableFuture<@Nullable Location> find(Location target, Options options, Predicate<Location> allowed) {
@@ -189,89 +205,73 @@ public final class SafeTeleportService {
     }
 
     private CompletableFuture<Result> commitTeleport(
-            Player player, @Nullable SearchHit hit, Predicate<Location> allowed
+            AetherSession session, Player player, @Nullable SearchHit hit, Predicate<Location> allowed
     ) {
         if (hit == null) return CompletableFuture.completedFuture(FAILED_NO_SPOT);
         return scheduler.<CompletableFuture<Result>>supplyOnEntity(player, () -> {
-            if (!player.isOnline()) return CompletableFuture.completedFuture(FAILED_OFFLINE);
+            if (session.onlinePlayer() != player) return CompletableFuture.completedFuture(FAILED_OFFLINE);
             if (!allowed.test(hit.location())) return CompletableFuture.completedFuture(FAILED_DENIED);
-            var state = findState(player.getUniqueId());
+            if (hit.platform() != null && !hit.platform().active()) return CompletableFuture.completedFuture(FAILED_NO_SPOT);
+            var state = session.get(stateKey);
             if (state == null) return CompletableFuture.completedFuture(FAILED_OFFLINE);
             return state.teleport(player, hit.location()).thenApply(ok -> {
                 if (!ok) return FAILED_DENIED;
-                boolean temporary = hit.platformDeadline() != 0;
-                if (findState(state.playerId) == state) {
-                    if (temporary) hud.setCountdown(state.playerId, PLATFORM_HUD, 60, PLATFORM_SECONDS, hit.platformDeadline());
-                    else hud.clearActionBar(state.playerId, PLATFORM_HUD);
+                Placement platform = hit.platform();
+                if (session.get(stateKey) == state) {
+                    if (platform == null || !platform.active()) {
+                        hud.clearActionBar(session, PLATFORM_HUD);
+                    } else {
+                        var display = hud.openActionBar(session, PLATFORM_HUD, 60);
+                        if (display.countdown(PLATFORM_SECONDS, platform.deadlineNanos())) {
+                            platform.ended().thenRun(display::close);
+                        }
+                    }
                 }
-                return new Result.Success(hit.location(), temporary);
+                return new Result.Success(hit.location(), platform != null);
             });
         }).thenCompose(result -> result);
     }
 
-    private void detachState(TeleportState state) {
-        cancel(state.playerId, state, FAILED_OFFLINE);
-    }
-
-    private CompletableFuture<Result> warmup(Player player, int ticks) {
-        UUID id = player.getUniqueId();
-        TeleportState state = stateOf(id);
-        if (state == null) return CompletableFuture.completedFuture(FAILED_OFFLINE);
-        cancel(id, state, FAILED_MOVED);
+    private CompletableFuture<Result> warmup(AetherSession session, Player player, int ticks) {
+        if (session.onlinePlayer() != player) return CompletableFuture.completedFuture(FAILED_OFFLINE);
+        var state = session.getOrCreate(stateKey);
+        cancel(state, FAILED_MOVED);
         if (ticks == 0) return CompletableFuture.completedFuture(new Result.Success(player.getLocation(), false));
         Warmup wait = new Warmup(player.getLocation(), ticks);
+        var display = hud.openActionBar(session, WARMUP_HUD, 80);
+        wait.ready.thenRun(display::close);
         state.warmup.set(wait);
         try {
-            showWarmupHud(id, ticks);
+            display.show(Warmup.frame(ticks), 1000L);
             wait.ticker = scheduler.runOnEntityRepeating(player, Warmup.firstDelay(ticks), 5, () -> {
                 if (state.warmup.get() != wait) return;
-                if (hasMoved(wait.origin, player.getLocation())) finish(id, state, wait, FAILED_MOVED);
-                else if (wait.left == 0) finish(id, state, wait, new Result.Success(wait.origin, false));
+                if (hasMoved(wait.origin, player.getLocation())) finish(state, wait, FAILED_MOVED);
+                else if (wait.left == 0) finish(state, wait, new Result.Success(wait.origin, false));
                 else {
-                    showWarmupHud(id, wait.left);
+                    display.show(Warmup.frame(wait.left), 1000L);
                     wait.left -= 5;
                 }
-            }, () -> finish(id, state, wait, FAILED_OFFLINE));
+            }, () -> finish(state, wait, FAILED_OFFLINE));
             if (state.warmup.get() != wait) wait.ticker.close();
         } catch (RuntimeException | Error failure) {
-            finish(id, state, wait, FAILED_OFFLINE);
+            finish(state, wait, FAILED_OFFLINE);
             throw failure;
         }
         return wait.ready;
     }
 
-    private void showWarmupHud(UUID id, int remainingTicks) {
-        double secs = Math.max(0.1, remainingTicks / 20.0);
-        hud.setActionBar(id, WARMUP_HUD, 80, Component.text(String.format(Locale.ROOT, "%.1fs", secs), NamedTextColor.GOLD), 1000L);
-    }
-
-    private void cancel(UUID id, TeleportState state, Result reason) {
+    private static void cancel(TeleportState state, Result reason) {
         Warmup wait = state.warmup.getAndSet(null);
-        if (wait != null) completeWait(id, wait, reason);
+        if (wait != null) completeWait(wait, reason);
     }
 
-    private void finish(UUID id, TeleportState state, Warmup wait, Result result) {
-        if (state.warmup.compareAndSet(wait, null)) completeWait(id, wait, result);
+    private static void finish(TeleportState state, Warmup wait, Result result) {
+        if (state.warmup.compareAndSet(wait, null)) completeWait(wait, result);
     }
 
-    private void completeWait(UUID id, Warmup wait, Result result) {
+    private static void completeWait(Warmup wait, Result result) {
         if (wait.ticker != null) wait.ticker.close();
-        hud.clearActionBar(id, WARMUP_HUD);
         wait.ready.complete(result);
-    }
-
-    private @Nullable TeleportState findState(UUID playerId) {
-        AetherSession session = sessions.find(playerId);
-        return session != null ? session.get(stateKey) : null;
-    }
-
-    private @Nullable TeleportState stateOf(UUID playerId) {
-        AetherSession session = sessions.findOrAttachSynthetic(playerId);
-        if (session == null) return null;
-        TeleportState existing = session.get(stateKey);
-        if (existing != null) return existing;
-        TeleportState created = new TeleportState(playerId);
-        return session.update(stateKey, cur -> cur != null ? cur : created);
     }
 
     private static boolean hasMoved(Location start, Location now) {
@@ -291,12 +291,10 @@ public final class SafeTeleportService {
                     ? CompletableFuture.completedFuture(found)
                     : probeRing(anchor, cx, cz, r, options.radius(), allowed));
         }
-        if (!options.platform()) return result.thenApply(found -> found == null ? null : new SearchHit(found, 0L));
-        return result.thenCompose(found -> found != null ? CompletableFuture.completedFuture(new SearchHit(found, 0L))
-                : world.getChunkAtAsync(cx, cz).thenCompose(chunk -> scheduler.supplyAtChunk(world, cx, cz, () -> {
-                    Location placed = platform(anchor, allowed);
-                    return placed == null ? null : new SearchHit(placed, System.nanoTime() + PLATFORM_SECONDS.size() * 1_000_000_000L);
-                })));
+        if (!options.platform()) return result.thenApply(found -> found == null ? null : new SearchHit(found, null));
+        return result.thenCompose(found -> found != null ? CompletableFuture.completedFuture(new SearchHit(found, null))
+                : world.getChunkAtAsync(cx, cz).thenCompose(chunk ->
+                        scheduler.supplyAtChunk(world, cx, cz, () -> platform(anchor, allowed))));
     }
 
     private CompletableFuture<@Nullable Location> probeRing(
@@ -349,7 +347,7 @@ public final class SafeTeleportService {
                 (bx, floorY, bz) -> allowed.test(new Location(world, bx + 0.5, floorY, bz + 0.5, anchor.getYaw(), anchor.getPitch())));
     }
 
-    private @Nullable Location platform(Location target, Predicate<Location> allowed) {
+    private @Nullable SearchHit platform(Location target, Predicate<Location> allowed) {
         World world = target.getWorld();
         int x = target.getBlockX(), z = target.getBlockZ();
         int base = Math.clamp(target.getBlockY(), world.getMinHeight() + 1, world.getMaxHeight() - 2);
@@ -358,12 +356,13 @@ public final class SafeTeleportService {
             Block center = world.getBlockAt(x, y - 1, z);
             Location safe = new Location(world, x + 0.5, y, z + 0.5, target.getYaw(), target.getPitch());
             if (!center.isEmpty() || !allowed.test(safe)) continue;
-            if (placePlatform(center, safe, allowed)) return safe;
+            var placement = placePlatform(center, safe, allowed);
+            if (placement != null) return new SearchHit(safe, placement);
         }
         return null;
     }
 
-    private boolean placePlatform(Block center, Location safe, Predicate<Location> allowed) {
+    private @Nullable Placement placePlatform(Block center, Location safe, Predicate<Location> allowed) {
         var platform = new ArrayList<Block>(9);
         platform.add(center);
         int cx = center.getX(), cz = center.getZ();
@@ -375,6 +374,6 @@ public final class SafeTeleportService {
                 if (b.isEmpty() && allowed.test(safe.clone().add(dx, 0, dz))) platform.add(b);
             }
         }
-        return blocks.placeTemporary(platform, Material.GLASS.createBlockData(), PLATFORM_SECONDS.size() * 20L);
+        return blocks.placeTemporary(platform, Material.GLASS.createBlockData(), PLATFORM_LIFETIME);
     }
 }

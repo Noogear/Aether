@@ -1,9 +1,12 @@
 package com.aether.engine.protocol;
 
+import com.aether.core.loop.ManualShardScheduler;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.loop.TestShardScheduler;
+import com.aether.engine.internal.HudOutput;
 import com.aether.engine.internal.NativePacketAccess;
 import com.aether.engine.session.SessionRegistry;
+import com.aether.engine.ui.hud.HudArbitrator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
@@ -13,6 +16,7 @@ import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ReferenceCountUtil;
 import io.papermc.paper.adventure.PaperAdventure;
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.translation.GlobalTranslator;
@@ -27,10 +31,14 @@ import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBossEventPacket;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.BossEvent.BossBarColor;
+import net.minecraft.world.BossEvent.BossBarOverlay;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -38,7 +46,9 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -223,28 +233,152 @@ final class ProtocolOptimizationTest {
             Packet<? super ClientGamePacketListener> chat = new ClientboundSystemChatPacket(
                     PaperAdventure.asVanilla(Component.translatable("aether.test.hello")), false
             );
-            EncodedPacketFrame enFrame = encoder.encodeSingleForLocale(Locale.US, chat);
-            EncodedPacketFrame zhFrame = encoder.encodeSingleForLocale(Locale.SIMPLIFIED_CHINESE, chat);
-            EmbeddedChannel enCh = createChannelWithEncoder(new AtomicInteger(), -1);
-            EmbeddedChannel zhCh = createChannelWithEncoder(new AtomicInteger(), -1);
-            try {
-                byte[] enBytes = captureFirstOutboundBytes(enFrame, enCh);
-                byte[] zhBytes = captureFirstOutboundBytes(zhFrame, zhCh);
-                assertNotEquals(java.util.Arrays.toString(enBytes), java.util.Arrays.toString(zhBytes));
-                assertTrue(new String(enBytes, java.nio.charset.StandardCharsets.UTF_8).contains("Hello World"));
-                assertTrue(new String(zhBytes, java.nio.charset.StandardCharsets.UTF_8).contains("你好世界"));
-            } finally {
-                enFrame.close();
-                zhFrame.close();
-                enCh.finishAndReleaseAll();
-                zhCh.finishAndReleaseAll();
-            }
+            assertLocalized(encoder, chat);
+            HudPacketWriter writer = packet -> {
+                assertLocalized(encoder, packet);
+                return true;
+            };
+            Component translated = Component.translatable("aether.test.hello");
+            writer.actionBar(translated);
+            var bar = writer.show(BossBar.bossBar(translated, 0.5f, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS));
+            bar.title(translated);
             FriendlyByteBuf probe = new FriendlyByteBuf(Unpooled.buffer(4));
             assertNull(probe.adventure$locale);
             probe.release();
         } finally {
             GlobalTranslator.translator().removeSource(store);
         }
+    }
+
+    private static void assertLocalized(LocalePacketEncoder encoder, Packet<? super ClientGamePacketListener> packet) {
+        try (var en = encoder.encodeSingleForLocale(Locale.US, packet);
+             var zh = encoder.encodeSingleForLocale(Locale.SIMPLIFIED_CHINESE, packet)) {
+            EmbeddedChannel enCh = createChannelWithEncoder(new AtomicInteger(), -1);
+            EmbeddedChannel zhCh = createChannelWithEncoder(new AtomicInteger(), -1);
+            try {
+                byte[] enBytes = captureFirstOutboundBytes(en, enCh);
+                byte[] zhBytes = captureFirstOutboundBytes(zh, zhCh);
+                assertNotEquals(java.util.Arrays.toString(enBytes), java.util.Arrays.toString(zhBytes));
+                assertTrue(new String(enBytes, java.nio.charset.StandardCharsets.UTF_8).contains("Hello World"));
+                assertTrue(new String(zhBytes, java.nio.charset.StandardCharsets.UTF_8).contains("你好世界"));
+            } finally {
+                enCh.finishAndReleaseAll();
+                zhCh.finishAndReleaseAll();
+            }
+        }
+    }
+
+    @Test void rejectedBossPacketsRetireAcceptedIdsAndAllowIdenticalRepublication() {
+        var scheduler = new ManualShardScheduler();
+        var errors = new ArrayList<Throwable>();
+        var packets = new ArrayList<Packet<? super ClientGamePacketListener>>();
+        var attempts = new AtomicInteger();
+        try (var sessions = SessionRegistry.forStandalone();
+             var loops = new ShardedEventLoopGroup(scheduler, 1, errors::add)) {
+            var login = sessions.attachSynthetic(UUID.randomUUID(), null);
+            HudPacketWriter writer = packet -> switch (attempts.incrementAndGet()) {
+                case 1, 3, 6 -> false;
+                default -> packets.add(packet);
+            };
+            sessions.bindCapability(HudOutput.Factory.class, owner -> {
+                assertSame(login, owner);
+                return writer;
+            });
+            try (var hud = new HudArbitrator(sessions, loops)) {
+                var source = Key.key("test", "refused");
+                var spec = new HudArbitrator.BossBarSpec(1, Component.text("A"),
+                        0.75f, BossBar.Color.RED, BossBar.Overlay.PROGRESS, 0);
+                hud.setBossBar(login, source, spec);
+                scheduler.drain();
+                assertEquals(1, errors.size());
+                assertEquals(RejectedExecutionException.class, errors.getFirst().getClass());
+                assertTrue(packets.isEmpty());
+                hud.setBossBar(login, source, spec);
+                scheduler.drain();
+                assertEquals(2, attempts.get());
+                assertEquals(1, packets.size());
+                var changed = new HudArbitrator.BossBarSpec(1, Component.text("B"),
+                        0.75f, BossBar.Color.RED, BossBar.Overlay.PROGRESS, 0);
+                hud.setBossBar(login, source, changed);
+                scheduler.drain();
+                assertEquals(2, errors.size());
+                assertEquals(2, packets.size());
+                hud.setBossBar(login, source, changed);
+                hud.clearBossBar(login, source);
+                scheduler.drain();
+                assertEquals(3, errors.size());
+                assertEquals(4, packets.size());
+                assertEquals(0, scheduler.activeClocks());
+            }
+            scheduler.drain();
+            var ids = new ArrayList<UUID>();
+            var reader = new ClientboundBossEventPacket.Handler() {
+                @Override public void add(UUID id, net.minecraft.network.chat.Component name, float progress,
+                                          BossBarColor color, BossBarOverlay style, boolean dark, boolean music, boolean fog) {
+                    ids.add(id);
+                }
+                @Override public void remove(UUID id) { assertEquals(ids.getLast(), id); }
+            };
+            for (var packet : packets) ((ClientboundBossEventPacket) packet).dispatch(reader);
+            assertEquals(2, ids.size());
+            assertNotEquals(ids.getFirst(), ids.getLast());
+            assertEquals(7, attempts.get());
+            assertEquals(3, errors.size());
+        }
+    }
+
+    @Test void hudPacketsSnapshotAdventureValuesAndKeepTheVisibleBarId() {
+        var packets = new ArrayList<Packet<? super ClientGamePacketListener>>();
+        HudPacketWriter writer = packets::add;
+        writer.actionBar(Component.text("notice"));
+        writer.actionBar(Component.empty());
+        var model = BossBar.bossBar(Component.text("initial"), 0.25f, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS);
+        var bar = writer.show(model);
+        bar.title(Component.text("changed"));
+        bar.progress(0.75f);
+        bar.style(BossBar.Color.RED, BossBar.Overlay.NOTCHED_10);
+        assertEquals(Component.text("changed"), model.name());
+        assertEquals(0.75f, model.progress());
+        assertEquals(BossBar.Color.RED, model.color());
+        assertEquals(BossBar.Overlay.NOTCHED_10, model.overlay());
+        bar.remove();
+        assertEquals("notice", ((ClientboundSetActionBarTextPacket) packets.removeFirst()).text().getString());
+        assertEquals("", ((ClientboundSetActionBarTextPacket) packets.removeFirst()).text().getString());
+        List<UUID> ids = new ArrayList<>();
+        List<String> events = new ArrayList<>();
+        var reader = new ClientboundBossEventPacket.Handler() {
+            @Override public void add(UUID id, net.minecraft.network.chat.Component title, float progress,
+                                      BossBarColor color, BossBarOverlay style, boolean dark, boolean music, boolean fog) {
+                ids.add(id);
+                events.add(title.getString());
+                assertEquals(0.25f, progress);
+                assertEquals(BossBarColor.BLUE, color);
+                assertEquals(BossBarOverlay.PROGRESS, style);
+                assertFalse(dark || music || fog);
+            }
+            @Override public void updateName(UUID id, net.minecraft.network.chat.Component title) {
+                ids.add(id);
+                events.add(title.getString());
+            }
+            @Override public void updateProgress(UUID id, float progress) {
+                ids.add(id);
+                events.add("progress");
+                assertEquals(0.75f, progress);
+            }
+            @Override public void updateStyle(UUID id, BossBarColor color, BossBarOverlay overlay) {
+                ids.add(id);
+                events.add("style");
+                assertEquals(BossBarColor.RED, color);
+                assertEquals(BossBarOverlay.NOTCHED_10, overlay);
+            }
+            @Override public void remove(UUID id) {
+                ids.add(id);
+                events.add("removed");
+            }
+        };
+        for (var packet : packets) ((ClientboundBossEventPacket) packet).dispatch(reader);
+        assertEquals(List.of("initial", "changed", "progress", "style", "removed"), events);
+        assertEquals(1, ids.stream().distinct().count());
     }
 
     private static byte[] captureFirstOutboundBytes(EncodedPacketFrame frame, EmbeddedChannel ch) {

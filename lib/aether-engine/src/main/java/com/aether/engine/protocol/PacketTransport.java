@@ -4,7 +4,9 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.CompiledPacketFrame;
+import com.aether.engine.internal.HudOutput;
 import com.aether.engine.internal.NativePacketAccess;
+import com.aether.engine.internal.SessionInternalAccess;
 import com.aether.engine.session.SessionRegistry;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -23,8 +25,7 @@ import java.util.Objects;
  * Provides shard-owned frame flush coalescing, automatic 4,096-packet bundle chunking, single-buffer
  * aggregated slice fan-out, reusable pre-encoded frame handles, and locale-bucketed pre-encoding.
  * <p>
- * Note: For player-localized chat, ActionBar, Title, BossBar, and Sound, use Paper 26.3's native Adventure
- * {@code Audience} APIs (or {@code aether-engine.text.MessageBundle}) rather than bypassing Adventure translation.
+ * HUD writes use Adventure components and the recipient's normal Paper encoder.
  */
 @ThreadSafe
 public final class PacketTransport {
@@ -66,6 +67,13 @@ public final class PacketTransport {
         }
         this.loops.setFrameEndHook(this::flushCurrentShardFrame);
         this.sessions.bindCapability(NativePacketAccess.class, this.nativeAccess);
+        this.sessions.bindCapability(HudOutput.Factory.class, this::bindHud);
+    }
+
+    private @Nullable HudPacketWriter bindHud(SessionInternalAccess.PlaySession owner) {
+        Connection connection = owner.playConnection();
+        if (!PreEncodedPacket.isPlayReady(connection)) return null;
+        return packet -> preEncoder.writePlayPacket(connection, packet, activeFrame(), owner);
     }
 
     public SessionRegistry sessions() {

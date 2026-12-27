@@ -60,7 +60,7 @@ final class HomeCommands {
         var data = sky.access.require(p, "");
         sky.travel.home(p, data, name, true).thenAccept(ok -> {
             if (ok) {
-                sky.plugin.get(HudArbitrator.class).setActionBar(p.getUniqueId(), RETURN_HUD, 60,
+                sky.plugin.get(HudArbitrator.class).setActionBar(p, RETURN_HUD, 60,
                         sky.message("returned", data.name()), 3000L);
                 p.sendMessage(sky.feedback.link(sky.message("open"), "menu", ""));
             } else p.sendMessage(sky.message("cancelled"));

@@ -4,6 +4,7 @@ import com.aether.core.config.ConfigInterpolator;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.ui.hud.HudArbitrator;
+import com.aether.engine.ui.hud.HudFixture;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -32,7 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Verifies {@code BENCH-01} allocation budgets on cached translatable {@link MessageBundle} hits,
- * {@link ConfigInterpolator} no-placeholder fast paths, and steady-state {@link HudArbitrator#tick()}.
+ * {@link ConfigInterpolator} no-placeholder fast paths, and one steady-state HUD heartbeat callback.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
@@ -45,7 +46,8 @@ public class TextConfigAndHudBenchmark {
     private Path tempDir = Path.of(".");
     private final ResourceScope scope = new ResourceScope(error -> { throw new IllegalStateException(error); });
     private @Nullable MessageBundle catalog;
-    private HudArbitrator hud = new HudArbitrator(3);
+    private final HudFixture fixture = new HudFixture();
+    private Runnable heartbeat;
 
     @Setup(Level.Trial)
     public void setUp() throws IOException {
@@ -54,17 +56,19 @@ public class TextConfigAndHudBenchmark {
         catalog = new MessageBundle("bench", tempDir, ignored -> new ByteArrayInputStream(yaml), scope);
         catalog.render("shop.purchased");
 
-        hud = new HudArbitrator(3);
+        var hud = fixture.hud;
         UUID playerId = new UUID(0x1234L, 0x5678L);
-        hud.setActionBar(playerId, Key.key("aether", "mana"), 10, Component.text("Mana 100/100"), 0L);
-        hud.setBossBar(playerId, Key.key("aether", "quest"),
+        var session = fixture.attach(playerId);
+        hud.setActionBar(session, Key.key("aether", "mana"), 10, Component.text("Mana 100/100"), 0L);
+        hud.setBossBar(session, Key.key("aether", "quest"),
                 new HudArbitrator.BossBarSpec(10, Component.text("Quest"), 0.5F, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS, 0L));
-        hud.tick();
+        heartbeat = fixture.heartbeat(playerId);
+        heartbeat.run();
     }
 
     @TearDown(Level.Trial)
     public void tearDown() throws IOException {
-        hud.close();
+        fixture.close();
         scope.close();
         for (var locale : MessageBundle.locales(tempDir)) {
             Path dir = tempDir.resolve("lang").resolve(locale);
@@ -87,6 +91,6 @@ public class TextConfigAndHudBenchmark {
 
     @Benchmark
     public void hudArbitratorSteadyTick() {
-        hud.tick();
+        heartbeat.run();
     }
 }

@@ -3,11 +3,13 @@ package com.aether.engine.ui.view.internal;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuScreen;
 import com.aether.engine.ui.menu.MenuSession;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.engine.ui.view.core.ViewServices.ActionBarOutput;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.registry.data.dialog.ActionButton;
 import io.papermc.paper.registry.data.dialog.DialogBase;
@@ -86,6 +88,7 @@ public interface ViewBridge {
                 .lifetime(Duration.ofMinutes(2))
                 .build();
 
+        private final ActionBarOutput actionBar = AetherServiceHub.require(ActionBarOutput.class);
         private final AetherScheduler scheduler;
 
         public Live(AetherScheduler scheduler) {
@@ -204,7 +207,9 @@ public interface ViewBridge {
         }
 
         @Override public void sendMessage(Player viewer, Component message) { viewer.sendMessage(message); }
-        @Override public void sendActionBar(Player viewer, Component message) { viewer.sendActionBar(message); }
+        @Override public void sendActionBar(Player viewer, Component message) {
+            actionBar.send(viewer, message);
+        }
 
         @Override
         public void showTitle(Player viewer, Component title, Component subtitle, int in, int stay, int out) {

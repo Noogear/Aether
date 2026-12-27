@@ -12,7 +12,7 @@ import java.util.function.UnaryOperator;
  * {@link SessionKey} extension slots and current world/player references.
  */
 @ThreadSafe
-public interface AetherSession {
+public sealed interface AetherSession permits AetherSessionImpl {
 
     UUID playerId();
 

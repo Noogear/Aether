@@ -42,7 +42,7 @@ final class CraftEngineContractTest {
         UUID playerId = UUID.randomUUID();
         List<Component> actionBars = new ArrayList<>();
         Location loc = new Location(world, 4, 64, 8);
-        Player player = stubPlayer(playerId, loc, actionBars);
+        Player player = stubPlayer(playerId, loc);
 
         AtomicReference<ProtectionVerdict> decision = new AtomicReference<>(ProtectionVerdict.allowed("sky"));
         AtomicInteger committed = new AtomicInteger();
@@ -62,7 +62,10 @@ final class CraftEngineContractTest {
                 }
             });
 
-            CraftEngineGuardBridge guard = new CraftEngineGuardBridge(protection, checker, reloadFlags::add);
+            CraftEngineGuardBridge guard = new CraftEngineGuardBridge(protection, checker, (target, message) -> {
+                assertEquals(playerId, target.getUniqueId());
+                actionBars.add(message);
+            }, reloadFlags::add);
             // Pre-check calls never trigger onCommittedAction
             assertTrue(guard.checkPre(player, loc, ProtectionAction.CUSTOM_BLOCK_PLACE));
             assertTrue(guard.checkPre(player, loc, ProtectionAction.FURNITURE_PLACE));
@@ -78,7 +81,7 @@ final class CraftEngineContractTest {
             decision.set(ProtectionVerdict.denied("sky", Component.text("Protected")));
             assertFalse(guard.checkCommit(player, loc, ProtectionAction.CUSTOM_BLOCK_BREAK));
             assertEquals(2, committed.get());
-            assertEquals(1, actionBars.size());
+            assertEquals(List.of(Component.text("Protected")), actionBars);
 
             // Managed block protects CUSTOM_BLOCK_BREAK even when ProtectionService allows
             decision.set(ProtectionVerdict.allowed("sky"));
@@ -177,14 +180,10 @@ final class CraftEngineContractTest {
         });
     }
 
-    private static Player stubPlayer(UUID id, Location loc, List<Component> actionBars) {
+    private static Player stubPlayer(UUID id, Location loc) {
         return proxy(Player.class, (m, a) -> switch (m) {
             case "getUniqueId" -> id;
             case "getLocation" -> loc;
-            case "sendActionBar" -> {
-                if (a.length > 0 && a[0] instanceof Component c) actionBars.add(c);
-                yield null;
-            }
             default -> null;
         });
     }

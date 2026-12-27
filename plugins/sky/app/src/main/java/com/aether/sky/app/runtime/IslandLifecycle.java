@@ -67,12 +67,13 @@ public final class IslandLifecycle {
         UUID actor = player.getUniqueId();
         String name = player.getName();
         sky.blueprintEditor.stop(player);
+        var display = hud.openActionBar(sessions.findOnline(player), PROGRESS_HUD, 70);
         return sky.repo.withPlayerLock(actor, () -> {
             if (sky.member(actor) != null) throw new SkyProblem("errors.already");
             validate(player, quote, false);
             return sky.db().readAsync(s -> sky.repo.store.hasLockedMembership(s, actor)).thenCompose(locked -> {
                 if (locked) throw new SkyProblem("errors.already");
-                hudProgress(player, "progress-paste");
+                display.show(sky.message("progress-paste"), 10_000L);
                 return sky.payments.purchase(actor, null, quote.amount(), quote.currency(), "create", delivered ->
                         sky.db().writeAsync(s -> {
                             UUID id = sky.repo.store.reserve(s, actor, name, blueprint.id(), sky.flags, sky.worldDirectory.keys());
@@ -81,14 +82,10 @@ public final class IslandLifecycle {
                                 .exceptionallyCompose(error -> abandon(data, null, false)
                                         .thenCompose(v -> CompletableFuture.failedFuture(error))))));
             }).thenCompose(data -> progress(blueprint, false, data));
-        }).whenComplete((data, ex) -> hud.clearActionBar(actor, PROGRESS_HUD)).thenApply(data -> {
+        }).whenComplete((data, ex) -> display.close()).thenApply(data -> {
             created(player, data);
             return data;
         });
-    }
-
-    private void hudProgress(Player player, String key) {
-        hud.setActionBar(player.getUniqueId(), PROGRESS_HUD, 70, sky.message(key), 10_000L);
     }
 
     private CompletableFuture<IslandData> activate(IslandData before, Blueprint blueprint, Kind kind, SqlSession.SqlVoidWork delivered) {
@@ -142,14 +139,15 @@ public final class IslandLifecycle {
     public CompletableFuture<IslandData> reset(Player player, Island island, Quote quote) {
         var blueprint = quote.blueprint();
         UUID actor = player.getUniqueId();
+        var display = hud.openActionBar(sessions.findOnline(player), PROGRESS_HUD, 70);
         return sky.repo.withPlayerLock(actor, () -> {
             validate(player, quote, true);
-            hudProgress(player, "progress-snapshot");
+            display.show(sky.message("progress-snapshot"), 10_000L);
             return sky.repo.withIslandLock(island.id(), () -> owner(island.id(), actor).thenCompose(old ->
                     sky.payments.purchase(actor, old.view(), quote.amount(), quote.currency(), "reset", delivered ->
-                            freeze(island.id(), () -> replace(old, actor, Kind.RESET, blueprint, null, player, delivered)))))
+                            freeze(island.id(), () -> replace(old, actor, Kind.RESET, blueprint, null, display, delivered)))))
                     .thenCompose(data -> progress(blueprint, true, data));
-        }).whenComplete((data, ex) -> hud.clearActionBar(actor, PROGRESS_HUD)).thenApply(data -> {
+        }).whenComplete((data, ex) -> display.close()).thenApply(data -> {
             created(player, data);
             return data;
         });
@@ -160,11 +158,12 @@ public final class IslandLifecycle {
     }
 
     public CompletableFuture<IslandData> rollback(UUID id, UUID actor, String name) {
-        Player p = sessions.onlinePlayer(actor);
-        if (p != null) hudProgress(p, "progress-snapshot");
-        return exclusive(id, () -> owner(id, actor).thenCompose(old -> sky.snapshots.prepare(old.view(), name)
-                .thenCompose(plan -> replace(old, actor, Kind.RESTORE, null, plan, p, s -> {}))))
-                .whenComplete((d, ex) -> hud.clearActionBar(actor, PROGRESS_HUD));
+        var display = hud.openActionBar(sessions.find(actor), PROGRESS_HUD, 70);
+        return exclusive(id, () -> owner(id, actor).thenCompose(old -> {
+            display.show(sky.message("progress-snapshot"), 10_000L);
+            return sky.snapshots.prepare(old.view(), name)
+                    .thenCompose(plan -> replace(old, actor, Kind.RESTORE, null, plan, display, s -> {}));
+        })).whenComplete((d, ex) -> display.close());
     }
 
     private CompletableFuture<IslandData> owner(UUID id, UUID actor) {
@@ -187,18 +186,18 @@ public final class IslandLifecycle {
 
     private CompletableFuture<IslandData> replace(
             IslandData old, UUID actor, Kind kind, @Nullable Blueprint blueprint,
-            @Nullable SnapshotPlan plan, @Nullable Player viewer, SqlSession.SqlVoidWork delivered
+            @Nullable SnapshotPlan plan, HudArbitrator.@Nullable ActionBar display, SqlSession.SqlVoidWork delivered
     ) {
         return sky.presence.evictAll(old.id())
                 .thenCompose(ignored -> sky.snapshots.capture(old))
                 .thenCompose(snapshot -> {
-                    if (viewer != null) hudProgress(viewer, "progress-clear");
+                    if (display != null) display.show(sky.message("progress-clear"), 10_000L);
                     IslandData pending = old.copy();
                     pending.meta().put("rollback", snapshot);
                     pending.transition(IslandStatus.MUTATING);
                     return sky.repo.save(old, pending, actor, null);
                 }).thenCompose(pending -> sky.storage().cleaner().clearIsland(old.view()).thenCompose(v -> {
-                    if (viewer != null) hudProgress(viewer, "progress-paste");
+                    if (display != null) display.show(sky.message("progress-paste"), 10_000L);
                     return switch (kind) {
                         case DELETE -> softDelete(pending, actor, true);
                         case RESTORE -> finishRestore(pending, Objects.requireNonNull(plan), actor, true);

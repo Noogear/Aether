@@ -1,6 +1,7 @@
 package com.aether.engine.protocol;
 
 import com.aether.engine.internal.CompiledPacketFrame;
+import com.aether.engine.internal.SessionInternalAccess;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
@@ -55,6 +56,12 @@ final class PreEncodedPacket {
 
     /** Writes a single Play packet directly on the connection's Netty EventLoop (same FIFO as broadcasts). */
     boolean writePlayPacket(Connection conn, Packet<?> packet, @Nullable FrameBatch frame) {
+        return writePlayPacket(conn, packet, frame, null);
+    }
+
+    /** A channel can re-enter PLAY with another session after configuration. Check at the actual write. */
+    boolean writePlayPacket(Connection conn, Packet<?> packet, @Nullable FrameBatch frame, SessionInternalAccess.@Nullable PlaySession owner) {
+        if (owner != null && (owner.playConnection() != conn || !isPlayReady(conn))) return false;
         Channel channel = conn.channel;
         boolean flushNow = (frame == null);
         EventLoop loop = channel.eventLoop();
@@ -63,7 +70,9 @@ final class PreEncodedPacket {
         } else {
             try {
                 loop.execute(() -> {
-                    if (isPlayReady(conn)) writeObjectToChannel(channel, packet, flushNow);
+                    if ((owner == null || owner.playConnection() == conn) && isPlayReady(conn)) {
+                        writeObjectToChannel(channel, packet, flushNow);
+                    }
                 });
             } catch (RejectedExecutionException ignored) {
                 return false;
