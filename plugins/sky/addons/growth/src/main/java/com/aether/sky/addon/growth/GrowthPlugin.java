@@ -170,14 +170,17 @@ public final class GrowthPlugin extends AetherPlugin {
 
     private void menu(Player p, Growth g, Island island) {
         UUID actor = p.getUniqueId();
+        UUID islandId = island.id();
         get(ViewNavHub.class).openAfter(p, scheduler(), sky.availableFundsAsync(actor, island), available -> {
             if (g != growth || !island.sameIsland(sky.member(actor))) return;
             sky.views().list(p, MessageBundle.plain(p, rank(island)), () -> {
+                Island latest = sky.island(islandId);
+                if (g != growth || latest == null || !latest.sameIsland(sky.member(actor))) return List.of();
                 List<Entry> entries = new ArrayList<>();
-                entries.add(sky.views().button(Material.NETHER_STAR, sky.text(p, "addons.top"), MessageBundle.plain(p, rank(island)), () -> top(p)));
-                for (var node : g.tree().values()) entries.add(buildNodeEntry(p, g, island, node, available));
+                entries.add(sky.views().button(Material.NETHER_STAR, sky.text(p, "addons.top"), MessageBundle.plain(p, rank(latest)), () -> top(p)));
+                for (var node : g.tree().values()) entries.add(buildNodeEntry(p, g, latest, node, available));
                 return entries;
-            }, island.id());
+            }, islandId);
         }).exceptionally(failure -> {
             sky.commands().done(p, CompletableFuture.failedFuture(failure));
             return null;

@@ -19,6 +19,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
 import org.bukkit.entity.EntityType;
+import org.bukkit.util.NumberConversions;
 import org.jspecify.annotations.Nullable;
 
 import java.io.ByteArrayInputStream;
@@ -79,10 +80,6 @@ final class IslandSnapshots {
         scanner = sky.plugin.get(ChunkOccupancyScanner.class);
     }
 
-    CompletableFuture<List<String>> list(UUID id) {
-        return disk.supply(() -> listed(id));
-    }
-
     CompletableFuture<List<SnapshotMeta>> listMeta(UUID id) {
         return disk.supply(() -> {
             Path parent = root.resolve(id.toString());
@@ -90,33 +87,37 @@ final class IslandSnapshots {
             for (String name : listed(id)) {
                 int dash = name.indexOf('-');
                 long ts = Long.parseLong(dash > 0 ? name.substring(0, dash) : name);
-                int chunks;
-                try (var files = Files.list(parent.resolve(name))) {
-                    chunks = (int) files.filter(p -> {
-                        String fn = p.getFileName().toString();
-                        return fn.endsWith(".bin") && !"manifest.bin".equals(fn);
-                    }).count();
-                } catch (IOException ex) {
-                    throw new UncheckedIOException("Failed to count snapshot chunks for " + name, ex);
-                }
-                out.add(new SnapshotMeta(name, ts, chunks));
+                out.add(new SnapshotMeta(name, ts, countChunks(parent.resolve(name), name)));
             }
             return out;
         });
+    }
+
+    private static int countChunks(Path dir, String name) {
+        try (var files = Files.list(dir)) {
+            return (int) files.map(p -> p.getFileName().toString())
+                    .filter(fn -> fn.endsWith(".bin") && !"manifest.bin".equals(fn)).count();
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed to count snapshot chunks for " + name, ex);
+        }
     }
 
     private List<String> listed(UUID id) {
         Path path = root.resolve(id.toString());
         if (!Files.isDirectory(path)) return List.of();
         try (var entries = Files.list(path)) {
-            return entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
-                    .filter(p -> Files.isRegularFile(p.resolve("manifest.bin")))
-                    .map(p -> p.getFileName().toString())
-                    .filter(n -> n.matches("[0-9]{13}(-[0-9]{1,6})?"))
-                    .sorted(Comparator.reverseOrder()).toList();
+            return entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(p.resolve("manifest.bin")))
+                    .map(p -> p.getFileName().toString()).filter(n -> n.matches("[0-9]{13}(-[0-9]{1,6})?"))
+                    .sorted(IslandSnapshots::compareSnapshotNames).toList();
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
+    }
+
+    static int compareSnapshotNames(String a, String b) {
+        int da = a.indexOf('-'), db = b.indexOf('-');
+        int cmp = Long.compare(Long.parseLong(db > 0 ? b.substring(0, db) : b), Long.parseLong(da > 0 ? a.substring(0, da) : a));
+        return cmp != 0 ? cmp : Integer.compare(db > 0 ? Integer.parseInt(b.substring(db + 1)) : 0, da > 0 ? Integer.parseInt(a.substring(da + 1)) : 0);
     }
 
     CompletableFuture<String> capture(IslandData data) {
@@ -138,19 +139,14 @@ final class IslandSnapshots {
             return chain.thenCompose(v -> disk.supply(() -> {
                 manifest(plan, folder);
                 return name;
-            })).whenComplete((ok, ex) -> {
-                if (ex != null) disk.run(() -> deleteFolder(folder));
-            });
+            })).whenComplete((ok, ex) -> { if (ex != null) disk.run(() -> deleteFolder(folder)); });
         });
     }
 
     private CompletableFuture<List<Column>> discoverColumns(Island.Area area, Path folder) {
         List<World> worlds = List.copyOf(sky.skyWorlds.all());
-        if (worlds.isEmpty()) {
-            return CompletableFuture.failedFuture(new IllegalStateException("No managed sky worlds bound"));
-        }
-        int minCx = area.minX() >> 4, maxCx = area.maxX() >> 4;
-        int minCz = area.minZ() >> 4, maxCz = area.maxZ() >> 4;
+        if (worlds.isEmpty()) return CompletableFuture.failedFuture(new IllegalStateException("No managed sky worlds bound"));
+        int minCx = area.minX() >> 4, maxCx = area.maxX() >> 4, minCz = area.minZ() >> 4, maxCz = area.maxZ() >> 4;
         boolean withEntities = sky.config.entitySnapshots();
         EntityMode mode = withEntities ? EntityMode.PERSISTENT : EntityMode.NONE;
         Predicate<EntityType> filter = withEntities ? SnapshotEntity::eligibleType : null;
@@ -160,9 +156,7 @@ final class IslandSnapshots {
             var dim = Objects.requireNonNull(sky.dimension(world), () -> "Unbound world " + world.getName());
             var req = new ScanRequest(minCx, minCz, maxCx, maxCz, dim.biome(), mode, filter, 16);
             chain = chain.thenCompose(v -> scanner.scan(world, req)).thenAccept(res -> {
-                for (long key : res.chunkKeys()) {
-                    columns.add(new Column(world, key, folder.resolve(columns.size() + ".bin")));
-                }
+                for (long key : res.chunkKeys()) columns.add(new Column(world, key, folder.resolve(columns.size() + ".bin")));
             });
         }
         return chain.thenApply(v -> columns);
@@ -317,18 +311,20 @@ final class IslandSnapshots {
         var locations = new HashMap<String, IslandSpot>();
         IslandBinary.homes(homes, locations);
         if (!locations.containsKey(primary)) throw new IOException("Missing primary home");
-        List<Column> columns = readManifestColumns(in, island, folder);
-        return new Plan(name, columns, homes, blueprint, dimensions, primary);
+        for (IslandSpot spot : locations.values()) {
+            if (!island.area().contains(NumberConversions.floor(spot.x()), NumberConversions.floor(spot.z()))) {
+                throw new SkyProblem("errors.snapshot-bounds");
+            }
+        }
+        return new Plan(name, readManifestColumns(in, island, folder), homes, blueprint, dimensions, primary);
     }
 
     private List<Column> readManifestColumns(DataInputStream in, Island island, Path folder) throws IOException {
         List<Column> columns = new ArrayList<>();
         while (in.available() > 0) {
             Column c = new Column(sky.world(in.readUTF()), in.readLong(), folder.resolve(columns.size() + ".bin"));
-            if (!island.area().contains(c.x(), c.z())) throw new IOException("Snapshot exceeds current island bounds");
-            if (!Files.isRegularFile(c.file) || Files.size(c.file) < 12) {
-                throw new IOException("Missing or truncated snapshot column");
-            }
+            if (!island.area().contains(c.x(), c.z())) throw new SkyProblem("errors.snapshot-bounds");
+            if (!Files.isRegularFile(c.file) || Files.size(c.file) < 12) throw new IOException("Missing or truncated snapshot column");
             columns.add(c);
         }
         return columns;
@@ -400,10 +396,13 @@ final class IslandSnapshots {
         return chain;
     }
 
-    CompletableFuture<Void> prune(UUID id) {
+    CompletableFuture<Void> prune(UUID id, @Nullable String pinned) {
         return disk.run(() -> {
             Path parent = root.resolve(id.toString());
-            for (String name : listed(id).stream().skip(sky.config.snapshotCount()).toList()) {
+            int keep = sky.config.snapshotCount();
+            int kept = 0;
+            for (String name : listed(id)) {
+                if (++kept <= keep || name.equals(pinned)) continue;
                 deleteFolder(parent.resolve(name));
             }
         }).exceptionally(sky::log);

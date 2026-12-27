@@ -173,9 +173,12 @@ final class IslandRepository {
     void publish(IslandData old, IslandData next) {
         Island view = next.view();
         boolean active = next.status == IslandStatus.ACTIVE;
+        IslandGridDirectory.Presence presence = active ? IslandGridDirectory.Presence.ACTIVE
+                : next.status == IslandStatus.MUTATING ? IslandGridDirectory.Presence.FROZEN
+                : IslandGridDirectory.Presence.REMOVED;
         if (active) hot.put(next.id, CompletableFuture.completedFuture(next));
         else hot.invalidate(next.id);
-        directory.update(view, old.members.keySet(), next.members.keySet(), next.bans, next.worldLocks(), active);
+        directory.update(view, old.members.keySet(), next.members.keySet(), next.bans, next.worldLocks(), presence);
         if (active) {
             IslandGridDirectory.Entry entry = directory.entry(next.id);
             if (entry != null) entry.hot = next;

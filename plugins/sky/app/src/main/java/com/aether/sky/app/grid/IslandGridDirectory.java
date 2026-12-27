@@ -18,6 +18,9 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Tracks aligned island bounds, membership, bans and atomic visitor presence. */
 public final class IslandGridDirectory {
+    /** Directory visibility state aligned with {@code IslandStatus} membership locking. */
+    public enum Presence { ACTIVE, FROZEN, REMOVED }
+
     /** Single-indirection cell record collapsing island, hot cache, and freeze lookups into one map probe. */
     public static final class Entry {
         public final UUID id;
@@ -130,34 +133,61 @@ public final class IslandGridDirectory {
 
     public void update(
             Island island, Set<UUID> previous, Set<UUID> current,
-            Set<UUID> blocked, Map<String, Boolean> locks, boolean active
+            Set<UUID> blocked, Map<String, Boolean> locks, Presence presence
     ) {
         UUID id = island.id();
+        boolean keepMembers = presence != Presence.REMOVED;
         for (UUID player : previous) {
-            if (!active || !current.contains(player)) members.remove(player, id);
+            if (!keepMembers || !current.contains(player)) members.remove(player, id);
         }
-        if (active) {
+        if (presence == Presence.ACTIVE) {
             if (blocked.isEmpty()) bans.remove(id);
             else bans.put(id, Set.copyOf(blocked));
             if (locks.isEmpty()) worldLocks.remove(id);
             else worldLocks.put(id, Map.copyOf(locks));
             put(island);
             current.forEach(player -> member(player, id));
-        } else {
-            Entry removed = entries.remove(id);
-            islands.remove(id);
-            bans.remove(id);
-            worldLocks.remove(id);
-            if (removed != null) {
-                removed.hot = null;
-                long key = PackedPos.packChunk(island.area().gridX(), island.area().gridZ());
-                shard(key).write(key, removed, true, live);
+            return;
+        }
+        islands.remove(id);
+        bans.remove(id);
+        worldLocks.remove(id);
+        clearPresence(id);
+        if (presence == Presence.FROZEN) {
+            putFrozen(island);
+            current.forEach(player -> member(player, id));
+            return;
+        }
+        Entry removed = entries.remove(id);
+        if (removed != null) {
+            removed.hot = null;
+            long key = PackedPos.packChunk(island.area().gridX(), island.area().gridZ());
+            shard(key).write(key, removed, true, live);
+        }
+    }
+
+    private void putFrozen(Island island) {
+        UUID id = island.id();
+        Entry entry = entries.compute(id, (k, existing) -> {
+            if (existing != null) {
+                existing.island = island;
+                existing.frozen = true;
+                existing.hot = null;
+                return existing;
             }
-            Set<UUID> visitors = online.remove(id);
-            if (visitors != null) {
-                for (UUID player : visitors) {
-                    positions.computeIfPresent(player, (p, currentIsland) -> id.equals(currentIsland) ? null : currentIsland);
-                }
+            Entry created = new Entry(island);
+            created.frozen = true;
+            return created;
+        });
+        long key = PackedPos.packChunk(island.area().gridX(), island.area().gridZ());
+        shard(key).write(key, entry, false, live);
+    }
+
+    private void clearPresence(UUID id) {
+        Set<UUID> visitors = online.remove(id);
+        if (visitors != null) {
+            for (UUID player : visitors) {
+                positions.computeIfPresent(player, (p, currentIsland) -> id.equals(currentIsland) ? null : currentIsland);
             }
         }
     }
@@ -193,7 +223,8 @@ public final class IslandGridDirectory {
         positions.compute(player, (key, old) -> {
             if (old != null && !old.equals(next)) removeOnline(old, player);
             if (next == null) return null;
-            if (!entries.containsKey(next)) return null;
+            Entry entry = entries.get(next);
+            if (entry == null || entry.frozen) return null;
             if (!next.equals(old)) addOnline(next, player);
             return next;
         });

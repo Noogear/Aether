@@ -209,6 +209,7 @@ final class SkyWorlds {
     }
 
     void readSpawn(SqlSession s) {
+        savedSpawn.clear();
         var row = s.queryOne("SELECT meta_value FROM " + sky.storage().tables().system + " WHERE meta_key='server_spawn'",
                 SqlSession.ParamBinder.NONE, r -> r.getString(1));
         if (row != null) IslandBinary.homes(Base64.getDecoder().decode(row), savedSpawn);

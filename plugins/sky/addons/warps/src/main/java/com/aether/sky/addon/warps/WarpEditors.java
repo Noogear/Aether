@@ -112,8 +112,7 @@ final class WarpEditors {
 
     private void promote(Player p, Island island, Warp w) {
         String warpWorld = w.spot().world();
-        if (sky.locked(island.id(), warpWorld) || !w.access().allowed().isEmpty() || w.access().hasPassword()
-                || w.access().lockedUntil() > System.currentTimeMillis()) {
+        if (!w.isPubliclyOpen(sky, System.currentTimeMillis())) {
             throw new SkyProblem("addons.access");
         }
         WarpStore s = plugin.requireStore();
@@ -137,7 +136,9 @@ final class WarpEditors {
         long now = System.currentTimeMillis();
         if (s.require(w.id()).revision() != w.revision()) throw new SkyProblem("addons.stale");
         long active = s.entries.values().stream()
-                .filter(entry -> entry.promoted() > now && !reserving.contains(entry.id()) && !w.id().equals(entry.id())).count();
+                .filter(entry -> entry.promoted() > now && !reserving.contains(entry.id()) && !w.id().equals(entry.id()))
+                .filter(entry -> entry.isPubliclyOpen(sky, now))
+                .count();
         if (active + reserving.size() >= slots) throw new SkyProblem("addons.promo-full");
         if (!reserving.add(w.id())) throw new SkyProblem("addons.stale");
     }

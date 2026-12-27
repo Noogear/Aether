@@ -26,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import static com.aether.core.db.SqlSession.ParamBinder.NONE;
 
 final class IslandStore {
+    record ArchivedIsland(Island island, IslandStatus status) {}
     private static final String HEAD = "id,owner_uuid,name,grid_x,grid_z,size_chunks,blueprint,version";
     final SkySchema t;
     final GameModeProfile profile;
@@ -293,7 +294,7 @@ final class IslandStore {
         return d.id;
     }
 
-    void recycle(SqlSession s, IslandData d) {
+    void recycle(SqlSession s, IslandData d, @Nullable UUID actor, boolean recordAudit) {
         d.status.transition(IslandStatus.DELETED);
         int changed = s.update("INSERT INTO " + t.recycled + "(game_mode,spiral_index,cleaned,drain_lease_until) "
                 + "SELECT game_mode,spiral_index,0,0 FROM " + t.islands + " WHERE id=? AND version=? AND status='DELETING'",
@@ -301,6 +302,12 @@ final class IslandStore {
         if (changed != 1) throw new IllegalStateException("Stale retirement");
         s.update("DELETE FROM " + t.islands + " WHERE id=?", p -> p.setString(1, d.id.toString()));
         s.update("DELETE FROM " + t.templates + " WHERE source=?", p -> p.setString(1, d.id.toString()));
+        if (recordAudit) audit(s, d.id, actor, Kind.PURGE.name(), d.name);
+    }
+
+    boolean hasLockedMembership(SqlSession s, UUID player) {
+        return s.queryOne("SELECT 1 FROM " + t.members + " WHERE active_member_lock=?",
+                p -> p.setString(1, player.toString()), r -> r.getInt(1)) != null;
     }
 
     List<UUID> unfinished(SqlSession s) {
@@ -311,6 +318,13 @@ final class IslandStore {
     List<Island> softDeleted(SqlSession s) {
         return s.queryList("SELECT " + HEAD + " FROM " + t.islands + " WHERE game_mode=? AND status='SOFT_DELETED' ORDER BY created_at DESC LIMIT 100",
                 p -> p.setString(1, profile.id()), this::header);
+    }
+
+    List<ArchivedIsland> quarantined(SqlSession s) {
+        return s.queryList("SELECT " + HEAD + ",status FROM " + t.islands
+                        + " WHERE game_mode=? AND status IN ('QUARANTINED','DELETING') ORDER BY created_at DESC LIMIT 100",
+                p -> p.setString(1, profile.id()),
+                row -> new ArchivedIsland(header(row), IslandStatus.valueOf(row.getString(9))));
     }
 
     List<UUID> conflictingMembers(SqlSession s, UUID islandId) {

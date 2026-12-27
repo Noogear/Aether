@@ -196,10 +196,9 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         return List.of(leg(AccountId.player(actor), -delta), islandLeg);
     }
 
-    TransferResult.Committed dividends(Island island, UUID actor, long amount, boolean weighted) {
+    TransferResult.Committed dividends(Island island, UUID actor, Set<UUID> members, long amount, boolean weighted) {
         if (!island.owner().equals(actor)) throw new SkyProblem("errors.owner");
         if (weighted && books.postings.unsettled(island.id())) throw new SkyProblem("errors.charge", EconomyError.STORAGE_BUSY.message());
-        Set<UUID> members = sky.members(island.id());
         Object2LongMap<UUID> contributions = weighted ? books.loadContributions(island.id(), members) : Object2LongMaps.emptyMap();
         List<UUID> sortedMembers = new ArrayList<>(members);
         sortedMembers.sort(null);

@@ -94,6 +94,10 @@ final class SkyTeams {
         actor.sendMessage(sky.message("sent"));
     }
 
+    void clearInvitationsForIsland(UUID islandId) {
+        for (var inbox : invitations.asMap().values()) inbox.remove(islandId);
+    }
+
     boolean invited(IslandData data, UUID target) {
         var inbox = invitations.getIfPresent(target);
         var invite = inbox == null ? null : inbox.get(data.id);
@@ -137,12 +141,16 @@ final class SkyTeams {
 
     private void join(Player player, UUID id) {
         UUID actor = player.getUniqueId();
-        sky.commands.done(player, sky.repo.players.run(actor, () -> sky.repo.edit(id, actor, Kind.TEAM, d -> {
-            if (sky.member(actor) != null || d.bans.contains(actor) || !invited(d, actor)) throw new SkyProblem("errors.join");
-            if (d.members.size() >= sky.cap(d.view(), "members", sky.config.limits().defaultMembers())) throw new SkyProblem("errors.full");
-            d.coops.remove(actor);
-            d.members.put(actor, new IslandData.Member("member", TriStateBitSet.EMPTY));
-        })).thenAccept(data -> {
+        sky.commands.done(player, sky.repo.players.run(actor, () ->
+                sky.db().readAsync(s -> sky.repo.store.hasLockedMembership(s, actor)).thenCompose(locked -> {
+                    if (locked) throw new SkyProblem("errors.already");
+                    return sky.repo.edit(id, actor, Kind.TEAM, d -> {
+                        if (sky.member(actor) != null || d.bans.contains(actor) || !invited(d, actor)) throw new SkyProblem("errors.join");
+                        if (d.members.size() >= sky.cap(d.view(), "members", sky.config.limits().defaultMembers())) throw new SkyProblem("errors.full");
+                        d.coops.remove(actor);
+                        d.members.put(actor, new IslandData.Member("member", TriStateBitSet.EMPTY));
+                    });
+                })).thenAccept(data -> {
             invitations.invalidate(actor);
             sky.notifyPlayer(data.owner, "joined", player.getName());
         }));
@@ -257,13 +265,15 @@ final class SkyTeams {
 
     private void executeChange(Player p, String action, String[] parts, String key, UUID actor, UUID id, UUID islandId) {
         Kind kind = "transfer".equals(action) ? Kind.TRANSFER : Kind.TEAM;
+        var wasMember = new java.util.concurrent.atomic.AtomicBoolean();
         sky.commands.done(p, sky.repo.edit(islandId, actor, kind, d -> {
             if (!d.members.containsKey(actor) || !sky.flags.allowedIsland(d, actor, key)) throw new SkyProblem("errors.access");
+            wasMember.set(d.members.containsKey(id));
             change(action, parts, actor, id, d, sky.config.limits().maxCoopDays());
-        }).thenCompose(d -> finishChange(action, id, d)));
+        }).thenCompose(d -> finishChange(action, id, d, wasMember.get())));
     }
 
-    private CompletableFuture<Void> finishChange(String action, UUID target, IslandData d) {
+    private CompletableFuture<Void> finishChange(String action, UUID target, IslandData d, boolean wasMember) {
         sky.notifyPlayer(target, "updated", d.name, sky.message("actions." + action.replace(':', '-')));
         if (!"kick".equals(action) && !"ban".equals(action)) return CompletableFuture.completedFuture(null);
         var inbox = invitations.getIfPresent(target);
@@ -272,7 +282,7 @@ final class SkyTeams {
         if (player != null) return sky.presence.evict(player, d.id, false);
         String fallback = sky.storage().players().cachedName(target);
         return sky.storage().players().store.mutateAsync(target, fallback == null ? "" : fallback,
-                        data -> data.removed(d.id.toString(), "kick".equals(action)))
+                        data -> data.removed(d.id.toString(), wasMember))
                 .thenApply(v -> null);
     }
 
@@ -339,19 +349,24 @@ final class SkyTeams {
 
     private void revoke(Grant grant, int attempt) {
         if (sky.island(grant.island()) == null) return;
-        sky.repo.edit(grant.island(), null, Kind.TEAM, data -> {
+        sky.repo.locked(grant.island(), () -> sky.repo.load(grant.island()).thenCompose(data -> {
             var current = data.coops.get(grant.player());
-            if (current != null && current.expires() == grant.expiresAt()) data.coops.remove(grant.player());
-        }).whenComplete((data, error) -> {
-            if (error != null) {
-                if (attempt >= 5) {
-                    sky.plugin.getSLF4JLogger().error("Failed to revoke expired coop {} after {} retries", grant, attempt, error);
-                    return;
-                }
-                sky.plugin.scheduler().runAsyncDelayed(1000L << Math.min(attempt, 4), () -> revoke(grant, attempt + 1));
-            } else if (!data.coops.containsKey(grant.player())) {
-                sky.notifyPlayer(grant.player(), "expired", data.name);
+            if (current == null || current.expires() != grant.expiresAt()) {
+                return CompletableFuture.completedFuture(false);
             }
+            IslandData next = data.copy();
+            next.coops.remove(grant.player());
+            return sky.repo.save(data, next, null, Kind.TEAM).thenApply(saved -> {
+                sky.notifyPlayer(grant.player(), "expired", saved.name);
+                return true;
+            });
+        })).whenComplete((removed, error) -> {
+            if (error == null) return;
+            if (attempt >= 5) {
+                sky.plugin.getSLF4JLogger().error("Failed to revoke expired coop {} after {} retries", grant, attempt, error);
+                return;
+            }
+            sky.plugin.scheduler().runAsyncDelayed(1000L << Math.min(attempt, 4), () -> revoke(grant, attempt + 1));
         });
     }
 

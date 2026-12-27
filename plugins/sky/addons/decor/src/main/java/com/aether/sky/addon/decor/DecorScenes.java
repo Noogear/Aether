@@ -50,6 +50,7 @@ final class DecorScenes implements Listener {
     private final Map<UUID, Map<UUID, DecorPlugin.Element>> elements;
     private final Supplier<DecorPlugin.Config> configSupplier;
     private final SessionRegistry sessions;
+    private final @Nullable PlayerSpatialService spatial;
     private final Map<UUID, LiveDecor> scenes = new ConcurrentHashMap<>();
     private final Set<UUID> spawnedIslands = ConcurrentHashMap.newKeySet();
     private final Object2IntOpenHashMap<UUID> emptySweeps = new Object2IntOpenHashMap<>();
@@ -60,13 +61,15 @@ final class DecorScenes implements Listener {
             DecorPlugin plugin, SkyService sky,
             Map<UUID, Map<UUID, DecorPlugin.Element>> elements,
             Supplier<DecorPlugin.Config> configSupplier,
-            SessionRegistry sessions
+            SessionRegistry sessions,
+            @Nullable PlayerSpatialService spatial
     ) {
         this.plugin = plugin;
         this.sky = sky;
         this.elements = elements;
         this.configSupplier = configSupplier;
         this.sessions = sessions;
+        this.spatial = spatial;
     }
 
     void installSessions(ResourceScope scope) {
@@ -220,20 +223,53 @@ final class DecorScenes implements Listener {
     }
 
     void hide(UUID id) {
-        LiveDecor previous = scenes.remove(id);
+        LiveDecor previous;
+        synchronized (emptySweeps) {
+            previous = scenes.remove(id);
+        }
         if (previous != null) previous.handle().close();
     }
 
     private void hideIsland(UUID id) {
-        var grp = elements.get(id);
-        if (grp != null) grp.keySet().forEach(this::hide);
+        List<LiveDecor> toClose = new ArrayList<>();
+        synchronized (emptySweeps) {
+            spawnedIslands.remove(id);
+            emptySweeps.removeInt(id);
+            var grp = elements.get(id);
+            if (grp != null) collectScenesToClose(grp.keySet(), toClose);
+        }
+        toClose.forEach(live -> live.handle().close());
+    }
+
+    private void collectScenesToClose(Set<UUID> elementIds, List<LiveDecor> out) {
+        for (UUID key : elementIds) {
+            LiveDecor old = scenes.remove(key);
+            if (old != null) out.add(old);
+        }
+    }
+
+    void resetAll() {
+        List<LiveDecor> toClose;
+        synchronized (emptySweeps) {
+            toClose = new ArrayList<>(scenes.values());
+            scenes.clear();
+            spawnedIslands.clear();
+            emptySweeps.clear();
+            elements.clear();
+        }
+        toClose.forEach(live -> live.handle().close());
     }
 
     void shutdown() {
-        closed = true;
-        scenes.values().forEach(live -> live.handle().close());
-        scenes.clear();
-        spawnedIslands.clear();
+        List<LiveDecor> toClose;
+        synchronized (emptySweeps) {
+            closed = true;
+            toClose = new ArrayList<>(scenes.values());
+            scenes.clear();
+            spawnedIslands.clear();
+            emptySweeps.clear();
+        }
+        toClose.forEach(live -> live.handle().close());
     }
 
     void onPositionChanged(PlayerSpatialSnapshot snapshot) {
@@ -256,22 +292,66 @@ final class DecorScenes implements Listener {
     @EventHandler
     public void changed(SkyEvents.Changed event) {
         UUID id = event.island().id();
-        var grp = elements.get(id);
-        if (grp == null) return;
         switch (event.kind()) {
-            case RESTORE -> spawnForIsland(id);
-            case PURGE -> forgetIsland(id);
             case DELETE -> {
                 hideIsland(id);
-                spawnedIslands.remove(id);
+                clearSessionsOf(id);
             }
+            case PURGE -> {
+                forgetIsland(id);
+                clearSessionsOf(id);
+            }
+            case RESET -> clearSessionsOf(id);
+            case CREATE, RESIZE, RESTORE -> refreshSessionsInArea(event.island());
             default -> {}
         }
     }
 
+    private void clearSessionsOf(UUID islandId) {
+        if (lastCellKey == null) return;
+        for (AetherSession s : sessions.onlineSnapshot()) {
+            LastCell cell = s.get(lastCellKey);
+            if (cell != null && islandId.equals(cell.islandId())) s.remove(lastCellKey, cell);
+        }
+    }
+
+    private void refreshSessionsInArea(Island island) {
+        if (lastCellKey == null) return;
+        UUID islandId = island.id();
+        Island.Area area = island.area();
+        var loops = spatial == null ? null : plugin.get(ShardedEventLoopGroup.class);
+        for (AetherSession s : sessions.onlineSnapshot()) {
+            LastCell cell = s.get(lastCellKey);
+            boolean inside = cellInArea(cell, islandId, area);
+            if (inside) s.remove(lastCellKey, cell);
+            if (loops != null && (inside || cell == null)) scheduleReobserve(loops, s);
+        }
+    }
+
+    private static boolean cellInArea(@Nullable LastCell cell, UUID islandId, Island.Area area) {
+        if (cell == null) return false;
+        if (islandId.equals(cell.islandId())) return true;
+        return cell.islandId() == null
+                && area.contains(PackedPos.chunkX(cell.chunkKey()) << 4, PackedPos.chunkZ(cell.chunkKey()) << 4);
+    }
+
+    private void scheduleReobserve(ShardedEventLoopGroup loops, AetherSession session) {
+        UUID uid = session.playerId();
+        loops.executeFor(uid, () -> {
+            if (closed || sessions.find(uid) != session) return;
+            var snap = spatial.snapshot(uid);
+            if (snap != null) onPositionChanged(snap);
+        });
+    }
+
     void forgetIsland(UUID id) {
-        var group = elements.remove(id);
-        spawnedIslands.remove(id);
-        if (group != null) group.keySet().forEach(this::hide);
+        List<LiveDecor> toClose = new ArrayList<>();
+        synchronized (emptySweeps) {
+            var group = elements.remove(id);
+            spawnedIslands.remove(id);
+            emptySweeps.removeInt(id);
+            if (group != null) collectScenesToClose(group.keySet(), toClose);
+        }
+        toClose.forEach(live -> live.handle().close());
     }
 }

@@ -41,6 +41,8 @@ final class SkyAdminCommands {
         cmd.admin("backup", this::backup, sender -> List.of("list"));
         cmd.admin("restore", this::restore, sender -> sky.storage == null ? List.of() : sky.storage().archive().suggestions());
         cmd.admin("listdeleted", this::listDeleted);
+        cmd.admin("quarantined", this::listQuarantined);
+        cmd.admin("recover", this::recover);
         cmd.admin("undelete", this::undelete);
         cmd.admin("purge", this::purge);
         cmd.admin("info", this::info, this::onlineNames);
@@ -172,18 +174,40 @@ final class SkyAdminCommands {
         }
     }
 
+    private void listQuarantined(CommandSender sender, String arg) {
+        sky.db().readAsync(sky.repo.store::quarantined).handle((list, ex) -> {
+            if (ex != null) {
+                sky.log(ex);
+                return sky.message("admin-deleted-failed").colorIfAbsent(NamedTextColor.RED);
+            }
+            if (list.isEmpty()) return sky.message("admin-no-quarantined").colorIfAbsent(NamedTextColor.GRAY);
+            return Component.join(JoinConfiguration.newlines(), list.stream().map(row ->
+                    sky.message("admin-quarantined-row", row.island().id(), row.island().name(),
+                            sky.team.playerName(row.island().owner()), row.status().name())
+                            .colorIfAbsent(NamedTextColor.GOLD)).toList());
+        }).thenAccept(sky.plugin.scheduler().replyTo(sender));
+    }
+
+    private void recover(CommandSender sender, String arg) {
+        UUID id = parseUuid(arg.split(" +")[0]);
+        UUID actor = sender instanceof Player p ? p.getUniqueId() : null;
+        reply(sender, sky.lifecycle.recoverQuarantined(id, actor), ignored -> success("admin-recovered-island", id));
+    }
+
     private void undelete(CommandSender sender, String arg) {
         UUID id = parseUuid(arg.split(" +")[0]);
-        reply(sender, sky.lifecycle.undelete(id), ignored -> success("admin-restored-island", id));
+        UUID actor = sender instanceof Player p ? p.getUniqueId() : null;
+        reply(sender, sky.lifecycle.undelete(id, actor), ignored -> success("admin-restored-island", id));
     }
 
     private void purge(CommandSender sender, String arg) {
         UUID id = parseUuid(arg.split(" +")[0]);
+        UUID actor = sender instanceof Player p ? p.getUniqueId() : null;
         if (sender instanceof Player p) {
             sky.commands.confirm(p, sky.text(p, "purge"), sky.message("menus.purge-info", id),
-                    () -> sky.commands.done(p, sky.lifecycle.purge(id)));
+                    () -> sky.commands.done(p, sky.lifecycle.purge(id, actor)));
         } else {
-            reply(sender, sky.lifecycle.purge(id), ignored -> success("admin-purged-island", id));
+            reply(sender, sky.lifecycle.purge(id, actor), ignored -> success("admin-purged-island", id));
         }
     }
 

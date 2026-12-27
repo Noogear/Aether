@@ -93,7 +93,11 @@ final class IslandStoreTest {
             UUID b = db.writeTransaction(s -> store.reserve(s, owner, "B", "classic", flags, worlds));
             assertThrows(UncheckedSqlException.class, () -> transition(store, removed, IslandStatus.ACTIVE));
             var retiring = transition(store, db.read(s -> store.load(s, b)), IslandStatus.DELETING);
-            db.writeTransactionVoid(s -> store.recycle(s, retiring));
+            db.writeTransactionVoid(s -> store.recycle(s, retiring, owner, true));
+            Integer purgeAudits = db.read(s -> s.queryOne(
+                    "SELECT COUNT(*) FROM " + t.audit + " WHERE island_id=? AND action='PURGE' AND actor_uuid=?",
+                    p -> p.setString(1, b.toString()).setString(2, owner.toString()), r -> r.getInt(1)));
+            assertEquals(1, purgeAudits);
             for (String table : List.of(t.roles, t.members, t.coops, t.meta, t.bans, t.worldAccess, t.worldRoles, t.worldMembers)) {
                 Integer count = db.read(s -> s.queryOne("SELECT COUNT(*) FROM " + table + " WHERE island_id=?",
                         p -> p.setString(1, b.toString()), r -> r.getInt(1)));
@@ -123,7 +127,8 @@ final class IslandStoreTest {
             assertTrue(directory.locked(a, "sky_islands", false));
             assertNull(directory.entry(a).hot);
             var members = restored.members.keySet();
-            directory.update(restored.view(), members, members, java.util.Set.of(), restored.worldLocks(), true);
+            directory.update(restored.view(), members, members, java.util.Set.of(), restored.worldLocks(),
+                    IslandGridDirectory.Presence.ACTIVE);
             assertFalse(directory.banned(a, blocked));
             assertEquals(restored.view(), directory.member(owner));
             assertNull(directory.at(retiring.area.anchorX(), retiring.area.anchorZ()));
@@ -263,6 +268,66 @@ final class IslandStoreTest {
             assertEquals(List.of(owner), dir.onlinePlayersOnIsland(id));
             dir.track(owner, null);
             assertNull(dir.position(owner));
+
+            // FROZEN presence keeps spatial entry (frozen) and member lock while clearing hot cache and online list.
+            dir.track(owner, id);
+            entry.hot = "hot-data";
+            dir.update(island, java.util.Set.of(owner), java.util.Set.of(owner), java.util.Set.of(),
+                    java.util.Map.of("sky_islands", true), IslandGridDirectory.Presence.FROZEN);
+            assertTrue(dir.all().isEmpty());
+            assertSame(entry, dir.atEntry(island.area().anchorX(), island.area().anchorZ()));
+            assertTrue(entry.frozen);
+            assertNull(entry.hot);
+            assertEquals(island, dir.member(owner));
+            assertNull(dir.position(owner));
+            dir.track(owner, id);
+            assertNull(dir.position(owner));
+
+            // Transitioning back to ACTIVE preserves frozen until explicitly thawed; REMOVED drops everything.
+            dir.update(island, java.util.Set.of(owner), java.util.Set.of(owner), java.util.Set.of(),
+                    java.util.Map.of(), IslandGridDirectory.Presence.ACTIVE);
+            assertEquals(1, dir.all().size());
+            assertTrue(entry.frozen);
+            dir.setFrozen(id, false);
+            dir.update(island, java.util.Set.of(owner), java.util.Set.of(owner), java.util.Set.of(),
+                    java.util.Map.of(), IslandGridDirectory.Presence.REMOVED);
+            assertNull(dir.entry(id));
+            assertNull(dir.member(owner));
+            assertTrue(dir.all().isEmpty());
+        }
+    }
+
+    @Test
+    void quarantinedIslandsLockedMembershipSilentAbortAndSnapshotOrderWork() {
+        assertTrue(IslandSnapshots.compareSnapshotNames("1735278826000-10", "1735278826000-2") < 0);
+        assertTrue(IslandSnapshots.compareSnapshotNames("1735278826001-1", "1735278826000-99") < 0);
+        try (var io = new BackgroundIoExecutor("sky-quarantine", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("quarantine.db"), "sky"), io)) {
+            var t = new SkySchema(db);
+            t.migrate();
+            var store = new IslandStore(t, PROFILE);
+            var flags = new IslandPermissions();
+            db.writeTransactionVoid(s -> {
+                store.init(s);
+                flags.persist(t, s);
+            });
+            UUID owner = UUID.randomUUID();
+            UUID id = db.writeTransaction(s -> store.reserve(s, owner, "Q", "classic", flags, List.of("sky_islands")));
+            var creating = db.read(s -> store.load(s, id));
+            var quarantined = transition(store, creating, IslandStatus.QUARANTINED);
+            assertTrue(Boolean.TRUE.equals(db.read(s -> store.hasLockedMembership(s, owner))));
+            var listed = db.read(store::quarantined);
+            assertEquals(1, listed.size());
+            assertEquals(IslandStatus.QUARANTINED, listed.getFirst().status());
+
+            var retiring = transition(store, quarantined, IslandStatus.DELETING);
+            assertFalse(Boolean.TRUE.equals(db.read(s -> store.hasLockedMembership(s, owner))));
+            assertEquals(IslandStatus.DELETING, db.read(store::quarantined).getFirst().status());
+            db.writeTransactionVoid(s -> store.recycle(s, retiring, null, false));
+            assertTrue(db.read(store::quarantined).isEmpty());
+            Integer auditCount = db.read(s -> s.queryOne("SELECT COUNT(*) FROM " + t.audit + " WHERE island_id=?",
+                    p -> p.setString(1, id.toString()), r -> r.getInt(1)));
+            assertEquals(0, auditCount);
         }
     }
 }

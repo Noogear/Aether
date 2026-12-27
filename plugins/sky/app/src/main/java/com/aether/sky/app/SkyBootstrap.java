@@ -161,17 +161,21 @@ final class SkyBootstrap {
         return sky.plugin.get(SharedDatabaseRegistry.class).initialized(DB_DOMAIN)
                 .thenCompose(v -> sky.blueprints.load())
                 .thenCompose(v -> archiveIo.run(() -> {
-                String token = sky.db().writeTransaction(s -> {
-                    if (tasks.isClosed()) throw new java.util.concurrent.CancellationException();
-                    String request = archive.restoreRequested(s);
-                    sky.skyWorlds.readSpawn(s);
-                    repo.start(s, sky.config.preload());
-                    for (var loader : loaders.values()) loader.execute(s);
-                    return request;
-                });
-                archive.completeRestore(token, retain);
-            }))
-            .thenCompose(v -> tasks.isClosed() ? CompletableFuture.completedFuture(null) : sky.lifecycle.recover());
+                    String token = sky.db().writeTransaction(s -> {
+                        if (tasks.isClosed()) throw new java.util.concurrent.CancellationException();
+                        String request = archive.restoreRequested(s);
+                        sky.skyWorlds.readSpawn(s);
+                        repo.start(s, sky.config.preload());
+                        return request;
+                    });
+                    archive.completeRestore(token, retain);
+                }))
+                .thenCompose(v -> tasks.isClosed() ? CompletableFuture.completedFuture(null) : sky.lifecycle.recover())
+                .thenCompose(v -> tasks.isClosed() ? CompletableFuture.completedFuture(null)
+                        : sky.db().writeVoidAsync(s -> {
+                            if (tasks.isClosed()) throw new java.util.concurrent.CancellationException();
+                            for (var loader : loaders.values()) loader.execute(s);
+                        }));
     }
 
     private synchronized @Nullable Void failed(ResourceScope tasks, Throwable error) {

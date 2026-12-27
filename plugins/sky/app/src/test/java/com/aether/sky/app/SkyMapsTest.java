@@ -65,10 +65,18 @@ final class SkyMapsTest {
             assertEquals(0, backend.markerCount(worldId, "islands"));
             assertEquals(0, backend.markerCount(worldId, "islands-warps"));
             assertEquals(2, polls.get());
+            // RESTORE and RESET must both mark POIs dirty so undeleted/reset warps stay synced.
+            current.set(island);
+            maps.changed(new SkyEvents.Changed(island, SkyEvents.Changed.Kind.RESTORE, null));
+            tasks.removeFirst().run();
+            assertEquals(3, polls.get());
+            maps.changed(new SkyEvents.Changed(island, SkyEvents.Changed.Kind.RESET, null));
+            tasks.removeFirst().run();
+            assertEquals(4, polls.get());
             maps.refreshPois();
         }
         tasks.removeFirst().run();
-        assertEquals(2, polls.get());
+        assertEquals(4, polls.get());
         assertTrue(tasks.isEmpty());
     }
 

@@ -212,6 +212,9 @@ final class SkyMaps implements Listener, AutoCloseable {
     public void changed(SkyEvents.Changed event) {
         var kind = event.kind();
         enqueue(event.island().id(), false, kind == SkyEvents.Changed.Kind.DELETE
-                || kind == SkyEvents.Changed.Kind.PURGE || kind == SkyEvents.Changed.Kind.SETTINGS);
+                || kind == SkyEvents.Changed.Kind.PURGE
+                || kind == SkyEvents.Changed.Kind.SETTINGS
+                || kind == SkyEvents.Changed.Kind.RESTORE
+                || kind == SkyEvents.Changed.Kind.RESET);
     }
 }

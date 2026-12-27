@@ -37,6 +37,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 final class SkyPresence implements Listener {
     private final SkyRuntime sky;
@@ -246,20 +247,8 @@ final class SkyPresence implements Listener {
     }
 
     private void apply(Player player, IslandData d) {
-        var prefs = sky.storage().players().current(player).prefs();
         SkyPresenceState st = state(player);
-        if (st == null) return;
-        st.applyBorder(borders, player, d, prefs.border());
-        if (prefs.flight() && canFly(player, d)) {
-            if (!player.getAllowFlight()) {
-                st.flight = true;
-                player.setAllowFlight(true);
-                if (SkyPresenceState.isAirborne(player)) player.setFlying(true);
-            }
-        } else {
-            st.stopFlight(sky, hud, player);
-        }
-        if (sky.config.weather()) st.applyClimate(player, d);
+        if (st != null) st.apply(sky, borders, hud, player, d, canFly(player, d));
     }
 
     boolean canFly(Player player, IslandData data) {
@@ -292,27 +281,36 @@ final class SkyPresence implements Listener {
             if (island == null || sky.lifecycle.frozen.contains(island.id())) return sky.skyWorlds.spawn(player);
             return sky.spend(id, null, sky.config.costs().rescueMinor(), "rescue", () ->
                     sky.repo.load(island.id()).thenCompose(data -> sky.lifecycle.home(player, data, "", false))
-                            .thenApply(success -> {
-                                if (!success) throw new SkyProblem("errors.return");
-                                return true;
-                            })).exceptionallyCompose(error -> {
-                var safety = sky.skyWorlds.spawn(player);
-                sky.commands.failure(player, error);
-                return safety;
-            });
+                            .thenApply(SkyPresence::requireReturned))
+                    .exceptionallyCompose(error -> {
+                        var safety = sky.skyWorlds.spawn(player);
+                        sky.commands.failure(player, error);
+                        return safety;
+                    });
         }).whenComplete((ok, error) -> {
             if (error != null) sky.commands.failure(player, error);
         });
     }
 
+    private static boolean requireReturned(boolean ok) {
+        if (!ok) throw new SkyProblem("errors.return");
+        return true;
+    }
+
     CompletableFuture<Void> evict(Player player, UUID island, boolean visitorCommand) {
-        return sky.plugin.scheduler().supplyOnEntity(player, () -> {
+        return runEvict(player, !visitorCommand, () -> {
             if (visitorCommand && bypass(player)) throw new SkyProblem("errors.hierarchy");
             Island current = sky.at(player.getLocation());
             return current == null || !current.id().equals(island) ? CompletableFuture.completedFuture(true) : sky.skyWorlds.spawn(player);
-        }).thenCompose(task -> task).thenAccept(done -> {
-            if (!done) throw new SkyProblem("errors.evict");
         });
+    }
+
+    private CompletableFuture<Void> runEvict(Player player, boolean ignoreOffline, Supplier<CompletableFuture<Boolean>> check) {
+        UUID uid = player.getUniqueId();
+        return sky.plugin.scheduler().supplyOnEntity(player, check).thenCompose(task -> task).thenAccept(done -> {
+            if (!done) throw new SkyProblem("errors.evict");
+        }).exceptionallyCompose(ex -> ignoreOffline && sessions.find(uid) == null
+                ? CompletableFuture.completedFuture(null) : CompletableFuture.failedFuture(ex));
     }
 
     CompletableFuture<Void> evictAll(UUID island) {
@@ -321,6 +319,23 @@ final class SkyPresence implements Listener {
             AetherSession s = sessions.find(id);
             Player player = s == null ? null : s.bukkitPlayer();
             if (player != null) futures.add(evict(player, island, false));
+        }
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+    }
+
+    CompletableFuture<Void> evictInArea(Island.Area area) {
+        var spatial = sky.plugin.get(PlayerSpatialService.class);
+        var futures = new ArrayList<CompletableFuture<Void>>();
+        for (AetherSession s : sessions.onlineSnapshot()) {
+            Player player = s.bukkitPlayer();
+            if (player == null) continue;
+            var snap = spatial.snapshot(s.playerId());
+            if (snap != null && (!sky.managed(snap.worldId()) || !area.contains(NumberConversions.floor(snap.x()), NumberConversions.floor(snap.z())))) continue;
+            futures.add(runEvict(player, true, () -> {
+                Location pos = player.getLocation();
+                return !sky.skyWorlds.managed(pos.getWorld()) || !area.contains(pos.getBlockX(), pos.getBlockZ())
+                        ? CompletableFuture.completedFuture(true) : sky.skyWorlds.spawn(player);
+            }));
         }
         return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
     }

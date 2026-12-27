@@ -74,7 +74,7 @@ public final class BankPlugin extends AetherPlugin {
         ctx.registerReloadable(configHandle);
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
-        registerListener(new PurgeListener());
+        registerListener(new LifecycleListener());
         lane = io(BackgroundIoExecutor.IoDomain.DATABASE);
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         sky.memberPermission("sky_bank:funds", "", false);
@@ -98,10 +98,11 @@ public final class BankPlugin extends AetherPlugin {
         });
     }
 
-    private final class PurgeListener implements Listener {
+    private final class LifecycleListener implements Listener {
         @EventHandler
         public void onChanged(SkyEvents.Changed event) {
-            if (event.kind() != SkyEvents.Changed.Kind.PURGE) return;
+            var kind = event.kind();
+            if (kind != SkyEvents.Changed.Kind.PURGE && kind != SkyEvents.Changed.Kind.DELETE) return;
             BankBooks loaded = books;
             if (loaded != null) loaded.evictIslandCold(event.island().id());
         }
@@ -255,7 +256,8 @@ public final class BankPlugin extends AetherPlugin {
                     if (active != requireBank()) throw new SkyProblem("errors.stale");
                     var receipt = switch (op) {
                         case DEPOSIT, WITHDRAW -> active.transfer(island, actor, amount, op == Action.DEPOSIT);
-                        case DIVIDE, WEIGHTED -> lane.supply(() -> active.dividends(island, actor, amount, op == Action.WEIGHTED));
+                        case DIVIDE, WEIGHTED -> sky.membersAsync(island.id())
+                                .thenApplyAsync(members -> active.dividends(island, actor, members, amount, op == Action.WEIGHTED), lane);
                     };
                     return receipt.thenCompose(active::confirm).thenRun(() -> {
                         if (op == Action.DEPOSIT && amount >= configHandle.get().notifyAbove()) {

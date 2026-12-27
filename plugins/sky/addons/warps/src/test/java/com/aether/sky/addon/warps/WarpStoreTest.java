@@ -178,10 +178,107 @@ final class WarpStoreTest {
                 assertEquals(2L, persisted);
 
                 assertEquals(2L, store.sorted("PRICE").filter(w -> w.id().equals(a.id())).findFirst().orElseThrow().visits());
-            store.forget(a.id());
-            assertTrue(store.sorted("POPULAR").noneMatch(w -> w.id().equals(a.id())));
+                store.forget(a.id());
+                assertTrue(store.sorted("POPULAR").noneMatch(w -> w.id().equals(a.id())));
                 assertTrue(store.byLabel("alpha").isEmpty());
                 assertFalse(store.favorite(fan, a.id()));
+            }
+        }
+    }
+
+    @Test
+    void resetClearsOnlyTargetIslandWarpsFavoritesAndReloadIsIdempotent(@TempDir Path dir) {
+        try (var io = new BackgroundIoExecutor("warp-reset", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("reset.db"), "warps"), io)) {
+            pool.writeTransactionVoid(s -> s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)"));
+            UUID islandA = UUID.randomUUID(), islandB = UUID.randomUUID();
+            pool.writeTransactionVoid(s -> {
+                s.update("INSERT INTO sky_islands(id) VALUES(?)", p -> p.setString(1, islandA.toString()));
+                s.update("INSERT INTO sky_islands(id) VALUES(?)", p -> p.setString(1, islandB.toString()));
+            });
+            var refreshes = new AtomicInteger();
+            SkyService sky = (SkyService) Proxy.newProxyInstance(
+                    SkyService.class.getClassLoader(), new Class<?>[]{SkyService.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "cap" -> 5;
+                        case "refreshMapPois" -> {
+                            refreshes.incrementAndGet();
+                            yield null;
+                        }
+                        default -> throw new UnsupportedOperationException(method.getName());
+                    });
+            WarpStore.VisitSink noOpSink = new WarpStore.VisitSink() {
+                @Override public void enqueue(UUID id) {}
+                @Override public void close() {}
+            };
+            try (WarpStore store = new WarpStore(sky, handle(pool), Runnable::run, ignored -> noOpSink)) {
+                var aIsland = new Island(islandA, UUID.randomUUID(), "A",
+                        new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
+                var bIsland = new Island(islandB, UUID.randomUUID(), "B",
+                        new Island.Area(1, 0, 32, 3, 31, 80), "classic", 1);
+                var spot = new IslandSpot("world", 0, 64, 0, 0, 0);
+                Warp wa = new Warp(UUID.randomUUID(), islandA, spot, new Warp.Listing("ShopA", "shop", 10),
+                        new Warp.Access("", Set.of(), 0), 999_999L, 1, 0, 100L);
+                Warp wb = new Warp(UUID.randomUUID(), islandB, spot, new Warp.Listing("ShopB", "shop", 20),
+                        new Warp.Access("", Set.of(), 0), 999_999L, 1, 0, 200L);
+                store.save(aIsland, wa).join();
+                store.save(bIsland, wb).join();
+                UUID fan = UUID.randomUUID();
+                store.star(fan, wa.id()).join();
+                store.star(fan, wb.id()).join();
+
+                int beforeRefresh = refreshes.get();
+                SkyService.ResetChange change = store.reset(aIsland);
+                assertFalse(change.resetSize());
+                pool.writeTransactionVoid(change.write());
+                change.publish().run();
+
+                assertTrue(store.ofIsland(islandA).isEmpty());
+                assertTrue(store.byLabel("shopa").isEmpty());
+                assertFalse(store.favorite(fan, wa.id()));
+                assertEquals(1, store.ofIsland(islandB).size());
+                assertTrue(store.favorite(fan, wb.id()));
+                assertTrue(refreshes.get() > beforeRefresh);
+
+                // Database cascades favorites and reload clears stale memory cleanly.
+                Integer remainingA = pool.read(s -> s.queryOne("SELECT COUNT(*) FROM sky_warps WHERE island_id=?",
+                        p -> p.setString(1, islandA.toString()), r -> r.getInt(1)));
+                Integer remainingFavs = pool.read(s -> s.queryOne("SELECT COUNT(*) FROM sky_warp_favorites",
+                        SqlSession.ParamBinder.NONE, r -> r.getInt(1)));
+                assertEquals(0, remainingA);
+                assertEquals(1, remainingFavs);
+
+                pool.read(s -> {
+                    store.load(s);
+                    store.loadFavorites(s);
+                    return null;
+                });
+                assertEquals(1, store.entries.size());
+                assertEquals(Set.of(wb.id()), store.favoritesOf(fan));
+
+                var active = new java.util.concurrent.atomic.AtomicReference<>(bIsland);
+                var locked = new java.util.concurrent.atomic.AtomicBoolean(false);
+                SkyService pubSky = (SkyService) Proxy.newProxyInstance(
+                        SkyService.class.getClassLoader(), new Class<?>[]{SkyService.class},
+                        (p, m, a) -> switch (m.getName()) {
+                            case "island" -> active.get();
+                            case "locked" -> locked.get();
+                            default -> throw new UnsupportedOperationException(m.getName());
+                        });
+                assertTrue(wb.isPubliclyOpen(pubSky, 1000L));
+                locked.set(true);
+                assertFalse(wb.isPubliclyOpen(pubSky, 1000L));
+                locked.set(false);
+                active.set(null);
+                assertFalse(wb.isPubliclyOpen(pubSky, 1000L));
+                active.set(bIsland);
+                var pwWarp = new Warp(wb.id(), wb.island(), spot, wb.listing(),
+                        new Warp.Access("hash", Set.of(), 0), 0, 1, 0, 100L);
+                assertFalse(pwWarp.isPubliclyOpen(pubSky, 1000L));
+                var tempLocked = new Warp(wb.id(), wb.island(), spot, wb.listing(),
+                        new Warp.Access("", Set.of(), 2000L), 0, 1, 0, 100L);
+                assertFalse(tempLocked.isPubliclyOpen(pubSky, 1000L));
+                assertTrue(tempLocked.isPubliclyOpen(pubSky, 2000L));
             }
         }
     }

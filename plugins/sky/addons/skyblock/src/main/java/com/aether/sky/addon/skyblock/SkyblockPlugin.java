@@ -281,7 +281,8 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         public void welcome(SkyEvents.Changed event) {
             var island = event.island();
             var kind = event.kind();
-            if (kind == SkyEvents.Changed.Kind.DELETE || kind == SkyEvents.Changed.Kind.PURGE) {
+            if (kind == SkyEvents.Changed.Kind.DELETE || kind == SkyEvents.Changed.Kind.PURGE
+                    || kind == SkyEvents.Changed.Kind.RESTORE || kind == SkyEvents.Changed.Kind.TRANSFER) {
                 closeWelcomes(island.id());
                 return;
             }

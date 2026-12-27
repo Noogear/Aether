@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -68,9 +69,16 @@ final class SkyRuntime implements SkyService {
     final SkyBootstrap bootstrap;
     final SkyLabels labels;
     final SkyAccess access;
+    private static final class ReadyEntry {
+        final Runnable action;
+        final AtomicLong deliveredGen = new AtomicLong(-1L);
+        ReadyEntry(Runnable action) { this.action = action; }
+    }
+
     private final AetherRegistry<Supplier<List<MapPoi>>> mapPoiSources = AetherRegistry.create("sky_map_pois");
     private final AtomicReference<@Nullable GameModeProfile> active = new AtomicReference<>();
-    private final Set<Runnable> readyCallbacks = ConcurrentHashMap.newKeySet();
+    private final Set<ReadyEntry> readyCallbacks = ConcurrentHashMap.newKeySet();
+    private final AtomicLong readyGen = new AtomicLong();
     record Storage(SkySchema tables, SkyArchive archive, SkyPlayers players, IslandSlotCleaner cleaner) {}
     volatile @Nullable Storage storage;
     volatile boolean installed;
@@ -107,13 +115,17 @@ final class SkyRuntime implements SkyService {
         bootstrap.install(scope);
     }
 
-    void setReady(boolean value) { ready = value; }
+    void setReady(boolean value) {
+        if (value) readyGen.incrementAndGet();
+        ready = value;
+    }
     Storage storage() { return Objects.requireNonNull(storage, "Storage not initialized"); }
     DatabasePool db() { return storage().tables.db; }
     private @Nullable SkyPlayers players() { return storage == null ? null : storage.players; }
 
     void fireReadyCallbacks() {
-        for (Runnable callback : readyCallbacks) deliverReady(callback);
+        long gen = readyGen.get();
+        for (ReadyEntry callback : readyCallbacks) deliverReady(callback, gen);
     }
 
 
@@ -133,10 +145,13 @@ final class SkyRuntime implements SkyService {
     @Override
     public Registration onReady(Runnable action) {
         Objects.requireNonNull(action);
-        Runnable callback = action::run;
+        ReadyEntry callback = new ReadyEntry(action);
         readyCallbacks.add(callback);
         try {
-            if (ready) plugin.scheduler().runGlobal(() -> deliverReady(callback));
+            if (ready) {
+                long gen = readyGen.get();
+                plugin.scheduler().runGlobal(() -> deliverReady(callback, gen));
+            }
             return () -> readyCallbacks.remove(callback);
         } catch (RuntimeException | Error failure) {
             readyCallbacks.remove(callback);
@@ -144,10 +159,11 @@ final class SkyRuntime implements SkyService {
         }
     }
 
-    private void deliverReady(Runnable callback) {
-        if (!ready || !readyCallbacks.remove(callback)) return;
+    private void deliverReady(ReadyEntry callback, long gen) {
+        if (!ready || gen == 0L || !readyCallbacks.contains(callback)) return;
+        if (callback.deliveredGen.getAndUpdate(prev -> Math.max(prev, gen)) >= gen) return;
         try {
-            callback.run();
+            callback.action.run();
         } catch (RuntimeException failure) {
             log(failure);
         }
@@ -363,6 +379,9 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor) {
+        if (kind == SkyEvents.Changed.Kind.DELETE || kind == SkyEvents.Changed.Kind.PURGE) {
+            team.clearInvitationsForIsland(island.id());
+        }
         if (SkyEvents.Changed.getHandlerList().getRegisteredListeners().length == 0) {
             publishChange(island.id());
             return;

@@ -1,8 +1,10 @@
 package com.aether.sky.addon.warps;
 
 import com.aether.engine.ui.view.core.QueryFilterState;
+import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.api.SkyService;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
@@ -54,6 +56,12 @@ record Warp(UUID id, UUID island, IslandSpot spot, Listing listing, Access acces
         String encode() { return allowed.stream().map(UUID::toString).sorted().collect(Collectors.joining(",")); }
         boolean open(UUID player, long now) { return now >= lockedUntil && (allowed.isEmpty() || allowed.contains(player)); }
         boolean hasPassword() { return !hash.isEmpty(); }
+    }
+
+    boolean isPubliclyOpen(SkyService sky, long now) {
+        Island target = sky.island(island);
+        return target != null && !sky.locked(target.id(), spot.world())
+                && !access.hasPassword() && access.allowed().isEmpty() && access.lockedUntil() <= now;
     }
 
     void checkRevision(@Nullable String expected) {

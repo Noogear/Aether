@@ -32,6 +32,21 @@ final class SkyPresenceState {
     final Refresh refresh = new Refresh();
     final AtomicBoolean loadingPos = new AtomicBoolean();
 
+    void apply(SkyRuntime sky, BorderService borders, HudArbitrator hud, Player target, IslandData data, boolean mayFly) {
+        var prefs = sky.storage().players().current(target).prefs();
+        applyBorder(borders, target, data, prefs.border());
+        if (prefs.flight() && mayFly) {
+            if (!target.getAllowFlight()) {
+                flight = true;
+                target.setAllowFlight(true);
+                if (isAirborne(target)) target.setFlying(true);
+            }
+        } else {
+            stopFlight(sky, hud, target);
+        }
+        if (sky.config.weather()) applyClimate(target, data);
+    }
+
     void applyBorder(BorderService borders, Player target, IslandData data, String border) {
         var area = data.area;
         if ("off".equals(border)) {

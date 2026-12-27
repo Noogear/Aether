@@ -13,8 +13,6 @@ import com.aether.sky.api.SkyService;
 import com.aether.sky.api.storage.IslandSpotColumns;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.Listener;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -31,7 +29,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
-final class WarpStore implements Listener, AutoCloseable {
+final class WarpStore implements AutoCloseable {
     private static final int DIRTY_RECENT = 1;
     private static final int DIRTY_POPULAR = 2;
     private static final int DIRTY_PRICE = 4;
@@ -72,10 +70,13 @@ final class WarpStore implements Listener, AutoCloseable {
             WriteBehindBatcher<UUID> batcher = new WriteBehindBatcher<>(
                     plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), 128, 16, flusher,
                     ex -> plugin.getSLF4JLogger().error("Warp visit flush failed", ex));
-            plugin.scheduler().runAsyncRepeating(5000, 5000, batcher::flushIfPending);
+            var flushTask = plugin.scheduler().runAsyncRepeating(5000, 5000, batcher::flushIfPending);
             return new VisitSink() {
                 @Override public void enqueue(UUID id) { batcher.enqueue(id); }
-                @Override public void close() { batcher.close(); }
+                @Override public void close() {
+                    flushTask.close();
+                    batcher.close();
+                }
             };
         });
     }
@@ -134,6 +135,9 @@ final class WarpStore implements Listener, AutoCloseable {
     }
 
     void load(SqlSession s) {
+        entries.clear();
+        byIsland.clear();
+        byLowerLabel.clear();
         s.forEachRow("SELECT " + FIELDS + " FROM " + table, SqlSession.ParamBinder.NONE, row -> {
             var id = UUID.fromString(row.getString(1));
             var islandId = UUID.fromString(row.getString(2));
@@ -149,6 +153,8 @@ final class WarpStore implements Listener, AutoCloseable {
     }
 
     void loadFavorites(SqlSession s) {
+        starred.clear();
+        fansByWarp.clear();
         s.forEachRow("SELECT player_id,warp_id FROM " + stars, SqlSession.ParamBinder.NONE, row -> {
             UUID player = UUID.fromString(row.getString(1));
             UUID warpId = UUID.fromString(row.getString(2));
@@ -318,15 +324,24 @@ final class WarpStore implements Listener, AutoCloseable {
         }
     }
 
-    @EventHandler
-    public void purge(SkyEvents.Changed event) {
-        if (event.kind() != SkyEvents.Changed.Kind.PURGE) return;
-        Set<UUID> ids = byIsland.remove(event.island().id());
+    SkyService.ResetChange reset(Island island) {
+        UUID id = island.id();
+        return new SkyService.ResetChange(
+                s -> s.update("DELETE FROM " + table + " WHERE island_id=?", p -> p.setString(1, id.toString())),
+                () -> forgetIsland(id), false);
+    }
+
+    void forgetIsland(UUID islandId) {
+        Set<UUID> ids = byIsland.remove(islandId);
         if (ids != null) {
-            ids.forEach(this::forget);
+            for (UUID id : List.copyOf(ids)) forget(id);
             scheduleSort(DIRTY_ALL);
             sky.refreshMapPois();
         }
+    }
+
+    void onChanged(SkyEvents.Changed event) {
+        if (event.kind() == SkyEvents.Changed.Kind.PURGE) forgetIsland(event.island().id());
     }
 
     @Override public void close() {

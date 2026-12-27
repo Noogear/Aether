@@ -19,7 +19,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListSet;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.aether.sky.domain.TriStateBitSet.EMPTY;
 import static com.aether.sky.domain.TriStateBitSet.NO_PARENT;
@@ -28,7 +27,6 @@ import static com.aether.sky.domain.TriStateBitSet.NO_PARENT;
 final class PermissionRegistryStore {
     private static final Logger LOG = LoggerFactory.getLogger(PermissionRegistryStore.class);
 
-    private final AtomicBoolean templatesLoaded = new AtomicBoolean();
     private final Map<String, TriStateBitSet> templates = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> names = new ConcurrentHashMap<>();
 
@@ -109,11 +107,11 @@ final class PermissionRegistryStore {
         return table;
     }
 
-    void loadTemplatesOnce(SkySchema t, SqlSession s) {
-        if (templatesLoaded.compareAndSet(false, true)) {
-            s.forEachRow("SELECT id,entries_bits FROM " + t.templates, SqlSession.ParamBinder.NONE,
-                    r -> templateChanged(r.getString(1), TriStateBitSet.decode(Objects.requireNonNull(r.getBytes(2)))));
-        }
+    void reloadTemplates(SkySchema t, SqlSession s) {
+        templates.clear();
+        names.clear();
+        s.forEachRow("SELECT id,entries_bits FROM " + t.templates, SqlSession.ParamBinder.NONE,
+                r -> templateChanged(r.getString(1), TriStateBitSet.decode(Objects.requireNonNull(r.getBytes(2)))));
     }
 
     boolean hasTemplate(String id) { return templates.containsKey(id); }

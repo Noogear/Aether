@@ -112,7 +112,7 @@ final class IslandPermissions {
         }
         LiveState candidate = preparePolicy(files, t, s);
         PermissionRegistryStore.persistIds(t, s, candidate);
-        registry.loadTemplatesOnce(t, s);
+        registry.reloadTemplates(t, s);
         commitState(candidate);
     }
 

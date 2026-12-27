@@ -1,12 +1,15 @@
 package com.aether.sky.app;
 
+import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.text.TextParams;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.economy.CurrencyId;
 import com.aether.sky.api.Island;
+import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.SkyCommandRegistry;
 import com.aether.sky.api.SkyProblem;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -223,8 +226,26 @@ final class SkyCommands implements SkyCommandRegistry {
 
     private void delete(Player p, String arg) {
         Island island = island(p);
-        confirm(p, sky.text(p, "delete"), sky.message("menus.delete-info"),
-                () -> done(p, sky.lifecycle.delete(island.id(), p.getUniqueId())));
+        UUID actor = p.getUniqueId();
+        if (!island.owner().equals(actor)) throw new SkyProblem("errors.owner");
+        var bank = AetherServiceHub.find(IslandBankService.class);
+        if (bank == null) {
+            confirmDelete(p, island, 0L, null);
+            return;
+        }
+        sky.menus.nav.openAfter(p, sky.plugin.scheduler(), bank.balanceAsync(island.id()), balance -> {
+            Island latest = sky.member(actor);
+            if (latest != null && latest.sameIsland(island) && latest.owner().equals(actor)) {
+                confirmDelete(p, latest, balance, bank.currency());
+            }
+        }).exceptionally(ex -> failure(p, ex));
+    }
+
+    private void confirmDelete(Player p, Island island, long balance, @Nullable CurrencyId bankCurrency) {
+        Component info = balance > 0L
+                ? sky.message("menus.delete-info-bank", sky.formatMoney(balance, bankCurrency))
+                : sky.message("menus.delete-info");
+        confirm(p, sky.text(p, "delete"), info, () -> done(p, sky.lifecycle.delete(island.id(), p.getUniqueId())));
     }
 
     private void home(Player p, String name) {

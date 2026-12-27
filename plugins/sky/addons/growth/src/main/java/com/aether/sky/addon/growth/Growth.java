@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandModifierService.Provider {
@@ -42,15 +43,24 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     private final Map<String, IslandTiers> levelsByIdStr = new ConcurrentHashMap<>();
     private final Supplier<UpgradeNode.Config> configSupplier;
     private final SkyService sky;
-    private final KeyedCoalescer<String> coalescer;
+    private final Consumer<Runnable> rebuildScheduler;
     private final String table;
     private volatile List<Rank> ranks = List.of();
     private volatile Map<UUID, Rank> index = Map.of();
 
     Growth(SkyService sky, SharedDatabaseRegistry.Handle db, Supplier<UpgradeNode.Config> configSupplier, AetherScheduler scheduler) {
+        this(sky, db, configSupplier, coalescing(scheduler));
+    }
+
+    private static Consumer<Runnable> coalescing(AetherScheduler scheduler) {
+        KeyedCoalescer<String> coalescer = scheduler.asyncCoalescer(1500L, KeyedCoalescer.Mode.COALESCE_LEADING);
+        return task -> coalescer.submit("ranks", task);
+    }
+
+    Growth(SkyService sky, SharedDatabaseRegistry.Handle db, Supplier<UpgradeNode.Config> configSupplier, Consumer<Runnable> rebuildScheduler) {
         this.sky = sky;
         this.configSupplier = configSupplier;
-        this.coalescer = scheduler.asyncCoalescer(1500L, KeyedCoalescer.Mode.COALESCE_LEADING);
+        this.rebuildScheduler = rebuildScheduler;
         table = db.table("sky_island_upgrades");
         db.pool().migrate("sky_growth", List.of(new SchemaMigration(1, "Upgrade progress", List.of(
                 "CREATE TABLE " + table + " (island_id VARCHAR(36) NOT NULL,node_id VARCHAR(64) NOT NULL,tier INT NOT NULL,"
@@ -61,6 +71,8 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     AetherRegistry<UpgradeNode> tree() { return configSupplier.get().nodes(); }
 
     void load(SqlSession s) {
+        levels.clear();
+        levelsByIdStr.clear();
         UpgradeNode.Config cfg = configSupplier.get();
         s.forEachRow("SELECT island_id,node_id,tier FROM " + table, SqlSession.ParamBinder.NONE, row -> {
             UUID id = UUID.fromString(row.getString(1));
@@ -71,7 +83,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     }
 
     void scheduleRebuild() {
-        coalescer.submit("ranks", this::rebuild);
+        rebuildScheduler.accept(this::rebuild);
     }
 
     int level(UUID id, String key) {

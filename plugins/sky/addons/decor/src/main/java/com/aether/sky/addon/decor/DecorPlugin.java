@@ -74,12 +74,12 @@ public final class DecorPlugin extends AetherPlugin {
                 .afterCommit(ignored -> sceneManager.rerenderSpawned())
                 .build();
         ctx.registerReloadable(configHandle);
-        sceneManager = new DecorScenes(this, sky, elements, configHandle::get, get(SessionRegistry.class));
+        var spatial = get(PlayerSpatialService.class);
+        sceneManager = new DecorScenes(this, sky, elements, configHandle::get, get(SessionRegistry.class), spatial);
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
         sceneManager.installSessions(scope);
         registerListener(sceneManager);
-        var spatial = get(PlayerSpatialService.class);
         scope.own(spatial.onPositionChanged(sceneManager::onPositionChanged));
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", handle -> attachDatabase(ctx, handle)));
         scope.own(sky.commands().player("decor", this::command));
@@ -110,6 +110,7 @@ public final class DecorPlugin extends AetherPlugin {
     }
 
     private void load(SqlSession s, String tbl) {
+        sceneManager.resetAll();
         s.forEachRow("SELECT id,island_id," + IslandSpotColumns.COLUMNS + ",action_type,label,skin,target FROM " + tbl,
                 SqlSession.ParamBinder.NONE, row -> {
                     String label = row.getString(10);
@@ -310,7 +311,7 @@ public final class DecorPlugin extends AetherPlugin {
         if (event.kind() != VirtualInteraction.Kind.INTERACT || !pos.getWorld().equals(p.getWorld())) return;
         double dx = pos.getX() - p.getX(), dy = pos.getY() - p.getY(), dz = pos.getZ() - p.getZ();
         var grp = elements.get(e.island);
-        if (dx * dx + dy * dy + dz * dz > 36 || grp == null || grp.get(e.id) != e) return;
+        if (dx * dx + dy * dy + dz * dz > 36 || grp == null || grp.get(e.id) != e || sky.island(e.island) == null) return;
         if (p.isSneaking() && sky.allowed(e.island, pos.getWorld(), p.getUniqueId(), MANAGE)) {
             editor(p, e, e.action != Action.TEXT);
             return;

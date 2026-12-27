@@ -56,6 +56,13 @@ import java.util.regex.Pattern;
 /** Applies aligned biome changes safely without fabricating empty void chunks. */
 public final class BiomesPlugin extends AetherPlugin {
     private static final String CHANGE = "sky_biomes:change";
+    private static final Set<SkyEvents.Changed.Kind> CLEAR_WAND_KINDS = Set.of(
+            SkyEvents.Changed.Kind.DELETE, SkyEvents.Changed.Kind.PURGE,
+            SkyEvents.Changed.Kind.RESET, SkyEvents.Changed.Kind.RESTORE
+    );
+    private static final Set<SkyEvents.Changed.Kind> RECHECK_WAND_KINDS = Set.of(
+            SkyEvents.Changed.Kind.TEAM, SkyEvents.Changed.Kind.SETTINGS
+    );
     private static final Pattern SPACE_SPLIT = Pattern.compile(" +");
     private static final WorldEditEngine.BiomeFillOptions SAFE_FILL = new WorldEditEngine.BiomeFillOptions(false, true, 8);
     private static final List<String> CATEGORIES = List.of("all", "forest", "desert", "snow", "ocean", "nether", "end");
@@ -106,8 +113,8 @@ public final class BiomesPlugin extends AetherPlugin {
                         Map.copyOf(perms), Map.copyOf(filters));
             });
 
-    private record Selection(UUID worldId, BiomeArea area) {}
-    private record StartPos(UUID worldId, int x, int z) {}
+    private record Selection(UUID islandId, UUID worldId, String worldKey, BiomeArea area) {}
+    private record StartPos(UUID islandId, UUID worldId, String worldKey, int x, int z) {}
     private record BiomeMeta(NamespacedKey key, String keyStr, String value, Material icon) {}
 
     private static final class BiomeWandState {
@@ -144,6 +151,7 @@ public final class BiomesPlugin extends AetherPlugin {
         wandKey = sessions.keys().register("aethersky_biomes:wand_state",
                 ignored -> new BiomeWandState(), state -> state.overlay.close(), true, ctx.scope());
         registerListener(new WandListener());
+        registerListener(new LifecycleListener());
     }
 
     private boolean matches(NamespacedKey key, World.Environment env) {
@@ -273,17 +281,17 @@ public final class BiomesPlugin extends AetherPlugin {
             throw new SkyProblem("errors.unlock");
         }
         if (parts.length == 1) {
-            openBiomeDialog(p, world, key, x, z);
+            openBiomeDialog(p, island, world, key, x, z);
             return;
         }
         confirmBiomeApply(p, island, world, key, parts, x, z, registry.getOrThrow(key));
     }
 
-    private void openBiomeDialog(Player p, World world, NamespacedKey key, int x, int z) {
+    private void openBiomeDialog(Player p, Island island, World world, NamespacedKey key, int x, int z) {
         AetherSession session = sessions.find(p.getUniqueId());
         BiomeWandState state = session == null ? null : session.get(wandKey);
         Selection sel = state == null ? null : state.selection;
-        boolean same = sel != null && sel.worldId.equals(world.getUID());
+        boolean same = sel != null && sel.islandId.equals(island.id()) && sel.worldId.equals(world.getUID());
         sky.views().open(p, "biome", Map.of("biome", key.toString(),
                 "x", String.valueOf(same ? sel.area.x() : x),
                 "z", String.valueOf(same ? sel.area.z() : z),
@@ -315,18 +323,19 @@ public final class BiomesPlugin extends AetherPlugin {
             var block = e.getClickedBlock();
             World world = block.getWorld();
             int bx = block.getX(), bz = block.getZ();
-            if (!canEditWandAt(p, world, bx, bz)) return;
+            Island island = editableIslandAt(p, world, bx, bz);
+            if (island == null) return;
             e.setCancelled(true);
             AetherSession session = sessions.find(p.getUniqueId());
             if (session == null) return;
             BiomeWandState state = session.getOrCreate(wandKey);
             if (e.getAction().isLeftClick()) {
-                state.start = new StartPos(world.getUID(), bx, bz);
+                state.start = new StartPos(island.id(), world.getUID(), world.getName(), bx, bz);
                 state.selection = null;
                 p.sendMessage(sky.message("start"));
                 return;
             }
-            finishWandSelection(p, session.playerId(), state, world, bx, bz);
+            finishWandSelection(p, session.playerId(), state, island.id(), world, bx, bz);
         }
 
         private static boolean isWandClick(PlayerInteractEvent e) {
@@ -336,22 +345,62 @@ public final class BiomesPlugin extends AetherPlugin {
                     && ItemCustomData.readBoolean(e.getItem(), "sky_biome_wand", false);
         }
 
-        private boolean canEditWandAt(Player p, World world, int bx, int bz) {
+        private @Nullable Island editableIslandAt(Player p, World world, int bx, int bz) {
             Island island = sky.at(world.getUID(), bx, bz);
-            return island != null && sky.allowed(island.id(), world, p.getUniqueId(), CHANGE);
+            return island != null && sky.allowed(island.id(), world, p.getUniqueId(), CHANGE) ? island : null;
         }
 
-        private void finishWandSelection(Player p, UUID uid, BiomeWandState state, World world, int bx, int bz) {
+        private void finishWandSelection(
+                Player p, UUID uid, BiomeWandState state, UUID islandId, World world, int bx, int bz
+        ) {
             StartPos start = state.start;
-            if (start == null || !start.worldId().equals(world.getUID())) return;
+            if (start == null || !start.islandId().equals(islandId) || !start.worldId().equals(world.getUID())) {
+                state.start = new StartPos(islandId, world.getUID(), world.getName(), bx, bz);
+                state.selection = null;
+                state.overlay.clear();
+                p.sendMessage(sky.message("start"));
+                return;
+            }
             BiomeArea area = new BiomeArea(
                     Math.min(start.x(), bx) & ~3, Math.min(start.z(), bz) & ~3,
                     Math.max(start.x(), bx) | 3, Math.max(start.z(), bz) | 3
             );
-            state.selection = new Selection(world.getUID(), area);
+            state.selection = new Selection(islandId, world.getUID(), world.getName(), area);
             int y = NumberConversions.floor(p.getY());
             var box = new RegionBox(area.x(), y - 1, area.z(), area.endX(), y + 4, area.endZ());
             get(SceneOverlayKit.class).selection(state.overlay, uid, world, box, 200);
         }
+    }
+
+    private final class LifecycleListener implements Listener {
+        @EventHandler
+        public void onChanged(SkyEvents.Changed event) {
+            var kind = event.kind();
+            boolean clearAll = CLEAR_WAND_KINDS.contains(kind);
+            if (!clearAll && !RECHECK_WAND_KINDS.contains(kind)) return;
+            UUID islandId = event.island().id();
+            for (AetherSession session : sessions.onlineSnapshot()) {
+                clearWandIfNeeded(session, islandId, clearAll);
+            }
+        }
+    }
+
+    private void clearWandIfNeeded(AetherSession session, UUID islandId, boolean clearAll) {
+        BiomeWandState state = session.get(wandKey);
+        if (state == null) return;
+        String worldKey = referencedWorld(state, islandId);
+        if (worldKey == null) return;
+        if (clearAll || !sky.allowed(islandId, worldKey, session.playerId(), CHANGE)) {
+            state.start = null;
+            state.selection = null;
+            state.overlay.clear();
+        }
+    }
+
+    private static @Nullable String referencedWorld(BiomeWandState state, UUID islandId) {
+        Selection sel = state.selection;
+        if (sel != null && islandId.equals(sel.islandId())) return sel.worldKey();
+        StartPos st = state.start;
+        return st != null && islandId.equals(st.islandId()) ? st.worldKey() : null;
     }
 }

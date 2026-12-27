@@ -70,7 +70,7 @@ public final class WarpsPlugin extends AetherPlugin {
         ctx.registerReloadable(configHandle);
         var scope = ctx.scope();
         scope.own(sky.registerReloadable(configHandle));
-        registerListener(new PurgeListener());
+        registerListener(new LifecycleListener());
         registerListener(new WarpSigns(sky, () -> store, get(SignBinding.class), new NamespacedKey(this, "warp")));
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         scope.own(sky.commands().player("warp", this::command, this::suggestWarps));
@@ -96,14 +96,15 @@ public final class WarpsPlugin extends AetherPlugin {
                 payouts.checkInterrupted(session);
             }));
             scope.own(db.registerTable("sky_warp_favorites", List.of("sky_warps"), created::loadFavorites));
+            scope.own(sky.onReset("sky_warps", created::reset));
         });
     }
 
-    private final class PurgeListener implements Listener {
+    private final class LifecycleListener implements Listener {
         @EventHandler
         public void onChanged(SkyEvents.Changed event) {
             WarpStore s = store;
-            if (s != null) s.purge(event);
+            if (s != null) s.onChanged(event);
         }
     }
 
@@ -123,11 +124,10 @@ public final class WarpsPlugin extends AetherPlugin {
         WarpStore s = store;
         if (s == null) return List.of();
         String defaultName = sky.text(null, "addons.category");
+        long now = System.currentTimeMillis();
         List<SkyService.MapPoi> out = new ArrayList<>();
         for (Warp w : s.entries.values()) {
-            Island island = sky.island(w.island());
-            if (island == null || sky.locked(island.id(), w.spot().world())
-                    || w.access().hasPassword() || !w.access().allowed().isEmpty()) continue;
+            if (!w.isPubliclyOpen(sky, now)) continue;
             var sp = w.spot();
             out.add(new SkyService.MapPoi(w.id().toString(), sp.world(), sp.x(), sp.y(), sp.z(),
                     w.listing().label(), w.listing().category(defaultName)));
