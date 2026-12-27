@@ -143,7 +143,7 @@ public final class SkyRuntime implements SkyService {
         coopExpiry = new CoopExpiry(plugin, this, feedback, () -> repo);
         bootstrap = new SkyBootstrap(this);
         access = new IslandAuthorization(this);
-        gate = new IslandProtection(plugin, this, worldDirectory, flags, () -> repo, labels, presence::bypass);
+        gate = new IslandProtection(plugin, this, worldDirectory, flags, () -> repo, labels, presence::bypass, context.scope());
         context.registerReloadable(policies);
         ui = presentation.apply(this);
     }

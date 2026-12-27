@@ -1,7 +1,8 @@
 package com.aether.sky.app.runtime;
 
 import com.aether.engine.runtime.KeyedCoalescer;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.Cooldown;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.app.island.IslandData;
@@ -18,17 +19,17 @@ import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 
-import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 final class IslandTravelListener implements Listener {
     private final SkyRuntime sky;
-    private final CooldownStore cooldowns;
+    private final Cooldown portalCooldown;
     private final KeyedCoalescer.SingleFlight<UUID> portaling = new KeyedCoalescer.SingleFlight<>();
 
     IslandTravelListener(SkyRuntime sky) {
         this.sky = sky;
-        cooldowns = sky.plugin.get(CooldownStore.class);
+        portalCooldown = sky.plugin.get(CooldownStore.class).timer("sky:portal");
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -48,15 +49,15 @@ final class IslandTravelListener implements Listener {
         if (world == null) return;
         e.setCancelled(true);
         Player player = e.getPlayer();
-        if (!cooldowns.tryAcquire(player.getUniqueId(), "sky.portal", Duration.ofSeconds(2))) return;
-        if (portaling.busy(player.getUniqueId())) return;
+        UUID id = player.getUniqueId();
+        if (portaling.busy(id)) return;
         var entry = sky.gate.active(from.getBlockX(), from.getBlockZ());
-        if (entry == null) return;
+        if (entry == null || !portalCooldown.tryAcquire(id, TimeUnit.SECONDS.toNanos(2))) return;
         var dim = world.dim();
         World.Environment destination = dim.environment() == World.Environment.NORMAL
                 ? (e.getCause() == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL ? World.Environment.NETHER : World.Environment.THE_END)
                 : World.Environment.NORMAL;
-        portaling.run(player.getUniqueId(), () -> sky.travel.dimension(player, entry.island(), destination))
+        portaling.run(id, () -> sky.travel.dimension(player, entry.island(), destination))
                 .whenComplete((ok, failure) -> {
                     if (failure != null) sky.feedback.failure(player, failure);
                     else if (Boolean.TRUE.equals(ok)) player.sendMessage(sky.feedback.link(sky.message("back"), "go", ""));

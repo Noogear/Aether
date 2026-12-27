@@ -16,7 +16,7 @@ import com.aether.engine.ui.view.container.ContainerTemplate;
 import com.aether.engine.ui.view.core.ViewCatalog;
 import com.aether.engine.ui.view.core.ViewTemplate;
 import com.aether.engine.ui.view.dialog.DialogTemplate;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.SessionCooldown;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
@@ -212,10 +212,9 @@ final class AetherPetsPhase4Test {
         assertEquals(EntityType.ALLAY, allay.type());
         assertNull(PetCommandSupport.parseEntitySpec("not_an_entity"));
 
-        CooldownStore cooldowns = new CooldownStore(64);
-        UUID actor = UUID.randomUUID();
-        assertTrue(cooldowns.tryAcquire(actor, "aetherpets:interact_debounce", Duration.ofMillis(200L)));
-        assertFalse(cooldowns.tryAcquire(actor, "aetherpets:interact_debounce", Duration.ofMillis(200L)));
+        var debounce = new SessionCooldown();
+        assertTrue(debounce.tryAcquire(Duration.ofMillis(200).toNanos()));
+        assertFalse(debounce.tryAcquire(Duration.ofMillis(200).toNanos()));
     }
 
     private static String readResource(String path) throws Exception {

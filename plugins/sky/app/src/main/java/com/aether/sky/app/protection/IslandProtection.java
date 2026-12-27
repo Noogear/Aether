@@ -4,8 +4,10 @@ import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.item.BlockRegistry;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.session.SessionKey;
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.SessionCooldown;
 import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
@@ -31,8 +33,8 @@ import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Tameable;
 import org.jspecify.annotations.Nullable;
 
-import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -48,13 +50,14 @@ public final class IslandProtection {
     final Predicate<Player> bypass;
     private final Supplier<IslandRepository> repository;
     private final SkyLabels labels;
-    private final CooldownStore cooldowns;
+    private final SessionRegistry sessions;
+    private final SessionKey<SessionCooldown> denial;
     private final HudArbitrator hud;
     final BlockRegistry blocks;
     final ItemRegistry items;
 
     public IslandProtection(AetherPlugin plugin, SkyService sky, WorldDirectory worlds, IslandPermissions flags,
-                   Supplier<IslandRepository> repository, SkyLabels labels, Predicate<Player> bypass) {
+                   Supplier<IslandRepository> repository, SkyLabels labels, Predicate<Player> bypass, ResourceScope scope) {
         this.plugin = plugin;
         this.sky = sky;
         this.worlds = worlds;
@@ -62,7 +65,8 @@ public final class IslandProtection {
         this.repository = repository;
         this.labels = labels;
         this.bypass = bypass;
-        cooldowns = plugin.get(CooldownStore.class);
+        sessions = plugin.get(SessionRegistry.class);
+        denial = sessions.keys().register("sky:deny", _ -> new SessionCooldown(), null, false, scope);
         hud = plugin.get(HudArbitrator.class);
         blocks = plugin.get(BlockRegistry.class);
         items = plugin.get(ItemRegistry.class);
@@ -134,8 +138,9 @@ public final class IslandProtection {
     }
 
     boolean deny(Player player, @Nullable Entry entry, @Nullable Flag flag) {
-        UUID id = player.getUniqueId();
-        if (cooldowns.tryAcquire(id, "sky.deny", Duration.ofMillis(900))) {
+        var session = sessions.findOnline(player);
+        if (session != null && session.getOrCreate(denial).tryAcquire(TimeUnit.MILLISECONDS.toNanos(900))) {
+            UUID id = session.playerId();
             hud.setActionBar(id, DENY_HUD, 60, denial(id, player, entry, flag), 1500L);
         }
         return false;

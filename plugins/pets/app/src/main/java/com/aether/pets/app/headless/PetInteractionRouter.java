@@ -1,6 +1,7 @@
 package com.aether.pets.app.headless;
 
 import com.aether.engine.protocol.VirtualInteraction;
+import com.aether.gameplay.cooldown.Cooldown;
 import com.aether.pets.api.PetEvents;
 import com.aether.pets.api.PetInteractionHandler;
 import com.aether.pets.app.action.ActionTriggers;
@@ -13,10 +14,10 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Dispatches virtual pet clicks through debounce, {@link PetEvents.Interact}, custom SPI handlers,
@@ -24,7 +25,11 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public final class PetInteractionRouter {
 
-    private static final String DEBOUNCE_KEY = "aetherpets:interact_debounce";
+    private final Cooldown feedTimer;
+    private final Cooldown petting;
+    private final Cooldown nonOwner;
+    private final Cooldown leftClick;
+    private final Cooldown shiftLeftClick;
 
     private final PetManagerImpl manager;
     private final PetEquipmentActions equipActions;
@@ -34,6 +39,12 @@ public final class PetInteractionRouter {
             PetManagerImpl manager, PetEquipmentActions equipActions, PetMenuCoordinator menus
     ) {
         this.manager = manager;
+        var timers = manager.cooldowns();
+        feedTimer = timers.timer("aetherpets:feed");
+        petting = timers.timer("aetherpets:click/petting");
+        nonOwner = timers.timer("aetherpets:click/non_owner");
+        leftClick = timers.timer("aetherpets:click/left_click");
+        shiftLeftClick = timers.timer("aetherpets:click/shift_left_click");
         this.equipActions = equipActions;
         this.menus = menus;
         manager.registerInteraction(new Builtin("pets:click", -100, this::routeClick));
@@ -46,7 +57,7 @@ public final class PetInteractionRouter {
         manager.registerInteraction(new Builtin("pets:feed", -400, c -> c.isOwner() && right(c)
                 && tryHandleFeed(c.actor(), (ActivePetImpl) c.pet(), triggers().feed())));
         manager.registerInteraction(new Builtin("pets:petting", -500, c -> c.isOwner() && right(c)
-                && triggerClickRule(c.actor(), (ActivePetImpl) c.pet(), "petting", triggers().petting())));
+                && triggerClickRule(c.actor(), (ActivePetImpl) c.pet(), petting, triggers().petting())));
     }
 
     /** Builds a direct, main-hand-only actor route once per interactable pet. */
@@ -64,7 +75,7 @@ public final class PetInteractionRouter {
         var interCfg = manager.configHandle().get().visual().interaction();
         if (!accepts(actor, pet, event, interCfg.hitbox().mode())) return false;
         if (interCfg.debounceMs() > 0L
-                && !manager.cooldowns().tryAcquire(actor.getUniqueId(), DEBOUNCE_KEY, Duration.ofMillis(interCfg.debounceMs()))) {
+                && !manager.beginInteraction(actor, TimeUnit.MILLISECONDS.toNanos(interCfg.debounceMs()))) {
             return false;
         }
         PetInteractionHandler.Type type = classifyClick(event);
@@ -104,10 +115,10 @@ public final class PetInteractionRouter {
 
     private boolean routeClick(PetInteractionHandler.Context c) {
         var pet = (ActivePetImpl) c.pet();
-        if (!c.isOwner()) return triggerClickRule(c.actor(), pet, "non_owner", triggers().nonOwner());
+        if (!c.isOwner()) return triggerClickRule(c.actor(), pet, nonOwner, triggers().nonOwner());
         return switch (c.type()) {
-            case LEFT_CLICK -> triggerClickRule(c.actor(), pet, "left_click", triggers().leftClick());
-            case SNEAK_LEFT_CLICK -> triggerClickRule(c.actor(), pet, "shift_left_click", triggers().shiftLeftClick());
+            case LEFT_CLICK -> triggerClickRule(c.actor(), pet, leftClick, triggers().leftClick());
+            case SNEAK_LEFT_CLICK -> triggerClickRule(c.actor(), pet, shiftLeftClick, triggers().shiftLeftClick());
             default -> false;
         };
     }
@@ -138,7 +149,7 @@ public final class PetInteractionRouter {
             return false;
         }
         if (feed.cooldownMs() > 0L
-                && !manager.cooldowns().tryAcquire(actor.getUniqueId(), "aetherpets:feed", Duration.ofMillis(feed.cooldownMs()))) {
+                && !feedTimer.tryAcquire(actor.getUniqueId(), TimeUnit.MILLISECONDS.toNanos(feed.cooldownMs()))) {
             return false;
         }
         String picked = feed.actions().pick(ThreadLocalRandom.current());
@@ -154,13 +165,13 @@ public final class PetInteractionRouter {
     }
 
     private boolean triggerClickRule(
-            Player actor, ActivePetImpl pet, String bucket, ActionTriggers.ClickTrigger rule
+            Player actor, ActivePetImpl pet, Cooldown timer, ActionTriggers.ClickTrigger rule
     ) {
         if (!rule.enabled()) {
             return false;
         }
         if (rule.cooldownMs() > 0L
-                && !manager.cooldowns().tryAcquire(actor.getUniqueId(), "aetherpets:click:" + bucket, Duration.ofMillis(rule.cooldownMs()))) {
+                && !timer.tryAcquire(actor.getUniqueId(), TimeUnit.MILLISECONDS.toNanos(rule.cooldownMs()))) {
             return false;
         }
         String picked = rule.actions().pick(ThreadLocalRandom.current());

@@ -2,6 +2,7 @@ prefix: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>»</dark_gra
 
 common:
   help: '<gray>set · show · hide · rename · nametag · random · mode · equip · action'
+  cooldown-busy: '<yellow>The server is busy. Please try again later.'
   operation-failed: '<red>Operation failed. Ask an administrator to review uncertain transfers.'
   no-permission: '<red>You do not have permission to perform this action.'
   player-only: '<red>This command can only be executed by a player.'

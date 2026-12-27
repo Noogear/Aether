@@ -33,6 +33,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Package-private Bukkit event adapter translating owner combat, swim, and glide
@@ -191,9 +192,11 @@ final class PetLifecycleListener implements Listener {
     }
 
     private void markCombatHidden(Player player, int seconds) {
-        UUID uid = player.getUniqueId();
-        manager.visibilityPolicy().markCombatHidden(uid, seconds);
-        manager.withLive(uid, ActivePetImpl::hideForCombat);
+        var state = manager.findSessionState(player);
+        if (state == null) return;
+        state.combat.set(TimeUnit.SECONDS.toNanos(seconds));
+        var active = state.activePet.get();
+        if (active != null) active.hideForCombat();
     }
 
     boolean summon(Player player, PetUserData data, @Nullable String id, boolean automatic) {

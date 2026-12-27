@@ -4,7 +4,7 @@ import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.SessionCooldown;
 import org.bukkit.GameMode;
 import org.bukkit.event.player.PlayerRespawnEvent.RespawnReason;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -13,6 +13,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -20,15 +21,20 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class PetSessionState {
 
-    final UUID playerId;
+    final SessionCooldown combat = new SessionCooldown();
+    final SessionCooldown debounce = new SessionCooldown();
     final AtomicReference<@Nullable ActivePetImpl> activePet = new AtomicReference<>();
     final AtomicReference<@Nullable GameMode> gameMode = new AtomicReference<>();
     final AtomicReference<@Nullable RespawnReason> respawn = new AtomicReference<>();
     final Refresh checkingPermissions = new Refresh();
     volatile boolean showOthers;
 
-    PetSessionState(UUID playerId) {
-        this.playerId = playerId;
+    boolean endCombat(AtomicBoolean hidden) {
+        if (!hidden.get() || combat.active()) return false;
+        hidden.set(false);
+        // A hit racing with the end of the old timer must keep the watch active.
+        if (combat.active()) hidden.set(true);
+        return true;
     }
 
     // Only the End return can finish on a world switch without a subsequent post-respawn event.
@@ -72,12 +78,11 @@ final class PetSessionState {
         return out;
     }
 
-    static @Nullable ActivePetImpl detachState(PetSessionState state, CooldownStore cooldowns) {
-        state.respawn.set(null);
-        state.checkingPermissions.cancel();
-        state.showOthers = false;
-        state.gameMode.set(null);
-        cooldowns.reset(state.playerId, PetVisibilityPolicy.COMBAT_HIDE_KEY);
-        return state.activePet.getAndSet(null);
+    @Nullable ActivePetImpl detach() {
+        respawn.set(null);
+        checkingPermissions.cancel();
+        showOthers = false;
+        gameMode.set(null);
+        return activePet.getAndSet(null);
     }
 }

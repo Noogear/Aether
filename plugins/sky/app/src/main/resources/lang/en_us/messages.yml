@@ -122,6 +122,7 @@ errors:
   blueprint: "Unknown blueprint · <arg:0>"
   unlock: "Unlock this blueprint first"
   uses: "Blueprint use limit reached"
+  cooldown-busy: "The server is busy. Please try again later."
   cooldown: "Try again in <arg:0> seconds"
   paste: "Paste did not finish"
   bounds: "Blueprint exceeds island limits"

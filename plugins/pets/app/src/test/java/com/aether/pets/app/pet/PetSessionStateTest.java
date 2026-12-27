@@ -1,6 +1,5 @@
 package com.aether.pets.app.pet;
 
-import com.aether.gameplay.common.CooldownStore;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
@@ -10,13 +9,12 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
-import java.util.UUID;
 
 import static org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class PetSessionStateTest {
-    private final PetSessionState state = new PetSessionState(UUID.randomUUID());
+    private final PetSessionState state = new PetSessionState();
 
     @Test
     void crossWorldDeathAndPluginRespawnWaitForTheMatchingPostEvent() {
@@ -44,7 +42,7 @@ final class PetSessionStateTest {
     @Test
     void disconnectDiscardsAnUnfinishedRespawn() {
         state.respawn.set(DEATH);
-        PetSessionState.detachState(state, new CooldownStore(64));
+        state.detach();
         assertFalse(state.respawn.compareAndSet(DEATH, null));
         assertNull(state.onWorldSwitch());
     }

@@ -1,6 +1,7 @@
 package com.aether.benchmarks;
 
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.Cooldown;
+import com.aether.gameplay.cooldown.CooldownStore;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -20,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Verifies {@code BENCH-01} and {@code BENCH-03} (O(1) scaling from N=100 to N=10,000 owners)
- * on Caffeine-backed {@link CooldownStore#remainingNanos}.
+ * on Caffeine-backed {@link Cooldown#remainingNanos}.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
@@ -34,19 +35,19 @@ public class CooldownScaleBenchmark {
     public int n;
 
     private static final String ABILITY_KEY = "aether:dash";
-    private CooldownStore store = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
+    private Cooldown dash;
     private UUID[] players = new UUID[0];
     private int cursor;
 
     @Setup(Level.Trial)
     public void setUp() {
-        store = new CooldownStore(Math.max(16_384, n * 2));
+        dash = new CooldownStore(Math.max(16_384, n * 2)).timer(ABILITY_KEY);
         players = new UUID[n];
         Duration cooldown = Duration.ofMinutes(10);
         for (int i = 0; i < n; i++) {
             UUID id = new UUID(0xA37E_0000L, i + 1L);
             players[i] = id;
-            store.tryAcquire(id, ABILITY_KEY, cooldown);
+            if (!dash.tryAcquire(id, cooldown.toNanos())) throw new AssertionError("Missing benchmark owner");
         }
         cursor = 0;
     }
@@ -58,6 +59,6 @@ public class CooldownScaleBenchmark {
             cursor = 1;
             idx = 0;
         }
-        return store.remainingNanos(players[idx], ABILITY_KEY);
+        return dash.remainingNanos(players[idx]);
     }
 }

@@ -22,7 +22,7 @@ import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuRefreshBus;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.permission.PermissionCatalogCache;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.gameplay.player.PlayerDataStore;
@@ -112,9 +112,9 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
         this.gameplay = services.gameplay();
         this.sessions = Objects.requireNonNull(engine.sessions(), "sessions");
         this.subscriptions = new ResourceScope(t -> owner.getSLF4JLogger().error("Pets cleanup", t));
-        this.sessionKey = sessions.keys().register("aetherpets:pet_session", s -> new PetSessionState(s.playerId()), this::onSessionDetached, false, subscriptions);
+        this.sessionKey = sessions.keys().register("aetherpets:pet_session", _ -> new PetSessionState(), this::onSessionDetached, false, subscriptions);
         this.previewSlot = sessions.keys().register("aetherpets:preview_session", null, PetPreviewController.PreviewSlot::close, false, subscriptions);
-        this.visibilityPolicy = new PetVisibilityPolicy(gameplay.visibility(), gameplay.cooldowns(), sessions, sessionKey);
+        this.visibilityPolicy = new PetVisibilityPolicy(gameplay.visibility(), sessions, sessionKey);
         this.unlockedCache = gameplay.permissions().createCatalogCache();
     }
 
@@ -171,6 +171,11 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
 
     public com.aether.engine.ui.view.core.ViewCatalog views() { return pack.views(); }
     public CooldownStore cooldowns() { return gameplay.cooldowns(); }
+
+    public boolean beginInteraction(Player actor, long debounceNanos) {
+        var session = sessions.findOnline(actor);
+        return session != null && session.getOrCreate(sessionKey).debounce.tryAcquire(debounceNanos);
+    }
     public PermissionService permissions() { return gameplay.permissions(); }
     public ItemRegistry items() { return engine.items(); }
     public SkinService skins() { return engine.skins(); }
@@ -363,7 +368,7 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
     }
 
     private void onSessionDetached(PetSessionState state) {
-        despawn(PetSessionState.detachState(state, gameplay.cooldowns()));
+        despawn(state.detach());
     }
 
     void publishRefresh(UUID uid) {
@@ -419,8 +424,8 @@ public final class PetManagerImpl implements PetService, AutoCloseable {
             if (userStore.getOnline(uid) != data) userStore.mutateLoaded(uid, current -> current.withSelectedPet(data.selectedPetId()));
             despawn(st.activePet.getAndSet(null));
             if (!st.activePet.compareAndSet(null, pet) || closed || findSessionState(uid) != st) return null;
-            var filter = visibilityPolicy.buildFilter(uid, pet::mode, () -> configHandle().get());
-            if (!pet.bindTick(filter, visibilityPolicy, st)) throw new IllegalStateException("Pet shard stopped");
+            var filter = visibilityPolicy.buildFilter(uid, st, pet::mode, () -> configHandle().get());
+            if (!pet.bindTick(filter, st)) throw new IllegalStateException("Pet shard stopped");
             PetSceneFactory.resolveDeferredSkinAsync(engine.skins(), pet, tpl, player);
             published = true;
             return pet;

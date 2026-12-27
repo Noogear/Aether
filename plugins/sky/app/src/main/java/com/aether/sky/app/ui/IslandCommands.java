@@ -1,7 +1,8 @@
 package com.aether.sky.app.ui;
 
 import com.aether.engine.runtime.AetherServiceHub;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.Cooldown;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
@@ -12,7 +13,6 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,13 +24,13 @@ final class IslandCommands {
     private final SkyUi ui;
     private final SkyRuntime sky;
     private final SkyCommandRouter cmd;
-    private final CooldownStore cooldowns;
+    private final Cooldown snapshotCooldown;
 
     IslandCommands(SkyUi ui) {
         this.ui = ui;
         cmd = ui.commands;
         sky = ui.runtime;
-        cooldowns = sky.plugin.get(CooldownStore.class);
+        snapshotCooldown = sky.plugin.get(CooldownStore.class).timer("sky:snapshot");
     }
 
     void install() {
@@ -112,9 +112,9 @@ final class IslandCommands {
             throw new SkyProblem("errors.snapshot-owner");
         }
         int cd = sky.config().costs().snapshotCooldown();
-        if (cd > 0 && !cooldowns.tryAcquire(p.getUniqueId(), "sky.snapshot", Duration.ofSeconds(cd))) {
-            throw new SkyProblem("errors.cooldown", cd);
-        }
+        long wait = snapshotCooldown.acquireOrRemainingSeconds(p.getUniqueId(), cd);
+        if (wait == Cooldown.AT_CAPACITY) throw new SkyProblem("errors.cooldown-busy");
+        if (wait > 0) throw new SkyProblem("errors.cooldown", wait);
         cmd.done(p, sky.lifecycle.snapshot(island.id(), p.getUniqueId()));
     }
 

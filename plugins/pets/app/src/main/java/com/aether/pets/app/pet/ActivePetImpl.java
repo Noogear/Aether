@@ -98,7 +98,7 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         }
     }
 
-    boolean bindTick(java.util.function.Predicate<Player> filter, PetVisibilityPolicy policy, PetSessionState state) {
+    boolean bindTick(java.util.function.Predicate<Player> filter, PetSessionState state) {
         var loop = deps.loops().shardFor(ownerUuid());
         Runnable detach = () -> {
             state.activePet.compareAndSet(this, null);
@@ -107,9 +107,9 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
         return loop.tryStart(() -> {
             if (!active.get()) return;
             lifetime = loop.onStop(detach);
-            if (policy.isCombatHidden(ownerUuid())) combatHidden.set(true);
+            if (state.combat.active()) combatHidden.set(true);
             tickRegistration = loop.registerTick(1, () -> {
-                if (isActive()) onShardTick(policy);
+                if (isActive()) onShardTick(state);
                 else detach.run();
             });
             if (nametagSample != null) {
@@ -317,8 +317,8 @@ public final class ActivePetImpl implements ActivePet, ActionHost, AutoCloseable
                 && ctx.scene().world().getUID().equals(poseScratch.worldId());
     }
 
-    private void onShardTick(PetVisibilityPolicy policy) {
-        if (active.get() && policy.endCombat(ownerUuid(), combatHidden)) refreshVisibility();
+    private void onShardTick(PetSessionState state) {
+        if (active.get() && state.endCombat(combatHidden)) refreshVisibility();
         if (!readOwnerPose()) return;
         long tick = ++tickCounter;
         if (tick == 1 && !actionMachine.isRunning()) playIfPresent(definition().behavior().defaultAction(), -1);

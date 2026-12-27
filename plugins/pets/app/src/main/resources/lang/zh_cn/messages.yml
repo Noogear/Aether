@@ -2,6 +2,7 @@ prefix: '<gradient:#38bdf8:#c084fc>AetherPets</gradient> <dark_gray>»</dark_gra
 
 common:
   help: '<gray>set · show · hide · rename · nametag · random · mode · equip · action'
+  cooldown-busy: '<yellow>系统繁忙，请稍后再试。'
   operation-failed: '<red>操作失败，未确认的实物请联系管理员核查。'
   no-permission: '<red>你没有权限执行此操作。'
   player-only: '<red>该命令仅限玩家在游戏内执行。'

@@ -3,6 +3,7 @@ package com.aether.pets.app.headless;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.TextTags;
 import com.aether.gameplay.command.AetherBrigadier;
+import com.aether.gameplay.cooldown.Cooldown;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
@@ -23,7 +24,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -36,7 +36,7 @@ import java.util.function.Consumer;
  * nickname validation, and contextual tab-completion providers for {@code AetherPets}.
  */
 public record PetCommandSupport(
-        PetManagerImpl manager, PetMenuCoordinator menus, PetEquipmentActions equipActions,
+        PetManagerImpl manager, PetMenuCoordinator menus, PetEquipmentActions equipActions, Cooldown rename,
         SuggestionProvider<CommandSourceStack> onlinePlayers
 ) {
 
@@ -46,7 +46,6 @@ public record PetCommandSupport(
     public static final String PERM_RANDOM = "aetherpets.random";
     public static final String PERM_MODE = "aetherpets.mode";
 
-    private static final String RENAME_COOLDOWN_KEY = "aetherpets:rename";
     private static final List<String> MODE_SUGGESTIONS = List.of("hover", "shoulder", "head", "cycle");
     private static final List<String> TOGGLE_SUGGESTIONS = List.of("on", "off", "toggle");
     private static final List<String> SLOT_SUGGESTIONS = List.of(
@@ -101,21 +100,20 @@ public record PetCommandSupport(
             feedback.send("common.no-permission");
             return false;
         }
-        if (!adminBypass && nickCfg.cooldownSeconds() > 0) {
-            long remMs = manager.cooldowns().remainingMillis(target.getUniqueId(), RENAME_COOLDOWN_KEY);
-            if (remMs > 0L) {
-                feedback.send("pet.rename-cooldown", TextTags.of("seconds", Long.toString((remMs + 999L) / 1_000L)));
-                return false;
-            }
-        }
         if (!adminBypass) {
             var res = PetNametagController.validateNickname(rawName, nickCfg);
             if (res instanceof PetNametagController.NicknameValidation.Invalid inv) {
                 sendRenameError(feedback, inv.reason(), nickCfg.minLength(), nickCfg.maxLength());
                 return false;
             }
-            if (nickCfg.cooldownSeconds() > 0) {
-                manager.cooldowns().tryAcquire(target.getUniqueId(), RENAME_COOLDOWN_KEY, Duration.ofSeconds(nickCfg.cooldownSeconds()));
+            long wait = rename.acquireOrRemainingSeconds(target.getUniqueId(), nickCfg.cooldownSeconds());
+            if (wait == Cooldown.AT_CAPACITY) {
+                feedback.send("common.cooldown-busy");
+                return false;
+            }
+            if (wait > 0) {
+                feedback.send("pet.rename-cooldown", TextTags.of("seconds", Long.toString(wait)));
+                return false;
             }
         }
         manager.setNickname(target, rawName.trim());

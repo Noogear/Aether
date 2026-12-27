@@ -5,16 +5,16 @@ import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.gameplay.economy.CurrencyId;
-import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.common.PasswordHash;
+import com.aether.gameplay.cooldown.Cooldown;
+import com.aether.gameplay.cooldown.CooldownStore;
+import com.aether.gameplay.economy.CurrencyId;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -36,7 +36,7 @@ final class WarpTravel {
     private final WarpStore store;
     private final WarpPayouts payouts;
     private final IntSupplier taxSupplier;
-    private final CooldownStore cooldowns;
+    private final Cooldown authCooldown;
     private final KeyedCoalescer.SingleFlight<UUID> travelers = new KeyedCoalescer.SingleFlight<>();
 
     WarpTravel(WarpsPlugin plugin, SkyService sky, WarpStore store, WarpPayouts payouts, IntSupplier taxSupplier, ResourceScope scope) {
@@ -47,7 +47,7 @@ final class WarpTravel {
         this.store = store;
         this.payouts = payouts;
         this.taxSupplier = taxSupplier;
-        cooldowns = plugin.get(CooldownStore.class);
+        authCooldown = plugin.get(CooldownStore.class).timer("sky:warp_auth");
     }
 
     boolean visible(UUID actor, Warp w) {
@@ -114,10 +114,12 @@ final class WarpTravel {
         validate(player, offer, w);
         String hash = w.access().hash();
         boolean needsCheck = !hash.isEmpty() && !offer.member();
-        if (needsCheck && !cooldowns.tryAcquire(actor, "sky.warp.auth", Duration.ofSeconds(3))) {
-            throw new SkyProblem("errors.cooldown", 3);
-        }
         sky.commands().done(player, travelers.run(actor, () -> {
+            if (needsCheck) {
+                long wait = authCooldown.acquireOrRemainingSeconds(actor, 3);
+                if (wait == Cooldown.AT_CAPACITY) throw new SkyProblem("errors.cooldown-busy");
+                if (wait > 0) throw new SkyProblem("errors.cooldown", wait);
+            }
             if (!session.remove(offers, offer)) throw new SkyProblem("addons.stale");
             var auth = !needsCheck ? CompletableFuture.completedFuture(true)
                     : plugin.get(PasswordHash.class).verify(fields.getOrDefault("password", ""), hash);

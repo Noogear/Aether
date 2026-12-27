@@ -18,9 +18,9 @@ import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.MessageBundle;
-import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.common.PasswordHash;
 import com.aether.gameplay.common.SignBinding;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.managedblock.ManagedBlockService;
 import com.aether.gameplay.map.WebMapService;
 import com.aether.gameplay.permission.PermissionService;
@@ -144,9 +144,7 @@ public final class AetherHostPlugin extends AetherPlugin {
                 ComponentContext ctx, BackgroundIoExecutor io, EngineAssembly.Bundle engine
         ) {
             SessionRegistry sessions = engine.sessions();
-            CooldownStore cooldowns = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
-            ctx.scope().onClose(cooldowns::clearAll);
-            ctx.register(CooldownStore.class, cooldowns);
+            ctx.register(CooldownStore.class, ctx.scope().own(new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS)));
 
             PlayerVisibilityService visibility = ctx.scope().own(new PlayerVisibilityService(scheduler(), sessions));
             ctx.scope().own(visibility.registerEvents(AetherHostPlugin.this));

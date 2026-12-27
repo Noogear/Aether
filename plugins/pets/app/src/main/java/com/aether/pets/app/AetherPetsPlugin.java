@@ -22,7 +22,7 @@ import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.ui.menu.MenuRefreshBus;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.command.AetherBrigadier;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.gameplay.player.PlayerDataStore;
 import com.aether.gameplay.player.PlayerVisibilityService;
@@ -149,7 +149,7 @@ public final class AetherPetsPlugin extends AetherPlugin {
             manager.setInteractionSink(router::route);
             new PetPlaceholders(manager, manager.placeholders()).register(ctx.scope());
             var visibility = ctx.get(PlayerVisibilityService.class);
-            var support = new PetCommandSupport(manager, menus, equipment,
+            var support = new PetCommandSupport(manager, menus, equipment, manager.cooldowns().timer("aetherpets:rename"),
                     AetherBrigadier.suggestStrings(command -> visibility.visibleNames(command.getSource().getSender())));
             PetPlayerCommands commands = new PetPlayerCommands(support, new PetAdminCommands(support));
             AetherBrigadier.register(AetherPetsPlugin.this, commands::register);

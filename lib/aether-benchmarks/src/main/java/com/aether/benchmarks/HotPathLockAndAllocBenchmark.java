@@ -5,7 +5,9 @@ import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewNavHub.NavFrame;
-import com.aether.gameplay.common.CooldownStore;
+import com.aether.gameplay.cooldown.Charges;
+import com.aether.gameplay.cooldown.Cooldown;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.gameplay.protection.RegionIdentity;
 import com.aether.gameplay.protection.RegionQuotaProvider;
@@ -44,11 +46,12 @@ public class HotPathLockAndAllocBenchmark {
 
     private static final UUID OWNER = new UUID(0xA37E_1000L, 1L);
     private static final UUID OTHER = new UUID(0xA37E_1000L, 2L);
-    private static final Duration ONE_NANO = Duration.ofNanos(1L);
+    private static final long ONE_NANO = 1L;
     private static final Duration ONE_SEC = Duration.ofSeconds(1L);
     private static final RegionIdentity ISLAND = new RegionIdentity("sky", OWNER.toString(), OWNER);
 
-    private CooldownStore cooldowns = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
+    private Cooldown skill;
+    private Charges charges;
     private ViewNavHub navHub;
     private PlayerVisibilityService visibility;
     private RegionQuotaService quotas = new RegionQuotaService();
@@ -58,9 +61,11 @@ public class HotPathLockAndAllocBenchmark {
 
     @Setup(Level.Trial)
     public void setUp() {
-        cooldowns = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
-        cooldowns.tryAcquire(OWNER, "skill", ONE_NANO);
-        cooldowns.tryConsumeCharge(OWNER, "charge", 5, ONE_SEC);
+        var cooldowns = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
+        skill = cooldowns.timer("skill");
+        charges = cooldowns.charges("charge", 5, ONE_SEC);
+        skill.tryAcquire(OWNER, ONE_NANO);
+        charges.consume(OWNER);
 
         sessions = SessionRegistry.forStandalone();
         navHub = new ViewNavHub(sessions);
@@ -94,12 +99,12 @@ public class HotPathLockAndAllocBenchmark {
 
     @Benchmark
     public boolean cooldownTryAcquireHotHit() {
-        return cooldowns.tryAcquire(OWNER, "skill", ONE_NANO);
+        return skill.tryAcquire(OWNER, ONE_NANO);
     }
 
     @Benchmark
     public int cooldownAvailableChargesHotHit() {
-        return cooldowns.availableCharges(OWNER, "charge", 5, ONE_SEC);
+        return charges.available(OWNER);
     }
 
     @Benchmark

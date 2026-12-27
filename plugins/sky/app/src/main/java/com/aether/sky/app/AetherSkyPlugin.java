@@ -10,6 +10,7 @@ import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.world.VoidWorldGenerator;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
@@ -29,6 +30,7 @@ public final class AetherSkyPlugin extends AetherPlugin {
     protected List<Class<?>> requiredServices() {
         return List.of(
                 SessionRegistry.class,
+                CooldownStore.class,
                 SceneEngine.class,
                 PlayerSpatialService.class,
                 ProtectionService.class,

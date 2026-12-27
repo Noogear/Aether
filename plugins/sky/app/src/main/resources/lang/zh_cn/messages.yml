@@ -122,6 +122,7 @@ errors:
   blueprint: "找不到蓝图 <arg:0>"
   unlock: "未解锁该蓝图"
   uses: "已达到蓝图使用上限"
+  cooldown-busy: "系统繁忙，请稍后再试。"
   cooldown: "请在 <arg:0> 秒后再试"
   paste: "粘贴未完成"
   bounds: "蓝图超出岛屿边界"
