@@ -1,17 +1,18 @@
 package com.aether.sky.addon.bank;
 
+import org.jspecify.annotations.Nullable;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.gameplay.economy.AccountId;
-import com.aether.sky.addon.bank.BankPostings.Kind;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
-import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.LedgerTransfer.Leg;
+import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
+import com.aether.sky.addon.bank.BankPostings.Kind;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.SkyProblem;
@@ -80,18 +81,11 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     @Override
     public CompletableFuture<Long> spendableAsync(UUID island, UUID actor) {
         if (!ready) return CompletableFuture.completedFuture(0L);
-        var membership = sky.member(actor);
-        if (membership == null || !membership.id().equals(island)) {
-            return CompletableFuture.completedFuture(0L);
-        }
-        return sky.allowedAsync(island, actor, "sky_bank:spend").thenCompose(allowed -> {
-            if (!ready || !Boolean.TRUE.equals(allowed)) return CompletableFuture.completedFuture(0L);
-            return sky.roleRankAsync(island, actor)
-                    .thenCompose(rank -> books.remainingDailyAsync(island, actor, rank))
-                    .thenCompose(remaining -> {
-                        if (remaining <= 0L) return CompletableFuture.completedFuture(0L);
-                        return balanceAsync(island).thenApply(balance -> Math.min(balance, remaining));
-                    });
+        var rank = sky.authorizedMemberRank(island, actor, "sky_bank:spend");
+        if (rank == null) return CompletableFuture.completedFuture(0L);
+        return books.remainingDailyAsync(island, actor, rank).thenCompose(remaining -> {
+            if (remaining <= 0L) return CompletableFuture.completedFuture(0L);
+            return balanceAsync(island).thenApply(balance -> Math.min(balance, remaining));
         });
     }
 
@@ -157,9 +151,18 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
                 transferLegs(island, actor, amount, deposit, vip)), io);
     }
 
+    private BankMember.@Nullable Reservation reserveWithdrawal(UUID id, UUID actor, long amount) {
+        var rank = sky.authorizedMemberRank(id, actor, "sky_bank:withdraw");
+        if (rank == null) throw new SkyProblem("errors.access");
+        return books.reserve(id, actor, rank, amount);
+    }
+
     private TransferResult.Committed post(Island island, UUID actor, long amount, Kind kind, List<Leg> legs) {
         UUID tx = UUID.randomUUID();
-        var reservation = kind == Kind.WITHDRAW ? books.reserve(island.id(), actor, amount) : null;
+        var reservation = kind == Kind.WITHDRAW ? reserveWithdrawal(island.id(), actor, amount) : null;
+        if (kind == Kind.DEPOSIT && sky.authorizedMemberRank(island.id(), actor, "sky_bank:deposit") == null) {
+            throw new SkyProblem("errors.access");
+        }
         if (kind == Kind.WITHDRAW && reservation == null) throw new SkyProblem("addons.budget");
         try {
             if (!books.prepareIntent(tx, island.id(), actor, sky.currency(), kind, amount, reservation)) {
@@ -232,16 +235,15 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         UUID tx = request.context().txId();
         long amount = request.amountMinor();
         if (books.postings.pendingExpense(tx, id, actor, coin, amount)) return PENDING;
-        var member = sky.member(actor);
-        if (member == null || !member.id().equals(id) || !sky.allowed(id, actor, "sky_bank:spend")
-                || balance(id) < amount) return Decision.Direct.INSTANCE;
-        return reserveExpense(tx, id, actor, coin, amount);
+        var rank = sky.authorizedMemberRank(id, actor, "sky_bank:spend");
+        if (rank == null || balance(id) < amount) return Decision.Direct.INSTANCE;
+        return reserveExpense(tx, id, actor, rank, coin, amount);
     }
 
     private static final Decision.Deny PENDING = new Decision.Deny(EconomyError.STORAGE_BUSY, "Expense already pending");
 
-    private Decision reserveExpense(UUID tx, UUID id, UUID actor, CurrencyId coin, long amount) {
-        var reservation = books.reserve(id, actor, amount);
+    private Decision reserveExpense(UUID tx, UUID id, UUID actor, SkyService.TemplateRank rank, CurrencyId coin, long amount) {
+        var reservation = books.reserve(id, actor, rank, amount);
         if (reservation == null) return Decision.Direct.INSTANCE;
         try {
             if (books.prepareIntent(tx, id, actor, coin, Kind.EXPENSE, amount, reservation)) {

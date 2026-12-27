@@ -29,47 +29,50 @@ public final class BorderService {
     /** Client border state derived from the direction of the size interpolation. */
     public enum Color { BLUE, GREEN, RED }
 
-    private final NativePacketAccess packets;
+    record Display(UUID world, double x, double z, double diameter, Color color, int warnings, int seconds) {}
+
+    @FunctionalInterface
+    interface BorderWriter {
+        boolean send(Player player, @Nullable Display display);
+    }
+
+    private final BorderWriter writer;
     private final SessionRegistry sessions;
-    private final SessionKey<UUID> visibleWorldKey;
+    private final SessionKey<Display> displayKey;
 
     public BorderService(PacketTransport transport) {
-        Objects.requireNonNull(transport, "transport");
-        this.sessions = transport.sessions();
-        this.packets = this.sessions.requireCapability(NativePacketAccess.class);
-        this.visibleWorldKey = this.sessions.keys().register("aether:border_state", null, null, false);
+        this(transport.sessions(), writer(transport.sessions().requireCapability(NativePacketAccess.class)));
+    }
+
+    BorderService(SessionRegistry sessions, BorderWriter writer) {
+        this.sessions = sessions;
+        this.writer = writer;
+        this.displayKey = this.sessions.keys().register("aether:border_state", null, null, false);
     }
 
     public void show(Player player, double x, double z, double diameter, Color color, int warnings, int seconds) {
         if (!Double.isFinite(x) || !Double.isFinite(z) || !(diameter >= 1 && diameter <= WorldBorder.MAX_SIZE)
                 || warnings < 0 || seconds < 0) throw new IllegalArgumentException("Invalid border");
-        var connection = packets.resolveConnection(player);
-        if (connection == null || !packets.isPlayReady(connection)) return;
-        WorldBorder border = new WorldBorder();
-        border.setCenter(x, z);
-        border.setWarningBlocks(warnings);
-        border.setWarningTime(seconds);
-        if (color == Color.BLUE) border.setSize(diameter);
-        else border.lerpSizeBetween(diameter + (color == Color.GREEN ? -0.1 : 0.1), diameter, 1L << 50, 0);
-        packets.writePacket(connection, new ClientboundInitializeBorderPacket(border));
-        AetherSession session = sessions.findOrAttachSynthetic(player.getUniqueId());
-        if (session != null) {
-            session.set(visibleWorldKey, player.getWorld().getUID());
-        }
+        AetherSession session = sessions.find(player.getUniqueId());
+        if (session == null || !session.matches(player, null)) return;
+        var next = new Display(player.getWorld().getUID(), x, z, diameter, Objects.requireNonNull(color), warnings, seconds);
+        if (next.equals(session.get(displayKey))) return;
+        if (writer.send(player, next)) session.set(displayKey, next);
     }
 
     public void clear(Player player) {
         AetherSession session = sessions.find(player.getUniqueId());
-        if (session == null || session.remove(visibleWorldKey) == null) return;
-        sendWorldBorderReset(player);
+        if (session == null || !session.matches(player, null)) return;
+        var visible = session.get(displayKey);
+        if (visible != null && writer.send(player, null)) session.remove(displayKey, visible);
     }
 
     public Registration registerEvents(Plugin plugin) {
         Registration sessionReg = sessions.addListener(new SessionListener() {
             @Override
             public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID previousWorldId, UUID newWorldId) {
-                if (session.remove(visibleWorldKey) != null) {
-                    sendWorldBorderReset(player);
+                if (session.remove(displayKey) != null) {
+                    writer.send(player, null);
                 }
             }
         });
@@ -77,22 +80,35 @@ public final class BorderService {
             @EventHandler(priority = EventPriority.LOWEST)
             public void respawn(PlayerRespawnEvent event) {
                 AetherSession session = sessions.find(event.getPlayer().getUniqueId());
-                if (session != null) session.remove(visibleWorldKey);
+                if (session != null) session.remove(displayKey);
             }
         };
         plugin.getServer().getPluginManager().registerEvents(respawnListener, plugin);
         return () -> {
             sessionReg.close();
             HandlerList.unregisterAll(respawnListener);
-            sessions.keys().unregister(visibleWorldKey);
+            sessions.keys().unregister(displayKey);
         };
     }
 
-    private void sendWorldBorderReset(Player player) {
-        var connection = packets.resolveConnection(player);
-        if (connection != null && packets.isPlayReady(connection)) {
-            WorldBorder border = ((CraftWorld) player.getWorld()).getHandle().getWorldBorder();
-            packets.writePacket(connection, new ClientboundInitializeBorderPacket(border));
-        }
+    private static BorderWriter writer(NativePacketAccess packets) {
+        return (player, display) -> {
+            var connection = packets.resolveConnection(player);
+            if (connection == null || !packets.isPlayReady(connection)) return false;
+            WorldBorder border = display == null
+                    ? ((CraftWorld) player.getWorld()).getHandle().getWorldBorder() : border(display);
+            return packets.writePacket(connection, new ClientboundInitializeBorderPacket(border));
+        };
+    }
+
+    private static WorldBorder border(Display display) {
+        var border = new WorldBorder();
+        border.setCenter(display.x, display.z);
+        border.setWarningBlocks(display.warnings);
+        border.setWarningTime(display.seconds);
+        double size = display.diameter;
+        if (display.color == Color.BLUE) border.setSize(size);
+        else border.lerpSizeBetween(size + (display.color == Color.GREEN ? -0.1 : 0.1), size, 1L << 50, 0);
+        return border;
     }
 }

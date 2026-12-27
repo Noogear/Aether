@@ -2,7 +2,6 @@ package com.aether.sky.addon.biomes;
 
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlCodec;
-import com.aether.core.config.YamlSync;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.engine.item.ItemCustomData;
@@ -134,12 +133,7 @@ public final class BiomesPlugin extends AetherPlugin {
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
         sky.worldPermission(CHANGE, "manage");
-        configHandle = ConfigHandle.ofCodec("sky-biomes", getDataPath().resolve("config.yml"), CONFIG_CODEC)
-                .defaultResource(() -> getResource("config.yml"))
-                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .build();
-        ctx.registerReloadable(configHandle);
-        ctx.scope().own(sky.registerReloadable(configHandle));
+        configHandle = sky.registerConfig(this, ctx, "sky-biomes", "config.yml", CONFIG_CODEC, null);
         ctx.scope().own(sky.commands().player("biome", this::command));
         sky.views().register(this, ctx.scope(), "biome", "biome_search");
         ctx.scope().own(sky.views().submission("search_biome", (p, args) -> {
@@ -276,15 +270,19 @@ public final class BiomesPlugin extends AetherPlugin {
         String[] parts = SPACE_SPLIT.split(args);
         NamespacedKey key = NamespacedKey.fromString(parts[0]);
         if (key == null || !matches(key, env) || registry.get(key) == null) throw new SkyProblem("addons.biome-error");
-        String reqPerm = configHandle.get().permissions().get(key.toString());
-        if (reqPerm != null && !reqPerm.isEmpty() && !get(PermissionService.class).hasPermission(p, reqPerm)) {
-            throw new SkyProblem("errors.unlock");
-        }
+        requireUnlocked(p, key);
         if (parts.length == 1) {
             openBiomeDialog(p, island, world, key, x, z);
             return;
         }
         confirmBiomeApply(p, island, world, key, parts, x, z, registry.getOrThrow(key));
+    }
+
+    private void requireUnlocked(Player p, NamespacedKey key) {
+        String permission = configHandle.get().permissions().get(key.toString());
+        if (permission != null && !permission.isEmpty() && !get(PermissionService.class).hasPermission(p, permission)) {
+            throw new SkyProblem("errors.unlock");
+        }
     }
 
     private void openBiomeDialog(Player p, Island island, World world, NamespacedKey key, int x, int z) {
@@ -303,16 +301,20 @@ public final class BiomesPlugin extends AetherPlugin {
                                    int x, int z, Biome target) {
         BiomeArea region = BiomeArea.select(island.area(), parts, x, z);
         long[] chunks = region.chunks();
-        long cost = safeCost(configHandle.get().priceFor(key.toString()), chunks.length);
+        var quote = configHandle.get();
+        long cost = safeCost(quote.priceFor(key.toString()), chunks.length);
         Component detail = sky.message("addons.biome-confirm", biomeName(key), chunks.length, sky.formatMoney(cost));
         var box = new RegionBox(region.x(), world.getMinHeight(), region.z(), region.endX(), world.getMaxHeight() - 1, region.endZ());
         UUID actor = p.getUniqueId();
         var edits = get(WorldEditEngine.class);
-        sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, () ->
-                sky.commands().done(p, sky.exclusive(island, world.getName(), actor, CHANGE, () ->
+        sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, viewer -> {
+            if (quote != configHandle.get()) throw new SkyProblem("errors.stale");
+            requireUnlocked(viewer, key);
+            sky.commands().done(viewer, sky.exclusive(island, world.getName(), actor, CHANGE, () ->
                         sky.spend(actor, island.id(), cost, "biome", () ->
                                 edits.fillBiomes(world, box, target, SAFE_FILL))
-                                .thenRun(() -> sky.changed(island, SkyEvents.Changed.Kind.BIOME, actor)))));
+                                .thenRun(() -> sky.changed(null, island, SkyEvents.Changed.Kind.BIOME, actor))));
+        });
     }
 
     private final class WandListener implements Listener {

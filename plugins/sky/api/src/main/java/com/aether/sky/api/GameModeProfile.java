@@ -75,12 +75,6 @@ public interface GameModeProfile {
                 throw new IllegalArgumentException("Invalid blueprint: " + id);
             }
         }
-
-        public String title() { return display.titleKey(); }
-        public String description() { return display.descriptionKey(); }
-        public long priceMinor() { return pricing.priceMinor(); }
-        public @Nullable CurrencyId currency() { return pricing.currency(); }
-        public int maxUses() { return pricing.maxUses(); }
     }
 
     String id();
@@ -88,8 +82,6 @@ public interface GameModeProfile {
     List<Dimension> dimensions();
     List<Blueprint> blueprints();
     CompletableFuture<ChunkTemplate> template(String blueprint, World.Environment dimension);
-
-    default CompletableFuture<Void> afterPaste(Island island, World world) {
-        return CompletableFuture.completedFuture(null);
-    }
+    /** Supplies secondary dimensions for a player-authored overworld blueprint. */
+    CompletableFuture<ChunkTemplate> customIslandTemplate(World.Environment dimension);
 }

@@ -116,7 +116,7 @@ final class UpgradeNodeTest {
                 return null;
             });
             assertEquals(2, growth.level(islandId, "members"));
-            growth.change(new SkyEvents.Changed(island, SkyEvents.Changed.Kind.PURGE, null));
+            growth.change(new SkyEvents.Changed(null, island, SkyEvents.Changed.Kind.PURGE, null));
             assertEquals(0, growth.level(islandId, "members"));
         }
     }

@@ -1,7 +1,6 @@
 package com.aether.sky.addon.growth;
 
 import com.aether.core.config.ConfigHandle;
-import com.aether.core.config.YamlSync;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
@@ -24,7 +23,6 @@ import io.papermc.paper.datacomponent.DataComponentTypes;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
-import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -47,22 +45,17 @@ public final class GrowthPlugin extends AetherPlugin {
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
-        configHandle = ConfigHandle.ofCodec("sky-growth", getDataPath().resolve("upgrades.yml"), UpgradeNode.CONFIG_CODEC)
-                .defaultResource(() -> getResource("upgrades.yml"))
-                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .afterCommit(ignored -> {
+        configHandle = sky.registerConfig(this, ctx, "sky-growth", "upgrades.yml", UpgradeNode.CONFIG_CODEC,
+                builder -> builder.afterCommit(ignored -> {
                     Growth g = growth;
                     if (g != null) g.scheduleRebuild();
-                })
-                .build();
-        ctx.registerReloadable(configHandle);
+                }));
         var scope = ctx.scope();
-        scope.own(sky.registerReloadable(configHandle));
         registerListener(new ChangeListener());
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         scope.own(sky.views().extension(this, "sky_growth:growth", Material.EXPERIENCE_BOTTLE, "addons.growth", "upgrade"));
         scope.own(sky.commands().player("upgrade", this::upgrade));
-        scope.own(sky.commands().player("level", this::level, this::visibleNames));
+        scope.own(sky.commands().player("level", this::level, get(PlayerVisibilityService.class)::visibleNames));
         scope.own(sky.commands().player("top", (p, a) -> top(p)));
     }
 
@@ -88,13 +81,6 @@ public final class GrowthPlugin extends AetherPlugin {
         }
     }
 
-    private List<String> visibleNames(Player viewer) {
-        var visible = get(PlayerVisibilityService.class);
-        return Bukkit.getOnlinePlayers().stream()
-                .filter(p -> visible.canSee(viewer, p))
-                .map(Player::getName).toList();
-    }
-
     private Growth requireGrowth() {
         Growth g = growth;
         if (g == null) throw new SkyProblem("loading");
@@ -110,23 +96,13 @@ public final class GrowthPlugin extends AetherPlugin {
             p.sendMessage(rank(sky.require(p, "")));
             return;
         }
-        String name = arg.strip();
-        Player online = Bukkit.getPlayerExact(name);
-        if (online != null) {
-            Island target = sky.member(online.getUniqueId());
-            if (target == null) p.sendMessage(sky.message("errors.island"));
-            else p.sendMessage(rank(target));
-            return;
-        }
-        sky.findPlayerByName(name).thenAccept(uid -> {
+        sky.findPlayerByName(arg.strip()).thenApply(uid -> {
             Island target = uid == null ? null : sky.member(uid);
-            if (target == null) p.sendMessage(sky.message("errors.island"));
-            else p.sendMessage(rank(target));
+            return target == null ? sky.message("errors.island") : rank(target);
         }).exceptionally(ex -> {
             getSLF4JLogger().warn("Failed to query level for {}", arg, ex);
-            p.sendMessage(sky.message("errors.failed"));
-            return null;
-        });
+            return sky.message("errors.failed");
+        }).thenAccept(scheduler().replyTo(p));
     }
 
     private void upgrade(Player p, String args) {
@@ -158,8 +134,8 @@ public final class GrowthPlugin extends AetherPlugin {
         int target = size;
         UUID actor = p.getUniqueId();
         String title = sky.text(p, "addons.buy", nodeTitle(p, node), next, sky.formatMoney(price));
-        sky.commands().confirm(p, title, Component.text(details(p, g, island, node, next - 1, next)), () ->
-                sky.commands().done(p, g.purchase(island, actor, node, next, target)));
+        sky.commands().confirm(p, title, Component.text(details(p, g, island, node, next - 1, next)), viewer ->
+                sky.commands().done(viewer, g.purchase(island, actor, node, next, target)));
     }
 
     private void startPreview(Player p, Island island, int size) {

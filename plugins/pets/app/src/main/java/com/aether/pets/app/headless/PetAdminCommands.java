@@ -55,22 +55,22 @@ public final class PetAdminCommands {
 
     private void attachTargetLifecycleOps(LiteralArgumentBuilder<CommandSourceStack> admin, boolean silent) {
         admin.then(Commands.literal("set")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .then(Commands.argument("pet", ArgumentTypes.namespacedKey()).suggests(support.suggestAllPets())
                                 .executes(ctx -> adminSet(ctx.getSource().getSender(),
                                         StringArgumentType.getString(ctx, "player"),
                                         PetCommandSupport.keyToToken(ctx.getArgument("pet", NamespacedKey.class)), silent)))));
         admin.then(Commands.literal("show")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .executes(ctx -> adminToggleEnabled(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"), Boolean.TRUE, silent))));
         admin.then(Commands.literal("hide")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .executes(ctx -> adminToggleEnabled(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"), Boolean.FALSE, silent))));
         admin.then(Commands.literal("toggle")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .executes(ctx -> adminToggleEnabled(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"), null, silent))));
         admin.then(Commands.literal("rename")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .then(Commands.argument("name", StringArgumentType.greedyString())
                                 .executes(ctx -> adminRename(ctx.getSource().getSender(),
                                         StringArgumentType.getString(ctx, "player"),
@@ -79,17 +79,17 @@ public final class PetAdminCommands {
 
     private void attachTargetPreferenceOps(LiteralArgumentBuilder<CommandSourceStack> admin, boolean silent) {
         admin.then(Commands.literal("nametag")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .then(Commands.argument("state", StringArgumentType.word()).suggests(support.suggestToggles())
                                 .executes(ctx -> adminFlag(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"),
                                         "nametag", StringArgumentType.getString(ctx, "state"), silent)))));
         admin.then(Commands.literal("random")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .then(Commands.argument("state", StringArgumentType.word()).suggests(support.suggestToggles())
                                 .executes(ctx -> adminFlag(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"),
                                         "random", StringArgumentType.getString(ctx, "state"), silent)))));
         admin.then(Commands.literal("hideothers")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .then(Commands.argument("state", StringArgumentType.word()).suggests(support.suggestToggles())
                                 .executes(ctx -> adminFlag(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"),
                                         "hideothers", StringArgumentType.getString(ctx, "state"), silent)))));
@@ -98,28 +98,28 @@ public final class PetAdminCommands {
 
     private void attachModeAndEquipment(LiteralArgumentBuilder<CommandSourceStack> admin, boolean silent) {
         admin.then(Commands.literal("mode")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .then(Commands.argument("mode", StringArgumentType.word()).suggests(support.suggestModes())
                                 .executes(ctx -> adminMode(ctx.getSource().getSender(),
                                         StringArgumentType.getString(ctx, "player"),
                                         StringArgumentType.getString(ctx, "mode"), silent)))));
         admin.then(Commands.literal("equip")
                 .then(Commands.literal("recover").then(Commands.argument("player", StringArgumentType.word())
-                        .suggests(AetherBrigadier.suggestOnlinePlayers())
+                        .suggests(support.onlinePlayers())
                         .then(Commands.argument("pet", StringArgumentType.greedyString())
                                 .executes(ctx -> support.onTarget(ctx.getSource().getSender(),
                                         StringArgumentType.getString(ctx, "player"), silent, (target, feedback) ->
                                                 support.equipActions().remove(feedback, target,
                                                         StringArgumentType.getString(ctx, "pet"), null))))))
                 .then(Commands.literal("clear")
-                        .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                        .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                                 .executes(ctx -> adminEquipClear(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "player"), null, silent))
                                 .then(Commands.argument("slot", StringArgumentType.word()).suggests(support.suggestSlots())
                                         .executes(ctx -> adminEquipClear(ctx.getSource().getSender(),
                                                 StringArgumentType.getString(ctx, "player"),
                                                 StringArgumentType.getString(ctx, "slot"), silent))))));
         admin.then(Commands.literal("action")
-                .then(Commands.argument("player", StringArgumentType.word()).suggests(AetherBrigadier.suggestOnlinePlayers())
+                .then(Commands.argument("player", StringArgumentType.word()).suggests(support.onlinePlayers())
                         .then(Commands.argument("id", StringArgumentType.word()).suggests(support.suggestActions())
                                 .executes(ctx -> adminAction(ctx.getSource().getSender(),
                                         StringArgumentType.getString(ctx, "player"),

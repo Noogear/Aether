@@ -20,6 +20,23 @@ class WarpTest {
         assertEquals(12345L, warp.visited().createdAtMs());
     }
 
+    @Test void travelQuoteBindsMemberExemptionOwnerAndRevision() {
+        var id = UUID.randomUUID();
+        var owner = UUID.randomUUID();
+        var bounds = new com.aether.sky.api.Island.Area(0, 0, 32, 3, 31, 80);
+        var island = new com.aether.sky.api.Island(id, owner, "one", bounds, "base", 1);
+        var transferred = new com.aether.sky.api.Island(id, UUID.randomUUID(), "one", bounds, "base", 2);
+        var warp = new Warp(UUID.randomUUID(), id, new IslandSpot("world", 0, 0, 0, 0, 0), new Warp.Listing("a", "b", 9),
+                new Warp.Access("", java.util.Set.of(), 0), 0, 7, 0);
+        var coin = com.aether.gameplay.economy.CurrencyId.COINS;
+        var quote = new WarpTravel.Offer(UUID.randomUUID(), warp.id(), warp.revision(), owner, true, coin, 0, 4);
+        assertTrue(quote.matches(warp.visited(), island, true, coin, 4));
+        assertFalse(quote.matches(warp, transferred, true, coin, 4));
+        assertFalse(quote.matches(warp, island, false, coin, 4));
+        assertFalse(quote.matches(warp, island, true, coin, 5));
+        assertFalse(quote.matches(warp.promote(9), island, true, coin, 4));
+    }
+
     @Test void accessTimeAndLiteralSearch() {
         var id = UUID.randomUUID();
         var gate = new Warp.Access("", Warp.Access.parse(id.toString()), 100);

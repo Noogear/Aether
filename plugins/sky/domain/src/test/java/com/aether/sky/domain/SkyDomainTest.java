@@ -12,6 +12,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class SkyDomainTest {
     @Test
+    void resolvedValuesAndExplanationsAgreeAcrossAllFourLayers() {
+        var values = TriStateBitSet.Value.values();
+        var layers = new TriStateBitSet[4];
+        for (int state = 0; state < 81; state++) {
+            int index = state;
+            for (int layer = 0; layer < layers.length; layer++) {
+                layers[layer] = TriStateBitSet.EMPTY.with(67, values[index % 3]);
+                index /= 3;
+            }
+            var source = TriStateBitSet.source(67, layers[0], layers[1], layers[2], layers[3]);
+            assertEquals(source.value(67), TriStateBitSet.resolve(67, layers[0], layers[1], layers[2], layers[3]));
+        }
+    }
+
+    @Test
     void consecutiveSpiralCellsNeverCollideOrTranspose() {
         SpiralGrid grid = new SpiralGrid(33, 33);
         var seen = new HashSet<Long>();
@@ -34,19 +49,19 @@ final class SkyDomainTest {
     void permissionLayersEqualityTrimAndCorruptBits() {
         var empty = TriStateBitSet.EMPTY;
         var template = empty.with(31, ALLOW).with(32, DENY).with(64, ALLOW);
-        var role = empty.with(32, ALLOW);
+        var personal = empty.with(32, ALLOW);
         assertTrue(TriStateBitSet.allows(
-                TriStateBitSet.resolve(32, empty, empty, role, template, empty),
-                TriStateBitSet.resolve(31, empty, empty, role, template, empty)));
+                TriStateBitSet.resolve(32, empty, personal, template, empty),
+                TriStateBitSet.resolve(31, empty, personal, template, empty)));
         assertFalse(TriStateBitSet.allows(
-                TriStateBitSet.resolve(32, empty, role, empty.with(31, DENY), template, empty),
-                TriStateBitSet.resolve(31, empty, role, empty.with(31, DENY), template, empty)));
+                TriStateBitSet.resolve(32, empty, personal, empty.with(31, DENY), empty),
+                TriStateBitSet.resolve(31, empty, personal, empty.with(31, DENY), empty)));
         assertFalse(TriStateBitSet.allows(
-                TriStateBitSet.resolve(32, empty, empty.with(32, DENY), role, template, empty),
-                TriStateBitSet.resolve(31, empty, empty.with(32, DENY), role, template, empty)));
-        // Server forced layer overrides personal, role, template, and defaults
-        assertEquals(DENY, TriStateBitSet.resolve(32, empty.with(32, DENY), empty.with(32, ALLOW), role, template, empty.with(32, ALLOW)));
-        assertEquals(ALLOW, TriStateBitSet.resolve(32, empty, empty, empty, empty, empty.with(32, ALLOW)));
+                TriStateBitSet.resolve(32, empty, empty.with(32, DENY), template, empty),
+                TriStateBitSet.resolve(31, empty, empty.with(32, DENY), template, empty)));
+        // Server forced layer overrides personal, template, and defaults
+        assertEquals(DENY, TriStateBitSet.resolve(32, empty.with(32, DENY), empty.with(32, ALLOW), template, empty.with(32, ALLOW)));
+        assertEquals(ALLOW, TriStateBitSet.resolve(32, empty, empty, empty, empty.with(32, ALLOW)));
         assertEquals(template, TriStateBitSet.decode(template.encode()));
         assertEquals(template.hashCode(), TriStateBitSet.decode(template.encode()).hashCode());
         assertEquals(empty, template.with(31, INHERIT).with(32, INHERIT).with(64, INHERIT));
@@ -54,11 +69,11 @@ final class SkyDomainTest {
         assertThrows(IllegalArgumentException.class, () -> TriStateBitSet.decode(new byte[]{0, 0, 0, 0, 0, 0, 0, 3}));
         assertThrows(IllegalArgumentException.class, () -> empty.value(-1));
         assertTrue(TriStateBitSet.allows(
-                TriStateBitSet.resolve(5, empty, empty.with(5, ALLOW), empty, empty, empty), INHERIT));
-        assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 100, 5));
-        assertEquals(RoleLadder.Violation.HIERARCHY, RoleLadder.checkSuperior(100, 1, 100));
-        assertEquals(RoleLadder.Violation.PRIORITY, RoleLadder.checkCustom(1000));
-        assertEquals(RoleLadder.Violation.NONE, RoleLadder.checkSuperior(100, 10, 50));
+                TriStateBitSet.resolve(5, empty, empty.with(5, ALLOW), empty, empty), INHERIT));
+        assertEquals(TemplateHierarchy.Violation.HIERARCHY, TemplateHierarchy.checkSuperior(100, 100, 5));
+        assertEquals(TemplateHierarchy.Violation.HIERARCHY, TemplateHierarchy.checkSuperior(100, 1, 100));
+        assertEquals(TemplateHierarchy.Violation.PRIORITY, TemplateHierarchy.checkCustom(1000));
+        assertEquals(TemplateHierarchy.Violation.NONE, TemplateHierarchy.checkSuperior(100, 10, 50));
     }
 
     @Test

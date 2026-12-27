@@ -2,7 +2,6 @@ package com.aether.sky.addon.warps;
 
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlCodec;
-import com.aether.core.config.YamlSync;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
@@ -62,16 +61,13 @@ public final class WarpsPlugin extends AetherPlugin {
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
         sky.worldPermission(MANAGE, "manage");
-        configHandle = ConfigHandle.ofCodec("sky-warps", getDataPath().resolve("config.yml"), CONFIG_CODEC)
-                .defaultResource(() -> getResource("config.yml"))
-                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .build();
+        configHandle = sky.registerConfig(this, ctx, "sky-warps", "config.yml", CONFIG_CODEC, null);
         editors = new WarpEditors(this, sky, configHandle::get);
-        ctx.registerReloadable(configHandle);
         var scope = ctx.scope();
-        scope.own(sky.registerReloadable(configHandle));
         registerListener(new LifecycleListener());
-        registerListener(new WarpSigns(sky, () -> store, get(SignBinding.class), new NamespacedKey(this, "warp")));
+        var signs = new WarpSigns(sky, () -> store, get(SignBinding.class), new NamespacedKey(this, "warp"));
+        registerListener(signs);
+        scope.own(sky.registerWarpSign(block -> signs.resolve(block) != null));
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
         scope.own(sky.commands().player("warp", this::command, this::suggestWarps));
         scope.own(sky.commands().admin("warp", this::adminWarp));
@@ -89,7 +85,7 @@ public final class WarpsPlugin extends AetherPlugin {
             WarpStore created = scope.own(WarpStore.create(this, sky, db));
             store = created;
             var payouts = new WarpPayouts(sky, db, getSLF4JLogger());
-            travel = new WarpTravel(this, sky, created, payouts, () -> configHandle.get().taxPpm());
+            travel = new WarpTravel(this, sky, created, payouts, () -> configHandle.get().taxPpm(), scope);
             scope.own(scheduler().runAsyncRepeating(5000, 60000, payouts::retry));
             scope.own(db.registerTable("sky_warps", List.of(), session -> {
                 created.load(session);
@@ -276,9 +272,9 @@ public final class WarpsPlugin extends AetherPlugin {
             return;
         }
         Island own = sky.member(p.getUniqueId());
-        UUID ownId = own == null ? null : own.id();
         sky.views().list(p, sky.text(p, "addons.warp"), () -> {
-            List<Warp> items = filterWarps(p.getUniqueId(), ownId, s, t, mode, query, defaultName);
+            var current = sky.member(p.getUniqueId());
+            List<Warp> items = filterWarps(p.getUniqueId(), current == null ? null : current.id(), s, t, mode, query, defaultName);
             var result = new ArrayList<Entry>();
             result.add(sky.views().button(Material.SPYGLASS, sky.text(p, "addons.warp"), "", () -> sky.views().open(p, "plaza", Map.of())));
             result.add(sky.views().button(Material.PAPER, sky.text(p, "addons.warp-tab-all"), "", () -> open(p, "list")));

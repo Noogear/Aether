@@ -7,7 +7,6 @@ import com.aether.gameplay.player.PlayerDataCodec.DirtyEntry;
 import com.aether.sky.app.storage.SkySchema;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
-
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
@@ -17,6 +16,14 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SkyPlayerDataTest {
+    @Test void playerReferencesRecognizeOnlyCanonicalUuids() {
+        UUID id = UUID.randomUUID();
+        assertEquals(id, SkyPlayers.parseId(id.toString().toUpperCase(java.util.Locale.ROOT)));
+        assertNull(SkyPlayers.parseId("Player01"));
+        assertNull(SkyPlayers.parseId("1-2-3-4-5"));
+        assertNull(SkyPlayers.parseId("z" + id.toString().substring(1)));
+    }
+
     @Test void cleanupIsScopedAndPreservesProgressAndPreferences() {
         var prefs = new SkyPlayerData.Preferences("menu", "green", true);
         var progress = new SkyPlayerData.Progress(100, 200, 1, "classic=2;");

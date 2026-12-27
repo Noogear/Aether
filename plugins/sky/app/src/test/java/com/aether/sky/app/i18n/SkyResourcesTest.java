@@ -1,6 +1,7 @@
 package com.aether.sky.app.i18n;
 
 import com.aether.core.config.YamlLoader;
+import com.aether.sky.app.policy.PermissionPolicyConfig;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -35,6 +36,14 @@ final class SkyResourcesTest {
 
     @Test void messagesAndViewsHaveMatchingTranslationsAndNoDeadKeys() throws IOException {
         Set<String> keys = new HashSet<>(translated(Path.of("src/main/resources"), "messages", false));
+        var defaults = PermissionPolicyConfig.defaults().global().seed();
+        for (String id : defaults.initialTemplates().keySet()) {
+            assertTrue(keys.contains("permissions.templates." + id), id);
+        }
+        for (String id : defaults.presets().keySet()) {
+            assertTrue(keys.contains("presets." + id + ".name"), id);
+            assertTrue(keys.contains("presets." + id + ".desc"), id);
+        }
         Set<String> referencedLiterals = new HashSet<>();
         for (String module : List.of("app", "api", "domain", "addons/skyblock", "addons/growth", "addons/bank",
                 "addons/warps", "addons/biomes", "addons/decor")) {

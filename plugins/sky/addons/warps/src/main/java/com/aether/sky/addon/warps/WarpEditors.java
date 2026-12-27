@@ -9,7 +9,6 @@ import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
@@ -23,14 +22,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /** Form editing, warp management actions, promotion booking, and persistence helpers. */
 final class WarpEditors {
-    private static final Pattern UUID_TEXT =
-            Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
-
     private final WarpsPlugin plugin;
     private final SkyService sky;
     private final Supplier<WarpsPlugin.Config> configSupplier;
@@ -95,7 +90,7 @@ final class WarpEditors {
         switch (mode) {
             case EDIT -> editor(p, w);
             case DELETE -> sky.commands().confirm(p, sky.text(p, "addons.remove-warp", w.listing().label()),
-                    Component.text(w.listing().category(sky.text(p, "addons.category"))), () -> sky.commands().done(p,
+                    Component.text(w.listing().category(sky.text(p, "addons.category"))), viewer -> sky.commands().done(viewer,
                             sky.exclusive(island, warpWorld, actor, WarpsPlugin.MANAGE, () -> s.remove(w))));
             case MOVE -> moveWarp(p, island, s, w, actor);
             case PROMOTE -> promote(p, island, w);
@@ -105,11 +100,8 @@ final class WarpEditors {
 
     private void moveWarp(Player p, Island island, WarpStore s, Warp w, UUID actor) {
         var dest = IslandSpot.capture(sky, island, p);
-        if (!sky.allowed(island.id(), dest.world(), actor, WarpsPlugin.MANAGE)) {
-            throw new SkyProblem("errors.denied", WarpsPlugin.MANAGE);
-        }
         var next = w.move(dest);
-        sky.commands().done(p, sky.exclusive(island, dest.world(), actor, WarpsPlugin.MANAGE, () -> s.save(island, next)));
+        sky.commands().done(p, sky.exclusiveMove(island, w.spot().world(), dest.world(), actor, WarpsPlugin.MANAGE, () -> s.save(island, next)));
     }
 
     private void promote(Player p, Island island, Warp w) {
@@ -121,9 +113,10 @@ final class WarpEditors {
         WarpsPlugin.Config cfg = configSupplier.get();
         String title = sky.text(p, "addons.promote", w.listing().label(), sky.formatMoney(cfg.promoCost()));
         UUID actor = p.getUniqueId();
-        sky.commands().confirm(p, title, Component.text(w.listing().label()), () -> {
+        sky.commands().confirm(p, title, Component.text(w.listing().label()), viewer -> {
+            if (cfg != configSupplier.get() || s != plugin.requireStore()) throw new SkyProblem("addons.stale");
             long until = Math.addExact(Math.max(w.promoted(), System.currentTimeMillis()), cfg.promoDurationMs());
-            sky.commands().done(p, sky.exclusive(island, warpWorld, actor, WarpsPlugin.MANAGE, () -> {
+            sky.commands().done(viewer, sky.exclusive(island, warpWorld, actor, WarpsPlugin.MANAGE, () -> {
                 reserve(w, cfg.promotedSlots());
                 return CompletableFuture.completedFuture(w)
                         .thenCompose(value -> s.save(island, value.promote(until),
@@ -190,14 +183,13 @@ final class WarpEditors {
         List<Entry> entries = new ArrayList<>();
         entries.add(sky.views().button(Material.ARROW, sky.text(p, "addons.waypoints"), latest.listing().label(),
                 () -> editor(p, latest)));
-        for (Player online : Bukkit.getOnlinePlayers()) {
-            if (!visible.canSee(p, online)) continue;
+        visible.visiblePlayers(p).forEach(online -> {
             UUID id = online.getUniqueId();
             boolean active = allowed.contains(id);
             String state = sky.text(p, active ? "addons.warp-allow-on" : "addons.warp-allow-off");
             entries.add(sky.views().button(active ? Material.LIME_DYE : Material.GRAY_DYE,
                     online.getName(), state, () -> plugin.open(p, "allow " + latest.id() + " " + id)));
-        }
+        });
         return entries;
     }
 
@@ -278,18 +270,8 @@ final class WarpEditors {
         }
         if (names.size() > Warp.Access.MAX_ALLOWED) throw new SkyProblem("errors.limit");
         List<CompletableFuture<UUID>> lookups = new ArrayList<>(names.size());
-        for (String name : names) lookups.add(resolveOneAllow(name));
+        for (String name : names) lookups.add(sky.resolvePlayerId(name));
         return CompletableFuture.allOf(lookups.toArray(CompletableFuture[]::new))
                 .thenApply(v -> lookups.stream().map(CompletableFuture::resultNow).collect(Collectors.toUnmodifiableSet()));
-    }
-
-    private CompletableFuture<UUID> resolveOneAllow(String name) {
-        if (UUID_TEXT.matcher(name).matches()) return CompletableFuture.completedFuture(UUID.fromString(name));
-        Player online = Bukkit.getPlayerExact(name);
-        if (online != null) return CompletableFuture.completedFuture(online.getUniqueId());
-        return sky.findPlayerByName(name).thenApply(id -> {
-            if (id == null) throw new SkyProblem("errors.player", name);
-            return id;
-        });
     }
 }

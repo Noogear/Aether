@@ -384,22 +384,93 @@ final class PlayerSpatialPoseTest {
         };
     }
 
-    @Test
-    void onlyPositionsReachThePublicQueueAndStalePositionsNeverSurviveQuit() {
-        var tasks = new java.util.ArrayDeque<Runnable>();
-        var scheduler = new ShardedEventLoopGroup.Scheduler() {
+    private static ShardedEventLoopGroup.Scheduler queuedScheduler(java.util.ArrayDeque<Runnable> tasks) {
+        return new ShardedEventLoopGroup.Scheduler() {
             @Override public void runAsync(Runnable task) { tasks.add(task); }
             @Override public Registration runAsyncRepeating(long delay, long period, Runnable task) {
                 throw new AssertionError("A position observer must not start a clock");
             }
         };
+    }
+
+    @Test
+    void chunkChangesAndVoidCrossingsAreIndependentOfCoarseMovement() {
+        var tasks = new java.util.ArrayDeque<Runnable>();
+        UUID id = UUID.randomUUID(), world = UUID.randomUUID(), other = UUID.randomUUID();
+        var chunks = new java.util.ArrayList<Integer>();
+        var crossings = new java.util.ArrayList<UUID>();
+        try (var sessions = SessionRegistry.forStandalone();
+             var loops = new ShardedEventLoopGroup(queuedScheduler(tasks), 1, ex -> { throw new AssertionError(ex); });
+             var ingress = new ProtocolPipeline(loops, sessions);
+             var spatial = new PlayerSpatialService(ingress);
+             var listener = spatial.onChunkChanged((pid, wid, x, z) -> chunks.add(x));
+             var floor = spatial.onDescendBelow(world, -66, crossings::add)) {
+            var observer = sessions.requireCapability(SpatialTrackAccess.class).packetObserver();
+            sessions.attachSynthetic(id, world);
+            assertFalse(observer.tracksCoarsePosition());
+            var poses = new IngressPoseState();
+            poses.observeMove(observer, id, null, null, world, new ServerboundMovePlayerPacket.Pos(-15, -64, 0, true, false));
+            assertTrue(chunks.isEmpty());
+            tasks.removeFirst().run();
+            assertEquals(java.util.List.of(-1), chunks);
+            poses.observeMove(observer, id, null, null, world, new ServerboundMovePlayerPacket.Pos(-0.1, -66, 0, true, false));
+            assertTrue(tasks.isEmpty());
+            poses.observeMove(observer, id, null, null, world, new ServerboundMovePlayerPacket.Pos(-0.1, -66.01, 0, true, false));
+            poses.observeMove(observer, id, null, null, world, new ServerboundMovePlayerPacket.Pos(-0.1, -69, 0, true, false));
+            assertTrue(crossings.isEmpty());
+            tasks.removeFirst().run();
+            assertEquals(java.util.List.of(id), crossings);
+            assertEquals(1, chunks.size());
+            observer.onPlayerPose(id, null, null, world, 0, -65, 0, 0, 0, true, true, false);
+            observer.onPlayerPose(id, null, null, world, 16, -65, 0, 0, 0, true, true, false);
+            tasks.removeFirst().run();
+            assertEquals(java.util.List.of(-1, 1), chunks);
+            observer.onPlayerWorldReset(id, null, null, other);
+            observer.onPlayerPose(id, null, null, other, 16, -65, 0, 0, 0, true, true, false);
+            tasks.removeFirst().run();
+            observer.onPlayerPose(id, null, null, other, 16, -67, 0, 0, 0, true, true, false);
+            assertTrue(tasks.isEmpty());
+            assertEquals(java.util.List.of(-1, 1, 1), chunks);
+        }
+    }
+
+    @Test
+    void pendingDescentIsDroppedOnUnsubscribeAndWorldReset() {
+        var tasks = new java.util.ArrayDeque<Runnable>();
+        UUID id = UUID.randomUUID(), world = UUID.randomUUID();
+        var calls = new AtomicInteger();
+        try (var sessions = SessionRegistry.forStandalone();
+             var loops = new ShardedEventLoopGroup(queuedScheduler(tasks), 1, ex -> { throw new AssertionError(ex); });
+             var ingress = new ProtocolPipeline(loops, sessions);
+             var spatial = new PlayerSpatialService(ingress)) {
+            sessions.attachSynthetic(id, world);
+            var observer = sessions.requireCapability(SpatialTrackAccess.class).packetObserver();
+            var floor = spatial.onDescendBelow(world, 0, player -> calls.incrementAndGet());
+            observer.onPlayerPose(id, null, null, world, 0, -1, 0, 0, 0, false, true, false);
+            floor.close();
+            tasks.removeFirst().run();
+            assertEquals(0, calls.get());
+            try (var watch = spatial.onDescendBelow(world, 0, player -> calls.incrementAndGet())) {
+                observer.onPlayerPose(id, null, null, world, 0, 0, 0, 0, 0, false, true, false);
+                observer.onPlayerPose(id, null, null, world, 0, -1, 0, 0, 0, false, true, false);
+                observer.onPlayerWorldReset(id, null, null, UUID.randomUUID());
+                tasks.removeFirst().run();
+                assertEquals(0, calls.get());
+            }
+        }
+    }
+
+    @Test
+    void onlyChunkTransitionsReachThePublicQueueAndStalePositionsNeverSurviveQuit() {
+        var tasks = new java.util.ArrayDeque<Runnable>();
+        var scheduler = queuedScheduler(tasks);
         UUID id = UUID.randomUUID(), world = UUID.randomUUID();
         var calls = new AtomicInteger();
         try (var sessions = SessionRegistry.forStandalone();
              var loops = new ShardedEventLoopGroup(scheduler, 1, ex -> { throw new AssertionError(ex); });
              var ingress = new ProtocolPipeline(loops, sessions);
              var spatial = new PlayerSpatialService(ingress);
-             var listener = spatial.onPositionChanged(snapshot -> calls.incrementAndGet())) {
+             var listener = spatial.onChunkChanged((pid, wid, x, z) -> calls.incrementAndGet())) {
             var observer = sessions.requireCapability(SpatialTrackAccess.class).packetObserver();
             sessions.attachSynthetic(id, world);
             observer.onPlayerWorldReset(id, null, null, world);

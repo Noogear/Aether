@@ -54,7 +54,7 @@ final class PreEncodedPacket {
     }
 
     /** Writes a single Play packet directly on the connection's Netty EventLoop (same FIFO as broadcasts). */
-    void writePlayPacket(Connection conn, Packet<?> packet, @Nullable FrameBatch frame) {
+    boolean writePlayPacket(Connection conn, Packet<?> packet, @Nullable FrameBatch frame) {
         Channel channel = conn.channel;
         boolean flushNow = (frame == null);
         EventLoop loop = channel.eventLoop();
@@ -66,10 +66,11 @@ final class PreEncodedPacket {
                     if (isPlayReady(conn)) writeObjectToChannel(channel, packet, flushNow);
                 });
             } catch (RejectedExecutionException ignored) {
-                return;
+                return false;
             }
         }
         if (frame != null) frame.markDirty(conn);
+        return true;
     }
 
     /** Writes a non-bundled multi-packet list to one viewer in a single Netty EventLoop task. */

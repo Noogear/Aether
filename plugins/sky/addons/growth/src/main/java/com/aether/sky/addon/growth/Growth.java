@@ -130,7 +130,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
                         sky.purchase(actor, island, node.price(next), "upgrade/" + key, write).thenRun(committed).thenApply(v -> island));
         return purchase.thenApply(updated -> {
             scheduleRebuild();
-            sky.changed(updated, SkyEvents.Changed.Kind.GROWTH, actor);
+            sky.changed(null, updated, SkyEvents.Changed.Kind.GROWTH, actor);
             return updated;
         });
     }

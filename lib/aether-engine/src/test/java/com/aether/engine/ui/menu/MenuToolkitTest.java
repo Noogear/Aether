@@ -1,5 +1,6 @@
 package com.aether.engine.ui.menu;
 
+import com.aether.engine.session.SessionRegistry;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
@@ -44,7 +45,7 @@ final class MenuToolkitTest {
 
     @Test
     void backgroundRefreshCannotReplaceConfirmation() {
-        var hub = new ViewNavHub();
+        var hub = new ViewNavHub(SessionRegistry.forStandalone());
         var viewer = UUID.randomUUID();
         var editor = new ViewDataSource.PrevSnapshot("sky:editor", "", 1, Map.of(), Map.of());
         var confirm = new ViewDataSource.PrevSnapshot("sky:confirm", "", 1, Map.of("action", "apply"), Map.of());
@@ -61,7 +62,7 @@ final class MenuToolkitTest {
 
     @Test
     void menuNavHubHandlesStackSnapshotsTransitionsDepthCapAndEpoch() {
-        ViewNavHub hub = new ViewNavHub();
+        ViewNavHub hub = new ViewNavHub(SessionRegistry.forStandalone());
         UUID pid = UUID.randomUUID();
         List<String> reopened = new ArrayList<>();
         var rootSnap = new ViewDataSource.PrevSnapshot("hub", "main", 1, Map.of(), Map.of());
@@ -245,7 +246,7 @@ final class MenuToolkitTest {
 
     @Test
     void asyncNavigationReleasesOnThrowCancellationFailureAndOverlap() {
-        var hub = new ViewNavHub();
+        var hub = new ViewNavHub(SessionRegistry.forStandalone());
         var id = UUID.randomUUID();
         assertThrows(IllegalStateException.class, () -> hub.duringTransition(id, () -> {
             throw new IllegalStateException("not submitted");

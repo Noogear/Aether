@@ -23,8 +23,8 @@ public final class Island {
             }
         }
 
-        public int minX() { return (gridX * spacing - sizeChunks / 2) << 4; }
-        public int minZ() { return (gridZ * spacing - sizeChunks / 2) << 4; }
+        public int minX() { return minChunkX() << 4; }
+        public int minZ() { return minChunkZ() << 4; }
         public int diameter() { return sizeChunks << 4; }
         public int maxX() { return minX() + diameter() - 1; }
         public int maxZ() { return minZ() + diameter() - 1; }
@@ -36,6 +36,10 @@ public final class Island {
         public double centerZ() { return minZ() + diameter() * 0.5; }
         public int anchorX() { return (gridX * spacing << 4) + 8; }
         public int anchorZ() { return (gridZ * spacing << 4) + 8; }
+        public boolean containsChunk(int chunkX, int chunkZ) {
+            return Integer.compareUnsigned(chunkX - minChunkX(), sizeChunks) < 0
+                    && Integer.compareUnsigned(chunkZ - minChunkZ(), sizeChunks) < 0;
+        }
         public boolean contains(int x, int z) {
             return Integer.compareUnsigned(x - minX(), diameter()) < 0
                     && Integer.compareUnsigned(z - minZ(), diameter()) < 0;

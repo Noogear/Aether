@@ -17,6 +17,7 @@ import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.player.PlayerDataStore;
+import com.aether.gameplay.player.PlayerVisibilityService;
 import org.bukkit.entity.Player;
 
 import java.nio.file.Path;
@@ -31,7 +32,7 @@ public final class AetherEconomyPlugin extends AetherPlugin {
 
     @Override
     protected List<Class<?>> requiredServices() {
-        return List.of(SessionRegistry.class, BackgroundIoExecutor.class);
+        return List.of(SessionRegistry.class, BackgroundIoExecutor.class, PlayerVisibilityService.class);
     }
 
     @Override
@@ -93,9 +94,10 @@ public final class AetherEconomyPlugin extends AetherPlugin {
                 MemoryBackedLedger activeLedger,
                 MessageBundle messages, BackgroundIoExecutor lane
         ) {
-            EconomyCommandSupport cmdSupport = new EconomyCommandSupport(
-                    AetherEconomyPlugin.this, activeLedger, activeLedger.reports(), messages, lane
-            );
+            var visibility = get(PlayerVisibilityService.class);
+            var cmdSupport = new EconomyCommandSupport(
+                    AetherEconomyPlugin.this, activeLedger, activeLedger.reports(), messages, lane,
+                    AetherBrigadier.suggestStrings(command -> visibility.visibleNames(command.getSource().getSender())));
             EconomyPlayerCommands playerCommands = new EconomyPlayerCommands(config, cmdSupport);
             EconomyAdminCommands adminCommands = new EconomyAdminCommands(cmdSupport);
             AetherBrigadier.register(AetherEconomyPlugin.this, commands -> {

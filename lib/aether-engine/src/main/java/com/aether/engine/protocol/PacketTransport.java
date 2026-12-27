@@ -111,8 +111,8 @@ public final class PacketTransport {
         void flush();
     }
 
-    void writePacket(Connection conn, Packet<?> packet) {
-        preEncoder.writePlayPacket(conn, packet, activeFrame());
+    boolean writePacket(Connection conn, Packet<?> packet) {
+        return preEncoder.writePlayPacket(conn, packet, activeFrame());
     }
 
     void writePacketToSink(TestSink sink, Packet<?> packet) {
@@ -274,7 +274,7 @@ public final class PacketTransport {
     }
 
     private final class NativeAccessBridge implements NativePacketAccess {
-        @Override public void writePacket(Connection c, Packet<?> p) { PacketTransport.this.writePacket(c, p); }
+        @Override public boolean writePacket(Connection c, Packet<?> p) { return PacketTransport.this.writePacket(c, p); }
         @Override public void sendAtomicBundle(Connection c, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.sendAtomicBundle(c, p); }
         @Override public void broadcastPacket(List<Connection> t, Packet<? super ClientGamePacketListener> p) { PacketTransport.this.broadcastPacketInternal(t, p); }
         @Override public void broadcastPacketBatch(List<Connection> t, List<Packet<? super ClientGamePacketListener>> p) { PacketTransport.this.broadcastPacketBatchInternal(t, p); }

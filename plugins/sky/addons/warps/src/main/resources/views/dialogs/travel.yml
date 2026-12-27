@@ -25,7 +25,7 @@ buttons:
     display:
       label: '${travel-btn-visit}'
     actions:
-      - 'open: enter_warp id={arg.id} version={arg.version} password={input.secret}'
+      - 'open: enter_warp offer={arg.offer} password={input.secret}'
   star:
     display:
       label: '{arg.fav_state}'

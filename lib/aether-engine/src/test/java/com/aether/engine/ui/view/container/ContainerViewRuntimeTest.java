@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view.container;
 
+import com.aether.engine.session.SessionRegistry;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlLoader;
 import com.aether.engine.item.ItemRegistry;
@@ -140,7 +141,7 @@ final class ContainerViewRuntimeTest {
 
         Player alice = stubPlayer("Alice", Set.of());
         TestBridge bridge = new TestBridge();
-        ViewNavHub hub = new ViewNavHub();
+        ViewNavHub hub = new ViewNavHub(SessionRegistry.forStandalone());
         ContainerSession session = ContainerView.of(tpl).arg("origin", "cmd")
                 .source("items", primary).source("sec", secondary).navHub(hub)
                 .openWithBridge(alice, bridge);
@@ -328,7 +329,7 @@ final class ContainerViewRuntimeTest {
 
         Player alice = stubPlayer("Alice", Set.of());
         TestBridge bridge = new TestBridge();
-        ViewNavHub hub = new ViewNavHub();
+        ViewNavHub hub = new ViewNavHub(SessionRegistry.forStandalone());
         ViewCatalog catalog = new ViewCatalog("pets");
         ContainerSession[] childRef = new ContainerSession[1];
         catalog.register("detail", childTpl, req -> {

@@ -4,6 +4,7 @@ import com.aether.core.contract.HotPath;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.contract.ZeroAlloc;
 
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /** Immutable two-bit permission vector with explicit parent denials and member-first resolution. */
@@ -64,9 +65,14 @@ public final class TriStateBitSet {
     @ZeroAlloc
     public static Value resolve(
             int id, TriStateBitSet forced, TriStateBitSet member,
-            TriStateBitSet role, TriStateBitSet template, TriStateBitSet defaults
+            TriStateBitSet template, TriStateBitSet defaults
     ) {
-        return source(id, forced, member, role, template, defaults).value(id);
+        Value value = forced.value(id);
+        if (value != Value.INHERIT) return value;
+        value = member.value(id);
+        if (value != Value.INHERIT) return value;
+        value = template.value(id);
+        return value == Value.INHERIT ? defaults.value(id) : value;
     }
 
     /** Returns the original winning layer, including the default layer if every value is inherited. */
@@ -74,48 +80,40 @@ public final class TriStateBitSet {
     @ZeroAlloc
     public static TriStateBitSet source(
             int id, TriStateBitSet forced, TriStateBitSet member,
-            TriStateBitSet role, TriStateBitSet template, TriStateBitSet defaults
+            TriStateBitSet template, TriStateBitSet defaults
     ) {
         if (forced.value(id) != Value.INHERIT) return forced;
         if (member.value(id) != Value.INHERIT) return member;
-        if (role.value(id) != Value.INHERIT) return role;
         if (template.value(id) != Value.INHERIT) return template;
         return defaults;
     }
 
+    public int encodedSize() { return words.length * Long.BYTES; }
+
     public byte[] encode() {
-        byte[] out = new byte[words.length * Long.BYTES];
-        for (int i = 0; i < words.length; i++) {
-            long w = words[i];
-            int base = i << 3;
-            out[base] = (byte) (w >>> 56);
-            out[base + 1] = (byte) (w >>> 48);
-            out[base + 2] = (byte) (w >>> 40);
-            out[base + 3] = (byte) (w >>> 32);
-            out[base + 4] = (byte) (w >>> 24);
-            out[base + 5] = (byte) (w >>> 16);
-            out[base + 6] = (byte) (w >>> 8);
-            out[base + 7] = (byte) w;
-        }
-        return out;
+        var buffer = ByteBuffer.allocate(encodedSize());
+        writeTo(buffer);
+        return buffer.array();
+    }
+
+    public void writeTo(ByteBuffer buffer) {
+        for (long word : words) buffer.putLong(word);
     }
 
     public static TriStateBitSet decode(byte[] bytes) {
-        if ((bytes.length & 7) != 0 || bytes.length > 16384) throw new IllegalArgumentException("Invalid permission bits");
-        if (bytes.length == 0) return EMPTY;
-        long[] data = new long[bytes.length >>> 3];
+        return bytes.length == 0 ? EMPTY : decode(ByteBuffer.wrap(bytes), bytes.length);
+    }
+
+    public static TriStateBitSet decode(ByteBuffer buffer, int length) {
+        if (length < 0 || length > 16384 || (length & 7) != 0 || length > buffer.remaining()) {
+            throw new IllegalArgumentException("Invalid permission bits");
+        }
+        if (length == 0) return EMPTY;
+        long[] data = new long[length / Long.BYTES];
         for (int i = 0; i < data.length; i++) {
-            int base = i << 3;
-            long w = ((long) (bytes[base] & 0xFF) << 56)
-                    | ((long) (bytes[base + 1] & 0xFF) << 48)
-                    | ((long) (bytes[base + 2] & 0xFF) << 40)
-                    | ((long) (bytes[base + 3] & 0xFF) << 32)
-                    | ((long) (bytes[base + 4] & 0xFF) << 24)
-                    | ((long) (bytes[base + 5] & 0xFF) << 16)
-                    | ((long) (bytes[base + 6] & 0xFF) << 8)
-                    | (bytes[base + 7] & 0xFF);
-            validateWord(w);
-            data[i] = w;
+            long word = buffer.getLong();
+            validateWord(word);
+            data[i] = word;
         }
         return canonical(data);
     }

@@ -46,10 +46,6 @@ public final class ViewNavHub implements AutoCloseable {
     private final SessionRegistry sessions;
     private final SessionKey<PlayerNav> navKey;
 
-    public ViewNavHub() {
-        this(SessionRegistry.forStandalone());
-    }
-
     public ViewNavHub(SessionRegistry sessions) {
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.navKey = sessions.keys().register("aether:view_nav_stack", _ -> new PlayerNav(), ViewNavHub::clearNav, false);

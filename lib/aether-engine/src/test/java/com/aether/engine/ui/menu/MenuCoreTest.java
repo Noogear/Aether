@@ -1,5 +1,6 @@
 package com.aether.engine.ui.menu;
 
+import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.internal.ContainerClickRing;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
 import com.aether.engine.ui.view.core.ViewNavHub;
@@ -128,7 +129,7 @@ final class MenuCoreTest {
 
     @Test
     void viewNavHubTracksCachedDepthCanGoBackAndEpochAcrossStackOps() {
-        try (ViewNavHub hub = new ViewNavHub()) {
+        try (var sessions = SessionRegistry.forStandalone(); var hub = new ViewNavHub(sessions)) {
             UUID player = UUID.randomUUID();
             assertEquals(0, hub.depth(player));
             assertFalse(hub.canGoBack(player));

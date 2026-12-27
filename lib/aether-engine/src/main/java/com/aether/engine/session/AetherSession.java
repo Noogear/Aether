@@ -18,7 +18,11 @@ public interface AetherSession {
 
     @Nullable UUID clientWorldId();
 
+    /** Raw binding, also available to protocol code before join. */
     @Nullable Player bukkitPlayer();
+
+    /** Only available from join until the session begins detaching. */
+    @Nullable Player onlinePlayer();
 
     /** Tests the supplied player and channel identities without exposing the underlying connection. */
     boolean matches(@Nullable Player player, @Nullable Object connectionIdentity);

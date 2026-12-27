@@ -3,7 +3,6 @@ package com.aether.sky.addon.decor;
 import com.aether.engine.text.MessageBundle;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlCodec;
-import com.aether.core.config.YamlSync;
 import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.sky.api.storage.IslandSpotColumns;
@@ -13,8 +12,6 @@ import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.session.SessionRegistry;
-import com.aether.engine.spatial.PlayerSpatialService;
 import com.aether.engine.text.SafeMiniMessage;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.sky.api.Island;
@@ -69,25 +66,18 @@ public final class DecorPlugin extends AetherPlugin {
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
         sky.worldPermission(MANAGE, "manage");
-        configHandle = ConfigHandle.ofCodec("sky-decor", getDataPath().resolve("config.yml"), CONFIG_CODEC)
-                .defaultResource(() -> getResource("config.yml"))
-                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .afterCommit(ignored -> sceneManager.rerenderSpawned())
-                .build();
-        ctx.registerReloadable(configHandle);
-        var spatial = get(PlayerSpatialService.class);
-        sceneManager = new DecorScenes(this, sky, elements, configHandle::get, get(SessionRegistry.class), spatial);
+        configHandle = sky.registerConfig(this, ctx, "sky-decor", "config.yml", CONFIG_CODEC,
+                builder -> builder.afterCommit(ignored -> sceneManager.rerenderSpawned()));
+        sceneManager = new DecorScenes(this, sky, elements, configHandle::get);
         var scope = ctx.scope();
-        scope.own(sky.registerReloadable(configHandle));
-        sceneManager.installSessions(scope);
         registerListener(sceneManager);
-        scope.own(spatial.onPositionChanged(sceneManager::onPositionChanged));
+        scope.own(sky.onIslandEnter(sceneManager::spawnForIsland));
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", handle -> attachDatabase(ctx, handle)));
         scope.own(sky.commands().player("decor", this::command));
         scope.own(sky.views().extension(this, "sky_decor:edit", Material.ARMOR_STAND, "addons.decor", "decor"));
         sky.views().register(this, scope, "ornament");
         scope.own(sky.views().submission("apply_decor", this::apply));
-        scope.own(sky.onReady(() -> sceneManager.attachOnline(spatial)));
+        scope.own(sky.onReady(() -> sky.occupiedIslands().forEach(sceneManager::spawnForIsland)));
         scope.own(scheduler().runAsyncRepeating(60_000L, 60_000L, sceneManager::sweepIdle));
         scope.onClose(sceneManager::shutdown);
     }
@@ -174,14 +164,11 @@ public final class DecorPlugin extends AetherPlugin {
         if (parts.length > 2 && !old.revision.toString().equals(parts[2])) throw new SkyProblem("addons.stale");
         if ("move".equals(parts[0])) {
             IslandSpot destination = IslandSpot.capture(sky, island, p);
-            if (!sky.allowed(island.id(), destination.world(), p.getUniqueId(), MANAGE)) {
-                throw new SkyProblem("errors.denied", MANAGE);
-            }
             save(p, island, old, new Element(old.id, old.island, destination,
                     old.action, old.label, old.display, old.skin, old.target, UUID.randomUUID()));
         } else if ("delete".equals(parts[0])) {
             String title = MessageBundle.plain(p, old.display);
-            sky.commands().confirm(p, sky.text(p, "addons.ornament-remove", title), old.display, () -> save(p, island, old, null));
+            sky.commands().confirm(p, sky.text(p, "addons.ornament-remove", title), old.display, viewer -> save(viewer, island, old, null));
         } else {
             throw new SkyProblem("errors.invalid");
         }
@@ -261,7 +248,8 @@ public final class DecorPlugin extends AetherPlugin {
         if (handle == null || tbl == null) throw new SkyProblem("loading");
         UUID id = old == null ? Objects.requireNonNull(next).id : old.id;
         String worldKey = (next != null ? next.spot : Objects.requireNonNull(old).spot).world();
-        sky.commands().done(p, sky.exclusive(island, worldKey, p.getUniqueId(), MANAGE, () -> {
+        String source = old == null ? worldKey : old.spot.world();
+        sky.commands().done(p, sky.exclusiveMove(island, source, worldKey, p.getUniqueId(), MANAGE, () -> {
             var grp = next != null ? group(island.id()) : Objects.requireNonNull(elements.get(island.id()));
             verifyMutable(island, grp, id, old);
             return handle.pool().writeVoidAsync(s -> persistChange(s, tbl, id, old, next))

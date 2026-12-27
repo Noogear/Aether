@@ -35,7 +35,10 @@ import java.util.function.Consumer;
  * Shared Brigadier argument helpers, command results, mode/toggle parsing,
  * nickname validation, and contextual tab-completion providers for {@code AetherPets}.
  */
-public record PetCommandSupport(PetManagerImpl manager, PetMenuCoordinator menus, PetEquipmentActions equipActions) {
+public record PetCommandSupport(
+        PetManagerImpl manager, PetMenuCoordinator menus, PetEquipmentActions equipActions,
+        SuggestionProvider<CommandSourceStack> onlinePlayers
+) {
 
     public static final String PERM_ADMIN = "aetherpets.admin";
     public static final String PERM_RENAME = "aetherpets.rename";

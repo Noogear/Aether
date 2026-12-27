@@ -47,8 +47,11 @@ final class AetherSessionLifecycleTest {
             assertFalse(active.matches(old, null));
             assertFalse(active.matches(replacement, new Object()));
             assertTrue(active.matches(replacement, null));
-        registry.onWorldChanged(old, world.get());
-        assertSame(replacement, active.bukkitPlayer());
+            registry.onWorldChanged(old, world.get());
+            assertSame(replacement, active.bukkitPlayer());
+            assertNull(registry.findOnline(old));
+            assertSame(active, registry.findOnline(replacement));
+            assertNull(stale.onlinePlayer());
             registry.detachPlayer(old);
             assertSame(active, registry.find(id));
             stale.getAndSet(key, "late");
@@ -65,14 +68,13 @@ final class AetherSessionLifecycleTest {
             assertThrows(IllegalStateException.class,
                     () -> registry.keys().register("test:primary", null, null, false));
 
-            List<SessionKey<Integer>> extraKeys = new ArrayList<>();
-            for (int i = 0; i < 24; i++) {
-                extraKeys.add(registry.keys().register("test:slot_" + i, null, null, false));
-            }
-
             UUID playerId = UUID.randomUUID();
             AetherSession session = registry.attachSynthetic(playerId, UUID.randomUUID());
-
+            List<SessionKey<Integer>> extraKeys = new ArrayList<>();
+            for (int i = 0; i < 80; i++) {
+                extraKeys.add(registry.keys().register("test:slot_" + i, null, null, false));
+            }
+            assertNull(session.get(extraKeys.getLast()));
             assertNull(session.get(primary));
             assertEquals("init", session.getOrCreate(primary));
             session.set(primary, "v1");
@@ -94,6 +96,13 @@ final class AetherSessionLifecycleTest {
                 assertEquals(i * 10, session.get(extraKeys.get(i)));
             }
 
+            var last = extraKeys.getLast();
+            assertEquals(790, session.getAndSet(last, 42));
+            var incremented = session.update(last, value -> value + 1);
+            assertEquals(43, incremented);
+            assertTrue(session.remove(last, incremented));
+            assertNull(session.get(last));
+            assertEquals(310, session.get(extraKeys.get(31)));
             assertTrue(session.remove(primary, updated));
             assertNull(session.get(primary));
             assertNull(session.remove(primary));
@@ -136,7 +145,11 @@ final class AetherSessionLifecycleTest {
 
             registry.requireCapability(SessionInternalAccess.class).prebind(playerId, player, null, worldA);
             assertTrue(events.isEmpty());
+            assertSame(player, registry.require(playerId).bukkitPlayer());
+            assertNull(registry.onlinePlayer(playerId));
+            assertNull(registry.findOnline(player));
             AetherSession session = registry.attachPlayer(player);
+            assertSame(player, registry.onlinePlayer(playerId));
             assertSame(session, registry.attachPlayer(player));
             assertEquals(List.of("join:" + playerId), events);
             assertEquals(1, registry.onlineSnapshot().length);

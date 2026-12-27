@@ -106,8 +106,6 @@ final class BankPostings {
         }
     }
 
-    boolean hasPending() { return !pending.isEmpty(); }
-
     boolean unsettled(UUID island) {
         return pending.values().stream().anyMatch(intent -> intent.island.equals(island));
     }

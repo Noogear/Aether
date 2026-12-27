@@ -217,7 +217,7 @@ final class PlayerEyeHeightTest {
         assertTrue(Double.isNaN(initial.eyeHeight()));
         var first = spatial.trackEyeHeight(player);
         try (var second = spatial.trackEyeHeight(player);
-             var observer = spatial.onPositionChanged(snapshot -> fail("height is independent of movement"))) {
+             var observer = spatial.onChunkChanged((pid, wid, cx, cz) -> fail("height is independent of movement"))) {
             assertEquals(first.initialEyeHeight(), second.initialEyeHeight());
             assertEquals(1, reads);
             first.close();

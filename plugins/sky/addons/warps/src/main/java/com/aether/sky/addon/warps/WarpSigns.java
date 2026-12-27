@@ -15,6 +15,7 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Locale;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 record WarpSigns(SkyService sky, Supplier<@Nullable WarpStore> storeSupplier, SignBinding binding, NamespacedKey key) implements Listener {
@@ -33,18 +34,31 @@ record WarpSigns(SkyService sky, Supplier<@Nullable WarpStore> storeSupplier, Si
         String label = SafeMiniMessage.plainText(e.line(1)).strip();
         for (Warp w : store.ofIsland(island.id())) {
             if (!w.listing().label().equalsIgnoreCase(label)) continue;
-            binding.bind(b, e.getSide(), e.lines(), key, w.id(), () -> p.sendMessage(sky.message("addons.sign-bound")));
+            binding.bind(b, e.getSide(), e.lines(), key, w.id(),
+                    () -> store == storeSupplier.get() && store.entries.get(w.id()) == w
+                            && sky.allowed(island.id(), b.getWorld(), p.getUniqueId(), WarpsPlugin.MANAGE),
+                    () -> p.sendMessage(sky.message("addons.sign-bound")));
             return;
         }
         p.sendMessage(sky.message("addons.ineligible"));
+    }
+
+    @Nullable UUID resolve(org.bukkit.block.Block block) {
+        var store = storeSupplier.get();
+        if (store == null || !Tag.ALL_SIGNS.isTagged(block.getType())) return null;
+        var id = binding.read(block, key);
+        var warp = id == null ? null : store.entries.get(id);
+        if (warp == null) return null;
+        var island = sky.at(block.getWorld().getUID(), block.getX(), block.getZ());
+        return island != null && island.id().equals(warp.island()) ? id : null;
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void use(PlayerInteractEvent e) {
         if (e.getHand() != EquipmentSlot.HAND || e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         var b = e.getClickedBlock();
-        if (b == null || sky.dimension(b.getWorld()) == null || !Tag.ALL_SIGNS.isTagged(b.getType())) return;
-        var id = binding.read(b, key);
+        if (b == null || sky.dimension(b.getWorld()) == null) return;
+        var id = resolve(b);
         if (id == null) return;
         e.setCancelled(true);
         sky.commands().run(e.getPlayer(), "warp", "go " + id);

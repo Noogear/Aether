@@ -16,6 +16,8 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -25,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * Folia-safe player visibility, vanish, and spectator snapshot service storing per-player state
@@ -75,14 +78,6 @@ public final class PlayerVisibilityService implements AutoCloseable {
     private final ConcurrentHashMap<Object, Consumer<UUID>> changeListeners = new ConcurrentHashMap<>();
     private final PlayerVisibilityListener listener = new PlayerVisibilityListener(this);
     private final AtomicBoolean closed = new AtomicBoolean(false);
-
-    public PlayerVisibilityService() {
-        this(null, SessionRegistry.forStandalone());
-    }
-
-    public PlayerVisibilityService(@Nullable AetherScheduler scheduler) {
-        this(scheduler, SessionRegistry.forStandalone());
-    }
 
     public PlayerVisibilityService(@Nullable AetherScheduler scheduler, SessionRegistry sessions) {
         this.scheduler = scheduler;
@@ -136,6 +131,16 @@ public final class PlayerVisibilityService implements AutoCloseable {
         VisibilityState viewerState = findState(viewerId);
         Set<UUID> hidden = viewerState != null ? viewerState.hiddenTargets.get() : null;
         return hidden == null || !hidden.contains(targetId);
+    }
+
+    /** Enumerates a session snapshot using the same visibility policy as direct lookups. */
+    public Stream<Player> visiblePlayers(CommandSender viewer) {
+        return Arrays.stream(sessions.onlineSnapshot()).map(AetherSession::onlinePlayer)
+                .filter(Objects::nonNull).filter(target -> canSee(viewer, target));
+    }
+
+    public List<String> visibleNames(CommandSender viewer) {
+        return visiblePlayers(viewer).map(Player::getName).toList();
     }
 
     public boolean canSee(CommandSender viewer, Player target) {

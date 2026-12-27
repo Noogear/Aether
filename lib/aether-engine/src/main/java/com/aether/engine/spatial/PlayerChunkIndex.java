@@ -31,13 +31,13 @@ final class PlayerChunkIndex {
      * when the player stays within the same 16x16 chunk and world.
      */
     @HotPath
-    void syncPosition(PlayerSpatialRecord rec, UUID worldId, double x, double z) {
-        if (rec.disconnected || Double.isNaN(x) || Double.isNaN(z)) return;
+    boolean syncPosition(PlayerSpatialRecord rec, UUID worldId, double x, double z) {
+        if (rec.disconnected || Double.isNaN(x) || Double.isNaN(z)) return false;
         long nextChunk = PackedPos.packChunkFromBlock((int) Math.floor(x), (int) Math.floor(z));
         if (nextChunk == rec.indexedChunkKey && worldId.equals(rec.indexedWorldId)) {
-            return;
+            return false;
         }
-        relocateLocked(rec, worldId, nextChunk);
+        return relocateLocked(rec, worldId, nextChunk);
     }
 
     /** Detaches a player from their currently indexed chunk bucket (on world reset, disconnect, or close). */
@@ -91,18 +91,19 @@ final class PlayerChunkIndex {
         topologyVersion.incrementAndGet();
     }
 
-    private void relocateLocked(PlayerSpatialRecord rec, UUID nextWorldId, long nextChunk) {
+    private boolean relocateLocked(PlayerSpatialRecord rec, UUID nextWorldId, long nextChunk) {
         synchronized (rec) {
-            if (rec.disconnected) return;
+            if (rec.disconnected) return false;
             UUID prevWorld = rec.indexedWorldId;
             if (prevWorld != null) {
-                if (nextChunk == rec.indexedChunkKey && nextWorldId.equals(prevWorld)) return;
+                if (nextChunk == rec.indexedChunkKey && nextWorldId.equals(prevWorld)) return false;
                 grid.remove(prevWorld, rec.indexedChunkKey, rec);
             }
             grid.add(nextWorldId, nextChunk, rec);
             rec.indexedWorldId = nextWorldId;
             rec.indexedChunkKey = nextChunk;
             topologyVersion.incrementAndGet();
+            return true;
         }
     }
 

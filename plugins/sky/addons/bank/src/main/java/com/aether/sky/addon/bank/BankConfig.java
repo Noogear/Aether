@@ -29,8 +29,8 @@ record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Lo
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("maintenance", 100L),
             BankConfig::new);
 
-    static long resolveDailyLimit(Map<String, Long> budgets, SkyService.RoleRank rank) {
-        Long exact = budgets.get(rank.role());
+    static long resolveDailyLimit(Map<String, Long> budgets, SkyService.TemplateRank rank) {
+        Long exact = budgets.get(rank.template());
         if (exact != null) return exact;
         if (rank.priority() >= MANAGER_TIER_PRIORITY) {
             Long manager = budgets.get("manager");

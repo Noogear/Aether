@@ -1,7 +1,5 @@
 package com.aether.sky.addon.decor;
 
-import com.aether.core.kernel.ResourceScope;
-import com.aether.engine.session.SessionRegistry;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyEvents;
@@ -36,10 +34,12 @@ class DecorPluginTest {
         UUID islandId = UUID.randomUUID();
         var island = new Island(islandId, UUID.randomUUID(), "home",
                 new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
+        Set<UUID> occupied = new java.util.HashSet<>();
         var sky = (SkyService) Proxy.newProxyInstance(SkyService.class.getClassLoader(), new Class<?>[]{SkyService.class},
                 (p, m, a) -> switch (m.getName()) {
                     case "ready" -> true;
                     case "island" -> island;
+                    case "occupiedIslands" -> Set.copyOf(occupied);
                     default -> throw new UnsupportedOperationException(m.getName());
                 });
         Map<UUID, Map<UUID, DecorPlugin.Element>> elements = new ConcurrentHashMap<>();
@@ -48,31 +48,36 @@ class DecorPluginTest {
                 new DecorPlugin.Element(elemId, islandId, new IslandSpot("world", 0, 64, 0, 0, 0),
                         DecorPlugin.Action.TEXT, "hi", Component.text("hi"), "", "", UUID.randomUUID()));
         var cfg = new DecorPlugin.Config(32, 1.4, 96, false, Set.of(DecorPlugin.Action.values()));
-        try (var scope = new ResourceScope(ex -> { throw new AssertionError(ex); })) {
-            var sessions = new SessionRegistry();
-            var scenes = new DecorScenes(null, sky, elements, () -> cfg, sessions, null);
-            scenes.installSessions(scope);
+        var scenes = new DecorScenes(null, sky, elements, () -> cfg);
 
-            // RESTORE with no online players must keep lazy spawning intact (markSpawned returns true -> wasn't spawned).
-            scenes.changed(new SkyEvents.Changed(island, SkyEvents.Changed.Kind.RESTORE, null));
-            assertTrue(scenes.markSpawned(islandId));
+        // RESTORE with no online players must keep lazy spawning intact (markSpawned returns true -> wasn't spawned).
+        scenes.changed(new SkyEvents.Changed(null, island, SkyEvents.Changed.Kind.RESTORE, null));
+        assertTrue(scenes.markSpawned(islandId));
 
-            // DELETE hides and unmarks spawned without removing DB-backed memory elements (for undelete).
-            scenes.changed(new SkyEvents.Changed(island, SkyEvents.Changed.Kind.DELETE, null));
-            assertTrue(elements.containsKey(islandId));
-            assertTrue(scenes.markSpawned(islandId));
+        occupied.add(islandId);
+        scenes.sweepIdle();
+        scenes.sweepIdle();
+        assertFalse(scenes.markSpawned(islandId));
+        occupied.clear();
+        scenes.sweepIdle();
+        scenes.sweepIdle();
+        assertTrue(scenes.markSpawned(islandId));
 
-            // PURGE forgets both spawned flag and memory elements.
-            scenes.changed(new SkyEvents.Changed(island, SkyEvents.Changed.Kind.PURGE, null));
-            assertFalse(elements.containsKey(islandId));
-            assertEquals(0, elements.size());
+        // DELETE hides and unmarks spawned without removing DB-backed memory elements (for undelete).
+        scenes.changed(new SkyEvents.Changed(null, island, SkyEvents.Changed.Kind.DELETE, null));
+        assertTrue(elements.containsKey(islandId));
+        assertTrue(scenes.markSpawned(islandId));
 
-            // resetAll clears all elements cleanly for idempotent reload.
-            elements.computeIfAbsent(islandId, ignored -> new ConcurrentHashMap<>()).put(elemId,
-                    new DecorPlugin.Element(elemId, islandId, new IslandSpot("world", 0, 64, 0, 0, 0),
-                            DecorPlugin.Action.TEXT, "hi", Component.text("hi"), "", "", UUID.randomUUID()));
-            scenes.resetAll();
-            assertTrue(elements.isEmpty());
-        }
+        // PURGE forgets both spawned flag and memory elements.
+        scenes.changed(new SkyEvents.Changed(null, island, SkyEvents.Changed.Kind.PURGE, null));
+        assertFalse(elements.containsKey(islandId));
+        assertEquals(0, elements.size());
+
+        // resetAll clears all elements cleanly for idempotent reload.
+        elements.computeIfAbsent(islandId, ignored -> new ConcurrentHashMap<>()).put(elemId,
+                new DecorPlugin.Element(elemId, islandId, new IslandSpot("world", 0, 64, 0, 0, 0),
+                        DecorPlugin.Action.TEXT, "hi", Component.text("hi"), "", "", UUID.randomUUID()));
+        scenes.resetAll();
+        assertTrue(elements.isEmpty());
     }
 }

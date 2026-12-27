@@ -148,7 +148,9 @@ public final class AetherPetsPlugin extends AetherPlugin {
             PetInteractionRouter router = new PetInteractionRouter(manager, equipment, menus);
             manager.setInteractionSink(router::route);
             new PetPlaceholders(manager, manager.placeholders()).register(ctx.scope());
-            PetCommandSupport support = new PetCommandSupport(manager, menus, equipment);
+            var visibility = ctx.get(PlayerVisibilityService.class);
+            var support = new PetCommandSupport(manager, menus, equipment,
+                    AetherBrigadier.suggestStrings(command -> visibility.visibleNames(command.getSource().getSender())));
             PetPlayerCommands commands = new PetPlayerCommands(support, new PetAdminCommands(support));
             AetherBrigadier.register(AetherPetsPlugin.this, commands::register);
         }

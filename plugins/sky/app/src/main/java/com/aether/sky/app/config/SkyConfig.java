@@ -1,13 +1,13 @@
 package com.aether.sky.app.config;
 
 import com.aether.core.config.ConfigHandle;
-import com.aether.core.config.ConfigInterpolator;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlSync;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.kernel.ComponentContext;
-import com.aether.gameplay.economy.CurrencyId;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.gameplay.economy.CurrencyId;
+import com.aether.sky.app.island.PermissionTemplate;
 
 import java.nio.file.Path;
 import java.util.function.Consumer;
@@ -27,8 +27,8 @@ public record SkyConfig(
     /** Warmup ticks and fallback platform behavior for safe teleports. */
     public record Teleport(int warmupTicks, boolean platform) {}
 
-    /** Per-island team, role, template, and invitation bounds. */
-    public record Limits(int defaultMembers, int maxRoles, int maxTemplates, int inviteSeconds, int maxCoopDays) {}
+    /** Per-island team, template, and invitation bounds. */
+    public record Limits(int defaultMembers, int maxTemplates, int inviteSeconds, int maxCoopDays) {}
 
     /** Cache, snapshot, backup, audit retention, and recycled-slot drain settings. */
     public record Storage(boolean preload, int hotCacheSize, int hotCacheMinutes, int snapshotCount,
@@ -71,8 +71,7 @@ public record SkyConfig(
             Teleport::new);
     private static final YamlCodec<Limits> LIMITS_CODEC = YamlCodec.record(
             YamlCodec.intRange(1, 256).optional("default-members", 4),
-            YamlCodec.intRange(3, 64).optional("max-roles", 16),
-            YamlCodec.intRange(1, 128).optional("max-templates", 16),
+            YamlCodec.intRange(3, PermissionTemplate.MAX_COUNT).optional("max-templates", 16),
             YamlCodec.intRange(15, 3600).optional("invite-seconds", 300),
             YamlCodec.intRange(1, 365).optional("max-coop-days", 30),
             Limits::new);
@@ -115,7 +114,7 @@ public record SkyConfig(
             RawCosts rc = r.opt("costs", COSTS_CODEC, new RawCosts(0L, 0L));
             RawCooldowns cd = r.opt("cooldowns", COOLDOWNS_CODEC, new RawCooldowns(15, 300, 300));
             Teleport tp = r.opt("teleport", TELEPORT_CODEC, new Teleport(0, true));
-            Limits lim = r.opt("limits", LIMITS_CODEC, new Limits(4, 16, 16, 300, 30));
+            Limits lim = r.opt("limits", LIMITS_CODEC, new Limits(4, 16, 300, 30));
             Storage st = r.opt("storage", STORAGE_CODEC, new Storage(false, 4096, 15, 5, 10, 90, 4));
             boolean crossIslandHoppers = r.opt("protection", PROTECTION_CODEC, false);
             RawFeatures feat = r.opt("features", FEATURES_CODEC, new RawFeatures(true, true, true, true));
@@ -129,7 +128,6 @@ public record SkyConfig(
         ConfigHandle<SkyConfig> handle = ConfigHandle.ofCodec("sky-config", dataPath.resolve("config.yml"), rootCodec)
                 .defaultResource(() -> plugin.getResource("config.yml"))
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .interpolator(ConfigInterpolator.ENV)
                 .validateReload((previous, next) -> {
                     if (!previous.database.equals(next.database) || previous.crossIslandHoppers != next.crossIslandHoppers
                             || previous.storage.preload != next.storage.preload || previous.storage.hotCacheSize != next.storage.hotCacheSize
@@ -142,8 +140,4 @@ public record SkyConfig(
         context.registerReloadable(handle);
         return handle;
     }
-
-    public boolean preload() { return storage.preload(); }
-    public int snapshotCount() { return storage.snapshotCount(); }
-    public int warmupTicks() { return teleport.warmupTicks(); }
 }

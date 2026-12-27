@@ -1,38 +1,25 @@
 package com.aether.sky.addon.decor;
 
-import com.aether.core.kernel.ResourceScope;
-import com.aether.core.loop.ShardedEventLoopGroup;
-import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.engine.scene.ActorAppearance.MannequinStyle;
 import com.aether.engine.scene.SceneEngine;
 import com.aether.engine.scene.SceneHandle;
 import com.aether.engine.scene.SceneOptions;
 import com.aether.engine.scene.SceneSpec;
-import com.aether.engine.session.AetherSession;
-import com.aether.engine.session.SessionKey;
-import com.aether.engine.session.SessionListener;
-import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.skin.SkinService;
-import com.aether.engine.spatial.PlayerSpatialService;
-import com.aether.engine.spatial.PlayerSpatialSnapshot;
-import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import org.bukkit.Location;
-import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.inventory.EquipmentSlot;
-import org.bukkit.util.NumberConversions;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,58 +27,28 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
-/** Manages lazy per-island hologram/NPC spawning, spatial tracking, and idle despawn sweeps. */
+/** Manages lazy per-island hologram/NPC spawning and idle despawn sweeps. */
 final class DecorScenes implements Listener {
-    private record LastCell(UUID worldId, long chunkKey, @Nullable UUID islandId) {}
     private record LiveDecor(SceneHandle handle, int viewRange) {}
 
     private final DecorPlugin plugin;
     private final SkyService sky;
     private final Map<UUID, Map<UUID, DecorPlugin.Element>> elements;
     private final Supplier<DecorPlugin.Config> configSupplier;
-    private final SessionRegistry sessions;
-    private final @Nullable PlayerSpatialService spatial;
     private final Map<UUID, LiveDecor> scenes = new ConcurrentHashMap<>();
     private final Set<UUID> spawnedIslands = ConcurrentHashMap.newKeySet();
     private final Object2IntOpenHashMap<UUID> emptySweeps = new Object2IntOpenHashMap<>();
-    private SessionKey<LastCell> lastCellKey;
     private volatile boolean closed;
 
     DecorScenes(
             DecorPlugin plugin, SkyService sky,
             Map<UUID, Map<UUID, DecorPlugin.Element>> elements,
-            Supplier<DecorPlugin.Config> configSupplier,
-            SessionRegistry sessions,
-            @Nullable PlayerSpatialService spatial
+            Supplier<DecorPlugin.Config> configSupplier
     ) {
         this.plugin = plugin;
         this.sky = sky;
         this.elements = elements;
         this.configSupplier = configSupplier;
-        this.sessions = sessions;
-        this.spatial = spatial;
-    }
-
-    void installSessions(ResourceScope scope) {
-        this.lastCellKey = sessions.keys().register("aethersky_decor:last_cell", null, null, false, scope);
-        sessions.addListener(new SessionListener() {
-            @Override public void onJoin(AetherSession session, Player player) { observe(session, player.getWorld().getUID(), player.getX(), player.getZ()); }
-            @Override public void onWorldSwitch(AetherSession session, Player player, @Nullable UUID prev, UUID next) {
-                observe(session, player.getWorld().getUID(), player.getX(), player.getZ());
-            }
-        }, scope);
-    }
-
-    void attachOnline(PlayerSpatialService spatial) {
-        var loops = plugin.get(ShardedEventLoopGroup.class);
-        for (var session : sessions.onlineSnapshot()) {
-            UUID id = session.playerId();
-            loops.executeFor(id, () -> {
-                if (closed || sessions.find(id) != session) return;
-                var snapshot = spatial.snapshot(id);
-                if (snapshot != null) onPositionChanged(snapshot);
-            });
-        }
     }
 
     boolean markSpawned(UUID islandId) {
@@ -101,18 +58,15 @@ final class DecorScenes implements Listener {
         }
     }
 
-    private void spawnForIsland(UUID islandId) {
+    void spawnForIsland(UUID islandId) {
+        if (closed) return;
         var grp = elements.get(islandId);
         if (grp != null && !grp.isEmpty() && markSpawned(islandId)) grp.values().forEach(this::show);
     }
 
     void sweepIdle() {
         if (spawnedIslands.isEmpty()) return;
-        Set<UUID> occupied = new HashSet<>();
-        for (AetherSession s : sessions.onlineSnapshot()) {
-            LastCell cell = s.get(lastCellKey);
-            if (cell != null && cell.islandId() != null) occupied.add(cell.islandId());
-        }
+        Set<UUID> occupied = sky.occupiedIslands();
         List<LiveDecor> expired = new ArrayList<>();
         synchronized (emptySweeps) {
             for (UUID id : List.copyOf(spawnedIslands)) {
@@ -272,76 +226,13 @@ final class DecorScenes implements Listener {
         toClose.forEach(live -> live.handle().close());
     }
 
-    void onPositionChanged(PlayerSpatialSnapshot snapshot) {
-        var session = sessions.find(snapshot.playerId());
-        if (session != null) observe(session, snapshot.worldId(), snapshot.x(), snapshot.z());
-    }
-
-    private void observe(AetherSession session, UUID wid, double x, double z) {
-        if (closed || !sky.ready()) return;
-        int bx = NumberConversions.floor(x), bz = NumberConversions.floor(z);
-        long chunkKey = PackedPos.packChunkFromBlock(bx, bz);
-        LastCell prev = session.get(lastCellKey);
-        if (prev != null && prev.chunkKey() == chunkKey && prev.worldId().equals(wid)) return;
-        Island island = sky.at(wid, bx, bz);
-        UUID islandId = island == null ? null : island.id();
-        session.set(lastCellKey, new LastCell(wid, chunkKey, islandId));
-        if (islandId != null) spawnForIsland(islandId);
-    }
-
     @EventHandler
     public void changed(SkyEvents.Changed event) {
-        UUID id = event.island().id();
         switch (event.kind()) {
-            case DELETE -> {
-                hideIsland(id);
-                clearSessionsOf(id);
-            }
-            case PURGE -> {
-                forgetIsland(id);
-                clearSessionsOf(id);
-            }
-            case RESET -> clearSessionsOf(id);
-            case CREATE, RESIZE, RESTORE -> refreshSessionsInArea(event.island());
+            case DELETE -> hideIsland(event.island().id());
+            case PURGE -> forgetIsland(event.island().id());
             default -> {}
         }
-    }
-
-    private void clearSessionsOf(UUID islandId) {
-        if (lastCellKey == null) return;
-        for (AetherSession s : sessions.onlineSnapshot()) {
-            LastCell cell = s.get(lastCellKey);
-            if (cell != null && islandId.equals(cell.islandId())) s.remove(lastCellKey, cell);
-        }
-    }
-
-    private void refreshSessionsInArea(Island island) {
-        if (lastCellKey == null) return;
-        UUID islandId = island.id();
-        Island.Area area = island.area();
-        var loops = spatial == null ? null : plugin.get(ShardedEventLoopGroup.class);
-        for (AetherSession s : sessions.onlineSnapshot()) {
-            LastCell cell = s.get(lastCellKey);
-            boolean inside = cellInArea(cell, islandId, area);
-            if (inside) s.remove(lastCellKey, cell);
-            if (loops != null && (inside || cell == null)) scheduleReobserve(loops, s);
-        }
-    }
-
-    private static boolean cellInArea(@Nullable LastCell cell, UUID islandId, Island.Area area) {
-        if (cell == null) return false;
-        if (islandId.equals(cell.islandId())) return true;
-        return cell.islandId() == null
-                && area.contains(PackedPos.chunkX(cell.chunkKey()) << 4, PackedPos.chunkZ(cell.chunkKey()) << 4);
-    }
-
-    private void scheduleReobserve(ShardedEventLoopGroup loops, AetherSession session) {
-        UUID uid = session.playerId();
-        loops.executeFor(uid, () -> {
-            if (closed || sessions.find(uid) != session) return;
-            var snap = spatial.snapshot(uid);
-            if (snap != null) onPositionChanged(snap);
-        });
     }
 
     void forgetIsland(UUID id) {

@@ -31,7 +31,7 @@ final class ResetStats implements SessionListener {
         sessions.addListener(this, scope);
         scope.own(sky.onReady(() -> {
             for (var session : sessions.onlineSnapshot()) {
-                if (session.bukkitPlayer() != null) load(session);
+                if (session.onlinePlayer() != null) load(session);
             }
         }));
     }

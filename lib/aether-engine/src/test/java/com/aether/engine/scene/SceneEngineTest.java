@@ -7,7 +7,6 @@ import com.aether.engine.internal.SpatialTrackAccess;
 import com.aether.engine.protocol.ProtocolPipeline;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.spatial.PlayerSpatialService;
-import com.aether.engine.spatial.PlayerSpatialSnapshot;
 import net.kyori.adventure.text.Component;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
@@ -190,8 +189,8 @@ final class SceneEngineTest {
         }); ProtocolPipeline ingress = new ProtocolPipeline(loops, SessionRegistry.forStandalone());
              PlayerSpatialService spatial = new PlayerSpatialService(ingress)) {
             PlayerPacketObserver obs = spatial.sessions().requireCapability(SpatialTrackAccess.class).packetObserver();
-            List<PlayerSpatialSnapshot> publicSnapshots = new CopyOnWriteArrayList<>();
-            var listenerReg = spatial.onPositionChanged(publicSnapshots::add);
+            List<UUID> chunkChanges = new CopyOnWriteArrayList<>();
+            var listenerReg = spatial.onChunkChanged((id, wid, x, z) -> chunkChanges.add(id));
             try (SceneEngine engine = new SceneEngine(delivery, ingress, spatial, null, ignored -> ids.incrementAndGet())) {
                 SceneSpec.TextNode title = SceneSpec.TextNode.simple(Component.text("Static Title"));
                 SceneSpec.MobNode pet = SceneSpec.MobNode.simple(
@@ -211,7 +210,7 @@ final class SceneEngineTest {
                 assertEquals(0, handle.viewerCount());
                 assertNotNull(spatial.snapshot(playerAId));
                 assertEquals(10.0, spatial.snapshot(playerAId).x());
-                assertFalse(publicSnapshots.isEmpty());
+                assertTrue(chunkChanges.contains(playerAId));
 
                 // 2. Chunk (0, 0) sent to Player A -> atomic spawn bundle emitted (including Mob head rot)
                 obs.onPlayerChunkSent(playerAId, playerA, null, worldId, 0, 0);

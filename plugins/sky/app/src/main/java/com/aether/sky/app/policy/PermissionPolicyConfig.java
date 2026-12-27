@@ -2,11 +2,12 @@ package com.aether.sky.app.policy;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
-import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlInheritance;
+import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
-import com.aether.sky.domain.RoleLadder;
+import com.aether.sky.app.island.PermissionTemplate;
+import com.aether.sky.domain.TemplateHierarchy;
 import com.aether.sky.domain.TriStateBitSet.Value;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -35,7 +36,7 @@ public record PermissionPolicyConfig(
     public enum ExposureMode { EDITABLE, READONLY, HIDDEN }
 
     /** Strongly typed editing target scope replacing string heuristics. */
-    public enum TargetScope { ROLE, MEMBER, VISITOR, RULE }
+    public enum TargetScope { TEMPLATE, MEMBER, VISITOR, RULE }
 
     /** Server-defined permission flag declaration registered alongside built-in and addon flags. */
     public record CustomFlagSpec(
@@ -68,15 +69,17 @@ public record PermissionPolicyConfig(
         }
     }
 
-    /** Initial role priority and granted/denied flags seeded for newly created islands and worlds. */
-    public record InitialRoleSpec(String id, int priority, List<String> allow, List<String> deny) {
-        public InitialRoleSpec {
+    /** Initial template priority and granted/denied flags seeded for newly created islands and worlds. */
+    public record InitialTemplateSpec(String id, int priority, List<String> allow, List<String> deny,
+                                      boolean memberDefaults, Map<String, Value> addonFlags) {
+        public InitialTemplateSpec {
             Objects.requireNonNull(id, "id");
-            if (RoleLadder.checkCustom(priority) != RoleLadder.Violation.NONE) {
-                throw new IllegalArgumentException("Invalid role priority for " + id + ": " + priority);
+            if (TemplateHierarchy.checkCustom(priority) != TemplateHierarchy.Violation.NONE) {
+                throw new IllegalArgumentException("Invalid template priority for " + id + ": " + priority);
             }
             allow = List.copyOf(Objects.requireNonNull(allow, "allow"));
             deny = List.copyOf(Objects.requireNonNull(deny, "deny"));
+            addonFlags = Map.copyOf(addonFlags);
         }
     }
 
@@ -115,15 +118,15 @@ public record PermissionPolicyConfig(
         }
     }
 
-    /** New-island role, environment rule, and visitor preset templates for one policy scope. */
+    /** New-island template, environment rule, and visitor preset templates for one policy scope. */
     public record TemplateSeed(
-            Map<String, InitialRoleSpec> initialRoles,
+            Map<String, InitialTemplateSpec> initialTemplates,
             List<String> initialRules,
             String defaultPreset,
             Map<String, PresetSpec> presets
     ) {
         public TemplateSeed {
-            initialRoles = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(initialRoles, "initialRoles")));
+            initialTemplates = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(initialTemplates, "initialTemplates")));
             initialRules = List.copyOf(Objects.requireNonNull(initialRules, "initialRules"));
             Objects.requireNonNull(defaultPreset, "defaultPreset");
             presets = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(presets, "presets")));
@@ -146,7 +149,7 @@ public record PermissionPolicyConfig(
     }
 
     private static final Pattern FLAG_KEY_PATTERN = Pattern.compile("[a-z0-9_:-]{1,128}");
-    private static final Pattern WORLD_KEY_PATTERN = Pattern.compile("[a-z0-9_-]{1,64}");
+    private static final Pattern ADDON_FLAG_PATTERN = Pattern.compile("[a-z0-9_-]+:[a-z0-9_-]+");
     private static final Pattern PRESET_ID_PATTERN = Pattern.compile("[a-z0-9_-]{1,32}");
     private static final YamlCodec<Value> EXPLICIT_VALUE = YamlCodec.enumOf(Value.class)
             .validate(v -> v != Value.INHERIT, "Expected ALLOW or DENY");
@@ -201,7 +204,7 @@ public record PermissionPolicyConfig(
                 diag.error(worldsSec, key, "World template cannot be named 'global'");
                 continue;
             }
-            if (!WORLD_KEY_PATTERN.matcher(key).matches()) {
+            if (!PermissionTemplate.validWorldKey(key)) {
                 diag.error(worldsSec, key, "Invalid world policy key (expected [a-z0-9_-]{1,64}): " + key);
                 continue;
             }
@@ -209,12 +212,12 @@ public record PermissionPolicyConfig(
         }
         Map<String, YamlSection> resolved = YamlInheritance.resolve(inheritable, diag);
         if (diag.hasErrors()) return null;
-        WorldPolicySpec global = decodeWorld("global", resolved.getOrDefault("global", globalSec), base, diag);
+        WorldPolicySpec global = worldCodec("global", base).decode(resolved.getOrDefault("global", globalSec), diag);
         if (global == null) return null;
         Map<String, WorldPolicySpec> worlds = new LinkedHashMap<>();
         for (var entry : resolved.entrySet()) {
             if ("global".equals(entry.getKey())) continue;
-            WorldPolicySpec spec = decodeWorld(entry.getKey(), entry.getValue(), global, diag);
+            WorldPolicySpec spec = worldCodec(entry.getKey(), global).decode(entry.getValue(), diag);
             if (spec != null) worlds.put(entry.getKey(), spec);
         }
         return diag.hasErrors() ? null : new PermissionPolicyConfig(customFlags, global, worlds);
@@ -228,7 +231,7 @@ public record PermissionPolicyConfig(
                 continue;
             }
             YamlSection entry = section.section(key);
-            CustomFlagSpec decoded = customFlagCodec(key).decode(entry.asNode(), diag);
+            CustomFlagSpec decoded = customFlagCodec(key).decode(entry, diag);
             if (decoded != null) out.put(key, decoded);
         }
         return out;
@@ -245,12 +248,6 @@ public record PermissionPolicyConfig(
         });
     }
 
-    private static @Nullable WorldPolicySpec decodeWorld(
-            String id, YamlSection section, WorldPolicySpec fallback, ConfigDiagnostics diag
-    ) {
-        return worldCodec(id, fallback).decode(section.asNode(), diag);
-    }
-
     private static YamlCodec<WorldPolicySpec> worldCodec(String id, WorldPolicySpec fallback) {
         return YamlCodec.mapping("Expected world policy mapping", r -> {
             Map<String, String> names = r.opt("display-name", YamlCodec.mapOf(YamlCodec.STRING), Map.of());
@@ -260,35 +257,40 @@ public record PermissionPolicyConfig(
                     r.opt("defaults", YamlCodec.mapOf(EXPLICIT_VALUE), Map.of()));
             Map<String, ExposureSpec> exposure = overlay(fallback.overrides().exposure(),
                     r.opt("exposure", YamlCodec.mapOf(EXPOSURE_CODEC), Map.of()));
-            Map<String, InitialRoleSpec> roles = decodeRoles(
-                    r.optMapping("initial-roles"), fallback.seed().initialRoles(), r.diagnostics());
+            Map<String, InitialTemplateSpec> templates = decodeTemplates(
+                    r.optMapping("initial-templates"), fallback.seed().initialTemplates(), r.diagnostics());
             List<String> rules = r.opt("initial-rules", YamlCodec.STRING_LIST, fallback.seed().initialRules());
             Map<String, PresetSpec> presets = decodePresets(
                     r.optMapping("presets"), fallback.seed().presets(), r.diagnostics());
             String defaultPreset = r.opt("default-preset", YamlCodec.NON_BLANK_STRING, fallback.seed().defaultPreset())
                     .toLowerCase(Locale.ROOT);
             if (r.hasErrors()) return null;
-            return validateWorldSpec(id, r, names, new Overrides(forced, defs, exposure), roles, rules, presets, defaultPreset);
+            return validateWorldSpec(id, r, names, new Overrides(forced, defs, exposure), templates, rules, presets, defaultPreset);
         });
     }
 
     private static @Nullable WorldPolicySpec validateWorldSpec(
             String id, com.aether.core.config.YamlFieldReader r, Map<String, String> names, Overrides overrides,
-            Map<String, InitialRoleSpec> roles, List<String> rules, Map<String, PresetSpec> presets, String defaultPreset
+            Map<String, InitialTemplateSpec> templates, List<String> rules, Map<String, PresetSpec> presets, String defaultPreset
     ) {
         if (!presets.containsKey(defaultPreset)) {
             r.diagnostics().error(r.mapping().span(), r.mapping().path() + ".default-preset",
                     "Unknown default preset '" + defaultPreset + "' in policy '" + id + "'");
             return null;
         }
-        for (String required : List.of("coop", "member", "manager")) {
-            if (!roles.containsKey(required)) {
-                r.diagnostics().error(r.mapping().span(), r.mapping().path() + ".initial-roles",
-                        "Missing built-in initial role '" + required + "' in policy '" + id + "'");
+        if (templates.size() > PermissionTemplate.MAX_COUNT) {
+            r.diagnostics().error(r.mapping().span(), r.mapping().path() + ".initial-templates",
+                    "At most " + PermissionTemplate.MAX_COUNT + " templates are supported");
+            return null;
+        }
+        for (String required : PermissionTemplate.PRESETS) {
+            if (!templates.containsKey(required)) {
+                r.diagnostics().error(r.mapping().span(), r.mapping().path() + ".initial-templates",
+                        "Missing built-in initial template '" + required + "' in policy '" + id + "'");
                 return null;
             }
         }
-        return new WorldPolicySpec(id, names, overrides, new TemplateSeed(roles, rules, defaultPreset, presets));
+        return new WorldPolicySpec(id, names, overrides, new TemplateSeed(templates, rules, defaultPreset, presets));
     }
 
     private static <V> Map<String, V> overlay(Map<String, V> base, Map<String, V> extra) {
@@ -300,25 +302,37 @@ public record PermissionPolicyConfig(
         return merged;
     }
 
-    private static Map<String, InitialRoleSpec> decodeRoles(
-            YamlNode.@Nullable Mapping map, Map<String, InitialRoleSpec> fallback, ConfigDiagnostics diag
+    private static Map<String, InitialTemplateSpec> decodeTemplates(
+            YamlNode.@Nullable Mapping map, Map<String, InitialTemplateSpec> fallback, ConfigDiagnostics diag
     ) {
         if (map == null || map.isEmpty()) return fallback;
-        Map<String, InitialRoleSpec> out = new LinkedHashMap<>();
+        Map<String, InitialTemplateSpec> out = new LinkedHashMap<>();
         for (var entry : map.entries().entrySet()) {
-            String roleId = entry.getKey();
-            InitialRoleSpec spec = roleCodec(roleId).decode(entry.getValue(), diag);
-            if (spec != null) out.put(roleId, spec);
+            String templateId = entry.getKey();
+            if (!PermissionTemplate.validId(templateId)) {
+                diag.error(entry.getValue().span(), templateId, "Invalid or reserved initial template ID");
+                continue;
+            }
+            InitialTemplateSpec spec = templateCodec(templateId).decode(entry.getValue(), diag);
+            if (spec != null) out.put(templateId, spec);
         }
         return out;
     }
 
-    private static YamlCodec<InitialRoleSpec> roleCodec(String roleId) {
-        return YamlCodec.mapping("Expected initial role mapping", r -> {
-            Integer priority = r.req("priority", YamlCodec.intRange(1, RoleLadder.OWNER - 1));
+    private static YamlCodec<InitialTemplateSpec> templateCodec(String templateId) {
+        return YamlCodec.mapping("Expected initial template mapping", r -> {
+            Integer priority = r.req("priority", YamlCodec.intRange(1, TemplateHierarchy.OWNER - 1));
             List<String> allow = r.opt("allow", YamlCodec.STRING_LIST, List.of());
             List<String> deny = r.opt("deny", YamlCodec.STRING_LIST, List.of());
-            return priority == null ? null : new InitialRoleSpec(roleId, priority, allow, deny);
+            var addons = r.opt("addon-flags", YamlCodec.mapOf(EXPLICIT_VALUE), Map.of());
+            for (String key : addons.keySet()) {
+                if (key.length() > 128 || !ADDON_FLAG_PATTERN.matcher(key).matches() || allow.contains(key) || deny.contains(key)) {
+                    r.diagnostics().error(r.mapping().span(), r.mapping().path() + ".addon-flags",
+                            "Expected a unique namespaced addon permission: " + key);
+                }
+            }
+            return priority == null ? null : new InitialTemplateSpec(templateId, priority, allow, deny,
+                    r.opt("member-defaults", YamlCodec.BOOL, true), addons);
         });
     }
 

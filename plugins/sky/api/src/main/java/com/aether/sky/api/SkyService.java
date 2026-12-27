@@ -1,13 +1,17 @@
 package com.aether.sky.api;
 
+import com.aether.core.config.ConfigHandle;
+import com.aether.core.config.YamlCodec;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.db.SqlSession;
-import com.aether.core.kernel.Reloadable;
+import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ResourceScope.Registration;
+import com.aether.engine.runtime.AetherPlugin;
 import com.aether.gameplay.economy.CurrencyId;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
@@ -18,8 +22,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
-import java.util.function.Supplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /** Scoped cross-plugin entry point published by AetherSky. */
 @ThreadSafe
@@ -27,15 +33,17 @@ public interface SkyService {
     Registration bind(GameModeProfile profile);
     @Nullable GameModeProfile profile();
     boolean ready();
+    Registration registerWarpSign(Predicate<Block> bound);
     /** Invokes {@code action} immediately if already ready, otherwise once startup completes. */
     Registration onReady(Runnable action);
+    /** Island ID after an authorized arrival, on the entering player's region. */
+    Registration onIslandEnter(Consumer<UUID> listener);
+    /** Snapshot of islands with at least one tracked player. */
+    Set<UUID> occupiedIslands();
     Island require(Player player, String permission);
-    /** Cold-cache safe variant loading the member's island if evicted from the hot cache. */
-    CompletableFuture<Island> requireAsync(Player player, String permission);
     SkyCommandRegistry commands();
     SkyViews views();
     IslandModifierService modifiers();
-    CompletableFuture<Island> resize(UUID islandId, int newSizeChunks, @Nullable UUID actor);
     /** Stages extension data for the reset transaction and publishes its cache changes on success. */
     record ResetChange(SqlSession.SqlVoidWork write, Runnable publish, boolean resetSize) {}
     Registration onReset(String id, Function<Island, @Nullable ResetChange> prepare);
@@ -53,30 +61,23 @@ public interface SkyService {
     @Nullable Island island(UUID id);
     @Nullable Island member(UUID player);
     @Nullable Island at(UUID world, int blockX, int blockZ);
-    CompletableFuture<Island> load(UUID island);
     /** Immutable membership directory snapshot, including islands whose detailed data is evicted. */
     Set<UUID> members(UUID island);
-    /** Loads active island data and returns its members, failing for unavailable islands. */
-    CompletableFuture<Set<UUID>> membersAsync(UUID island);
-    /** Immutable snapshot pairing a player's effective role key with its numeric ladder priority. */
+    /** Requires the same published revision and rejects an unavailable roster. */
+    Set<UUID> requireMembers(Island expected);
+    /** Immutable snapshot pairing a player's effective template key with its numeric ladder priority. */
     @ThreadSafe
-    record RoleRank(String role, int priority) {
-        public static final RoleRank VISITOR = new RoleRank("visitor", 0);
+    record TemplateRank(String template, int priority) {
+        public static final TemplateRank VISITOR = new TemplateRank("visitor", 0);
 
-        public RoleRank {
-            Objects.requireNonNull(role, "role");
-            if (role.isBlank()) throw new IllegalArgumentException("role must not be blank");
+        public TemplateRank {
+            Objects.requireNonNull(template, "template");
+            if (template.isBlank()) throw new IllegalArgumentException("template must not be blank");
         }
     }
 
-    /** Hot-cache lookup returning {@code "visitor"} if the island is currently evicted. */
-    String role(UUID island, UUID player);
-    /** Hot-cache lookup returning the player's role and priority ({@link RoleRank#VISITOR} if visitor or evicted). */
-    RoleRank roleRank(UUID island, UUID player);
-    /** Cold-cache safe role lookup loading the island when evicted. */
-    CompletableFuture<String> roleAsync(UUID island, UUID player);
-    /** Cold-cache safe lookup loading the island when evicted to return a consistent role and priority. */
-    CompletableFuture<RoleRank> roleRankAsync(UUID island, UUID player);
+    /** Returns the effective template only when the same published revision grants the member this permission. */
+    @Nullable TemplateRank authorizedMemberRank(UUID island, UUID player, String permission);
     boolean banned(UUID island, UUID player);
     /** Returns whether visitor access is locked in {@code worldKey} (dimension key, world name, or namespaced key). */
     boolean locked(UUID island, String worldKey);
@@ -88,8 +89,8 @@ public interface SkyService {
     boolean allowed(UUID island, World world, UUID player, String permission);
     /** Hot-cache check for a world-scoped or island-wide permission in {@code worldKey}. */
     boolean allowed(UUID island, String worldKey, UUID player, String permission);
-    /** Cold-cache safe check for an island-wide permission (fails fast if {@code permission} is world-scoped). */
-    CompletableFuture<Boolean> allowedAsync(UUID island, UUID player, String permission);
+    /** Checks both ordinary permissions on the same island and policy revision. */
+    boolean allowedBoth(UUID island, World world, UUID actor, String first, String second);
     /** Registers a spatial world-scoped permission under {@code parent}. */
     void worldPermission(String key, String parent);
     void memberPermission(String key, String parent, boolean grantedByDefault);
@@ -100,6 +101,9 @@ public interface SkyService {
     /** Runs an exclusive island operation verifying a world-scoped permission in {@code worldKey}. */
     <T> CompletableFuture<T> exclusive(Island expected, String worldKey, UUID actor, String permission,
                                        Supplier<CompletableFuture<T>> task);
+    /** Validates the source and destination within one exclusive operation. */
+    <T> CompletableFuture<T> exclusiveMove(Island expected, String source, String destination, UUID actor, String permission,
+                                  Supplier<CompletableFuture<T>> task);
     /** Runs an exclusive island operation under the island lock without player membership checks (admin/system tasks). */
     <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task);
     CurrencyId currency();
@@ -114,13 +118,13 @@ public interface SkyService {
     <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor,
                                    @Nullable CurrencyId currency, String reason,
                                    Function<UUID, CompletableFuture<T>> action, SqlSession.SqlVoidWork arrived);
-    Registration registerReloadable(Reloadable reloadable);
+    /** Installs one addon configuration in both the addon and Sky reload graphs. */
+    <T> ConfigHandle<T> registerConfig(
+            AetherPlugin addon, ComponentContext context, String id, String file, YamlCodec<T> codec,
+            @Nullable Consumer<ConfigHandle.Builder<T>> customize
+    );
     void notifyPlayer(UUID player, String key, Object... args);
     void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor);
-    default void changed(Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor) {
-        changed(null, island, kind, actor);
-    }
-    default void changed(Island island, SkyEvents.Changed.Kind kind) { changed(null, island, kind, null); }
     /** Registers an optional warp POI marker supplier consumed by map integrations. */
     Registration registerMapPoiSource(String id, Supplier<List<MapPoi>> source);
     /** Refreshes external web-map POI markers after warp or island visibility changes. */
@@ -131,6 +135,8 @@ public interface SkyService {
     record MapPoi(String id, String world, double x, double y, double z, String label, String detail) {}
     Component message(String key, Object... args);
     String text(@Nullable Player viewer, String key, Object... args);
+    /** Accepts a canonical UUID or a known player name. Unknown names fail with errors.player. */
+    CompletableFuture<UUID> resolvePlayerId(String input);
     CompletableFuture<@Nullable UUID> findPlayerByName(String name);
     @Nullable String playerName(UUID player);
     CompletableFuture<Integer> playerStat(UUID player, String key);

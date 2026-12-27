@@ -19,7 +19,7 @@ import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandModifierService;
 import com.aether.sky.api.SkyService;
-import com.aether.sky.api.SkyService.RoleRank;
+import com.aether.sky.api.SkyService.TemplateRank;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -62,13 +62,13 @@ final class TreasurySpendableAndCacheTest {
             var db = handle(pool);
             UUID island = UUID.randomUUID();
             List<UUID> players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
-            try (var seed = new BankBooks(db, () -> Map.of("default", 1_000L), (i, u) -> new RoleRank("default", 0), io)) {
+            try (var seed = new BankBooks(db, () -> Map.of("default", 1_000L), io)) {
                 for (int i = 0; i < players.size(); i++) {
                     long dep = (i + 1) * 100L;
                     seed.mutate(island, players.get(i), m -> m.recordDeposit(dep));
                 }
             }
-            try (var books = new BankBooks(db, () -> Map.of("default", 1_000L), (i, u) -> new RoleRank("default", 0), io, 2)) {
+            try (var books = new BankBooks(db, () -> Map.of("default", 1_000L), io, 2)) {
                 // Lazy startup must not scan sky_bank_members into heap.
                 assertEquals(0, books.pinnedCount());
                 assertEquals(0L, books.coldCount());
@@ -82,7 +82,7 @@ final class TreasurySpendableAndCacheTest {
 
                 // Active reservation, dirty row, and pending intent must remain pinned despite L2 pressure and PURGE.
                 UUID pRes = players.get(0), pDirty = players.get(1), pIntent = players.get(2), pCold = players.get(3);
-                var reservation = java.util.Objects.requireNonNull(books.reserve(island, pRes, 40L, 10L));
+                var reservation = java.util.Objects.requireNonNull(books.reserve(island, pRes, new TemplateRank("default", 0), 40L, 10L));
                 books.mutate(island, pDirty, m -> m.recordDeposit(50L));
                 UUID intentTx = UUID.randomUUID();
                 assertTrue(books.prepareIntent(intentTx, island, pIntent, CurrencyId.COINS, BankPostings.Kind.DEPOSIT, 75L, null));
@@ -106,7 +106,7 @@ final class TreasurySpendableAndCacheTest {
                 assertEquals(0L, books.coldCount());
             }
             // PURGE cold eviction never deletes database rows.
-            try (var reopened = new BankBooks(db, () -> Map.of("default", 1_000L), (i, u) -> new RoleRank("default", 0), io)) {
+            try (var reopened = new BankBooks(db, () -> Map.of("default", 1_000L), io)) {
                 assertEquals(250L, reopened.snapshot(island, players.get(1)).contribution());
                 assertEquals(375L, reopened.snapshot(island, players.get(2)).contribution());
                 assertEquals(400L, reopened.snapshot(island, players.get(3)).contribution());
@@ -121,11 +121,11 @@ final class TreasurySpendableAndCacheTest {
             var db = handle(pool);
             UUID island = UUID.randomUUID();
             UUID m1 = UUID.randomUUID(), m2 = UUID.randomUUID(), m3 = UUID.randomUUID();
-            try (var seed = new BankBooks(db, () -> Map.of("default", 10_000L), (i, u) -> new RoleRank("default", 0), io)) {
+            try (var seed = new BankBooks(db, () -> Map.of("default", 10_000L), io)) {
                 seed.mutate(island, m1, m -> m.recordDeposit(100L));
                 seed.mutate(island, m2, m -> m.recordDeposit(200L));
             }
-            try (var books = new BankBooks(db, () -> Map.of("default", 10_000L), (i, u) -> new RoleRank("default", 0), io, 2)) {
+            try (var books = new BankBooks(db, () -> Map.of("default", 10_000L), io, 2)) {
                 // Dirty m1 in memory (150) while DB still holds 100; m2 is cold in DB (200); m3 absent (0).
                 books.mutate(island, m1, m -> m.recordDeposit(50L));
                 var totals = books.loadContributionsAsync(island, Set.of(m1, m2, m3)).join();
@@ -139,7 +139,7 @@ final class TreasurySpendableAndCacheTest {
                 for (int w = 0; w < 4; w++) {
                     workers.add(io.run(() -> {
                         for (int i = 0; i < 40; i++) {
-                            var res = java.util.Objects.requireNonNull(books.reserve(island, m1, 2L, day));
+                            var res = java.util.Objects.requireNonNull(books.reserve(island, m1, new TemplateRank("default", 0), 2L, day));
                             books.mutate(island, m1, m -> m.commitWithdrawal(res, 2L, 0L));
                             if ((i & 7) == 0) books.evictIslandCold(island);
                         }
@@ -162,7 +162,7 @@ final class TreasurySpendableAndCacheTest {
                 assertEquals(320L, books.snapshot(island, m1).spent());
                 assertEquals(25L, books.snapshot(island, m3).contribution());
             }
-            try (var reopened = new BankBooks(db, () -> Map.of("default", 10_000L), (i, u) -> new RoleRank("default", 0), io)) {
+            try (var reopened = new BankBooks(db, () -> Map.of("default", 10_000L), io)) {
                 assertEquals(320L, reopened.snapshot(island, m1).spent());
                 assertEquals(150L, reopened.snapshot(island, m1).contribution());
                 assertEquals(25L, reopened.snapshot(island, m3).contribution());
@@ -186,17 +186,18 @@ final class TreasurySpendableAndCacheTest {
         var island = new Island(UUID.randomUUID(), owner, "demo",
                 new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
         var allowed = new AtomicBoolean(true);
-        var actorRank = new AtomicReference<>(new RoleRank("treasurer", 600));
+        var actorRank = new AtomicReference<>(new TemplateRank("treasurer", 600));
         var modifiers = proxy(IslandModifierService.class, (p, method, args) -> args[2]);
         var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
             case "currency" -> coin;
             case "island" -> island;
             case "member" -> args[0].equals(outsider) ? null : island;
             case "allowed" -> allowed.get();
-            case "allowedAsync" -> CompletableFuture.completedFuture(allowed.get());
-            case "roleRank" -> args[1].equals(owner) ? new RoleRank("owner", 1000) : actorRank.get();
-            case "roleRankAsync" -> CompletableFuture.completedFuture(
-                    args[1].equals(owner) ? new RoleRank("owner", 1000) : actorRank.get());
+            case "authorizedMemberRank" -> {
+                assertEquals("sky_bank:spend", args[2]);
+                var rank = args[1].equals(owner) ? new TemplateRank("owner", 1000) : actorRank.get();
+                yield !args[1].equals(outsider) && allowed.get() ? rank : null;
+            }
             case "modifiers" -> modifiers;
             default -> throw new AssertionError(method);
         });
@@ -204,7 +205,7 @@ final class TreasurySpendableAndCacheTest {
         var config = new BankConfig(10_000L, 0L, 0L, budgets, 0, 0, new BankConfig.Interest(0, 0, 0), 0L);
         try (var io = new BackgroundIoExecutor("spendable", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("spend.db"), "bank"), io);
-             var books = new BankBooks(handle(pool), () -> budgets, sky::roleRank, io)) {
+             var books = new BankBooks(handle(pool), () -> budgets, io)) {
             var bank = new Treasury(io, sky, ledger, u -> CompletableFuture.completedFuture(false), books, () -> config);
 
             // Not ready -> 0
@@ -217,7 +218,7 @@ final class TreasurySpendableAndCacheTest {
             assertEquals(0L, bank.spendableAsync(island.id(), actor).join());
             allowed.set(true);
 
-            // Custom role treasurer (priority 600) inherits manager budget (200) < balance (500).
+            // Custom template treasurer (priority 600) inherits manager budget (200) < balance (500).
             assertEquals(200L, bank.spendableAsync(island.id(), actor).join());
             // Lower balance caps spendable amount.
             balance.set(120L);
@@ -240,9 +241,9 @@ final class TreasurySpendableAndCacheTest {
 
             // Owner with Long.MAX_VALUE daily budget never overflows even with spent/reserved > 0.
             long today = MoneyMath128.utcEpochDay(System.currentTimeMillis());
-            var ownerRes = java.util.Objects.requireNonNull(books.reserve(island.id(), owner, 100L, today));
+            var ownerRes = java.util.Objects.requireNonNull(books.reserve(island.id(), owner, new TemplateRank("owner", 1000), 100L, today));
             books.mutate(island.id(), owner, m -> m.commitWithdrawal(ownerRes, 100L, 0L));
-            assertNotNull(books.reserve(island.id(), owner, 50L, today));
+            assertNotNull(books.reserve(island.id(), owner, new TemplateRank("owner", 1000), 50L, today));
             assertEquals(500L, bank.spendableAsync(island.id(), owner).join());
         }
     }

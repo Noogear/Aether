@@ -1,5 +1,6 @@
 package com.aether.pets.app.pet;
 
+import com.aether.engine.session.SessionRegistry;
 import com.aether.core.config.YamlLoader;
 import com.aether.gameplay.common.CooldownStore;
 import com.aether.gameplay.player.PlayerVisibilityService;
@@ -29,7 +30,13 @@ final class PetVisibilityPolicyTest {
         );
         PetsConfig cfg = withVisibilityOverrides(baseCfg, true, true, Set.of(GameMode.SPECTATOR, GameMode.CREATIVE));
 
-        PlayerVisibilityService visibility = new PlayerVisibilityService();
+        try (var sessions = SessionRegistry.forStandalone();
+             var visibility = new PlayerVisibilityService(null, sessions)) {
+            checkVisibility(cfg, visibility);
+        }
+    }
+
+    private static void checkVisibility(PetsConfig cfg, PlayerVisibilityService visibility) {
         CooldownStore cooldowns = new CooldownStore(64);
         PetVisibilityPolicy policy = new PetVisibilityPolicy(visibility, cooldowns);
         UUID owner = UUID.randomUUID();

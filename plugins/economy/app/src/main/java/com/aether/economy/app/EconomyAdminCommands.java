@@ -44,7 +44,7 @@ final class EconomyAdminCommands {
                         .then(buildAdjustSubcommand(AdjustOp.SET))
                         .then(Commands.literal("log")
                                 .then(Commands.argument("target", StringArgumentType.word())
-                                        .suggests(AetherBrigadier.suggestOnlinePlayers())
+                                        .suggests(support.onlinePlayers())
                                         .executes(ctx -> showLog(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "target"), 1))
                                         .then(Commands.argument("page", IntegerArgumentType.integer(1, 500))
                                                 .executes(ctx -> showLog(
@@ -61,7 +61,7 @@ final class EconomyAdminCommands {
     private LiteralArgumentBuilder<CommandSourceStack> buildAdjustSubcommand(AdjustOp op) {
         return Commands.literal(op.name().toLowerCase(Locale.ROOT))
                 .then(Commands.argument("target", StringArgumentType.word())
-                        .suggests(AetherBrigadier.suggestOnlinePlayers())
+                        .suggests(support.onlinePlayers())
                         .then(Commands.argument("amount", StringArgumentType.word())
                                 .executes(ctx -> executeAdjust(
                                         ctx.getSource().getSender(), op,

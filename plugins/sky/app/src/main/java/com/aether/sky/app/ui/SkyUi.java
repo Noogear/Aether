@@ -1,0 +1,51 @@
+package com.aether.sky.app.ui;
+
+import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.ui.menu.MenuRefreshBus;
+import com.aether.sky.api.SkyCommandRegistry;
+import com.aether.sky.api.SkyViews;
+import com.aether.sky.app.runtime.SkyRuntime;
+
+import java.util.UUID;
+
+/** Owns the player and administrator command trees and their menu bindings. */
+public final class SkyUi implements SkyRuntime.UserInterface {
+    final SkyRuntime runtime;
+    final SkyCommandRouter commands;
+    final AdminCommands adminCommands;
+    final IslandMenus menus;
+    final TeamCommands team;
+    final HomeCommands homes;
+
+    public SkyUi(SkyRuntime runtime) {
+        this.runtime = runtime;
+        commands = new SkyCommandRouter(this);
+        adminCommands = new AdminCommands(this);
+        menus = new IslandMenus(this);
+        team = new TeamCommands(this);
+        homes = new HomeCommands(this);
+    }
+
+    @Override public SkyCommandRegistry commands() { return commands; }
+    @Override public SkyViews views() { return menus; }
+
+    @Override
+    public void install(ResourceScope scope) {
+        team.install(commands);
+        adminCommands.install(commands);
+        new IslandSettingsCommands(this).install();
+        homes.install();
+        new IslandCommands(this).install();
+        new PermissionCommands(this).install();
+        commands.install();
+        menus.install(scope);
+        runtime.plugin.registerListener(team.chat);
+    }
+
+    @Override
+    public void refresh(UUID id) {
+        var bus = runtime.plugin.get(MenuRefreshBus.class);
+        bus.publish(IslandMenus.islandTopic(id));
+        bus.publish(IslandMenus.HUB);
+    }
+}

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** Collects command branches, completions, and confirmation prompts for the two command roots. */
@@ -21,7 +22,7 @@ public interface SkyCommandRegistry {
     Registration admin(String name, BiConsumer<CommandSender, String> action, Function<CommandSender, List<String>> suggestions);
     Set<String> commands();
     String command(String branch, String arguments);
-    void confirm(Player player, String title, Component detail, Runnable onConfirm);
+    void confirm(Player player, String title, Component detail, Consumer<Player> onConfirm);
     void done(Player player, CompletableFuture<?> action);
     void run(Player player, String branch, String arguments);
 }

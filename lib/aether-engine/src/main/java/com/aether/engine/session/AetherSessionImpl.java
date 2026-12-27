@@ -17,8 +17,8 @@ import java.util.function.UnaryOperator;
 final class AetherSessionImpl implements AetherSession {
 
     private final UUID playerId;
-    private volatile boolean closed;
-    private boolean joined;
+    private enum Phase { PREBOUND, JOINED, CLOSED }
+    private volatile Phase phase = Phase.PREBOUND;
     private final Consumer<Throwable> errorHandler;
     private volatile @Nullable Connection connection;
     private volatile @Nullable Player bukkitPlayer;
@@ -36,19 +36,22 @@ final class AetherSessionImpl implements AetherSession {
     @Override public UUID playerId() { return playerId; }
     @Override public @Nullable UUID clientWorldId() { return clientWorldId; }
     @Override public @Nullable Player bukkitPlayer() { return bukkitPlayer; }
+    @Override public @Nullable Player onlinePlayer() { return phase == Phase.JOINED ? bukkitPlayer : null; }
 
     @Override
     public boolean matches(@Nullable Player player, @Nullable Object connectionIdentity) {
+        if (phase == Phase.CLOSED || connectionIdentity != null && connection != connectionIdentity) return false;
+        if (player == null) return true;
         Player current = bukkitPlayer;
-        return !closed && (player == null || current == null || current == player)
-                && (connectionIdentity == null || connection == connectionIdentity);
+        return current == null || current == player;
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public <T> @Nullable T get(SessionKey<T> key) {
         int idx = key.slot();
-        var arr = findPage(idx);
+        if (idx < PAGE_SIZE) return (T) first.get(idx);
+        var arr = extraPage(idx);
         return arr == null ? null : (T) arr.get(idx % PAGE_SIZE);
     }
 
@@ -93,7 +96,7 @@ final class AetherSessionImpl implements AetherSession {
     public <T> @Nullable T getAndSet(SessionKey<T> key, @Nullable T value) {
         int idx = key.slot();
         T previous = (T) page(idx).getAndSet(idx % PAGE_SIZE, value);
-        if (closed && value != null && remove(key, value)) invokeDetach(key, value);
+        if (phase == Phase.CLOSED && value != null && remove(key, value)) invokeDetach(key, value);
         return previous;
     }
 
@@ -133,8 +136,8 @@ final class AetherSessionImpl implements AetherSession {
 
     // Netty can bind a channel before either the login event or the host's online-player scan.
     synchronized boolean beginJoin() {
-        if (joined || closed) return false;
-        joined = true;
+        if (phase != Phase.PREBOUND) return false;
+        phase = Phase.JOINED;
         return true;
     }
 
@@ -161,13 +164,13 @@ final class AetherSessionImpl implements AetherSession {
     }
 
     private <T> void checkPublished(SessionKey<T> key, @Nullable T value) {
-        if (!closed || value == null) return;
+        if (phase != Phase.CLOSED || value == null) return;
         if (remove(key, value)) invokeDetach(key, value);
         throw new IllegalStateException("Detached session " + playerId);
     }
 
     void closeAndDetach(SessionKey<?>[] activeKeys) {
-        closed = true;
+        synchronized (this) { phase = Phase.CLOSED; }
         for (SessionKey<?> key : activeKeys) {
             detachSlot(key);
         }
@@ -176,7 +179,10 @@ final class AetherSessionImpl implements AetherSession {
     }
 
     private @Nullable AtomicReferenceArray<@Nullable Object> findPage(int slot) {
-        if (slot < PAGE_SIZE) return first;
+        return slot < PAGE_SIZE ? first : extraPage(slot);
+    }
+
+    private @Nullable AtomicReferenceArray<@Nullable Object> extraPage(int slot) {
         int index = slot / PAGE_SIZE - 1;
         var snapshot = extra;
         return index < snapshot.size() ? snapshot.get(index) : null;

@@ -64,6 +64,18 @@ public final class SessionRegistry implements AutoCloseable {
         return sessions.get(Objects.requireNonNull(playerId, "playerId"));
     }
 
+    /** Returns the joined player, excluding synthetic and prebound sessions. */
+    public @Nullable Player onlinePlayer(UUID playerId) {
+        AetherSession session = find(playerId);
+        return session == null ? null : session.onlinePlayer();
+    }
+
+    /** Excludes a replaced player object with the same UUID. */
+    public @Nullable AetherSession findOnline(Player player) {
+        var session = find(player.getUniqueId());
+        return session != null && session.onlinePlayer() == player ? session : null;
+    }
+
     public AetherSession require(UUID playerId) {
         AetherSession found = find(playerId);
         if (found == null) {

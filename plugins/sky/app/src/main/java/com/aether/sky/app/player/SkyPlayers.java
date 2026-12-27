@@ -12,6 +12,7 @@ import com.aether.sky.app.storage.SkySchema;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.serializer.json.JSONComponentSerializer;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
@@ -22,10 +23,14 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /** Loads and persists player state through the shared player data store with UPSERT batching. */
 public final class SkyPlayers {
+    private static final Pattern UUID_TEXT =
+            Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+
     public final PlayerDataStore<SkyPlayerData> store;
     private final AetherPlugin plugin;
     private final SessionRegistry sessions;
@@ -67,8 +72,7 @@ public final class SkyPlayers {
     }
 
     private @Nullable Player online(UUID id) {
-        var session = sessions.find(id);
-        return session != null && store.getOnline(id) != null ? session.bukkitPlayer() : null;
+        return store.getOnline(id) == null ? null : sessions.onlinePlayer(id);
     }
 
     private void deliver(UUID id, Component message) {
@@ -104,13 +108,30 @@ public final class SkyPlayers {
         if (!pending.isEmpty()) player.sendMessage(Component.join(JoinConfiguration.newlines(), pending));
     }
 
+    public static @Nullable UUID parseId(String input) {
+        return input.length() == 36 && UUID_TEXT.matcher(input).matches() ? UUID.fromString(input) : null;
+    }
+
+    public CompletableFuture<UUID> resolveId(String input) {
+        UUID parsed = parseId(input);
+        if (parsed != null) return CompletableFuture.completedFuture(parsed);
+        return byName(input).thenApply(id -> {
+            if (id == null) throw new SkyProblem("errors.player", input);
+            return id;
+        });
+    }
+
     public CompletableFuture<@Nullable UUID> byName(String name) {
+        Player online = Bukkit.getPlayerExact(name);
+        if (online != null) return CompletableFuture.completedFuture(online.getUniqueId());
         String lower = name.toLowerCase(Locale.ROOT);
         return t.db.readAsync(s -> s.queryOne("SELECT player_uuid FROM " + t.players + " WHERE last_name_lower=?",
                 p -> p.setString(1, lower), row -> UUID.fromString(row.getString(1))));
     }
 
     public @Nullable String cachedName(UUID id) {
+        Player online = sessions.onlinePlayer(id);
+        if (online != null) return online.getName();
         var data = store.getCached(id);
         return data != null && !data.name().isEmpty() ? data.name() : null;
     }

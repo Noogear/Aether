@@ -18,29 +18,42 @@ custom-flags: {}
 
 # 全局策略基线
 global:
-  # 全局强制覆盖（优先级最高，压过岛主、角色、模板与个人设置）：ALLOW | DENY
+  # 全局强制覆盖（优先级最高，压过岛主、模板与个人设置）：ALLOW | DENY
   forced: {}
   # 全局兜底默认值（当所有层均为 INHERIT 时的回落值，未列项默认 DENY）：ALLOW | DENY
   defaults: {}
   # 权限暴露控制：
   #   mode: EDITABLE（默认）| READONLY（玩家可见不可改）| HIDDEN（对玩家完全隐藏）
-  #   scopes: 可选，限制可编辑作用域 [ROLE, MEMBER, VISITOR, RULE]
+  #   scopes: 可选，限制可编辑作用域 [TEMPLATE, MEMBER, VISITOR, RULE]
   exposure: {}
 
-  # 新岛默认初始化角色（coop / member / manager 三大内置角色须保留）
-  initial-roles:
-    coop:
-      priority: 10
-      allow: [build, interact, entities, items, travel]
-      deny: [spawner, beacon, hopper, sethome, fly]
+  # 新岛模板。manager、member、coop 为必需项，其余模板可以改名或删除。
+  # owner 由所有权唯一绑定。优先级影响管理层级和金库额度，不继承其他模板的权限。
+  # member-defaults 控制是否接收扩展的默认成员权限。addon-flags 仅应用已注册的扩展权限。
+  initial-templates:
+    manager:
+      priority: 500
+      allow: [build, interact, entities, items, travel, sethome, team, settings, permissions, upgrade]
+      deny: [spawner, beacon, hopper]
+    admin:
+      priority: 400
+      member-defaults: false
+      allow: [build, interact, entities, items, home, team, settings, permissions]
+      deny: [spawner, beacon, hopper, upgrade]
+    builder:
+      priority: 200
+      member-defaults: false
+      allow: [build, interact, entities, items, home]
+      deny: [spawner, beacon, hopper, dragon_egg, team, manage]
     member:
       priority: 100
       allow: [build, interact, entities, items, travel, sethome]
       deny: [spawner, beacon, hopper]
-    manager:
-      priority: 500
-      allow: [build, interact, entities, items, travel, sethome, team, settings]
-      deny: [spawner, beacon, hopper]
+    coop:
+      priority: 10
+      member-defaults: false
+      allow: [build, interact, entities, items, travel]
+      deny: [spawner, beacon, hopper, dragon_egg, sethome, fly, team, manage]
 
   # 新岛默认开启的环境规则
   initial-rules: [pistons, fluid, spawn, visitor_safe, visitor_keep]
@@ -61,6 +74,11 @@ global:
       locked: false
       allow: [door, button]
       deny: []
+    guest:
+      icon: FISHING_ROD
+      locked: false
+      allow: [home, door, button, trade, fish]
+      deny: [build, container, sign, redstone, vehicle, damage_entity, items, portal]
     market:
       icon: EMERALD
       locked: false

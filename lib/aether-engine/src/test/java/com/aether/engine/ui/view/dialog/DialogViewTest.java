@@ -1,5 +1,6 @@
 package com.aether.engine.ui.view.dialog;
 
+import com.aether.engine.session.SessionRegistry;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.util.Locale;
 import org.junit.jupiter.api.io.TempDir;
@@ -519,7 +520,7 @@ final class DialogViewTest {
 
         Player alice = stubPlayer("Alice", Set.of());
         DialogTestBridge bridge = new DialogTestBridge();
-        ViewNavHub navHub = new ViewNavHub();
+        ViewNavHub navHub = new ViewNavHub(SessionRegistry.forStandalone());
         ViewCatalog catalog = new ViewCatalog("pets");
         DialogSession[] dlgRef = new DialogSession[1];
         boolean[] dialogSupport = {true};

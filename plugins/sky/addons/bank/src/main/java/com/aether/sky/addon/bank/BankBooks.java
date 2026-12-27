@@ -25,7 +25,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -49,16 +48,15 @@ final class BankBooks implements AutoCloseable {
     final BankPostings postings;
     private final BankMemberCache cache;
     private final SharedDatabaseRegistry.Handle db;
-    private final BiFunction<UUID, UUID, SkyService.RoleRank> roleRankResolver;
     private final Supplier<Map<String, Long>> budgetsSupplier;
     private final BackgroundIoExecutor io;
     private volatile long lastSettledDay = Long.MIN_VALUE;
 
-    static BankBooks create(BankPlugin plugin, SkyService sky, ResourceScope scope,
+    static BankBooks create(BankPlugin plugin, ResourceScope scope,
                             SharedDatabaseRegistry.Handle db, Supplier<Map<String, Long>> budgetsSupplier) {
         Logger log = plugin.getSLF4JLogger();
-        var books = new BankBooks(db, budgetsSupplier, sky::roleRank,
-                plugin.io(BackgroundIoExecutor.IoDomain.DATABASE), BankMemberCache.DEFAULT_COLD_CACHE_SIZE);
+        var books = new BankBooks(db, budgetsSupplier,
+                plugin.io(BackgroundIoExecutor.IoDomain.DATABASE));
         scope.own(books);
         scope.own(plugin.scheduler().runAsyncRepeating(5000, 5000, () -> {
             if (books.needsFlush()) books.flush().exceptionally(ex -> {
@@ -71,19 +69,16 @@ final class BankBooks implements AutoCloseable {
 
     BankBooks(SharedDatabaseRegistry.Handle db,
               Supplier<Map<String, Long>> budgetsSupplier,
-              BiFunction<UUID, UUID, SkyService.RoleRank> roleRankResolver,
               BackgroundIoExecutor io) {
-        this(db, budgetsSupplier, roleRankResolver, io, BankMemberCache.DEFAULT_COLD_CACHE_SIZE);
+        this(db, budgetsSupplier, io, BankMemberCache.DEFAULT_COLD_CACHE_SIZE);
     }
 
     BankBooks(SharedDatabaseRegistry.Handle db,
               Supplier<Map<String, Long>> budgetsSupplier,
-              BiFunction<UUID, UUID, SkyService.RoleRank> roleRankResolver,
               BackgroundIoExecutor io,
               int coldCacheSize) {
         this.db = db;
         this.budgetsSupplier = budgetsSupplier;
-        this.roleRankResolver = roleRankResolver;
         this.io = io;
         String memberTable = db.table("sky_bank_members");
         this.stateTable = db.table("sky_bank_state");
@@ -115,12 +110,12 @@ final class BankBooks implements AutoCloseable {
         }).thenRun(() -> lastSettledDay = epochDay);
     }
 
-    BankMember.@Nullable Reservation reserve(UUID island, UUID actor, long amount) {
-        return reserve(island, actor, amount, MoneyMath128.utcEpochDay(System.currentTimeMillis()));
+    BankMember.@Nullable Reservation reserve(UUID island, UUID actor, SkyService.TemplateRank rank, long amount) {
+        return reserve(island, actor, rank, amount, MoneyMath128.utcEpochDay(System.currentTimeMillis()));
     }
 
-    BankMember.@Nullable Reservation reserve(UUID island, UUID actor, long amount, long period) {
-        long limit = BankConfig.resolveDailyLimit(budgetsSupplier.get(), roleRankResolver.apply(island, actor));
+    BankMember.@Nullable Reservation reserve(UUID island, UUID actor, SkyService.TemplateRank rank, long amount, long period) {
+        long limit = BankConfig.resolveDailyLimit(budgetsSupplier.get(), rank);
         Slot slot = cache.pinForIo(new Key(island, actor));
         try {
             return slot.member.reserve(amount, limit, period);
@@ -158,7 +153,7 @@ final class BankBooks implements AutoCloseable {
         }
     }
 
-    CompletableFuture<Long> remainingDailyAsync(UUID island, UUID actor, SkyService.RoleRank rank) {
+    CompletableFuture<Long> remainingDailyAsync(UUID island, UUID actor, SkyService.TemplateRank rank) {
         long limit = BankConfig.resolveDailyLimit(budgetsSupplier.get(), rank);
         if (limit <= 0L) return CompletableFuture.completedFuture(0L);
         long today = MoneyMath128.utcEpochDay(System.currentTimeMillis());

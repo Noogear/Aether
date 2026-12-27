@@ -5,12 +5,12 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.contract.ZeroAlloc;
 import com.aether.sky.app.policy.PermissionPolicyConfig.ExposureMode;
 import com.aether.sky.app.policy.PermissionPolicyConfig.ExposureSpec;
-import com.aether.sky.app.policy.PermissionPolicyConfig.InitialRoleSpec;
+import com.aether.sky.app.policy.PermissionPolicyConfig.InitialTemplateSpec;
 import com.aether.sky.app.policy.PermissionPolicyConfig.PresetSpec;
 import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
 import com.aether.sky.app.policy.PermissionPolicyConfig.WorldPolicySpec;
-import com.aether.sky.domain.TriStateBitSet;
 import com.aether.sky.domain.TriStateBitSet.Value;
+import com.aether.sky.domain.TriStateBitSet;
 import org.bukkit.Material;
 import org.jspecify.annotations.Nullable;
 
@@ -28,9 +28,9 @@ import java.util.function.ToIntFunction;
 @ThreadSafe
 public final class CompiledWorldPolicy {
 
-    /** Compiled initial role permissions with priority. */
-    public record CompiledRoleInit(String id, int priority, TriStateBitSet bits) {
-        public CompiledRoleInit {
+    /** Compiled initial template permissions with priority. */
+    public record CompiledTemplateInit(String id, int priority, TriStateBitSet bits) {
+        public CompiledTemplateInit {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(bits, "bits");
         }
@@ -56,13 +56,13 @@ public final class CompiledWorldPolicy {
 
     /** Compiled initial-state templates and visitor presets for one world. */
     public record Seed(
-            Map<String, CompiledRoleInit> initialRoles,
+            Map<String, CompiledTemplateInit> initialTemplates,
             TriStateBitSet initialRules,
             String defaultPreset,
             Map<String, CompiledPreset> presets
     ) {
         public Seed {
-            initialRoles = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(initialRoles, "initialRoles")));
+            initialTemplates = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(initialTemplates, "initialTemplates")));
             Objects.requireNonNull(initialRules, "initialRules");
             Objects.requireNonNull(defaultPreset, "defaultPreset");
             presets = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(presets, "presets")));
@@ -107,17 +107,20 @@ public final class CompiledWorldPolicy {
         }
         TriStateBitSet forced = compileMap(spec.overrides().forced(), hasFlag, flagId);
         TriStateBitSet defaults = compileMap(spec.overrides().defaults(), hasFlag, flagId);
-        Map<String, CompiledRoleInit> roles = new LinkedHashMap<>();
-        for (InitialRoleSpec role : spec.seed().initialRoles().values()) {
-            TriStateBitSet bits = compileLists(role.allow(), role.deny(), hasFlag, flagId);
-            if (!"coop".equals(role.id())) {
+        Map<String, CompiledTemplateInit> templates = new LinkedHashMap<>();
+        for (InitialTemplateSpec template : spec.seed().initialTemplates().values()) {
+            TriStateBitSet bits = compileLists(template.allow(), template.deny(), hasFlag, flagId);
+            for (var addon : template.addonFlags().entrySet()) {
+                if (hasFlag.test(addon.getKey())) bits = bits.with(flagId.applyAsInt(addon.getKey()), addon.getValue());
+            }
+            if (template.memberDefaults()) {
                 for (String extra : memberDefaultFlags) {
                     if (hasFlag.test(extra) && bits.value(flagId.applyAsInt(extra)) == Value.INHERIT) {
                         bits = bits.with(flagId.applyAsInt(extra), Value.ALLOW);
                     }
                 }
             }
-            roles.put(role.id(), new CompiledRoleInit(role.id(), role.priority(), bits));
+            templates.put(template.id(), new CompiledTemplateInit(template.id(), template.priority(), bits));
         }
         TriStateBitSet rules = compileLists(spec.seed().initialRules(), List.of(), hasFlag, flagId);
         Map<String, CompiledPreset> presets = new LinkedHashMap<>();
@@ -128,7 +131,7 @@ public final class CompiledWorldPolicy {
         }
         CompiledPreset defPreset = Objects.requireNonNull(presets.get(spec.seed().defaultPreset()), "Missing default preset");
         return new CompiledWorldPolicy(spec.id(), spec.displayNames(), forced, defaults, spec.overrides().exposure(),
-                new Seed(roles, rules, spec.seed().defaultPreset(), presets), defPreset.locked());
+                new Seed(templates, rules, spec.seed().defaultPreset(), presets), defPreset.locked());
     }
 
     public String worldKey() { return worldKey; }

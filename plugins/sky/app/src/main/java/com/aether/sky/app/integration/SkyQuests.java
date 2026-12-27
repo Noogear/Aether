@@ -6,11 +6,8 @@ import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.runtime.SoftPluginBinder;
 import com.aether.gameplay.quest.IslandQuestBridge;
-import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandGrowthService;
 import com.aether.sky.api.SkyEvents;
-import com.aether.sky.api.SkyProblem;
-import com.aether.sky.api.SkyService;
 import com.aether.sky.app.config.SkyConfig;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -18,18 +15,18 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 
 /** Built-in soft bridge forwarding Sky island scopes and mutations to an external quest provider. */
 public final class SkyQuests implements IslandQuestBridge {
     private final AetherPlugin plugin;
-    private final SkyService sky;
+    private final Function<UUID, @Nullable Scope> membership;
     private final java.util.function.Supplier<SkyConfig.Integrations> cfgSupplier;
     private final KeyedCoalescer.Ordered<UUID> events = new KeyedCoalescer.Ordered<>();
 
-    public SkyQuests(AetherPlugin plugin, SkyService sky, java.util.function.Supplier<SkyConfig.Integrations> cfgSupplier) {
+    public SkyQuests(AetherPlugin plugin, Function<UUID, @Nullable Scope> membership, java.util.function.Supplier<SkyConfig.Integrations> cfgSupplier) {
         this.plugin = plugin;
-        this.sky = sky;
+        this.membership = membership;
         this.cfgSupplier = cfgSupplier;
     }
 
@@ -58,19 +55,7 @@ public final class SkyQuests implements IslandQuestBridge {
 
     @Override
     public CompletableFuture<@Nullable Scope> scope(UUID player) {
-        Island island = sky.member(player);
-        if (island == null) return CompletableFuture.completedFuture(null);
-        return sky.load(island.id())
-                .thenCompose(data -> sky.membersAsync(data.id()).thenApply(members -> {
-                    var growth = AetherServiceHub.find(IslandGrowthService.class);
-                    long level = growth == null ? 0L : growth.rank(data.id()).level();
-                    return new Scope(data.id(), data.owner(), members, level);
-                }))
-                .exceptionally(ex -> {
-                    Throwable cause = ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex;
-                    if (cause instanceof SkyProblem problem && "errors.unavailable".equals(problem.key())) return null;
-                    throw ex instanceof RuntimeException r ? r : new CompletionException(ex);
-                });
+        return CompletableFuture.completedFuture(membership.apply(player));
     }
 
     private final class QuestListener implements Listener {

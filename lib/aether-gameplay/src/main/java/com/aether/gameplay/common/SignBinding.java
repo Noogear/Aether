@@ -22,17 +22,14 @@ public final class SignBinding {
         this.scheduler = scheduler;
     }
 
-    public void bind(Block block, Side side, List<Component> expected, NamespacedKey key, UUID id) {
-        bind(block, side, expected, key, id, () -> {});
-    }
-
-    public void bind(Block block, Side side, List<Component> expected, NamespacedKey key, UUID id, Runnable onBound) {
+    public void bind(Block block, Side side, List<Component> expected, NamespacedKey key, UUID id,
+                     java.util.function.BooleanSupplier authorized, Runnable onBound) {
         var type = block.getType();
         var plainExpected = expected.stream().map(PlainTextComponentSerializer.plainText()::serialize).toList();
         scheduler.runAtChunkDelayed(block.getWorld(), block.getX() >> 4, block.getZ() >> 4, 1, () -> {
             if (block.getType() != type || !(block.getState() instanceof Sign sign) || sign.isWaxed()) return;
             var actual = sign.getSide(side).lines().stream().map(PlainTextComponentSerializer.plainText()::serialize).toList();
-            if (!actual.equals(plainExpected)) return;
+            if (!actual.equals(plainExpected) || !authorized.getAsBoolean()) return;
             sign.setWaxed(true);
             sign.getPersistentDataContainer().set(key, PersistentDataType.STRING, position(block) + id);
             sign.update(false, false);

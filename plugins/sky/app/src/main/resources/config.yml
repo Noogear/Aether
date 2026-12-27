@@ -34,13 +34,12 @@ cooldowns:
 
 limits:
   default-members: 4
-  max-roles: 16
   max-templates: 16
   invite-seconds: 300
   max-coop-days: 30
 
 storage:
-  # 仅小型服建议开启；开启后启动期使用 9 条批量查询预载全部活跃岛
+  # 启动时始终建立所有活跃岛的授权索引。开启后按岛屿 ID 顺序同步预载前 hot-cache-size 座岛的完整数据。
   preload-all: false
   hot-cache-size: 4096
   hot-cache-minutes: 15

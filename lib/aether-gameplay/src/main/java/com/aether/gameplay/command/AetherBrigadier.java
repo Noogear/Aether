@@ -14,7 +14,6 @@ import io.papermc.paper.command.brigadier.MessageComponentSerializer;
 import io.papermc.paper.command.brigadier.argument.CustomArgumentType;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
@@ -138,20 +137,6 @@ public final class AetherBrigadier {
             }
             return builder.buildFuture();
         }
-    }
-
-    /** Online player name suggestions respecting vanish visibility ({@link Player#canSee(Player)}). */
-    public static SuggestionProvider<CommandSourceStack> suggestOnlinePlayers() {
-        return (context, builder) -> {
-            String remaining = builder.getRemaining();
-            Player viewer = context.getSource().getSender() instanceof Player p ? p : null;
-            for (Player player : Bukkit.getOnlinePlayers()) {
-                if (viewer != null && !viewer.canSee(player)) continue;
-                String name = player.getName();
-                if (startsWithIgnoreCase(name, remaining)) builder.suggest(name);
-            }
-            return builder.buildFuture();
-        };
     }
 
     private static void suggestFiltered(Iterable<String> values, SuggestionsBuilder builder) {

@@ -1,8 +1,6 @@
 package com.aether.sky.addon.bank;
 
 import com.aether.core.config.ConfigHandle;
-import com.aether.core.config.ConfigInterpolator;
-import com.aether.core.config.YamlSync;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
@@ -66,14 +64,8 @@ public final class BankPlugin extends AetherPlugin {
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
-        configHandle = ConfigHandle.ofCodec("sky-bank", getDataPath().resolve("config.yml"), BankConfig.CODEC)
-                .defaultResource(() -> getResource("config.yml"))
-                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .interpolator(ConfigInterpolator.ENV)
-                .build();
-        ctx.registerReloadable(configHandle);
+        configHandle = sky.registerConfig(this, ctx, "sky-bank", "config.yml", BankConfig.CODEC, null);
         var scope = ctx.scope();
-        scope.own(sky.registerReloadable(configHandle));
         registerListener(new LifecycleListener());
         lane = io(BackgroundIoExecutor.IoDomain.DATABASE);
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
@@ -90,7 +82,7 @@ public final class BankPlugin extends AetherPlugin {
     private CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
         return lane.run(() -> {
             var scope = ctx.scope();
-            BankBooks created = BankBooks.create(this, sky, scope, db, () -> configHandle.get().daily());
+            BankBooks created = BankBooks.create(this, scope, db, () -> configHandle.get().daily());
             books = created;
             scope.onClose(() -> books = null);
             var hub = java.util.Objects.requireNonNull(AetherServiceHub.shared());
@@ -251,13 +243,15 @@ public final class BankPlugin extends AetherPlugin {
         String opKey = op.name().toLowerCase(Locale.ROOT);
         String title = sky.text(p, "addons.money", sky.text(p, "addons." + opKey), sky.formatMoney(amount));
         String permission = op == Action.DEPOSIT ? "sky_bank:deposit" : "sky_bank:withdraw";
-        sky.commands().confirm(p, title, Component.text(sky.formatMoney(amount)), () ->
-                sky.commands().done(p, sky.exclusive(island, actor, permission, () -> {
+        sky.commands().confirm(p, title, Component.text(sky.formatMoney(amount)), viewer ->
+                sky.commands().done(viewer, sky.exclusive(island, actor, permission, () -> {
                     if (active != requireBank()) throw new SkyProblem("errors.stale");
                     var receipt = switch (op) {
                         case DEPOSIT, WITHDRAW -> active.transfer(island, actor, amount, op == Action.DEPOSIT);
-                        case DIVIDE, WEIGHTED -> sky.membersAsync(island.id())
-                                .thenApplyAsync(members -> active.dividends(island, actor, members, amount, op == Action.WEIGHTED), lane);
+                        case DIVIDE, WEIGHTED -> {
+                            var members = sky.requireMembers(island);
+                            yield lane.supply(() -> active.dividends(island, actor, members, amount, op == Action.WEIGHTED));
+                        }
                     };
                     return receipt.thenCompose(active::confirm).thenRun(() -> {
                         if (op == Action.DEPOSIT && amount >= configHandle.get().notifyAbove()) {
@@ -301,15 +295,14 @@ public final class BankPlugin extends AetherPlugin {
     private void contributions(Treasury active, Player p, Island island) {
         UUID islandId = island.id();
         UUID viewerId = p.getUniqueId();
-        sky.views().list(p, sky.text(p, "addons.contribute"), ViewDataSource.async((ctx, offset, limit) ->
-                sky.membersAsync(islandId).thenCompose(members -> {
-                    Island latest = sky.island(islandId);
-                    if (active != bank || latest == null || !latest.sameIsland(sky.member(viewerId))) {
-                        return CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
-                    }
-                    return active.books.loadContributionsAsync(islandId, members)
-                            .thenApply(totals -> buildContributionPage(p, latest, totals, offset, limit));
-                })), islandId);
+        sky.views().list(p, sky.text(p, "addons.contribute"), ViewDataSource.async((ctx, offset, limit) -> {
+            Island latest = sky.member(viewerId);
+            if (active != bank || !island.sameIsland(latest)) {
+                return CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
+            }
+            return active.books.loadContributionsAsync(islandId, sky.requireMembers(latest))
+                    .thenApply(totals -> buildContributionPage(p, latest, totals, offset, limit));
+        }), islandId);
     }
 
     private ViewDataSource.PageResult buildContributionPage(

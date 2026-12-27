@@ -27,17 +27,17 @@ inputs:
       initial: 'true'
       on-true: 'true'
       on-false: 'false'
-  role:
+  template:
     type: single_option
-    source: sky:coop_roles
+    source: sky:coop_templates
     display:
-      label: '${coop-role}'
+      label: '${coop-template}'
 buttons:
   action_0:
     display:
       label: '${coop-grant-access}'
     actions:
-      - 'open: submit_coop target={input.target} minutes={input.minutes} logout={input.logout} role={input.role}'
+      - 'open: submit_coop target={input.target} minutes={input.minutes} logout={input.logout} template={input.template}'
   choose:
     display:
       label: '${invite-find-player}'

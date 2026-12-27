@@ -174,6 +174,6 @@ public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<Targe
             }
             return r.hasErrors() ? null : new ProtectionRuleConfig(defaults(overrides), parsed);
         });
-        return codec.decode(root.asNode(), diag);
+        return codec.decode(root, diag);
     }
 }

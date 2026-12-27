@@ -45,13 +45,22 @@ import java.util.function.ToDoubleFunction;
 @ThreadSafe
 public final class PlayerSpatialService implements AutoCloseable {
 
+    /** Initial membership and subsequent chunk transitions, coalesced on the player's shard. */
+    @FunctionalInterface
+    public interface ChunkObserver {
+        void onChunkChanged(UUID playerId, UUID worldId, int chunkX, int chunkZ);
+    }
+
+    private record FloorWatch(UUID world, int y, Consumer<UUID> listener) {}
+
     private final SessionRegistry sessions;
     private final SessionInternalAccess sessionInternal;
     private final ShardedEventLoopGroup loops;
     private final SessionKey<PlayerSpatialRecord> spatialKey;
     private final PlayerChunkIndex chunkIndex = new PlayerChunkIndex();
     private volatile boolean listening;
-    private final Set<Consumer<PlayerSpatialSnapshot>> positionObservers = ConcurrentHashMap.newKeySet();
+    private final Set<ChunkObserver> chunkObservers = ConcurrentHashMap.newKeySet();
+    private final Set<FloorWatch> floors = ConcurrentHashMap.newKeySet();
     private final Set<SpatialTrackAccess.SpatialObserver> internalObservers = ConcurrentHashMap.newKeySet();
     private final SpatialListener listener = new SpatialListener();
     private final BiFunction<Player, @Nullable Pose, EntityDimensions> dimensions;
@@ -142,10 +151,17 @@ public final class PlayerSpatialService implements AutoCloseable {
         chunkIndex.forEachInRadius(worldId, x, z, radiusBlocks, visitor);
     }
 
-    public ResourceScope.Registration onPositionChanged(Consumer<PlayerSpatialSnapshot> listener) {
+    public ResourceScope.Registration onChunkChanged(ChunkObserver listener) {
         Objects.requireNonNull(listener, "listener");
-        positionObservers.add(listener);
-        return () -> positionObservers.remove(listener);
+        chunkObservers.add(listener);
+        return () -> chunkObservers.remove(listener);
+    }
+
+    /** Downward crossings are independent of horizontal movement and scene deadbands. */
+    public ResourceScope.Registration onDescendBelow(UUID worldId, int y, Consumer<UUID> listener) {
+        var watch = new FloorWatch(Objects.requireNonNull(worldId), y, Objects.requireNonNull(listener));
+        floors.add(watch);
+        return () -> floors.remove(watch);
     }
 
     /** Registers the entity-side source for on-demand pose samples with the host. */
@@ -200,7 +216,8 @@ public final class PlayerSpatialService implements AutoCloseable {
         listening = false;
         sessionInternal.setPacketObserver(null);
         sessions.unbindCapability(SpatialTrackAccess.class, internalAccess);
-        positionObservers.clear();
+        chunkObservers.clear();
+        floors.clear();
         HandlerList.unregisterAll(listener);
         internalObservers.clear();
         sessions.keys().unregister(spatialKey);
@@ -221,8 +238,8 @@ public final class PlayerSpatialService implements AutoCloseable {
         rec.seedFromOnlinePlayer(player);
         PlayerSpatialSnapshot snap = rec.readSnapshot();
         if (snap != null) {
-            chunkIndex.syncPosition(rec, worldId, snap.x(), snap.z());
-            notifyCoarsePosition(rec, playerId, worldId, snap.x(), snap.y(), snap.z());
+            if (chunkIndex.syncPosition(rec, worldId, snap.x(), snap.z())) scheduleChunkChange(rec);
+            notifyCoarsePosition(playerId, worldId, snap.x(), snap.y(), snap.z());
         }
     }
 
@@ -262,20 +279,38 @@ public final class PlayerSpatialService implements AutoCloseable {
     }
 
     private void notifyCoarsePosition(
-            PlayerSpatialRecord rec, UUID playerId, UUID worldId, double x, double y, double z
+            UUID playerId, UUID worldId, double x, double y, double z
     ) {
         for (SpatialTrackAccess.SpatialObserver obs : internalObservers) {
             obs.onPositionChanged(playerId, worldId, x, y, z);
         }
-        schedulePublicPosition(rec);
     }
 
-    private void schedulePublicPosition(PlayerSpatialRecord rec) {
-        if (positionObservers.isEmpty() || rec.positionRefresh.pending()) return;
-        rec.positionRefresh.submit(loops.shardFor(rec.playerId), () -> {
-            PlayerSpatialSnapshot snap = rec.readSnapshot();
-            if (!rec.disconnected && snap != null) {
-                for (Consumer<PlayerSpatialSnapshot> listener : positionObservers) listener.accept(snap);
+    private void notifyDescent(PlayerSpatialRecord rec, UUID worldId, double previousY, double y) {
+        if (previousY <= y || Math.floor(previousY) == Math.floor(y) || floors.isEmpty()) return;
+        for (var watch : floors) {
+            if (y < watch.y && (previousY >= watch.y || Double.isNaN(previousY)) && watch.world.equals(worldId)) {
+                loops.executeFor(rec.playerId, () -> {
+                    if (!rec.disconnected && worldId.equals(rec.indexedWorldId) && floors.contains(watch)) {
+                        watch.listener.accept(rec.playerId);
+                    }
+                });
+            }
+        }
+    }
+
+    private void scheduleChunkChange(PlayerSpatialRecord rec) {
+        if (chunkObservers.isEmpty() || rec.chunkRefresh.pending()) return;
+        rec.chunkRefresh.submit(loops.shardFor(rec.playerId), () -> {
+            UUID worldId;
+            long key;
+            synchronized (rec) {
+                worldId = rec.indexedWorldId;
+                if (rec.disconnected || worldId == null) return;
+                key = rec.indexedChunkKey;
+            }
+            for (var listener : chunkObservers) {
+                listener.onChunkChanged(rec.playerId, worldId, PackedPos.chunkX(key), PackedPos.chunkZ(key));
             }
         });
     }
@@ -339,7 +374,7 @@ public final class PlayerSpatialService implements AutoCloseable {
 
         @Override
         public boolean tracksCoarsePosition() {
-            return !internalObservers.isEmpty() || !positionObservers.isEmpty();
+            return !internalObservers.isEmpty();
         }
 
         @Override
@@ -350,12 +385,13 @@ public final class PlayerSpatialService implements AutoCloseable {
         ) {
             PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
             if (rec == null) return;
-            rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
+            double previousY = rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
             if (hasPosition || rec.indexedWorldId == null) {
-                chunkIndex.syncPosition(rec, worldId, x, z);
+                if (chunkIndex.syncPosition(rec, worldId, x, z)) scheduleChunkChange(rec);
+                notifyDescent(rec, worldId, previousY, y);
             }
             if (emitCoarse) {
-                notifyCoarsePosition(rec, playerId, worldId, x, y, z);
+                notifyCoarsePosition(playerId, worldId, x, y, z);
             }
         }
 

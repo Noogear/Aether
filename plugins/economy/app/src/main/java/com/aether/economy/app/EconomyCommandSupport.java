@@ -7,6 +7,8 @@ import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.gameplay.economy.MoneyMath128;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.argument.CustomArgumentType;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
@@ -29,7 +31,8 @@ record EconomyCommandSupport(
         MemoryBackedLedger ledger,
         EconomyReportService reports,
         MessageBundle messages,
-        BackgroundIoExecutor lane
+        BackgroundIoExecutor lane,
+        SuggestionProvider<CommandSourceStack> onlinePlayers
 ) {
     CustomArgumentType<CurrencySpec, String> currencyArgument() {
         return AetherBrigadier.wordArgument(

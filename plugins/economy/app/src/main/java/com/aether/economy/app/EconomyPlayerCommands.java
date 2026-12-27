@@ -57,7 +57,7 @@ final class EconomyPlayerCommands {
                 Commands.literal("money")
                         .executes(ctx -> showBalance(ctx.getSource().getSender(), null, null))
                         .then(Commands.argument("target", StringArgumentType.word())
-                                .suggests(AetherBrigadier.suggestOnlinePlayers())
+                                .suggests(support.onlinePlayers())
                                 .executes(ctx -> showBalance(ctx.getSource().getSender(), StringArgumentType.getString(ctx, "target"), null))
                                 .then(Commands.argument("currency", support.currencyArgument())
                                         .executes(ctx -> showBalance(
@@ -83,7 +83,7 @@ final class EconomyPlayerCommands {
                                             support.messages().render(blocked ? "pay.toggle-on" : "pay.toggle-off"))));
                         }))
                         .then(Commands.argument("target", StringArgumentType.word())
-                                .suggests(AetherBrigadier.suggestOnlinePlayers())
+                                .suggests(support.onlinePlayers())
                                 .then(Commands.argument("amount", StringArgumentType.word())
                                         .executes(ctx -> executePay(
                                                 (Player) ctx.getSource().getSender(),

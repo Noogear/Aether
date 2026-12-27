@@ -2,7 +2,6 @@ package com.aether.sky.addon.skyblock;
 
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.config.YamlCodec;
-import com.aether.core.config.YamlSync;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
@@ -16,12 +15,12 @@ import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.engine.world.ChunkTemplateImporters.SlotItem;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
-import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -40,7 +39,6 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
-import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -142,24 +140,19 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
-        configHandle = ConfigHandle.ofCodec("skyblock-config", getDataPath().resolve("config.yml"), CONFIG_CODEC)
-                .defaultResource(() -> getResource("config.yml"))
-                .syncMode(YamlSync.SyncMode.MERGE_MISSING)
-                .validateReload((previous, next) -> {
+        configHandle = sky.registerConfig(this, ctx, "skyblock-config", "config.yml", CONFIG_CODEC,
+                builder -> builder.validateReload((previous, next) -> {
                     if (!previous.grid().equals(next.grid()) || !previous.dimensions().equals(next.dimensions())) {
                         throw new IllegalArgumentException("Island grid and dimension changes require restart");
                     }
-                })
-                .build();
-        ctx.registerReloadable(configHandle);
-        ctx.scope().own(sky.registerReloadable(configHandle));
+                }));
         ctx.scope().own(sky.bind(this));
         resets = new ResetStats(get(SessionRegistry.class), sky, ctx.scope());
         ctx.scope().own(get(PlaceholderService.class).registerNamespace(CompiledNamespace.builder("skyblock")
                 .exact("resets", p -> p == null ? "0" : String.valueOf(resets.cached(p.getUniqueId())))
                 .build(), true));
         ctx.scope().own(sky.commands().admin("resets", this::resetsCommand,
-                sender -> Bukkit.getOnlinePlayers().stream().map(Player::getName).toList()));
+                get(PlayerVisibilityService.class)::visibleNames));
         registerListener(new Mechanics());
         ctx.scope().onClose(() -> {
             welcomes.values().forEach(list -> list.forEach(Registration::close));
@@ -176,7 +169,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             sender.sendMessage(sky.message("player-only"));
             return;
         }
-        resolvePlayer(targetName).thenCompose(uid -> {
+        sky.findPlayerByName(targetName).thenCompose(uid -> {
             if (uid == null) return CompletableFuture.completedFuture(sky.message("errors.player", targetName));
             return (clear ? resets.clear(uid) : resets.read(uid)).thenApply(count ->
                     clear ? sky.message("done") : sky.message("addons.resets", count));
@@ -184,12 +177,6 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             getSLF4JLogger().warn("Failed to run resets command for {}", targetName, error);
             return sky.message("errors.failed");
         }).thenAccept(scheduler().replyTo(sender));
-    }
-
-    private CompletableFuture<@Nullable UUID> resolvePlayer(String name) {
-        Player online = Bukkit.getPlayerExact(name);
-        if (online != null) return CompletableFuture.completedFuture(online.getUniqueId());
-        return sky.findPlayerByName(name);
     }
 
     @Override public String id() { return "skyblock"; }
@@ -207,6 +194,11 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         if (cached != null) return CompletableFuture.completedFuture(cached);
         var file = getDataPath().resolve("classic_" + env.name().toLowerCase(Locale.ROOT) + ".aeth");
         return io(BackgroundIoExecutor.IoDomain.DISK).supply(() -> starter.load(file, env));
+    }
+
+    @Override
+    public CompletableFuture<ChunkTemplate> customIslandTemplate(World.Environment dimension) {
+        return template("classic", dimension);
     }
 
     private static boolean adjacentToPortal(Block block) {
@@ -256,8 +248,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             var island = sky.at(block.getWorld().getUID(), block.getX(), block.getZ());
             if (island == null) return false;
             return player.hasPermission("aethersky.bypass")
-                    || (sky.allowed(island.id(), block.getWorld(), player.getUniqueId(), "bucket")
-                    && sky.allowed(island.id(), block.getWorld(), player.getUniqueId(), "break"));
+                    || sky.allowedBoth(island.id(), block.getWorld(), player.getUniqueId(), "bucket", "break");
         }
 
         private void exchange(Player player, Block block, EquipmentSlot hand, ItemStack bucket) {

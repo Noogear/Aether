@@ -2,6 +2,7 @@ package com.aether.gameplay.player;
 
 import com.aether.engine.session.SessionRegistry;
 import org.bukkit.GameMode;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerHideEntityEvent;
@@ -19,6 +20,7 @@ import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -27,6 +29,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * and {@code viewerFilterForOwner} predicates.
  */
 final class PlayerVisibilityServiceTest {
+
+    @Test
+    void visibleNamesAndPlayersShareViewerFilteringAndSkipUnboundSessions() {
+        UUID id = UUID.randomUUID(), other = UUID.randomUUID();
+        Player viewer = stubPlayer(id, new AtomicBoolean(), new AtomicBoolean(), new AtomicReference<>(GameMode.SURVIVAL), Set.of());
+        Player target = stubPlayer(other, new AtomicBoolean(), new AtomicBoolean(), new AtomicReference<>(GameMode.SURVIVAL), Set.of());
+        try (var sessions = SessionRegistry.forStandalone();
+             var service = new PlayerVisibilityService(null, sessions)) {
+            sessions.attachSynthetic(UUID.randomUUID(), null);
+            sessions.attachPlayer(viewer);
+            sessions.attachPlayer(target);
+            assertEquals(2, service.visiblePlayers(viewer).count());
+            service.recordHidden(id, other);
+            assertEquals(List.of(id.toString()), service.visibleNames(viewer));
+            var console = (CommandSender) Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[]{CommandSender.class},
+                    (proxy, method, args) -> { throw new AssertionError(method); });
+            assertEquals(Set.of(id.toString(), other.toString()), Set.copyOf(service.visibleNames(console)));
+            assertEquals(target, sessions.onlinePlayer(other));
+            sessions.detachPlayer(other);
+            assertNull(sessions.onlinePlayer(other));
+            assertEquals(List.of(id.toString()), service.visibleNames(viewer));
+        }
+    }
 
     @Test
     void visibilityServiceTracksVanishSpectatorPerViewerHideReverseCleanupAndSceneFilters() {
@@ -144,6 +170,7 @@ final class PlayerVisibilityServiceTest {
                 Player.class.getClassLoader(), new Class<?>[]{Player.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getUniqueId" -> uid;
+                    case "getName" -> uid.toString();
                     case "isOnline" -> true;
                     case "isInvisible" -> invisibleFlag.get();
                     case "getGameMode" -> mode.get();

@@ -9,6 +9,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class SkyArchitectureTest {
     @Test
+    void islandStateAndPolicyStayIndependentOfOrchestration() {
+        var guard = BytecodeArchGuard.scanMainClassesOf(AetherSkyPlugin.class);
+        String app = "com.aether.sky.app.";
+        guard.assertNoDependencyOn(app + "island", List.of("org.bukkit.", app + "permission", app + "repository",
+                app + "storage", app + "protection", app + "runtime", app + "ui"));
+        guard.assertNoDependencyOn(app + "permission", List.of(app + "repository", app + "protection", app + "i18n"));
+        for (String component : List.of("permission", "repository", "protection", "team", "world", "snapshot",
+                "blueprint", "integration", "storage", "i18n")) {
+            guard.assertNoDependencyOn(app + component, List.of(app + "runtime", app + "ui"));
+        }
+        guard.assertNoDependencyOn(app + "runtime", List.of(app + "ui"));
+    }
+
+    @Test
     void verifySkyModules() {
         for (var anchor : List.of(AetherSkyPlugin.class, com.aether.sky.api.SkyService.class,
                 com.aether.sky.domain.SpiralGrid.class, com.aether.sky.addon.bank.BankPlugin.class,

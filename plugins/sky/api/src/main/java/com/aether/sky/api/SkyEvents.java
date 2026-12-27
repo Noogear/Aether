@@ -46,10 +46,6 @@ public final class SkyEvents {
         private final Kind kind;
         private final @Nullable UUID actor;
 
-        public Changed(Island island, Kind kind, @Nullable UUID actor) {
-            this(null, island, kind, actor);
-        }
-
         public Changed(@Nullable Island before, Island island, Kind kind, @Nullable UUID actor) {
             super(Bukkit.getServer() != null && !Bukkit.isPrimaryThread());
             this.before = before;

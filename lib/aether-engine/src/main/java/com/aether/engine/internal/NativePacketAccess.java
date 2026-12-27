@@ -17,7 +17,8 @@ import java.util.List;
  */
 public interface NativePacketAccess {
 
-    void writePacket(Connection connection, Packet<?> packet);
+    /** True when the write was issued or accepted by the event loop. */
+    boolean writePacket(Connection connection, Packet<?> packet);
 
     void sendAtomicBundle(Connection connection, List<Packet<? super ClientGamePacketListener>> packets);
 

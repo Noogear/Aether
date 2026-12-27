@@ -49,8 +49,8 @@ public class HotPathLockAndAllocBenchmark {
     private static final RegionIdentity ISLAND = new RegionIdentity("sky", OWNER.toString(), OWNER);
 
     private CooldownStore cooldowns = new CooldownStore(CooldownStore.DEFAULT_MAX_OWNERS);
-    private ViewNavHub navHub = new ViewNavHub();
-    private PlayerVisibilityService visibility = new PlayerVisibilityService();
+    private ViewNavHub navHub;
+    private PlayerVisibilityService visibility;
     private RegionQuotaService quotas = new RegionQuotaService();
     private @Nullable SessionRegistry sessions;
     private @Nullable ParticleBudget particleBudget;
@@ -62,12 +62,13 @@ public class HotPathLockAndAllocBenchmark {
         cooldowns.tryAcquire(OWNER, "skill", ONE_NANO);
         cooldowns.tryConsumeCharge(OWNER, "charge", 5, ONE_SEC);
 
-        navHub = new ViewNavHub();
+        sessions = SessionRegistry.forStandalone();
+        navHub = new ViewNavHub(sessions);
         NavFrame frame = new NavFrame(PrevSnapshot.EMPTY, () -> {});
         navHub.push(OWNER, frame);
         navHub.push(OWNER, frame);
 
-        visibility = new PlayerVisibilityService();
+        visibility = new PlayerVisibilityService(null, sessions);
         visibility.setVanished(OWNER, false);
 
         quotas = new RegionQuotaService();
@@ -78,7 +79,6 @@ public class HotPathLockAndAllocBenchmark {
             @Override public int quotaCap(RegionIdentity region, String key) { return "minions".equals(key) ? 12 : -1; }
         });
 
-        sessions = SessionRegistry.forStandalone();
         particleBudget = new ParticleBudget(sessions, new ParticleBudget.Config(1_000_000, 1_000_000, true));
         particleBudget.tryReserveViewer(OWNER, ParticleBudget.Priority.NORMAL, 1, 0L);
         budgetBucket = 64L;
@@ -87,6 +87,8 @@ public class HotPathLockAndAllocBenchmark {
     @TearDown(Level.Trial)
     public void tearDown() {
         if (particleBudget != null) particleBudget.close();
+        navHub.close();
+        visibility.close();
         if (sessions != null) sessions.close();
     }
 

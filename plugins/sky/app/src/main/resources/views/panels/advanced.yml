@@ -6,7 +6,7 @@ options:
 layout:
   - '####I####'
   - '#R#V#E#M#'
-  - '#AN#B#T##'
+  - '#AN#B####'
 icons:
   '#':
     display:
@@ -21,14 +21,14 @@ icons:
   'A':
     display:
       material: NAME_TAG
-      name: '${advanced-assign-role}'
+      name: '${advanced-assign-template}'
     actions:
       all:
-        - 'player: is role'
+        - 'player: is assign'
   'R':
     display:
       material: BOOK
-      name: '${advanced-role-permissions}'
+      name: '${advanced-template-permissions}'
       lore: ['${perms-world-context-lore}']
     actions:
       all:
@@ -60,10 +60,10 @@ icons:
   'N':
     display:
       material: WRITABLE_BOOK
-      name: '${advanced-add-role}'
+      name: '${advanced-add-template}'
     actions:
       all:
-        - 'player: is newrole'
+        - 'player: is newtemplate'
   'B':
     display:
       material: OAK_DOOR
@@ -71,11 +71,3 @@ icons:
     actions:
       all:
         - 'back'
-  'T':
-    display:
-      material: BOOKSHELF
-      name: '${advanced-role-templates}'
-      lore: ['${perms-world-context-lore}']
-    actions:
-      all:
-        - 'player: is template'

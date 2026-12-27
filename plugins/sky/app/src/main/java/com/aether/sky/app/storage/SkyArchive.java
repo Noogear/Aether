@@ -1,7 +1,9 @@
 package com.aether.sky.app.storage;
 
 import com.aether.core.db.SqlSession;
+import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.io.AtomicFiles;
+import com.aether.sky.app.island.PermissionTemplate;
 import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedInputStream;
@@ -16,8 +18,13 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -26,16 +33,30 @@ public final class SkyArchive {
     // All file mutations share the single-permit archive executor, including post-commit cleanup.
     private static final DateTimeFormatter FILE_TS = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
     private final SkySchema schema;
+    private final BackgroundIoExecutor io;
     private final Path directory;
     private volatile List<String> names = List.of();
 
-    public SkyArchive(SkySchema schema, Path root) {
+    public SkyArchive(SkySchema schema, Path root, BackgroundIoExecutor io) {
+        this.io = io;
         this.schema = schema;
         directory = root.resolve("backups");
         names = list();
     }
 
-    public String capture(SqlSession session, int retainCount) {
+    public CompletableFuture<String> captureAsync(int retainCount) {
+        return io.supply(() -> schema.db.readSnapshot(s -> capture(s, retainCount)));
+    }
+
+    public CompletableFuture<List<String>> listAsync() {
+        return io.supply(this::list);
+    }
+
+    public CompletableFuture<Void> requestRestoreAsync(String fileName) {
+        return io.run(() -> requestRestore(fileName));
+    }
+
+    String capture(SqlSession session, int retainCount) {
         String name = writeArchive(session);
         if (Files.notExists(directory.resolve("restore.request"))) prune(retainCount, name, name);
         return name;
@@ -62,7 +83,7 @@ public final class SkyArchive {
 
     public List<String> suggestions() { return names; }
 
-    public List<String> list() {
+    List<String> list() {
         if (!Files.isDirectory(directory)) return List.of();
         try (var stream = Files.list(directory)) {
             names = stream.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
@@ -76,7 +97,7 @@ public final class SkyArchive {
         }
     }
 
-    public void requestRestore(String fileName) {
+    private void requestRestore(String fileName) {
         if (!validName(fileName)) throw new IllegalArgumentException("Invalid archive name: " + fileName);
         Path target = directory.resolve(fileName);
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) throw new IllegalArgumentException("Archive not found: " + fileName);
@@ -111,11 +132,48 @@ public final class SkyArchive {
             try (var input = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
                 session.restoreTables(schema.archiveTables(), input);
             }
+            verifyRestoredTemplates(session);
             session.execute("DELETE FROM " + schema.system + " WHERE meta_key='restored'");
             session.update("INSERT INTO " + schema.system + "(meta_key,meta_value) VALUES('restored',?)", p -> p.setString(1, raw));
             return raw;
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
+        }
+    }
+
+    private record Restored(String owner, Map<String, PermissionTemplate> templates, Set<String> worlds) {}
+
+    // Inactive profiles and retired islands will not pass through the startup directory.
+    private void verifyRestoredTemplates(SqlSession s) {
+        String after = "";
+        while (true) {
+            var page = new LinkedHashMap<String, Restored>();
+            String cursor = after;
+            s.forEachRow("SELECT id,owner_uuid,templates_blob FROM " + schema.islandsWithTemplates()
+                    + " WHERE id>? ORDER BY id LIMIT ?", p -> p.setString(1, cursor).setInt(2, SkySchema.ISLAND_BATCH), r -> {
+                var bytes = r.getBytes(3);
+                if (bytes == null) throw new IllegalStateException("Missing templates for " + r.getString(1));
+                page.put(r.getString(1), new Restored(r.getString(2), IslandTemplateCodec.decode(bytes), new HashSet<>()));
+            });
+            if (page.isEmpty()) return;
+            String last = page.lastEntry().getKey();
+            SqlSession.ParamBinder range = p -> p.setString(1, cursor).setString(2, last);
+            String filter = " WHERE island_id>? AND island_id<=?";
+            s.forEachRow("SELECT island_id,world_key FROM " + schema.worldAccess + filter, range,
+                    r -> page.get(r.getString(1)).worlds.add(r.getString(2)));
+            for (var data : page.values()) PermissionTemplate.validateAll(data.templates, data.worlds);
+            for (var table : List.of(schema.members, schema.coops)) {
+                s.forEachRow("SELECT island_id,player_uuid,template_id FROM " + table + filter, range, r -> {
+                    var data = page.get(r.getString(1));
+                    boolean owner = table.equals(schema.members) && data.owner.equals(r.getString(2));
+                    String template = r.getString(3);
+                    if (owner ? !"owner".equals(template) : !data.templates.containsKey(template)) {
+                        throw new IllegalStateException("Invalid template reference for " + r.getString(1));
+                    }
+                });
+            }
+            if (page.size() < SkySchema.ISLAND_BATCH) return;
+            after = last;
         }
     }
 

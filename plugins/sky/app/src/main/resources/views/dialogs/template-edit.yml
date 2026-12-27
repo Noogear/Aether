@@ -1,0 +1,51 @@
+id: template-edit
+mode: dialog
+title: '${templateedit-manage-template}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  name:
+    inputs:
+      - condition: '{arg.is_custom}'
+        type: text
+        display:
+          label: '${templateedit-new-name}'
+          initial: '{arg.template_label}'
+          max-length: 24
+  priority:
+    type: text
+    display:
+      label: '${newtemplate-priority}'
+      initial: '{arg.priority}'
+      max-length: 3
+buttons:
+  action_0:
+    buttons:
+      - condition: '{arg.is_custom}'
+        display:
+          label: '${homeedit-rename}'
+        actions:
+          - 'open: submit_templateedit op=rename template={arg.template} name={input.name}'
+  action_1:
+    display:
+      label: '${templateedit-priority}'
+    actions:
+      - 'open: submit_templateedit op=priority template={arg.template} priority={input.priority}'
+  action_2:
+    display:
+      label: '${advanced-template-permissions}'
+    actions:
+      - 'player: is expert {arg.template}'
+  action_3:
+    buttons:
+      - condition: '{arg.is_custom}'
+        display:
+          label: '${homeedit-delete}'
+        actions:
+          - 'open: submit_templateedit op=delete template={arg.template}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['back']

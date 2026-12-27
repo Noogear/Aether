@@ -35,7 +35,7 @@ final class PlayerSpatialRecord {
 
     final UUID playerId;
     final ConcurrentChainedLong2ObjectHashTable<Boolean> sentChunks = new ConcurrentChainedLong2ObjectHashTable<>();
-    final Refresh positionRefresh = new Refresh();
+    final Refresh chunkRefresh = new Refresh();
     private final AtomicLong poseVersion = new AtomicLong(0L);
 
     volatile @Nullable Player player;
@@ -164,7 +164,7 @@ final class PlayerSpatialRecord {
         eyeHeight = dimensions != null && pendingResets == 0 ? dimensions.scale(scale).eyeHeight() : Double.NaN;
     }
 
-    void updatePose(
+    double updatePose(
             UUID nextWorldId, double nextX, double nextY, double nextZ,
             float nextYaw, float nextPitch, boolean nextOnGround
     ) {
@@ -173,12 +173,14 @@ final class PlayerSpatialRecord {
         VarHandle.storeStoreFence();
         if (worldId != nextWorldId) worldId = nextWorldId;
         this.x = nextX;
+        double previousY = y;
         this.y = nextY;
         this.z = nextZ;
         this.yaw = nextYaw;
         this.pitch = nextPitch;
         this.onGround = nextOnGround;
         poseVersion.setRelease(base + 2L);
+        return previousY;
     }
 
     void updateInput(byte nextInputFlags, boolean jumpEdge) {

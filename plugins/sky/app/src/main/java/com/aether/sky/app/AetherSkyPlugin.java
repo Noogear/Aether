@@ -14,6 +14,8 @@ import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
 import com.aether.sky.api.SkyService;
+import com.aether.sky.app.runtime.SkyRuntime;
+import com.aether.sky.app.ui.SkyUi;
 import org.bukkit.generator.ChunkGenerator;
 import org.jspecify.annotations.Nullable;
 
@@ -44,7 +46,7 @@ public final class AetherSkyPlugin extends AetherPlugin {
     }
 
     private void start(ComponentContext ctx) {
-        SkyRuntime runtime = new SkyRuntime(this, ctx);
+        SkyRuntime runtime = new SkyRuntime(this, ctx, SkyUi::new);
         sky = runtime;
         publishService(SkyService.class, runtime);
         runtime.install(ctx.scope());
