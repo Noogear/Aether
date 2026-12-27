@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ProtectionAndQuotaTest {
@@ -31,7 +32,7 @@ final class ProtectionAndQuotaTest {
         Player onlinePlayer = stubPlayer(playerId, world, GameMode.SURVIVAL, false);
         AtomicInteger spiEvalCount = new AtomicInteger();
         AtomicInteger probeEvalCount = new AtomicInteger();
-        AtomicReference<ProviderDecision> islandDecision = new AtomicReference<>(ProviderDecision.ALLOW);
+        AtomicReference<ProtectionVerdict> islandDecision = new AtomicReference<>(ProtectionVerdict.allowed("island"));
         AtomicReference<ProtectionVerdict> probeResult = new AtomicReference<>(ProtectionVerdict.EVENT_PROBE_DENY);
 
         try (ProtectionService service = new ProtectionService(
@@ -55,7 +56,8 @@ final class ProtectionAndQuotaTest {
             var allowReg = service.registerProvider(new ProtectionProvider() {
                 @Override public String id() { return "island"; }
                 @Override public int priority() { return 10; }
-                @Override public ProviderDecision evaluate(UUID p, World w, int x, int y, int z, ProtectionAction a) {
+                @Override public @Nullable ProtectionVerdict evaluate(
+                        @Nullable Player online, UUID p, World w, int x, int y, int z, ProtectionAction a, boolean explain) {
                     spiEvalCount.incrementAndGet();
                     return islandDecision.get();
                 }
@@ -65,23 +67,21 @@ final class ProtectionAndQuotaTest {
             ProtectionVerdict allowed2 = service.canPerform(playerId, world, 1, 64, 1, ProtectionAction.BREAK);
             assertTrue(allowed1.allowed());
             assertEquals("island", allowed1.providerId());
-            assertEquals(allowed1, allowed2);
+            assertSame(allowed1, allowed2);
             assertEquals(2, spiEvalCount.get());
 
             // Instant live reflection when player is kicked/revoked without needing invalidatePlayer
-            islandDecision.set(ProviderDecision.DENY);
+            islandDecision.set(ProtectionVerdict.denied("island", null));
             assertFalse(service.canPerform(playerId, world, 1, 64, 1, ProtectionAction.BREAK).allowed());
-            islandDecision.set(ProviderDecision.ALLOW);
+            islandDecision.set(ProtectionVerdict.allowed("island"));
 
             // Lower-priority DENY still vetoes ALLOW immediately
             var denyReg = service.registerProvider(new ProtectionProvider() {
                 @Override public String id() { return "spawn"; }
                 @Override public int priority() { return 1; }
-                @Override public ProviderDecision evaluate(UUID p, World w, int x, int y, int z, ProtectionAction a) {
-                    return x == 1 ? ProviderDecision.DENY : ProviderDecision.ABSTAIN;
-                }
-                @Override public @Nullable Component denyReason(UUID p, World w, int x, int y, int z, ProtectionAction a) {
-                    return Component.text("Spawn protected");
+                @Override public @Nullable ProtectionVerdict evaluate(
+                        @Nullable Player online, UUID p, World w, int x, int y, int z, ProtectionAction a, boolean explain) {
+                    return x == 1 ? ProtectionVerdict.denied(id(), Component.text("Spawn protected")) : null;
                 }
             });
 
@@ -104,7 +104,7 @@ final class ProtectionAndQuotaTest {
         Player onlinePlayer = stubPlayer(playerId, world, GameMode.SURVIVAL, false);
         AtomicInteger probeCalls = new AtomicInteger();
         AtomicInteger committedCalls = new AtomicInteger();
-        AtomicReference<ProviderDecision> decision = new AtomicReference<>(ProviderDecision.ALLOW);
+        AtomicReference<ProtectionVerdict> decision = new AtomicReference<>(ProtectionVerdict.allowed("island"));
         Location loc = new Location(world, 3, 64, 5);
 
         try (ProtectionService service = new ProtectionService(
@@ -114,13 +114,14 @@ final class ProtectionAndQuotaTest {
                     return ProtectionVerdict.EVENT_PROBE_DENY;
                 }
         )) {
-            assertTrue(service.evaluateProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE).allowed());
+            assertTrue(service.allowsProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE));
             assertEquals(0, probeCalls.get());
 
             service.registerProvider(new ProtectionProvider() {
                 @Override public String id() { return "island"; }
                 @Override public int priority() { return 10; }
-                @Override public ProviderDecision evaluate(UUID p, World w, int x, int y, int z, ProtectionAction a) {
+                @Override public @Nullable ProtectionVerdict evaluate(
+                        @Nullable Player online, UUID p, World w, int x, int y, int z, ProtectionAction a, boolean explain) {
                     return decision.get();
                 }
                 @Override public void onCommittedAction(UUID p, World w, int x, int y, int z, ProtectionAction a) {
@@ -128,14 +129,35 @@ final class ProtectionAndQuotaTest {
                 }
             });
 
-            assertTrue(service.authorizeProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE, true).allowed());
+            var otherCommits = new AtomicInteger();
+            var explanations = new AtomicInteger();
+            service.registerProvider(new ProtectionProvider() {
+                @Override public String id() { return "first"; }
+                @Override public int priority() { return 12; }
+                @Override public ProtectionVerdict evaluate(
+                        @Nullable Player online, UUID p, World w, int x, int y, int z, ProtectionAction a, boolean explain) {
+                    assertSame(onlinePlayer, online);
+                    if (explain) explanations.incrementAndGet();
+                    return ProtectionVerdict.allowed(id());
+                }
+                @Override public void onCommittedAction(UUID p, World w, int x, int y, int z, ProtectionAction a) {
+                    otherCommits.incrementAndGet();
+                }
+            });
+            assertTrue(service.allowsProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE));
+            assertEquals(0, explanations.get());
+            assertEquals("first", service.authorizeProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE, true).providerId());
+            assertEquals(1, explanations.get());
+            assertEquals(0, otherCommits.get());
             assertEquals(0, committedCalls.get());
             assertTrue(service.authorizeProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE, false).allowed());
             assertEquals(1, committedCalls.get());
+            assertEquals(1, otherCommits.get());
 
-            decision.set(ProviderDecision.DENY);
+            decision.set(ProtectionVerdict.denied("island", null));
             assertFalse(service.authorizeProviders(onlinePlayer, loc, ProtectionAction.CUSTOM_BLOCK_PLACE, false).allowed());
             assertEquals(1, committedCalls.get());
+            assertEquals(1, otherCommits.get());
             assertEquals(0, probeCalls.get());
         }
     }
@@ -181,8 +203,9 @@ final class ProtectionAndQuotaTest {
             // Fallback delegates to ProtectionService when CombatProviders abstain
             protection.registerProvider(new ProtectionProvider() {
                 @Override public String id() { return "safezone"; }
-                @Override public ProviderDecision evaluate(UUID p, World w, int x, int y, int z, ProtectionAction a) {
-                    return a == ProtectionAction.DAMAGE_PLAYER ? ProviderDecision.DENY : ProviderDecision.ABSTAIN;
+                @Override public @Nullable ProtectionVerdict evaluate(
+                        @Nullable Player online, UUID p, World w, int x, int y, int z, ProtectionAction a, boolean explain) {
+                    return a == ProtectionAction.DAMAGE_PLAYER ? ProtectionVerdict.denied(id(), null) : null;
                 }
             });
             assertFalse(combat.canDamage(alice, bob, false));

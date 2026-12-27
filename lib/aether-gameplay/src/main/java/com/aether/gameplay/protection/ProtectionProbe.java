@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Package-private pre-{@link EventPriority#MONITOR} synthetic Bukkit event probe used as a
- * fallback when all registered {@link ProtectionProvider}s return {@link ProviderDecision#ABSTAIN}.
+ * fallback when all registered {@link ProtectionProvider}s abstain.
  * Caches pre-{@code MONITOR} listener slices per {@link HandlerList} (automatically refreshing
  * whenever {@code HandlerList.bake()} swaps the raw listener array), guarded by Java 25
  * {@link ScopedValue} recursion protection and Folia region-ownership checks.

@@ -5,11 +5,11 @@ import com.aether.engine.item.InventoryOps;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.common.CooldownStore;
-import com.aether.sky.api.Island;
-import com.aether.sky.app.policy.ProtectionRuleConfig.FlagPair;
-import net.kyori.adventure.key.Key;
+import com.aether.sky.app.ActionTargetClassifier.Key;
+import com.aether.sky.app.ActionTargetClassifier.Match;
+import com.aether.sky.app.IslandGridDirectory.Entry;
+import com.aether.sky.app.IslandPermissions.Flag;
 import net.kyori.adventure.text.Component;
-import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -50,6 +50,7 @@ import org.bukkit.event.player.PlayerTakeLecternBookEvent;
 import org.bukkit.event.player.PlayerUnleashEntityEvent;
 import org.bukkit.event.vehicle.VehicleDestroyEvent;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.NumberConversions;
 import org.jspecify.annotations.Nullable;
@@ -57,7 +58,7 @@ import org.jspecify.annotations.Nullable;
 import java.time.Duration;
 
 final class ProtectionGate implements Listener {
-    private static final Key DENY_HUD = Key.key("aethersky", "protection_deny");
+    private static final net.kyori.adventure.key.Key DENY_HUD = net.kyori.adventure.key.Key.key("aethersky", "protection_deny");
 
     private final SkyRuntime sky;
     private final CooldownStore cooldowns;
@@ -73,197 +74,199 @@ final class ProtectionGate implements Listener {
         items = sky.plugin.get(ItemRegistry.class);
     }
 
-    @Nullable Island active(int x, int z) {
-        if (!sky.ready()) return null;
-        var entry = sky.repo.directory.atEntry(x, z);
-        return entry == null || entry.frozen ? null : entry.island;
+    @Nullable Entry entry(int x, int z) {
+        return sky.ready() ? sky.repo.directory.atEntry(x, z) : null;
     }
 
-    boolean allow(Player player, Location pos, String key) {
-        return allow(player, pos.getWorld(), pos.getBlockX(), pos.getBlockZ(), key, null, true);
+    @Nullable Entry active(int x, int z) {
+        var e = entry(x, z);
+        return e == null || e.frozen() ? null : e;
     }
 
-    boolean allow(Player player, World world, int x, int z, String key) {
-        return allow(player, world, x, z, key, null, true);
+    boolean allow(Player player, World world, int x, int z, Key action) {
+        String key = sky.skyWorlds.canonicalKey(world);
+        if (key == null) return true;
+        var entry = entry(x, z);
+        if (entry == null) return deny(player, null, null);
+        var policy = sky.flags.policy(key);
+        return allow(player, key, policy, entry, policy.classifier().fixed(action), true);
     }
 
-    boolean allow(Player player, World world, int x, int z, FlagPair pair) {
-        return allow(player, world, x, z, pair.primary(), pair.secondary(), true);
+    boolean allow(Player player, String key, IslandPolicy policy, @Nullable Entry entry, Match match, boolean notify) {
+        if (entry == null || entry.frozen()) return notify && deny(player, entry, null);
+        IslandData data = sky.repo.cached(entry);
+        var access = data == null ? null : data.world(key);
+        if (match.rule() != null && (data == null || !policy.rule(access, match.rule()))) return false;
+        return check(player, policy, entry, access, match, notify);
     }
 
-    private boolean allow(
-            Player player, @Nullable World world, int x, int z,
-            String key, @Nullable String second, boolean notify
-    ) {
-        String worldKey = sky.skyWorlds.canonicalKey(world);
-        if (worldKey == null) return true;
-        var entry = sky.ready() ? sky.repo.directory.atEntry(x, z) : null;
-        if (entry == null) return notify && deny(player, null, key);
-        if (entry.frozen) return notify && denyFrozen(player);
-        var data = (IslandData) entry.hot;
-        String denied = checkAllowed(player, data, worldKey, key, second);
-        if (denied == null) return true;
-        return notify && deny(player, entry.island, denied);
+    boolean check(Player player, IslandPolicy policy, Entry entry, IslandData.@Nullable WorldAccess access,
+                  Match match, boolean notify) {
+        var data = entry.hot;
+        Flag denied = data == null ? match.primary()
+                : policy.denied(data, access, player.getUniqueId(), match.primary(), match.secondary());
+        if (denied == null || bypass(player, data, access, policy, denied)) return true;
+        return notify && deny(player, entry, denied);
     }
 
-    private @Nullable String checkAllowed(
-            Player player, @Nullable IslandData data, String worldKey, String key, @Nullable String second
-    ) {
-        var denied = data == null ? key : sky.flags.denied(data, worldKey, player.getUniqueId(), key, second);
-        return denied == null || bypass(player, data, worldKey, denied) ? null : denied;
-    }
-
-    private boolean denyFrozen(Player player) {
-        if (cooldowns.tryAcquire(player.getUniqueId(), "sky.deny", Duration.ofMillis(900))) {
-            hud.setActionBar(player.getUniqueId(), DENY_HUD, 60, sky.message("access.frozen"), 1500L);
-        }
-        return false;
-    }
-
-    boolean bypass(Player player, @Nullable IslandData data, String worldKey, String key) {
-        if (sky.flags.environment(key) && (data == null || !sky.flags.rule(data, worldKey, sky.flags.flag(key)))) return false;
+    boolean bypass(Player player, @Nullable IslandData data, IslandData.@Nullable WorldAccess access,
+                   IslandPolicy policy, Flag denied) {
+        if (denied.rule() && (data == null || !policy.rule(access, denied))) return false;
         return sky.presence.bypass(player);
     }
 
-    private boolean deny(Player player, @Nullable Island island, String key) {
+    boolean deny(Player player, @Nullable Entry entry, @Nullable Flag flag) {
         if (cooldowns.tryAcquire(player.getUniqueId(), "sky.deny", Duration.ofMillis(900))) {
-            hud.setActionBar(player.getUniqueId(), DENY_HUD, 60, denial(player, island, key), 1500L);
+            hud.setActionBar(player.getUniqueId(), DENY_HUD, 60, denial(player, entry, flag), 1500L);
         }
         return false;
     }
 
-    Component denial(Player viewer, @Nullable Island island, String key) {
-        if (island == null) {
-            return sky.message("protection", sky.message("outside"), sky.message("inside"));
-        }
-        String role = sky.labels.roleName(viewer, sky.role(island.id(), viewer.getUniqueId()));
+    Component denial(Player viewer, @Nullable Entry entry, @Nullable Flag flag) {
+        if (entry == null) return sky.message("protection", sky.message("outside"), sky.message("inside"));
+        if (entry.frozen()) return sky.message("access.frozen");
+        if (entry.hot == null) return sky.message("loading");
+        String role = sky.labels.roleName(viewer, entry.hot.role(viewer.getUniqueId()));
+        String key = java.util.Objects.requireNonNull(flag).key();
         return sky.message("protection", role, sky.message("permission", sky.labels.flagLabel(viewer, key)));
     }
 
-    private void check(Cancellable event, Player player, Block block, String key) {
-        if (!allow(player, block.getWorld(), block.getX(), block.getZ(), key)) event.setCancelled(true);
+    private void check(Cancellable event, Player player, Block block, Key action) {
+        if (!allow(player, block.getWorld(), block.getX(), block.getZ(), action)) event.setCancelled(true);
     }
 
-    private void check(Cancellable event, Player player, Block block, FlagPair pair) {
-        if (!allow(player, block.getWorld(), block.getX(), block.getZ(), pair)) event.setCancelled(true);
-    }
-
-    private boolean allowEntity(Player player, Entity target, String key) {
+    private boolean allowEntity(Player player, Entity target, Key action) {
         return allow(player, target.getWorld(), NumberConversions.floor(target.getX()),
-                NumberConversions.floor(target.getZ()), key);
-    }
-
-    private boolean allowEntity(Player player, Entity target, FlagPair pair) {
-        return allow(player, target.getWorld(), NumberConversions.floor(target.getX()),
-                NumberConversions.floor(target.getZ()), pair);
+                NumberConversions.floor(target.getZ()), action);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void breakBlock(BlockBreakEvent event) {
         Block block = event.getBlock();
-        check(event, event.getPlayer(), block, sky.flags.classifier().classifyBreak(block, blocks));
+        String key = sky.skyWorlds.canonicalKey(block.getWorld());
+        if (key == null) return;
+        var entry = entry(block.getX(), block.getZ());
+        if (entry == null || entry.frozen()) {
+            event.setCancelled(true);
+            deny(event.getPlayer(), entry, null);
+            return;
+        }
+        var policy = sky.flags.policy(key);
+        var c = policy.classifier();
+        var pair = c.classifyBreak(block.getType(), c.customBreak() ? blocks.identify(block) : null);
+        if (!allow(event.getPlayer(), key, policy, entry, pair, true)) event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void place(BlockPlaceEvent event) {
-        String customId = sky.flags.classifier().hasCustomBlockRules() ? items.identify(event.getItemInHand()) : null;
+        Block placed = event.getBlockPlaced();
+        World world = placed.getWorld();
+        String key = sky.skyWorlds.canonicalKey(world);
+        if (key == null) return;
+        if (!sky.ready()) {
+            event.setCancelled(true);
+            return;
+        }
+        var policy = sky.flags.policy(key);
+        String id = policy.classifier().customPlace() ? items.identify(event.getItemInHand()) : null;
         if (event instanceof BlockMultiPlaceEvent multi) {
             for (var state : multi.getReplacedBlockStates()) {
-                Block block = state.getBlock();
-                check(event, event.getPlayer(), block, sky.flags.classifier().classifyPlace(block.getType(), customId));
-                if (event.isCancelled()) break;
+                // A multi-place describes one placement in the source world.
+                if (state.getWorld() != world || !place(event.getPlayer(), state.getBlock(), key, policy, id)) {
+                    event.setCancelled(true);
+                    return;
+                }
             }
-        } else {
-            Block placed = event.getBlockPlaced();
-            check(event, event.getPlayer(), placed, sky.flags.classifier().classifyPlace(placed.getType(), customId));
-        }
+        } else if (!place(event.getPlayer(), placed, key, policy, id)) event.setCancelled(true);
+    }
+
+    private boolean place(Player player, Block block, String key, IslandPolicy policy, @Nullable String id) {
+        var pair = policy.classifier().classifyPlace(block.getType(), id);
+        return allow(player, key, policy, entry(block.getX(), block.getZ()), pair, true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void interact(PlayerInteractEvent event) {
         if (event.useInteractedBlock() == Event.Result.DENY && event.useItemInHand() == Event.Result.DENY) return;
-        Player player = event.getPlayer();
-        Action action = event.getAction();
         Block block = event.getClickedBlock();
         if (block == null) {
-            if (action == Action.RIGHT_CLICK_AIR) rightClickAir(event, player);
+            if (event.getAction() == Action.RIGHT_CLICK_AIR) rightClickAir(event);
             return;
         }
-        if (!sky.skyWorlds.managed(block.getWorld())) return;
+        String key = sky.skyWorlds.canonicalKey(block.getWorld());
+        if (key == null) return;
         Material type = block.getType();
-        if (action == Action.PHYSICAL) {
-            handlePhysical(event, player, block);
-            return;
-        }
-        if (type == Material.DRAGON_EGG) {
-            check(event, player, block, sky.flags.classifier().classifyInteractBlock(block, blocks));
-            if (event.useInteractedBlock() == Event.Result.DENY) return;
-        }
-        if (action == Action.RIGHT_CLICK_BLOCK) rightClick(event, player, block, type);
-    }
-
-    private void rightClickAir(PlayerInteractEvent event, Player player) {
-        World world = player.getWorld();
-        if (!sky.skyWorlds.managed(world)) return;
-        FlagPair itemPair = sky.flags.classifier().classifyUseItem(event.getItem(), event.getMaterial(), items);
-        if (itemPair == null) return;
-        Location loc = player.getLocation();
-        if (!allow(player, world, loc.getBlockX(), loc.getBlockZ(), itemPair)) {
-            event.setUseItemInHand(Event.Result.DENY);
-        }
-    }
-
-    private void handlePhysical(PlayerInteractEvent event, Player player, Block block) {
-        var physical = sky.flags.classifier().classifyPhysical(block, blocks);
-        String envRule = physical.rule();
-        if (envRule != null && !rule(block.getWorld(), block.getX(), block.getZ(), sky.flags.flag(envRule))) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK && event.getAction() != Action.PHYSICAL
+                && type != Material.DRAGON_EGG) return;
+        if (!sky.ready()) {
             event.setCancelled(true);
             return;
         }
-        check(event, player, block, physical);
+        interactBlock(event, block, type, key, sky.flags.policy(key));
     }
 
-    private void rightClick(PlayerInteractEvent event, Player player, Block block, Material type) {
+    private void interactBlock(PlayerInteractEvent event, Block block, Material type, String key, IslandPolicy policy) {
+        var entry = sky.repo.directory.atEntry(block.getX(), block.getZ());
+        var c = policy.classifier();
+        if (event.getAction() == Action.PHYSICAL) {
+            var pair = c.classifyPhysical(type, c.customPhysical() ? blocks.identify(block) : null);
+            if (!allow(event.getPlayer(), key, policy, entry, pair, true)) event.setCancelled(true);
+            return;
+        }
+        var pair = c.classifyInteractBlock(type, c.customInteract() ? blocks.identify(block) : null);
+        if (type == Material.DRAGON_EGG) {
+            if (!allow(event.getPlayer(), key, policy, entry, pair, true)) event.setCancelled(true);
+            if (event.useInteractedBlock() == Event.Result.DENY) return;
+        }
+        if (event.getAction() == Action.RIGHT_CLICK_BLOCK) rightClick(event, block, type, key, policy, entry, pair);
+    }
+
+    private void rightClickAir(PlayerInteractEvent event) {
+        Player player = event.getPlayer();
+        String key = sky.skyWorlds.canonicalKey(player.getWorld());
+        if (key == null) return;
+        if (!sky.ready()) {
+            event.setUseItemInHand(Event.Result.DENY);
+            return;
+        }
+        var policy = sky.flags.policy(key);
+        var pair = policy.classifier().classifyUseItem(event.getItem(), event.getMaterial(), items);
+        if (pair == null) return;
+        var entry = entry(NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()));
+        if (!allow(player, key, policy, entry, pair, true)) event.setUseItemInHand(Event.Result.DENY);
+    }
+
+    private void rightClick(PlayerInteractEvent event, Block block, Material type, String key, IslandPolicy policy,
+                            @Nullable Entry entry, Match blockPair) {
+        Player player = event.getPlayer();
         Material material = event.getMaterial();
-        FlagPair pair = sky.flags.classifier().classifyInteractBlock(block, blocks);
-        if (handleSpecialRightClick(event, player, block, type, material, pair)) return;
-        if (!allow(player, block.getWorld(), block.getX(), block.getZ(), pair)) event.setCancelled(true);
-    }
-
-    private boolean handleSpecialRightClick(
-            PlayerInteractEvent event, Player player, Block block, Material type, Material material, FlagPair blockPair
-    ) {
-        FlagPair itemPair = sky.flags.classifier().classifyUseItem(event.getItem(), material, items);
+        boolean plain = blockPair.primary() == policy.classifier().fixed(Key.INTERACT).primary() && blockPair.secondary() == null;
+        var itemPair = policy.classifier().classifyUseItem(event.getItem(), material, items);
         if (itemPair != null) {
-            boolean ok = "egg".equals(itemPair.primary())
-                    ? egg(player, block, event, itemPair)
-                    : allow(player, block.getWorld(), block.getX(), block.getZ(), itemPair);
-            if (!ok) {
+            if (!allow(player, key, policy, entry, itemPair, true)
+                    || !eggTarget(event, block, key, policy, entry, itemPair)) {
                 event.setCancelled(true);
-                return true;
+                return;
             }
-            if (player.isSneaking() || ("interact".equals(blockPair.primary()) && blockPair.secondary() == null)) {
-                return true;
-            }
+            if (player.isSneaking() || plain) return;
         }
-        if (material == Material.BUCKET && type == Material.OBSIDIAN) {
-            if (!allow(player, block.getWorld(), block.getX(), block.getZ(), "bucket")) event.setCancelled(true);
-            return true;
+        if (type == Material.DRAGON_EGG) return;
+        if (plain && material.isBlock() && !isAir(material)) {
+            if (!allow(player, key, policy, entry, blockPair, false)) event.setUseInteractedBlock(Event.Result.DENY);
+            return;
         }
-        if ("sign".equals(blockPair.primary()) && isBoundSign(block)) return true;
-        return suppressPlainBlockInteract(event, player, block, material, blockPair);
+        useBlock(event, block, type, key, policy, entry, blockPair);
     }
 
-    private boolean suppressPlainBlockInteract(
-            PlayerInteractEvent event, Player player, Block block, Material material, FlagPair blockPair
-    ) {
-        if (!"interact".equals(blockPair.primary()) || blockPair.secondary() != null || !material.isBlock() || isAir(material)) {
-            return false;
+    private void useBlock(PlayerInteractEvent event, Block block, Material type, String key, IslandPolicy policy,
+                          @Nullable Entry entry, Match blockPair) {
+        var player = event.getPlayer();
+        if (event.getMaterial() == Material.BUCKET && type == Material.OBSIDIAN) {
+            if (!allow(player, key, policy, entry, policy.classifier().fixed(Key.BUCKET), true)) event.setCancelled(true);
+            return;
         }
-        if (!allow(player, block.getWorld(), block.getX(), block.getZ(), "interact", null, false)) {
-            event.setUseInteractedBlock(Event.Result.DENY);
-        }
-        return true;
+        if ("sign".equals(blockPair.primary().key()) && isBoundSign(block)) return;
+        if (!allow(player, key, policy, entry, blockPair, true)) event.setCancelled(true);
     }
 
     private static boolean isAir(Material m) {
@@ -275,20 +278,20 @@ final class ProtectionGate implements Listener {
                 && !sign.getPersistentDataContainer().isEmpty();
     }
 
-    private boolean egg(Player player, Block block, PlayerInteractEvent event, FlagPair pair) {
-        World w = block.getWorld();
-        int bx = block.getX(), bz = block.getZ();
-        if (!allow(player, w, bx, bz, pair)) return false;
-        int ox = bx + event.getBlockFace().getModX(), oz = bz + event.getBlockFace().getModZ();
-        if (ox >> 4 == bx >> 4 && oz >> 4 == bz >> 4) return true;
-        return allow(player, w, ox, oz, pair);
+    private boolean eggTarget(PlayerInteractEvent event, Block block, String key, IslandPolicy policy,
+                              @Nullable Entry source, Match pair) {
+        if (!"egg".equals(pair.primary().key())) return true;
+        int x = block.getX() + event.getBlockFace().getModX();
+        int z = block.getZ() + event.getBlockFace().getModZ();
+        return source != null && source.island.area().contains(x, z)
+                || allow(event.getPlayer(), key, policy, entry(x, z), pair, true);
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void fill(PlayerBucketFillEvent e) { check(e, e.getPlayer(), e.getBlock(), "bucket"); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void empty(PlayerBucketEmptyEvent e) { check(e, e.getPlayer(), e.getBlock(), "bucket"); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void book(PlayerTakeLecternBookEvent e) { check(e, e.getPlayer(), e.getLectern().getBlock(), "container"); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void drop(PlayerDropItemEvent e) { if (!allowEntity(e.getPlayer(), e.getItemDrop(), "drop")) e.setCancelled(true); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void pick(EntityPickupItemEvent e) { if (e.getEntity() instanceof Player p && !allowEntity(p, e.getItem(), "pickup")) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void fill(PlayerBucketFillEvent e) { check(e, e.getPlayer(), e.getBlock(), Key.BUCKET); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void empty(PlayerBucketEmptyEvent e) { check(e, e.getPlayer(), e.getBlock(), Key.BUCKET); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void book(PlayerTakeLecternBookEvent e) { check(e, e.getPlayer(), e.getLectern().getBlock(), Key.CONTAINER); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void drop(PlayerDropItemEvent e) { if (!allowEntity(e.getPlayer(), e.getItemDrop(), Key.DROP)) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void pick(EntityPickupItemEvent e) { if (e.getEntity() instanceof Player p && !allowEntity(p, e.getItem(), Key.PICKUP)) e.setCancelled(true); }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void hang(HangingPlaceEvent e) {
@@ -296,31 +299,31 @@ final class ProtectionGate implements Listener {
         if (p == null) return;
         Block b = e.getBlock();
         var f = e.getBlockFace();
-        if (!allow(p, b.getWorld(), b.getX() + f.getModX(), b.getZ() + f.getModZ(), "entity_place")) {
+        if (!allow(p, b.getWorld(), b.getX() + f.getModX(), b.getZ() + f.getModZ(), Key.ENTITY_PLACE)) {
             e.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void entityPlace(EntityPlaceEvent e) { if (e.getPlayer() != null && !allowEntity(e.getPlayer(), e.getEntity(), "entity_place")) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void entityPlace(EntityPlaceEvent e) { if (e.getPlayer() != null && !allowEntity(e.getPlayer(), e.getEntity(), Key.ENTITY_PLACE)) e.setCancelled(true); }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void hangingBreak(HangingBreakByEntityEvent e) {
         Player p = WorldRules.player(e.getRemover());
-        if (p != null && !allowEntity(p, e.getEntity(), "entity_break")) e.setCancelled(true);
+        if (p != null && !allowEntity(p, e.getEntity(), Key.ENTITY_BREAK)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void vehicle(VehicleDestroyEvent e) {
         Player p = WorldRules.player(e.getAttacker());
-        if (p != null && !allowEntity(p, e.getVehicle(), "entity_break")) e.setCancelled(true);
+        if (p != null && !allowEntity(p, e.getVehicle(), Key.ENTITY_BREAK)) e.setCancelled(true);
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void armor(PlayerArmorStandManipulateEvent e) { if (!allowEntity(e.getPlayer(), e.getRightClicked(), "entity_break")) e.setCancelled(true); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void leash(PlayerLeashEntityEvent e) { if (!allowEntity(e.getPlayer(), e.getEntity(), "leash")) e.setCancelled(true); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void unleash(PlayerUnleashEntityEvent e) { if (!allowEntity(e.getPlayer(), e.getEntity(), "leash")) e.setCancelled(true); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void breed(EntityEnterLoveModeEvent e) { if (e.getHumanEntity() instanceof Player p && !allowEntity(p, e.getEntity(), "breed")) e.setCancelled(true); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void mount(EntityMountEvent e) { if (e.getEntity() instanceof Player p && !allowEntity(p, e.getMount(), "vehicle")) e.setCancelled(true); }
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void catchEntity(PlayerBucketEntityEvent e) { if (!allowEntity(e.getPlayer(), e.getEntity(), "bucket")) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void armor(PlayerArmorStandManipulateEvent e) { if (!allowEntity(e.getPlayer(), e.getRightClicked(), Key.ENTITY_BREAK)) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void leash(PlayerLeashEntityEvent e) { if (!allowEntity(e.getPlayer(), e.getEntity(), Key.LEASH)) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void unleash(PlayerUnleashEntityEvent e) { if (!allowEntity(e.getPlayer(), e.getEntity(), Key.LEASH)) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void breed(EntityEnterLoveModeEvent e) { if (e.getHumanEntity() instanceof Player p && !allowEntity(p, e.getEntity(), Key.BREED)) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void mount(EntityMountEvent e) { if (e.getEntity() instanceof Player p && !allowEntity(p, e.getMount(), Key.VEHICLE)) e.setCancelled(true); }
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void catchEntity(PlayerBucketEntityEvent e) { if (!allowEntity(e.getPlayer(), e.getEntity(), Key.BUCKET)) e.setCancelled(true); }
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void click(InventoryClickEvent e) { inventory(e); }
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void drag(InventoryDragEvent e) { inventory(e); }
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true) public void open(InventoryOpenEvent e) { if (e.getPlayer() instanceof Player p) checkInventory(e, p, e.getInventory()); }
@@ -328,9 +331,18 @@ final class ProtectionGate implements Listener {
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void entity(PlayerInteractEntityEvent e) {
         Entity target = e.getRightClicked();
+        String key = sky.skyWorlds.canonicalKey(target.getWorld());
+        if (key == null) return;
+        var entry = entry(NumberConversions.floor(target.getX()), NumberConversions.floor(target.getZ()));
+        if (entry == null || entry.frozen()) {
+            e.setCancelled(true);
+            deny(e.getPlayer(), entry, null);
+            return;
+        }
+        var policy = sky.flags.policy(key);
         ItemStack stack = e.getPlayer().getInventory().getItem(e.getHand());
-        FlagPair pair = sky.flags.classifier().classifyInteractEntity(target, stack, stack.getType(), items);
-        if (!allowEntity(e.getPlayer(), target, pair)) e.setCancelled(true);
+        var pair = policy.classifier().classifyInteractEntity(target, stack, stack.getType(), items);
+        if (!allow(e.getPlayer(), key, policy, entry, pair, true)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -338,11 +350,20 @@ final class ProtectionGate implements Listener {
         Player p = e.getPlayer();
         Entity caught = e.getCaught();
         Entity target = caught == null ? e.getHook() : caught;
-        if (!allowEntity(p, p, "fish") || !allowEntity(p, target, "fish")
-                || (caught instanceof Player && !pvp(p, target))) e.setCancelled(true);
+        if (!allowEntity(p, p, Key.FISH) || !canCatch(p, target)) e.setCancelled(true);
     }
 
-    boolean pvp(Player player, Entity target) { return allowEntity(player, target, "pvp"); }
+    private boolean canCatch(Player player, Entity target) {
+        String key = sky.skyWorlds.canonicalKey(target.getWorld());
+        if (key == null) return true;
+        var entry = entry(NumberConversions.floor(target.getX()), NumberConversions.floor(target.getZ()));
+        if (entry == null || entry.frozen()) return deny(player, entry, null);
+        var policy = sky.flags.policy(key);
+        var data = sky.repo.cached(entry);
+        var access = data == null ? null : data.world(key);
+        if (!check(player, policy, entry, access, policy.classifier().fixed(Key.FISH), true)) return false;
+        return !(target instanceof Player) || check(player, policy, entry, access, policy.classifier().fixed(Key.PVP), true);
+    }
 
     private void inventory(InventoryInteractEvent e) {
         if (e.getWhoClicked() instanceof Player player) checkInventory(e, player, e.getView().getTopInventory());
@@ -351,22 +372,41 @@ final class ProtectionGate implements Listener {
     private void checkInventory(Cancellable e, Player player, Inventory inventory) {
         var holder = inventory.getHolder(false);
         if (!(holder instanceof Container || holder instanceof DoubleChest || holder instanceof Entity && !(holder instanceof Player))) return;
-        FlagPair pair = sky.flags.classifier().classifyContainer(holder);
-        InventoryOps.forEachPosition(inventory, (world, x, z) -> {
-            if (!e.isCancelled() && !allow(player, world, x, z, pair)) e.setCancelled(true);
-        });
+        InventoryOps.forEachPosition(inventory, new ContainerCheck(e, player, holder));
     }
 
-    boolean rule(World world, int x, int z, IslandPermissions.@Nullable Flag flag) {
-        if (!sky.skyWorlds.managed(world)) return true;
-        Island island = active(x, z);
-        return island != null && rule(world, island, flag);
-    }
+    private final class ContainerCheck implements InventoryOps.BlockPosConsumer {
+        private final Cancellable event;
+        private final Player player;
+        private final InventoryHolder holder;
+        private @Nullable World checkedWorld;
+        private @Nullable Entry checked;
 
-    boolean rule(World world, Island island, IslandPermissions.@Nullable Flag flag) {
-        String worldKey = sky.skyWorlds.canonicalKey(world);
-        if (worldKey == null) return false;
-        IslandData data = sky.repo.cached(island.id());
-        return data != null && sky.flags.rule(data, worldKey, flag);
+        ContainerCheck(Cancellable event, Player player, InventoryHolder holder) {
+            this.event = event;
+            this.player = player;
+            this.holder = holder;
+        }
+
+        @Override
+        public void accept(World world, int x, int z) {
+            if (event.isCancelled()) return;
+            if (world == checkedWorld && checked != null && checked.island.area().contains(x, z)) return;
+            String key = sky.skyWorlds.canonicalKey(world);
+            if (key == null) return;
+            var entry = entry(x, z);
+            if (entry == null || entry.frozen()) {
+                event.setCancelled(true);
+                deny(player, entry, null);
+                return;
+            }
+            var policy = sky.flags.policy(key);
+            if (!allow(player, key, policy, entry, policy.classifier().classifyContainer(holder), true)) {
+                event.setCancelled(true);
+                return;
+            }
+            checkedWorld = world;
+            checked = entry;
+        }
     }
 }

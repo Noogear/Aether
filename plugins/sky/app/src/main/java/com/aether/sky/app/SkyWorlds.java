@@ -56,10 +56,15 @@ final class SkyWorlds {
 
     /** Resolves a bound Bukkit {@link World} to its canonical dimension key (e.g. {@code sky_nether}), or {@code null} if unmanaged. */
     @Nullable String canonicalKey(@Nullable World world) {
+        var entry = find(world);
+        return entry == null ? null : entry.key;
+    }
+
+    @Nullable WorldEntry find(@Nullable World world) {
         if (world == null) return null;
         WorldEntry[] arr = entries;
         for (WorldEntry e : arr) {
-            if (e.world == world) return e.key;
+            if (e.world == world) return e;
         }
         return null;
     }
@@ -98,27 +103,20 @@ final class SkyWorlds {
         return sky.messages.label(viewer, sky.flags.worldPolicy(resolved).displayNames(), message, resolved);
     }
 
-    boolean managed(World world) { return canonicalKey(world) != null; }
+    boolean managed(World world) { return find(world) != null; }
 
-    boolean managed(UUID id) {
-        for (WorldEntry e : entries) {
-            if (e.uid.equals(id)) return true;
-        }
-        return false;
-    }
+    boolean managed(UUID id) { return find(id) != null; }
 
-    GameModeProfile.@Nullable Dimension dimension(World world) {
+    @Nullable WorldEntry find(UUID id) {
         for (WorldEntry e : entries) {
-            if (e.world == world) return e.dim;
+            if (e.uid.equals(id)) return e;
         }
         return null;
     }
 
-    boolean belowVoid(UUID id, double y) {
-        for (WorldEntry e : entries) {
-            if (e.uid.equals(id)) return y < e.voidY;
-        }
-        return false;
+    GameModeProfile.@Nullable Dimension dimension(World world) {
+        var entry = find(world);
+        return entry == null ? null : entry.dim;
     }
 
     void bind() {

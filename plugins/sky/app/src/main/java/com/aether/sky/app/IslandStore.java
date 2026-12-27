@@ -8,7 +8,6 @@ import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
-import com.aether.sky.app.grid.IslandGridDirectory;
 import com.aether.sky.app.storage.SkySchema;
 import com.aether.sky.domain.IslandStatus;
 import com.aether.sky.domain.SpiralGrid;
@@ -56,10 +55,10 @@ final class IslandStore {
     void index(SqlSession s, IslandGridDirectory directory) {
         SqlSession.ParamBinder byMode = p -> p.setString(1, profile.id());
         s.forEachRow("SELECT " + HEAD + " FROM " + t.islands + " WHERE game_mode=? AND status='ACTIVE'",
-                byMode, row -> directory.put(header(row)));
+                byMode, row -> directory.index(header(row)));
         s.forEachRow("SELECT m.island_id,m.player_uuid FROM " + t.members + " m JOIN " + t.islands
                 + " i ON i.id=m.island_id WHERE i.game_mode=? AND i.status='ACTIVE' AND m.active_member_lock IS NOT NULL",
-                byMode, row -> directory.member(UUID.fromString(row.getString(2)), UUID.fromString(row.getString(1))));
+                byMode, row -> directory.indexMember(UUID.fromString(row.getString(2)), UUID.fromString(row.getString(1))));
         s.forEachRow("SELECT b.island_id,b.player_uuid FROM " + t.bans + " b JOIN " + t.islands
                 + " i ON i.id=b.island_id WHERE i.game_mode=? AND i.status='ACTIVE'",
                 byMode, row -> directory.indexBan(UUID.fromString(row.getString(1)), UUID.fromString(row.getString(2))));

@@ -263,7 +263,6 @@ final class SkyRuntime implements SkyService {
         return messages.text(viewer, key, args);
     }
 
-    boolean belowVoid(UUID id, double y) { return skyWorlds.belowVoid(id, y); }
     boolean managed(UUID id) { return skyWorlds.managed(id); }
     World world(String name) { return skyWorlds.byName(name); }
     World world(World.Environment env) { return skyWorlds.byEnvironment(env); }
@@ -286,8 +285,7 @@ final class SkyRuntime implements SkyService {
 
     @Override
     public Set<UUID> members(UUID id) {
-        var data = ready ? repo.cached(id) : null;
-        return data == null ? Set.of() : Set.copyOf(data.members.keySet());
+        return ready ? repo.directory.members(id) : Set.of();
     }
 
     @Override public CompletableFuture<Set<UUID>> membersAsync(UUID id) { return access.withRepo(r -> r.load(id).thenApply(d -> Set.copyOf(d.members.keySet()))); }
@@ -383,20 +381,23 @@ final class SkyRuntime implements SkyService {
             team.clearInvitationsForIsland(island.id());
         }
         if (SkyEvents.Changed.getHandlerList().getRegisteredListeners().length == 0) {
-            publishChange(island.id());
+            publishChange(island.id(), kind);
             return;
         }
         plugin.scheduler().runGlobal(() -> {
             new SkyEvents.Changed(before, island, kind, actor).callEvent();
-            publishChange(island.id());
+            publishChange(island.id(), kind);
         });
     }
 
-    private void publishChange(UUID id) {
+    private void publishChange(UUID id, SkyEvents.Changed.Kind kind) {
         MenuRefreshBus bus = plugin.get(MenuRefreshBus.class);
         bus.publish(SkyMenus.islandTopic(id));
         bus.publish(SkyMenus.HUB);
-        presence.refresh(id);
+        switch (kind) {
+            case RENAME, BIOME, PORTAL -> { }
+            default -> presence.refresh(id);
+        }
     }
 
     @Nullable Void log(Throwable ex) {

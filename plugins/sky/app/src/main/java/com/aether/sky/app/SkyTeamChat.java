@@ -15,15 +15,22 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Manages per-island team chat channels and admin spy mode over {@link SessionRegistry}. */
 final class SkyTeamChat implements Listener {
     private static final class TeamFlags {
+        final UUID id;
         volatile boolean chatting;
-        volatile boolean spying;
+        TeamFlags(AetherSession session) { id = session.playerId(); }
     }
 
+    private final Map<UUID, TeamFlags> spies = new ConcurrentHashMap<>();
     private final SkyService sky;
     private final BooleanSupplier enabled;
     private final SessionRegistry sessions;
@@ -36,13 +43,15 @@ final class SkyTeamChat implements Listener {
     }
 
     void install(SkyCommandRegistry cmd, ResourceScope scope) {
-        flagsKey = sessions.keys().register("aethersky:team_flags", ignored -> new TeamFlags(), null, false, scope);
+        flagsKey = sessions.keys().register("aethersky:team_flags", TeamFlags::new,
+                flags -> spies.remove(flags.id, flags), false, scope);
         cmd.player("chat", this::chat);
         cmd.admin("spy", (sender, arg) -> {
             if (!(sender instanceof Player p) || !p.hasPermission("aethersky.spy")) throw new SkyProblem("errors.command");
             TeamFlags flags = sessions.require(p.getUniqueId()).getOrCreate(flagsKey);
-            flags.spying = !flags.spying;
-            p.sendMessage(sky.message("spy", sky.message(flags.spying ? "yes" : "no")));
+            boolean spying = !spies.remove(flags.id, flags);
+            if (spying) spies.put(flags.id, flags);
+            p.sendMessage(sky.message("spy", sky.message(spying ? "yes" : "no")));
         });
     }
 
@@ -62,19 +71,26 @@ final class SkyTeamChat implements Listener {
     private void send(Player player, Island island, Component message) {
         Component line = sky.message("chat", sky.message("team"), island.name(), player.getName()).append(message);
         var deliver = Audiences.sendingMessage(line);
-        for (AetherSession session : sessions.onlineSnapshot()) {
-            Player receiver = session.bukkitPlayer();
-            if (receiver == null || sessions.find(session.playerId()) != session) continue;
-            if (island.sameIsland(sky.member(session.playerId())) || canSpy(receiver, session)) {
-                deliver.accept(receiver);
-            }
+        var members = sky.members(island.id());
+        if (!members.contains(player.getUniqueId())) return;
+        for (UUID id : members) {
+            var session = sessions.find(id);
+            if (session == null || !island.sameIsland(sky.member(id))) continue;
+            var receiver = session.bukkitPlayer();
+            if (receiver != null && sessions.find(id) == session) deliver.accept(receiver);
         }
+        sendToSpies(members, deliver);
     }
 
-    private boolean canSpy(Player receiver, AetherSession session) {
-        TeamFlags flags = session.get(flagsKey);
-        return flags != null && flags.spying && receiver.hasPermission("aethersky.spy")
-                && receiver.hasPermission("aethersky.admin");
+    private void sendToSpies(Set<UUID> members, Consumer<? super Player> deliver) {
+        for (var flags : spies.values()) {
+            if (members.contains(flags.id)) continue;
+            var session = sessions.find(flags.id);
+            if (session == null || session.get(flagsKey) != flags) continue;
+            var receiver = session.bukkitPlayer();
+            if (receiver != null && receiver.hasPermission("aethersky.spy") && receiver.hasPermission("aethersky.admin")
+                    && sessions.find(flags.id) == session) deliver.accept(receiver);
+        }
     }
 
     @EventHandler(ignoreCancelled = true)

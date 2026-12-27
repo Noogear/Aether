@@ -1,7 +1,6 @@
 package com.aether.sky.app;
 
 import com.aether.sky.app.storage.SkySchema;
-import com.aether.sky.app.grid.IslandGridDirectory;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SqlSession;
@@ -121,14 +120,15 @@ final class IslandStoreTest {
                 return null;
             });
             directory.publish();
+            assertTrue(directory.members(a).contains(owner));
+            assertThrows(UnsupportedOperationException.class, () -> directory.members(a).clear());
             assertTrue(directory.banned(a, blocked));
             assertFalse(directory.banned(a, owner));
             assertNull(directory.entry(a).hot);
             assertTrue(directory.locked(a, "sky_islands", false));
             assertNull(directory.entry(a).hot);
             var members = restored.members.keySet();
-            directory.update(restored.view(), members, members, java.util.Set.of(), restored.worldLocks(),
-                    IslandGridDirectory.Presence.ACTIVE);
+            directory.update(restored, members);
             assertFalse(directory.banned(a, blocked));
             assertEquals(restored.view(), directory.member(owner));
             assertNull(directory.at(retiring.area.anchorX(), retiring.area.anchorZ()));
@@ -245,6 +245,32 @@ final class IslandStoreTest {
     }
 
     @Test
+    void oldLoadAndEvictionCannotOverwriteNewIslandRevision() {
+        var directory = new IslandGridDirectory(new SpiralGrid(32, 15));
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "demo",
+                new Island.Area(0, 0, 32, 3, 15, 80), "classic", 1);
+        var data = new IslandData(island, IslandStatus.ACTIVE, 0, "sky", 0);
+        directory.index(island);
+        directory.publish();
+        directory.attach(island, data);
+        var before = directory.atEntry(0, 0);
+        var next = data.copy();
+        next.version++;
+        next.area = data.area.resize(5);
+        var members = next.members.keySet();
+        directory.update(next, members);
+        directory.evict(island.id(), data);
+        assertThrows(com.aether.sky.api.SkyProblem.class, () -> directory.attach(island, data));
+        assertSame(data, before.hot);
+        assertSame(next, directory.atEntry(42, 0).hot);
+        directory.evict(island.id(), next);
+        assertNull(directory.atEntry(0, 0).hot);
+        directory.attach(next.view(), next.copy());
+        directory.evict(island.id(), next);
+        assertNotNull(directory.entry(island.id()).hot);
+    }
+
+    @Test
     void gridDirectoryEntryFreezePow2AndNonPow2Work() {
         for (int spacing : List.of(32, 30)) {
             SpiralGrid grid = new SpiralGrid(spacing, 15);
@@ -253,15 +279,16 @@ final class IslandStoreTest {
             UUID owner = UUID.randomUUID();
             Island island = new Island(id, owner, "demo",
                     new Island.Area(1, -1, spacing, 3, 15, 80), "classic", 1);
-            IslandGridDirectory.Entry entry = dir.put(island);
+            dir.index(island);
+            IslandGridDirectory.Entry entry = dir.entry(id);
             dir.publish();
             assertSame(entry, dir.atEntry(island.area().anchorX(), island.area().anchorZ()));
-            assertSame(entry, dir.put(island));
-            assertFalse(entry.frozen);
+            assertSame(entry, dir.entry(id));
+            assertFalse(dir.entry(id).frozen());
             dir.setFrozen(id, true);
-            assertTrue(dir.atEntry(island.area().anchorX(), island.area().anchorZ()).frozen);
+            assertTrue(dir.atEntry(island.area().anchorX(), island.area().anchorZ()).frozen());
             dir.setFrozen(id, false);
-            assertFalse(entry.frozen);
+            assertFalse(dir.entry(id).frozen());
             dir.track(owner, id);
             assertEquals(id, dir.position(owner));
             dir.track(owner, id);
@@ -269,30 +296,39 @@ final class IslandStoreTest {
             dir.track(owner, null);
             assertNull(dir.position(owner));
 
-            // FROZEN presence keeps spatial entry (frozen) and member lock while clearing hot cache and online list.
             dir.track(owner, id);
-            entry.hot = "hot-data";
-            dir.update(island, java.util.Set.of(owner), java.util.Set.of(owner), java.util.Set.of(),
-                    java.util.Map.of("sky_islands", true), IslandGridDirectory.Presence.FROZEN);
+            IslandData data = new IslandData(island, IslandStatus.ACTIVE, 0, "sky", 0);
+            data.members.put(owner, new IslandData.Member("owner", TriStateBitSet.EMPTY));
+            dir.attach(island, data);
+            var pending = data.copy();
+            pending.transition(IslandStatus.MUTATING);
+            dir.update(pending, data.members.keySet());
+            dir.setFrozen(id, false);
+            assertFalse(dir.active(id));
             assertTrue(dir.all().isEmpty());
-            assertSame(entry, dir.atEntry(island.area().anchorX(), island.area().anchorZ()));
-            assertTrue(entry.frozen);
+            entry = dir.atEntry(island.area().anchorX(), island.area().anchorZ());
+            assertTrue(entry.frozen());
             assertNull(entry.hot);
+            assertThrows(com.aether.sky.api.SkyProblem.class, () -> dir.attach(pending.view(), data));
             assertEquals(island, dir.member(owner));
+            assertEquals(java.util.Set.of(owner), dir.members(id));
             assertNull(dir.position(owner));
             dir.track(owner, id);
             assertNull(dir.position(owner));
 
-            // Transitioning back to ACTIVE preserves frozen until explicitly thawed; REMOVED drops everything.
-            dir.update(island, java.util.Set.of(owner), java.util.Set.of(owner), java.util.Set.of(),
-                    java.util.Map.of(), IslandGridDirectory.Presence.ACTIVE);
+            var restored = pending.copy();
+            restored.transition(IslandStatus.ACTIVE);
+            dir.update(restored, pending.members.keySet());
             assertEquals(1, dir.all().size());
-            assertTrue(entry.frozen);
+            assertTrue(dir.entry(id).frozen());
             dir.setFrozen(id, false);
-            dir.update(island, java.util.Set.of(owner), java.util.Set.of(owner), java.util.Set.of(),
-                    java.util.Map.of(), IslandGridDirectory.Presence.REMOVED);
+            assertTrue(dir.active(id));
+            var removed = restored.copy();
+            removed.transition(IslandStatus.SOFT_DELETED);
+            dir.update(removed, restored.members.keySet());
             assertNull(dir.entry(id));
             assertNull(dir.member(owner));
+            assertTrue(dir.members(id).isEmpty());
             assertTrue(dir.all().isEmpty());
         }
     }

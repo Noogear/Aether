@@ -1,6 +1,7 @@
 package com.aether.sky.app;
 
 import com.aether.sky.api.Island;
+import com.aether.sky.app.policy.CompiledWorldPolicy;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.domain.IslandStatus;
 import com.aether.sky.domain.RoleLadder;
@@ -140,8 +141,12 @@ final class IslandData {
     }
 
     boolean mayEnter(String worldKey, UUID player, IslandPermissions flags) {
+        return mayEnter(world(worldKey), flags.worldPolicy(worldKey), player);
+    }
+
+    boolean mayEnter(@Nullable WorldAccess access, CompiledWorldPolicy policy, UUID player) {
         if (bans.contains(player)) return false;
-        return !lockedIn(worldKey, flags) || members.containsKey(player) || coop(player);
+        return !(access == null ? policy.defaultLocked() : access.locked) || members.containsKey(player) || coop(player);
     }
 
     Map<String, Boolean> worldLocks() {

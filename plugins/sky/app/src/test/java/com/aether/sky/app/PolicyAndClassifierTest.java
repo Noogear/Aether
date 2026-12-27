@@ -8,7 +8,6 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.gameplay.protection.ProtectionAction;
 import com.aether.sky.api.GameModeProfile;
-import com.aether.sky.app.policy.ActionTargetClassifier;
 import com.aether.sky.app.policy.PermissionPolicyConfig;
 import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
 import com.aether.sky.app.policy.ProtectionRuleConfig;
@@ -53,15 +52,14 @@ final class PolicyAndClassifierTest {
                 var files = new IslandPermissions.PolicyFiles(config, ProtectionRuleConfig.standard());
                 var candidate = db.read(s -> flags.preparePolicy(files, schema, s));
                 flags.stageStartupPolicy(candidate.files());
-                assertSame(files.classifier(), flags.classifier());
+                assertSame(files, candidate.files());
                 assertNull(flags.currentState());
                 assertNull(db.read(s -> s.queryOne("SELECT id FROM " + schema.permissions,
                         com.aether.core.db.SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
             }
             flags.registerMember("sky_bank:spend", "manage", false);
-            var classifier = flags.classifier();
             db.writeTransactionVoid(s -> flags.persist(schema, s));
-            assertSame(classifier, flags.classifier());
+            assertSame(flags.requireFlag("place"), flags.policy("sky_islands").classifier().fixed(ActionTargetClassifier.Key.PLACE).primary());
             assertEquals("interact", flags.requireFlag("standby_flag").parentKey());
             assertTrue(flags.restricted("sky_bank:spend"));
         }
@@ -87,27 +85,24 @@ final class PolicyAndClassifierTest {
 
         var flags = new IslandPermissions();
         flags.stageStartupPolicy(new IslandPermissions.PolicyFiles(policy, ProtectionRuleConfig.standard()));
-        var beforeStorage = flags.classifier();
+        assertNull(flags.currentState());
         try (var io = new BackgroundIoExecutor("res-test", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("res.db"), "sky"), io)) {
             var schema = new SkySchema(db);
             schema.migrate();
             db.writeTransactionVoid(s -> flags.persist(schema, s));
         }
-        assertSame(beforeStorage, flags.classifier());
-        var cDiag = new ConfigDiagnostics();
-        var classifier = ActionTargetClassifier.compile(prot, cDiag);
-        cDiag.throwIfErrors("protection.yml compile");
-        assertEquals("spawner", classifier.classifyBreakMaterial(Material.SPAWNER).primary());
-        assertEquals("beacon", classifier.classifyBreakMaterial(Material.BEACON).primary());
-        assertEquals("hopper", classifier.classifyBreakMaterial(Material.HOPPER).primary());
-        assertEquals("break", classifier.classifyBreakMaterial(Material.STONE).primary());
-        assertEquals("container", classifier.classifyInteractMaterial(Material.CHEST).primary());
-        assertEquals("container", classifier.classifyInteractMaterial(Material.ENDER_CHEST).primary());
-        assertEquals("door", classifier.classifyInteractMaterial(Material.OAK_DOOR).primary());
-        assertEquals("sign", classifier.classifyInteractMaterial(Material.OAK_SIGN).primary());
-        assertEquals("trample", classifier.classifyPhysical(Material.FARMLAND, null).rule());
-        assertEquals("farmland", classifier.classifyPhysical(Material.FARMLAND, null).primary());
+        var classifier = flags.policy("sky_islands").classifier();
+        assertEquals("spawner", classifier.classifyBreak(Material.SPAWNER, null).primary().key());
+        assertEquals("beacon", classifier.classifyBreak(Material.BEACON, null).primary().key());
+        assertEquals("hopper", classifier.classifyBreak(Material.HOPPER, null).primary().key());
+        assertEquals("break", classifier.classifyBreak(Material.STONE, null).primary().key());
+        assertEquals("container", classifier.classifyInteractMaterial(Material.CHEST).primary().key());
+        assertEquals("container", classifier.classifyInteractMaterial(Material.ENDER_CHEST).primary().key());
+        assertEquals("door", classifier.classifyInteractMaterial(Material.OAK_DOOR).primary().key());
+        assertEquals("sign", classifier.classifyInteractMaterial(Material.OAK_SIGN).primary().key());
+        assertEquals("trample", classifier.classifyPhysical(Material.FARMLAND, null).rule().key());
+        assertEquals("farmland", classifier.classifyPhysical(Material.FARMLAND, null).primary().key());
     }
 
     @Test
@@ -220,8 +215,8 @@ final class PolicyAndClassifierTest {
             assertFalse(active.lockedIn("sky_nether", flags)); // nether defaulted to 'arena'
             assertTrue(flags.allowed(active, "sky_islands", owner, "fly"));
             assertFalse(flags.allowed(active, "sky_nether", owner, "fly")); // forced DENY blocks even owner!
-            assertFalse(flags.rule(active, "sky_islands", flags.flag("pvp")));
-            assertTrue(flags.rule(active, "sky_nether", flags.flag("pvp"))); // nether default pvp = ALLOW
+            assertFalse(flags.policy("sky_islands").rule(active, "sky_islands", ActionTargetClassifier.Key.PVP));
+            assertTrue(flags.policy("sky_nether").rule(active, "sky_nether", ActionTargetClassifier.Key.PVP)); // nether default pvp = ALLOW
             assertTrue(flags.allowed(active, "sky_islands", member, "custom_machines"));
             assertEquals("Custom machines", flags.customLabels("custom_machines").get("en_us"));
             assertNull(flags.customLabels("custom_machines").get("fr_fr"));
@@ -404,18 +399,22 @@ final class PolicyAndClassifierTest {
     void physicalTargetsSelectTheirPermissionAndEnvironmentTogether() {
         var config = ProtectionRuleConfig.parse(YamlLoader.parseString("""
                 physical:
+                  - {targets: [STONE], permission: spawner}
                   - {targets: ["block:craftengine:pack:safe"], permission: door}
                   - {targets: ["block:craftengine:pack:*"], permission: button, rule: trample}
                   - {targets: [FARMLAND], permission: farmland, rule: trample}
                 """), new ConfigDiagnostics());
-        var classifier = ActionTargetClassifier.compile(config);
-        var custom = classifier.classifyPhysical(Material.STONE, "craftengine:pack:custom");
-        assertEquals("button", custom.primary());
-        assertEquals("trample", custom.rule());
+        var classifier = ActionTargetClassifier.compile(config, builtinFlags(folder));
+        assertTrue(classifier.customPhysical());
+        assertFalse(classifier.customBreak());
+        assertEquals("spawner", classifier.classifyPhysical(Material.STONE, "craftengine:pack:safe").primary().key());
+        var custom = classifier.classifyPhysical(Material.DIRT, "craftengine:pack:custom");
+        assertEquals("button", custom.primary().key());
+        assertEquals("trample", custom.rule().key());
         var exact = classifier.classifyPhysical(Material.FARMLAND, "craftengine:pack:safe");
-        assertEquals("door", exact.primary());
+        assertEquals("door", exact.primary().key());
         assertNull(exact.rule());
-        assertEquals("trample", classifier.classifyPhysical(Material.FARMLAND, "another:id").rule());
+        assertEquals("trample", classifier.classifyPhysical(Material.FARMLAND, "another:id").rule().key());
     }
 
     @Test
@@ -461,27 +460,29 @@ final class PolicyAndClassifierTest {
         diag.throwIfErrors("prot");
         assertNotNull(cfg);
 
-        var cDiag = new ConfigDiagnostics();
-        var classifier = ActionTargetClassifier.compile(cfg, cDiag);
-        cDiag.throwIfErrors("compile");
-        assertTrue(classifier.hasCustomBlockRules());
-        assertEquals("place", classifier.classifyPlace(Material.AIR, null).primary());
-        assertEquals("door", classifier.classifyPlace(Material.OAK_DOOR, null).primary());
-        assertEquals("beacon", classifier.classifyBreakMaterial(Material.OBSIDIAN).primary());
-        assertEquals("beacon", classifier.classifyBreakMaterial(Material.OAK_DOOR).primary());
-        assertEquals("beacon", classifier.classifyBreakMaterial(Material.OAK_TRAPDOOR).primary());
-        assertEquals("beacon", classifier.classifyBreakMaterial(Material.WAXED_COPPER_BULB).primary());
-        assertEquals("interact", classifier.classifyInteractMaterial(Material.ENDER_CHEST).primary());
+        var builtins = builtinFlags(folder);
+        var classifier = ActionTargetClassifier.compile(cfg, builtins);
+        assertTrue(classifier.customBreak());
+        assertTrue(classifier.customInteract());
+        assertFalse(classifier.customPlace());
+        assertFalse(classifier.customPhysical());
+        assertEquals("place", classifier.classifyPlace(Material.AIR, null).primary().key());
+        assertEquals("door", classifier.classifyPlace(Material.OAK_DOOR, null).primary().key());
+        assertEquals("beacon", classifier.classifyBreak(Material.OBSIDIAN, null).primary().key());
+        assertEquals("beacon", classifier.classifyBreak(Material.OAK_DOOR, null).primary().key());
+        assertEquals("beacon", classifier.classifyBreak(Material.OAK_TRAPDOOR, null).primary().key());
+        assertEquals("beacon", classifier.classifyBreak(Material.WAXED_COPPER_BULB, null).primary().key());
+        assertEquals("interact", classifier.classifyInteractMaterial(Material.ENDER_CHEST).primary().key());
         assertEquals("spawner", classifier.classifyCustomBlockAction(
-                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:machine_crusher").primary());
+                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:machine_crusher").primary().key());
         assertEquals("container", classifier.classifyCustomBlockAction(
-                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:vault").primary());
+                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:vault").primary().key());
         assertEquals("container", classifier.classifyCustomBlockAction(
-                ProtectionAction.CUSTOM_BLOCK_INTERACT, "craftengine:pack:vault").primary());
+                ProtectionAction.CUSTOM_BLOCK_INTERACT, "craftengine:pack:vault").primary().key());
         assertEquals("break", classifier.classifyCustomBlockAction(
-                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:other_block").primary());
+                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:other_block").primary().key());
         assertEquals("custom", classifier.classifyCustomBlockAction(
-                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:other_block").secondary());
+                ProtectionAction.CUSTOM_BLOCK_BREAK, "craftengine:pack:other_block").secondary().key());
 
         // Non-physical rule: rejected during parse
         var nonPhysDiag = new ConfigDiagnostics();
@@ -501,7 +502,7 @@ final class PolicyAndClassifierTest {
                     permission: break
                 """), unknownMatDiag);
         assertNotNull(badMatCfg);
-        ActionTargetClassifier.compile(badMatCfg, unknownMatDiag);
+        ActionTargetCompiler.compile(badMatCfg, builtins, unknownMatDiag);
         assertTrue(unknownMatDiag.hasErrors());
 
         // Invalid world key and preset ID emit policy diagnostic errors
@@ -522,6 +523,17 @@ final class PolicyAndClassifierTest {
         var badCfg = ProtectionRuleConfig.parse(YamlLoader.parseString(badYaml), badDiag);
         assertNotNull(badCfg);
         assertThrows(IllegalArgumentException.class,
-                () -> ActionTargetClassifier.validatePermissions(badCfg, k -> "break".equals(k), k -> false));
+                () -> ActionTargetClassifier.compile(badCfg, builtins));
+    }
+
+    static java.util.Map<String, IslandPermissions.Flag> builtinFlags(Path folder) {
+        var flags = new IslandPermissions();
+        try (var io = new BackgroundIoExecutor("classifier", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("bindings.db"), "sky"), io)) {
+            var schema = new SkySchema(db);
+            schema.migrate();
+            return db.read(s -> flags.preparePolicy(new IslandPermissions.PolicyFiles(
+                    PermissionPolicyConfig.defaults(), ProtectionRuleConfig.standard()), schema, s)).flags();
+        }
     }
 }

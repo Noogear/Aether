@@ -25,6 +25,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -99,12 +100,18 @@ final class SkyListMenus {
     ViewDataSource.PageResult candidatesPaged(Player p, String search, String branch, int offset, int limit) {
         var visible = sky.plugin.get(PlayerVisibilityService.class);
         var filter = QueryFilterState.EMPTY.withQuery(search);
-        Island own = sky.member(p.getUniqueId());
+        UUID viewer = p.getUniqueId();
+        boolean visit = "visit".equals(branch);
+        Island own = visit ? null : sky.member(viewer);
         IslandData ownData = own == null ? null : sky.repo.cached(own.id());
+        var visits = new HashMap<UUID, Boolean>();
         List<Player> filtered = new ArrayList<>();
         for (Player target : sky.presence.players()) {
             if (p.equals(target) || !visible.canSee(p, target) || !filter.matchesText(target.getName())) continue;
-            if (!eligibleCandidate(p, ownData, target.getUniqueId(), branch)) continue;
+            if (visit) {
+                var island = sky.member(target.getUniqueId());
+                if (island == null || !visits.computeIfAbsent(island.id(), id -> canVisit(viewer, id))) continue;
+            } else if (!eligibleCandidate(ownData, target.getUniqueId(), branch)) continue;
             filtered.add(target);
         }
         return ViewDataSource.mapPage(filtered, offset, limit, target ->
@@ -114,24 +121,22 @@ final class SkyListMenus {
                 }));
     }
 
-    private boolean eligibleCandidate(Player viewer, @Nullable IslandData ownData, UUID target, String branch) {
+    private boolean eligibleCandidate(@Nullable IslandData ownData, UUID target, String branch) {
         if ("invite".equals(branch)) {
             return sky.member(target) == null && (ownData == null || !ownData.bans.contains(target));
         }
         if ("coop".equals(branch)) {
             return ownData != null && !ownData.members.containsKey(target) && !ownData.bans.contains(target);
         }
-        if ("visit".equals(branch)) {
-            Island island = sky.member(target);
-            if (island == null) return false;
-            IslandData data = sky.repo.cached(island.id());
-            if (data == null) return false;
-            String primaryHome = data.meta.getOrDefault("primary", "main");
-            var spot = data.homes.get(primaryHome);
-            String destWorld = spot != null ? sky.skyWorlds.canonicalKey(spot.world()) : sky.skyWorlds.primaryName();
-            return destWorld != null && sky.enter(data, destWorld, viewer.getUniqueId());
-        }
         return true;
+    }
+
+    private boolean canVisit(UUID viewer, UUID island) {
+        var data = sky.repo.active(island);
+        if (data == null) return false;
+        var spot = data.homes.get(data.meta.getOrDefault("primary", "main"));
+        String world = spot == null ? sky.skyWorlds.primaryName() : sky.skyWorlds.canonicalKey(spot.world());
+        return world != null && sky.enter(data, world, viewer);
     }
 
     private Entry head(UUID id, String lore, Consumer<MenuClick> click) {

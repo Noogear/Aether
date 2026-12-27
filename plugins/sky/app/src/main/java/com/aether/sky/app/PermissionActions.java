@@ -95,7 +95,7 @@ final class PermissionActions {
     }
 
     static void checkPolicy(SkyRuntime sky, IslandData data, UUID actor, IslandPermissions.LiveState policy, String key) {
-        if (policy != sky.flags.currentState() || sky.lifecycle.frozen.contains(data.id)) throw new SkyProblem("errors.stale");
+        if (policy != sky.flags.currentState() || !sky.repo.directory.active(data.id)) throw new SkyProblem("errors.stale");
         if (!sky.flags.allowedIsland(data, actor, key)) throw new SkyProblem("errors.denied", key);
     }
 

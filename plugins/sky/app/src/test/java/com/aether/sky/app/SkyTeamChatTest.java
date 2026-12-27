@@ -50,6 +50,7 @@ final class SkyTeamChatTest {
                 new Island.Area(0, 0, 32, 3, 31, 80), "classic", 7);
         var members = new HashSet<>(Set.of(sender.getUniqueId(), spy.getUniqueId()));
         var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
+            case "members" -> Set.copyOf(members);
             case "member" -> members.contains(args[0]) ? island : null;
             case "message" -> Component.translatable((String) args[0]);
             default -> throw new AssertionError(method);

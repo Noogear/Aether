@@ -1,18 +1,16 @@
 package com.aether.sky.app;
 
 import com.aether.core.db.SqlSession;
-import com.aether.sky.app.policy.ActionTargetClassifier;
-import com.aether.sky.app.policy.ProtectionRuleConfig;
 import com.aether.sky.api.SkyProblem;
-import com.aether.sky.app.policy.CompiledWorldPolicy;
 import com.aether.sky.app.policy.CompiledWorldPolicy.CompiledPreset;
 import com.aether.sky.app.policy.CompiledWorldPolicy.CompiledRoleInit;
-import com.aether.sky.app.policy.PermissionPolicyConfig;
+import com.aether.sky.app.policy.CompiledWorldPolicy;
 import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
+import com.aether.sky.app.policy.PermissionPolicyConfig;
+import com.aether.sky.app.policy.ProtectionRuleConfig;
 import com.aether.sky.app.storage.SkySchema;
 import com.aether.sky.domain.TriStateBitSet;
-import com.aether.sky.domain.TriStateBitSet.Value;
 import org.jspecify.annotations.Nullable;
 
 import java.util.HashMap;
@@ -25,9 +23,6 @@ import java.util.Set;
 import java.util.UUID;
 
 import static com.aether.sky.domain.TriStateBitSet.EMPTY;
-import static com.aether.sky.domain.TriStateBitSet.NO_PARENT;
-import static com.aether.sky.domain.TriStateBitSet.Value.ALLOW;
-import static com.aether.sky.domain.TriStateBitSet.Value.DENY;
 
 /** Dual-domain, multi-world 5-layer permission registry and evaluation engine. */
 final class IslandPermissions {
@@ -36,14 +31,8 @@ final class IslandPermissions {
     static final Set<String> RESERVED_ROLES = Set.of("owner", "visitor", "rule", "member", "manager", "coop");
     private static final Set<String> LOCKED_VISITOR_GROUPS = Set.of("team", "manage");
 
-    record Flag(int id, int parent, String parentKey, boolean rule, boolean membersOnly, FlagDomain domain) {}
-    record PolicySnapshot(CompiledWorldPolicy global, Map<String, CompiledWorldPolicy> byWorld) {}
-
-    record PolicyFiles(PermissionPolicyConfig config, ProtectionRuleConfig rules, ActionTargetClassifier classifier) {
-        PolicyFiles(PermissionPolicyConfig config, ProtectionRuleConfig rules) {
-            this(config, rules, ActionTargetClassifier.compile(rules));
-        }
-    }
+    record Flag(String key, int id, int parent, String parentKey, boolean rule, boolean membersOnly, FlagDomain domain) {}
+    record PolicyFiles(PermissionPolicyConfig config, ProtectionRuleConfig rules) {}
 
     /** Atomic snapshot of all live permission tables, compiled world policies, and inline custom labels. */
     record LiveState(
@@ -51,9 +40,14 @@ final class IslandPermissions {
             Map<String, Flag> flags,
             @Nullable Flag[] flagsById,
             List<String> orderedKeys,
-            PolicySnapshot policy,
+            IslandPolicy global, Map<String, IslandPolicy> byWorld,
             Map<String, Map<String, String>> customLabels
-    ) {}
+    ) {
+        IslandPolicy policy(String key) {
+            if (key.isEmpty()) throw new IllegalArgumentException("World key must not be blank");
+            return byWorld.getOrDefault(key, global);
+        }
+    }
 
     private final PermissionRegistryStore registry = new PermissionRegistryStore();
     private final Map<String, String> basePending = new LinkedHashMap<>();
@@ -123,11 +117,6 @@ final class IslandPermissions {
         startup = null;
     }
 
-    ActionTargetClassifier classifier() {
-        var initial = startup;
-        return initial != null ? initial.classifier() : requireLive().files().classifier();
-    }
-
     LiveState preparePolicy(PolicyFiles files, SkySchema t, SqlSession s) {
         var config = files.config();
         Map<String, String> snapshot;
@@ -153,26 +142,23 @@ final class IslandPermissions {
         var ids = PermissionRegistryStore.readIds(t, s, snapshot, domains);
         int first = PermissionRegistryStore.assignIds(snapshot, ids);
         var built = Map.copyOf(PermissionRegistryStore.buildFlags(snapshot, ids, domains, memberFlags));
-        ActionTargetClassifier.validatePermissions(files.rules(),
-                key -> built.containsKey(key) && !built.get(key).rule(),
-                key -> built.containsKey(key) && built.get(key).rule());
+        var classifier = ActionTargetClassifier.compile(files.rules(), built);
+        var byId = PermissionRegistryStore.buildById(built);
         var global = CompiledWorldPolicy.compile(config.global(), built::containsKey, k -> built.get(k).id(), memberDefaults);
-        Map<String, CompiledWorldPolicy> byWorld = new HashMap<>();
-        config.worlds().forEach((name, spec) -> byWorld.put(name,
-                CompiledWorldPolicy.compile(spec, built::containsKey, k -> built.get(k).id(), memberDefaults)));
-        return new LiveState(files, first, built, PermissionRegistryStore.buildById(built),
-                List.copyOf(snapshot.keySet()), new PolicySnapshot(global, Map.copyOf(byWorld)), Map.copyOf(labels));
+        Map<String, IslandPolicy> byWorld = new HashMap<>();
+        config.worlds().forEach((name, spec) -> {
+            var world = CompiledWorldPolicy.compile(spec, built::containsKey, k -> built.get(k).id(), memberDefaults);
+            byWorld.put(name, new IslandPolicy(global, world, registry, byId, classifier));
+        });
+        return new LiveState(files, first, built, byId, List.copyOf(snapshot.keySet()),
+                new IslandPolicy(global, global, registry, byId, classifier), Map.copyOf(byWorld), Map.copyOf(labels));
     }
 
     private LiveState requireLive() { return Objects.requireNonNull(live, "Permissions not initialized"); }
 
-    CompiledWorldPolicy globalPolicy() { return requireLive().policy().global(); }
-
-    CompiledWorldPolicy worldPolicy(String worldKey) {
-        if (worldKey.isEmpty()) throw new IllegalArgumentException("World key must not be blank");
-        PolicySnapshot snap = requireLive().policy();
-        return snap.byWorld().getOrDefault(worldKey, snap.global());
-    }
+    CompiledWorldPolicy globalPolicy() { return requireLive().global().world(); }
+    IslandPolicy policy(String key) { return requireLive().policy(key); }
+    CompiledWorldPolicy worldPolicy(String key) { return policy(key).world(); }
 
     boolean restricted(String key) {
         Flag f = flag(key);
@@ -232,8 +218,11 @@ final class IslandPermissions {
     }
 
     boolean readOnly(String worldKey, TargetScope scope, String key) {
-        Flag f = requireFlag(key);
-        return policyFor(worldKey, f).isReadOnly(scope, key, f.id);
+        var state = requireLive();
+        var f = state.flags().get(key);
+        if (f == null) throw new SkyProblem("errors.flag", key);
+        var policy = selectPolicy(state, worldKey, f);
+        return policy.world().isReadOnly(scope, key, f.id) || policy.serverDenied(f);
     }
 
     boolean editable(String worldKey, TargetScope scope, String key) {
@@ -243,7 +232,7 @@ final class IslandPermissions {
     void initialize(IslandData d, List<String> worldKeys) {
         if (worldKeys.isEmpty()) throw new IllegalArgumentException("Managed world keys must not be empty");
         LiveState state = requireLive();
-        CompiledWorldPolicy global = state.policy().global();
+        CompiledWorldPolicy global = state.global().world();
         for (CompiledRoleInit role : global.seed().initialRoles().values()) {
             TriStateBitSet islandBits = PermissionRegistryStore.filterDomain(state.flags(), role.bits(), FlagDomain.ISLAND);
             d.roles.put(role.id(), new IslandData.Role(role.priority(), islandBits));
@@ -281,115 +270,37 @@ final class IslandPermissions {
         wa.locked = chosen.locked();
     }
 
-    boolean rule(IslandData data, String worldKey, @Nullable Flag flag) {
-        if (flag == null) return false;
-        CompiledWorldPolicy wp = worldPolicy(worldKey);
-        IslandData.WorldAccess wa = data.world(worldKey);
-        TriStateBitSet rules = wa != null ? wa.rules : wp.seed().initialRules();
-        return TriStateBitSet.resolve(flag.id, wp.forced(), EMPTY, rules, EMPTY, wp.defaults()) == ALLOW;
-    }
-
-    /** Evaluates an island-wide permission (fails fast if {@code key} is world-scoped). */
     boolean allowedIsland(IslandData data, UUID player, String key) {
         return allowed(data, null, player, key);
     }
 
-    @Nullable String denied(IslandData data, @Nullable String worldKey, UUID player, String key, @Nullable String also) {
-        if (!allowed(data, worldKey, player, key)) return key;
-        return also != null && !allowed(data, worldKey, player, also) ? also : null;
-    }
-
-    boolean allowed(IslandData d, @Nullable String worldKey, UUID player, String key) {
-        Flag f = flag(key);
+    boolean allowed(IslandData data, @Nullable String worldKey, UUID player, String key) {
+        var state = requireLive();
+        Flag f = state.flags().get(key);
         if (f == null) return false;
-        requireWorldFor(f, worldKey, key);
-        if (f.rule) return rule(d, Objects.requireNonNull(worldKey), f) && d.mayEnter(worldKey, player, this);
-        if (isServerDenied(worldKey, f)) return false;
-        if (d.owner.equals(player)) return true;
-        if (!d.bans.isEmpty() && d.bans.contains(player)) return false;
-        return checkNonOwner(d, worldKey, player, f);
-    }
-
-    private static void requireWorldFor(Flag f, @Nullable String worldKey, String key) {
-        if (f.domain == FlagDomain.WORLD && (worldKey == null || worldKey.isEmpty())) {
-            throw new IllegalArgumentException("World key required for world-scoped permission: " + key);
-        }
+        if (f.domain == FlagDomain.ISLAND) return state.global().denied(data, null, player, f, null) == null;
+        if (worldKey == null) throw new IllegalArgumentException("World key required for " + key);
+        return state.policy(worldKey).denied(data, data.world(worldKey), player, f, null) == null;
     }
 
     boolean isServerDenied(@Nullable String worldKey, String key) {
-        Flag f = flag(key);
-        return f != null && isServerDenied(worldKey, f);
+        var state = requireLive();
+        Flag f = state.flags().get(key);
+        return f != null && selectPolicy(state, worldKey, f).serverDenied(f);
     }
 
     boolean isServerDenied(@Nullable String worldKey, Flag f) {
-        CompiledWorldPolicy wp = policyFor(worldKey, f);
-        if (wp.forced().value(f.id) == DENY) return true;
-        if (f.parent == NO_PARENT) return false;
-        Flag parent = flag(f.parentKey);
-        return parent != null && policyFor(worldKey, parent).forced().value(f.parent) == DENY;
+        return selectPolicy(requireLive(), worldKey, f).serverDenied(f);
+    }
+
+    private static IslandPolicy selectPolicy(LiveState state, @Nullable String worldKey, Flag f) {
+        if (f.domain == FlagDomain.ISLAND) return state.global();
+        if (worldKey == null) throw new IllegalArgumentException("World key required for " + f.key);
+        return state.policy(worldKey);
     }
 
     CompiledWorldPolicy policyFor(@Nullable String worldKey, Flag f) {
-        if (f.domain == FlagDomain.ISLAND) return globalPolicy();
-        if (worldKey == null || worldKey.isEmpty()) {
-            throw new IllegalArgumentException("World key required for world-scoped flag: " + f.id);
-        }
-        return worldPolicy(worldKey);
-    }
-
-    private boolean checkNonOwner(
-            IslandData d, @Nullable String worldKey, UUID player, Flag f
-    ) {
-        IslandData.WorldAccess wa = worldKey == null || worldKey.isEmpty() ? null : d.world(worldKey);
-        var member = d.members.get(player);
-        if (member != null) return evaluateMember(d, wa, worldKey, player, member.role(), member.bits(), f);
-        if (f.membersOnly) return false;
-        if (!d.coops.isEmpty()) {
-            var grant = d.coops.get(player);
-            if (grant != null && grant.expires() > System.currentTimeMillis()) {
-                return evaluateMember(d, wa, worldKey, null, grant.role(), EMPTY, f);
-            }
-        }
-        if (f.domain == FlagDomain.ISLAND) return false;
-        String wk = Objects.requireNonNull(worldKey);
-        if (d.lockedIn(wk, this)) return false;
-        TriStateBitSet visitorBits = wa != null ? wa.visitors : worldPolicy(wk).preset(worldPolicy(wk).seed().defaultPreset()).visitors();
-        return allowsFlag(wk, visitorBits, EMPTY, EMPTY, EMPTY, EMPTY, f);
-    }
-
-    private boolean evaluateMember(
-            IslandData d, IslandData.@Nullable WorldAccess wa, @Nullable String worldKey,
-            @Nullable UUID memberId, String roleKey, TriStateBitSet islandPersonal,
-            Flag f
-    ) {
-        IslandData.Role islandRole = d.roles.get(roleKey);
-        if (islandRole == null) return false;
-        TriStateBitSet worldPersonal = wa != null && memberId != null ? wa.members.getOrDefault(memberId, EMPTY) : EMPTY;
-        IslandData.WorldRole worldRole = wa != null ? wa.roles.get(roleKey) : null;
-        TriStateBitSet wrBits = worldRole != null ? worldRole.bits() : EMPTY;
-        TriStateBitSet wrTpl = worldRole != null ? template(worldRole.template()) : EMPTY;
-        return allowsFlag(worldKey, worldPersonal, wrBits, wrTpl, islandPersonal, islandRole.bits(), f);
-    }
-
-    private boolean allowsFlag(
-            @Nullable String worldKey, TriStateBitSet wP, TriStateBitSet wR, TriStateBitSet wT,
-            TriStateBitSet iP, TriStateBitSet iR, Flag f
-    ) {
-        Value child = resolveSingle(worldKey, wP, wR, wT, iP, iR, f);
-        if (f.parent == NO_PARENT) return child == ALLOW;
-        Flag parent = flag(f.parentKey);
-        return parent == null ? child == ALLOW : TriStateBitSet.allows(child, resolveSingle(worldKey, wP, wR, wT, iP, iR, parent));
-    }
-
-    private Value resolveSingle(
-            @Nullable String worldKey, TriStateBitSet wP, TriStateBitSet wR, TriStateBitSet wT,
-            TriStateBitSet iP, TriStateBitSet iR, Flag f
-    ) {
-        CompiledWorldPolicy wp = policyFor(worldKey, f);
-        if (f.domain == FlagDomain.ISLAND) {
-            return TriStateBitSet.resolve(f.id, wp.forced(), iP, iR, EMPTY, wp.defaults());
-        }
-        return TriStateBitSet.resolve(f.id, wp.forced(), wP, wR, wT, wp.defaults());
+        return selectPolicy(requireLive(), worldKey, f).world();
     }
 
     boolean hasTemplate(String id) { return registry.hasTemplate(id); }

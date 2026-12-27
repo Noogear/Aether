@@ -21,10 +21,8 @@ import org.jspecify.annotations.Nullable;
 import java.util.List;
 import java.util.function.Function;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -33,7 +31,6 @@ final class SkyLifecycle {
     private static final Key PROGRESS_HUD = Key.key("aethersky", "lifecycle_progress");
     private final SkyRuntime sky;
     private final HudArbitrator hud;
-    final Set<UUID> frozen = ConcurrentHashMap.newKeySet();
 
     SkyLifecycle(SkyRuntime sky) {
         this.sky = sky;
@@ -161,14 +158,10 @@ final class SkyLifecycle {
     }
 
     private <T> CompletableFuture<T> freeze(UUID id, Supplier<CompletableFuture<T>> action) {
-        frozen.add(id);
         sky.repo.directory.setFrozen(id, true);
         return CompletableFuture.completedFuture(id)
                 .thenCompose(ignored -> action.get())
-                .whenComplete((data, ex) -> {
-                    frozen.remove(id);
-                    sky.repo.directory.setFrozen(id, false);
-                });
+                .whenComplete((data, ex) -> sky.repo.directory.setFrozen(id, false));
     }
 
     private CompletableFuture<IslandData> replace(
@@ -342,8 +335,8 @@ final class SkyLifecycle {
         var options = warmup ? new SafeTeleportService.Options(16, sky.config.warmupTicks(), sky.config.teleport().platform())
                 : SafeTeleportService.Options.IMMEDIATE;
         return sky.teleports.teleport(player, target, options, pos -> {
-            var latest = sky.repo.cached(data.id);
-            if (latest == null || frozen.contains(data.id)) throw new SkyProblem("errors.stale");
+            var latest = sky.repo.active(data.id);
+            if (latest == null) throw new SkyProblem("errors.stale");
             String posKey = sky.skyWorlds.canonicalKey(pos.getWorld());
             if (posKey == null) return false;
             if (!sky.presence.bypass(player) && !sky.enter(latest, posKey, actor)) {

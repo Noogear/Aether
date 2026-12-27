@@ -10,6 +10,7 @@ import com.aether.sky.app.player.SkyPlayerData;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
+import org.bukkit.util.NumberConversions;
 
 import java.util.List;
 import java.util.Locale;
@@ -108,6 +109,14 @@ final class SkySettings {
 
     private enum Preference { FLY, BORDER, MODE }
 
+    private boolean canFlyHere(Player player) {
+        var key = sky.skyWorlds.canonicalKey(player.getWorld());
+        if (key == null) return false;
+        var entry = sky.gate.active(NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()));
+        var data = entry == null ? null : sky.repo.cached(entry);
+        return data != null && sky.presence.canFly(player, data, key);
+    }
+
     private void preference(Player p, String key, String value) {
         var old = sky.storage().players().current(p).prefs();
         String border = old.border();
@@ -115,11 +124,7 @@ final class SkySettings {
         boolean flying = old.flight();
         switch (Preference.valueOf(key.toUpperCase(Locale.ROOT))) {
             case FLY -> {
-                if (!flying) {
-                    var at = sky.at(p.getLocation());
-                    var data = at == null ? null : sky.repo.cached(at.id());
-                    if (data == null || !sky.presence.canFly(p, data)) throw new SkyProblem("errors.flight");
-                }
+                if (!flying && !canFlyHere(p)) throw new SkyProblem("errors.flight");
                 flying = !flying;
             }
             case BORDER -> border = option(value, border, List.of("blue", "green", "red", "off"));

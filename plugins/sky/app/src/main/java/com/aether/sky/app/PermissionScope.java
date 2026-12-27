@@ -195,7 +195,8 @@ final class PermissionScope {
 
     Result explain(String key) {
         Flag f = flags.requireFlag(key);
-        boolean readOnly = flags.readOnly(worldKey, kind, key);
+        if (flags.isServerDenied(worldKey, f)) return explainServerDenied(f);
+        boolean readOnly = flags.policyFor(worldKey, f).isReadOnly(kind, key, f.id());
         if (kind == TargetScope.RULE) {
             boolean allowed = resolve(f) == ALLOW;
             String source = sourceOf(f);
@@ -206,9 +207,8 @@ final class PermissionScope {
     }
 
     private Result explainAccess(Flag f, boolean readOnly) {
-        if (flags.isServerDenied(worldKey, f)) return explainServerDenied(f);
         if (locked) return new Result(false, "lock", "", "lock", readOnly, f.domain());
-        Flag parent = f.parent() == NO_PARENT ? null : flags.flag(f.parentKey());
+        Flag parent = f.parent() == NO_PARENT ? null : flags.flagById(f.parent());
         Value g = parent == null ? INHERIT : resolve(parent);
         Value child = resolve(f);
         boolean inherited = g == DENY || (child == INHERIT && g != INHERIT);

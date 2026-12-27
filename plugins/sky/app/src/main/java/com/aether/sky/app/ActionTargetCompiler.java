@@ -1,17 +1,19 @@
-package com.aether.sky.app.policy;
+package com.aether.sky.app;
 
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
-import com.aether.sky.app.policy.ActionTargetClassifier.CustomMatcher;
-import com.aether.sky.app.policy.ActionTargetClassifier.CustomTables;
-import com.aether.sky.app.policy.ActionTargetClassifier.EntityTables;
-import com.aether.sky.app.policy.ActionTargetClassifier.MaterialTables;
-import com.aether.sky.app.policy.ActionTargetClassifier.PrefixRule;
+import com.aether.gameplay.protection.ProtectionAction;
+import com.aether.sky.app.ActionTargetClassifier.CustomMatcher;
+import com.aether.sky.app.ActionTargetClassifier.CustomTables;
+import com.aether.sky.app.ActionTargetClassifier.EntityTables;
+import com.aether.sky.app.ActionTargetClassifier.Key;
+import com.aether.sky.app.ActionTargetClassifier.Match;
+import com.aether.sky.app.ActionTargetClassifier.MaterialTables;
+import com.aether.sky.app.ActionTargetClassifier.PrefixRule;
+import com.aether.sky.app.IslandPermissions.Flag;
 import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
-import com.aether.sky.app.policy.ProtectionRuleConfig.Defaults;
 import com.aether.sky.app.policy.ProtectionRuleConfig.FlagPair;
-import com.aether.sky.app.policy.ProtectionRuleConfig.TargetRule;
-import com.aether.sky.app.policy.ProtectionRuleConfig.VanillaDefaults;
+import com.aether.sky.app.policy.ProtectionRuleConfig;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -21,93 +23,116 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Predicate;
 
-/** Compiles declarative {@link ProtectionRuleConfig} rules into O(1) classifier lookup tables. */
+/** Binds flags and compiles target arrays and ordered custom prefix rules. */
 final class ActionTargetCompiler {
 
-    private ActionTargetCompiler() {}
+    private record TargetRule(List<String> targets, Match permission) {}
 
-    static ActionTargetClassifier compile(ProtectionRuleConfig config, @Nullable ConfigDiagnostics diag) {
-        Objects.requireNonNull(config, "config");
-        Defaults defs = config.defaults();
-        VanillaDefaults vd = defs.vanilla();
+    private final Map<String, Flag> flags;
+    private final Map<ActionSlot, List<TargetRule>> rules = new EnumMap<>(ActionSlot.class);
+
+    private ActionTargetCompiler(ProtectionRuleConfig config, Map<String, Flag> flags) {
+        this.flags = flags;
+        for (ActionSlot slot : ActionSlot.values()) {
+            List<TargetRule> bound = new ArrayList<>();
+            for (var rule : config.rulesFor(slot)) {
+                bound.add(new TargetRule(rule.targets(), bind(rule.permission(), bound.size())));
+            }
+            rules.put(slot, bound);
+        }
+    }
+
+    private Flag require(String key, boolean rule) {
+        Flag flag = flags.get(key);
+        if (flag == null || flag.rule() != rule) throw new IllegalArgumentException("Invalid protection key: " + key);
+        return flag;
+    }
+
+    private Match bind(FlagPair pair, int order) {
+        return new Match(require(pair.primary(), false),
+                pair.secondary() == null ? null : require(pair.secondary(), false),
+                pair.rule() == null ? null : require(pair.rule(), true), order);
+    }
+
+    private Match[] fixed() {
+        Key[] keys = Key.values();
+        Match[] table = new Match[keys.length];
+        for (Key key : keys) {
+            var flag = Objects.requireNonNull(flags.get(key.name().toLowerCase(Locale.ROOT)));
+            table[key.ordinal()] = new Match(flag, null, null, Integer.MAX_VALUE);
+        }
+        return table;
+    }
+
+    static ActionTargetClassifier compile(ProtectionRuleConfig config, Map<String, Flag> flags, ConfigDiagnostics diag) {
+        return new ActionTargetCompiler(config, flags).tables(config.defaults(), diag);
+    }
+
+    private ActionTargetClassifier tables(ProtectionRuleConfig.Defaults defs, ConfigDiagnostics diag) {
+        var vd = defs.vanilla();
+        var defaults = new EnumMap<ActionSlot, Match>(ActionSlot.class);
+        defaults.put(ActionSlot.BREAK, bind(vd.breakBlock(), Integer.MAX_VALUE));
+        defaults.put(ActionSlot.PLACE, bind(vd.placeBlock(), Integer.MAX_VALUE));
+        defaults.put(ActionSlot.INTERACT_BLOCK, bind(vd.interactBlock(), Integer.MAX_VALUE));
+        defaults.put(ActionSlot.PHYSICAL, bind(vd.physical(), Integer.MAX_VALUE));
+        defaults.put(ActionSlot.INTERACT_ENTITY, bind(vd.interactEntity(), Integer.MAX_VALUE));
+        defaults.put(ActionSlot.DAMAGE_ENTITY, bind(vd.damageEntity(), Integer.MAX_VALUE));
+        defaults.put(ActionSlot.OPEN_CONTAINER, bind(vd.openContainer(), Integer.MAX_VALUE));
         Material[] allMaterials = Material.values();
         int matCount = allMaterials.length;
 
-        FlagPair[] breakTable = filled(matCount, vd.breakBlock());
-        FlagPair[] placeTable = filled(matCount, vd.placeBlock());
-        @Nullable FlagPair[] interactTable = new FlagPair[matCount];
-        FlagPair[] physicalTable = filled(matCount, vd.physical());
-        @Nullable FlagPair[] useItemTable = new FlagPair[matCount];
-        @Nullable FlagPair[] containerBlockTable = new FlagPair[matCount];
+        Match[] breakTable = filled(matCount, defaults.get(ActionSlot.BREAK));
+        Match[] placeTable = filled(matCount, defaults.get(ActionSlot.PLACE));
+        @Nullable Match[] interactTable = new Match[matCount];
+        Match[] physicalTable = filled(matCount, defaults.get(ActionSlot.PHYSICAL));
+        @Nullable Match[] useItemTable = new Match[matCount];
+        @Nullable Match[] containerBlockTable = new Match[matCount];
 
-        CustomMatcher breakCustom = compileMaterialSlot(ActionSlot.BREAK, config.rulesFor(ActionSlot.BREAK), allMaterials, breakTable, diag);
-        CustomMatcher placeCustom = compileMaterialSlot(ActionSlot.PLACE, config.rulesFor(ActionSlot.PLACE), allMaterials, placeTable, diag);
-        CustomMatcher interactCustom = compileMaterialSlot(ActionSlot.INTERACT_BLOCK, config.rulesFor(ActionSlot.INTERACT_BLOCK), allMaterials, interactTable, diag);
-        CustomMatcher physicalCustom = compileMaterialSlot(ActionSlot.PHYSICAL, config.rulesFor(ActionSlot.PHYSICAL), allMaterials, physicalTable, diag);
-        CustomMatcher useItemCustom = compileMaterialSlot(ActionSlot.USE_ITEM, config.rulesFor(ActionSlot.USE_ITEM), allMaterials, useItemTable, diag);
+        CustomMatcher breakCustom = compileMaterialSlot(ActionSlot.BREAK, rules.get(ActionSlot.BREAK), allMaterials, breakTable, diag);
+        CustomMatcher placeCustom = compileMaterialSlot(ActionSlot.PLACE, rules.get(ActionSlot.PLACE), allMaterials, placeTable, diag);
+        CustomMatcher interactCustom = compileMaterialSlot(ActionSlot.INTERACT_BLOCK, rules.get(ActionSlot.INTERACT_BLOCK), allMaterials, interactTable, diag);
+        CustomMatcher physicalCustom = compileMaterialSlot(ActionSlot.PHYSICAL, rules.get(ActionSlot.PHYSICAL), allMaterials, physicalTable, diag);
+        CustomMatcher useItemCustom = compileMaterialSlot(ActionSlot.USE_ITEM, rules.get(ActionSlot.USE_ITEM), allMaterials, useItemTable, diag);
 
-        EntityTables entityTables = compileEntities(config, vd, allMaterials, containerBlockTable, diag);
+        EntityTables entityTables = compileEntities(defaults.get(ActionSlot.OPEN_CONTAINER), allMaterials, containerBlockTable, diag);
         return new ActionTargetClassifier(
-                defs,
+                defaults, customDefaults(defs.custom()), fixed(),
                 new MaterialTables(breakTable, placeTable, interactTable, physicalTable, useItemTable, containerBlockTable),
                 entityTables,
                 new CustomTables(breakCustom, placeCustom, interactCustom, physicalCustom, useItemCustom));
     }
 
-    static void validatePermissions(ProtectionRuleConfig config, Predicate<String> knownFlag, Predicate<String> knownRule) {
-        Defaults defs = config.defaults();
-        checkPair(defs.vanilla().breakBlock(), knownFlag);
-        checkPair(defs.vanilla().placeBlock(), knownFlag);
-        checkPair(defs.vanilla().interactBlock(), knownFlag);
-        checkPair(defs.vanilla().physical(), knownFlag);
-        checkPair(defs.vanilla().interactEntity(), knownFlag);
-        checkPair(defs.vanilla().damageEntity(), knownFlag);
-        checkPair(defs.vanilla().openContainer(), knownFlag);
-        checkPair(defs.custom().customBlockPlace(), knownFlag);
-        checkPair(defs.custom().customBlockBreak(), knownFlag);
-        checkPair(defs.custom().customBlockInteract(), knownFlag);
-        checkPair(defs.custom().furniturePlace(), knownFlag);
-        checkPair(defs.custom().furnitureBreak(), knownFlag);
-        checkPair(defs.custom().furnitureInteract(), knownFlag);
-        for (ActionSlot slot : ActionSlot.values()) {
-            for (TargetRule rule : config.rulesFor(slot)) {
-                checkPair(rule.permission(), knownFlag);
-                if (rule.permission().rule() != null && !knownRule.test(rule.permission().rule())) {
-                    throw new IllegalArgumentException("Unknown rule key in protection config: " + rule.permission().rule());
-                }
-            }
-        }
+    private Map<ProtectionAction, Match> customDefaults(ProtectionRuleConfig.CustomDefaults cd) {
+        var table = new EnumMap<ProtectionAction, Match>(ProtectionAction.class);
+        table.put(ProtectionAction.CUSTOM_BLOCK_PLACE, bind(cd.customBlockPlace(), Integer.MAX_VALUE));
+        table.put(ProtectionAction.CUSTOM_BLOCK_BREAK, bind(cd.customBlockBreak(), Integer.MAX_VALUE));
+        table.put(ProtectionAction.CUSTOM_BLOCK_INTERACT, bind(cd.customBlockInteract(), Integer.MAX_VALUE));
+        table.put(ProtectionAction.FURNITURE_PLACE, bind(cd.furniturePlace(), Integer.MAX_VALUE));
+        table.put(ProtectionAction.FURNITURE_BREAK, bind(cd.furnitureBreak(), Integer.MAX_VALUE));
+        table.put(ProtectionAction.FURNITURE_INTERACT, bind(cd.furnitureInteract(), Integer.MAX_VALUE));
+        return table;
     }
 
-    private static void checkPair(FlagPair pair, Predicate<String> knownFlag) {
-        if (!knownFlag.test(pair.primary())) {
-            throw new IllegalArgumentException("Unknown permission in protection config: " + pair.primary());
-        }
-        if (pair.secondary() != null && !knownFlag.test(pair.secondary())) {
-            throw new IllegalArgumentException("Unknown secondary permission in protection config: " + pair.secondary());
-        }
-    }
-
-    private static FlagPair[] filled(int len, FlagPair fallback) {
-        FlagPair[] arr = new FlagPair[len];
+    private static Match[] filled(int len, Match fallback) {
+        Match[] arr = new Match[len];
         Arrays.fill(arr, fallback);
         return arr;
     }
 
     private static CustomMatcher compileMaterialSlot(
             ActionSlot slot, List<TargetRule> rules, Material[] all,
-            @Nullable FlagPair[] table, @Nullable ConfigDiagnostics diag
+            @Nullable Match[] table, @Nullable ConfigDiagnostics diag
     ) {
         if (rules.isEmpty()) return CustomMatcher.EMPTY;
         boolean[] claimed = new boolean[all.length];
-        Map<String, FlagPair> exact = new HashMap<>();
+        Map<String, Match> exact = new HashMap<>();
         List<PrefixRule> prefixes = new ArrayList<>();
         for (TargetRule rule : rules) {
             for (String raw : rule.targets()) {
@@ -121,8 +146,8 @@ final class ActionTargetCompiler {
 
     private static void compileMaterialToken(
             ActionSlot slot, String token, Material[] all, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, boolean[] claimed,
-            Map<String, FlagPair> exact, List<PrefixRule> prefixes, @Nullable ConfigDiagnostics diag
+            @Nullable Match[] table, boolean[] claimed,
+            Map<String, Match> exact, List<PrefixRule> prefixes, @Nullable ConfigDiagnostics diag
     ) {
         if (token.isEmpty()) return;
         String lower = token.toLowerCase(Locale.ROOT);
@@ -143,7 +168,7 @@ final class ActionTargetCompiler {
     }
 
     private static void recordCustom(
-            ActionSlot slot, String id, FlagPair permission, Map<String, FlagPair> exact,
+            ActionSlot slot, String id, Match permission, Map<String, Match> exact,
             List<PrefixRule> prefixes, @Nullable ConfigDiagnostics diag
     ) {
         if (id.isEmpty()) {
@@ -167,7 +192,7 @@ final class ActionTargetCompiler {
 
     private static void applyTag(
             ActionSlot slot, String rawKey, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, boolean[] claimed,
+            @Nullable Match[] table, boolean[] claimed,
             @Nullable ConfigDiagnostics diag
     ) {
         NamespacedKey key = NamespacedKey.fromString(rawKey);
@@ -187,7 +212,7 @@ final class ActionTargetCompiler {
 
     private static void applyWildcard(
             ActionSlot slot, String pattern, Material[] all, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, boolean[] claimed,
+            @Nullable Match[] table, boolean[] claimed,
             @Nullable ConfigDiagnostics diag
     ) {
         boolean matched = false;
@@ -203,7 +228,7 @@ final class ActionTargetCompiler {
 
     private static void applyExactMaterial(
             ActionSlot slot, String token, boolean blockOnly, TargetRule rule,
-            @Nullable FlagPair[] table, boolean[] claimed,
+            @Nullable Match[] table, boolean[] claimed,
             @Nullable ConfigDiagnostics diag
     ) {
         Material m = Material.matchMaterial(token);
@@ -221,7 +246,7 @@ final class ActionTargetCompiler {
     }
 
     private static void claimMaterial(
-            Material m, TargetRule rule, @Nullable FlagPair[] table,
+            Material m, TargetRule rule, @Nullable Match[] table,
             boolean[] claimed
     ) {
         int ord = m.ordinal();
@@ -252,31 +277,31 @@ final class ActionTargetCompiler {
         return p == pLen;
     }
 
-    private static EntityTables compileEntities(
-            ProtectionRuleConfig config, VanillaDefaults vd, Material[] allMaterials,
-            @Nullable FlagPair[] containerBlocks, @Nullable ConfigDiagnostics diag
+    private EntityTables compileEntities(
+            Match fallback, Material[] allMaterials,
+            @Nullable Match[] containerBlocks, @Nullable ConfigDiagnostics diag
     ) {
         EntityType[] allEntities = EntityType.values();
         Map<String, EntityType> entityIndex = new HashMap<>(allEntities.length * 2);
         for (EntityType type : allEntities) entityIndex.put(type.name(), type);
-        @Nullable FlagPair[] interact = new FlagPair[allEntities.length];
-        @Nullable FlagPair[] damage = new FlagPair[allEntities.length];
-        @Nullable FlagPair[] containerEntities = new FlagPair[allEntities.length];
-        @Nullable FlagPair[] interactArchetypes = compileInteractEntities(
-                config.rulesFor(ActionSlot.INTERACT_ENTITY), entityIndex, interact, diag);
-        FlagPair hangingDamage = compileDamageEntities(config.rulesFor(ActionSlot.DAMAGE_ENTITY), entityIndex, damage, diag);
-        FlagPair villagerContainer = compileOpenContainers(
-                config.rulesFor(ActionSlot.OPEN_CONTAINER), vd.openContainer(), entityIndex, containerEntities,
+        @Nullable Match[] interact = new Match[allEntities.length];
+        @Nullable Match[] damage = new Match[allEntities.length];
+        @Nullable Match[] containerEntities = new Match[allEntities.length];
+        @Nullable Match[] interactArchetypes = compileInteractEntities(
+                rules.get(ActionSlot.INTERACT_ENTITY), entityIndex, interact, diag);
+        Match hangingDamage = compileDamageEntities(rules.get(ActionSlot.DAMAGE_ENTITY), entityIndex, damage, diag);
+        Match villagerContainer = compileOpenContainers(
+                rules.get(ActionSlot.OPEN_CONTAINER), fallback, entityIndex, containerEntities,
                 allMaterials, containerBlocks, diag);
         return new EntityTables(interact, damage, containerEntities,
                 interactArchetypes[0], interactArchetypes[1], hangingDamage, villagerContainer);
     }
 
-    private static @Nullable FlagPair[] compileInteractEntities(
+    private static @Nullable Match[] compileInteractEntities(
             List<TargetRule> rules, Map<String, EntityType> entityIndex,
-            @Nullable FlagPair[] interact, @Nullable ConfigDiagnostics diag
+            @Nullable Match[] interact, @Nullable ConfigDiagnostics diag
     ) {
-        @Nullable FlagPair[] archetypes = new FlagPair[2];
+        @Nullable Match[] archetypes = new Match[2];
         for (TargetRule rule : rules) {
             for (String target : rule.targets()) {
                 String lower = target.strip().toLowerCase(Locale.ROOT);
@@ -292,11 +317,11 @@ final class ActionTargetCompiler {
         return archetypes;
     }
 
-    private static @Nullable FlagPair compileDamageEntities(
+    private static @Nullable Match compileDamageEntities(
             List<TargetRule> rules, Map<String, EntityType> entityIndex,
-            @Nullable FlagPair[] damage, @Nullable ConfigDiagnostics diag
+            @Nullable Match[] damage, @Nullable ConfigDiagnostics diag
     ) {
-        FlagPair hanging = null;
+        Match hanging = null;
         for (TargetRule rule : rules) {
             for (String target : rule.targets()) {
                 if ("@hanging".equalsIgnoreCase(target.strip())) {
@@ -309,12 +334,12 @@ final class ActionTargetCompiler {
         return hanging;
     }
 
-    private static FlagPair compileOpenContainers(
-            List<TargetRule> rules, FlagPair fallback, Map<String, EntityType> entityIndex,
-            @Nullable FlagPair[] containerEntities, Material[] allMaterials,
-            @Nullable FlagPair[] containerBlocks, @Nullable ConfigDiagnostics diag
+    private static Match compileOpenContainers(
+            List<TargetRule> rules, Match fallback, Map<String, EntityType> entityIndex,
+            @Nullable Match[] containerEntities, Material[] allMaterials,
+            @Nullable Match[] containerBlocks, @Nullable ConfigDiagnostics diag
     ) {
-        FlagPair villager = fallback;
+        Match villager = fallback;
         boolean villagerSet = false;
         boolean[] claimed = new boolean[allMaterials.length];
         for (TargetRule rule : rules) {
@@ -339,7 +364,7 @@ final class ActionTargetCompiler {
 
     private static boolean tryClaimEntityOrMaterial(
             String token, TargetRule rule, Map<String, EntityType> entityIndex,
-            @Nullable FlagPair[] entityTable, @Nullable FlagPair[] blockTable, boolean[] claimed
+            @Nullable Match[] entityTable, @Nullable Match[] blockTable, boolean[] claimed
     ) {
         EntityType entity = lookupEntity(token, entityIndex);
         if (entity != null) {
@@ -355,8 +380,8 @@ final class ActionTargetCompiler {
     }
 
     private static void claimEntity(
-            ActionSlot slot, String raw, FlagPair perm, Map<String, EntityType> entityIndex,
-            @Nullable FlagPair[] table, @Nullable ConfigDiagnostics diag
+            ActionSlot slot, String raw, Match perm, Map<String, EntityType> entityIndex,
+            @Nullable Match[] table, @Nullable ConfigDiagnostics diag
     ) {
         EntityType type = lookupEntity(raw, entityIndex);
         if (type == null) {

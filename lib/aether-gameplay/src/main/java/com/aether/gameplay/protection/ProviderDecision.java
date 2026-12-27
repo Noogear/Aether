@@ -1,6 +1,6 @@
 package com.aether.gameplay.protection;
 
-/** Three-state decision returned by {@link ProtectionProvider} and {@link CombatProtectionService.CombatProvider}. */
+/** Three-state decision returned by {@link CombatProtectionService.CombatProvider}. */
 public enum ProviderDecision {
     /** Authoritatively permits the action (skips fallback event probing when no provider denies). */
     ALLOW,

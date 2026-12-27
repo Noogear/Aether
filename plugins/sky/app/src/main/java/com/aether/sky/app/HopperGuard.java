@@ -46,7 +46,8 @@ final class HopperGuard implements Listener {
                 srcWorld = w;
                 srcManaged = sky.skyWorlds.managed(w);
                 if (srcManaged) {
-                    island = gate.active(x, z);
+                    var entry = gate.active(x, z);
+                    island = entry == null ? null : entry.island;
                     if (island == null) bad = true;
                 }
             } else if (srcManaged && !insideSource(w, x, z)) {

@@ -15,6 +15,7 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -59,16 +60,17 @@ final class WarpEditors {
         WarpStore s = plugin.requireStore();
         UUID actor = p.getUniqueId();
         boolean canPlaceHere = sky.allowed(island.id(), p.getWorld(), actor, WarpsPlugin.MANAGE);
-        boolean hasManageable = s.ofIsland(island.id()).stream()
+        boolean hasManageable = canPlaceHere || s.ofIsland(island.id()).stream()
                 .anyMatch(w -> sky.allowed(island.id(), w.spot().world(), actor, WarpsPlugin.MANAGE));
-        if (!canPlaceHere && !hasManageable) throw new SkyProblem("errors.denied", WarpsPlugin.MANAGE);
+        if (!hasManageable) throw new SkyProblem("errors.denied", WarpsPlugin.MANAGE);
         sky.views().list(p, sky.text(p, "addons.waypoints"), () -> {
             var entries = new ArrayList<Entry>();
+            var rights = new HashMap<String, Boolean>();
             if (sky.allowed(island.id(), p.getWorld(), actor, WarpsPlugin.MANAGE)) {
                 entries.add(sky.views().button(Material.COMPASS, sky.text(p, "addons.place"), "", () -> plugin.open(p, "new")));
             }
             for (Warp w : s.ofIsland(island.id())) {
-                if (!sky.allowed(island.id(), w.spot().world(), actor, WarpsPlugin.MANAGE)) continue;
+                if (!rights.computeIfAbsent(w.spot().world(), world -> sky.allowed(island.id(), world, actor, WarpsPlugin.MANAGE))) continue;
                 entries.add(sky.views().button(Material.MAP, w.listing().label(),
                         w.listing().category(sky.text(p, "addons.category")), () -> plugin.open(p, "edit " + w.id())));
             }

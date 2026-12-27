@@ -146,8 +146,7 @@ final class PermissionEditor {
         for (String key : sky.flags.keys()) {
             if (!sky.flags.visible(worldKey, kind, key)) continue;
             if (!focus.isEmpty() && !key.equals(focus)) continue;
-            if (!focus.isEmpty() || matches(filter, key, sky.labels.flagLabel(p, key), scope.explain(key),
-                    scope.localValue(key), sky.flags.id(key))) keys.add(key);
+            if (!focus.isEmpty() || matches(filter, key, scope)) keys.add(key);
         }
         return ViewDataSource.mapPage(keys, offset, limit, key -> {
             var result = scope.explain(key);
@@ -157,12 +156,14 @@ final class PermissionEditor {
         });
     }
 
-    private boolean matches(QueryFilterState filter, String key, String label, PermissionScope.Result result, Value local, int id) {
-        String group = sky.flags.requireFlag(key).parentKey();
-        if (filter.hasCategory() && !filter.category().equals(group.isEmpty() ? key : group)) return false;
-        if (!filter.matchesText(label) && !filter.matchesText(key)) return false;
-        if ("changed".equals(filter.tag("mode"))) return local != Value.INHERIT || draft.changed(id);
-        return !"conflict".equals(filter.tag("mode")) || !result.conflict().isEmpty();
+    private boolean matches(QueryFilterState filter, String key, PermissionScope scope) {
+        if (filter.hasCategory()) {
+            String group = sky.flags.requireFlag(key).parentKey();
+            if (!filter.category().equals(group.isEmpty() ? key : group)) return false;
+        }
+        if (filter.hasQuery() && !filter.matchesText(key) && !filter.matchesText(sky.labels.flagLabel(p, key))) return false;
+        if ("changed".equals(filter.tag("mode"))) return scope.localValue(key) != Value.INHERIT || draft.changed(sky.flags.id(key));
+        return !"conflict".equals(filter.tag("mode")) || !scope.explain(key).conflict().isEmpty();
     }
 
     private ItemStack item(

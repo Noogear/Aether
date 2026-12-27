@@ -64,7 +64,7 @@ final class AetherAntiGriefAdapter implements AntiGriefCompatibility {
         if (action == ProtectionAction.BREAK && !managedChecker.test(player, location)) {
             return false;
         }
-        return protection.evaluateProviders(player, location, action).allowed();
+        return protection.allowsProviders(player, location, action);
     }
 
     void detach() {

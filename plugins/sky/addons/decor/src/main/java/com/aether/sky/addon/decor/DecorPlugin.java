@@ -28,6 +28,7 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -142,11 +143,12 @@ public final class DecorPlugin extends AetherPlugin {
         UUID actor = p.getUniqueId();
         boolean canPlaceHere = sky.allowed(island.id(), p.getWorld(), actor, MANAGE);
         var grp = elements.get(island.id());
-        boolean hasManageable = grp != null && grp.values().stream()
+        boolean hasManageable = canPlaceHere || grp != null && grp.values().stream()
                 .anyMatch(e -> sky.allowed(island.id(), e.spot.world(), actor, MANAGE));
-        if (!canPlaceHere && !hasManageable) throw new SkyProblem("errors.denied", MANAGE);
+        if (!hasManageable) throw new SkyProblem("errors.denied", MANAGE);
         sky.views().list(p, sky.text(p, "addons.decor"), () -> {
             List<Entry> entries = new ArrayList<>();
+            var rights = new HashMap<String, Boolean>();
             if (sky.allowed(island.id(), p.getWorld(), actor, MANAGE)) {
                 entries.add(sky.views().button(Material.OAK_SIGN, sky.text(p, "addons.ornament-add"), "", () -> editor(p, null, false)));
                 entries.add(sky.views().button(Material.PLAYER_HEAD, sky.text(p, "addons.guide"), "", () -> editor(p, null, true)));
@@ -154,7 +156,7 @@ public final class DecorPlugin extends AetherPlugin {
             var current = elements.get(island.id());
             if (current != null) {
                 for (var e : current.values()) {
-                    if (!sky.allowed(island.id(), e.spot.world(), actor, MANAGE)) continue;
+                    if (!rights.computeIfAbsent(e.spot.world(), world -> sky.allowed(island.id(), world, actor, MANAGE))) continue;
                     entries.add(sky.views().button(e.action == Action.TEXT ? Material.OAK_SIGN : Material.PLAYER_HEAD,
                             MessageBundle.plain(p, e.display), sky.text(p, "addons.ornament-edit"), () -> editor(p, e, e.action != Action.TEXT)));
                 }

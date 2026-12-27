@@ -109,9 +109,9 @@ final class PermissionWorkflowTest {
         assertEquals("rule", denied.explain("pvp").source());
         assertFalse(denied.explain("pvp").allowed());
         denied.store(data);
-        assertFalse(flags.rule(data, NETHER_WORLD, flags.flag("pvp")));
+        assertFalse(flags.policy(NETHER_WORLD).rule(data, NETHER_WORLD, ActionTargetClassifier.Key.PVP));
         rules.withFlag("pvp", INHERIT).store(data);
-        assertTrue(flags.rule(data, NETHER_WORLD, flags.flag("pvp")));
+        assertTrue(flags.policy(NETHER_WORLD).rule(data, NETHER_WORLD, ActionTargetClassifier.Key.PVP));
     }
 
     @Test
@@ -171,13 +171,50 @@ final class PermissionWorkflowTest {
         for (var player : List.of(collaborator, actor, owner, UUID.randomUUID())) {
             boolean both = flags.allowed(data, MAIN_WORLD, player, "place")
                     && flags.allowed(data, MAIN_WORLD, player, "sky_bank:deposit");
-            assertEquals(both, flags.denied(data, MAIN_WORLD, player, "place", "sky_bank:deposit") == null);
-            assertEquals(both, flags.denied(data, MAIN_WORLD, player, "sky_bank:deposit", "place") == null);
+            assertEquals(both, flags.policy(MAIN_WORLD).denied(data, data.world(MAIN_WORLD), player, flags.requireFlag("place"), flags.requireFlag("sky_bank:deposit")) == null);
+            assertEquals(both, flags.policy(MAIN_WORLD).denied(data, data.world(MAIN_WORLD), player, flags.requireFlag("sky_bank:deposit"), flags.requireFlag("place")) == null);
         }
         assertFalse(flags.allowed(data, MAIN_WORLD, owner, "pvp"));
         assertTrue(flags.allowed(data, MAIN_WORLD, owner, "visitor_safe"));
         assertThrows(SkyProblem.class, () -> PermissionActions.validate(data, actor, 7));
         assertThrows(SkyProblem.class, () -> PermissionActions.validate(data, owner, 6));
+    }
+
+    @Test
+    void reloadBindsRulesAndPermissionsTogetherAndKeepsTheFirstFailure() {
+        var previous = flags.policy(MAIN_WORLD);
+        var access = data.world(MAIN_WORLD);
+        var cfg = PermissionPolicyConfig.parse(YamlLoader.parseString("""
+                global:
+                  forced: {environment: DENY, manage: DENY, spawner: DENY}
+                worlds:
+                  sky_islands:
+                    forced: {fluid: ALLOW, sethome: ALLOW}
+                """), new ConfigDiagnostics());
+        try (var io = new BackgroundIoExecutor("reload", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "sky"), io)) {
+            var t = new SkySchema(db);
+            var files = new IslandPermissions.PolicyFiles(cfg, ProtectionRuleConfig.standard());
+            flags.commitState(db.read(s -> flags.preparePolicy(files, t, s)));
+        }
+        var policy = flags.policy(MAIN_WORLD);
+        assertTrue(previous.rule(data, MAIN_WORLD, ActionTargetClassifier.Key.FLUID));
+        assertFalse(policy.rule(data, MAIN_WORLD, ActionTargetClassifier.Key.FLUID));
+        assertFalse(flags.allowed(data, MAIN_WORLD, owner, "fluid"));
+        assertFalse(flags.allowed(data, MAIN_WORLD, owner, "sethome"));
+        var explained = PermissionScope.of(flags, data, MAIN_WORLD, "rule").explain("fluid");
+        assertFalse(explained.allowed());
+        assertEquals("environment", explained.parent());
+        assertFalse(flags.editable(MAIN_WORLD, TargetScope.RULE, "fire"));
+        var first = flags.requireFlag("place");
+        var second = flags.requireFlag("spawner");
+        access.members.put(actor, TriStateBitSet.EMPTY.with(first.id(), DENY));
+        assertSame(first, policy.denied(data, access, actor, first, second));
+        assertSame(second, policy.denied(data, access, owner, first, second));
+        access.members.put(actor, TriStateBitSet.EMPTY.with(first.id(), ALLOW));
+        assertSame(second, policy.denied(data, access, actor, first, second));
+        access.members.put(actor, TriStateBitSet.EMPTY.with(first.id(), ALLOW).with(first.parent(), DENY));
+        assertSame(first, policy.denied(data, access, actor, first, second));
     }
 
     @Test
@@ -290,8 +327,8 @@ final class PermissionWorkflowTest {
         assertNotNull(flags.flag("fluid"));
         assertNotNull(flags.flag("pistons"));
         assertNotNull(flags.flag("visitor_keep"));
-        assertTrue(flags.rule(data, MAIN_WORLD, flags.flag("fluid")));
-        assertTrue(flags.rule(data, MAIN_WORLD, flags.flag("visitor_keep")));
+        assertTrue(flags.policy(MAIN_WORLD).rule(data, MAIN_WORLD, ActionTargetClassifier.Key.FLUID));
+        assertTrue(flags.policy(MAIN_WORLD).rule(data, MAIN_WORLD, ActionTargetClassifier.Key.VISITOR_KEEP));
         data.bans.add(owner);
         assertTrue(flags.allowed(data, MAIN_WORLD, owner, "break"));
         data.bans.remove(owner);

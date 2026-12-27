@@ -4,7 +4,7 @@ import com.aether.engine.item.CustomBlockProvider;
 import com.aether.gameplay.protection.ProtectionAction;
 import com.aether.gameplay.protection.ProtectionProvider;
 import com.aether.gameplay.protection.ProtectionService;
-import com.aether.gameplay.protection.ProviderDecision;
+import com.aether.gameplay.protection.ProtectionVerdict;
 import net.kyori.adventure.text.Component;
 import net.momirealms.craftengine.bukkit.api.event.CraftEngineReloadEvent;
 import net.momirealms.craftengine.libraries.antigrieflib.Flag;
@@ -44,7 +44,7 @@ final class CraftEngineContractTest {
         Location loc = new Location(world, 4, 64, 8);
         Player player = stubPlayer(playerId, loc, actionBars);
 
-        AtomicReference<ProviderDecision> decision = new AtomicReference<>(ProviderDecision.ALLOW);
+        AtomicReference<ProtectionVerdict> decision = new AtomicReference<>(ProtectionVerdict.allowed("sky"));
         AtomicInteger committed = new AtomicInteger();
         AtomicBoolean managedProtected = new AtomicBoolean(false);
         BiPredicate<Player, Location> checker = (p, l) -> !managedProtected.get();
@@ -53,11 +53,9 @@ final class CraftEngineContractTest {
         try (ProtectionService protection = new ProtectionService(false, Duration.ofSeconds(5), 64)) {
             protection.registerProvider(new ProtectionProvider() {
                 @Override public String id() { return "sky"; }
-                @Override public ProviderDecision evaluate(UUID p, World w, int x, int y, int z, ProtectionAction a) {
+                @Override public @Nullable ProtectionVerdict evaluate(
+                        @Nullable Player online, UUID p, World w, int x, int y, int z, ProtectionAction a, boolean explain) {
                     return decision.get();
-                }
-                @Override public @Nullable Component denyReason(UUID p, World w, int x, int y, int z, ProtectionAction a) {
-                    return Component.text("Protected");
                 }
                 @Override public void onCommittedAction(UUID p, World w, int x, int y, int z, ProtectionAction a) {
                     committed.incrementAndGet();
@@ -77,13 +75,13 @@ final class CraftEngineContractTest {
             assertEquals(2, committed.get());
 
             // Denial cancels and emits action bar without triggering onCommittedAction
-            decision.set(ProviderDecision.DENY);
+            decision.set(ProtectionVerdict.denied("sky", Component.text("Protected")));
             assertFalse(guard.checkCommit(player, loc, ProtectionAction.CUSTOM_BLOCK_BREAK));
             assertEquals(2, committed.get());
             assertEquals(1, actionBars.size());
 
             // Managed block protects CUSTOM_BLOCK_BREAK even when ProtectionService allows
-            decision.set(ProviderDecision.ALLOW);
+            decision.set(ProtectionVerdict.allowed("sky"));
             managedProtected.set(true);
             assertFalse(guard.checkCommit(player, loc, ProtectionAction.CUSTOM_BLOCK_BREAK));
             assertEquals(2, committed.get());
@@ -99,13 +97,13 @@ final class CraftEngineContractTest {
             assertTrue(liveAdapter.test(player, Flag.PLACE, loc));
             assertFalse(liveAdapter.test(player, Flag.BREAK, loc));
             assertEquals(2, committed.get());
-            decision.set(ProviderDecision.DENY);
+            decision.set(ProtectionVerdict.denied("sky", Component.text("Protected")));
             assertFalse(liveAdapter.test(player, Flag.PLACE, loc));
             liveAdapter.detach();
             assertTrue(liveAdapter.test(player, Flag.PLACE, loc));
 
             // Recording delegate verifies location Flag mappings + unknown pass-through
-            decision.set(ProviderDecision.ALLOW);
+            decision.set(ProtectionVerdict.allowed("sky"));
             List<ProtectionAction> seenActions = new ArrayList<>();
             AetherAntiGriefAdapter mappingAdapter = new AetherAntiGriefAdapter(host, (p, l, action) -> {
                 seenActions.add(action);

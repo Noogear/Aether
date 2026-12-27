@@ -38,12 +38,11 @@ public final class ProtectionService implements AutoCloseable {
         ProtectionVerdict probe(Player player, World world, int blockX, int blockY, int blockZ, ProtectionAction action);
     }
 
-    private record ProviderEntry(ProtectionProvider provider, ProtectionVerdict allowVerdict) {}
-    private record ProviderSnapshot(long epoch, ProviderEntry[] entries) {}
+    private enum Mode { SILENT, CHECK, COMMIT }
+
     private record VerdictKey(UUID playerId, long epoch, UUID worldId, long packedBlock, ProtectionAction action) {}
 
     private final AetherRegistry<ProtectionProvider> providers;
-    private volatile @Nullable ProviderSnapshot providerSnapshot;
     private final Cache<VerdictKey, ProtectionVerdict> probeCache;
     private final Cache<UUID, Long> playerInvalidations;
     private final AtomicLong invalidationSeq = new AtomicLong();
@@ -119,11 +118,9 @@ public final class ProtectionService implements AutoCloseable {
         ResourceScope.Registration reg = providers.register(
                 provider.id(), provider, provider.id(), provider.priority(), List.of()
         );
-        providerSnapshot = null;
         probeCache.invalidateAll();
         return () -> {
             reg.close();
-            providerSnapshot = null;
             probeCache.invalidateAll();
         };
     }
@@ -131,7 +128,6 @@ public final class ProtectionService implements AutoCloseable {
     public boolean unregisterProvider(String providerId) {
         boolean removed = providers.unregister(Objects.requireNonNull(providerId, "providerId"));
         if (removed) {
-            providerSnapshot = null;
             probeCache.invalidateAll();
         }
         return removed;
@@ -173,7 +169,6 @@ public final class ProtectionService implements AutoCloseable {
     @Override
     public void close() {
         providers.clear();
-        providerSnapshot = null;
         probeCache.invalidateAll();
         playerInvalidations.invalidateAll();
         if (ownedProbe != null) ownedProbe.clearCache();
@@ -181,8 +176,8 @@ public final class ProtectionService implements AutoCloseable {
 
     /** Evaluates Layer 1 protection providers without invoking fallback Bukkit event probes. */
     @HotPath
-    public ProtectionVerdict evaluateProviders(Player player, Location location, ProtectionAction action) {
-        return authorizeProviders(player, location, action, true);
+    public boolean allowsProviders(Player player, Location location, ProtectionAction action) {
+        return evaluateProviders(player, location, action, Mode.SILENT).allowed();
     }
 
     /**
@@ -194,13 +189,17 @@ public final class ProtectionService implements AutoCloseable {
     public ProtectionVerdict authorizeProviders(
             Player player, Location location, ProtectionAction action, boolean preCheck
     ) {
+        return evaluateProviders(player, location, action, preCheck ? Mode.CHECK : Mode.COMMIT);
+    }
+
+    private ProtectionVerdict evaluateProviders(Player player, Location location, ProtectionAction action, Mode mode) {
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(location, "location");
         Objects.requireNonNull(action, "action");
         World world = Objects.requireNonNull(location.getWorld(), "location.world");
         ProtectionVerdict verdict = runProviders(
                 player, player.getUniqueId(), world,
-                location.getBlockX(), location.getBlockY(), location.getBlockZ(), action, preCheck
+                location.getBlockX(), location.getBlockY(), location.getBlockZ(), action, mode
         );
         return verdict != null ? verdict : ProtectionVerdict.DEFAULT_ALLOW;
     }
@@ -210,7 +209,7 @@ public final class ProtectionService implements AutoCloseable {
             int x, int y, int z, ProtectionAction action
     ) {
         Objects.requireNonNull(action, "action");
-        ProtectionVerdict spiVerdict = runProviders(onlinePlayer, playerId, world, x, y, z, action, true);
+        ProtectionVerdict spiVerdict = runProviders(onlinePlayer, playerId, world, x, y, z, action, Mode.CHECK);
         if (spiVerdict != null) return spiVerdict;
         if (!eventProbeEnabled || onlinePlayer == null) return ProtectionVerdict.DEFAULT_ALLOW;
         return evaluateProbeCached(playerId, onlinePlayer, world, x, y, z, action);
@@ -218,44 +217,26 @@ public final class ProtectionService implements AutoCloseable {
 
     private @Nullable ProtectionVerdict runProviders(
             @Nullable Player onlinePlayer, UUID playerId, World world,
-            int x, int y, int z, ProtectionAction action, boolean preCheck
+            int x, int y, int z, ProtectionAction action, Mode mode
     ) {
         if (ProtectionProbe.isProbing()) return ProtectionVerdict.DEFAULT_ALLOW;
-        ProviderEntry firstAllow = null;
+        ProtectionProvider first = null;
+        ProtectionVerdict allowed = null;
         List<ProtectionProvider> extraAllows = null;
-        ProviderEntry[] snapshot = providerEntries();
-        for (int i = 0; i < snapshot.length; i++) {
-            ProviderEntry entry = snapshot[i];
-            ProtectionProvider provider = entry.provider();
-            ProviderDecision decision = provider.evaluate(onlinePlayer, playerId, world, x, y, z, action);
-            if (decision == ProviderDecision.DENY) {
-                return ProtectionVerdict.denied(provider.id(), provider.denyReason(playerId, world, x, y, z, action));
-            }
-            if (decision == ProviderDecision.ALLOW) {
-                if (firstAllow == null) firstAllow = entry;
-                else if (!preCheck) {
-                    if (extraAllows == null) extraAllows = new ArrayList<>(2);
-                    extraAllows.add(provider);
-                }
+        for (var provider : providers.valuesArray(ProtectionProvider[]::new)) {
+            var verdict = provider.evaluate(onlinePlayer, playerId, world, x, y, z, action, mode != Mode.SILENT);
+            if (verdict == null) continue;
+            if (!verdict.allowed()) return verdict;
+            if (first == null) {
+                first = provider;
+                allowed = verdict;
+            } else if (mode == Mode.COMMIT) {
+                if (extraAllows == null) extraAllows = new ArrayList<>(2);
+                extraAllows.add(provider);
             }
         }
-        if (firstAllow == null) return null;
-        if (!preCheck) notifyCommitted(firstAllow.provider(), extraAllows, playerId, world, x, y, z, action);
-        return firstAllow.allowVerdict();
-    }
-
-    private ProviderEntry[] providerEntries() {
-        long rev = providers.epoch();
-        ProviderSnapshot cached = providerSnapshot;
-        if (cached != null && cached.epoch() == rev) return cached.entries();
-        ProtectionProvider[] list = providers.valuesArray(ProtectionProvider[]::new);
-        ProviderEntry[] entries = new ProviderEntry[list.length];
-        for (int i = 0; i < list.length; i++) {
-            ProtectionProvider provider = list[i];
-            entries[i] = new ProviderEntry(provider, ProtectionVerdict.allowed(provider.id()));
-        }
-        providerSnapshot = new ProviderSnapshot(rev, entries);
-        return entries;
+        if (mode == Mode.COMMIT && first != null) notifyCommitted(first, extraAllows, playerId, world, x, y, z, action);
+        return allowed;
     }
 
     private static void notifyCommitted(

@@ -32,10 +32,10 @@ final class SkyPresenceState {
     final Refresh refresh = new Refresh();
     final AtomicBoolean loadingPos = new AtomicBoolean();
 
-    void apply(SkyRuntime sky, BorderService borders, HudArbitrator hud, Player target, IslandData data, boolean mayFly) {
+    void apply(SkyRuntime sky, BorderService borders, HudArbitrator hud, Player target, IslandData data, String worldKey) {
         var prefs = sky.storage().players().current(target).prefs();
         applyBorder(borders, target, data, prefs.border());
-        if (prefs.flight() && mayFly) {
+        if (prefs.flight() && sky.presence.canFly(target, data, worldKey)) {
             if (!target.getAllowFlight()) {
                 flight = true;
                 target.setAllowFlight(true);

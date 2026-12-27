@@ -1,5 +1,5 @@
 # AetherSky 保护动作与方块/实体/自定义内容权限映射（支持 /asky reload 热重载）
-# 编译期自动打平为 O(1) 原生数组与自定义前缀表，热路径零分配。
+# 编译时绑定权限与规则。材质和实体使用数组，自定义 ID 使用精确表与有序前缀。
 # 目标语法（按列表顺序先匹配生效）：
 #   - 原版材质 / 实体：SPAWNER、minecraft:beacon、VILLAGER
 #   - 原版/数据包标签：#minecraft:doors、#minecraft:shulker_boxes

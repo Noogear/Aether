@@ -3,6 +3,7 @@ package com.aether.sky.app;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -301,10 +302,15 @@ final class SkyAdminCommands {
 
     private void renderWhy(Player viewer, Player subject, Island at, IslandData data, String worldKey, String key) {
         UUID actor = subject.getUniqueId();
-        boolean frozen = sky.lifecycle.frozen.contains(at.id());
-        boolean worldScoped = sky.flags.isWorldScoped(key);
-        boolean allowed = !frozen && sky.flags.allowed(data, worldScoped ? worldKey : null, actor, key);
-        boolean bypass = !frozen && !allowed && worldScoped && sky.gate.bypass(subject, data, worldKey, key);
+        boolean frozen = !sky.repo.directory.active(at.id());
+        var state = java.util.Objects.requireNonNull(sky.flags.currentState());
+        var flag = state.flags().get(key);
+        if (flag == null) throw new SkyProblem("errors.flag", key);
+        var policy = state.policy(worldKey);
+        var access = data.world(worldKey);
+        boolean allowed = !frozen && policy.denied(data, access, actor, flag, null) == null;
+        boolean bypass = !frozen && !allowed && flag.domain() == FlagDomain.WORLD
+                && sky.gate.bypass(subject, data, access, policy, flag);
         String reason = frozen ? sky.text(viewer, "access.frozen")
                 : bypass ? sky.text(viewer, "access.bypass") : diagnoseReason(viewer, subject, data, worldKey, key);
         allowed |= bypass;

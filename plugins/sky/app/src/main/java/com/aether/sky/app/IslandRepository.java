@@ -1,12 +1,12 @@
 package com.aether.sky.app;
 
 import com.aether.core.db.SqlSession;
+import com.aether.core.exec.BackgroundIoExecutor.IoDomain;
 import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.config.SkyConfig;
-import com.aether.sky.app.grid.IslandGridDirectory;
 import com.aether.sky.domain.CoopExpirations;
 import com.aether.sky.domain.IslandStatus;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -25,7 +25,8 @@ final class IslandRepository {
     final KeyedCoalescer.SingleFlight<UUID> islands = new KeyedCoalescer.SingleFlight<>();
     final KeyedCoalescer.SingleFlight<UUID> players = new KeyedCoalescer.SingleFlight<>();
     final CoopExpirations expires = new CoopExpirations();
-    private final Cache<UUID, CompletableFuture<IslandData>> hot;
+    private final Cache<UUID, IslandData> hot;
+    private final KeyedCoalescer.Loads<Island, IslandData> loads;
     private final SkyRuntime sky;
     private final SkyConfig.Storage storageCfg;
 
@@ -34,17 +35,11 @@ final class IslandRepository {
         this.store = store;
         this.storageCfg = storageCfg;
         directory = new IslandGridDirectory(store.grid);
+        loads = new KeyedCoalescer.Loads<>(sky.plugin.io(IoDomain.DATABASE));
         var builder = Caffeine.newBuilder().maximumSize(storageCfg.hotCacheSize());
-        if (!storageCfg.preload()) {
-            builder.expireAfterAccess(Duration.ofMinutes(storageCfg.hotCacheMinutes()))
-                    .removalListener((UUID k, CompletableFuture<IslandData> v, com.github.benmanes.caffeine.cache.RemovalCause c) -> {
-                        if (c.wasEvicted()) {
-                            IslandGridDirectory.Entry entry = directory.entry(k);
-                            if (entry != null) entry.hot = null;
-                        }
-                    });
-        }
-        hot = builder.build();
+        if (!storageCfg.preload()) builder.expireAfterAccess(Duration.ofMinutes(storageCfg.hotCacheMinutes()));
+        hot = builder.evictionListener((UUID id, IslandData data, com.github.benmanes.caffeine.cache.RemovalCause cause) ->
+                directory.evict(id, data)).build();
     }
 
     void start(SqlSession s, boolean preload) {
@@ -58,10 +53,8 @@ final class IslandRepository {
                         UUID.fromString(r.getString(1)), UUID.fromString(r.getString(2)), r.getLong(3), r.getInt(4) != 0)));
         if (preload) {
             store.loadAllActive(s, storageCfg.hotCacheSize()).forEach((id, data) -> {
-                data.view();
-                hot.put(id, CompletableFuture.completedFuture(data));
-                IslandGridDirectory.Entry entry = directory.entry(id);
-                if (entry != null) entry.hot = data;
+                directory.attach(java.util.Objects.requireNonNull(directory.get(id)), data);
+                hot.put(id, data);
             });
         }
     }
@@ -73,64 +66,42 @@ final class IslandRepository {
     }
 
     CompletableFuture<IslandData> load(UUID id) {
-        IslandGridDirectory.Entry entry = directory.entry(id);
-        if (entry == null) return CompletableFuture.failedFuture(new SkyProblem("errors.unavailable"));
-        CompletableFuture<IslandData> cached = completedActive(id, entry);
-        if (cached != null) return cached;
-        return hot.get(id, this::fetchActive);
-    }
-
-    private @Nullable CompletableFuture<IslandData> completedActive(UUID id, IslandGridDirectory.Entry entry) {
-        CompletableFuture<IslandData> existing = hot.getIfPresent(id);
-        if (existing == null) return null;
-        if (existing.isCompletedExceptionally()) {
-            hot.asMap().remove(id, existing);
-            return null;
+        var entry = directory.entry(id);
+        if (entry == null || entry.phase == IslandGridDirectory.Phase.MUTATING) {
+            return CompletableFuture.failedFuture(new SkyProblem("errors.unavailable"));
         }
-        if (!existing.isDone()) return null;
-        IslandData d = existing.getNow(null);
-        if (d == null || d.status != IslandStatus.ACTIVE) return null;
-        entry.hot = d;
-        return existing;
+        if (entry.hot != null && hot.getIfPresent(id) == entry.hot) {
+            return CompletableFuture.completedFuture(entry.hot);
+        }
+        return loads.async(entry.island, () -> fetchActive(entry.island));
     }
 
-    private CompletableFuture<IslandData> fetchActive(UUID key) {
-        CompletableFuture<IslandData> fetch = store.t.db.readAsync(s -> {
-            IslandData d = required(s, key);
-            if (d.status != IslandStatus.ACTIVE || directory.entry(key) == null) {
-                throw new SkyProblem("errors.unavailable");
-            }
-            d.view();
-            return d;
+    private IslandData fetchActive(Island expected) {
+        var current = directory.entry(expected.id());
+        if (current == null || current.island != expected) throw new SkyProblem("errors.stale");
+        if (current.hot != null) return current.hot;
+        IslandData loaded = store.t.db.readSnapshot(s -> required(s, expected.id()));
+        if (loaded.status != IslandStatus.ACTIVE) throw new SkyProblem("errors.unavailable");
+        hot.asMap().compute(expected.id(), (id, prior) -> {
+            directory.attach(expected, loaded);
+            return loaded;
         });
-        fetch.whenComplete((data, ex) -> {
-            IslandGridDirectory.Entry cur = directory.entry(key);
-            boolean valid = ex == null && data != null && data.status == IslandStatus.ACTIVE && cur != null;
-            if (!valid) {
-                hot.asMap().remove(key, fetch);
-                if (cur != null && ex != null) cur.hot = null;
-            } else {
-                cur.hot = data;
-            }
-        });
-        return fetch;
+        return loaded;
+    }
+
+    @Nullable IslandData active(UUID id) {
+        var entry = directory.entry(id);
+        return entry == null || entry.frozen() ? null : cached(entry);
     }
 
     @Nullable IslandData cached(UUID id) {
-        IslandGridDirectory.Entry entry = directory.entry(id);
-        if (entry == null) return null;
-        if (entry.hot instanceof IslandData fast && fast.status == IslandStatus.ACTIVE) return fast;
-        var future = hot.getIfPresent(id);
-        if (future == null || future.isCompletedExceptionally()) {
-            if (future != null) hot.asMap().remove(id, future);
-            load(id);
-            return null;
-        }
-        IslandData data = future.getNow(null);
-        if (data != null && data.status == IslandStatus.ACTIVE) {
-            entry.hot = data;
-            return data;
-        }
+        var entry = directory.entry(id);
+        return entry == null ? null : cached(entry);
+    }
+
+    @Nullable IslandData cached(IslandGridDirectory.Entry entry) {
+        if (entry.hot != null) return entry.hot;
+        if (!entry.frozen()) loads.preload(entry.island, () -> fetchActive(entry.island), sky::log);
         return null;
     }
 
@@ -171,18 +142,10 @@ final class IslandRepository {
     }
 
     void publish(IslandData old, IslandData next) {
-        Island view = next.view();
         boolean active = next.status == IslandStatus.ACTIVE;
-        IslandGridDirectory.Presence presence = active ? IslandGridDirectory.Presence.ACTIVE
-                : next.status == IslandStatus.MUTATING ? IslandGridDirectory.Presence.FROZEN
-                : IslandGridDirectory.Presence.REMOVED;
-        if (active) hot.put(next.id, CompletableFuture.completedFuture(next));
+        directory.update(next, old.members.keySet());
+        if (active) hot.put(next.id, next);
         else hot.invalidate(next.id);
-        directory.update(view, old.members.keySet(), next.members.keySet(), next.bans, next.worldLocks(), presence);
-        if (active) {
-            IslandGridDirectory.Entry entry = directory.entry(next.id);
-            if (entry != null) entry.hot = next;
-        }
         if (old.status != next.status || !old.coops.equals(next.coops)) {
             old.coops.keySet().forEach(id -> {
                 if (!next.coops.containsKey(id) || !active) expires.remove(next.id, id);

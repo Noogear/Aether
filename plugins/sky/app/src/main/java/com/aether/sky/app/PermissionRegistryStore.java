@@ -90,7 +90,7 @@ final class PermissionRegistryStore {
                     || domain == FlagDomain.ISLAND && domains.get(parent) != FlagDomain.ISLAND)) {
                 throw new IllegalArgumentException("Invalid permission parent: " + key + " -> " + parent);
             }
-            nextFlags.put(key, new Flag(ids.getInt(key),
+            nextFlags.put(key, new Flag(key, ids.getInt(key),
                     parent.isEmpty() ? NO_PARENT : ids.getInt(parent), parent,
                     "environment".equals(parent), memberFlags.contains(key), domain));
         }

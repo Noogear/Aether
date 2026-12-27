@@ -20,7 +20,6 @@ import net.kyori.adventure.title.Title;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
-import org.bukkit.util.NumberConversions;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -28,6 +27,7 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.util.NumberConversions;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
@@ -150,13 +150,14 @@ final class SkyPresence implements Listener {
         UUID id = snapshot.playerId();
         if (rescuing.busy(id)) return;
         UUID old = sky.repo.directory.position(id);
-        if (!sky.managed(snapshot.worldId())) {
+        var world = sky.skyWorlds.find(snapshot.worldId());
+        if (world == null) {
             if (old != null) refreshPlayer(id);
             return;
         }
-        Island current = sky.at(snapshot.worldId(), NumberConversions.floor(snapshot.x()), NumberConversions.floor(snapshot.z()));
-        boolean outOrVoid = (current == null && old != null) || sky.belowVoid(snapshot.worldId(), snapshot.y());
-        if (outOrVoid || (current != null && !current.id().equals(old))) refreshPlayer(id);
+        var entry = sky.repo.directory.atEntry(NumberConversions.floor(snapshot.x()), NumberConversions.floor(snapshot.z()));
+        UUID current = entry == null ? null : entry.id;
+        if (snapshot.y() < world.voidY() || !java.util.Objects.equals(current, old)) refreshPlayer(id);
     }
 
     void refreshPlayer(UUID id) { scheduleRefresh(id, false); }
@@ -188,28 +189,28 @@ final class SkyPresence implements Listener {
     void update(Player player) {
         if (!sky.ready()) return;
         UUID id = player.getUniqueId();
-        World world = player.getWorld();
+        var world = sky.skyWorlds.find(player.getWorld());
         UUID old = sky.repo.directory.position(id);
-        if (!sky.skyWorlds.managed(world)) {
+        if (world == null) {
             sky.repo.directory.track(id, null);
             leave(player);
             return;
         }
         var entry = sky.repo.directory.atEntry(NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()));
-        if (sky.belowVoid(world.getUID(), player.getY()) || entry == null) {
+        if (player.getY() < world.voidY() || entry == null) {
             if (!player.hasPermission("aethersky.bypass")) rescue(player, old);
             return;
         }
-        if (entry.frozen) {
+        if (entry.frozen()) {
             if (!entry.id.equals(old)) evict(player, entry.id, false).exceptionally(sky::log);
             return;
         }
-        IslandData data = (IslandData) entry.hot;
+        IslandData data = entry.hot;
         if (data == null) {
             loadPosition(player, entry.id);
             return;
         }
-        enter(player, data, old);
+        enter(player, data, old, world.key());
     }
 
     private void loadPosition(Player player, UUID island) {
@@ -222,17 +223,16 @@ final class SkyPresence implements Listener {
         });
     }
 
-    private void enter(Player player, IslandData data, @Nullable UUID old) {
+    private void enter(Player player, IslandData data, @Nullable UUID old, String worldKey) {
         UUID id = player.getUniqueId();
         Island at = data.view();
-        String worldKey = sky.skyWorlds.canonicalKey(player.getWorld());
-        if (worldKey == null) return;
         if (!sky.enter(data, worldKey, id) && !player.hasPermission("aethersky.bypass")) {
             evict(player, at.id(), false).exceptionally(sky::log);
             return;
         }
         sky.repo.directory.track(id, at.id());
-        apply(player, data);
+        var st = state(player);
+        if (st != null) st.apply(sky, borders, hud, player, data, worldKey);
         if (!at.id().equals(old) && sky.config.welcome()) {
             player.showTitle(Title.title(Component.text(at.name()), Component.text(data.meta.getOrDefault("welcome", ""))));
         }
@@ -246,14 +246,8 @@ final class SkyPresence implements Listener {
         return st;
     }
 
-    private void apply(Player player, IslandData d) {
-        SkyPresenceState st = state(player);
-        if (st != null) st.apply(sky, borders, hud, player, d, canFly(player, d));
-    }
-
-    boolean canFly(Player player, IslandData data) {
-        String worldKey = sky.skyWorlds.canonicalKey(player.getWorld());
-        if (worldKey == null || !sky.flags.allowed(data, worldKey, player.getUniqueId(), "fly")) return false;
+    boolean canFly(Player player, IslandData data, String worldKey) {
+        if (!sky.flags.allowed(data, worldKey, player.getUniqueId(), "fly")) return false;
         boolean permitted = permissions.hasPermission(player, "aethersky.fly");
         return permitted && sky.cap(data.view(), "island_fly", 1) > 0;
     }
@@ -278,7 +272,7 @@ final class SkyPresence implements Listener {
         if (rescuing.busy(id)) return;
         rescuing.run(id, () -> {
             Island island = previous == null ? sky.member(id) : sky.island(previous);
-            if (island == null || sky.lifecycle.frozen.contains(island.id())) return sky.skyWorlds.spawn(player);
+            if (island == null || !sky.repo.directory.active(island.id())) return sky.skyWorlds.spawn(player);
             return sky.spend(id, null, sky.config.costs().rescueMinor(), "rescue", () ->
                     sky.repo.load(island.id()).thenCompose(data -> sky.lifecycle.home(player, data, "", false))
                             .thenApply(SkyPresence::requireReturned))
@@ -343,19 +337,20 @@ final class SkyPresence implements Listener {
     @EventHandler(ignoreCancelled = true)
     public void portal(PlayerPortalEvent e) {
         if (!sky.ready()) return;
-        World fromWorld = e.getFrom().getWorld();
-        if (fromWorld == null || !sky.skyWorlds.managed(fromWorld)) return;
+        var from = e.getFrom();
+        var world = sky.skyWorlds.find(from.getWorld());
+        if (world == null) return;
         e.setCancelled(true);
         Player player = e.getPlayer();
         if (!cooldowns.tryAcquire(player.getUniqueId(), "sky.portal", Duration.ofSeconds(2))) return;
         if (portaling.busy(player.getUniqueId())) return;
-        Island island = sky.repo.directory.at(e.getFrom().getBlockX(), e.getFrom().getBlockZ());
-        var dim = sky.skyWorlds.dimension(fromWorld);
-        if (island == null || dim == null) return;
+        var entry = sky.gate.active(from.getBlockX(), from.getBlockZ());
+        if (entry == null) return;
+        var dim = world.dim();
         World.Environment destination = dim.environment() == World.Environment.NORMAL
                 ? (e.getCause() == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL ? World.Environment.NETHER : World.Environment.THE_END)
                 : World.Environment.NORMAL;
-        portaling.run(player.getUniqueId(), () -> sky.lifecycle.dimension(player, island, destination))
+        portaling.run(player.getUniqueId(), () -> sky.lifecycle.dimension(player, entry.island, destination))
                 .whenComplete((ok, failure) -> {
                     if (failure != null) sky.commands.failure(player, failure);
                     else if (Boolean.TRUE.equals(ok)) player.sendMessage(sky.commands.link(player, sky.message("back"), "go", ""));
@@ -373,11 +368,11 @@ final class SkyPresence implements Listener {
             if (!e.getPlayer().hasPermission("aethersky.bypass")) e.setCancelled(true);
             return;
         }
-        if (entry.frozen) {
+        if (entry.frozen()) {
             e.setCancelled(true);
             return;
         }
-        IslandData data = (IslandData) entry.hot;
+        IslandData data = entry.hot;
         if (data == null) {
             e.setCancelled(true);
             Location target = e.getTo().clone();
@@ -400,18 +395,18 @@ final class SkyPresence implements Listener {
     @EventHandler
     public void respawn(PlayerRespawnEvent event) {
         Player p = event.getPlayer();
-        if (!sky.ready() || !sky.managed(p.getWorld().getUID())) return;
+        if (!sky.ready() || !sky.skyWorlds.managed(p.getWorld())) return;
         if (event.isBedSpawn() || event.isAnchorSpawn()) {
             Location bed = event.getRespawnLocation();
-            Island bedIsland = sky.at(bed);
-            if (bedIsland != null && !sky.lifecycle.frozen.contains(bedIsland.id())
-                    && canRespawnAt(p, bedIsland, bed.getWorld())) {
-                return;
+            var worldKey = sky.skyWorlds.canonicalKey(bed.getWorld());
+            if (worldKey != null) {
+                var entry = sky.gate.active(bed.getBlockX(), bed.getBlockZ());
+                if (entry != null && canRespawnAt(p, entry, worldKey)) return;
             }
         }
         Island island = sky.member(p.getUniqueId());
-        IslandData data = island == null ? null : sky.repo.cached(island.id());
-        if (data != null && !sky.lifecycle.frozen.contains(data.id)) {
+        IslandData data = island == null ? null : sky.repo.active(island.id());
+        if (data != null) {
             String primary = data.meta.getOrDefault("primary", "main");
             IslandSpot spot = data.homes.get(primary);
             if (spot != null) {
@@ -422,12 +417,14 @@ final class SkyPresence implements Listener {
         event.setRespawnLocation(sky.spawn);
     }
 
-    private boolean canRespawnAt(Player player, Island island, @Nullable World world) {
+    private boolean canRespawnAt(Player player, IslandGridDirectory.Entry entry, String worldKey) {
         if (player.hasPermission("aethersky.bypass")) return true;
-        String worldKey = sky.skyWorlds.canonicalKey(world);
-        if (worldKey == null || sky.banned(island.id(), player.getUniqueId())) return false;
-        IslandData data = sky.repo.cached(island.id());
-        if (data != null) return sky.enter(data, worldKey, player.getUniqueId());
-        return island.sameIsland(sky.member(player.getUniqueId())) || !sky.locked(island.id(), worldKey);
+        UUID id = player.getUniqueId();
+        var data = sky.repo.cached(entry);
+        if (data != null) return sky.enter(data, worldKey, id);
+        var directory = sky.repo.directory;
+        if (directory.banned(entry.id, id)) return false;
+        return entry.island.sameIsland(sky.member(id))
+                || !directory.locked(entry.id, worldKey, sky.flags.worldPolicy(worldKey).defaultLocked());
     }
 }

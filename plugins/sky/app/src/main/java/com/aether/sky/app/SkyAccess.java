@@ -45,7 +45,7 @@ final class SkyAccess {
     }
 
     private IslandData checkMember(IslandData data, UUID id, String permission, @Nullable String worldKey) {
-        if (!sky.ready() || sky.lifecycle.frozen.contains(data.id)) throw new SkyProblem("errors.stale");
+        if (!sky.ready() || !sky.repo.directory.active(data.id)) throw new SkyProblem("errors.stale");
         if (!data.members.containsKey(id)) throw new SkyProblem("errors.membership");
         if (permission.isEmpty()) return data;
         if (worldKey == null && sky.flags.isWorldScoped(permission)) throw new SkyProblem("errors.world");
@@ -60,8 +60,8 @@ final class SkyAccess {
     }
 
     boolean allowed(UUID id, UUID player, String permission) {
-        var data = sky.ready() ? sky.repo.cached(id) : null;
-        return data != null && !sky.lifecycle.frozen.contains(id) && sky.flags.allowedIsland(data, player, permission);
+        var data = sky.ready() ? sky.repo.active(id) : null;
+        return data != null && sky.flags.allowedIsland(data, player, permission);
     }
 
     boolean allowed(UUID id, World world, UUID player, String permission) {
@@ -74,13 +74,13 @@ final class SkyAccess {
 
     private boolean allowedCanonical(UUID id, @Nullable String wk, UUID player, String permission) {
         if (wk == null) return false;
-        var data = sky.ready() ? sky.repo.cached(id) : null;
-        return data != null && !sky.lifecycle.frozen.contains(id) && sky.flags.allowed(data, wk, player, permission);
+        var data = sky.ready() ? sky.repo.active(id) : null;
+        return data != null && sky.flags.allowed(data, wk, player, permission);
     }
 
     CompletableFuture<Boolean> allowedAsync(UUID id, UUID player, String permission) {
         return withRepo(r -> r.load(id).thenApply(data ->
-                !sky.lifecycle.frozen.contains(id) && sky.flags.allowedIsland(data, player, permission)));
+                sky.repo.directory.active(id) && sky.flags.allowedIsland(data, player, permission)));
     }
 
     <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task) {

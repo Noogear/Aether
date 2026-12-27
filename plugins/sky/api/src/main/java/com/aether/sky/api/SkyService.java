@@ -54,9 +54,9 @@ public interface SkyService {
     @Nullable Island member(UUID player);
     @Nullable Island at(UUID world, int blockX, int blockZ);
     CompletableFuture<Island> load(UUID island);
-    /** Hot-cache lookup returning an empty set if the island is currently evicted. */
+    /** Immutable membership directory snapshot, including islands whose detailed data is evicted. */
     Set<UUID> members(UUID island);
-    /** Cold-cache safe member lookup loading the island when evicted. */
+    /** Loads active island data and returns its members, failing for unavailable islands. */
     CompletableFuture<Set<UUID>> membersAsync(UUID island);
     /** Immutable snapshot pairing a player's effective role key with its numeric ladder priority. */
     @ThreadSafe
