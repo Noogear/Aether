@@ -76,18 +76,17 @@ public final class ParticleBudget implements AutoCloseable {
             if (globalPacketsPerTick < 1) {
                 throw new IllegalArgumentException("globalPacketsPerTick must be >= 1: " + globalPacketsPerTick);
             }
+            if (enabled && (globalPacketsPerTick > MAX_SPENT || viewerPacketsPerTick > MAX_SPENT)) {
+                throw new IllegalArgumentException("Enabled packet caps must fit the 24-bit bucket counter");
+            }
             if (viewerPacketsPerTick < 1) {
                 throw new IllegalArgumentException("viewerPacketsPerTick must be >= 1: " + viewerPacketsPerTick);
             }
         }
     }
 
-    private static final class ViewerQuota {
-        final AtomicLong state = new AtomicLong(INITIAL_STATE);
-    }
-
     private final SessionRegistry sessions;
-    private final SessionKey<ViewerQuota> quotaKey;
+    private final SessionKey<AtomicLong> quotaKey;
     private final LongSupplier bucketClock;
     private final ParticleAccess particleAccess = ParticleBudget::buildPacketForSpec;
     private final AtomicLong globalState = new AtomicLong(INITIAL_STATE);
@@ -110,7 +109,7 @@ public final class ParticleBudget implements AutoCloseable {
         this.bucketClock = Objects.requireNonNull(bucketClock, "bucketClock");
         this.quotaKey = sessions.keys().register(
                 "aether:particle_quota",
-                _ -> new ViewerQuota(),
+                _ -> new AtomicLong(INITIAL_STATE),
                 null,
                 false
         );
@@ -233,7 +232,7 @@ public final class ParticleBudget implements AutoCloseable {
             consumeUnbounded(globalState, bucket, requestedPackets);
             return requestedPackets;
         }
-        int scaled = Math.max(minPackets, (int) Math.round(requestedPackets * active.pointScale()));
+        int scaled = Math.max(minPackets, scaledCap(requestedPackets, active.pointScale()));
         int cap = scaledCap(cfg.globalPacketsPerTick(), active.budgetScale());
         return consumeUpTo(globalState, bucket, scaled, minPackets, cap);
     }
@@ -274,9 +273,9 @@ public final class ParticleBudget implements AutoCloseable {
         if (priority.ordinal() < active.minPriorityOrdinal()) return false;
         AetherSession session = sessions.findOrAttachSynthetic(viewerId);
         if (session == null) return true;
-        ViewerQuota quota = session.getOrCreate(quotaKey);
+        AtomicLong quota = session.getOrCreate(quotaKey);
         int cap = scaledCap(cfg.viewerPacketsPerTick(), active.budgetScale());
-        return consumeExact(quota.state, bucket, packetCost, cap);
+        return consumeUpTo(quota, bucket, packetCost, packetCost, cap) != 0;
     }
 
     @Override
@@ -325,24 +324,12 @@ public final class ParticleBudget implements AutoCloseable {
             int remaining = cap - spent;
             if (remaining < minPackets) return 0;
             int grant = Math.min(desired, remaining);
-            int next = Math.min(MAX_SPENT, spent + grant);
+            int next = spent + grant;
             if (stateRef.compareAndSet(cur, pack(bucket, next))) return grant;
         }
     }
 
-    private static boolean consumeExact(AtomicLong stateRef, long bucket, int cost, int cap) {
-        while (true) {
-            long cur = stateRef.get();
-            long curBucket = cur >> SPENT_BITS;
-            if (bucket < curBucket) return false;
-            int spent = (bucket == curBucket) ? (int) (cur & SPENT_MASK) : 0;
-            int next = spent + cost;
-            if (next > cap) return false;
-            if (stateRef.compareAndSet(cur, pack(bucket, Math.min(MAX_SPENT, next)))) return true;
-        }
-    }
-
     private static int scaledCap(int baseCap, double scale) {
-        return Math.max(1, (int) Math.round(baseCap * scale));
+        return scale == 1.0D ? baseCap : Math.max(1, (int) Math.round(baseCap * scale));
     }
 }

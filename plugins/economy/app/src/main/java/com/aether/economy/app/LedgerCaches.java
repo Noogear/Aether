@@ -169,9 +169,13 @@ final class LedgerCaches implements EconomyReportService {
         if (pageSize < 1 || pageSize > 50) throw new IllegalArgumentException("pageSize must be in [1, 50]: " + pageSize);
     }
 
-    @Override public CompletableFuture<List<LedgerRecord>> accountHistory(AccountId account, int page, int pageSize) {
+    @Override public CompletableFuture<List<LedgerRecord>> accountHistory(AccountId account, HistoryFilter filter, int page, int pageSize) {
         validatePageArgs(page, pageSize);
-        return persistence.queryHistory(account, page, pageSize);
+        return persistence.queryHistory(account, filter, page, pageSize);
+    }
+
+    @Override public CompletableFuture<List<IslandBalance>> islandBalances(CurrencyId currency) {
+        return persistence.queryIslandBalances(currency);
     }
 
     @Override public CompletableFuture<List<BalanceRow>> leaderboard(CurrencyId currency, int page, int pageSize) {
@@ -179,6 +183,10 @@ final class LedgerCaches implements EconomyReportService {
         BoardKey key = new BoardKey(currency, page, pageSize);
         return leaderboards.get(key, (ignored, executor) ->
                 persistence.queryLeaderboard(currency, page, pageSize)).copy();
+    }
+
+    @Override public CompletableFuture<Long> netSince(AccountId account, CurrencyId currency, long since) {
+        return persistence.queryNetSince(account, currency, since);
     }
 
     @Override public CompletableFuture<Long> totalSupply(CurrencyId currency) {

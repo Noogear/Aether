@@ -177,7 +177,7 @@ public final class PermissionScope {
         if (member != null) {
             var existing = d.members().get(member);
             if (existing == null) throw new SkyProblem("errors.member");
-            d.members().put(member, new IslandData.Member(existing.template(), flags.filterDomain(iLocal, FlagDomain.ISLAND)));
+            d.members().put(member, new IslandData.Member(existing.template(), flags.filterDomain(iLocal, FlagDomain.ISLAND), existing.joinedAt()));
             TriStateBitSet worldOnly = flags.filterDomain(wLocal, FlagDomain.WORLD);
             if (worldOnly.equals(EMPTY)) wa.members().remove(member);
             else wa.members().put(member, worldOnly);

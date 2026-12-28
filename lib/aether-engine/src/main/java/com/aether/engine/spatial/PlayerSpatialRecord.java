@@ -171,9 +171,13 @@ final class PlayerSpatialRecord {
         long base = poseVersion.getPlain();
         poseVersion.setOpaque(base + 1L);
         VarHandle.storeStoreFence();
-        if (worldId != nextWorldId) worldId = nextWorldId;
-        this.x = nextX;
         double previousY = y;
+        UUID previousWorld = worldId;
+        if (previousWorld != nextWorldId) {
+            if (!previousWorld.equals(nextWorldId)) previousY = Double.NaN;
+            worldId = nextWorldId;
+        }
+        this.x = nextX;
         this.y = nextY;
         this.z = nextZ;
         this.yaw = nextYaw;
@@ -235,7 +239,11 @@ final class PlayerSpatialRecord {
                 return true;
             }
         }
-        PlayerSpatialSnapshot fallback = this.cachedSnapshot;
+        return readCachedPose(out);
+    }
+
+    private boolean readCachedPose(PlayerPose out) {
+        PlayerSpatialSnapshot fallback = cachedSnapshot;
         if (disconnected || fallback == null || !worldId.equals(fallback.worldId())) return false;
         out.assign(fallback.playerId(), fallback.worldId(), fallback.x(), fallback.y(), fallback.z(),
                 fallback.yaw(), fallback.pitch(), fallback.onGround(), fallback.inputFlags(), fallback.jumpSeq(), fallback.poseSeq(), eyeHeight);

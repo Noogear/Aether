@@ -1,4 +1,8 @@
 # AetherSky-Biomes configuration (supports /asky reload via ConfigHandle)
+# Island-wide cooldown. Blank sound or particle disables that effect.
+cooldown-seconds: 60
+change-sound: minecraft:block.amethyst_block.chime
+change-particle: HAPPY_VILLAGER
 cost-per-chunk: 100
 
 # Biomes blocked in all dimensions regardless of registry presence.

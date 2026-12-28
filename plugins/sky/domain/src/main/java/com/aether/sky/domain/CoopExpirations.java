@@ -15,7 +15,7 @@ import java.util.UUID;
 @ThreadSafe
 public final class CoopExpirations {
     /** A single time-limited collaboration on one island. */
-    public record Grant(UUID island, UUID player, long expiresAt, boolean untilLogout) {
+    public record Grant(UUID island, UUID player, long expiresAt, boolean untilLogout, long grantedAt) {
         public Grant {
             Objects.requireNonNull(island, "island");
             Objects.requireNonNull(player, "player");
@@ -47,8 +47,10 @@ public final class CoopExpirations {
         Entry entry = new Entry(grant, ++nextGeneration);
         if (existing == null) activeCount++;
         grants.put(grant.island(), entry);
-        times.add(entry);
-        reminders.add(entry);
+        if (grant.expiresAt() != Long.MAX_VALUE) {
+            times.add(entry);
+            reminders.add(entry);
+        }
         maybeCompact();
     }
 
@@ -106,6 +108,7 @@ public final class CoopExpirations {
         reminders.clear();
         for (Map<UUID, Entry> grants : byPlayer.values()) {
             for (Entry entry : grants.values()) {
+                if (entry.grant.expiresAt() == Long.MAX_VALUE) continue;
                 times.add(entry);
                 if (!entry.reminded) reminders.add(entry);
             }

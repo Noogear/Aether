@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -29,11 +30,17 @@ final class PermissionServiceTest {
         UUID id = UUID.randomUUID();
         var slow = new CompletableFuture<UserMeta>();
         var calls = new AtomicInteger();
+        var grants = new AtomicInteger();
+        var queued = new CompletableFuture<Boolean>();
         PermissionService.Backend backend = new PermissionService.Backend() {
             @Override public boolean isLuckPerms() { return true; }
             @Override public boolean hasPermission(Player p, String key) { return false; }
             @Override public CompletableFuture<Boolean> hasPermissionAsync(UUID uid, String key) {
-                return CompletableFuture.completedFuture(false);
+                return switch (grants.incrementAndGet()) {
+                    case 1 -> queued;
+                    case 2 -> CompletableFuture.failedFuture(new IllegalStateException("temporary"));
+                    default -> CompletableFuture.completedFuture(false);
+                };
             }
             @Override public UserMeta userMeta(Player p) { return UserMeta.EMPTY; }
             @Override public CompletableFuture<UserMeta> userMetaAsync(UUID uid) {
@@ -43,6 +50,19 @@ final class PermissionServiceTest {
             @Override public void close() {}
         };
         try (var service = new PermissionService(backend, (p, r) -> r.run(), Duration.ofMinutes(5))) {
+            var initial = service.entitlementAsync(id, "fixed.vip");
+            service.entitlementAsync(id, "fixed.vip").cancel(false);
+            assertEquals(1, grants.get());
+            service.invalidate(id);
+            assertTrue(service.entitlementAsync(id, "fixed.vip").isCompletedExceptionally());
+            assertFalse(service.entitlementAsync(id, "fixed.vip").join());
+            queued.complete(true);
+            assertTrue(initial.join());
+            assertFalse(service.entitlementAsync(id, "fixed.vip").join());
+            assertEquals(3, grants.get());
+            service.invalidateAll();
+            assertFalse(service.entitlementAsync(id, "fixed.vip").join());
+            assertEquals(4, grants.get());
             var old = service.userMetaAsync(id);
             service.userMetaAsync(id).cancel(false);
             assertEquals(1, calls.get());

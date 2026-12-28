@@ -18,9 +18,22 @@ import java.util.UUID;
 /** Editable island revision. A detached copy becomes visible only after its transaction commits. */
 public final class IslandData {
     /** Membership template and personal permission overrides. */
-    public record Member(String template, TriStateBitSet bits) {}
+    public record Member(String template, TriStateBitSet bits, long joinedAt) {
+        public Member(String template, TriStateBitSet bits) {
+            this(template, bits, System.currentTimeMillis());
+        }
+    }
     /** Temporary co-op grant and its expiry conditions. */
-    public record Coop(long expires, boolean logout, String template) {}
+    public record Coop(long expires, boolean logout, String template, @Nullable UUID grantedBy,
+                       long grantedAt, boolean revokeOwnerOffline, boolean revokeTeamOffline) {
+        public Coop revise(long expiry, String role) {
+            return new Coop(expiry, logout, role, grantedBy, grantedAt, revokeOwnerOffline, revokeTeamOffline);
+        }
+
+        public boolean revoke(boolean ownerOffline, boolean teamOffline) {
+            return revokeOwnerOffline && ownerOffline || revokeTeamOffline && teamOffline;
+        }
+    }
     /** Per-world spatial permissions, visitor lock/preset, environment rules and personal overrides. */
     public static final class WorldAccess {
         private String preset;
@@ -82,6 +95,8 @@ public final class IslandData {
     private UUID owner;
     private String name;
     private String blueprint;
+    private String description = "";
+    private long lastActiveAt;
     private long version;
     private volatile @Nullable Island cachedView;
 
@@ -89,13 +104,14 @@ public final class IslandData {
         cachedView = island;
         id = island.id();
         owner = island.owner();
-        name = island.name();
+        name = island.rawName();
         area = island.area();
         blueprint = island.blueprint();
         version = island.version();
         this.status = status;
         this.slot = slot;
         this.mode = mode;
+        this.lastActiveAt = created;
         this.created = created;
     }
 
@@ -125,6 +141,10 @@ public final class IslandData {
     public String blueprint() { return blueprint; }
     public long version() { return version; }
 
+    public long lastActiveAt() { return lastActiveAt; }
+    public void lastActiveAt(long time) { lastActiveAt = time; }
+    public String description() { return description; }
+    public void describe(String text) { description = Objects.requireNonNull(text); }
     public void rename(String name) { this.name = name; }
     public void resize(Island.Area area) { this.area = area; }
     public void setBlueprint(String blueprint) { this.blueprint = blueprint; }
@@ -132,6 +152,8 @@ public final class IslandData {
 
     public IslandData copy() {
         IslandData next = new IslandData(view(), status, slot, mode, created);
+        next.description = description;
+        next.lastActiveAt = lastActiveAt;
         next.templates = templates;
         next.members.putAll(members);
         next.coops.putAll(coops);
@@ -142,10 +164,31 @@ public final class IslandData {
         return next;
     }
 
+    public static final String VISIT_HOME = "@visit";
+
+    public String defaultHome(boolean member) {
+        if (!member && homes.containsKey(VISIT_HOME)) return VISIT_HOME;
+        return meta.getOrDefault("primary", "main");
+    }
+
+    public boolean addsMemberHome(String name) {
+        return !VISIT_HOME.equals(name) && !homes.containsKey(name);
+    }
+
+    public int homeCount() {
+        return homes.size() - (homes.containsKey(VISIT_HOME) ? 1 : 0);
+    }
+
+    public void resetHomes(IslandSpot main) {
+        homes.clear();
+        meta.remove("primary");
+        homes.put("main", main);
+    }
+
     public Island view() {
         Island cached = cachedView;
         if (cached != null && cached.version() == version
-                && cached.owner().equals(owner) && cached.name().equals(name)
+                && cached.owner().equals(owner) && cached.rawName().equals(name)
                 && cached.area().equals(area) && cached.blueprint().equals(blueprint)) {
             return cached;
         }
@@ -192,8 +235,8 @@ public final class IslandData {
 
     public void deleteTemplate(String template) {
         templates = templates.without(template);
-        members.replaceAll((id, m) -> m.template().equals(template) ? new Member("member", m.bits()) : m);
-        coops.replaceAll((id, c) -> c.template().equals(template) ? new Coop(c.expires(), c.logout(), "coop") : c);
+        members.replaceAll((id, m) -> m.template().equals(template) ? new Member("member", m.bits(), m.joinedAt()) : m);
+        coops.replaceAll((id, c) -> c.template().equals(template) ? c.revise(c.expires(), "coop") : c);
     }
 
     void removeMemberOverrides(UUID player) {
@@ -205,10 +248,11 @@ public final class IslandData {
         return members.remove(player) != null;
     }
 
-    public void transferOwner(UUID previous, UUID next) {
+    public void transferOwner(UUID previous, UUID next, String adminRole) {
+        requireTemplate(adminRole);
         owner = next;
-        members.put(next, new Member("owner", TriStateBitSet.EMPTY));
-        members.put(previous, new Member("member", TriStateBitSet.EMPTY));
+        members.put(next, new Member("owner", TriStateBitSet.EMPTY, members.get(next).joinedAt()));
+        members.put(previous, new Member(adminRole, TriStateBitSet.EMPTY, members.get(previous).joinedAt()));
         removeMemberOverrides(next);
         removeMemberOverrides(previous);
     }

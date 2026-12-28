@@ -17,6 +17,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
@@ -131,6 +132,35 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
         }
         jobs.reversed().forEach(FutureTask::run);
         return results;
+    }
+
+    /** Starts the next operation even after failure and reports the first failure after both complete. */
+    public static CompletableFuture<Void> continueAfter(CompletableFuture<Void> prior, Supplier<CompletableFuture<Void>> next) {
+        var step = prior.handle((ignored, error) -> next.get()).thenCompose(Function.identity());
+        return CompletableFuture.allOf(prior, step);
+    }
+
+    /**
+     * Runs independent asynchronous I/O in bounded waves. A failed operation does not skip later work.
+     * Unlike cooperativeBatch, the operation already schedules its own I/O. Keep the input stable until completion.
+     */
+    public static <T> CompletableFuture<Void> forEachAsync(List<T> items, int width, Function<T, CompletableFuture<Void>> action) {
+        if (width < 1) throw new IllegalArgumentException("Batch width must be positive");
+        var tail = CompletableFuture.<Void>completedFuture(null);
+        for (int from = 0; from < items.size();) {
+            int start = from;
+            int end = from + Math.min(width, items.size() - from);
+            tail = continueAfter(tail, () -> {
+                if (width == 1) return action.apply(items.get(start));
+                var wave = new CompletableFuture<?>[end - start];
+                for (int i = start; i < end; i++) {
+                    wave[i - start] = CompletableFuture.completedFuture(items.get(i)).thenCompose(action);
+                }
+                return CompletableFuture.allOf(wave);
+            });
+            from = end;
+        }
+        return tail;
     }
 
     public String name() { return name; }

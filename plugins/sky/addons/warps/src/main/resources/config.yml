@@ -1,5 +1,43 @@
-# AetherSky-Warps configuration (supports /asky reload via ConfigHandle)
-tax-ppm: 50000
-promotion-minor: 1000
-promotion-minutes: 1440
-promoted-slots: 3
+# Amounts are in minor units of the island currency.
+visit-cooldown-minutes: 30
+global-shortcut:
+  # Command labels and registration require a restart.
+  enabled: true
+  primary: pwarp
+  aliases: [pw]
+signs:
+  enabled: true
+  header-trigger: "[SkyWarp]"
+directory:
+  allow-public-warps: true
+  inactive-hide-days: 0
+  hide-locked-from-public: true
+  show-restricted-in-public: true
+  favorite-weight: 5
+  online-owner-bonus: 10
+  description-max-length: 100
+  icon-blacklist: [BARRIER, COMMAND_BLOCK, CHAIN_COMMAND_BLOCK, REPEATING_COMMAND_BLOCK, STRUCTURE_BLOCK, DEBUG_STICK]
+  categories:
+    shop: {icon: EMERALD}
+    farm: {icon: WHEAT}
+    build: {icon: BRICKS}
+    social: {icon: CAMPFIRE}
+costs:
+  create-warp-cost: 0
+  rename-warp-cost: 0
+  move-warp-cost: 0
+  set-icon-warp-cost: 0
+  set-desc-warp-cost: 0
+visit-fee:
+  enabled: true
+  max-cost: 9223372036854775807
+  deposit-to-island-bank: true
+  tax-ppm: 50000
+sponsor:
+  slots: 3
+  max-total-hours-per-warp: 168
+  deduplicate-sponsored: true
+  tiers:
+    - {id: hour, hours: 1, cost: 50}
+    - {id: day, hours: 24, cost: 1000}
+    - {id: week, hours: 168, cost: 6000}

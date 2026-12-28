@@ -7,6 +7,7 @@ import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherServiceHub;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.SafeMiniMessage;
 import com.aether.engine.text.TextParams;
 import com.aether.engine.ui.menu.MenuExtensionRegistry;
 import com.aether.engine.ui.menu.MenuRefreshBus;
@@ -50,7 +51,7 @@ final class IslandMenus implements SkyViews {
     static final Key HUB = Key.key("aethersky:hub");
     private static final Key GROWTH = Key.key("sky_growth:growth");
     private static final Set<String> NO_PROFILE_VIEWS = Set.of(
-            "confirm", "create-template", "template-edit", "filter", "addhome", "gallery", "invite", "permission-editor");
+            "confirm", "confirm-danger", "create-template", "template-edit", "filter", "addhome", "gallery", "invite", "permission-editor");
 
     private final SkyUi ui;
     private final SkyRuntime sky;
@@ -79,7 +80,7 @@ final class IslandMenus implements SkyViews {
 
     void install(ResourceScope scope) {
         register(sky.plugin, scope, "hub", "list", "gallery", "invite", "team", "settings", "economy", "danger", "perms",
-                "advanced", "confirm", "profile", "rename", "coop", "homeedit", "create-template", "template-edit",
+                "advanced", "confirm", "confirm-danger", "add-ban", "profile", "rename", "coop", "homeedit", "create-template", "template-edit",
                 "permission-editor", "filter", "addhome");
         ui.commands.confirmations.install(scope);
         scope.own(bindSubmission("sky_confirm", ui.commands.confirmations::submit));
@@ -88,9 +89,9 @@ final class IslandMenus implements SkyViews {
     }
 
     private void registerSubmissions(ResourceScope scope) {
-        scope.own(submission("submit_profile", (p, a) -> ui.commands.run(p, "profile",
-                a.getOrDefault("name", "") + "|" + a.getOrDefault("description", "")
-                        + "|" + a.getOrDefault("welcome", ""))));
+        scope.own(submission("submit_ban", (p, a) -> ui.commands.run(p, "ban", a.getOrDefault("name", ""))));
+        scope.own(submission("submit_profile", (p, a) -> ui.commands.run(p, () -> ui.settings.profile(p,
+                a.getOrDefault("name", ""), a.getOrDefault("description", ""), a.getOrDefault("welcome", "")))));
         scope.own(submission("submit_coop", (p, a) -> ui.commands.run(p, "coop",
                 a.getOrDefault("target", "") + " " + a.getOrDefault("minutes", "30") + "m "
                         + a.getOrDefault("logout", "true") + " " + a.getOrDefault("template", "coop"))));
@@ -112,8 +113,6 @@ final class IslandMenus implements SkyViews {
         }));
         scope.own(submission("submit_addhome", (p, a) -> ui.commands.run(p, "addhome", a.getOrDefault("name", ""))));
         scope.own(submission("submit_rename", (p, a) -> ui.commands.run(p, "rename", a.getOrDefault("name", ""))));
-        scope.own(submission("submit_filter", (p, a) -> ui.commands.run(p,
-                "coopselect".equals(a.get("branch")) ? "coopselect" : "search", a.getOrDefault("name", ""))));
     }
 
     @Override
@@ -123,11 +122,11 @@ final class IslandMenus implements SkyViews {
     }
 
     @Override
-    public Registration extension(Plugin owner, String id, Material type, String title, String branch,
+    public Registration extension(Plugin owner, String menu, String id, Material type, String title, String branch,
                                   int priority, Predicate<Player> visible) {
-        return extensions.register(new MenuExtensionRegistry.ExtensionItem(Key.key(id), owner.getName(), HUB, priority,
+        return extensions.register(new MenuExtensionRegistry.ExtensionItem(Key.key(id), owner.getName(), Key.key("aethersky", menu), priority,
                 p -> owner.isEnabled() && visible.test(p),
-                viewer -> icon(type, sky.text(viewer, title), sky.text(viewer, "command", "is " + branch)),
+                viewer -> icon(type, sky.text(viewer, title), ui.commands.command(branch, "")),
                 click -> ui.commands.run(click.viewer(), branch, "")));
     }
 
@@ -156,12 +155,14 @@ final class IslandMenus implements SkyViews {
         String name = request.shortId();
         ViewTemplate template = request.template();
         Map<String, String> args = new HashMap<>(request.args());
-        String branch = "coopselect".equals(args.get("branch")) ? "coopselect" : "search";
-        args.put("branch", branch);
+        String branch = "coop".equals(args.get("branch")) ? "coop" : "invite";
+        if ("invite".equals(name) || "filter".equals(name)) args.put("branch", branch);
+        args.put("root", sky.config().commands().player());
         populateStateArgs(p, name, args);
         var island = sky.member(p.getUniqueId());
         var d = island == null ? null : sky.repository().cached(island.id());
-        if (inspectOnly(name, p)) return true;
+        if ("perms".equals(name) || "advanced".equals(name)) sky.access.require(p, "permissions");
+        if ("invite".equals(name)) sky.access.require(p, branch);
         if (d != null && !NO_PROFILE_VIEWS.contains(name)) profile(p, name, args, d);
         if (template instanceof DialogTemplate dialog) return openDialog(request, dialog, args, d);
         var view = bind(ContainerView.from(request), args, d == null ? null : d.id());
@@ -188,27 +189,30 @@ final class IslandMenus implements SkyViews {
         if (sources.contains("sky:presets")) view.source("sky:presets", ViewDataSource.sync(ctx -> listsHelper.presets(p)));
         if (sources.contains("sky:online")) {
             String filter = args.getOrDefault("filter", "");
-            String mode = "coopselect".equals(branch) ? "coop" : "invite";
             view.source("sky:online", ViewDataSource.syncSliced(
-                    (ctx, offset, limit) -> listsHelper.candidatesPaged(p, filter, mode, offset, limit)));
+                    (ctx, offset, limit) -> listsHelper.candidatesPaged(p, filter, branch, offset, limit)));
         }
         if (sources.contains("@ext:sky_growth:growth")) view.source("@ext:sky_growth:growth", ViewDataSource.sync(ctx -> growth(p)));
         if ("hub".equals(name)) {
             view.extensions(extensions, HUB, Set.of(GROWTH));
-            view.source("sky:profile", ViewDataSource.async((ctx, offset, limit) -> profileBalance(p, island)));
-        }
+            view.source("sky:profile", ViewDataSource.async((ctx, offset, limit) -> profilePage(p, island, args.getOrDefault("description", ""))));
+        } else view.extensions(extensions, Key.key("aethersky", name), Set.of());
     }
 
-    private CompletableFuture<ViewDataSource.PageResult> profileBalance(Player player, @Nullable Island island) {
-        var bank = AetherServiceHub.find(IslandBankService.class);
-        if (island == null || bank == null) return CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
+    private CompletableFuture<ViewDataSource.PageResult> profilePage(Player player, @Nullable Island island, String description) {
+        if (island == null) return CompletableFuture.completedFuture(ViewDataSource.PageResult.EMPTY);
         UUID viewer = player.getUniqueId();
-        return bank.balanceAsync(island.id()).thenApply(amount -> {
+        var bank = AetherServiceHub.find(IslandBankService.class);
+        var balance = bank == null ? CompletableFuture.completedFuture(Component.empty())
+                : bank.balanceAsync(island.id()).thenApply(amount -> sky.message("menus.balance", sky.formatMoney(amount)));
+        return balance.thenApply(line -> {
             if (!sky.presence.current(player) || !island.sameIsland(sky.member(viewer))) {
                 return ViewDataSource.PageResult.EMPTY;
             }
-            var line = sky.message("menus.balance", sky.formatMoney(amount));
-            var entry = Entry.of(null, TextParams.ofComponents(Map.of("profile.bank", line)));
+            var entry = Entry.of(null, TextParams.ofComponents(Map.of(
+                    "profile.name", island.displayName(),
+                    "profile.description", SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, description),
+                    "profile.bank", line)));
             return new ViewDataSource.PageResult(List.of(entry), 1, 1);
         });
     }
@@ -226,16 +230,8 @@ final class IslandMenus implements SkyViews {
             for (String id : List.of("bank", "warp", "decor", "biome")) {
                 args.put("has_" + id, String.valueOf(ui.commands.commands().contains(id)));
             }
-            args.put("has_chat", String.valueOf(sky.config().chat()));
+            args.put("has_chat", String.valueOf(sky.config().features().chat()));
         }
-    }
-
-    private boolean inspectOnly(String name, Player p) {
-        if (!"perms".equals(name) && !"advanced".equals(name)) return false;
-        var ctx = PermissionCommands.requireStandingContext(sky, p, "permissions");
-        if (ctx.data().owner().equals(p.getUniqueId())) return false;
-        ui.commands.run(p, "expert", "");
-        return true;
     }
 
     private ContainerView bind(ContainerView view, Map<String, String> args, @Nullable UUID islandId) {
@@ -247,7 +243,7 @@ final class IslandMenus implements SkyViews {
     private void profile(Player p, String viewName, Map<String, String> args, IslandData d) {
         boolean owner = d.owner().equals(p.getUniqueId());
         args.put("name", d.name());
-        args.put("description", d.meta().getOrDefault("description", ""));
+        args.put("description", d.description());
         args.put("welcome", d.meta().getOrDefault("welcome", ""));
         args.put("owner", sky.feedback.displayName(d.owner()));
         args.put("size", String.valueOf(d.area().sizeChunks()));

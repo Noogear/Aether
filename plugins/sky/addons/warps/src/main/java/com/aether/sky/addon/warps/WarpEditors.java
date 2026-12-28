@@ -1,54 +1,71 @@
 package com.aether.sky.addon.warps;
 
-import com.aether.engine.ui.view.core.ViewDataSource.Entry;
-import com.aether.engine.ui.view.core.ViewNavHub;
-import com.aether.gameplay.common.PasswordHash;
+import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.gameplay.player.PlayerVisibilityService;
+import com.aether.sky.addon.warps.WarpCommands.Mode;
+import com.aether.sky.api.ActionHintRegistry;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
-import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-/** Form editing, warp management actions, promotion booking, and persistence helpers. */
+/** Editing surfaces share the same mutation and authorization path as commands. */
 final class WarpEditors {
     private final WarpsPlugin plugin;
     private final SkyService sky;
-    private final Supplier<WarpsPlugin.Config> configSupplier;
-    private final Set<UUID> reserving = new HashSet<>();
+    private final WarpChanges changes;
 
-    WarpEditors(WarpsPlugin plugin, SkyService sky, Supplier<WarpsPlugin.Config> configSupplier) {
+    WarpEditors(WarpsPlugin plugin, SkyService sky) {
         this.plugin = plugin;
         this.sky = sky;
-        this.configSupplier = configSupplier;
+        this.changes = new WarpChanges(plugin, sky);
     }
 
-    void manage(Player p, WarpsPlugin.Mode mode, String arg) {
+    void manage(Player p, Mode mode, String arg) {
         Island island = sky.require(p, "");
-        if (mode == WarpsPlugin.Mode.MANAGE) {
-            openManageList(p, island);
-            return;
+        String[] fields = arg.split(" +", 2);
+        switch (mode) {
+            case MY -> openManageList(p, island);
+            case NEW -> {
+                sky.require(p, WarpsPlugin.MANAGE);
+                editor(p, null, arg);
+            }
+            case SET -> changes.set(p, island, fields);
+            default -> edit(p, island, mode, fields);
         }
-        if (mode == WarpsPlugin.Mode.NEW) {
-            sky.require(p, WarpsPlugin.MANAGE);
-            editor(p, null);
-            return;
+    }
+
+    private Warp target(Player p, Island island, String name) {
+        Warp warp = plugin.owned(island, name);
+        if (!sky.allowed(island.id(), warp.spot().world(), p.getUniqueId(), WarpsPlugin.MANAGE)) {
+            throw new SkyProblem("errors.denied", WarpsPlugin.MANAGE);
         }
-        executeManageAction(p, island, mode, arg);
+        return warp;
+    }
+
+    private void edit(Player p, Island island, Mode mode, String[] fields) {
+        Warp warp = target(p, island, fields[0]);
+        String value = fields.length == 2 ? fields[1] : "";
+        if (fields.length == 2 && (mode == Mode.MOVE || mode == Mode.DELETE)) warp.checkRevision(value);
+        switch (mode) {
+            case EDIT -> editor(p, warp, warp.listing().category());
+            case DELETE -> changes.delete(p, island, warp);
+            case SPONSOR -> sponsor(p, island, warp, value);
+            case ALLOW -> allowPicker(p, island, warp);
+            default -> changes.update(p, island, warp, mode, value);
+        }
     }
 
     private void openManageList(Player p, Island island) {
@@ -58,207 +75,128 @@ final class WarpEditors {
         boolean hasManageable = canPlaceHere || s.ofIsland(island.id()).stream()
                 .anyMatch(w -> sky.allowed(island.id(), w.spot().world(), actor, WarpsPlugin.MANAGE));
         if (!hasManageable) throw new SkyProblem("errors.denied", WarpsPlugin.MANAGE);
-        sky.views().list(p, sky.text(p, "addons.waypoints"), () -> {
-            var entries = new ArrayList<Entry>();
+        var source = ViewDataSource.syncSliced((ctx, offset, limit) -> {
             var rights = new HashMap<String, Boolean>();
-            if (sky.allowed(island.id(), p.getWorld(), actor, WarpsPlugin.MANAGE)) {
-                entries.add(sky.views().button(Material.COMPASS, sky.text(p, "addons.place"), "", () -> plugin.open(p, "new")));
-            }
-            for (Warp w : s.ofIsland(island.id())) {
-                if (!rights.computeIfAbsent(w.spot().world(), world -> sky.allowed(island.id(), world, actor, WarpsPlugin.MANAGE))) continue;
-                entries.add(sky.views().button(Material.MAP, w.listing().label(),
-                        w.listing().category(sky.text(p, "addons.category")), () -> plugin.open(p, "edit " + w.id())));
-            }
-            return entries;
-        }, island.id());
-    }
-
-    private void executeManageAction(Player p, Island island, WarpsPlugin.Mode mode, String arg) {
-        WarpStore s = plugin.requireStore();
-        UUID actor = p.getUniqueId();
-        String[] fields = arg.split(" +");
-        Warp w = plugin.owned(island, fields[0]);
-        String warpWorld = w.spot().world();
-        if (!sky.allowed(island.id(), warpWorld, actor, WarpsPlugin.MANAGE)) {
-            throw new SkyProblem("errors.denied", WarpsPlugin.MANAGE);
-        }
-        if (mode == WarpsPlugin.Mode.ALLOW) {
-            allowPicker(p, island, w, fields.length > 1 ? fields[1] : null);
-            return;
-        }
-        if (fields.length > 1) w.checkRevision(fields[1]);
-        switch (mode) {
-            case EDIT -> editor(p, w);
-            case DELETE -> sky.commands().confirm(p, sky.text(p, "addons.remove-warp", w.listing().label()),
-                    Component.text(w.listing().category(sky.text(p, "addons.category"))), viewer -> sky.commands().done(viewer,
-                            sky.exclusive(island, warpWorld, actor, WarpsPlugin.MANAGE, () -> s.remove(w))));
-            case MOVE -> moveWarp(p, island, s, w, actor);
-            case PROMOTE -> promote(p, island, w);
-            default -> throw new SkyProblem("errors.invalid");
-        }
-    }
-
-    private void moveWarp(Player p, Island island, WarpStore s, Warp w, UUID actor) {
-        var dest = IslandSpot.capture(sky, island, p);
-        var next = w.move(dest);
-        sky.commands().done(p, sky.exclusiveMove(island, w.spot().world(), dest.world(), actor, WarpsPlugin.MANAGE, () -> s.save(island, next)));
-    }
-
-    private void promote(Player p, Island island, Warp w) {
-        String warpWorld = w.spot().world();
-        if (!w.isPubliclyOpen(sky, System.currentTimeMillis())) {
-            throw new SkyProblem("addons.access");
-        }
-        WarpStore s = plugin.requireStore();
-        WarpsPlugin.Config cfg = configSupplier.get();
-        String title = sky.text(p, "addons.promote", w.listing().label(), sky.formatMoney(cfg.promoCost()));
-        UUID actor = p.getUniqueId();
-        sky.commands().confirm(p, title, Component.text(w.listing().label()), viewer -> {
-            if (cfg != configSupplier.get() || s != plugin.requireStore()) throw new SkyProblem("addons.stale");
-            long until = Math.addExact(Math.max(w.promoted(), System.currentTimeMillis()), cfg.promoDurationMs());
-            sky.commands().done(viewer, sky.exclusive(island, warpWorld, actor, WarpsPlugin.MANAGE, () -> {
-                reserve(w, cfg.promotedSlots());
-                return CompletableFuture.completedFuture(w)
-                        .thenCompose(value -> s.save(island, value.promote(until),
-                                update -> sky.purchase(actor, island, cfg.promoCost(), "promote", update)))
-                        .whenComplete((v, error) -> release(w.id()));
-            }));
+            var hint = sky.hints().preview(ActionHintRegistry.SET_WARP, p, island);
+            var warps = s.ofIsland(island.id());
+            if (!warps.isEmpty()) warps.removeIf(w -> !rights.computeIfAbsent(w.spot().world(), world ->
+                    sky.allowed(island.id(), world, actor, WarpsPlugin.MANAGE)));
+            return ViewDataSource.mapPage(warps, offset, limit, !hint.eligible() ? null : () ->
+                    sky.views().button(Material.COMPASS, sky.text(p, "addons.place"),
+                            sky.text(p, "menus.cost", sky.formatMoney(hint.costMinor())), () -> plugin.open(p, "new")),
+                    w -> sky.views().button(Material.MAP, w.listing().label(),
+                            w.listing().category(sky.text(p, "addons.category")), () -> plugin.open(p, "edit " + w.id())));
         });
+        sky.views().list(p, sky.text(p, "addons.waypoints"), source, island.id());
     }
 
-    private synchronized void reserve(Warp w, int slots) {
-        WarpStore s = plugin.requireStore();
-        long now = System.currentTimeMillis();
-        if (s.require(w.id()).revision() != w.revision()) throw new SkyProblem("addons.stale");
-        long active = s.entries.values().stream()
-                .filter(entry -> entry.promoted() > now && !reserving.contains(entry.id()) && !w.id().equals(entry.id()))
-                .filter(entry -> entry.isPubliclyOpen(sky, now))
-                .count();
-        if (active + reserving.size() >= slots) throw new SkyProblem("addons.promo-full");
-        if (!reserving.add(w.id())) throw new SkyProblem("addons.stale");
+    void categories(Player p, String target) {
+        var rules = plugin.config().directory();
+        Warp old = target.isEmpty() || target.equals("new") ? null : target(p, sky.require(p, ""), target);
+        var categories = List.copyOf(rules.categories().entrySet());
+        var source = ViewDataSource.syncSliced((ctx, offset, limit) -> ViewDataSource.mapPage(categories, offset, limit,
+                () -> sky.views().button(Material.ENDER_PEARL, sky.text(p, "addons.category"), "", () -> category(p, target, old, "")),
+                entry -> sky.views().button(entry.getValue(), entry.getKey(), "", () -> category(p, target, old, entry.getKey()))));
+        sky.views().list(p, sky.text(p, "addons.warp-categories"), source, old == null ? null : old.island());
     }
 
-    private synchronized void release(UUID id) { reserving.remove(id); }
-
-    void editor(Player p, @Nullable Warp w) {
-        long minutes = w == null ? 0 : Math.max(0, (w.access().lockedUntil() - System.currentTimeMillis() + 59_999) / 60_000);
-        String allowNames = w == null ? "" : w.access().allowed().stream()
-                .map(id -> {
-                    String n = sky.playerName(id);
-                    return n != null && !n.isBlank() ? n : id.toString();
-                }).sorted().collect(Collectors.joining(", "));
-        sky.views().open(p, "waypoint", Map.of(
-                "id", w == null ? "new" : w.id().toString(),
-                "label", w == null ? "" : w.listing().label(),
-                "category", w == null ? "" : w.listing().category(),
-                "price", w == null ? "0" : sky.formatPlainMoney(w.listing().price()),
-                "allow", allowNames,
-                "minutes", String.valueOf(minutes),
-                "version", w == null ? "0" : String.valueOf(w.revision()),
-                "existing", String.valueOf(w != null)
-        ));
+    private void category(Player p, String target, @Nullable Warp old, String id) {
+        if (target.isEmpty()) {
+            plugin.open(p, "category " + (id.isEmpty() ? sky.text(p, "addons.category") : id));
+        } else editor(p, old, id);
     }
 
-    void allowPicker(Player p, Island island, Warp warp, @Nullable String toggleUuid) {
-        if (toggleUuid != null && !toggleUuid.isBlank()) {
-            UUID target;
-            try {
-                target = UUID.fromString(toggleUuid);
-            } catch (IllegalArgumentException ex) {
-                throw new SkyProblem("errors.invalid");
-            }
-            toggleAllow(p, island, warp, target);
+    private void sponsor(Player p, Island island, Warp warp, String value) {
+        var cfg = plugin.config().sponsor();
+        if (!value.isEmpty()) {
+            changes.sponsor(p, island, warp, cfg.tier(value));
             return;
         }
-        UUID warpId = warp.id();
-        sky.views().list(p, sky.text(p, "addons.warp-allow-title", warp.listing().label()),
-                () -> buildAllowEntries(p, warpId), island.id());
+        if (cfg.slots() == 0) throw new SkyProblem("addons.promo-full");
+        var source = ViewDataSource.syncSliced((ctx, offset, limit) -> {
+            var booked = plugin.requireStore().sponsors;
+            long wait = booked.earliestWaitSeconds(warp.id(), cfg.slots(), System.currentTimeMillis());
+            String status = wait > 0 ? sky.text(p, "addons.warp-sponsor-wait", wait) : "";
+            return ViewDataSource.mapPage(cfg.tiers(), offset, limit, tier -> {
+                String title = sky.text(p, "addons.warp-tier", tier.id(), tier.hours(), sky.formatMoney(tier.cost()));
+                return sky.views().button(Material.NETHER_STAR, title, status, () ->
+                        plugin.open(p, "sponsor " + warp.id() + " " + tier.id()));
+            });
+        });
+        sky.views().list(p, sky.text(p, "addons.warp-sponsor"), source, island.id());
     }
 
-    private List<Entry> buildAllowEntries(Player p, UUID warpId) {
-        Warp latest = plugin.requireStore().entries.get(warpId);
-        if (latest == null) return List.of();
-        Set<UUID> allowed = latest.access().allowed();
+    private void editor(Player p, @Nullable Warp w, String category) {
+        var gate = w == null ? Warp.Access.PUBLIC.visible(plugin.config().directory().published()) : w.access();
+        long minutes = Math.max(0, (gate.lockedUntil() - System.currentTimeMillis() + 59_999) / 60_000);
+        var args = new HashMap<String, String>();
+        args.put("id", w == null ? "new" : w.id().toString());
+        args.put("label", w == null ? "" : w.listing().label());
+        args.put("category", category);
+        args.put("desc", w == null ? "" : w.listing().description());
+        args.put("icon", w == null ? "" : w.listing().icon());
+        args.put("price", w == null ? "0" : sky.formatPlainMoney(w.listing().price()));
+        args.put("allow", changes.names(gate.allowed()));
+        args.put("minutes", Long.toString(minutes));
+        args.put("public", Boolean.toString(gate.published()));
+        args.put("whitelist", Boolean.toString(gate.whitelist()));
+        args.put("locked", Boolean.toString(gate.locked()));
+        args.put("version", w == null ? "0" : Long.toString(w.revision()));
+        args.put("existing", Boolean.toString(w != null));
+        sky.views().open(p, "waypoint", args);
+    }
+
+    private void allowPicker(Player p, Island island, Warp w) {
         var visible = plugin.get(PlayerVisibilityService.class);
-        List<Entry> entries = new ArrayList<>();
-        entries.add(sky.views().button(Material.ARROW, sky.text(p, "addons.waypoints"), latest.listing().label(),
-                () -> editor(p, latest)));
-        visible.visiblePlayers(p).forEach(online -> {
-            UUID id = online.getUniqueId();
-            boolean active = allowed.contains(id);
-            String state = sky.text(p, active ? "addons.warp-allow-on" : "addons.warp-allow-off");
-            entries.add(sky.views().button(active ? Material.LIME_DYE : Material.GRAY_DYE,
-                    online.getName(), state, () -> plugin.open(p, "allow " + latest.id() + " " + id)));
+        var source = ViewDataSource.syncSliced((ctx, offset, limit) -> {
+            var latest = target(p, island, w.id().toString());
+            return ViewDataSource.mapPage(visible.visiblePlayers(p).toList(), offset, limit,
+                    () -> sky.views().button(Material.ARROW, sky.text(p, "addons.warp-edit-allow"), latest.listing().label(),
+                            () -> plugin.open(p, "edit " + w.id())),
+                    online -> {
+                        UUID id = online.getUniqueId();
+                        boolean active = latest.access().allowed().contains(id);
+                        String state = sky.text(p, active ? "addons.warp-allow-on" : "addons.warp-allow-off");
+                        return sky.views().button(active ? Material.LIME_DYE : Material.GRAY_DYE, online.getName(), state,
+                                () -> plugin.open(p, "whitelist " + latest.id() + (active ? " remove " : " add ") + id));
+                    });
         });
-        return entries;
-    }
-
-    private void toggleAllow(Player p, Island island, Warp warp, UUID target) {
-        Set<UUID> nextAllowed = new HashSet<>(warp.access().allowed());
-        if (!nextAllowed.remove(target)) {
-            if (nextAllowed.size() >= Warp.Access.MAX_ALLOWED) throw new SkyProblem("errors.limit");
-            nextAllowed.add(target);
-        }
-        Warp next = new Warp(warp.id(), warp.island(), warp.spot(), warp.listing(),
-                new Warp.Access(warp.access().hash(), Set.copyOf(nextAllowed), warp.access().lockedUntil()),
-                warp.promoted(), warp.revision() + 1, warp.visits(), warp.createdAtMs());
-        WarpStore store = plugin.requireStore();
-        var saved = sky.exclusive(island, warp.spot().world(), p.getUniqueId(), WarpsPlugin.MANAGE,
-            () -> store.save(island, next));
-        sky.commands().done(p, plugin.get(ViewNavHub.class).openAfter(p, plugin.scheduler(), saved, ignored -> {
-            if (island.sameIsland(sky.member(p.getUniqueId()))) allowPicker(p, island, next, null);
-        }));
+        sky.views().list(p, sky.text(p, "addons.warp-allow-title", w.listing().label()), source, island.id());
     }
 
     void save(Player p, Map<String, String> args) {
+        var cfg = plugin.config();
         Island island = sky.require(p, "");
-        UUID actor = p.getUniqueId();
-        WarpStore store = plugin.requireStore();
         String id = args.getOrDefault("id", "new");
-        Warp old = "new".equals(id) ? null : plugin.owned(island, id);
+        Warp old = "new".equals(id) ? null : target(p, island, id);
         if (old != null) old.checkRevision(args.get("version"));
         IslandSpot spot = old == null ? IslandSpot.capture(sky, island, p) : old.spot();
-        if (!sky.allowed(island.id(), spot.world(), actor, WarpsPlugin.MANAGE)) {
-            throw new SkyProblem("errors.denied", WarpsPlugin.MANAGE);
-        }
-        var listing = new Warp.Listing(args.getOrDefault("name", "").strip(),
-                args.getOrDefault("category", "").strip(), parsePrice(args.getOrDefault("price", "0")));
-        long until = System.currentTimeMillis() + parseLockMinutes(args.getOrDefault("lock", "0")) * 60_000L;
-        CompletableFuture<String> hash = resolvePasswordHash(old, args.getOrDefault("password", ""));
-        CompletableFuture<Set<UUID>> allowedFuture = resolveAllowList(args.getOrDefault("allow", ""));
-        sky.commands().done(p, hash.thenCombine(allowedFuture, (secret, allowed) -> new Warp.Access(secret, allowed, until))
-                .thenCompose(access -> {
-                    var next = new Warp(old == null ? UUID.randomUUID() : old.id(), island.id(), spot, listing,
-                            access, old == null ? 0 : old.promoted(),
-                            old == null ? 1 : old.revision() + 1, old == null ? 0 : old.visits(),
-                            old == null ? System.currentTimeMillis() : old.createdAtMs());
-                    return sky.exclusive(island, spot.world(), actor, WarpsPlugin.MANAGE, () -> store.save(island, next));
-                }));
+        var listing = formListing(p, args, old, cfg);
+        String minutes = args.getOrDefault("lock", "0");
+        long until = old != null && minutes.equals(args.get("original_minutes"))
+                ? old.access().lockedUntil() : WarpChanges.deadline(minutes);
+        var hash = changes.password(old, args.getOrDefault("password", ""));
+        var allowed = resolveAllowList(args.getOrDefault("allow", ""));
+        var gate = hash.thenCombine(allowed, (secret, ids) -> new Warp.Access(secret, ids, until,
+                WarpChanges.toggle(args.getOrDefault("public", "false")),
+                WarpChanges.toggle(args.getOrDefault("whitelist", "false")),
+                WarpChanges.toggle(args.getOrDefault("locked", "false"))));
+        plugin.after(p, gate, access -> {
+            if (cfg != plugin.config()) throw new SkyProblem("addons.stale");
+            if (old == null) changes.create(p, island, spot, listing, access);
+            else changes.submit(p, island, old, old.edit(listing, access));
+        });
     }
 
-    private long parsePrice(String raw) {
-        String clean = raw.strip();
-        return clean.isEmpty() ? 0L : sky.parseMoney(clean);
-    }
-
-    private static int parseLockMinutes(String raw) {
-        String clean = raw.strip();
-        int minutes;
-        try {
-            minutes = clean.isEmpty() ? 0 : Integer.parseInt(clean);
-        } catch (NumberFormatException ex) {
-            throw new SkyProblem("errors.invalid");
-        }
-        if (minutes < 0 || minutes > 525_600) throw new SkyProblem("errors.invalid");
-        return minutes;
-    }
-
-    private CompletableFuture<String> resolvePasswordHash(@Nullable Warp old, String password) {
-        return switch (password) {
-            case "" -> CompletableFuture.completedFuture(old == null ? "" : old.access().hash());
-            case "-" -> CompletableFuture.completedFuture("");
-            default -> plugin.get(PasswordHash.class).hash(password);
-        };
+    private Warp.Listing formListing(Player p, Map<String, String> args, @Nullable Warp old, WarpConfig cfg) {
+        String name = args.getOrDefault("name", "").strip();
+        String raw = args.getOrDefault("price", "").strip();
+        String category = cfg.directory().category(args.getOrDefault("category", ""));
+        String desc = Warp.Listing.checkedDescription(args.getOrDefault("desc", ""), cfg.directory().descriptionLength());
+        String icon = args.getOrDefault("icon", "");
+        if (old == null || !icon.equals(old.listing().icon())) icon = plugin.icons.checked(p, icon, cfg.directory());
+        long price = raw.isEmpty() ? 0 : sky.parseMoney(raw);
+        return new Warp.Listing(name, category, cfg.visit().checked(price), desc, icon);
     }
 
     private CompletableFuture<Set<UUID>> resolveAllowList(String raw) {

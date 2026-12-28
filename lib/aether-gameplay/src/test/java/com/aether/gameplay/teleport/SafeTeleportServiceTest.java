@@ -34,8 +34,8 @@ final class SafeTeleportServiceTest {
     @Test
     void optionsValidateBoundsAndExposeImmediatePreset() {
         assertEquals(0, SafeTeleportService.Options.IMMEDIATE.warmupTicks());
-        assertThrows(IllegalArgumentException.class, () -> new SafeTeleportService.Options(-1, 0, false));
-        assertThrows(IllegalArgumentException.class, () -> new SafeTeleportService.Options(0, -1, false));
+        assertThrows(IllegalArgumentException.class, () -> new SafeTeleportService.Options(-1, 0, 0, null, false, false, 0));
+        assertThrows(IllegalArgumentException.class, () -> new SafeTeleportService.Options(0, 0, -1, null, false, false, 0));
         assertEquals(5, SafeTeleportService.Result.Reason.values().length);
         var failed = new SafeTeleportService.Result.Failed(SafeTeleportService.Result.Reason.NO_SAFE_SPOT, "void");
         assertFalse(failed.succeeded());
@@ -64,7 +64,7 @@ final class SafeTeleportServiceTest {
     void warmupUsesOneFiveTickClockAndFinishesExactlyAtTheRequestedTick() {
         var origin = new Location(null, 0, 0, 0);
         for (int ticks = 1; ticks <= 201; ticks++) {
-            var wait = new SafeTeleportService.Warmup(origin, ticks);
+            var wait = new SafeTeleportService.Warmup(origin, new SafeTeleportService.Options(0, 0, ticks, null, true, true, 0));
             int first = SafeTeleportService.Warmup.firstDelay(ticks);
             assertTrue(first >= 1 && first <= 5);
             assertEquals(0, wait.left % 5);
@@ -113,5 +113,49 @@ final class SafeTeleportServiceTest {
         stale.complete(false);
         assertFalse(first.resultNow());
         assertSame(latest, state.landingUntilNanos.get());
+    }
+
+    @Test void hazardousBlocksCannotBeFloorsOrClearance() {
+        for (var block : java.util.List.of(org.bukkit.Material.TNT, org.bukkit.Material.SCULK_SHRIEKER)) {
+            assertTrue(Double.isNaN(SafeFloorProbe.CLASSIFIER.standableTopY(block, 64, 1)));
+            assertFalse(SafeFloorProbe.CLASSIFIER.isClear(block, true));
+        }
+    }
+
+    @Test void verticalSearchIsBoundedEvenOnHalfBlocks() {
+        var policy = new SafeTeleportService.Options(16, 2, 40, SafeTeleportService.Platform.STONE, false, true, 3);
+        assertTrue(policy.permitsHeight(70, 68.5));
+        assertTrue(policy.permitsHeight(70, 72.5));
+        assertFalse(policy.permitsHeight(70, 67.5));
+        assertFalse(policy.permitsHeight(70, 73));
+        assertThrows(IllegalArgumentException.class, () -> new SafeTeleportService.Options(0, 33, 0, null, true, true, 0));
+    }
+
+    @Test void movementPolicyNeverCarriesWarmupAcrossWorlds() {
+        var type = org.bukkit.World.class;
+        var world = (org.bukkit.World) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (p, m, a) -> null);
+        var start = new Location(world, 1, 64, 1);
+        var target = new Location(world, 2, 64, 1);
+        for (boolean cancel : new boolean[]{true, false}) {
+            var wait = new SafeTeleportService.Warmup(start, new SafeTeleportService.Options(0, 0, 10, null, cancel, true, 0));
+            assertFalse(wait.moved(start));
+            assertEquals(cancel, wait.moved(target));
+            assertTrue(wait.moved(new Location(null, 1, 64, 1)));
+        }
+    }
+
+    @Test void regionSearchDoesNotCheckPlayerAccessAndLateResultsCannotCommit() {
+        var state = new SafeTeleportService.TeleportState();
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        var point = new org.bukkit.Location(null, 1, 70, 1);
+        var old = state.begin((x, y, z) -> true, () -> checks.incrementAndGet() == 1);
+        assertTrue(old.test(1, 70, 1));
+        assertEquals(0, checks.get());
+        var current = state.begin((x, y, z) -> y == 70, () -> checks.incrementAndGet() == 1);
+        assertFalse(old.canCommit(point));
+        assertFalse(current.canCommit(point.clone().add(0, 1, 0)));
+        assertTrue(current.canCommit(point));
+        assertEquals(1, checks.get());
+        assertFalse(current.canCommit(point));
     }
 }

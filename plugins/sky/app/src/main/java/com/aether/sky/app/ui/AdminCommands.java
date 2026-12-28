@@ -1,5 +1,6 @@
 package com.aether.sky.app.ui;
 
+import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.Island;
@@ -23,15 +24,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 final class AdminCommands {
-    static final Set<String> WORKS_BEFORE_READY = Set.of("reload", "backup", "restore", "reloadblueprints");
-    private final SkyUi ui;
-    private final SkyRuntime sky;
+    static final Set<String> WORKS_BEFORE_READY = Set.of("reload", "backup", "restore", "reloadblueprints", "doctor", "dump", "help", "db", "info");
+    final SkyUi ui;
+    final SkyRuntime sky;
     private final PlayerVisibilityService visibility;
-    private final AtomicBoolean archiving = new AtomicBoolean();
 
     AdminCommands(SkyUi ui) {
         this.ui = ui;
@@ -40,10 +39,15 @@ final class AdminCommands {
     }
 
     void install(SkyCommandRouter cmd) {
+        new AdminIslands(this).install(cmd);
+        new AdminAccess(this).install(cmd);
+        new AdminSystem(this).install(cmd);
+        cmd.admin("blueprints", (sender, args) -> sky.blueprintEditor.command(requirePlayer(sender), args),
+                sender -> List.of("schem pos1", "schem pos2", "schem origin", "schem show", "schem clearcache",
+                        "schem list", "schem export", "schem import", "schem save", "schem paste", "schem delete", "schem rename"));
         cmd.admin("reload", (sender, arg) -> reload(sender));
-        cmd.admin("setspawn", (sender, arg) -> sky.spawn.set(requirePlayer(sender), sky.storage().tables())
-                .thenRun(() -> sender.sendMessage(sky.message("admin-spawn")))
-                .exceptionally(ex -> sky.feedback.failure(sender, ex)));
+        cmd.admin("setspawn", (sender, arg) -> reply(sender, sky.spawn.set(requirePlayer(sender), sky.storage().tables()),
+                ignored -> sky.message("admin-spawn")));
         cmd.admin("wand", (sender, arg) -> sky.blueprintEditor.wand(requirePlayer(sender)));
         cmd.admin("saveblueprint", (sender, arg) -> sky.blueprintEditor.save(requirePlayer(sender), arg));
         cmd.admin("import", (sender, arg) -> sky.blueprintEditor.importFile(requirePlayer(sender), arg));
@@ -54,10 +58,11 @@ final class AdminCommands {
         cmd.admin("quarantined", this::listQuarantined);
         cmd.admin("recover", this::recover);
         cmd.admin("undelete", this::undelete);
-        cmd.admin("purge", this::purge);
+        cmd.admin("audit", this::audit, visibility::visibleNames);
         cmd.admin("info", this::info, visibility::visibleNames);
         cmd.admin("tp", this::tp, visibility::visibleNames);
         cmd.admin("size", this::size, visibility::visibleNames);
+        cmd.admin("bypass", (sender, arg) -> sender.sendMessage(sky.message("admin-bypass", sky.presence.toggle(requirePlayer(sender), false))));
         cmd.admin("why", this::why, this::whySuggestions);
     }
 
@@ -76,16 +81,47 @@ final class AdminCommands {
         Component state = sky.ready() ? sky.message("ready")
                 : err != null ? sky.message("error", err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage())
                 : sky.message("standby");
+        if (sky.ready()) state = sky.message("admin-overview", state, sky.repository().store.profile.id(), sky.worlds().size(),
+                sky.islands().size(), sky.occupiedIslands().size());
         return sky.message("status", state,
-                String.join(sky.text(p, "divider"), ui.commands.adminCommands()));
+                String.join(sky.text(p, "divider"), ui.commands.adminCommands().stream().sorted().toList()));
     }
 
-    private static Player requirePlayer(CommandSender sender) {
+    static @org.jspecify.annotations.Nullable UUID actor(CommandSender sender) {
+        return sender instanceof Player p ? p.getUniqueId() : null;
+    }
+
+    void target(CommandSender sender, String target, java.util.function.Consumer<Island> action) {
+        target(sender, resolveTarget(sender, target), action);
+    }
+
+    void target(CommandSender sender, CompletableFuture<Island> target, java.util.function.Consumer<Island> action) {
+        var thread = sky.plugin.scheduler().senderThread(sender);
+        target.thenAcceptAsync(island -> {
+            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
+            action.accept(island);
+        }, thread).exceptionally(ex -> sky.feedback.failure(sender, ex));
+    }
+
+    void confirm(CommandSender sender, Island island, String action, java.util.function.Consumer<CommandSender> execute) {
+        ui.commands.confirmAdmin(sender, ui.commands.adminCommand(action.split(" ", 2)[0]),
+                sky.message("admin-confirm", island.displayName(), island.id(), action), execute);
+    }
+
+    CompletableFuture<IslandData> edit(CommandSender sender, Island island, Kind kind,
+                                       java.util.function.Consumer<IslandData> operation) {
+        return sky.repository().edit(island.id(), actor(sender), kind, data -> {
+            if (!island.equals(data.view())) throw new SkyProblem("errors.stale");
+            operation.accept(data);
+        });
+    }
+
+    static Player requirePlayer(CommandSender sender) {
         if (sender instanceof Player p) return p;
         throw new SkyProblem("player-only");
     }
 
-    private <T> void reply(CommandSender sender, CompletableFuture<T> work, Function<T, Component> message) {
+    <T> void reply(CommandSender sender, CompletableFuture<T> work, Function<T, Component> message) {
         work.thenApply(message)
                 .exceptionally(error -> sky.feedback.errorMessage(sender, error))
                 .thenAccept(sky.plugin.scheduler().replyTo(sender));
@@ -121,20 +157,12 @@ final class AdminCommands {
                             : Component.text(String.join("\n", files))).colorIfAbsent(NamedTextColor.AQUA));
             return;
         }
-        if (!sky.ready() || !archiving.compareAndSet(false, true)) {
+        if (!sky.ready() || sky.storage().archive().busy()) {
             sender.sendMessage(sky.message("backup-busy"));
             return;
         }
         int retain = sky.config().storage().backupRetain();
-        CompletableFuture<String> archive;
-        try {
-            archive = sky.storage().players().store.flushAsync()
-                    .thenCompose(v -> sky.storage().archive().captureAsync(retain))
-                    .whenComplete((file, failure) -> archiving.set(false));
-        } catch (RuntimeException | Error rejected) {
-            archiving.set(false);
-            throw rejected;
-        }
+        var archive = sky.storage().archive().captureAsync(retain, sky.storage()::flushAsync);
         reply(sender, archive, file -> success("archived", file));
     }
 
@@ -143,8 +171,10 @@ final class AdminCommands {
             sender.sendMessage(sky.message("loading"));
             return;
         }
-        reply(sender, sky.storage().archive().requestRestoreAsync(file),
-                ignored -> sky.message("admin-restore-queued", file).colorIfAbsent(NamedTextColor.YELLOW));
+        if (file.isBlank()) throw new SkyProblem("errors.invalid");
+        ui.commands.confirmAdmin(sender, ui.commands.adminCommand("restore"), sky.message("admin-restore-confirm", file),
+                user -> reply(user, sky.storage().archive().requestRestoreAsync(file),
+                        ignored -> sky.message("admin-restore-queued", file).colorIfAbsent(NamedTextColor.YELLOW)));
     }
 
     private void listDeleted(CommandSender sender, String arg) {
@@ -160,13 +190,13 @@ final class AdminCommands {
         }).thenAccept(sky.plugin.scheduler().replyTo(sender));
     }
 
-    private static UUID parseUuid(String raw) {
+    static UUID parseUuid(String raw) {
         UUID id = SkyPlayers.parseId(raw);
         if (id == null) throw new SkyProblem("errors.invalid");
         return id;
     }
 
-    private static int parseInt(String raw) {
+    static int parseInt(String raw) {
         try {
             return Integer.parseInt(raw);
         } catch (NumberFormatException ex) {
@@ -200,18 +230,32 @@ final class AdminCommands {
         reply(sender, sky.lifecycle.undelete(id, actor), ignored -> success("admin-restored-island", id));
     }
 
-    private void purge(CommandSender sender, String arg) {
-        UUID id = parseUuid(arg.split(" +")[0]);
-        UUID actor = sender instanceof Player p ? p.getUniqueId() : null;
-        if (sender instanceof Player p) {
-            ui.commands.confirmations.arm(p, null, true, sky.text(p, "purge"), sky.message("menus.purge-info", id),
-                    viewer -> ui.commands.done(viewer, sky.lifecycle.purge(id, viewer.getUniqueId())));
-        } else {
-            reply(sender, sky.lifecycle.purge(id, actor), ignored -> success("admin-purged-island", id));
-        }
+    static boolean toggle(String value) {
+        return switch (value.toLowerCase(java.util.Locale.ROOT)) {
+            case "on", "true" -> true;
+            case "off", "false" -> false;
+            default -> throw new SkyProblem("errors.invalid");
+        };
+    }
+
+    private void audit(CommandSender sender, String arg) {
+        String[] parts = arg.strip().split(" +");
+        int limit = parts.length == 2 ? parseInt(parts[1]) : 10;
+        if (parts.length > 2 || parts[0].isEmpty() || limit < 1 || limit > 100) throw new SkyProblem("errors.invalid");
+        var rows = sky.resolvePlayerId(parts[0]).thenCompose(player -> sky.audit().recent(player, limit));
+        reply(sender, rows, events -> events.isEmpty() ? sky.message("admin-audit-empty") :
+                Component.join(JoinConfiguration.newlines(), events.stream().map(event -> sky.message("admin-audit-row",
+                        java.time.Instant.ofEpochMilli(event.timestamp()).toString(), event.action(), event.island(),
+                        event.actor() == null ? "-" : sky.feedback.displayName(event.actor()),
+                        event.target() == null ? "-" : sky.feedback.displayName(event.target()),
+                        Component.text(event.detail().replace('\n', ' ').replace('\r', ' ')))).toList()));
     }
 
     private void info(CommandSender sender, String arg) {
+        if (arg.isBlank()) {
+            sender.sendMessage(status(sender));
+            return;
+        }
         Player p = viewer(sender);
         reply(sender, resolveTarget(sender, arg), island -> {
             var a = island.area();
@@ -234,10 +278,10 @@ final class AdminCommands {
 
     private void tp(CommandSender sender, String arg) {
         Player admin = requirePlayer(sender);
-        var travel = resolveTarget(sender, arg)
-                .thenCompose(island -> sky.repository().load(island.id()))
-                .thenCompose(data -> sky.travel.home(admin, data, "", false));
-        reply(sender, travel, ok -> sky.message(Boolean.TRUE.equals(ok) ? "done" : "cancelled"));
+        String[] parts = arg.split(" +", 2);
+        target(sender, parts[0], island -> reply(sender,
+                sky.travel.admin(admin, island, parts.length == 1 ? "" : parts[1]),
+                ok -> sky.message(Boolean.TRUE.equals(ok) ? "done" : "cancelled")));
     }
 
     private void size(CommandSender sender, String arg) {
@@ -254,7 +298,7 @@ final class AdminCommands {
         return sender instanceof Player p ? p : null;
     }
 
-    private CompletableFuture<Island> resolveTarget(CommandSender sender, String target) {
+    CompletableFuture<Island> resolveTarget(CommandSender sender, String target) {
         if (target.isBlank()) {
             Player p = requirePlayer(sender);
             Island standing = sky.at(p.getLocation());
@@ -279,6 +323,10 @@ final class AdminCommands {
 
     private void why(CommandSender sender, String arg) {
         Player viewer = requirePlayer(sender);
+        if (arg.isBlank() || arg.equalsIgnoreCase("trace")) {
+            viewer.sendMessage(sky.message("why-switch", sky.presence.toggle(viewer, true)));
+            return;
+        }
         String[] parts = arg.split(" +");
         if (parts.length == 0 || parts[0].isBlank()) throw new SkyProblem("errors.invalid");
         Player subject = parts.length > 1 ? Bukkit.getPlayerExact(parts[0]) : viewer;

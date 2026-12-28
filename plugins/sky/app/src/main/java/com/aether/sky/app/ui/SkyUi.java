@@ -16,6 +16,7 @@ public final class SkyUi implements SkyRuntime.UserInterface {
     final IslandMenus menus;
     final TeamCommands team;
     final HomeCommands homes;
+    final IslandSettingsCommands settings;
 
     public SkyUi(SkyRuntime runtime) {
         this.runtime = runtime;
@@ -24,6 +25,7 @@ public final class SkyUi implements SkyRuntime.UserInterface {
         menus = new IslandMenus(this);
         team = new TeamCommands(this);
         homes = new HomeCommands(this);
+        settings = new IslandSettingsCommands(this);
     }
 
     @Override public SkyCommandRegistry commands() { return commands; }
@@ -31,12 +33,14 @@ public final class SkyUi implements SkyRuntime.UserInterface {
 
     @Override
     public void install(ResourceScope scope) {
-        team.install(commands);
+        commands.group("team", () -> team.install(commands));
+        commands.group("island", () -> {
+            settings.install();
+            homes.install();
+            new IslandCommands(this).install(scope);
+        });
+        commands.group("access", new PermissionCommands(this)::install);
         adminCommands.install(commands);
-        new IslandSettingsCommands(this).install();
-        homes.install();
-        new IslandCommands(this).install();
-        new PermissionCommands(this).install();
         commands.install();
         menus.install(scope);
         runtime.plugin.registerListener(team.chat);

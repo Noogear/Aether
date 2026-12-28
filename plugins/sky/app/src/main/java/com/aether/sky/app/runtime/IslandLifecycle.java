@@ -5,17 +5,19 @@ import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.economy.CurrencyId;
+import com.aether.sky.api.AuditLogService.AuditAction;
 import com.aether.sky.api.GameModeProfile.Blueprint;
 import com.aether.sky.api.Island;
+import com.aether.sky.api.IslandBankService.Liquidation;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService.ResetChange;
+import com.aether.sky.app.blueprint.BlueprintPlacement;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.snapshot.SnapshotPlan;
 import com.aether.sky.domain.IslandStatus;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
-import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -31,11 +34,13 @@ public final class IslandLifecycle {
     final AetherRegistry<Function<Island, @Nullable ResetChange>> resets = AetherRegistry.create("sky_resets");
     private static final Key PROGRESS_HUD = Key.key("aethersky", "lifecycle_progress");
     private final SkyRuntime sky;
+    public final IslandRetirement retirement;
     private final HudArbitrator hud;
     private final SessionRegistry sessions;
 
     IslandLifecycle(SkyRuntime sky) {
         this.sky = sky;
+        retirement = new IslandRetirement(sky);
         sessions = sky.plugin.get(SessionRegistry.class);
         hud = sky.plugin.get(HudArbitrator.class);
     }
@@ -47,7 +52,7 @@ public final class IslandLifecycle {
         Blueprint blueprint = sky.blueprints.require(id);
         var pricing = blueprint.pricing();
         var currency = pricing.currency() == null ? sky.currency() : pricing.currency();
-        long amount = reset ? Math.addExact(pricing.priceMinor(), sky.config.costs().resetMinor()) : pricing.priceMinor();
+        long amount = sky.payments.preview(sky.config.costs().blueprint(pricing.priceMinor(), reset));
         return new Quote(blueprint, currency, amount);
     }
 
@@ -55,7 +60,7 @@ public final class IslandLifecycle {
         if (!expected.equals(quote(expected.blueprint().id(), reset))) throw new SkyProblem("errors.stale");
         Blueprint blueprint = expected.blueprint();
         var progress = sky.storage().players().current(player).progress();
-        if (!blueprint.permission().isEmpty() && !player.hasPermission(blueprint.permission())) throw new SkyProblem("errors.unlock");
+        if (!blueprint.unlocked(player)) throw new SkyProblem("errors.unlock");
         int maxUses = blueprint.pricing().maxUses();
         if (maxUses > 0 && progress.used(blueprint.id()) >= maxUses) throw new SkyProblem("errors.uses");
         long remaining = (reset ? progress.resetUntil() : progress.createUntil()) - System.currentTimeMillis();
@@ -75,12 +80,7 @@ public final class IslandLifecycle {
                 if (locked) throw new SkyProblem("errors.already");
                 display.show(sky.message("progress-paste"), 10_000L);
                 return sky.payments.purchase(actor, null, quote.amount(), quote.currency(), "create", delivered ->
-                        sky.db().writeAsync(s -> {
-                            UUID id = sky.repo.store.reserve(s, actor, name, blueprint.id(), sky.flags, sky.worldDirectory.keys());
-                            return sky.repo.required(s, id);
-                        }).thenCompose(data -> sky.repo.withIslandLock(data.id(), () -> activate(data, blueprint, Kind.CREATE, delivered)
-                                .exceptionallyCompose(error -> abandon(data, null, false)
-                                        .thenCompose(v -> CompletableFuture.failedFuture(error))))));
+                        allocate(actor, name, actor, blueprint, delivered));
             }).thenCompose(data -> progress(blueprint, false, data));
         }).whenComplete((data, ex) -> display.close()).thenApply(data -> {
             created(player, data);
@@ -88,29 +88,58 @@ public final class IslandLifecycle {
         });
     }
 
-    private CompletableFuture<IslandData> activate(IslandData before, Blueprint blueprint, Kind kind, SqlSession.SqlVoidWork delivered) {
+    record Starter(Blueprint blueprint, List<ResetChange> changes, BlueprintPlacement.@Nullable Prepared prepared) {}
+
+    CompletableFuture<IslandData> allocate(UUID owner, String name, @Nullable UUID actor, Blueprint blueprint,
+                                            SqlSession.SqlVoidWork delivered) {
+        return sky.chunks.reserve(owner, name, blueprint.id()).thenCompose(data ->
+                sky.repo.withIslandLock(data.id(), () -> activate(data, actor, new Starter(blueprint, List.of(), null), Kind.CREATE, delivered)
+                        .exceptionallyCompose(error -> retirement.abandon(data)
+                                .thenCompose(v -> CompletableFuture.failedFuture(error)))));
+    }
+
+    CompletableFuture<Starter> prepareReset(IslandData old, Blueprint requested) {
+        var changes = resets.values().stream().map(plan -> plan.apply(old.view())).filter(Objects::nonNull).toList();
+        var sample = old.copy();
+        applySize(sample, changes);
+        return sky.placement.preflight(sample, requested, sky.config.worlds().lazy()).thenApply(plan -> new Starter(plan.blueprint(), changes, plan));
+    }
+
+    private void applySize(IslandData next, List<ResetChange> changes) {
+        if (changes.stream().anyMatch(ResetChange::resetSize)) next.resize(next.area().resize(sky.mode().grid().initial()));
+    }
+
+    private CompletableFuture<IslandData> activate(IslandData before, @Nullable UUID actor, Starter starter,
+                                                  Kind kind, SqlSession.SqlVoidWork delivered) {
         IslandData next = before.copy();
         next.homes().clear();
         next.meta().remove("primary");
         next.meta().remove("dimensions");
         next.meta().remove("rollback");
         next.meta().remove("restore_from");
-        next.setBlueprint(blueprint.id());
+        next.setBlueprint(starter.blueprint.id());
         next.transition(IslandStatus.ACTIVE);
-        List<ResetChange> changes = kind == Kind.RESET ? resets.values().stream()
-                .map(plan -> plan.apply(before.view())).filter(Objects::nonNull).toList() : List.of();
-        if (changes.stream().anyMatch(ResetChange::resetSize)) next.resize(next.area().resize(sky.mode().grid().initial()));
-        return sky.placement.paste(next, sky.worldDirectory.byEnvironment(World.Environment.NORMAL))
-                .thenCompose(v -> sky.repo.save(before, next, next.owner(), kind, session -> {
-                    for (var change : changes) change.write().execute(session);
+        applySize(next, starter.changes);
+        return sky.placement.pasteInitial(next, sky.config.worlds().lazy(), starter.prepared)
+                .thenRun(() -> sky.coopExpiry.prune(next))
+                .thenCompose(v -> sky.repo.save(before, next, actor, kind, session -> {
+                    for (var change : starter.changes) change.write().execute(session);
                     delivered.execute(session);
-                }, () -> changes.forEach(change -> change.publish().run())));
+                }, () -> starter.changes.forEach(change -> change.publish().run())))
+                .thenApply(saved -> {
+                    try {
+                        sky.placement.committed(saved, starter.blueprint);
+                    } catch (RuntimeException failure) {
+                        sky.log(failure);
+                    }
+                    return saved;
+                });
     }
 
     private CompletableFuture<IslandData> progress(Blueprint blueprint, boolean reset, IslandData data) {
         var costs = sky.config.costs();
         long until = System.currentTimeMillis() + (reset ? costs.resetCooldown() : costs.createCooldown()) * 1000L;
-        return sky.storage().players().store.mutateAsync(data.owner(), data.name(),
+        return sky.storage().players().store.mutateAsync(data.owner(), "",
                 old -> old.progress(old.progress().record(blueprint.id(), reset, until)))
                 .handle((updated, error) -> {
                     if (error != null) sky.log(error);
@@ -132,8 +161,14 @@ public final class IslandLifecycle {
     }
 
     public CompletableFuture<Void> snapshot(UUID id, UUID actor) {
-        return exclusive(id, () -> owner(id, actor).thenCompose(sky.snapshots::capture)
-                .thenCompose(name -> sky.snapshots.prune(id, null)));
+        return exclusive(id, () -> owner(id, actor).thenCompose(old -> capture(old, "", actor))).thenApply(name -> null);
+    }
+
+    CompletableFuture<String> capture(IslandData old, String label, @Nullable UUID actor) {
+        return sky.snapshots.capture(old, label).thenCompose(name -> {
+            sky.audit().recordCustom(old.id(), actor, old.owner(), Key.key("sky", "snapshot_create"), name);
+            return sky.snapshots.prune(old.id(), old.meta().get("rollback")).thenApply(v -> name);
+        });
     }
 
     public CompletableFuture<IslandData> reset(Player player, Island island, Quote quote) {
@@ -144,26 +179,69 @@ public final class IslandLifecycle {
             validate(player, quote, true);
             display.show(sky.message("progress-snapshot"), 10_000L);
             return sky.repo.withIslandLock(island.id(), () -> owner(island.id(), actor).thenCompose(old ->
-                    sky.payments.purchase(actor, old.view(), quote.amount(), quote.currency(), "reset", delivered ->
-                            freeze(island.id(), () -> replace(old, actor, Kind.RESET, blueprint, null, display, delivered)))))
-                    .thenCompose(data -> progress(blueprint, true, data));
+                    prepareForConfirmation(old, island, blueprint).thenCompose(starter ->
+                            sky.plugin.scheduler().supplyOnEntity(player, () -> {
+                                var selected = quote(starter.blueprint.id(), true);
+                                if (!starter.blueprint.equals(selected.blueprint()) || selected.amount() > quote.amount()
+                                        || !selected.currency().equals(quote.currency())) throw new SkyProblem("errors.stale");
+                                validate(player, selected, true);
+                                return selected;
+                            }).thenCompose(actual -> sky.payments.purchase(actor, old.view(), actual.amount(), actual.currency(),
+                                    "reset", delivered -> freeze(island.id(), () ->
+                                            reset(old, actor, starter, display, delivered))))
+                                    .thenCompose(data -> progress(starter.blueprint, true, data)))))
+                    .whenComplete((result, error) -> reconcile(island.id()));
         }).whenComplete((data, ex) -> display.close()).thenApply(data -> {
             created(player, data);
             return data;
         });
     }
 
-    public CompletableFuture<IslandData> delete(UUID id, UUID actor) {
-        return exclusive(id, () -> owner(id, actor).thenCompose(old -> replace(old, actor, Kind.DELETE, null, null, null, s -> {})));
+    private CompletableFuture<Starter> prepareForConfirmation(IslandData old, Island expected, Blueprint blueprint) {
+        if (!expected.equals(old.view())) throw new SkyProblem("errors.stale");
+        return prepareReset(old, blueprint);
+    }
+
+    CompletableFuture<IslandData> reset(IslandData old, @Nullable UUID actor, Starter starter,
+                                         HudArbitrator.@Nullable ActionBar display, SqlSession.SqlVoidWork delivered) {
+        return mutate(old, actor, display, () -> true, pending -> activate(pending, actor, starter, Kind.RESET, delivered));
+    }
+
+    public CompletableFuture<Void> delete(Island expected, UUID actor, @Nullable Liquidation terms) {
+        return exclusive(expected.id(), () -> owner(expected.id(), actor).thenCompose(old -> {
+            if (!expected.equals(old.view())) throw new SkyProblem("errors.stale");
+            return retirement.quote(old.view()).thenCompose(current -> {
+                if (!Objects.equals(terms, current)) throw new SkyProblem("errors.stale");
+                return retire(old, actor, false, terms, () -> true);
+            });
+        }));
+    }
+
+    CompletableFuture<Void> retire(IslandData old, @Nullable UUID actor, boolean purge, BooleanSupplier eligible) {
+        return retirement.quote(old.view()).thenCompose(terms -> retire(old, actor, purge, terms, eligible));
+    }
+
+    private CompletableFuture<Void> retire(IslandData old, @Nullable UUID actor, boolean purge,
+                                           @Nullable Liquidation terms, BooleanSupplier eligible) {
+        return mutate(old, actor, null, eligible, pending -> retirement.stage(pending, actor, purge, terms))
+                .thenCompose(retirement::finish);
     }
 
     public CompletableFuture<IslandData> rollback(UUID id, UUID actor, String name) {
         var display = hud.openActionBar(sessions.find(actor), PROGRESS_HUD, 70);
         return exclusive(id, () -> owner(id, actor).thenCompose(old -> {
             display.show(sky.message("progress-snapshot"), 10_000L);
-            return sky.snapshots.prepare(old.view(), name)
-                    .thenCompose(plan -> replace(old, actor, Kind.RESTORE, null, plan, display, s -> {}));
+            return restore(old, name, actor, display);
         })).whenComplete((d, ex) -> display.close());
+    }
+
+    CompletableFuture<IslandData> restore(IslandData old, String name, @Nullable UUID actor, HudArbitrator.@Nullable ActionBar display) {
+        return sky.snapshots.prepare(old.view(), name)
+                .thenCompose(plan -> mutate(old, actor, display, () -> true, pending -> finishRestore(pending, plan, actor, true)))
+                .thenApply(saved -> {
+                    sky.audit().recordCustom(saved.id(), actor, saved.owner(), Key.key("sky", "snapshot_restore"), name);
+                    return saved;
+                });
     }
 
     private CompletableFuture<IslandData> owner(UUID id, UUID actor) {
@@ -173,8 +251,12 @@ public final class IslandLifecycle {
         });
     }
 
-    private <T> CompletableFuture<T> exclusive(UUID id, Supplier<CompletableFuture<T>> action) {
-        return sky.repo.withIslandLock(id, () -> freeze(id, action));
+    <T> CompletableFuture<T> exclusive(UUID id, Supplier<CompletableFuture<T>> action) {
+        return sky.repo.withIslandLock(id, () -> freeze(id, action)).whenComplete((result, error) -> reconcile(id));
+    }
+
+    private void reconcile(UUID id) {
+        if (sky.ready() && sky.repo.directory.active(id)) sky.coopExpiry.reconcile(id);
     }
 
     private <T> CompletableFuture<T> freeze(UUID id, Supplier<CompletableFuture<T>> action) {
@@ -184,13 +266,13 @@ public final class IslandLifecycle {
                 .whenComplete((data, ex) -> sky.repo.directory.setFrozen(id, false));
     }
 
-    private CompletableFuture<IslandData> replace(
-            IslandData old, UUID actor, Kind kind, @Nullable Blueprint blueprint,
-            @Nullable SnapshotPlan plan, HudArbitrator.@Nullable ActionBar display, SqlSession.SqlVoidWork delivered
-    ) {
-        return sky.presence.evictAll(old.id())
+    private CompletableFuture<IslandData> mutate(IslandData old, @Nullable UUID actor, HudArbitrator.@Nullable ActionBar display,
+                                                  BooleanSupplier eligible, Function<IslandData, CompletableFuture<IslandData>> commit) {
+        return sky.chunks.requireFree(old.area())
+                .thenCompose(v -> sky.presence.evictInArea(old.area()))
                 .thenCompose(ignored -> sky.snapshots.capture(old))
                 .thenCompose(snapshot -> {
+                    if (!eligible.getAsBoolean()) throw new SkyProblem("errors.stale");
                     if (display != null) display.show(sky.message("progress-clear"), 10_000L);
                     IslandData pending = old.copy();
                     pending.meta().put("rollback", snapshot);
@@ -198,21 +280,24 @@ public final class IslandLifecycle {
                     return sky.repo.save(old, pending, actor, null);
                 }).thenCompose(pending -> sky.storage().cleaner().clearIsland(old.view()).thenCompose(v -> {
                     if (display != null) display.show(sky.message("progress-paste"), 10_000L);
-                    return switch (kind) {
-                        case DELETE -> softDelete(pending, actor, true);
-                        case RESTORE -> finishRestore(pending, Objects.requireNonNull(plan), actor, true);
-                        case RESET -> activate(pending, Objects.requireNonNull(blueprint), kind, delivered);
-                        default -> throw new IllegalArgumentException(kind.name());
-                    };
-                }).exceptionallyCompose(error -> reverse(pending).thenCompose(v -> CompletableFuture.failedFuture(error))))
-                .thenCompose(result -> sky.snapshots.prune(old.id(), result.meta().get("rollback"))
-                        .exceptionally(sky::log).thenApply(v -> result));
+                    return commit.apply(pending);
+                }).exceptionallyCompose(error -> reverse(pending)
+                        .exceptionallyCompose(failed -> quarantineOrKeepDeleting(pending.id(), false, failed))
+                        .thenCompose(v -> CompletableFuture.failedFuture(error))))
+                .thenCompose(result -> result.status() != IslandStatus.ACTIVE ? CompletableFuture.completedFuture(result)
+                        : sky.snapshots.prune(old.id(), null).exceptionally(sky::log).thenApply(v -> result));
     }
 
-    private CompletableFuture<IslandData> softDelete(IslandData pending, @Nullable UUID actor, boolean notify) {
-        IslandData next = pending.copy();
-        next.transition(IslandStatus.SOFT_DELETED);
-        return sky.repo.save(pending, next, notify ? actor : null, notify ? Kind.DELETE : null);
+    private CompletableFuture<IslandData> undoUndelete(IslandData pending, boolean pasted, Throwable cause) {
+        var cleanup = pasted ? sky.storage().cleaner().clearIsland(pending.view()) : CompletableFuture.completedFuture(null);
+        return cleanup.thenCompose(v -> {
+            IslandData next = pending.copy();
+            next.transition(IslandStatus.SOFT_DELETED);
+            return sky.repo.save(pending, next, null, null).thenAccept(ignored -> {});
+        }).exceptionallyCompose(error -> {
+            cause.addSuppressed(error);
+            return quarantineOrKeepDeleting(pending.id(), false, error);
+        }).thenCompose(v -> CompletableFuture.failedFuture(cause));
     }
 
     public CompletableFuture<IslandData> undelete(UUID id, @Nullable UUID actor) {
@@ -224,15 +309,20 @@ public final class IslandLifecycle {
         }).thenCompose(old -> sky.snapshots.prepare(old.view(), old.meta().get("rollback")).thenCompose(plan -> {
             IslandData pending = old.copy();
             pending.transition(IslandStatus.MUTATING);
-            return sky.repo.save(old, pending, null, null)
-                    .exceptionallyCompose(ex -> translateMemberConflict(id, ex))
-                    .thenCompose(saved -> sky.presence.evictInArea(saved.area())
-                            .thenCompose(v -> sky.storage().cleaner().clearIsland(saved.view()))
-                            .thenCompose(v -> finishRestore(saved, plan, actor, true))
-                            .exceptionallyCompose(error -> sky.storage().cleaner().clearIsland(saved.view())
-                                    .thenCompose(v -> softDelete(saved, null, false))
-                                    .thenCompose(v -> CompletableFuture.failedFuture(error))));
+            return sky.chunks.requireFree(old.area()).thenCompose(v -> sky.repo.save(old, pending, null, null)
+                    .exceptionallyCompose(ex -> translateMemberConflict(id, ex)))
+                    .thenCompose(saved -> restoreDeleted(saved, plan, actor));
         })));
+    }
+
+    private CompletableFuture<IslandData> restoreDeleted(IslandData saved, SnapshotPlan plan, @Nullable UUID actor) {
+        // If evacuation was refused no blocks were pasted, so never start a second clearing pass.
+        return sky.storage().cleaner().clearIsland(saved.view())
+                .thenApply(v -> saved)
+                .exceptionallyCompose(error -> undoUndelete(saved, false, error))
+                .thenCompose(data -> CompletableFuture.completedFuture(data)
+                        .thenCompose(d -> finishRestore(d, plan, actor, true))
+                        .exceptionallyCompose(error -> undoUndelete(data, true, error)));
     }
 
     private CompletableFuture<IslandData> translateMemberConflict(UUID id, Throwable ex) {
@@ -247,8 +337,7 @@ public final class IslandLifecycle {
             if (old.status() != IslandStatus.QUARANTINED) throw new SkyProblem("errors.recover");
             return old;
         }).thenCompose(old -> sky.snapshots.prepare(old.view(), old.meta().get("rollback")).thenCompose(plan ->
-                sky.presence.evictInArea(old.area())
-                        .thenCompose(v -> sky.storage().cleaner().clearIsland(old.view()))
+                sky.storage().cleaner().clearIsland(old.view())
                         .thenCompose(v -> finishRestore(old, plan, actor, true)))));
     }
 
@@ -258,7 +347,7 @@ public final class IslandLifecycle {
         IslandData next = pending.copy();
         next.transition(IslandStatus.ACTIVE);
         next.meta().remove("rollback");
-        pruneStaleCoops(next);
+        sky.coopExpiry.prune(next);
         return sky.snapshots.restore(next, plan)
                 .thenCompose(v -> sky.repo.save(pending, next, notify ? actor : null, notify ? Kind.RESTORE : null))
                 .thenApply(saved -> {
@@ -267,44 +356,26 @@ public final class IslandLifecycle {
                 });
     }
 
-    private void pruneStaleCoops(IslandData data) {
-        if (data.coops().isEmpty()) return;
-        long now = System.currentTimeMillis();
-        data.coops().entrySet().removeIf(e -> e.getValue().expires() <= now
-                || (e.getValue().logout() && sessions.onlinePlayer(e.getKey()) == null));
-    }
-
     private CompletableFuture<Void> reverse(IslandData pending) {
         String name = pending.meta().get("rollback");
-        if (name == null) return abandon(pending, null, false);
+        if (name == null) return retirement.abandon(pending);
         return sky.snapshots.prepare(pending.view(), name)
                 .thenCompose(plan -> sky.storage().cleaner().clearIsland(pending.view())
                         .thenCompose(v -> finishRestore(pending, plan, null, false)))
                 .thenApply(d -> null);
     }
 
-    public CompletableFuture<Void> purge(UUID id, @Nullable UUID actor) {
+    public CompletableFuture<Void> purge(Island expected, @Nullable UUID actor) {
+        UUID id = expected.id();
         return exclusive(id, () -> sky.db().readAsync(s -> sky.repo.required(s, id)).thenCompose(old -> {
+            if (!expected.equals(old.view())) throw new SkyProblem("errors.stale");
             if (old.status() != IslandStatus.SOFT_DELETED
                     && old.status() != IslandStatus.QUARANTINED
                     && old.status() != IslandStatus.DELETING) {
                 throw new SkyProblem("errors.purge");
             }
-            return abandon(old, actor, true);
+            return retirement.discard(old, actor);
         }));
-    }
-
-    private CompletableFuture<Void> abandon(IslandData data, @Nullable UUID actor, boolean recordAndNotify) {
-        if (data.status() != IslandStatus.DELETING) {
-            IslandData next = data.copy();
-            next.transition(IslandStatus.DELETING);
-            return sky.repo.save(data, next, null, null).thenCompose(saved -> abandon(saved, actor, recordAndNotify));
-        }
-        return sky.db().writeVoidAsync(s -> sky.repo.store.recycle(s, data, actor, recordAndNotify))
-                .thenCompose(v -> sky.snapshots.deleteAll(data.id()))
-                .thenRun(() -> {
-                    if (recordAndNotify && sky.ready()) sky.changed(null, data.view(), Kind.PURGE, actor);
-                });
     }
 
     CompletableFuture<Void> recover() {
@@ -320,7 +391,7 @@ public final class IslandLifecycle {
     private CompletableFuture<Void> recoverOne(UUID id) {
         return sky.db().readAsync(s -> sky.repo.required(s, id)).thenCompose(data -> {
             boolean deleting = data.status() == IslandStatus.DELETING;
-            CompletableFuture<Void> task = deleting ? abandon(data, null, true) : reverse(data);
+            CompletableFuture<Void> task = deleting ? retirement.recycle(data) : reverse(data);
             return task.exceptionallyCompose(ex -> quarantineOrKeepDeleting(id, deleting, ex));
         });
     }
@@ -331,15 +402,15 @@ public final class IslandLifecycle {
             return CompletableFuture.completedFuture(null);
         }
         String detail = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-        return sky.db().writeVoidAsync(s -> {
-            IslandData current = sky.repo.store.load(s, id);
-            if (current == null || current.status() == IslandStatus.DELETING || current.status() == IslandStatus.ACTIVE) {
-                return;
+        var repo = sky.repository();
+        return sky.db().readAsync(s -> repo.store.load(s, id)).thenCompose(current -> {
+            if (current == null || current.status() != IslandStatus.MUTATING && current.status() != IslandStatus.CREATING) {
+                return CompletableFuture.completedFuture(null);
             }
             IslandData next = current.copy();
             next.transition(IslandStatus.QUARANTINED);
-            sky.repo.store.update(s, current, next);
-            sky.repo.store.audit(s, id, null, "QUARANTINE", detail);
-        }).thenRun(() -> sky.plugin.getSLF4JLogger().error("Quarantined island {} after recovery failure", id, ex));
+            return repo.save(current, next, null, null,
+                    s -> repo.store.audit(s, id, null, AuditAction.QUARANTINE, detail), () -> {});
+        }).thenRun(() -> sky.plugin.getSLF4JLogger().error("Island {} recovery failed", id, ex));
     }
 }

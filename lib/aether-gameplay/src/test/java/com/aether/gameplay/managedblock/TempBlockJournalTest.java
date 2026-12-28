@@ -9,7 +9,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,7 +51,7 @@ final class TempBlockJournalTest {
         Files.write(file, truncated);
         assertThrows(IllegalStateException.class, () -> TempBlockJournal.read(file));
 
-        var journal = new TempBlockJournal(null, file);
+        var journal = new TempBlockJournal(null, file, List::of);
         assertThrows(IllegalStateException.class, () -> journal.recoverFromDisk((world, entry) -> {}, () -> {}));
         journal.closeAndFlush();
         org.junit.jupiter.api.Assertions.assertArrayEquals(truncated, Files.readAllBytes(file));
@@ -63,32 +65,36 @@ final class TempBlockJournalTest {
     void coalescedAsyncFlushAlwaysPersistsLatestSnapshot(@TempDir Path tempDir) throws Exception {
         Path file = tempDir.resolve("temp-blocks.bin");
         UUID worldId = UUID.randomUUID();
-        AtomicReference<List<TempBlockJournal.SavedBlock>> live = new AtomicReference<>(List.of());
-
+        var live = new AtomicReference<>(List.of(new TempBlockJournal.SavedBlock(
+                worldId, PackedPos.packBlock(0, 64, 0), "minecraft:stone")));
+        var captured = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var snapshots = new AtomicInteger();
+        TempBlockJournal journal;
         try (BackgroundIoExecutor io = new BackgroundIoExecutor("journal-test", 2)) {
-            TempBlockJournal journal = new TempBlockJournal(io, file);
-            for (int i = 0; i < 20; i++) {
-                live.set(List.of(new TempBlockJournal.SavedBlock(
-                        worldId, PackedPos.packBlock(i, 64, i), "minecraft:stone"
-                )));
-                journal.scheduleFlush(live::get);
-            }
-            io.run(() -> {}).get(5, TimeUnit.SECONDS);
-            // Allow follow-up drain loop if scheduled right after prior submit
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (System.nanoTime() < deadline) {
-                List<TempBlockJournal.SavedBlock> read = TempBlockJournal.read(file);
-                if (read.size() == 1 && read.getFirst().x() == 19) {
-                    break;
+            journal = new TempBlockJournal(io, file, () -> {
+                var snapshot = live.get();
+                if (snapshots.incrementAndGet() == 1) {
+                    captured.complete(null);
+                    release.join();
                 }
-                Thread.onSpinWait();
+                return snapshot;
+            });
+            journal.scheduleFlush();
+            try {
+                captured.get(5, TimeUnit.SECONDS);
+                for (int i = 1; i < 20; i++) {
+                    live.set(List.of(new TempBlockJournal.SavedBlock(
+                            worldId, PackedPos.packBlock(i, 64, i), "minecraft:stone")));
+                    journal.scheduleFlush();
+                }
+            } finally {
+                release.complete(null);
             }
-            List<TempBlockJournal.SavedBlock> persisted = TempBlockJournal.read(file);
-            assertEquals(1, persisted.size());
-            assertEquals(19, persisted.getFirst().x());
-            assertEquals(19, persisted.getFirst().z());
-            journal.closeAndFlush();
-            assertFalse(Files.exists(file));
         }
+        assertEquals(2, snapshots.get());
+        assertEquals(live.get(), TempBlockJournal.read(file));
+        journal.closeAndFlush();
+        assertFalse(Files.exists(file));
     }
 }

@@ -1,18 +1,18 @@
 package com.aether.engine.world;
 
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.core.loop.TestShardScheduler;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.protocol.PacketTransport;
 import com.aether.engine.protocol.ProtocolPipeline;
-import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.session.SessionRegistry;
+import com.aether.engine.world.ChunkRegionScanner.RegionBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import org.bukkit.World;
+import org.bukkit.block.Biome;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.structure.StructureRotation;
 import org.bukkit.plugin.Plugin;
@@ -20,18 +20,22 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,6 +45,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link StructureRotation} block-state rotation, and non-blocking {@link AsyncChunkLease} serialization.
  */
 final class WorldEngineTest {
+    @Test
+    void sparseTemplatesCannotOverwriteAirEvenWhenThePasteRequestsIt() {
+        var source = ChunkTemplate.builder(3, 1, 1, 1, 0, 0)
+                .set(1, 0, 0, "minecraft:stone").set(2, 0, 0, "minecraft:structure_void").build();
+        var sparse = source.withContent(new TemplateContent(false, null, List.of()));
+        var seen = new ArrayList<StructureRotation>();
+        for (var turn : StructureRotation.values()) {
+            var full = source.toEditBatch(0, 64, 0, turn, false, s -> stubBlockData(s, seen));
+            var ignored = source.toEditBatch(0, 64, 0, turn, true, s -> stubBlockData(s, seen));
+            var skipped = sparse.toEditBatch(0, 64, 0, turn, false, s -> stubBlockData(s, seen));
+            assertEquals(2, full.blockCount());
+            assertEquals(1, ignored.blockCount());
+            assertEquals(1, skipped.blockCount());
+        }
+    }
+
     @Test
     void sparseKeysArePackedAndCannotMutateAnEditResult() {
         long[] keys = WorldEditEngine.rectangle(0, 3, -1, 2);
@@ -290,4 +310,34 @@ final class WorldEngineTest {
         assertEquals(List.of("submit5", "submit6", "rollback", "release"), order);
     }
 
+
+    @Test void clippedBatchesKeepOnlyTheSelectedColumnAndValidateTilePayloadsBeforeMutation() {
+        byte[] chest = ChunkTemplateImporters.chest(List.of());
+        var source = ChunkTemplate.builder(4, 2, 3, 1, 1, 0)
+                .set(0, 0, 0, "minecraft:stone").set(1, 1, 2, "minecraft:chest")
+                .setBlockEntityNbt(1, 1, 2, chest)
+                .set(3, 1, 2, "minecraft:chest").setBlockEntityNbt(3, 1, 2, new byte[]{1, 2, 3}).build();
+        var clipped = new RegionBox(1, 0, 1, 2, 1, 2);
+        var turns = new ArrayList<StructureRotation>();
+        var batch = source.toEditBatchWindow(-17, 63, -3, clipped, true, key -> stubBlockData(key, turns));
+        assertEquals(1, batch.blockCount());
+        assertEquals(1, batch.chunkCount());
+        var chunk = batch.rawChunks().get(PackedPos.packChunk(-1, -1));
+        var pos = BlockEditBatch.packSectionLocal(-16, 64, -1);
+        assertArrayEquals(chest, chunk.blockEntitiesForSection(4).get(pos));
+        var dense = source.toEditBatchWindow(-17, 63, -3, clipped, false, key -> stubBlockData(key, turns));
+        assertEquals(8, dense.blockCount());
+        assertThrows(UncheckedIOException.class, () -> source.toEditBatchWindow(0, 0, 0,
+                new RegionBox(3, 1, 2, 3, 1, 2), true, key -> stubBlockData(key, turns)));
+        assertThrows(IllegalArgumentException.class, () -> source.toEditBatchWindow(0, 0, 0,
+                new RegionBox(0, 0, 0, 4, 1, 2), true, key -> stubBlockData(key, turns)));
+    }
+
+    @Test void partialBiomeColumnsDoNotExposeCallerOwnedArrays() {
+        var input = new Biome[64];
+        var column = new WorldEditEngine.ColumnBiome(42, input);
+        assertNotSame(input, column.cells());
+        assertNotSame(column.cells(), column.cells());
+        assertEquals(new WorldEditEngine.ColumnBiome(42, input), column);
+    }
 }

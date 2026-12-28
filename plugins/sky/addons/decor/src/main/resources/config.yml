@@ -8,3 +8,26 @@ allowed-guide-actions:
   - INTRO
   - MENU
   - TRAVEL
+
+hologram:
+  billboard: CENTER
+  background-color: "#40000000"
+  text-opacity: 255
+  line-width: 200
+  shadow: true
+  see-through: false
+  scale: 1.0
+  interpolation-duration: 2
+  line-separator: '\n'
+  # Set 0 to disable. Both %owner:player_name% and %player_name% use the current owner.
+  placeholder-refresh-ticks: 40
+  # Shared text is public. Only list exact expansion names suitable for all visitors.
+  allowed-placeholders:
+    - player_name
+    - aethersky_island_name
+    - aethersky_island_owner
+    - aethersky_island_members
+    - aethersky_island_online_members
+    - aethersky_island_visitors_count
+    - aethersky_island_size
+    - aethersky_growth_level

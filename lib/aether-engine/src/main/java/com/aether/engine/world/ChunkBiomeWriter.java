@@ -127,7 +127,7 @@ final class ChunkBiomeWriter {
     }
 
     static void restoreBiomes(
-            ServerLevel level, LevelChunk chunk, org.bukkit.block.Biome[] cells, @Nullable NativePacketAccess packets
+            ServerLevel level, LevelChunk chunk, org.bukkit.block.@Nullable Biome[] cells, @Nullable NativePacketAccess packets
     ) {
         TickThread.ensureTickThread(level, chunk.getPos().x(), chunk.getPos().z(),
                 "ChunkBiomeWriter#restoreBiomes must run on owning region tick thread");
@@ -144,11 +144,11 @@ final class ChunkBiomeWriter {
 
     @SuppressWarnings("unchecked")
     private static void restoreSection(
-            LevelChunkSection section, org.bukkit.block.Biome[] cells, int base, BiomeCursor cursor
+            LevelChunkSection section, org.bukkit.block.@Nullable Biome[] cells, int base, BiomeCursor cursor
     ) {
         org.bukkit.block.Biome first = cells[base];
         if (isUniformSlice(cells, base, first)) {
-            fillUniformSection(section, cursor.resolve(first));
+            if (first != null) fillUniformSection(section, cursor.resolve(first));
             return;
         }
         Holder<Biome>[] local = cursor.secHolders;
@@ -156,7 +156,10 @@ final class ChunkBiomeWriter {
             local = (Holder<Biome>[]) new Holder<?>[64];
             cursor.secHolders = local;
         }
-        for (int j = 0; j < 64; j++) local[j] = cursor.resolve(cells[base + j]);
+        for (int j = 0; j < 64; j++) {
+            var cell = cells[base + j];
+            local[j] = cell == null ? section.getBiomes().get(j & 3, j >>> 4, (j >>> 2) & 3) : cursor.resolve(cell);
+        }
         Holder<Biome>[] holders = local;
         section.fillBiomesFromNoise((lx, ly, lz) -> holders[(ly << 4) | (lz << 2) | lx], 0, 0, 0);
     }
@@ -168,7 +171,7 @@ final class ChunkBiomeWriter {
         }
     }
 
-    private static boolean isUniformSlice(org.bukkit.block.Biome[] cells, int base, org.bukkit.block.Biome first) {
+    private static boolean isUniformSlice(org.bukkit.block.@Nullable Biome[] cells, int base, org.bukkit.block.@Nullable Biome first) {
         for (int j = 1; j < 64; j++) {
             if (cells[base + j] != first) return false;
         }

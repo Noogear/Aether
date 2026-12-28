@@ -8,10 +8,12 @@ import com.aether.engine.scene.SceneOptions;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.skin.ResolvedSkin;
 import com.aether.engine.skin.SkinService;
+import com.aether.engine.text.CompiledRichText;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -29,7 +31,12 @@ import java.util.function.Supplier;
 
 /** Manages lazy per-island hologram/NPC spawning and idle despawn sweeps. */
 final class DecorScenes implements Listener {
-    private record LiveDecor(SceneHandle handle, int viewRange) {}
+    private record LiveDecor(SceneHandle handle, int viewRange, @Nullable HologramRefresh refresh) {
+        void close() {
+            if (refresh != null) refresh.close();
+            handle.close();
+        }
+    }
 
     private final DecorPlugin plugin;
     private final SkyService sky;
@@ -64,6 +71,13 @@ final class DecorScenes implements Listener {
         if (grp != null && !grp.isEmpty() && markSpawned(islandId)) grp.values().forEach(this::show);
     }
 
+    void placed(DecorPlugin.Element element) {
+        var id = element.island();
+        if (closed) return;
+        if (spawnedIslands.contains(id)) show(element);
+        else if (sky.occupiedIslands().contains(id)) spawnForIsland(id);
+    }
+
     void sweepIdle() {
         if (spawnedIslands.isEmpty()) return;
         Set<UUID> occupied = sky.occupiedIslands();
@@ -85,7 +99,7 @@ final class DecorScenes implements Listener {
                 }
             }
         }
-        expired.forEach(live -> live.handle().close());
+        expired.forEach(LiveDecor::close);
     }
 
     void rerenderSpawned() {
@@ -95,41 +109,64 @@ final class DecorScenes implements Listener {
         }
     }
 
-    void show(DecorPlugin.Element e) {
-        if (sky.island(e.island()) == null || closed) return;
-        if (e.action() == DecorPlugin.Action.TEXT || !configSupplier.get().allowExternalSkins()) {
-            render(e, null);
+    @Nullable Component sampled(UUID id) {
+        var live = scenes.get(id);
+        return live == null || live.refresh() == null ? null : live.refresh().label();
+    }
+
+    private void show(DecorPlugin.Element e) {
+        var cfg = configSupplier.get();
+        if (!isCurrent(e)) return;
+        if (!cfg.allowedActions().contains(e.action())) {
+            hideDisabled(e, cfg);
+            return;
+        }
+        if (e.action() == DecorPlugin.Action.TEXT || !cfg.allowExternalSkins()) {
+            render(e, cfg, null);
         } else {
             plugin.get(SkinService.class).resolveNamedAsync(e.skin())
                     .whenComplete((skin, err) -> {
                         if (err != null) {
                             plugin.getSLF4JLogger().warn("Skin lookup failed for decor {} ({})", e.id(), e.skin(), err);
                         }
-                        render(e, skin == null ? null : skin.orElse(null));
+                        render(e, cfg, skin == null ? null : skin.orElse(null));
                     });
         }
     }
 
-    private void render(DecorPlugin.Element e, @Nullable ResolvedSkin skin) {
-        if (!isCurrent(e)) return;
+    private void hideDisabled(DecorPlugin.Element e, DecorPlugin.Config cfg) {
+        LiveDecor old;
+        synchronized (emptySweeps) {
+            if (cfg != configSupplier.get() || !isCurrent(e)) return;
+            old = scenes.remove(e.id());
+        }
+        if (old != null) old.close();
+    }
+
+    private void render(DecorPlugin.Element e, DecorPlugin.Config cfg, @Nullable ResolvedSkin skin) {
+        if (configSupplier.get() != cfg || !isCurrent(e)) return;
         Location pos = resolveLocation(e);
         if (pos == null) return;
-        DecorPlugin.Config cfg = configSupplier.get();
         var route = new VirtualInteraction.EntityRoute(
                 plugin.scheduler(), EquipmentSlot.HAND, (p, event) -> plugin.onInteract(p, event, e, pos));
-        List<SceneSpec> nodes = buildNodes(e, cfg.allowExternalSkins() ? skin : null, route);
+        var dynamic = e.action() == DecorPlugin.Action.TEXT ? cfg.hologram().dynamic(e.label()) : null;
+        var label = dynamic == null ? plugin.initial(e, cfg) : Component.empty();
+        List<SceneSpec> nodes = buildNodes(e, skin, route, cfg, label);
         double y = e.action() == DecorPlugin.Action.TEXT ? pos.getY() + cfg.eyeOffset() : pos.getY();
         int viewRange = cfg.viewRange();
-        LiveDecor existing = scenes.get(e.id());
-        if (existing != null && existing.handle().isAlive()
-                && existing.viewRange() == viewRange && sameAnchor(existing.handle(), pos, y)) {
-            existing.handle().morphNodes(nodes);
-            return;
-        }
+        if (dynamic == null && morphStatic(e, cfg, pos, y, nodes)) return;
         SceneHandle handle = plugin.get(SceneEngine.class).spawn(
                 pos.getWorld(), pos.getX(), y, pos.getZ(), pos.getYaw(), 0, nodes,
                 SceneOptions.DEFAULT.withOwner(e.island()).withViewRadius(viewRange));
-        installHandle(e, new LiveDecor(handle, viewRange));
+        installHandle(e, cfg, handle, dynamic);
+    }
+
+    private boolean morphStatic(DecorPlugin.Element e, DecorPlugin.Config cfg, Location pos, double y, List<SceneSpec> nodes) {
+        var existing = scenes.get(e.id());
+        if (existing == null || existing.refresh() != null || !existing.handle().isAlive()
+                || existing.viewRange() != cfg.viewRange() || !sameAnchor(existing.handle(), pos, y)) return false;
+        if (configSupplier.get() == cfg && isCurrent(e)) existing.handle().morphNodes(nodes);
+        return true;
     }
 
     private static boolean sameAnchor(SceneHandle handle, Location pos, double y) {
@@ -155,25 +192,36 @@ final class DecorScenes implements Listener {
         }
     }
 
-    private static List<SceneSpec> buildNodes(
-            DecorPlugin.Element e, @Nullable ResolvedSkin skin, VirtualInteraction.EntityRoute route
+    private List<SceneSpec> buildNodes(
+            DecorPlugin.Element e, @Nullable ResolvedSkin skin, VirtualInteraction.EntityRoute route, DecorPlugin.Config cfg, Component label
     ) {
         if (e.action() == DecorPlugin.Action.TEXT) {
             return List.of(
-                    SceneSpec.TextNode.simple(e.display()),
+                    cfg.hologram().node(label),
                     new SceneSpec.HitboxNode(new Vector3f(0, -0.25F, 0), 2, 0.5F, true, route)
             );
         }
         return List.of(new SceneSpec.MannequinNode(new Vector3f(), skin,
-                MannequinStyle.DEFAULT.withCustomName(e.display(), true), Map.of(), route));
+                MannequinStyle.DEFAULT.withCustomName(label, true), Map.of(), route));
     }
 
-    private void installHandle(DecorPlugin.Element e, LiveDecor live) {
-        LiveDecor retire;
-        synchronized (emptySweeps) {
-            retire = isCurrent(e) ? scenes.put(e.id(), live) : live;
+    private void installHandle(DecorPlugin.Element e, DecorPlugin.Config cfg, SceneHandle handle,
+                               @Nullable CompiledRichText template) {
+        HologramRefresh refresh = null;
+        LiveDecor retired;
+        try {
+            if (template != null) refresh = new HologramRefresh(plugin, sky, handle, e.island(), cfg.hologram(), template);
+            var live = new LiveDecor(handle, cfg.viewRange(), refresh);
+            synchronized (emptySweeps) {
+                retired = configSupplier.get() == cfg && isCurrent(e) ? scenes.put(e.id(), live) : live;
+            }
+        } catch (RuntimeException failure) {
+            if (refresh != null) refresh.close();
+            handle.close();
+            throw failure;
         }
-        if (retire != null) retire.handle().close();
+        if (retired != null) retired.close();
+        if (refresh != null) refresh.prime();
     }
 
     void hide(UUID id) {
@@ -181,7 +229,7 @@ final class DecorScenes implements Listener {
         synchronized (emptySweeps) {
             previous = scenes.remove(id);
         }
-        if (previous != null) previous.handle().close();
+        if (previous != null) previous.close();
     }
 
     private void hideIsland(UUID id) {
@@ -192,7 +240,7 @@ final class DecorScenes implements Listener {
             var grp = elements.get(id);
             if (grp != null) collectScenesToClose(grp.keySet(), toClose);
         }
-        toClose.forEach(live -> live.handle().close());
+        toClose.forEach(LiveDecor::close);
     }
 
     private void collectScenesToClose(Set<UUID> elementIds, List<LiveDecor> out) {
@@ -211,7 +259,7 @@ final class DecorScenes implements Listener {
             emptySweeps.clear();
             elements.clear();
         }
-        toClose.forEach(live -> live.handle().close());
+        toClose.forEach(LiveDecor::close);
     }
 
     void shutdown() {
@@ -223,12 +271,19 @@ final class DecorScenes implements Listener {
             spawnedIslands.clear();
             emptySweeps.clear();
         }
-        toClose.forEach(live -> live.handle().close());
+        toClose.forEach(LiveDecor::close);
     }
 
     @EventHandler
     public void changed(SkyEvents.Changed event) {
         switch (event.kind()) {
+            case TRANSFER -> {
+                UUID id = event.island().id();
+                if (spawnedIslands.contains(id)) {
+                    hideIsland(id);
+                    spawnForIsland(id);
+                }
+            }
             case DELETE -> hideIsland(event.island().id());
             case PURGE -> forgetIsland(event.island().id());
             default -> {}
@@ -243,6 +298,6 @@ final class DecorScenes implements Listener {
             emptySweeps.removeInt(id);
             if (group != null) collectScenesToClose(group.keySet(), toClose);
         }
-        toClose.forEach(live -> live.handle().close());
+        toClose.forEach(LiveDecor::close);
     }
 }

@@ -11,19 +11,19 @@ inputs:
     display:
       label: '${profile-island-name}'
       initial: '{arg.name}'
-      max-length: 32
+      max-length: 96
   description:
     type: text
     display:
       label: '${profile-description}'
       initial: '{arg.description}'
-      max-length: 100
+      max-length: 300
   welcome:
     type: text
     display:
       label: '${profile-welcome-message}'
       initial: '{arg.welcome}'
-      max-length: 80
+      max-length: 240
 buttons:
   action_0:
     display:

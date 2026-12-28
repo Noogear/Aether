@@ -6,7 +6,6 @@ import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.CurrencyId;
-import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.sky.addon.bank.BankMemberCache.Key;
 import com.aether.sky.addon.bank.BankMemberCache.Slot;
@@ -44,7 +43,11 @@ final class BankBooks implements AutoCloseable {
     private boolean scheduled;
     private boolean closed;
 
+    private static final String PERSONAL = "personal/";
+    private final Set<UUID> personal = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Set<UUID> coop = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final String stateTable;
+    private volatile long interestHour = Long.MIN_VALUE;
     final BankPostings postings;
     private final BankMemberCache cache;
     private final SharedDatabaseRegistry.Handle db;
@@ -90,35 +93,72 @@ final class BankBooks implements AutoCloseable {
                         + "period BIGINT NOT NULL,spent BIGINT NOT NULL,net BIGINT NOT NULL,refunds TEXT NOT NULL,"
                         + "PRIMARY KEY(island_id,player_id))",
                 "CREATE TABLE " + stateTable + " (meta_key VARCHAR(64) PRIMARY KEY, meta_value BIGINT NOT NULL)",
-                postings.schema()))));
-        Long settled = db.pool().read(s -> s.queryOne(
-                "SELECT meta_value FROM " + stateTable + " WHERE meta_key='last_settled_day'",
-                SqlSession.ParamBinder.NONE, r -> r.getLong(1)));
-        if (settled != null) lastSettledDay = settled;
+                postings.schema())), new SchemaMigration(2, "Independent cash allowance", List.of(
+                        "ALTER TABLE " + memberTable + " ADD COLUMN withdrawn BIGINT NOT NULL DEFAULT 0"))));
+        loadSwitch(PERSONAL, personal);
+        loadSwitch("coop/", coop);
+        lastSettledDay = readClock("last_settled_day");
+        interestHour = readClock("last_interest_hour");
+    }
+
+    private long readClock(String name) {
+        Long value = db.pool().read(s -> s.queryOne("SELECT meta_value FROM " + stateTable + " WHERE meta_key=?",
+                p -> p.setString(1, name), r -> r.getLong(1)));
+        return value == null ? Long.MIN_VALUE : value;
+    }
+
+    private void loadSwitch(String prefix, Set<UUID> ids) {
+        ids.addAll(db.pool().read(s -> s.queryList("SELECT meta_key FROM " + stateTable + " WHERE meta_key LIKE ?",
+                p -> p.setString(1, prefix + "%"), r -> UUID.fromString(r.getString(1).substring(prefix.length())))));
+    }
+
+    boolean personal(UUID actor) { return personal.contains(actor); }
+    boolean coop(UUID island) { return coop.contains(island); }
+    CompletableFuture<Integer> personal(UUID actor, boolean enabled) { return toggle(PERSONAL, personal, actor, enabled); }
+    CompletableFuture<Integer> coop(UUID island, boolean enabled) { return toggle("coop/", coop, island, enabled); }
+
+    private CompletableFuture<Integer> toggle(String prefix, Set<UUID> ids, UUID id, boolean enabled) {
+        return flush(() -> {
+            if (ids.contains(id) == enabled) return;
+            String sql = enabled ? "INSERT INTO " + stateTable + "(meta_key,meta_value) VALUES(?,1)"
+                    : "DELETE FROM " + stateTable + " WHERE meta_key=?";
+            db.pool().writeTransactionVoid(s -> s.update(sql, p -> p.setString(1, prefix + id)));
+            if (enabled) ids.add(id);
+            else ids.remove(id);
+        });
     }
 
     long lastSettledDay() { return lastSettledDay; }
 
-    CompletableFuture<Void> markSettledDay(long epochDay) {
-        return db.pool().writeVoidAsync(s -> {
-            int changed = s.update("UPDATE " + stateTable + " SET meta_value=? WHERE meta_key='last_settled_day'",
-                    p -> p.setLong(1, epochDay));
-            if (changed == 0 && lastSettledDay == Long.MIN_VALUE) {
-                s.update("INSERT INTO " + stateTable + "(meta_key,meta_value) VALUES('last_settled_day',?)",
-                        p -> p.setLong(1, epochDay));
-            }
-        }).thenRun(() -> lastSettledDay = epochDay);
+    long interestHour() { return interestHour; }
+
+    CompletableFuture<Void> markSettledDay(long day) {
+        return advance("last_settled_day", day, lastSettledDay).thenRun(() -> lastSettledDay = day);
     }
 
-    BankMember.@Nullable Reservation reserve(UUID island, UUID actor, SkyService.TemplateRank rank, long amount) {
-        return reserve(island, actor, rank, amount, MoneyMath128.utcEpochDay(System.currentTimeMillis()));
+    CompletableFuture<Void> markInterestHour(long hour) {
+        return advance("last_interest_hour", hour, interestHour).thenRun(() -> interestHour = hour);
+    }
+
+    private CompletableFuture<Void> advance(String name, long value, long old) {
+        return db.pool().writeVoidAsync(s -> {
+            int changed = s.update("UPDATE " + stateTable + " SET meta_value=? WHERE meta_key=?",
+                    p -> p.setLong(1, value).setString(2, name));
+            if (changed == 0 && old == Long.MIN_VALUE) {
+                s.update("INSERT INTO " + stateTable + "(meta_key,meta_value) VALUES(?,?)",
+                        p -> p.setString(1, name).setLong(2, value));
+            }
+        });
     }
 
     BankMember.@Nullable Reservation reserve(UUID island, UUID actor, SkyService.TemplateRank rank, long amount, long period) {
-        long limit = BankConfig.resolveDailyLimit(budgetsSupplier.get(), rank);
+        return reserve(island, actor, amount, period, BankConfig.resolveDailyLimit(budgetsSupplier.get(), rank), false);
+    }
+
+    BankMember.@Nullable Reservation reserve(UUID island, UUID actor, long amount, long period, long limit, boolean cash) {
         Slot slot = cache.pinForIo(new Key(island, actor));
         try {
-            return slot.member.reserve(amount, limit, period);
+            return slot.member.reserve(amount, limit, period, cash);
         } finally {
             cache.releaseOp(slot);
         }
@@ -153,10 +193,9 @@ final class BankBooks implements AutoCloseable {
         }
     }
 
-    CompletableFuture<Long> remainingDailyAsync(UUID island, UUID actor, SkyService.TemplateRank rank) {
+    CompletableFuture<Long> remainingDailyAsync(UUID island, UUID actor, SkyService.TemplateRank rank, long today) {
         long limit = BankConfig.resolveDailyLimit(budgetsSupplier.get(), rank);
         if (limit <= 0L) return CompletableFuture.completedFuture(0L);
-        long today = MoneyMath128.utcEpochDay(System.currentTimeMillis());
         return cache.loadReadOnlyAsync(new Key(island, actor)).thenApply(m -> m.remainingDaily(limit, today));
     }
 

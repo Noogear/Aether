@@ -74,6 +74,10 @@ public final class IslandPermissions {
     private final Set<String> baseMemberFlags = new HashSet<>();
     private final Set<String> baseMemberDefaults = new HashSet<>();
 
+    final RuntimeProtectionRules extensions = new RuntimeProtectionRules(this);
+
+    public com.aether.sky.api.ProtectionRuleRegistry rules() { return extensions; }
+
     private volatile PolicyFiles configured;
     private volatile @Nullable Supplier<LiveState> live;
 
@@ -83,14 +87,16 @@ public final class IslandPermissions {
         this.configured = configured;
         this.dimensions = dimensions;
         group(FlagDomain.WORLD, "build", "place", "break", "spawner", "beacon", "hopper", "bucket", "custom", "furniture", "farmland");
-        group(FlagDomain.WORLD, "interact", "door", "button", "container", "trade", "sign", "egg", "dragon_egg", "vehicle", "redstone");
-        group(FlagDomain.WORLD, "entities", "damage_entity", "entity_break", "entity_place", "breed", "leash", "fish");
-        group(FlagDomain.WORLD, "items", "pickup", "drop");
+        group(FlagDomain.WORLD, "interact", "door", "button", "container", "trade", "sign", "egg", "dragon_egg", "vehicle", "redstone",
+                "ender_chest", "sculk_trigger");
+        group(FlagDomain.WORLD, "entities", "damage_passive", "damage_hostile", "entity_break", "entity_place", "breed", "leash", "fish");
+        group(FlagDomain.WORLD, "items", "pickup", "drop", "projectile_throw", "exp_bottle", "experience_pickup");
         group(FlagDomain.ISLAND, "team", "invite", "kick", "coop", "ban", "assign", "expel");
         group(FlagDomain.ISLAND, "manage", "settings", "permissions", "rename", "upgrade");
         register("sethome", "manage", FlagDomain.WORLD);
-        group(FlagDomain.WORLD, "travel", "home", "fly", "portal");
-        group(FlagDomain.WORLD, "environment", "pvp", "explosion", "explosion_damage", "fire", "mob_grief", "pistons", "fluid",
+        group(FlagDomain.WORLD, "travel", "home", "fly", "portal", "ender_pearl", "chorus_fruit", "elytra_glide");
+        group(FlagDomain.WORLD, "environment", "pvp", "explosion", "explosion_damage", "fire", "mob_grief", "pistons",
+                "water_flow", "lava_flow", "leaf_decay", "ice_snow_form", "ice_snow_melt", "hunger_loss", "fall_damage", "raid_trigger",
                 "spawn", "visitor_safe", "visitor_keep", "trample");
     }
 
@@ -108,11 +114,11 @@ public final class IslandPermissions {
         }
     }
 
-    public void registerMember(String key, String parent, boolean grantedByDefault) {
+    public void registerIsland(String key, String parent, boolean membersOnly, boolean memberDefault) {
         synchronized (basePending) {
             register(key, parent, FlagDomain.ISLAND);
-            baseMemberFlags.add(key);
-            if (grantedByDefault) baseMemberDefaults.add(key);
+            if (membersOnly) baseMemberFlags.add(key);
+            if (memberDefault) baseMemberDefaults.add(key);
         }
     }
 
@@ -123,7 +129,7 @@ public final class IslandPermissions {
     public void persist(SkySchema t, SqlSession s) {
         LiveState candidate = preparePolicy(configured, t, s);
         FlagRegistry.persistIds(t, s, candidate);
-        live = () -> candidate;
+        extensions.publish(candidate, () -> live = () -> candidate);
     }
 
     public @Nullable LiveState currentState() {
@@ -178,8 +184,10 @@ public final class IslandPermissions {
         var base = new IslandPolicy(global, global, byId, ordered, classifier);
         var worlds = WorldPolicies.compile(byWorld, dimensions.get(), base);
         var compiler = new PermissionCompiler(worlds, classifier, ordered, byId.length);
-        return new LiveState(files, first, built, byId, ordered, base, worlds, compiler,
+        var result = new LiveState(files, first, built, byId, ordered, base, worlds, compiler,
                 initialTemplates(built, base, worlds.named(), worlds.keys()), Map.copyOf(labels));
+        extensions.bind(result);
+        return result;
     }
 
     public LiveState requireLive() { return Objects.requireNonNull(currentState(), "Permissions not initialized"); }
@@ -279,7 +287,8 @@ public final class IslandPermissions {
     }
 
     public boolean canUseHome(IslandData data, String key, String worldKey, UUID player, boolean memberTrip, boolean bypass) {
-        if (!memberTrip && !key.equals(data.meta().getOrDefault("primary", "main"))) return false;
+        if (!memberTrip && !key.equals(data.defaultHome(false))) return false;
+        if (memberTrip && IslandData.VISIT_HOME.equals(key)) return false;
         if (!data.members().containsKey(player)) return !memberTrip;
         return bypass || allowed(data, worldKey, player, "home");
     }

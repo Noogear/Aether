@@ -16,6 +16,7 @@ public sealed interface MapMarkerSpec permits
 
     String id();
     String label();
+    /** Plain text. Backends escape this value when displaying it as HTML. */
     @Nullable String detail();
 
     /** Visual styling shared by 2D shape and 3D extruded polygon markers. */
@@ -73,6 +74,9 @@ public sealed interface MapMarkerSpec permits
             );
         }
 
+        @Override public double[] xs() { return xs.clone(); }
+        @Override public double[] zs() { return zs.clone(); }
+
         @Override
         public boolean equals(@Nullable Object obj) {
             return obj instanceof ShapeMarkerSpec o
@@ -129,6 +133,9 @@ public sealed interface MapMarkerSpec permits
                     minY, maxY, style
             );
         }
+
+        @Override public double[] xs() { return xs.clone(); }
+        @Override public double[] zs() { return zs.clone(); }
 
         @Override
         public boolean equals(@Nullable Object obj) {

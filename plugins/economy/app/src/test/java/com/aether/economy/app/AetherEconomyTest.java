@@ -203,13 +203,31 @@ final class AetherEconomyTest {
                 List<EconomyReportService.LedgerRecord> history = ledger.reports().playerHistory(alice, 1, 10).get(5, TimeUnit.SECONDS);
                 assertEquals(1, history.size());
                 assertEquals(-5_000L, history.get(0).deltaMinor());
-                assertEquals(history, ledger.reports().accountHistory(aliceAcc, 1, 10).get(5, TimeUnit.SECONDS));
+                assertEquals(history, ledger.reports().accountHistory(aliceAcc, EconomyReportService.HistoryFilter.ALL, 1, 10).get(5, TimeUnit.SECONDS));
+                var outgoing = new EconomyReportService.HistoryFilter(EconomyReportService.Direction.DEBIT,
+                        alice, java.util.Set.of(TxChannel.PAY, TxChannel.SHOP));
+                var incoming = new EconomyReportService.HistoryFilter(EconomyReportService.Direction.CREDIT, null, java.util.Set.of());
+                var machines = new EconomyReportService.HistoryFilter(EconomyReportService.Direction.ANY,
+                        null, java.util.Set.of(TxChannel.MINION, TxChannel.CHEST_SELL));
+                assertEquals(history, ledger.reports().accountHistory(aliceAcc, outgoing, 1, 1).join());
+                assertTrue(ledger.reports().accountHistory(aliceAcc, incoming, 1, 1).join().isEmpty());
+                assertTrue(ledger.reports().accountHistory(aliceAcc, machines, 1, 1).join().isEmpty());
+                assertEquals(1, ledger.reports().accountHistory(AccountId.player(bob), incoming, 1, 1).join().size());
                 assertEquals(0L, ledger.balanceMinor(AccountId.island(alice), CurrencyId.COINS));
-                assertTrue(ledger.reports().accountHistory(AccountId.island(alice), 1, 10).get(5, TimeUnit.SECONDS).isEmpty());
-                assertTrue(ledger.reports().accountHistory(aliceAcc, Integer.MAX_VALUE, 50).get(5, TimeUnit.SECONDS).isEmpty());
+                assertTrue(ledger.reports().accountHistory(AccountId.island(alice), EconomyReportService.HistoryFilter.ALL, 1, 10).get(5, TimeUnit.SECONDS).isEmpty());
+                assertTrue(ledger.reports().accountHistory(aliceAcc, EconomyReportService.HistoryFilter.ALL, Integer.MAX_VALUE, 50).get(5, TimeUnit.SECONDS).isEmpty());
 
                 long supply = ledger.reports().totalSupply(CurrencyId.COINS).get(5, TimeUnit.SECONDS);
                 assertEquals(19_950L, supply);
+                assertTrue(ledger.reports().islandBalances(coins.id()).join().isEmpty());
+                UUID island = UUID.randomUUID();
+                assertInstanceOf(TransferResult.Committed.class, ledger.setBalance(UUID.randomUUID(), "test", alice,
+                        AccountId.island(island), coins.id(), 700, "island"));
+                ledger.flush().join();
+                assertEquals(List.of(new EconomyReportService.IslandBalance(island, 700)),
+                        ledger.reports().islandBalances(coins.id()).join());
+                assertEquals(700L, ledger.reports().netSince(AccountId.island(island), coins.id(), 0L).join());
+                assertEquals(0L, ledger.reports().netSince(AccountId.island(island), coins.id(), Long.MAX_VALUE).join());
             }
             // Daily island settlement IDs can be replayed after a long shutdown.
             pool.writeTransactionVoid(s -> s.execute("UPDATE aethereco_tx_idempotency SET ts_ms=1"));

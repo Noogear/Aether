@@ -29,7 +29,8 @@ final class SkyResourcesTest {
     private static final Set<String> DYNAMIC_KEYS = Set.of(
             "custom", "access.unlink-hint",
             "addons.deposit", "addons.withdraw", "addons.divide", "addons.weighted",
-            "addons.size", "addons.members", "addons.homes", "addons.warps", "addons.minions",
+            "help-groups.island", "help-groups.team", "help-groups.access", "help-groups.addons",
+            "addons.size", "addons.members", "addons.coops", "addons.homes", "addons.warps", "addons.minions",
             "addons.sell_chests", "addons.decor", "addons.bank_capacity_minor",
             "addons.machine_boost", "addons.island_fly"
     );

@@ -191,7 +191,7 @@ public final class MenuScreen {
                 scheduler
         );
         AtomicReference<@Nullable NativeContainerMenu> created = new AtomicReference<>();
-        nmsPlayer.openMenu(new SimpleMenuProvider(
+        var opened = nmsPlayer.openMenu(new SimpleMenuProvider(
                 (syncId, inv, p) -> {
                     NativeContainerMenu menu = new NativeContainerMenu(syncId, inv, nmsPlayer, config);
                     created.set(menu);
@@ -199,6 +199,7 @@ public final class MenuScreen {
                 },
                 PaperAdventure.asVanilla(title)
         ));
+        if (opened.isEmpty()) return null;
         NativeContainerMenu session = created.get();
         if (session != null) {
             for (int i = 0, n = asyncSlots.size(); i < n; i++) {

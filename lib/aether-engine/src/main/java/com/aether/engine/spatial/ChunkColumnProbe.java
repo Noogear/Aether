@@ -44,11 +44,16 @@ public final class ChunkColumnProbe {
     @FunctionalInterface
     public interface LocationPredicate {
         boolean test(int blockX, double floorY, int blockZ);
+
+        /** Compares the actual standing block, including slab and snow heights. */
+        static boolean permitsHeight(int anchorY, int radius, double floorY) {
+            return Math.abs(anchorY - Math.floor(floorY)) <= radius;
+        }
     }
 
     private record ChunkContext(
             ServerLevel level, LevelChunk chunk, LevelChunkSection[] sections, Heightmap surface,
-            int minY, int maxY, int anchorX, int anchorY, int anchorZ,
+            int minY, int maxY, int anchorX, int anchorY, int anchorZ, int verticalRadius,
             FloorClassifier classifier, LocationPredicate allowed, BlockPos.MutableBlockPos cursor
     ) {}
 
@@ -59,9 +64,10 @@ public final class ChunkColumnProbe {
      * {@code maxDistSq} horizontal blocks of {@code anchor}, returning {@code null} if unloaded or empty.
      */
     public static @Nullable Location findBestInChunk(
-            World world, int cx, int cz, Location anchor, int maxDistSq,
+            World world, int cx, int cz, Location anchor, int maxDistSq, int verticalRadius,
             FloorClassifier classifier, LocationPredicate allowed
     ) {
+        if (verticalRadius < 0 || verticalRadius > 32) throw new IllegalArgumentException("Invalid vertical radius");
         ServerLevel level = ((CraftWorld) world).getHandle();
         TickThread.ensureTickThread(level, cx, cz, "ChunkColumnProbe must run on owning region tick thread");
         LevelChunk chunk = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(cx, cz);
@@ -73,7 +79,7 @@ public final class ChunkColumnProbe {
         int maxY = minY + level.getHeight() - 1;
         ChunkContext ctx = new ChunkContext(
                 level, chunk, sections, surface, minY, maxY,
-                anchor.getBlockX(), anchor.getBlockY(), anchor.getBlockZ(),
+                anchor.getBlockX(), anchor.getBlockY(), anchor.getBlockZ(), verticalRadius,
                 classifier, allowed, new BlockPos.MutableBlockPos()
         );
         return scanChunk(world, cx, cz, anchor, maxDistSq, ctx);
@@ -128,13 +134,17 @@ public final class ChunkColumnProbe {
     private static double probeColumn(ChunkContext ctx, int wx, int wz) {
         int lx = wx & 15, lz = wz & 15;
         int top = Math.min(ctx.maxY - 1, ctx.surface.getFirstAvailable(lx, lz) + 1);
-        if (top <= ctx.minY) return Double.NaN;
-        int y0 = Math.min(top, Math.clamp(ctx.anchorY, ctx.minY + 1, ctx.maxY - 1));
-        for (int i = 0; i <= 64; i++) {
+        // A partial floor at the upper limit has its body clearance one block higher.
+        int low = (int) Math.max(ctx.minY + 1L, (long) ctx.anchorY - ctx.verticalRadius);
+        int high = (int) Math.min(top, (long) ctx.anchorY + ctx.verticalRadius + 1);
+        if (low > high) return Double.NaN;
+        int y0 = Math.clamp(ctx.anchorY, low, high);
+        int steps = 2 * Math.max(high - y0, y0 - low);
+        for (int i = 0; i <= steps; i++) {
             int y = y0 + ((i & 1) == 0 ? -i / 2 : (i + 1) / 2);
-            if (y <= ctx.minY || y > top) continue;
+            if (y < low || y > high) continue;
             double floorY = checkStandable(ctx, wx, y, wz, lx, lz);
-            if (!Double.isNaN(floorY) && ctx.allowed.test(wx, floorY, wz)) return floorY;
+            if (LocationPredicate.permitsHeight(ctx.anchorY, ctx.verticalRadius, floorY) && ctx.allowed.test(wx, floorY, wz)) return floorY;
         }
         return Double.NaN;
     }

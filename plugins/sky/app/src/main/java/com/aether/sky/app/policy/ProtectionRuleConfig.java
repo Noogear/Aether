@@ -5,6 +5,7 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
@@ -16,27 +17,26 @@ import java.util.Objects;
 /** Reloadable configuration mapping block, item, entity, and custom targets to permission keys. */
 public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<TargetRule>> rules) {
 
-    /** Categorized action slot evaluated by protection listeners and SPI bridges. */
-    public enum ActionSlot {
-        BREAK("break", true),
-        PLACE("place", true),
-        INTERACT_BLOCK("interact-block", true),
-        PHYSICAL("physical", true),
-        USE_ITEM("use-item", false),
-        INTERACT_ENTITY("interact-entity", false),
-        DAMAGE_ENTITY("damage-entity", false),
-        OPEN_CONTAINER("open-container", false);
-
-        private final String yamlKey;
-        private final boolean blockTarget;
-
-        ActionSlot(String yamlKey, boolean blockTarget) {
-            this.yamlKey = yamlKey;
-            this.blockTarget = blockTarget;
+    /** Matches arbitrary {@code *} wildcards in linear time without regex allocation. */
+    public static boolean matchesGlob(String value, String pattern) {
+        int v = 0, p = 0, star = -1, match = 0;
+        int vLen = value.length(), pLen = pattern.length();
+        while (v < vLen) {
+            if (p < pLen && pattern.charAt(p) == value.charAt(v)) {
+                v++;
+                p++;
+            } else if (p < pLen && pattern.charAt(p) == '*') {
+                star = p++;
+                match = v;
+            } else if (star >= 0) {
+                p = star + 1;
+                v = ++match;
+            } else {
+                return false;
+            }
         }
-
-        public String yamlKey() { return yamlKey; }
-        public boolean isBlockTarget() { return blockTarget; }
+        while (p < pLen && pattern.charAt(p) == '*') p++;
+        return p == pLen;
     }
 
     /** Joint permissions and the physical environment constraint for the same matched target. */
@@ -169,8 +169,16 @@ public record ProtectionRuleConfig(Defaults defaults, Map<ActionSlot, List<Targe
             }
             EnumMap<ActionSlot, List<TargetRule>> parsed = new EnumMap<>(ActionSlot.class);
             for (ActionSlot slot : ActionSlot.values()) {
-                List<TargetRule> slotRules = r.opt(slot.yamlKey(), YamlCodec.listOf(targetRuleCodec(slot)), base.getOrDefault(slot, List.of()));
-                parsed.put(slot, slotRules);
+                parsed.put(slot, r.opt(slot.yamlKey(), YamlCodec.listOf(targetRuleCodec(slot)), base.getOrDefault(slot, List.of())));
+            }
+            for (ActionSlot slot : ActionSlot.values()) {
+                var disabled = r.opt("disabled-" + slot.yamlKey(), YamlCodec.STRING_LIST, List.<String>of());
+                if (disabled.isEmpty()) continue;
+                // Hits and tags share a first-match table, so both exemption lists must precede normal hits.
+                var destination = slot == ActionSlot.PROJECTILE_TAGS ? ActionSlot.PROJECTILE_HITS : slot;
+                var combined = new java.util.ArrayList<>(parsed.get(destination));
+                combined.addFirst(new TargetRule(disabled, FlagPair.of("none")));
+                parsed.put(destination, combined);
             }
             return r.hasErrors() ? null : new ProtectionRuleConfig(defaults(overrides), parsed);
         });

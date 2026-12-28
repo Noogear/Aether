@@ -30,7 +30,7 @@ buttons:
     display:
       label: '{arg.fav_state}'
     actions:
-      - 'player: is warp star {arg.id}'
+      - 'player: {arg.root} warp star {arg.id}'
 exit-action:
   display:
     label: '${travel-cancel}'

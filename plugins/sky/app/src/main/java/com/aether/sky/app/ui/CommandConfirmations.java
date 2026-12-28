@@ -1,5 +1,6 @@
 package com.aether.sky.app.ui;
 
+import com.aether.sky.app.config.IslandEffects.Cue;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
@@ -22,7 +23,7 @@ final class CommandConfirmations {
     record Pending(@Nullable UUID island, boolean admin, CurrencyId currency, String token,
                    long deadline, Consumer<Player> action) {
         void validate(Player viewer, @Nullable UUID current, CurrencyId coin, long now) {
-            if (now - deadline >= 0 || !admin && (!Objects.equals(current, island) || !currency.equals(coin))) {
+            if (now - deadline >= 0 || !currency.equals(coin) || !admin && !Objects.equals(current, island)) {
                 throw new SkyProblem("errors.stale");
             }
             if (!viewer.hasPermission(admin ? "aethersky.admin" : "aethersky.use")) throw new SkyProblem("errors.command");
@@ -50,10 +51,11 @@ final class CommandConfirmations {
         return session;
     }
 
-    void arm(Player p, @Nullable UUID island, boolean admin, String title, Component info, Consumer<Player> action) {
+    void arm(Player p, @Nullable UUID island, boolean admin, boolean danger, String title, Component info, Consumer<Player> action) {
         String token = UUID.randomUUID().toString();
         current(p).set(key, new Pending(island, admin, sky.currency(), token, System.nanoTime() + 45_000_000_000L, action));
-        ui.menus.open(p, "confirm", Map.of("token", token, "title", title), TextParams.ofComponents(Map.of("dialog.detail", info)));
+        if (danger) sky.config().effects().play(sky.plugin, p, Cue.DANGER);
+        ui.menus.open(p, danger ? "confirm-danger" : "confirm", Map.of("token", token, "title", title), TextParams.ofComponents(Map.of("dialog.detail", info)));
     }
 
     static Pending consume(AetherSession session, SessionKey<Pending> key, String token) {

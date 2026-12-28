@@ -51,6 +51,23 @@ public final class PlayerSpatialService implements AutoCloseable {
         void onChunkChanged(UUID playerId, UUID worldId, int chunkX, int chunkZ);
     }
 
+    /** Coalesced movement samples, including each chunk crossing. No Bukkit access on the ingress thread. */
+    @FunctionalInterface
+    public interface PositionObserver {
+        void changed(UUID playerId, UUID worldId, double x, double y, double z);
+    }
+
+    public ResourceScope.Registration onPositionChanged(PositionObserver listener) {
+        Objects.requireNonNull(listener);
+        var observer = new SpatialTrackAccess.SpatialObserver() {
+            @Override public void onPositionChanged(UUID id, UUID world, double x, double y, double z) {
+                listener.changed(id, world, x, y, z);
+            }
+        };
+        internalObservers.add(observer);
+        return () -> internalObservers.remove(observer);
+    }
+
     private record FloorWatch(UUID world, int y, Consumer<UUID> listener) {}
 
     private final SessionRegistry sessions;
@@ -260,8 +277,8 @@ public final class PlayerSpatialService implements AutoCloseable {
     ) {
         PlayerSpatialRecord rec = session.get(spatialKey);
         if (rec == null) {
-            PlayerSpatialRecord created = new PlayerSpatialRecord(session.playerId(), player, conn, worldId);
-            rec = Objects.requireNonNull(session.update(spatialKey, cur -> cur != null ? cur : created));
+            rec = Objects.requireNonNull(session.update(spatialKey, current -> current != null ? current
+                    : new PlayerSpatialRecord(session.playerId(), player, conn, worldId)));
         }
         if (player != null && player != rec.player) rec.player = player;
         if (conn != null && conn != rec.connection) rec.connection = conn;
@@ -287,7 +304,7 @@ public final class PlayerSpatialService implements AutoCloseable {
     }
 
     private void notifyDescent(PlayerSpatialRecord rec, UUID worldId, double previousY, double y) {
-        if (previousY <= y || Math.floor(previousY) == Math.floor(y) || floors.isEmpty()) return;
+        if (floors.isEmpty() || Math.floor(previousY) == Math.floor(y)) return;
         for (var watch : floors) {
             if (y < watch.y && (previousY >= watch.y || Double.isNaN(previousY)) && watch.world.equals(worldId)) {
                 loops.executeFor(rec.playerId, () -> {
@@ -388,7 +405,7 @@ public final class PlayerSpatialService implements AutoCloseable {
             double previousY = rec.updatePose(worldId, x, y, z, yaw, pitch, onGround);
             if (hasPosition || rec.indexedWorldId == null) {
                 if (chunkIndex.syncPosition(rec, worldId, x, z)) scheduleChunkChange(rec);
-                notifyDescent(rec, worldId, previousY, y);
+                if (y < previousY || Double.isNaN(previousY)) notifyDescent(rec, worldId, previousY, y);
             }
             if (emitCoarse) {
                 notifyCoarsePosition(playerId, worldId, x, y, z);

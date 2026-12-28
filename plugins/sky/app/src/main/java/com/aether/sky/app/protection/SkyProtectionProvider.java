@@ -14,7 +14,7 @@ import com.aether.sky.app.permission.ActionTargetClassifier.Match;
 import com.aether.sky.app.permission.ActionTargetClassifier;
 import com.aether.sky.app.permission.IslandGridDirectory.Entry;
 import com.aether.sky.app.permission.IslandPermissions.Flag;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.world.WorldDirectory;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -71,6 +71,7 @@ final class SkyProtectionProvider implements ProtectionProvider, RegionQuotaProv
         var dim = gate.worlds.find(world);
         if (dim == null) return null;
         var entry = gate.entry(x, z);
+        if (entry == null && gate.outside(onlinePlayer, dim, x, z, outsideKey(action))) return ALLOW;
         if (entry == null || entry.frozen()) return deny(explain, onlinePlayer, player, entry, null);
         if (action == ProtectionAction.DAMAGE_PLAYER) {
             var policy = entry.access().policy(dim.index());
@@ -79,6 +80,18 @@ final class SkyProtectionProvider implements ProtectionProvider, RegionQuotaProv
         }
         var denied = denied(onlinePlayer, player, entry, dim, x, y, z, action);
         return denied == null ? ALLOW : deny(explain, onlinePlayer, player, entry, denied);
+    }
+
+    private static Key outsideKey(ProtectionAction action) {
+        return switch (action) {
+            case BREAK, CUSTOM_BLOCK_BREAK, FURNITURE_BREAK -> Key.BREAK;
+            case PLACE, CUSTOM_BLOCK_PLACE, FURNITURE_PLACE, CREATE_SHOP -> Key.PLACE;
+            case DAMAGE_PLAYER -> Key.PVP;
+            case DAMAGE_ENTITY -> Key.ENTITY_BREAK;
+            case OPEN_CONTAINER -> Key.CONTAINER;
+            case TRADE_SHOP -> Key.TRADE;
+            default -> Key.INTERACT;
+        };
     }
 
     private @Nullable Flag denied(@Nullable Player online, UUID actor, Entry entry, WorldDirectory.WorldEntry dim,
@@ -92,6 +105,7 @@ final class SkyProtectionProvider implements ProtectionProvider, RegionQuotaProv
         }
         var pair = resolveFlags(c, online, dim.world(), x, y, z, action);
         if (pair == null) return c.fixed(Key.BREAK).primary();
+        if (pair.exempt() && rights != null) return null;
         var failure = rights == null ? pair.primary() : rights.denied(dim.index(), pair.primary(), pair.secondary());
         return failure != null && online != null && gate.bypass.test(online) ? null : failure;
     }
@@ -106,7 +120,7 @@ final class SkyProtectionProvider implements ProtectionProvider, RegionQuotaProv
         return switch (action) {
             case BREAK, INTERACT -> resolveBlock(c, world, x, y, z, action == ProtectionAction.BREAK);
             case PLACE -> c.defaults(ActionSlot.PLACE);
-            case OPEN_CONTAINER -> c.defaults(ActionSlot.OPEN_CONTAINER);
+            case OPEN_CONTAINER -> c.classifyContainerMaterial(c.blockContainerRules() ? blockType(world, x, y, z) : null);
             case CUSTOM_BLOCK_PLACE, FURNITURE_PLACE ->
                     c.classifyCustomBlockAction(action, c.customPlace() ? identifyHandCustom(onlinePlayer) : null);
             case CUSTOM_BLOCK_BREAK, FURNITURE_BREAK ->

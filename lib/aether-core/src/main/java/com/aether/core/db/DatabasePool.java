@@ -58,6 +58,17 @@ public final class DatabasePool implements AutoCloseable {
         }
     }
 
+    /** Point-in-time utilization across distinct physical connection pools. */
+    public record Utilization(int active, int total, int waiting) {}
+
+    public Utilization utilization() {
+        var writer = writePool.getHikariPoolMXBean();
+        var reader = separateReadPool ? readPool.getHikariPoolMXBean() : null;
+        return new Utilization(writer.getActiveConnections() + (reader == null ? 0 : reader.getActiveConnections()),
+                writer.getTotalConnections() + (reader == null ? 0 : reader.getTotalConnections()),
+                writer.getThreadsAwaitingConnection() + (reader == null ? 0 : reader.getThreadsAwaitingConnection()));
+    }
+
     public SqlDialect dialect() {
         return config.dialect();
     }

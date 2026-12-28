@@ -5,10 +5,8 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
-import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.scene.SceneEngine;
-import com.aether.engine.scene.SceneSpec;
+import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.PlaceholderService;
@@ -40,7 +38,6 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -48,7 +45,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 /** Supplies the classic three-dimensional island profile and survival mechanics. */
 public final class SkyblockPlugin extends AetherPlugin implements GameModeProfile {
@@ -57,10 +53,11 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
     );
 
     private record RawDimension(String name, World.Environment environment, String biome) {}
-    private record RawBlueprint(String titleKey, String descriptionKey, String icon, long priceMinor, String currency) {}
+    private record RawBlueprint(String titleKey, String descriptionKey, String icon, long priceMinor, String currency,
+                                Placement placement) {}
     private record RawChestItem(int slot, String item, int amount) {}
     private record Config(Grid grid, List<Dimension> dimensions, Blueprint blueprint,
-                          Starter starter, boolean lavaReclaim, boolean welcomeHologram) {}
+                          Starter starter, boolean lavaReclaim, WelcomeDisplays.Settings welcome) {}
 
     private static final YamlCodec<Grid> GRID_CODEC = YamlCodec.record(
             YamlCodec.intRange(4, 8192).optional("spacing", 32),
@@ -90,6 +87,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             YamlCodec.NON_BLANK_STRING.optional("icon", "GRASS_BLOCK"),
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("price-minor", 0L),
             YamlCodec.STRING.optional("currency", "coins"),
+            BlueprintSettings.CODEC.optional("placement", BlueprintSettings.DEFAULT),
             RawBlueprint::new);
     private static final YamlCodec<RawChestItem> CHEST_CODEC = YamlCodec.record(
             YamlCodec.intRange(0, 26).required("slot"),
@@ -100,15 +98,18 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
     private static final YamlCodec<Config> CONFIG_CODEC = YamlCodec.record(
             GRID_CODEC.optional("grid", new Grid(32, 3, 25, 80)),
             YamlCodec.listOf(DIM_CODEC).optional("dimensions", List.of()),
-            BP_CODEC.optional("blueprint", new RawBlueprint("addons.classic", "addons.classic-desc", "GRASS_BLOCK", 0L, "coins")),
+            BP_CODEC.optional("blueprint", new RawBlueprint("addons.classic", "addons.classic-desc", "GRASS_BLOCK", 0L, "coins", BlueprintSettings.DEFAULT)),
             YamlCodec.listOf(CHEST_CODEC).optional("starter-chest", List.of()),
             YamlCodec.BOOL.optional("lava-reclaim", true),
             YamlCodec.BOOL.optional("welcome-hologram", true),
+            YamlCodec.doubleRange(-2048, 2048).optional("welcome-hologram-offset-y", 5.1),
+            YamlCodec.STRING_LIST.optional("welcome-hologram-lines", List.of()),
             SkyblockPlugin::build);
 
     private static Config build(
             Grid grid, List<Dimension> rawDims, RawBlueprint bp,
-            List<RawChestItem> rawChest, boolean lavaReclaim, boolean welcomeHologram
+            List<RawChestItem> rawChest, boolean lavaReclaim, boolean welcomeHologram,
+            double hologramOffset, List<String> hologramLines
     ) {
         List<Dimension> dims = rawDims.isEmpty() ? defaultDimensions() : List.copyOf(rawDims);
         Map<World.Environment, Biome> biomes = new LinkedHashMap<>();
@@ -117,10 +118,11 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         Blueprint blueprint = new Blueprint("classic",
                 new Display(bp.titleKey(), bp.descriptionKey(), bp.icon()), "",
                 new Pricing(bp.priceMinor(), cur.isEmpty() ? null : CurrencyId.of(cur), 0),
-                biomes);
+                biomes, bp.placement());
         List<SlotItem> chest = rawChest.isEmpty() ? Starter.DEFAULT_CHEST
                 : rawChest.stream().map(i -> new SlotItem(i.slot, i.item, i.amount)).toList();
-        return new Config(grid, dims, blueprint, new Starter(chest), lavaReclaim, welcomeHologram);
+        return new Config(grid, dims, blueprint, new Starter(chest), lavaReclaim,
+                WelcomeDisplays.Settings.compile(welcomeHologram, hologramOffset, hologramLines));
     }
 
     private static List<Dimension> defaultDimensions() {
@@ -131,7 +133,8 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         );
     }
 
-    private final Map<UUID, List<Registration>> welcomes = new ConcurrentHashMap<>();
+    private KeyedCoalescer.Loads<Starter.Slot, ChunkTemplate> loads;
+    private WelcomeDisplays welcomes;
     private ResetStats resets;
     private ConfigHandle<Config> configHandle;
     private SkyService sky;
@@ -145,7 +148,8 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
                     if (!previous.grid().equals(next.grid()) || !previous.dimensions().equals(next.dimensions())) {
                         throw new IllegalArgumentException("Island grid and dimension changes require restart");
                     }
-                }));
+                }).afterCommit(next -> welcomes.refresh()));
+        loads = new KeyedCoalescer.Loads<>(io(BackgroundIoExecutor.IoDomain.DISK));
         ctx.scope().own(sky.bind(this));
         resets = new ResetStats(get(SessionRegistry.class), sky, ctx.scope());
         ctx.scope().own(get(PlaceholderService.class).registerNamespace(CompiledNamespace.builder("skyblock")
@@ -153,11 +157,9 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
                 .build(), true));
         ctx.scope().own(sky.commands().admin("resets", this::resetsCommand,
                 get(PlayerVisibilityService.class)::visibleNames));
+        welcomes = new WelcomeDisplays(this, sky, () -> configHandle.get().welcome());
+        welcomes.install(ctx.scope());
         registerListener(new Mechanics());
-        ctx.scope().onClose(() -> {
-            welcomes.values().forEach(list -> list.forEach(Registration::close));
-            welcomes.clear();
-        });
     }
 
     private void resetsCommand(CommandSender sender, String args) {
@@ -179,6 +181,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         }).thenAccept(scheduler().replyTo(sender));
     }
 
+    @Override public int clearTemplateCache() { return configHandle.get().starter().clearCache(); }
     @Override public String id() { return "skyblock"; }
     @Override public Grid grid() { return configHandle.get().grid(); }
     @Override public List<Dimension> dimensions() { return configHandle.get().dimensions(); }
@@ -189,11 +192,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         if (!"classic".equals(id)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown blueprint: " + id));
         }
-        Starter starter = configHandle.get().starter();
-        ChunkTemplate cached = starter.getCached(env);
-        if (cached != null) return CompletableFuture.completedFuture(cached);
-        var file = getDataPath().resolve("classic_" + env.name().toLowerCase(Locale.ROOT) + ".aeth");
-        return io(BackgroundIoExecutor.IoDomain.DISK).supply(() -> starter.load(file, env));
+        return configHandle.get().starter().load(getDataPath(), env, loads);
     }
 
     @Override
@@ -201,20 +200,17 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
         return template("classic", dimension);
     }
 
-    private static boolean adjacentToPortal(Block block) {
+    private boolean clearOfPortals(Block block) {
         World w = block.getWorld();
         int bx = block.getX(), by = block.getY(), bz = block.getZ();
         for (BlockFace face : CARDINAL_FACES) {
-            if (w.getType(bx + face.getModX(), by + face.getModY(), bz + face.getModZ()) == Material.NETHER_PORTAL) {
-                return true;
-            }
+            int x = bx + face.getModX(), y = by + face.getModY(), z = bz + face.getModZ();
+            if (y < w.getMinHeight() || y >= w.getMaxHeight()) continue;
+            if (((x >> 4) != (bx >> 4) || (z >> 4) != (bz >> 4))
+                    && (!scheduler().isOnBlockThread(w, x, z) || !w.isChunkLoaded(x >> 4, z >> 4))) return false;
+            if (w.getType(x, y, z) == Material.NETHER_PORTAL) return false;
         }
-        return false;
-    }
-
-    private void closeWelcomes(UUID islandId) {
-        List<Registration> prev = welcomes.remove(islandId);
-        if (prev != null) prev.forEach(Registration::close);
+        return true;
     }
 
     private final class Mechanics implements Listener {
@@ -241,13 +237,14 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             if (block == null) return false;
             var dim = sky.dimension(block.getWorld());
             if (dim == null || dim.environment() != World.Environment.NORMAL) return false;
-            return block.getType() == Material.OBSIDIAN && !adjacentToPortal(block);
+            return scheduler().isOnBlockThread(block.getWorld(), block.getX(), block.getZ())
+                    && block.getType() == Material.OBSIDIAN && clearOfPortals(block);
         }
 
         private boolean allowedReclaim(Player player, Block block) {
             var island = sky.at(block.getWorld().getUID(), block.getX(), block.getZ());
             if (island == null) return false;
-            return player.hasPermission("aethersky.bypass")
+            return sky.bypass(player)
                     || sky.allowedBoth(island.id(), block.getWorld(), player.getUniqueId(), "bucket", "break");
         }
 
@@ -261,6 +258,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             if (bucket.getAmount() == 1) player.getInventory().setItem(hand, lava);
             else {
                 bucket.setAmount(bucket.getAmount() - 1);
+                player.getInventory().setItem(hand, bucket);
                 player.getInventory().addItem(lava);
             }
             var loc = block.getLocation().add(0.5, 0.5, 0.5);
@@ -270,44 +268,14 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
 
         @EventHandler
         public void welcome(SkyEvents.Changed event) {
-            var island = event.island();
-            var kind = event.kind();
-            if (kind == SkyEvents.Changed.Kind.DELETE || kind == SkyEvents.Changed.Kind.PURGE
-                    || kind == SkyEvents.Changed.Kind.RESTORE || kind == SkyEvents.Changed.Kind.TRANSFER) {
-                closeWelcomes(island.id());
-                return;
-            }
-            if (kind != SkyEvents.Changed.Kind.CREATE && kind != SkyEvents.Changed.Kind.RESET) return;
-            if (kind == SkyEvents.Changed.Kind.RESET) recordReset(island.owner());
-            if (configHandle.get().welcomeHologram()) spawnWelcome(island);
+            if (event.kind() == SkyEvents.Changed.Kind.RESET) recordReset(event.island().owner());
+            welcomes.changed(event);
         }
 
         private void recordReset(UUID owner) {
             resets.increment(owner).exceptionally(ex -> {
                 getSLF4JLogger().warn("Failed to increment resets stat for {}", owner, ex);
                 return null;
-            });
-        }
-
-        private void spawnWelcome(com.aether.sky.api.Island island) {
-            closeWelcomes(island.id());
-            var area = island.area();
-            List<Registration> spawned = new ArrayList<>();
-            for (World world : sky.worlds()) {
-                var dim = Objects.requireNonNull(sky.dimension(world));
-                if (dim.environment() != World.Environment.NORMAL) continue;
-                var text = SceneSpec.TextNode.simple(sky.message("addons.welcome", island.name()));
-                var scene = get(SceneEngine.class).spawn(world, area.anchorX() + 0.5, area.baseY() + 5.1,
-                        area.anchorZ() + 0.5, 0, 0, List.of(text),
-                        com.aether.engine.scene.SceneOptions.DEFAULT.withViewRadius(32)
-                                .withVisibilityFilter(p -> p.getUniqueId().equals(island.owner())));
-                spawned.add(container().scope().register(scene));
-            }
-            if (spawned.isEmpty()) return;
-            List<Registration> immutable = List.copyOf(spawned);
-            welcomes.put(island.id(), immutable);
-            scheduler().runAsyncDelayed(30_000L, () -> {
-                if (welcomes.remove(island.id(), immutable)) immutable.forEach(Registration::close);
             });
         }
     }

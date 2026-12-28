@@ -21,7 +21,7 @@ final class SafeFloorProbe {
             "IRON_BARS", "CHAIN", "END_ROD", "BAMBOO", "COBWEB", "LADDER", "SCAFFOLDING"
     );
     static final Set<Material> DANGER = Collections.unmodifiableSet(EnumSet.of(
-            Material.LAVA, Material.WATER, Material.FIRE, Material.SOUL_FIRE,
+            Material.TNT, Material.SCULK_SHRIEKER, Material.LAVA, Material.WATER, Material.FIRE, Material.SOUL_FIRE,
             Material.CAMPFIRE, Material.SOUL_CAMPFIRE, Material.CACTUS, Material.MAGMA_BLOCK,
             Material.SWEET_BERRY_BUSH, Material.POWDER_SNOW, Material.WITHER_ROSE, Material.POINTED_DRIPSTONE,
             Material.NETHER_PORTAL, Material.END_PORTAL, Material.END_GATEWAY, Material.BUBBLE_COLUMN

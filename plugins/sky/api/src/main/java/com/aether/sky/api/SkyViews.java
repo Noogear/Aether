@@ -25,11 +25,11 @@ import java.util.function.Supplier;
 @ThreadSafe
 public interface SkyViews {
     default Registration extension(Plugin owner, String id, Material material, String title, String branch) {
-        return extension(owner, id, material, title, branch, 10, player -> true);
+        return extension(owner, "hub", id, material, title, branch, 10, player -> true);
     }
 
     Registration extension(
-            Plugin owner, String id, Material material, String title, String branch,
+            Plugin owner, String menu, String id, Material material, String title, String branch,
             int priority, Predicate<Player> visible
     );
 

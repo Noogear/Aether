@@ -65,7 +65,8 @@ public final class IslandPolicy {
     }
 
     public CompiledWorldPolicy world() { return world; }
-    public ActionTargetClassifier classifier() { return classifier; }
+    ActionTargetClassifier baseClassifier() { return classifier; }
+    public ActionTargetClassifier classifier() { return classifier.current; }
 
     CompiledWorldPolicy settings(Flag f) { return f.domain() == FlagDomain.ISLAND ? global : world; }
     @Nullable Flag parent(Flag f) { return f.parent() == NO_PARENT ? null : byId[f.parent()]; }
@@ -82,7 +83,7 @@ public final class IslandPolicy {
 
     public boolean visible(TargetScope scope, Flag f) {
         if (f.rule() != (scope == TargetScope.RULE) || "environment".equals(f.key())) return false;
-        if (scope == TargetScope.VISITOR && (f.membersOnly()
+        if (scope == TargetScope.VISITOR && (f.domain() == FlagDomain.ISLAND
                 || "team".equals(f.groupKey()) || "manage".equals(f.groupKey()))) return false;
         return settings(f).isVisible(scope, f.key());
     }

@@ -6,7 +6,6 @@ import com.aether.engine.ui.view.container.ContainerSession;
 import com.aether.engine.ui.view.core.QueryFilterState;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.ui.view.core.ViewDataSource;
-import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.permission.IslandPermissions.Flag;
@@ -77,7 +76,6 @@ final class PermissionEditor {
     private final PermissionCommands actions;
     private final Player p;
     private final UUID island;
-    private final String standingWorld;
     private final String worldKey;
     private final String target;
     private final TargetScope kind;
@@ -94,7 +92,6 @@ final class PermissionEditor {
         this.actions = actions;
         this.p = p;
         island = ctx.data().id();
-        standingWorld = ctx.worldKey();
         worldKey = scope.worldKey();
         target = scope.target();
         kind = scope.kind();
@@ -120,9 +117,7 @@ final class PermissionEditor {
                 || !sky.flags.allowedIsland(d, p.getUniqueId(), "permissions")) {
             return null;
         }
-        if (!standingWorld.equals(sky.worldDirectory.canonicalKey(p.getWorld()))) return null;
-        Island standing = sky.at(p.getLocation());
-        if (standing == null || !standing.id().equals(island)) return null;
+        if (kind == TargetScope.TEMPLATE && !d.templates().containsKey(target)) return null;
         if (member != null && (!d.members().containsKey(member) || d.owner().equals(member))) {
             return null;
         }
@@ -142,7 +137,7 @@ final class PermissionEditor {
         if (data == null) return ViewDataSource.PageResult.EMPTY;
         PermissionScope base = PermissionScope.of(sky.flags, data, worldKey, target);
         PermissionScope scope = draft.applyTo(sky.flags, data.version(), base);
-        boolean owner = data.owner().equals(p.getUniqueId());
+        boolean owner = PermissionCommands.editable(data, p.getUniqueId(), target, member);
         String worldLabel = sky.labels.worldLabel(p, worldKey);
         var visible = scope.visible().flags();
         if (focus.isEmpty() && "conflict".equals(filter.tag("mode"))) {
@@ -207,7 +202,7 @@ final class PermissionEditor {
         var flag = result.flag();
         String key = flag.key();
         var d = current();
-        if (d == null || !d.owner().equals(p.getUniqueId())) return;
+        if (d == null || !PermissionCommands.editable(d, p.getUniqueId(), target, member)) return;
         if (click.action() == MenuClick.Action.RIGHT && !result.conflict().isEmpty() && !"server".equals(result.conflict())) {
             reveal(key, result.conflict());
             return;
@@ -239,7 +234,7 @@ final class PermissionEditor {
 
     private List<Entry> tools() {
         var d = current();
-        if (d == null || !d.owner().equals(p.getUniqueId())) return List.of();
+        if (d == null || !PermissionCommands.editable(d, p.getUniqueId(), target, member)) return List.of();
         boolean dirty = draft.size() > 0;
         Material saveMat = dirty ? Material.LIME_CONCRETE : Material.GRAY_CONCRETE;
         String label = sky.text(p, "access.save-count", draft.size());
@@ -271,8 +266,8 @@ final class PermissionEditor {
 
     private void save() {
         try {
-            EditContext ctx = actions.ownerContext(p, "permissions");
-            if (!island.equals(ctx.data().id()) || !standingWorld.equals(ctx.worldKey())) throw new SkyProblem("errors.stale");
+            EditContext ctx = PermissionCommands.context(sky, p, "permissions");
+            if (!island.equals(ctx.data().id())) throw new SkyProblem("errors.stale");
             if (draft.size() == 0) return;
             PermissionScope scope = PermissionScope.of(sky.flags, ctx.data(), worldKey, target);
             actions.review(p, ctx, scope, draft.applyTo(sky.flags, ctx.data().version(), scope), () -> {

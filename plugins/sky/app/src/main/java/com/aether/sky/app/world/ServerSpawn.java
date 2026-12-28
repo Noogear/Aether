@@ -67,11 +67,17 @@ public final class ServerSpawn {
         location = home.location(world);
     }
 
+    public CompletableFuture<Void> clear(SkySchema schema) {
+        Location fallback = Bukkit.getWorlds().getFirst().getSpawnLocation();
+        return schema.db.writeVoidAsync(s -> s.update("DELETE FROM " + schema.system
+                + " WHERE meta_key='server_spawn'", SqlSession.ParamBinder.NONE)).thenRun(() -> location = fallback);
+    }
+
     public CompletableFuture<Void> set(Player player, SkySchema schema) {
         Location pos = player.getLocation();
         if (worlds.managed(pos.getWorld())) throw new SkyProblem("spawn-outside");
-        var options = new SafeTeleportService.Options(0, 0, false);
-        return teleports.find(pos, options, loc -> loc.getBlockY() == pos.getBlockY()).thenCompose(safe -> {
+        var options = SafeTeleportService.Options.COLUMN;
+        return teleports.find(pos, options, (x, y, z) -> Math.floor(y) == pos.getBlockY()).thenCompose(safe -> {
             if (safe == null) throw new SkyProblem("spawn-outside");
             byte[] bytes = IslandSpotCodec.encodeHomes(Map.of("server_spawn", IslandSpot.at(safe)));
             return schema.db.writeVoidAsync(s -> {

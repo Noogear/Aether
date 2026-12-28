@@ -2,30 +2,26 @@ package com.aether.sky.addon.bank;
 
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
-import com.aether.core.db.SharedDatabaseRegistry;
-import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencyRegistry;
 import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyLedgerService;
-import com.aether.gameplay.economy.LedgerRoutingPolicy;
+import com.aether.gameplay.economy.EconomyReportService.IslandBalance;
 import com.aether.gameplay.economy.LedgerRoutingPolicy.Decision;
+import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandModifierService;
-import com.aether.sky.api.SkyService;
 import com.aether.sky.api.SkyService.TemplateRank;
+import com.aether.sky.api.SkyService;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,24 +33,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static com.aether.sky.addon.bank.BankFixtures.handle;
+import static com.aether.sky.addon.bank.BankFixtures.proxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class TreasurySpendableAndCacheTest {
-    private static SharedDatabaseRegistry.Handle handle(DatabasePool pool) {
-        return new SharedDatabaseRegistry.Handle() {
-            @Override public DatabasePool pool() { return pool; }
-            @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
-            @Override public String table(String logicalName) { return logicalName; }
-        };
-    }
-
-    private static <T> T proxy(Class<T> type, InvocationHandler handler) {
-        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
-    }
-
     @Test
     void startupIsLazyAndBoundedColdCacheProtectsPinnedMembersAndPurgeKeepsDbRows(@TempDir Path dir) {
         try (var io = new BackgroundIoExecutor("bank-cache", 2);
@@ -62,13 +50,19 @@ final class TreasurySpendableAndCacheTest {
             var db = handle(pool);
             UUID island = UUID.randomUUID();
             List<UUID> players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+            var walletOnly = UUID.randomUUID();
             try (var seed = new BankBooks(db, () -> Map.of("default", 1_000L), io)) {
                 for (int i = 0; i < players.size(); i++) {
                     long dep = (i + 1) * 100L;
                     seed.mutate(island, players.get(i), m -> m.recordDeposit(dep));
                 }
             }
+            try (var prefs = new BankBooks(db, () -> Map.of("default", 1_000L), io)) {
+                prefs.personal(walletOnly, true).join();
+                prefs.personal(walletOnly, true).join();
+            }
             try (var books = new BankBooks(db, () -> Map.of("default", 1_000L), io, 2)) {
+                assertTrue(books.personal(walletOnly));
                 // Lazy startup must not scan sky_bank_members into heap.
                 assertEquals(0, books.pinnedCount());
                 assertEquals(0L, books.coldCount());
@@ -176,16 +170,28 @@ final class TreasurySpendableAndCacheTest {
         var currencies = new CurrencyRegistry(List.of(new CurrencySpec(coin, Component.text("coins"), "$", 0,
                 new CurrencySpec.Rules(0, Long.MAX_VALUE, true, true, 0, true))));
         var balance = new AtomicLong(500L);
+        var notification = new AtomicReference<Runnable>();
+        var durable = new AtomicReference<TransferResult.Committed>();
+        var revokeAtRead = new AtomicBoolean();
+        var allowed = new AtomicBoolean(true);
         var ledger = proxy(EconomyLedgerService.class, (p, method, args) -> switch (method.getName()) {
             case "currencies" -> currencies;
-            case "balanceMinor" -> balance.get();
+            case "balanceMinor" -> {
+                if (revokeAtRead.get()) allowed.set(false);
+                yield balance.get();
+            }
+            case "retryNotification" -> {
+                notification.set((Runnable) args[1]);
+                yield null;
+            }
+            case "flush" -> CompletableFuture.completedFuture(0);
+            case "durableReceipt" -> CompletableFuture.completedFuture(durable.get());
             case "balanceAsync" -> CompletableFuture.completedFuture(balance.get());
             default -> throw new AssertionError(method);
         });
         UUID owner = UUID.randomUUID(), actor = UUID.randomUUID(), outsider = UUID.randomUUID();
         var island = new Island(UUID.randomUUID(), owner, "demo",
                 new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
-        var allowed = new AtomicBoolean(true);
         var actorRank = new AtomicReference<>(new TemplateRank("treasurer", 600));
         var modifiers = proxy(IslandModifierService.class, (p, method, args) -> args[2]);
         var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
@@ -202,7 +208,7 @@ final class TreasurySpendableAndCacheTest {
             default -> throw new AssertionError(method);
         });
         var budgets = Map.of("owner", Long.MAX_VALUE, "manager", 200L, "member", 50L, "default", 0L);
-        var config = new BankConfig(10_000L, 0L, 0L, budgets, 0, 0, new BankConfig.Interest(0, 0, 0), 0L);
+        var config = new BankConfig(10_000L, 0L, 0L, budgets, 0, 0, new BankConfig.Interest(0, 0, 0, false, 0, 24, 0), new BankConfig.Upkeep(0, 0), BankConfig.Policy.DEFAULT);
         try (var io = new BackgroundIoExecutor("spendable", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("spend.db"), "bank"), io);
              var books = new BankBooks(handle(pool), () -> budgets, io)) {
@@ -230,7 +236,18 @@ final class TreasurySpendableAndCacheTest {
             var req = new LedgerRoutingPolicy.RoutingRequest(
                     new LedgerRoutingPolicy.Context(tx, TxChannel.ISLAND_BANK, "test", "upgrade"),
                     actor, actor, island.id(), coin, 80L);
-            assertInstanceOf(Decision.Allow.class, bank.planExpense(req, ledger));
+            bank.setMode(actor, "personal").join();
+            assertEquals(0L, bank.spendableAsync(island.id(), actor).join());
+            assertEquals(Decision.Direct.INSTANCE, bank.planExpense(req, ledger));
+            assertThrows(com.aether.sky.api.SkyProblem.class, () -> bank.setMode(actor, "invalid"));
+            bank.setMode(actor, "AUTO").join();
+            revokeAtRead.set(true);
+            assertInstanceOf(Decision.Deny.class, bank.planExpense(req, ledger));
+            books.flush(() -> {}).join();
+            assertFalse(books.postings.pending(tx));
+            revokeAtRead.set(false);
+            allowed.set(true);
+            var plan = assertInstanceOf(Decision.Allow.class, bank.planExpense(req, ledger));
             assertEquals(120L, bank.spendableAsync(island.id(), actor).join());
 
             // Over-budget expense falls back directly to player wallet instead of reserving.
@@ -239,6 +256,17 @@ final class TreasurySpendableAndCacheTest {
                     actor, actor, island.id(), coin, 121L);
             assertEquals(Decision.Direct.INSTANCE, bank.planExpense(overReq, ledger));
 
+            var debit = new TransferResult.BalanceKey(AccountId.island(island.id()), coin);
+            var sink = new TransferResult.BalanceKey(AccountId.SYSTEM_SINK, coin);
+            durable.set(new TransferResult.Committed(tx, Map.of(), false, Map.of(debit, -80L, sink, 80L)));
+            plan.onCommitted().run();
+            notification.get().run();
+            books.flush(() -> {}).join();
+            assertFalse(books.postings.pending(tx));
+            assertEquals(80L, books.snapshot(island.id(), actor).spent());
+            bank.confirmExpense(durable.get()).join();
+            assertEquals(80L, books.snapshot(island.id(), actor).spent());
+
             // Owner with Long.MAX_VALUE daily budget never overflows even with spent/reserved > 0.
             long today = MoneyMath128.utcEpochDay(System.currentTimeMillis());
             var ownerRes = java.util.Objects.requireNonNull(books.reserve(island.id(), owner, new TemplateRank("owner", 1000), 100L, today));
@@ -246,5 +274,32 @@ final class TreasurySpendableAndCacheTest {
             assertNotNull(books.reserve(island.id(), owner, new TemplateRank("owner", 1000), 50L, today));
             assertEquals(500L, bank.spendableAsync(island.id(), owner).join());
         }
+    }
+
+    @Test void ranksKeepLedgerTieOrderAndSkipDeletedIslands() {
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        var deleted = UUID.randomUUID();
+        var sky = proxy(SkyService.class, (p, method, args) -> deleted.equals(args[0]) ? null :
+                new Island((UUID) args[0], first, "demo", new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1));
+        var ranks = BankRanking.Snapshot.build(List.of(new IslandBalance(deleted, 200),
+                new IslandBalance(first, 100), new IslandBalance(second, 100)), sky);
+        assertEquals(1, ranks.position(first));
+        assertEquals(2, ranks.position(second));
+        assertEquals(0, ranks.position(deleted));
+        assertEquals(0, ranks.balance(deleted));
+        assertEquals(100, ranks.balance(second));
+    }
+
+    @Test void statementFiltersAreAppliedToTheSelectedAccountBeforePagination() {
+        UUID actor = UUID.randomUUID();
+        assertEquals(BankStatement.Filter.ALL, BankStatement.parse(new String[]{"history"}).filter());
+        assertEquals(3, BankStatement.parse(new String[]{"history", "3"}).page());
+        var mine = BankStatement.parse(new String[]{"history", "mine", "2"});
+        assertEquals(actor, mine.query(actor).actor());
+        assertEquals(2, mine.page());
+        assertTrue(BankStatement.parse(new String[]{"history", "MACHINE"}).query(actor).channels().contains(TxChannel.MINION));
+        assertThrows(IllegalStateException.class, () -> BankStatement.parse(new String[]{"history", "abc"}));
+        assertThrows(IllegalStateException.class, () -> BankStatement.parse(new String[]{"history", "expense", "0"}));
     }
 }

@@ -15,7 +15,11 @@ public final class PermissionFixture {
     private PermissionFixture() {}
 
     public static IslandPermissions loaded(Path folder) {
-        var flags = create();
+        return loaded(folder, ProtectionRuleConfig.standard());
+    }
+
+    static IslandPermissions loaded(Path folder, ProtectionRuleConfig config) {
+        var flags = create(config);
         try (var io = new BackgroundIoExecutor("access", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("index.db"), "sky"), io)) {
             var schema = new SkySchema(db);
@@ -26,7 +30,11 @@ public final class PermissionFixture {
     }
 
     public static IslandPermissions create() {
-        var files = new IslandPermissions.PolicyFiles(PermissionPolicyConfig.defaults(), ProtectionRuleConfig.standard());
+        return create(ProtectionRuleConfig.standard());
+    }
+
+    private static IslandPermissions create(ProtectionRuleConfig config) {
+        var files = new IslandPermissions.PolicyFiles(PermissionPolicyConfig.defaults(), config);
         return new IslandPermissions(() -> List.of("sky_islands", "sky_nether", "sky_end"), files);
     }
 }

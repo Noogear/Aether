@@ -34,7 +34,7 @@ icons:
       lore: ['<aqua>{arg.invite_count}']
     actions:
       all:
-        - 'player: is inbox'
+        - 'player: {arg.root} inbox'
   '>':
     display:
       material: ARROW

@@ -33,7 +33,11 @@ public final class IslandGridDirectory {
 
     private static final class Cell {
         volatile Entry current;
-        Cell(Entry current) { this.current = current; }
+        volatile long activeAt;
+        Cell(Entry current, long activeAt) {
+            this.current = current;
+            this.activeAt = activeAt;
+        }
     }
 
     private static final class Shard {
@@ -89,8 +93,8 @@ public final class IslandGridDirectory {
             return shards[(int) it.unimi.dsi.fastutil.HashCommon.mix(key) & (shards.length - 1)];
         }
 
-        private void insert(Entry entry) {
-            var cell = new Cell(entry);
+        private void insert(Entry entry, long time) {
+            var cell = new Cell(entry, time);
             var area = entry.island.area();
             long key = PackedPos.packChunk(area.gridX(), area.gridZ());
             entries.put(entry.id(), cell);
@@ -100,7 +104,7 @@ public final class IslandGridDirectory {
 
     public static Index prepare(LiveState policy, Consumer<Consumer<IslandData>> scan) {
         var next = new Index(policy);
-        scan.accept(data -> next.insert(new Entry(data.view(), null, Phase.ACTIVE, new IslandAccessSnapshot(data, policy))));
+        scan.accept(data -> next.insert(new Entry(data.view(), null, Phase.ACTIVE, new IslandAccessSnapshot(data, policy)), data.lastActiveAt()));
         return next;
     }
 
@@ -121,9 +125,10 @@ public final class IslandGridDirectory {
             for (var cell : current.entries.values()) {
                 Entry old = cell.current;
                 var replacement = next.entries.get(old.id());
+                replacement.activeAt = cell.activeAt;
                 replacement.current = new Entry(old.island, old.hot, old.phase, replacement.current.access);
             }
-            index = next;
+            flags.extensions.publish(next.policy, () -> index = next);
         }
     }
 
@@ -140,14 +145,15 @@ public final class IslandGridDirectory {
         if (live) throw new IllegalStateException("Directory already published");
         Island island = data.view();
         var access = new IslandAccessSnapshot(data, index.policy);
-        index.insert(new Entry(island, preload ? data : null, Phase.ACTIVE, access));
+        index.insert(new Entry(island, preload ? data : null, Phase.ACTIVE, access), data.lastActiveAt());
         islands.put(island.id(), island);
         access.members().forEach(player -> members.put(player, island.id()));
     }
 
     private void publish(Island island, @Nullable IslandData data, Phase phase, IslandAccessSnapshot access) {
         Cell cell = index.entries.compute(island.id(), (k, existing) -> {
-            if (existing == null) return new Cell(new Entry(island, data, phase, access));
+            if (existing == null) return new Cell(new Entry(island, data, phase, access), System.currentTimeMillis());
+            if (data != null) existing.activeAt = Math.max(existing.activeAt, data.lastActiveAt());
             boolean held = phase == Phase.ACTIVE && existing.current.frozen();
             existing.current = new Entry(island, data, held ? Phase.FROZEN : phase, access);
             return existing;
@@ -159,6 +165,18 @@ public final class IslandGridDirectory {
     public @Nullable Entry entry(UUID id) {
         Cell cell = index.entries.get(id);
         return cell == null ? null : cell.current;
+    }
+
+    public long lastActiveAt(UUID id) {
+        Cell cell = index.entries.get(id);
+        return cell == null ? 0 : cell.activeAt;
+    }
+
+    public synchronized boolean touch(UUID id, long now) {
+        Cell cell = index.entries.get(id);
+        if (cell == null || now - cell.activeAt < 240_000) return false;
+        cell.activeAt = now;
+        return true;
     }
 
     public boolean active(UUID id) {
@@ -199,11 +217,15 @@ public final class IslandGridDirectory {
         return entry == null ? Set.of() : entry.access.members();
     }
 
-    public Set<UUID> requireMembers(Island expected) {
+    public Entry requireActive(Island expected) {
         var entry = entry(expected.id());
-        if (entry == null || entry.phase == Phase.MUTATING) throw new SkyProblem("errors.unavailable");
+        if (entry == null || entry.frozen()) throw new SkyProblem("errors.unavailable");
         if (!expected.equals(entry.island)) throw new SkyProblem("errors.stale");
-        return entry.access.members();
+        return entry;
+    }
+
+    public Set<UUID> requireMembers(Island expected) {
+        return requireActive(expected).access.members();
     }
 
     public boolean locked(UUID island, int index) {
@@ -321,6 +343,14 @@ public final class IslandGridDirectory {
     }
 
     public Set<UUID> occupiedIslands() { return Set.copyOf(online.keySet()); }
+
+    public int visitors(Entry entry) {
+        int count = 0;
+        for (UUID id : online.getOrDefault(entry.id(), Set.of())) {
+            if (entry.access().visitor(id) && !entry.access().banned(id)) count++;
+        }
+        return count;
+    }
 
     public List<UUID> onlinePlayersOnIsland(UUID island) {
         return List.copyOf(online.getOrDefault(island, Set.of()));

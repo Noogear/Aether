@@ -1,6 +1,8 @@
 package com.aether.engine.world;
 
 import com.aether.core.exec.BackgroundIoExecutor;
+import com.aether.core.io.AtomicFiles;
+import net.minecraft.SharedConstants;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
@@ -14,6 +16,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.BitSet;
 import java.util.List;
@@ -73,16 +76,32 @@ public final class ChunkTemplateImporters {
         });
     }
 
+    /** Writes a gzip-compressed Sponge v3 schematic on the disk executor. */
+    public CompletableFuture<Void> exportSponge(Path path, ChunkTemplate template) {
+        return disk.run(() -> {
+            try {
+                int version = SharedConstants.getCurrentVersion().dataVersion().version();
+                AtomicFiles.writeAtomic(path, SpongeTemplate.encode(template, version));
+            } catch (IOException ex) {
+                throw new UncheckedIOException(path.toString(), ex);
+            }
+        });
+    }
+
     static ChunkTemplate read(Path path) throws IOException {
         String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
         if (name.endsWith(".aeth")) return ChunkTemplate.loadFromFile(path);
         if (!name.endsWith(".schem") && !name.endsWith(".nbt")) throw new IOException("Unsupported structure: " + path);
-        CompoundTag root = readNbtAuto(path);
-        return name.endsWith(".schem") ? sponge(root.getCompound("Schematic").orElse(root)) : mojang(root);
+        try {
+            CompoundTag root = readNbtAuto(path);
+            return name.endsWith(".schem") ? sponge(root.getCompound("Schematic").orElse(root)) : mojang(root);
+        } catch (IllegalArgumentException | IndexOutOfBoundsException | ArithmeticException ex) {
+            throw new IOException("Invalid structure payload: " + path, ex);
+        }
     }
 
     private static CompoundTag readNbtAuto(Path path) throws IOException {
-        try (var in = new BufferedInputStream(Files.newInputStream(path))) {
+        try (var in = new BufferedInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS))) {
             in.mark(2);
             int b1 = in.read();
             int b2 = in.read();
@@ -102,28 +121,37 @@ public final class ChunkTemplateImporters {
         CompoundTag blocks = version == 3 ? root.getCompound("Blocks").orElseThrow(IOException::new) : root;
         String[] states = palette(blocks.getCompound("Palette").orElseThrow(IOException::new));
         byte[] data = blocks.getByteArray(version == 3 ? "Data" : "BlockData").orElseThrow(IOException::new);
-        decode(builder, data, states, x, y, z);
+        decode(data, states, x * y * z, (state, i) -> builder.set(i % x, i / (x * z), (i / x) % z, state));
         for (Tag tag : blocks.getListOrEmpty("BlockEntities")) addSpongeEntity(builder, compound(tag));
-        return builder.build();
+        return SpongeTemplate.content(builder.build(), root, version);
     }
 
-    private static int[] resolveSpongeOrigin(CompoundTag root, int x, int y, int z) {
-        var meta = root.getCompound("Metadata");
-        if (meta.isPresent()) {
-            CompoundTag m = meta.get();
-            if (m.contains("WEOffsetX") && m.contains("WEOffsetY") && m.contains("WEOffsetZ")) {
-                int ox = -m.getIntOr("WEOffsetX", 0);
-                int oy = -m.getIntOr("WEOffsetY", 0);
-                int oz = -m.getIntOr("WEOffsetZ", 0);
-                if (ox >= 0 && ox < x && oy >= 0 && oy < y && oz >= 0 && oz < z) {
-                    return new int[]{ox, oy, oz};
-                }
+    private static int[] resolveSpongeOrigin(CompoundTag root, int x, int y, int z) throws IOException {
+        if (root.contains("Offset")) {
+            int[] offset = root.getIntArray("Offset").orElseThrow(IOException::new).clone();
+            if (offset.length != 3) throw new IOException("Invalid Sponge Offset");
+            for (int i = 0; i < 3; i++) {
+                if (Math.abs((long) offset[i]) > 30_000_000) throw new IOException("Offset outside world bounds");
+                offset[i] = -offset[i];
+            }
+            return offset;
+        }
+        return metadataOrigin(root.getCompoundOrEmpty("Metadata"), x, y, z);
+    }
+
+    private static int[] metadataOrigin(CompoundTag m, int x, int y, int z) {
+        if (m.contains("WEOffsetX") && m.contains("WEOffsetY") && m.contains("WEOffsetZ")) {
+            int ox = -m.getIntOr("WEOffsetX", 0);
+            int oy = -m.getIntOr("WEOffsetY", 0);
+            int oz = -m.getIntOr("WEOffsetZ", 0);
+            if (ox >= 0 && ox < x && oy >= 0 && oy < y && oz >= 0 && oz < z) {
+                return new int[]{ox, oy, oz};
             }
         }
         return new int[]{x / 2, 0, z / 2};
     }
 
-    private static String[] palette(CompoundTag palette) throws IOException {
+    static String[] palette(CompoundTag palette) throws IOException {
         int maxId = -1;
         for (String state : palette.keySet()) {
             int id = palette.getIntOr(state, -1);
@@ -140,9 +168,9 @@ public final class ChunkTemplateImporters {
         return states;
     }
 
-    private static void decode(ChunkTemplate.Builder builder, byte[] data, String[] states, int x, int y, int z) throws IOException {
+    static void decode(byte[] data, String[] states, int count, java.util.function.ObjIntConsumer<String> output) throws IOException {
         int cursor = 0;
-        for (int i = 0; i < x * y * z; i++) {
+        for (int i = 0; i < count; i++) {
             int start = cursor;
             int id = 0;
             while (true) {
@@ -154,7 +182,7 @@ public final class ChunkTemplateImporters {
                 if (value < 128) break;
             }
             if (id >= states.length || states[id] == null) throw new IOException("Unknown block id: " + id);
-            builder.set(i % x, i / (x * z), (i / x) % z, states[id]);
+            output.accept(states[id], i);
         }
         if (cursor != data.length) throw new IOException("Trailing blocks");
     }
@@ -195,7 +223,7 @@ public final class ChunkTemplateImporters {
             var nbt = entry.getCompound("nbt");
             if (nbt.isPresent()) builder.setBlockEntityNbt(x, y, z, encode(nbt.get()));
         }
-        return builder.build();
+        return SpongeTemplate.withMojangEntities(builder.build(), root);
     }
 
     private static int coord(ListTag list, int index) throws IOException {
@@ -213,7 +241,7 @@ public final class ChunkTemplateImporters {
         return ChunkTemplate.builder(x, y, z, ox, oy, oz);
     }
 
-    private static byte[] encode(CompoundTag tag) throws IOException {
+    static byte[] encode(CompoundTag tag) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         NbtIo.write(tag, new DataOutputStream(out));
         return out.toByteArray();

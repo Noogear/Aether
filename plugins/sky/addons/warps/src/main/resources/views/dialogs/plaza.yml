@@ -17,37 +17,47 @@ buttons:
     display:
       label: '${plaza-btn-recent}'
     actions:
-      - 'player: is warp list {input.query}'
+      - 'player: {arg.root} warp list {input.query}'
   category:
     display:
       label: '${plaza-btn-category}'
     actions:
-      - 'player: is warp category {input.query}'
+      - 'player: {arg.root} warp categories'
   popular:
     display:
       label: '${plaza-btn-popular}'
     actions:
-      - 'player: is warp popular {input.query}'
+      - 'player: {arg.root} warp popular {input.query}'
   cheap:
     display:
       label: '${plaza-btn-cheap}'
     actions:
-      - 'player: is warp price {input.query}'
+      - 'player: {arg.root} warp price {input.query}'
+  name:
+    display:
+      label: '${plaza-btn-name}'
+    actions:
+      - 'player: {arg.root} warp name {input.query}'
+  favorites:
+    display:
+      label: '${plaza-btn-favorites}'
+    actions:
+      - 'player: {arg.root} warp favorites {input.query}'
   fav:
     display:
       label: '${plaza-btn-fav}'
     actions:
-      - 'player: is warp favorites {input.query}'
+      - 'player: {arg.root} warp fav {input.query}'
   rand:
     display:
       label: '${plaza-btn-rand}'
     actions:
-      - 'player: is warp random'
+      - 'player: {arg.root} warp random {input.query}'
   edit:
     display:
       label: '${plaza-btn-edit}'
     actions:
-      - 'player: is warp manage'
+      - 'player: {arg.root} warp my'
 exit-action:
   display:
     label: '${plaza-cancel}'

@@ -46,7 +46,7 @@ final class IslandRepositoryTest {
         tables.db.writeTransactionVoid(s -> flags.persist(tables, s));
         store = new IslandStore(tables, IslandStoreTest.PROFILE);
         repo = new IslandRepository(io, LoggerFactory.getLogger(getClass()), (_, _, _, _) -> {}, store,
-                new SkyConfig.Storage(true, 128, 5, 1, 2, 3, 4), flags);
+                new SkyConfig.Storage(true, 128, 5, 1, 2, 3, 4, 0), flags);
     }
 
     @AfterEach void close() {
@@ -64,7 +64,7 @@ final class IslandRepositoryTest {
                 flags.initialize(data, List.of("sky_islands", "sky_nether"));
                 data.meta().put("note", view.name());
                 data.homes().put("home", new IslandSpot("sky_islands", i, 80, 0, 0, 0));
-                data.coops().put(UUID.randomUUID(), new IslandData.Coop(Long.MAX_VALUE, false, "coop"));
+                data.coops().put(UUID.randomUUID(), new IslandData.Coop(System.currentTimeMillis() + 86_400_000L, false, "coop", UUID.randomUUID(), 1L, false, false));
                 store.insert(s, data);
             }
             repo.start(s);

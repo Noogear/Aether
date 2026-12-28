@@ -2,6 +2,8 @@ package com.aether.sky.api;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.gameplay.protection.RegionIdentity;
+import com.aether.engine.text.SafeMiniMessage;
+import net.kyori.adventure.text.Component;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -49,7 +51,8 @@ public final class Island {
 
     private final UUID id;
     private final UUID owner;
-    private final String name;
+    private final String rawName, name;
+    private final @Nullable Component formatted;
     private final Area area;
     private final String blueprint;
     private final long version;
@@ -58,7 +61,9 @@ public final class Island {
     public Island(UUID id, UUID owner, String name, Area area, String blueprint, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.owner = Objects.requireNonNull(owner, "owner");
-        this.name = Objects.requireNonNull(name, "name");
+        this.rawName = Objects.requireNonNull(name, "name");
+        this.formatted = SafeMiniMessage.isPurePlain(name) ? null : SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, name);
+        this.name = formatted == null ? name : SafeMiniMessage.plainText(formatted);
         this.area = Objects.requireNonNull(area, "area");
         this.blueprint = Objects.requireNonNull(blueprint, "blueprint");
         this.version = version;
@@ -68,6 +73,8 @@ public final class Island {
     public UUID id() { return id; }
     public UUID owner() { return owner; }
     public String name() { return name; }
+    public String rawName() { return rawName; }
+    public Component displayName() { return formatted == null ? Component.text(name) : formatted; }
     public Area area() { return area; }
     public String blueprint() { return blueprint; }
     public long version() { return version; }
@@ -84,13 +91,13 @@ public final class Island {
         return this == obj || (obj instanceof Island o
                 && version == o.version
                 && id.equals(o.id) && owner.equals(o.owner)
-                && name.equals(o.name) && area.equals(o.area)
+                && rawName.equals(o.rawName) && area.equals(o.area)
                 && blueprint.equals(o.blueprint));
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, owner, name, area, blueprint, version);
+        return Objects.hash(id, owner, rawName, area, blueprint, version);
     }
 
     @Override

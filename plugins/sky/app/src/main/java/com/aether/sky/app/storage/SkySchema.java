@@ -112,7 +112,31 @@ public final class SkySchema {
             case SQLITE -> "BLOB";
         };
         db.migrate("aether_sky_templates", List.of(
-                new SchemaMigration(1, "Multi-world island permissions, lifecycle, stats and player state", schemaV1(binary))
+                new SchemaMigration(1, "Multi-world island permissions, lifecycle, stats and player state", schemaV1(binary)),
+                new SchemaMigration(2, "Membership and collaboration policy", List.of(
+                        "ALTER TABLE " + members + " ADD COLUMN joined_at BIGINT NOT NULL DEFAULT 0",
+                        "ALTER TABLE " + bans + " ADD COLUMN banned_at BIGINT NOT NULL DEFAULT 0",
+                        "ALTER TABLE " + coops + " ADD COLUMN granted_by VARCHAR(36)",
+                        "ALTER TABLE " + coops + " ADD COLUMN granted_at BIGINT NOT NULL DEFAULT 0",
+                        "ALTER TABLE " + coops + " ADD COLUMN revoke_owner_offline INT NOT NULL DEFAULT 0",
+                        "ALTER TABLE " + coops + " ADD COLUMN revoke_team_offline INT NOT NULL DEFAULT 0"
+                )),
+                new SchemaMigration(3, "Audit subjects and player lookup", List.of(
+                        "ALTER TABLE " + audit + " ADD COLUMN target_uuid VARCHAR(36)",
+                        index(audit, "actor_uuid,created_at DESC"),
+                        index(audit, "target_uuid,created_at DESC")
+                )),
+                new SchemaMigration(4, "Island activity, retention and profile", List.of(
+                        "ALTER TABLE " + islands + " ADD COLUMN last_active_at BIGINT NOT NULL DEFAULT 0",
+                        "ALTER TABLE " + islands + " ADD COLUMN deleted_at BIGINT NOT NULL DEFAULT 0",
+                        "ALTER TABLE " + islands + " ADD COLUMN max_size_chunks INT NOT NULL DEFAULT 0",
+                        "ALTER TABLE " + islands + " ADD COLUMN description TEXT",
+                        "UPDATE " + islands + " SET description=(SELECT meta_value FROM " + meta
+                                + " WHERE island_id=" + islands + ".id AND meta_key='description')",
+                        "DELETE FROM " + meta + " WHERE meta_key='description'",
+                        index(islands, "game_mode,status,last_active_at,id"),
+                        index(islands, "game_mode,status,deleted_at,id")
+                ))
         ));
     }
 

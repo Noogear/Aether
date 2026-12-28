@@ -13,7 +13,7 @@ import com.aether.sky.app.policy.PermissionPolicyConfig.PresetSpec;
 import com.aether.sky.app.policy.PermissionPolicyConfig.TemplateSeed;
 import com.aether.sky.app.policy.PermissionPolicyConfig.WorldPolicySpec;
 import com.aether.sky.app.policy.PermissionPolicyConfig;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.policy.ProtectionRuleConfig;
 import com.aether.sky.app.storage.SkySchema;
 import com.aether.sky.domain.TriStateBitSet;
@@ -47,7 +47,7 @@ final class IslandPolicyTest {
     @Test
     void compiledFluidMatchesAll216PrecedenceCases() {
         var live = flags.currentState();
-        var fluid = flags.requireFlag("fluid");
+        var fluid = flags.requireFlag("water_flow");
         var states = TriStateBitSet.Value.values();
         for (var parent : states) {
             for (var child : states) {
@@ -55,7 +55,7 @@ final class IslandPolicyTest {
                     for (boolean seeded : new boolean[]{false, true}) {
                         var cfg = fluidPolicy(parent, child, fallback, seeded);
                         var policy = new IslandPolicy(cfg, cfg, live.flagsById(), live.orderedFlags(), live.global().classifier());
-                        var rule = policy.rule(Key.FLUID);
+                        var rule = policy.rule(Key.WATER_FLOW);
                         for (int row = -1; row < states.length; row++) {
                             var bits = row < 0 ? null : TriStateBitSet.EMPTY.with(fluid.id(), states[row]);
                             var local = bits == null ? (seeded ? ALLOW : INHERIT) : bits.value(fluid.id());
@@ -73,10 +73,10 @@ final class IslandPolicyTest {
                                              TriStateBitSet.Value fallback, boolean seeded) {
         var forced = new java.util.HashMap<String, TriStateBitSet.Value>();
         if (parent != INHERIT) forced.put("environment", parent);
-        if (child != INHERIT) forced.put("fluid", child);
-        Map<String, TriStateBitSet.Value> defaults = fallback == INHERIT ? Map.of() : Map.of("fluid", fallback);
+        if (child != INHERIT) forced.put("water_flow", child);
+        Map<String, TriStateBitSet.Value> defaults = fallback == INHERIT ? Map.of() : Map.of("water_flow", fallback);
         var preset = new PresetSpec("test", org.bukkit.Material.CHEST, false, List.of(), List.of(), Map.of(), Map.of());
-        var seed = new TemplateSeed(Map.of(), seeded ? List.of("fluid") : List.of(), "test", Map.of("test", preset));
+        var seed = new TemplateSeed(Map.of(), seeded ? List.of("water_flow") : List.of(), "test", Map.of("test", preset));
         var cfg = new WorldPolicySpec(MAIN_WORLD, Map.of(), new Overrides(forced, defaults, Map.of()), seed);
         return CompiledWorldPolicy.compile(cfg, key -> flags.flag(key) != null, flags::id, Set.of());
     }

@@ -106,11 +106,13 @@ public final class WorldEditEngine implements AutoCloseable {
         }
     }
 
-    /** Biome column payload paired with its packed chunk coordinate for single-pass restores. */
-    public record ColumnBiome(long chunkKey, Biome[] cells) {
+    /** A Y/Z/X quart column. Null cells preserve the current biome on the owning chunk thread. */
+    public record ColumnBiome(long chunkKey, @Nullable Biome[] cells) {
         public ColumnBiome {
-            Objects.requireNonNull(cells, "cells");
+            cells = cells.clone();
         }
+
+        @Override public @Nullable Biome[] cells() { return cells.clone(); }
 
         @Override
         public boolean equals(@Nullable Object obj) {
@@ -171,33 +173,33 @@ public final class WorldEditEngine implements AutoCloseable {
         ServerLevel level = ((CraftWorld) world).getHandle();
         boolean immediateDelta = options.notifyViewers() && !options.relight();
         AtomicInteger writtenTotal = new AtomicInteger();
-        Long2ObjectOpenHashMap<Biome[]> biomeByChunk = indexBiomes(level, columnBiomes);
+        Long2ObjectOpenHashMap<@Nullable Biome[]> biomeByChunk = indexBiomes(level, columnBiomes);
         List<ChunkWork> jobs = buildCombinedJobs(level, batch, biomeByChunk, immediateDelta, writtenTotal);
         return runLeasedPipeline(world, level, jobs, writtenTotal, options, true, startNanos, null);
     }
 
-    private Long2ObjectOpenHashMap<Biome[]> indexBiomes(ServerLevel level, List<ColumnBiome> columnBiomes) {
+    private Long2ObjectOpenHashMap<@Nullable Biome[]> indexBiomes(ServerLevel level, List<ColumnBiome> columnBiomes) {
         int expected = level.getHeight() * 4;
-        Long2ObjectOpenHashMap<Biome[]> map = new Long2ObjectOpenHashMap<>(columnBiomes.size());
+        Long2ObjectOpenHashMap<@Nullable Biome[]> map = new Long2ObjectOpenHashMap<>(columnBiomes.size());
         for (ColumnBiome cb : columnBiomes) {
-            if (cb.cells().length != expected) throw new IllegalArgumentException("Invalid column");
-            map.put(cb.chunkKey(), cb.cells().clone());
+            if (cb.cells.length != expected) throw new IllegalArgumentException("Invalid column");
+            if (map.put(cb.chunkKey(), cb.cells) != null) throw new IllegalArgumentException("Duplicate biome column");
         }
         return map;
     }
 
     private List<ChunkWork> buildCombinedJobs(
-            ServerLevel level, BlockEditBatch batch, Long2ObjectOpenHashMap<Biome[]> biomeByChunk,
+            ServerLevel level, BlockEditBatch batch, Long2ObjectOpenHashMap<@Nullable Biome[]> biomeByChunk,
             boolean immediateDelta, AtomicInteger writtenTotal
     ) {
         List<ChunkWork> jobs = new ArrayList<>(batch.chunkCount() + biomeByChunk.size());
         for (BlockEditBatch.ChunkEdits edits : batch.rawChunks().values()) {
             long key = PackedPos.packChunk(edits.chunkX, edits.chunkZ);
-            Biome[] biomes = biomeByChunk.remove(key);
+            @Nullable Biome[] biomes = biomeByChunk.remove(key);
             jobs.add(new ChunkWork(edits.chunkX, edits.chunkZ, chunk -> {
                 writtenTotal.addAndGet(ChunkSectionWriter.applyChunkEdits(level, chunk, edits, immediateDelta && biomes == null, packets));
                 if (biomes != null) {
-                    ChunkBiomeWriter.restoreBiomes(level, chunk, biomes, immediateDelta ? packets : null);
+                    ChunkBiomeWriter.restoreBiomes(level, chunk, biomes, null);
                     if (immediateDelta) ChunkSectionWriter.broadcastFullChunk(level, chunk, packets);
                 }
             }));
@@ -205,7 +207,7 @@ public final class WorldEditEngine implements AutoCloseable {
         for (var it = biomeByChunk.long2ObjectEntrySet().fastIterator(); it.hasNext(); ) {
             var entry = it.next();
             long key = entry.getLongKey();
-            Biome[] biomes = entry.getValue();
+            @Nullable Biome[] biomes = entry.getValue();
             jobs.add(new ChunkWork(PackedPos.chunkX(key), PackedPos.chunkZ(key),
                     chunk -> ChunkBiomeWriter.restoreBiomes(level, chunk, biomes, immediateDelta ? packets : null)));
         }
@@ -373,10 +375,12 @@ public final class WorldEditEngine implements AutoCloseable {
             boolean generateMissing, ConcurrentLinkedQueue<ChunkPos> touched
     ) {
         if (offset >= jobs.size()) return CompletableFuture.completedFuture(null);
-        int end = Math.min(offset + waveSize, jobs.size());
+        int end = offset + Math.min(waveSize, jobs.size() - offset);
         var wave = submitWave(offset, end, i -> scheduleChunkMutation(world, level, jobs.get(i), generateMissing, touched));
-        return end == jobs.size() ? wave : wave.thenCompose(ignored ->
-                executeWaves(world, level, jobs, end, waveSize, generateMissing, touched));
+        if (end == jobs.size()) return wave;
+        // An already-loaded region can complete the entire wave inline. Yield before submitting the next one.
+        return wave.thenComposeAsync(ignored -> executeWaves(world, level, jobs, end, waveSize, generateMissing, touched),
+                scheduler::runAsync);
     }
 
     static CompletableFuture<Void> submitWave(int offset, int end, IntFunction<CompletableFuture<Void>> submit) {

@@ -35,15 +35,16 @@ class ChunkTemplateImportersTest {
         NbtIo.writeCompressed(data, file);
         var loaded = ChunkTemplateImporters.read(file);
         assertEquals("minecraft:bedrock", loaded.stateAt(1, 0, 1));
-        assertEquals(1, loaded.originX());
-        assertEquals(0, loaded.originY());
-        assertEquals(1, loaded.originZ());
+        assertEquals(-9999, loaded.originX());
+        assertEquals(-64, loaded.originY());
+        assertEquals(8888, loaded.originZ());
         assertFalse(Files.exists(directory.resolve("island.schem.aeth")));
 
         CompoundTag meta = new CompoundTag();
         meta.putInt("WEOffsetX", -2);
         meta.putInt("WEOffsetY", -1);
         meta.putInt("WEOffsetZ", 0);
+        data.remove("Offset");
         data.put("Metadata", meta);
         NbtIo.writeCompressed(data, file);
         var withMeta = ChunkTemplateImporters.read(file);

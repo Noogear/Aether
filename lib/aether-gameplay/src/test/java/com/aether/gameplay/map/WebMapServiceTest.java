@@ -71,4 +71,19 @@ final class WebMapServiceTest {
         assertFalse(fakeBackend.isAvailable());
         assertEquals("close-replayed", backendOps.getLast());
     }
+
+    @Test void polygonCoordinatesCannotBeMutatedThroughSharedSnapshots() {
+        var color = MapColor.ofRgb(0x008800);
+        var style = new MapMarkerSpec.ShapeStyle(color, color, 1, false);
+        var flat = MapMarkerSpec.ShapeMarkerSpec.rect("a", "land", null, -16, 0, 16, 32, 64, style);
+        var solid = MapMarkerSpec.ExtrudeMarkerSpec.rect("a", "land", null, -16, 0, 16, 32, -64, 320, style);
+        flat.xs()[0] = 500;
+        flat.zs()[0] = 500;
+        solid.xs()[0] = 500;
+        solid.zs()[0] = 500;
+        assertEquals(-16, flat.xs()[0]);
+        assertEquals(0, flat.zs()[0]);
+        assertEquals(-16, solid.xs()[0]);
+        assertEquals(0, solid.zs()[0]);
+    }
 }

@@ -55,7 +55,7 @@ final class IslandStoreTest {
                 store.init(s);
                 flags.persist(schema, s);
                 s.execute("CREATE TABLE upgrades(tier INT NOT NULL)");
-                return store.reserve(s, owner, "A", "classic", flags, List.of("sky_islands"));
+                return store.reserve(s, store.candidate(s, 1), owner, "A", "classic", flags, List.of("sky_islands"));
             });
             var old = transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
             var failed = old.copy();
@@ -91,13 +91,13 @@ final class IslandStoreTest {
             });
             UUID owner = UUID.randomUUID();
             List<String> worlds = List.of("sky_islands", "sky_nether");
-            UUID a = db.writeTransaction(s -> store.reserve(s, owner, "A", "classic", flags, worlds));
-            assertThrows(UncheckedSqlException.class, () -> db.writeTransaction(s -> store.reserve(s, owner, "B", "classic", flags, worlds)));
+            UUID a = db.writeTransaction(s -> store.reserve(s, store.candidate(s, 1), owner, "A", "classic", flags, worlds));
+            assertThrows(UncheckedSqlException.class, () -> db.writeTransaction(s -> store.reserve(s, store.candidate(s, 1), owner, "B", "classic", flags, worlds)));
             var creating = db.read(s -> store.load(s, a));
             var active = transition(store, creating, IslandStatus.ACTIVE);
             assertThrows(IllegalStateException.class, () -> transition(store, creating, IslandStatus.ACTIVE));
             var removed = transition(store, active, IslandStatus.SOFT_DELETED);
-            UUID b = db.writeTransaction(s -> store.reserve(s, owner, "B", "classic", flags, worlds));
+            UUID b = db.writeTransaction(s -> store.reserve(s, store.candidate(s, 1), owner, "B", "classic", flags, worlds));
             assertThrows(UncheckedSqlException.class, () -> transition(store, removed, IslandStatus.ACTIVE));
             var retiring = transition(store, db.read(s -> store.load(s, b)), IslandStatus.DELETING);
             db.writeTransactionVoid(s -> store.recycle(s, retiring, owner, true));
@@ -113,11 +113,11 @@ final class IslandStoreTest {
             var restored = transition(store, removed, IslandStatus.ACTIVE);
             assertTrue(restored.members().containsKey(owner));
             // Recycled slot must remain unavailable (cleaned=0) until physical drain confirms it clean.
-            UUID uncleanedCheck = db.writeTransaction(s -> store.reserve(s, UUID.randomUUID(), "U", "classic", flags, worlds));
+            UUID uncleanedCheck = db.writeTransaction(s -> store.reserve(s, store.candidate(s, 1), UUID.randomUUID(), "U", "classic", flags, worlds));
             assertNotEquals(retiring.slot(), db.read(s -> store.load(s, uncleanedCheck)).slot());
             db.writeTransactionVoid(s -> s.update("UPDATE " + t.recycled + " SET cleaned=1 WHERE game_mode=? AND spiral_index=?",
                     p -> p.setString(1, PROFILE.id()).setLong(2, retiring.slot())));
-            UUID c = db.writeTransaction(s -> store.reserve(s, UUID.randomUUID(), "C", "classic", flags, worlds));
+            UUID c = db.writeTransaction(s -> store.reserve(s, store.candidate(s, 1), UUID.randomUUID(), "C", "classic", flags, worlds));
             assertEquals(retiring.slot(), db.read(s -> store.load(s, c)).slot());
             var blocked = UUID.randomUUID();
             db.writeTransactionVoid(s -> s.update("INSERT INTO " + t.bans + "(island_id,player_uuid) VALUES(?,?)",
@@ -132,12 +132,16 @@ final class IslandStoreTest {
             assertThrows(UnsupportedOperationException.class, () -> directory.members(a).clear());
             assertTrue(directory.banned(a, blocked));
             assertFalse(directory.banned(a, owner));
-            assertNull(directory.entry(a).hot());
+            assertNull(directory.requireActive(restored.view()).hot());
             assertTrue(directory.locked(a, 0));
+            long lastActivity = directory.lastActiveAt(a);
+            assertFalse(directory.touch(a, lastActivity + 1));
+            assertTrue(directory.touch(a, lastActivity + 240_000));
+            assertFalse(directory.touch(a, lastActivity));
             var cold = directory.entry(a);
             for (int i = 0; i < worlds.size(); i++) {
-                assertEquals(flags.allowed(restored, worlds.get(i), owner, "fluid"),
-                        cold.access().rule(i, flags.id("fluid")));
+                assertEquals(flags.allowed(restored, worlds.get(i), owner, "water_flow"),
+                        cold.access().rule(i, flags.id("water_flow")));
                 assertEquals(restored.world(worlds.get(i)).locked(), cold.access().locked(i));
             }
             assertNull(directory.entry(a).hot());
@@ -187,7 +191,7 @@ final class IslandStoreTest {
             UUID id = db.writeTransaction(s -> {
                 store.init(s);
                 flags.persist(t, s);
-                return store.reserve(s, UUID.randomUUID(), "A", "classic", flags, List.of("sky_islands", "sky_nether"));
+                return store.reserve(s, store.candidate(s, 1), UUID.randomUUID(), "A", "classic", flags, List.of("sky_islands", "sky_nether"));
             });
             var bits = TriStateBitSet.EMPTY.with(flags.id("container"), TriStateBitSet.Value.ALLOW);
             var initial = transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
@@ -238,7 +242,7 @@ final class IslandStoreTest {
             UUID id = db.writeTransaction(s -> {
                 store.init(s);
                 flags.persist(schema, s);
-                return store.reserve(s, UUID.randomUUID(), "A", "classic", flags, List.of("sky_islands"));
+                return store.reserve(s, store.candidate(s, 1), UUID.randomUUID(), "A", "classic", flags, List.of("sky_islands"));
             });
             transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
             db.writeTransactionVoid(s -> s.execute("DELETE FROM " + schema.worldAccess));
@@ -261,7 +265,7 @@ final class IslandStoreTest {
             UUID id = db.writeTransaction(s -> {
                 store.init(s);
                 flags.persist(t, s);
-                return store.reserve(s, UUID.randomUUID(), "A", "classic", flags, List.of("sky_islands"));
+                return store.reserve(s, store.candidate(s, 1), UUID.randomUUID(), "A", "classic", flags, List.of("sky_islands"));
             });
             var data = db.read(s -> store.load(s, id));
             var guest = UUID.randomUUID();
@@ -372,6 +376,7 @@ final class IslandStoreTest {
             assertFalse(dir.entry(id).frozen());
             dir.setFrozen(id, true);
             assertTrue(dir.atEntry(island.area().anchorX(), island.area().anchorZ()).frozen());
+            assertThrows(com.aether.sky.api.SkyProblem.class, () -> dir.requireActive(island));
             dir.setFrozen(id, false);
             assertFalse(dir.entry(id).frozen());
             assertSame(dir.members(id), dir.requireMembers(island));
@@ -437,7 +442,7 @@ final class IslandStoreTest {
                 flags.persist(t, s);
             });
             UUID owner = UUID.randomUUID();
-            UUID id = db.writeTransaction(s -> store.reserve(s, owner, "Q", "classic", flags, List.of("sky_islands")));
+            UUID id = db.writeTransaction(s -> store.reserve(s, store.candidate(s, 1), owner, "Q", "classic", flags, List.of("sky_islands")));
             var creating = db.read(s -> store.load(s, id));
             var quarantined = transition(store, creating, IslandStatus.QUARANTINED);
             assertTrue(Boolean.TRUE.equals(db.read(s -> store.hasLockedMembership(s, owner))));
@@ -453,6 +458,151 @@ final class IslandStoreTest {
             Integer auditCount = db.read(s -> s.queryOne("SELECT COUNT(*) FROM " + t.audit + " WHERE island_id=?",
                     p -> p.setString(1, id.toString()), r -> r.getInt(1)));
             assertEquals(0, auditCount);
+        }
+    }
+
+    @Test
+    void permanentCoopsSurviveRestartUnlessBoundToAnOnlineOwnerOrTeam() {
+        try (var io = new BackgroundIoExecutor("sky-grants", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("grants.db"), "sky"), io)) {
+            var schema = new SkySchema(db);
+            schema.migrate();
+            var store = new IslandStore(schema, PROFILE);
+            var flags = PermissionFixture.create();
+            var owner = UUID.randomUUID();
+            UUID id = db.writeTransaction(s -> {
+                store.init(s);
+                flags.persist(schema, s);
+                return store.reserve(s, store.candidate(s, 1), owner, "A", "classic", flags, List.of("sky_islands"));
+            });
+            var old = transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
+            var next = old.copy();
+            var permanent = UUID.randomUUID();
+            next.coops().put(permanent, new IslandData.Coop(Long.MAX_VALUE, false, "coop", owner, 7, false, false));
+            next.coops().put(UUID.randomUUID(), new IslandData.Coop(Long.MAX_VALUE, false, "coop", null, 0, true, false));
+            next.coops().put(UUID.randomUUID(), new IslandData.Coop(Long.MAX_VALUE, false, "coop", owner, 11, false, true));
+            next.bans().add(UUID.randomUUID());
+            db.writeTransactionVoid(s -> store.commit(s, old, next, owner, com.aether.sky.api.SkyEvents.Changed.Kind.TEAM, tx -> {}));
+            var loaded = db.read(s -> store.load(s, id));
+            try (var audit = new com.aether.sky.app.storage.SkyAudit(schema, io, ex -> { throw new AssertionError(ex); })) {
+                var grants = audit.recent(permanent, 10).join();
+                assertEquals(1, grants.size());
+                assertEquals("COOP_GRANT", grants.getFirst().action());
+                assertEquals(owner, grants.getFirst().actor());
+                assertEquals(permanent, grants.getFirst().target());
+                assertEquals(4, audit.recent(owner, 10).join().size());
+                var action = net.kyori.adventure.key.Key.key("test", "change");
+                audit.recordCustom(id, null, permanent, action, "details");
+                assertTrue(audit.recent(permanent, 10).join().stream()
+                        .anyMatch(e -> e.action().equals("test:change") && e.actor() == null && e.detail().equals("details")));
+                assertThrows(IllegalArgumentException.class, () -> audit.recordCustom(id, null, null, action, "x".repeat(1025)));
+                assertThrows(IllegalArgumentException.class, () -> audit.recent(owner, 101));
+            }
+            assertEquals(next.coops(), loaded.coops());
+            assertTrue(loaded.members().get(owner).joinedAt() > 0);
+            Long banned = db.read(s -> s.queryOne("SELECT banned_at FROM " + schema.bans, SqlSession.ParamBinder.NONE, r -> r.getLong(1)));
+            assertTrue(banned > 0);
+            db.writeTransactionVoid(store::init);
+            assertEquals(java.util.Map.of(permanent, next.coops().get(permanent)), db.read(s -> store.load(s, id)).coops());
+        }
+    }
+
+    @Test void staleSlotAndActivityStampsSurviveLifecycleTransitions() {
+        try (var io = new BackgroundIoExecutor("sky-retention", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("retention.db"), "sky"), io)) {
+            var schema = new SkySchema(db);
+            schema.migrate();
+            var store = new IslandStore(schema, PROFILE);
+            var flags = PermissionFixture.create();
+            UUID owner = UUID.randomUUID();
+            var worlds = List.of("sky_islands");
+            var slot = db.writeTransaction(s -> {
+                store.init(s);
+                flags.persist(schema, s);
+                return store.candidate(s, 4);
+            });
+            assertEquals(4, slot.index());
+            UUID id = db.writeTransaction(s -> store.reserve(s, slot, owner, "A", "classic", flags, worlds));
+            assertNull(db.writeTransaction(s -> store.reserve(s, slot, UUID.randomUUID(), "B", "classic", flags, worlds)));
+            assertEquals(5, db.read(s -> store.candidate(s, 1)).index());
+            var active = transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
+            var changed = active.copy();
+            changed.describe("<gold>test</gold>");
+            var a = active.area();
+            changed.resize(new Island.Area(a.gridX(), a.gridZ(), a.spacing(), a.sizeChunks(), 9, a.baseY()));
+            db.writeTransactionVoid(s -> store.update(s, active, changed));
+            var read = db.read(s -> store.load(s, id));
+            assertEquals(9, read.area().maxSizeChunks());
+            assertEquals(changed.description(), read.description());
+            transition(store, read, IslandStatus.SOFT_DELETED);
+            assertTrue(deletedAt(store, id) > 0);
+            db.writeTransactionVoid(s -> s.update("UPDATE " + schema.islands + " SET last_active_at=1 WHERE id=?",
+                    p -> p.setString(1, id.toString())));
+            var restored = transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
+            assertEquals(0L, deletedAt(store, id));
+            assertTrue(restored.lastActiveAt() > 1);
+            assertEquals(restored.lastActiveAt(), db.read(s -> store.load(s, id)).lastActiveAt());
+        }
+    }
+
+    private static long deletedAt(IslandStore store, UUID id) {
+        return store.t.db.read(s -> s.queryOne("SELECT deleted_at FROM " + store.t.islands + " WHERE id=?",
+                p -> p.setString(1, id.toString()), r -> r.getLong(1)));
+    }
+
+    @Test void failedSoftDeleteCommitLeavesOnlyTheDurableSettlementForRestart() {
+        var file = folder.resolve("settlement.db");
+        UUID owner = UUID.randomUUID();
+        UUID id;
+        long revision;
+        try (var io = new BackgroundIoExecutor("sky-retire", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(file, "sky"), io)) {
+            var schema = new SkySchema(db);
+            schema.migrate();
+            var store = new IslandStore(schema, PROFILE);
+            var flags = PermissionFixture.create();
+            id = db.writeTransaction(s -> {
+                store.init(s);
+                flags.persist(schema, s);
+                return store.reserve(s, store.candidate(s, 1), owner, "A", "classic", flags, List.of("sky_islands"));
+            });
+            var active = transition(store, db.read(s -> store.load(s, id)), IslandStatus.ACTIVE);
+            var mutation = transition(store, active, IslandStatus.MUTATING);
+            var staged = mutation.copy();
+            staged.meta().put("$liquidation", owner + ":delete:coins:500:refund");
+            staged.transition(IslandStatus.SETTLING);
+            db.writeTransactionVoid(s -> store.update(s, mutation, staged));
+            revision = staged.version();
+            assertThrows(IllegalStateException.class, () -> db.writeTransactionVoid(s -> {
+                var next = staged.copy();
+                next.transition(IslandStatus.SOFT_DELETED);
+                store.update(s, staged, next);
+                throw new IllegalStateException("simulated interruption after ledger confirmation");
+            }));
+        }
+        try (var io = new BackgroundIoExecutor("sky-resume", 2);
+             var db = new DatabasePool(DatabaseConfig.sqlite(file, "sky"), io)) {
+            var store = new IslandStore(new SkySchema(db), PROFILE);
+            db.writeTransactionVoid(store::init);
+            assertEquals(List.of(id), db.read(store::pendingRetirements));
+            assertTrue(db.read(store::unfinished).isEmpty());
+            var staged = db.read(s -> store.load(s, id));
+            assertEquals(revision, staged.version());
+            assertEquals(owner + ":delete:coins:500:refund", staged.meta().get("$liquidation"));
+            assertThrows(IllegalStateException.class, () -> staged.transition(IslandStatus.ACTIVE));
+            assertThrows(com.aether.sky.api.SkyProblem.class, () -> db.read(s -> store.purgeTarget(s, id)));
+            var deleted = transition(store, staged, IslandStatus.SOFT_DELETED);
+            var confirmed = db.read(s -> store.purgeTarget(s, id));
+            assertEquals(deleted.view(), confirmed);
+            var restored = transition(store, deleted, IslandStatus.ACTIVE);
+            assertThrows(com.aether.sky.api.SkyProblem.class, () -> db.read(s -> store.purgeTarget(s, id)));
+            var again = transition(store, restored, IslandStatus.SOFT_DELETED);
+            assertNotEquals(confirmed, db.read(s -> store.purgeTarget(s, id)));
+            assertTrue(db.read(store::pendingRetirements).isEmpty());
+            var purge = transition(store, again, IslandStatus.DELETING);
+            assertEquals(List.of(id), db.read(store::pendingRetirements));
+            db.writeTransactionVoid(s -> store.recycle(s, purge, owner, true));
+            assertTrue(db.read(store::pendingRetirements).isEmpty());
         }
     }
 }

@@ -1,6 +1,6 @@
 package com.aether.sky.app.team;
 
-import com.aether.engine.runtime.AetherScheduler;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.permission.IslandGridDirectory.Entry;
@@ -14,34 +14,42 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 
 /** Owns pending island invitations and their expiry. */
 public final class IslandInvitations {
-    private record Invitation(UUID sender, long until) {}
+    private record Invitation(UUID sender, long until, Registration expiry) {}
 
     private final Cache<UUID, ConcurrentHashMap<UUID, Invitation>> invitations =
             Caffeine.newBuilder().maximumSize(10_000).expireAfterAccess(Duration.ofHours(1).plusSeconds(1)).build();
-    private final AetherScheduler scheduler;
+    private final BiFunction<Long, Runnable, Registration> delayed;
     private final IslandPermissions flags;
     private final BiConsumer<UUID, UUID> refresh;
 
-    public IslandInvitations(AetherScheduler scheduler, IslandPermissions flags, BiConsumer<UUID, UUID> refresh) {
-        this.scheduler = scheduler;
+    public IslandInvitations(BiFunction<Long, Runnable, Registration> delayed, IslandPermissions flags, BiConsumer<UUID, UUID> refresh) {
+        this.delayed = delayed;
         this.flags = flags;
         this.refresh = refresh;
     }
 
     public void send(UUID target, UUID sender, UUID island, long ttlMs) {
-        var invitation = new Invitation(sender, System.currentTimeMillis() + ttlMs);
-        invitations.get(target, ignored -> new ConcurrentHashMap<>()).put(island, invitation);
-        scheduler.runAsyncDelayed(ttlMs + 500, () -> {
+        long deadline = System.currentTimeMillis() + ttlMs;
+        var expiry = delayed.apply(ttlMs + 500, () -> {
             var inbox = invitations.getIfPresent(target);
-            if (inbox == null || inbox.remove(island, invitation)) refresh.accept(island, target);
+            if (inbox == null) {
+                refresh.accept(island, target);
+                return;
+            }
+            var current = inbox.get(island);
+            if (current != null && current.until == deadline && inbox.remove(island, current)) refresh.accept(island, target);
         });
+        var inbox = invitations.get(target, ignored -> new ConcurrentHashMap<>());
+        var old = inbox.put(island, new Invitation(sender, deadline, expiry));
+        if (old != null) old.expiry.close();
     }
 
     public void clearInvitationsForIsland(UUID islandId) {
-        for (var inbox : invitations.asMap().values()) inbox.remove(islandId);
+        for (var inbox : invitations.asMap().values()) cancel(inbox, islandId);
     }
 
     public boolean hasInvitation(UUID island, UUID target) {
@@ -75,7 +83,12 @@ public final class IslandInvitations {
 
     public void revoke(UUID island, UUID target) {
         var inbox = invitations.getIfPresent(target);
-        if (inbox != null) inbox.remove(island);
+        if (inbox != null) cancel(inbox, island);
+    }
+
+    private static void cancel(Map<UUID, Invitation> inbox, UUID island) {
+        var removed = inbox.remove(island);
+        if (removed != null) removed.expiry.close();
     }
 
     public void decline(UUID island, UUID actor) {
@@ -84,8 +97,16 @@ public final class IslandInvitations {
         if (invite == null || invite.until <= System.currentTimeMillis() || !inbox.remove(island, invite)) {
             throw new SkyProblem("errors.expired");
         }
+        invite.expiry.close();
         refresh.accept(island, actor);
     }
 
-    public void clearInbox(UUID actor) { invitations.invalidate(actor); }
+    public void clearInbox(UUID actor) {
+        var inbox = invitations.asMap().remove(actor);
+        if (inbox == null) return;
+        inbox.forEach((island, invite) -> {
+            invite.expiry.close();
+            refresh.accept(island, actor);
+        });
+    }
 }

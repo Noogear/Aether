@@ -1,0 +1,23 @@
+id: confirm-danger
+mode: dialog
+title: '<red>{arg.title}'
+can-close-with-escape: false
+pause: false
+after-action: close
+columns: 2
+body:
+  intro:
+    type: plain_message
+    display:
+      contents: ['{dialog.detail}']
+      width: 308
+buttons:
+  action_0:
+    display:
+      label: '<red>${confirm-confirm}'
+    actions:
+      - 'open: sky_confirm token={arg.token}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['back']

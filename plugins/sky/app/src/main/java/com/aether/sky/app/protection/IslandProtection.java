@@ -1,5 +1,9 @@
 package com.aether.sky.app.protection;
 
+import com.aether.sky.app.config.IslandEffects.Cue;
+import com.aether.sky.api.SkyService;
+import com.aether.sky.app.config.SkyConfig;
+import java.util.concurrent.atomic.LongAdder;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.item.BlockRegistry;
 import com.aether.engine.item.ItemRegistry;
@@ -11,7 +15,6 @@ import com.aether.gameplay.cooldown.SessionCooldown;
 import com.aether.gameplay.protection.CombatProtectionService;
 import com.aether.gameplay.protection.ProtectionService;
 import com.aether.gameplay.protection.RegionQuotaService;
-import com.aether.sky.api.SkyService;
 import com.aether.sky.app.i18n.SkyLabels;
 import com.aether.sky.app.permission.ActionTargetClassifier.Key;
 import com.aether.sky.app.permission.ActionTargetClassifier.Match;
@@ -35,7 +38,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -52,6 +54,8 @@ public final class IslandProtection {
     private final SkyLabels labels;
     private final SessionRegistry sessions;
     private final SessionKey<SessionCooldown> denial;
+    private Supplier<SkyConfig> config;
+    private Predicate<Player> tracing;
     private final HudArbitrator hud;
     final BlockRegistry blocks;
     final ItemRegistry items;
@@ -72,15 +76,18 @@ public final class IslandProtection {
         items = plugin.get(ItemRegistry.class);
     }
 
-    public void install(ResourceScope scope, boolean guardHoppers, Predicate<Entity> restoring,
-                 Predicate<Block> boundSign, IntSupplier defaultMembers) {
+    public void install(ResourceScope scope, Supplier<SkyConfig> config, Predicate<Entity> restoring,
+                        Predicate<Block> boundSign, Predicate<Player> tracing) {
+        this.config = config;
+        this.tracing = tracing;
         plugin.registerListener(new BlockInteractionListener(this, boundSign));
         plugin.registerListener(new EntityInteractionListener(this));
         plugin.registerListener(new ContainerListener(this));
         plugin.registerListener(new WorldProtectionListener(this, restoring));
         plugin.registerListener(new CombatListener(this));
-        if (guardHoppers) plugin.registerListener(new HopperProtectionListener(this));
-        var provider = new SkyProtectionProvider(this, defaultMembers);
+        plugin.registerListener(new BoundaryListener(this));
+        if (config.get().crossIslandHoppers()) plugin.registerListener(new HopperProtectionListener(this));
+        var provider = new SkyProtectionProvider(this, () -> config.get().limits().defaultMembers());
         scope.own(plugin.get(ProtectionService.class).registerProvider(provider));
         scope.own(plugin.get(CombatProtectionService.class).registerTeamProvider(provider));
         scope.own(plugin.get(RegionQuotaService.class).registerProvider(provider));
@@ -88,6 +95,7 @@ public final class IslandProtection {
 
     static @Nullable Player responsiblePlayer(@Nullable Entity entity) {
         if (entity instanceof Player p) return p;
+        if (entity instanceof org.bukkit.entity.TNTPrimed tnt && tnt.getSource() instanceof Player p) return p;
         if (entity instanceof Projectile shot && shot.getShooter() instanceof Player p) return p;
         if (entity instanceof Tameable pet && pet.getOwner() instanceof Player p) return p;
         if (entity instanceof AreaEffectCloud cloud && cloud.getSource() instanceof Player p) return p;
@@ -103,11 +111,23 @@ public final class IslandProtection {
         return e == null || e.frozen() ? null : e;
     }
 
-    boolean allow(Player player, World world, int x, int z, Key action) {
+    private final LongAdder denials = new LongAdder();
+    public long denials() { return denials.sum(); }
+
+    boolean outside(@Nullable Player actor, WorldEntry dim, int x, int z, Key key) {
+        if (!sky.ready()) return false;
+        if (actor != null && bypass.test(actor)) return true;
+        var settings = config.get().worlds();
+        if (settings.spawn().contains(dim.key(), x, z)) return false;
+        var policy = settings.outside();
+        return key == Key.INTERACT && policy.interact() || policy.defaults().contains(key);
+    }
+
+    public boolean allow(Player player, World world, int x, int z, Key action) {
         var dim = worlds.find(world);
         if (dim == null) return true;
         var entry = entry(x, z);
-        if (entry == null) return deny(player, null, null);
+        if (entry == null) return outside(player, dim, x, z, action) || deny(player, null, null);
         var policy = entry.access().policy(dim.index());
         return allow(player, dim, entry, policy.classifier().fixed(action), true);
     }
@@ -120,6 +140,7 @@ public final class IslandProtection {
     boolean check(Player player, WorldEntry dim, @Nullable Entry entry, @Nullable CompiledPermissions rights,
                   Match match, boolean notify) {
         if (entry == null || entry.frozen()) return notify && deny(player, entry, null);
+        if (match.exempt() && rights != null) return true;
         if (match.rule() != null && !entry.access().rule(dim.index(), match.rule().id())) return false;
         Flag denied = rights == null ? match.primary() : rights.denied(dim.index(), match.primary(), match.secondary());
         if (denied == null || bypass.test(player)) return true;
@@ -139,8 +160,19 @@ public final class IslandProtection {
 
     boolean deny(Player player, @Nullable Entry entry, @Nullable Flag flag) {
         var session = sessions.findOnline(player);
-        if (session != null && session.getOrCreate(denial).tryAcquire(TimeUnit.MILLISECONDS.toNanos(900))) {
+        denials.increment();
+        if (session != null && tracing.test(player)) {
+            plugin.scheduler().runOnEntity(player, () -> {
+                if (sessions.findOnline(player) != session) return;
+                player.sendMessage(sky.message("why-trace", flag == null ? "-" : flag.key(),
+                        entry == null ? "-" : entry.id(), player.getWorld().getName(),
+                        org.bukkit.util.NumberConversions.floor(player.getX()), org.bukkit.util.NumberConversions.floor(player.getZ())));
+            }, null);
+        }
+        int millis = config.get().feedback().denyCooldown();
+        if (session != null && (millis == 0 || session.getOrCreate(denial).tryAcquire(TimeUnit.MILLISECONDS.toNanos(millis)))) {
             UUID id = session.playerId();
+            config.get().effects().play(plugin, player, Cue.DENY);
             hud.setActionBar(session, DENY_HUD, 60, denial(id, player, entry, flag), 1500L);
         }
         return false;

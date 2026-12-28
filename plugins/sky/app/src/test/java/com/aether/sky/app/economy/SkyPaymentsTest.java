@@ -31,7 +31,7 @@ final class SkyPaymentsTest {
                      list -> list.getFirst().run(), ex -> fail(ex))) {
             var schema = new com.aether.sky.app.storage.SkySchema(db);
             schema.migrate();
-            var row = SkyPayments.PendingRefund.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
+            var row = ChargeIntent.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
             row.prepare(schema, "upgrade/size").join();
             assertThrows(IllegalStateException.class, () -> db.writeTransactionVoid(s -> {
                 row.delivered(schema, s);
@@ -40,13 +40,13 @@ final class SkyPaymentsTest {
             assertTrue(row.transition(schema, "REFUND", retries).join());
             assertThrows(IllegalStateException.class, () -> db.writeTransactionVoid(s -> row.delivered(schema, s)));
             assertThrows(java.util.concurrent.CompletionException.class, () -> row.discardUnconfirmed(schema).join());
-            var interrupted = SkyPayments.PendingRefund.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
+            var interrupted = ChargeIntent.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
             interrupted.prepare(schema, "unconfirmed").join();
             assertTrue(interrupted.transition(schema, "UNCONFIRMED", retries).join());
             interrupted.discardUnconfirmed(schema).join();
             assertFalse(interrupted.transition(schema, "REFUND", retries).join());
 
-            var success = SkyPayments.PendingRefund.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
+            var success = ChargeIntent.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
             success.prepare(schema, "promote").join();
             db.writeTransactionVoid(s -> success.delivered(schema, s));
             assertFalse(success.transition(schema, "REFUND", retries).join());
@@ -63,7 +63,7 @@ final class SkyPaymentsTest {
                      list -> list.getFirst().run(), ex -> failed.countDown())) {
             var schema = new com.aether.sky.app.storage.SkySchema(db);
             schema.migrate();
-            var row = SkyPayments.PendingRefund.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
+            var row = ChargeIntent.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
             row.prepare(schema, "warp").join();
             assertTrue(row.transition(schema, "EXTERNAL", retries).join());
             db.writeTransactionVoid(s -> {
@@ -75,7 +75,7 @@ final class SkyPaymentsTest {
             var done = row.acknowledge(schema, s -> s.execute("UPDATE arrivals SET count=count+1"), retries);
             assertTrue(failed.await(5, java.util.concurrent.TimeUnit.SECONDS));
             assertFalse(done.isDone());
-            var other = SkyPayments.PendingRefund.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
+            var other = ChargeIntent.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
             other.prepare(schema, "other").join();
             assertTrue(other.transition(schema, "EXTERNAL", retries).join());
             other.acknowledge(schema, s -> {}, retries).get(5, java.util.concurrent.TimeUnit.SECONDS);
@@ -101,7 +101,7 @@ final class SkyPaymentsTest {
                      list -> list.getFirst().run(), ex -> failed.countDown())) {
             var schema = new com.aether.sky.app.storage.SkySchema(db);
             schema.migrate();
-            var row = SkyPayments.PendingRefund.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
+            var row = ChargeIntent.create(UUID.randomUUID(), UUID.randomUUID(), CurrencyId.COINS);
             row.prepare(schema, "route").join();
             db.writeTransactionVoid(s -> s.execute("CREATE TRIGGER unavailable BEFORE UPDATE ON " + schema.pendingRefunds
                     + " BEGIN SELECT RAISE(ABORT,'outage'); END"));
@@ -137,7 +137,7 @@ final class SkyPaymentsTest {
         UUID refund = UUID.nameUUIDFromBytes(("sky-refund/" + tx).getBytes(StandardCharsets.UTF_8));
         var coin = CurrencyId.COINS;
         var island = AccountId.island(UUID.randomUUID());
-        var pending = new SkyPayments.PendingRefund("refund/" + tx, refund.toString(), player.toString(), coin.code());
+        var pending = new ChargeIntent("refund/" + tx, refund.toString(), player.toString(), coin.code());
         var deltas = Map.of(new BalanceKey(island, coin), -70L,
                 new BalanceKey(AccountId.player(player), coin), -30L, new BalanceKey(AccountId.SYSTEM_SINK, coin), 100L);
         assertThrows(IllegalStateException.class, () -> pending.recover(null, 1_000L));
@@ -155,7 +155,7 @@ final class SkyPaymentsTest {
         malformed.put(new BalanceKey(AccountId.SYSTEM_TAX, coin), 10L);
         assertThrows(IllegalStateException.class, () -> pending.recover(
                 new TransferResult.Committed(tx, Map.of(), true, malformed), 1_000L));
-        var other = new SkyPayments.PendingRefund(pending.key(), UUID.randomUUID().toString(),
+        var other = new ChargeIntent(pending.key(), UUID.randomUUID().toString(),
                 player.toString(), coin.code());
         assertThrows(IllegalStateException.class, () -> other.recover(paid, 1_000L));
     }
@@ -184,7 +184,7 @@ final class SkyPaymentsTest {
             AetherServiceHub.install(host, root);
             try {
                 // Without economy service installed, funds are unconstrained.
-                assertEquals(Long.MAX_VALUE, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
+                assertEquals(0L, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
 
                 root.register(EconomyLedgerService.class, ledger);
                 assertEquals(300L, SkyPayments.resolveAvailableFunds(CurrencyId.COINS, actor, island).join());
@@ -200,6 +200,35 @@ final class SkyPaymentsTest {
             } finally {
                 AetherServiceHub.uninstall(host);
             }
+        }
+    }
+
+    @Test void recoveryPagesPastBlockedRefundsWithoutReplayingLiveDeliveries(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        try (var io = new com.aether.core.exec.BackgroundIoExecutor("refund-pages", 2);
+             var db = new com.aether.core.db.DatabasePool(com.aether.core.db.DatabaseConfig.sqlite(dir.resolve("rows.db"), "sky"), io)) {
+            var schema = new com.aether.sky.app.storage.SkySchema(db);
+            schema.migrate();
+            db.writeTransactionVoid(s -> {
+                for (int i = 0; i < ChargeIntent.PAGE + 4; i++) {
+                    String stage = switch (i) {
+                        case 0 -> "OPEN";
+                        case 1 -> "EXTERNAL";
+                        case 2 -> "UNCONFIRMED";
+                        default -> "REFUND";
+                    };
+                    String tx = "refund/" + new UUID(0, i);
+                    s.update("INSERT INTO " + schema.pendingRefunds + "(tx_id,refund_id,actor_uuid,currency_code,"
+                                    + "attempts,created_at,stage,reason) VALUES(?,?,?,'coins',0,0,?,'test')",
+                            p -> p.setString(1, tx).setString(2, UUID.randomUUID().toString())
+                                    .setString(3, UUID.randomUUID().toString()).setString(4, stage));
+                }
+                var first = ChargeIntent.pending(s, schema, "");
+                assertEquals(ChargeIntent.PAGE, first.size());
+                assertEquals(new UUID(0, 2), first.getFirst().chargeId());
+                var tail = ChargeIntent.pending(s, schema, first.getLast().key());
+                assertEquals(2, tail.size());
+                assertEquals(new UUID(0, ChargeIntent.PAGE + 3), tail.getLast().chargeId());
+            });
         }
     }
 }

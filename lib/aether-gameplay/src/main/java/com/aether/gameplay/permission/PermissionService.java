@@ -25,9 +25,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Permission, metadata, numeric limit, and batch catalog filtering service with pluggable
@@ -70,6 +72,9 @@ public final class PermissionService implements AutoCloseable {
     private volatile Backend backend;
     private final long fixedTtlNanos;
     private final BiConsumer<Player, Runnable> entityDispatch;
+    private final Backend fallback;
+    private final Cache<UUID, ConcurrentHashMap<String, CompletableFuture<Boolean>>> entitlementCache =
+            Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).build();
     private final com.github.benmanes.caffeine.cache.AsyncCache<UUID, UserMeta> metaCache;
     private final Cache<UUID, ConcurrentHashMap<NumericLimitPolicy, Integer>> limitCache;
     private final ConcurrentHashMap<Object, Consumer<UUID>> changeListeners = new ConcurrentHashMap<>();
@@ -80,7 +85,8 @@ public final class PermissionService implements AutoCloseable {
     public PermissionService(AetherScheduler scheduler) {
         Objects.requireNonNull(scheduler, "scheduler");
         this.entityDispatch = (player, task) -> scheduler.runOnEntity(player, task, null);
-        this.backend = BukkitFallbackBackend.INSTANCE;
+        this.fallback = new BukkitFallbackBackend(scheduler::supplyOnEntity);
+        this.backend = fallback;
         this.fixedTtlNanos = 0L;
         this.metaCache = Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).buildAsync();
         this.limitCache = Caffeine.newBuilder().maximumSize(8_192).expireAfter(dynamicExpiry()).build();
@@ -90,6 +96,7 @@ public final class PermissionService implements AutoCloseable {
         this.backend = Objects.requireNonNull(backend, "backend");
         this.fixedTtlNanos = Objects.requireNonNull(cacheTtl, "cacheTtl").toNanos();
         this.entityDispatch = Objects.requireNonNull(entityDispatch, "entityDispatch");
+        this.fallback = new BukkitFallbackBackend((player, task) -> CompletableFuture.completedFuture(task.get()));
         this.metaCache = Caffeine.newBuilder().maximumSize(4_096).expireAfter(dynamicExpiry()).buildAsync();
         this.limitCache = Caffeine.newBuilder().maximumSize(4_096).expireAfter(dynamicExpiry()).build();
     }
@@ -151,6 +158,23 @@ public final class PermissionService implements AutoCloseable {
         return backend.hasPermissionAsync(Objects.requireNonNull(playerId, "playerId"), Objects.requireNonNull(permission, "permission"));
     }
 
+    /**
+     * Coalesces offline lookups for fixed entitlement nodes, using the backend's invalidation and expiry.
+     * Use {@link #hasPermissionAsync} for live authorization or dynamically supplied nodes.
+     */
+    public CompletableFuture<Boolean> entitlementAsync(UUID playerId, String permission) {
+        var nodes = entitlementCache.get(playerId, ignored -> new ConcurrentHashMap<>(2));
+        var lookup = nodes.get(permission);
+        if (lookup == null) {
+            lookup = nodes.computeIfAbsent(permission, key -> hasPermissionAsync(playerId, key));
+            var current = lookup;
+            lookup.whenComplete((granted, error) -> {
+                if (error != null) nodes.remove(permission, current);
+            });
+        }
+        return lookup.copy();
+    }
+
     @HotPath
     public UserMeta userMeta(Player player) {
         Objects.requireNonNull(player, "player");
@@ -192,6 +216,7 @@ public final class PermissionService implements AutoCloseable {
         Objects.requireNonNull(playerId, "playerId");
         metaCache.synchronous().invalidate(playerId);
         limitCache.invalidate(playerId);
+        entitlementCache.invalidate(playerId);
         for (Consumer<UUID> listener : changeListeners.values()) listener.accept(playerId);
     }
 
@@ -200,6 +225,7 @@ public final class PermissionService implements AutoCloseable {
         globalInvalidationEpoch.incrementAndGet();
         metaCache.synchronous().invalidateAll();
         limitCache.invalidateAll();
+        entitlementCache.invalidateAll();
     }
 
     long globalInvalidationEpoch() { return globalInvalidationEpoch.get(); }
@@ -223,12 +249,13 @@ public final class PermissionService implements AutoCloseable {
         Backend prev;
         synchronized (backendLock) {
             prev = this.backend;
-            this.backend = BukkitFallbackBackend.INSTANCE;
+            this.backend = fallback;
         }
         changeListeners.clear();
         prev.close();
         metaCache.synchronous().invalidateAll();
         limitCache.invalidateAll();
+        entitlementCache.invalidateAll();
     }
 
     /**
@@ -264,7 +291,7 @@ public final class PermissionService implements AutoCloseable {
         synchronized (backendLock) {
             detached = this.backend == expected;
             if (detached) {
-                this.backend = BukkitFallbackBackend.INSTANCE;
+                this.backend = fallback;
             }
         }
         if (detached) {
@@ -280,8 +307,9 @@ public final class PermissionService implements AutoCloseable {
         if (online != null && online.isOnline()) entityDispatch.accept(online, online::updateCommands);
     }
 
-    private enum BukkitFallbackBackend implements Backend {
-        INSTANCE;
+    private record BukkitFallbackBackend(
+            BiFunction<Player, Supplier<Boolean>, CompletableFuture<Boolean>> onEntity
+    ) implements Backend {
 
         @Override public boolean isLuckPerms() { return false; }
         @Override public boolean hasPermission(Player player, String permission) { return player.hasPermission(permission); }
@@ -289,7 +317,8 @@ public final class PermissionService implements AutoCloseable {
         @Override
         public CompletableFuture<Boolean> hasPermissionAsync(UUID playerId, String permission) {
             Player online = Bukkit.getServer() != null ? Bukkit.getPlayer(playerId) : null;
-            return CompletableFuture.completedFuture(online != null && online.hasPermission(permission));
+            return online == null ? CompletableFuture.completedFuture(false)
+                    : onEntity.apply(online, () -> online.hasPermission(permission));
         }
 
         @Override public UserMeta userMeta(Player player) { return UserMeta.EMPTY; }

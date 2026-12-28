@@ -63,7 +63,7 @@ final class PolicyAndClassifierTest {
                 assertNull(db.read(s -> s.queryOne("SELECT id FROM " + schema.permissions,
                         com.aether.core.db.SqlSession.ParamBinder.NONE, r -> r.getInt(1))));
             }
-            flags.registerMember("sky_bank:spend", "manage", false);
+            flags.registerIsland("sky_bank:spend", "manage", true, false);
             db.writeTransactionVoid(s -> flags.persist(schema, s));
             assertSame(flags.requireFlag("place"), flags.policy("sky_islands").classifier().fixed(ActionTargetClassifier.Key.PLACE).primary());
             assertEquals("interact", flags.requireFlag("standby_flag").parentKey());
@@ -86,7 +86,7 @@ final class PolicyAndClassifierTest {
                 """), diag);
         diag.throwIfErrors("permissions.yml");
         var flags = PermissionFixture.create();
-        flags.registerMember("sky_bank:spend", "", false);
+        flags.registerIsland("sky_bank:spend", "", true, false);
         flags.stageStartupPolicy(new IslandPermissions.PolicyFiles(config, ProtectionRuleConfig.standard()));
         try (var io = new BackgroundIoExecutor("custom-template", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("custom.db"), "sky"), io)) {
@@ -101,7 +101,7 @@ final class PolicyAndClassifierTest {
         var member = UUID.randomUUID();
         var temporary = UUID.randomUUID();
         data.members().put(member, new IslandData.Member("project", TriStateBitSet.EMPTY));
-        data.coops().put(temporary, new IslandData.Coop(Long.MAX_VALUE, false, "project"));
+        data.coops().put(temporary, new IslandData.Coop(Long.MAX_VALUE, false, "project", UUID.randomUUID(), 1L, false, false));
         var access = new IslandAccessSnapshot(data, flags.requireLive());
         assertTrue(access.allowedIsland(member, "sky_bank:spend"));
         assertFalse(access.allowedIsland(temporary, "sky_bank:spend"));
@@ -164,7 +164,7 @@ final class PolicyAndClassifierTest {
         assertEquals("hopper", classifier.classifyBreak(Material.HOPPER, null).primary().key());
         assertEquals("break", classifier.classifyBreak(Material.STONE, null).primary().key());
         assertEquals("container", classifier.classifyInteractMaterial(Material.CHEST).primary().key());
-        assertEquals("container", classifier.classifyInteractMaterial(Material.ENDER_CHEST).primary().key());
+        assertEquals("ender_chest", classifier.classifyInteractMaterial(Material.ENDER_CHEST).primary().key());
         assertEquals("door", classifier.classifyInteractMaterial(Material.OAK_DOOR).primary().key());
         assertEquals("sign", classifier.classifyInteractMaterial(Material.OAK_SIGN).primary().key());
         assertEquals("trample", classifier.classifyPhysical(Material.FARMLAND, null).rule().key());
@@ -209,7 +209,7 @@ final class PolicyAndClassifierTest {
                       priority: 500
                       allow: [build, interact, entities, items, travel, sethome, team, settings]
                       deny: [spawner, beacon, hopper]
-                  initial-rules: [pistons, fluid, spawn, visitor_safe, visitor_keep]
+                  initial-rules: [pistons, water_flow, spawn, visitor_safe, visitor_keep]
                   default-preset: private
                   presets:
                     private:
@@ -263,7 +263,7 @@ final class PolicyAndClassifierTest {
             UUID islandId = db.writeTransaction(s -> {
                 store.init(s);
                 flags.persist(schema, s);
-                return store.reserve(s, owner, "Multi", "classic", flags,
+                return store.reserve(s, store.candidate(s, 1), owner, "Multi", "classic", flags,
                         List.of("sky_islands", "sky_nether", "sky_end"));
             });
             IslandData created = db.read(s -> store.load(s, islandId));
@@ -502,7 +502,7 @@ final class PolicyAndClassifierTest {
                   interact-block: interact
                   physical: button
                   interact-entity: interact
-                  damage-entity: damage_entity
+                  damage-entity: damage_passive
                   open-container: container
                   custom-block-place: [place, custom]
                   custom-block-break: [break, custom]

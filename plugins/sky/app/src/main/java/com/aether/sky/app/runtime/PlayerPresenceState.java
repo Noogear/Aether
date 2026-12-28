@@ -1,9 +1,13 @@
 package com.aether.sky.app.runtime;
 
+import java.util.UUID;
+import com.aether.sky.api.Island;
+import org.bukkit.Location;
 import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.spatial.SpatialProbe;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.world.BorderService;
+import com.aether.sky.app.config.SkyConfig;
 import com.aether.sky.app.island.IslandData;
 import net.kyori.adventure.key.Key;
 import org.bukkit.GameMode;
@@ -21,16 +25,46 @@ final class PlayerPresenceState {
     private static final Key FLIGHT_HUD = Key.key("aethersky", "flight");
 
     volatile @Nullable Player player;
+    volatile boolean bypass;
+    volatile boolean tracing;
+    private @Nullable UUID lastWorld;
+    private @Nullable UUID lastIsland;
+    private double x, y, z;
+    private boolean inSpawn;
+
+    synchronized void remember(UUID world, @Nullable UUID island, double px, double py, double pz) {
+        lastWorld = world;
+        lastIsland = island;
+        inSpawn = island == null;
+        x = px;
+        y = py;
+        z = pz;
+    }
+
+    synchronized @Nullable Location previous(Location current, @Nullable UUID expected) {
+        if (!current.getWorld().getUID().equals(lastWorld) || !java.util.Objects.equals(lastIsland, expected)) return null;
+        current.setX(x);
+        current.setY(y);
+        current.setZ(z);
+        return current;
+    }
+
+    synchronized boolean leftSpawn(UUID world) {
+        if (!inSpawn || !world.equals(lastWorld)) return false;
+        inSpawn = false;
+        return true;
+    }
+
     boolean flight;
     boolean climate;
-    @Nullable String timeMode;
+    int timeTicks = -2;
     @Nullable String weatherMode;
     final Refresh refresh = new Refresh();
 
     void apply(SkyRuntime sky, BorderService borders, HudArbitrator hud, Player target, IslandData data, String worldKey) {
         player = target;
         var prefs = sky.storage().players().current(target).prefs();
-        applyBorder(borders, target, data, prefs.border());
+        applyBorder(borders, target, data, prefs.border(), sky.config.feedback());
         if (prefs.flight() && sky.presence.canFly(target, data, worldKey)) {
             if (!target.getAllowFlight()) {
                 flight = true;
@@ -40,29 +74,32 @@ final class PlayerPresenceState {
         } else {
             stopFlight(sky, hud, target);
         }
-        if (sky.config.weather()) applyClimate(target, data);
+        var features = sky.config.features();
+        if (features.weather()) applyClimate(target, data, features);
+        else resetClimate(target);
     }
 
-    void applyBorder(BorderService borders, Player target, IslandData data, String border) {
+    void applyBorder(BorderService borders, Player target, IslandData data, String border, SkyConfig.Feedback config) {
         var area = data.area();
         if ("off".equals(border)) {
             borders.clear(target);
             return;
         }
         borders.show(target, area.centerX(), area.centerZ(), area.diameter(),
-                BorderService.Color.valueOf(border.toUpperCase(Locale.ROOT)), 2, 5);
+                BorderService.Color.valueOf(border.toUpperCase(Locale.ROOT)), config.warningDistance(), config.warningTime());
     }
 
-    void applyClimate(Player target, IslandData data) {
+    void applyClimate(Player target, IslandData data, SkyConfig.Features features) {
         climate = true;
-        String nextTime = data.meta().getOrDefault("time", "auto");
-        if (!nextTime.equals(timeMode)) {
-            timeMode = nextTime;
-            switch (nextTime) {
-                case "day" -> target.setPlayerTime(6000, false);
-                case "night" -> target.setPlayerTime(18000, false);
-                default -> target.resetPlayerTime();
-            }
+        int nextTime = switch (data.meta().getOrDefault("time", "auto")) {
+            case "day" -> features.timeLockDayTicks();
+            case "night" -> features.timeLockNightTicks();
+            default -> -1;
+        };
+        if (timeTicks != nextTime) {
+            timeTicks = nextTime;
+            if (nextTime < 0) target.resetPlayerTime();
+            else target.setPlayerTime(nextTime, false);
         }
         String nextWeather = data.meta().getOrDefault("weather", "auto");
         if (!nextWeather.equals(weatherMode)) {
@@ -78,9 +115,13 @@ final class PlayerPresenceState {
     void leave(SkyRuntime sky, BorderService borders, HudArbitrator hud, Player target) {
         stopFlight(sky, hud, target);
         borders.clear(target);
+        resetClimate(target);
+    }
+
+    private void resetClimate(Player target) {
         if (climate) {
             climate = false;
-            timeMode = null;
+            timeTicks = -2;
             weatherMode = null;
             target.resetPlayerTime();
             target.resetPlayerWeather();

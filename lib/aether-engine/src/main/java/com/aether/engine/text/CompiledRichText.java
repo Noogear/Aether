@@ -90,6 +90,8 @@ public final class CompiledRichText {
     public boolean isStatic() { return !hasPapi && !hasParams && !hasDynamicSprite; }
     public boolean hasPlaceholders() { return hasPapi; }
     public int placeholderCount() { return papiTokens.length; }
+    /** Read-only access to a parsed placeholder, for validation before this template is evaluated. */
+    public CompiledToken placeholder(int index) { return papiTokens[index]; }
     public boolean hasParams() { return hasParams; }
     public boolean isDynamic() { return hasPapi || hasParams || hasDynamicSprite; }
     public boolean requiresViewer() { return requiresViewer; }

@@ -1,75 +1,109 @@
 package com.aether.sky.app.integration;
 
 import com.aether.engine.runtime.AetherServiceHub;
-import com.aether.gameplay.map.MapColor;
-import com.aether.gameplay.map.MapMarkerSetSpec;
-import com.aether.gameplay.map.MapMarkerSpec;
+import com.aether.engine.session.AetherSession;
+import com.aether.engine.session.SessionListener;
 import com.aether.gameplay.map.WebMapService;
-import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandGrowthService;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
-import com.aether.sky.app.config.SkyConfig;
-import org.bukkit.World;
+import com.aether.sky.app.config.SkyConfig.Integrations;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
-/** Built-in BlueMap marker sync supporting all dimensions, privacy filtering, locale, and warp POIs. */
-public final class IslandMapMarkers implements AutoCloseable {
-    private static final Logger LOG = LoggerFactory.getLogger(IslandMapMarkers.class);
+/** Coalesces updates on an async worker. Retiring a profile invalidates pending name lookups and removes its layers. */
+public final class IslandMapMarkers implements AutoCloseable, SessionListener {
     private final Executor executor;
     private final SkyService sky;
-    private final Supplier<SkyConfig.Integrations> cfgSupplier;
-    private final Supplier<List<SkyService.MapPoi>> poiSupplier;
+    private final Supplier<Integrations> cfg;
+    private final Supplier<List<SkyService.MapPoi>> pois;
+    private final Supplier<CompletableFuture<Map<UUID, String>>> ownerNames;
     private final WebMapService hook;
-    private Map<String, UUID> poiWorlds = Map.of();
+    private volatile List<IslandMapLayers.Dimension> dimensions = List.of();
+    private @Nullable IslandMapLayers layers;
+    private volatile @Nullable MapOwners owners;
     private Set<UUID> changed = new HashSet<>();
-    private boolean fullSync;
-    private boolean poisDirty;
-    private boolean scheduled;
+    private boolean fullSync, poisDirty, scheduled, running;
     private volatile boolean closed;
+    private volatile long generation;
+    private long appliedGeneration;
 
-    public IslandMapMarkers(
-            Executor executor, WebMapService hook, SkyService sky, Supplier<SkyConfig.Integrations> cfgSupplier,
-            Supplier<List<SkyService.MapPoi>> poiSupplier
-    ) {
+    public IslandMapMarkers(Executor executor, WebMapService hook, SkyService sky, Supplier<Integrations> cfg,
+                            Supplier<List<SkyService.MapPoi>> pois,
+                            Supplier<CompletableFuture<Map<UUID, String>>> ownerNames) {
         this.executor = executor;
         this.sky = sky;
-        this.cfgSupplier = cfgSupplier;
-        this.poiSupplier = poiSupplier;
+        this.cfg = cfg;
+        this.pois = pois;
         this.hook = hook;
+        this.ownerNames = ownerNames;
     }
 
-    private SkyConfig.Integrations cfg() { return cfgSupplier.get(); }
+    /** Snapshot immutable world metadata on the global thread before publishing the active profile. */
+    public void bindWorlds() {
+        dimensions = sky.worlds().stream().map(world -> IslandMapLayers.Dimension.capture(sky, world)).toList();
+    }
 
     public void syncAll() { enqueue(null, true, true); }
 
     public void refreshPois() { enqueue(null, false, true); }
 
-    @Override
-    public synchronized void close() {
-        closed = true;
-        changed.clear();
+    /** Called by the generation's task scope even if the next profile cannot come online. */
+    public void retire() {
+        IslandMapLayers previous;
+        synchronized (this) {
+            if (closed) return;
+            generation++;
+            dimensions = List.of();
+            owners = null;
+            changed.clear();
+            fullSync = true;
+            if (running) return;
+            previous = layers;
+            layers = null;
+        }
+        if (previous != null) previous.close();
     }
 
-    private void enqueue(@Nullable UUID id, boolean full, boolean pois) {
-        if (closed || !sky.ready() || !cfg().bluemap()) return;
+    @Override public void close() {
         synchronized (this) {
+            if (closed) return;
+            closed = true;
+            owners = null;
+            changed.clear();
+            // A queued scheduler task can be cancelled at plugin shutdown without ever starting.
+            if (running) return;
+        }
+        removeLayers();
+    }
+
+    private void removeLayers() {
+        if (layers != null) layers.close();
+        layers = null;
+    }
+
+    private boolean active(long epoch) {
+        return !closed && generation == epoch && sky.ready();
+    }
+
+    private void enqueue(@Nullable UUID id, boolean full, boolean points) {
+        if (!full && (!sky.ready() || !cfg.get().bluemap())) return;
+        synchronized (this) {
+            if (closed) return;
             if (id != null) changed.add(id);
             fullSync |= full;
-            poisDirty |= pois;
+            poisDirty |= points;
             if (scheduled) return;
             scheduled = true;
         }
@@ -89,123 +123,89 @@ public final class IslandMapMarkers implements AutoCloseable {
 
     private void drain() {
         Set<UUID> ids;
-        boolean full;
-        boolean pois;
+        boolean full, points;
+        long epoch;
         synchronized (this) {
+            if (closed) return;
+            running = true;
+            epoch = generation;
             ids = changed;
             changed = new HashSet<>();
             full = fullSync;
-            pois = poisDirty;
+            points = poisDirty;
             fullSync = false;
             poisDirty = false;
         }
         try {
-            sync(ids, full, pois);
+            sync(epoch, ids, full, points);
         } finally {
-            boolean again;
+            boolean again, cleanup;
             synchronized (this) {
-                again = !closed && (fullSync || poisDirty || !changed.isEmpty());
+                running = false;
+                cleanup = closed;
+                again = !cleanup && (fullSync || poisDirty || !changed.isEmpty());
                 scheduled = again;
             }
             if (again) schedule();
+            else if (cleanup) removeLayers();
         }
     }
 
-    private void sync(Set<UUID> ids, boolean full, boolean pois) {
-        var c = cfg();
-        if (closed || !sky.ready() || !c.bluemap()) return;
-        if (full) {
-            defineLayers(c);
-            for (var island : sky.islands()) ids.add(island.id());
+    private void sync(long epoch, Set<UUID> ids, boolean full, boolean points) {
+        var c = cfg.get();
+        if (!prepareGeneration(epoch, c.bluemap())) return;
+        var current = layers;
+        if (full || current == null || !c.equals(current.config())) {
+            var names = prepareNames(epoch);
+            if (names == null || !active(epoch)) return;
+            removeLayers();
+            current = new IslandMapLayers(hook, sky, c, names, dimensions, () -> active(epoch));
+            layers = current;
+            current.define();
+            full = true;
+            points = true;
         }
-        for (UUID id : ids) {
-            if (closed || !sky.ready()) return;
-            try {
-                var current = sky.island(id);
-                if (current == null) remove(id);
-                else syncOne(current, c);
-            } catch (RuntimeException failure) {
-                LOG.error("Failed to synchronize island marker {}", id, failure);
-            }
-        }
-        if (pois) syncPois(c);
+        if (full || !ids.isEmpty()) syncIslands(epoch, ids, full, current);
+        if (points && c.showWarps() && active(epoch)) current.syncPois(pois.get());
     }
 
-    private void defineLayers(SkyConfig.Integrations c) {
-        String layerLabel = sky.text(null, "addons.map-label");
-        String poiLabel = sky.text(null, "addons.poi-layer");
-        for (World world : sky.worlds()) {
-            if (closed || !sky.ready()) return;
-            hook.defineMarkerSet(world.getUID(), new MapMarkerSetSpec(c.mapLayerId(), layerLabel, true, false, 0));
-            hook.clearMarkerSet(world.getUID(), c.mapLayerId());
-            if (c.showWarps()) {
-                hook.defineMarkerSet(world.getUID(), new MapMarkerSetSpec(poiLayerId(c), poiLabel, true, false, 1));
-            }
+    private boolean prepareGeneration(long epoch, boolean enabled) {
+        boolean ready = active(epoch) && enabled;
+        if (appliedGeneration != epoch || !ready) {
+            removeLayers();
+            appliedGeneration = epoch;
+            owners = null;
         }
+        return ready;
     }
 
-    private void syncPois(SkyConfig.Integrations c) {
-        if (closed || !sky.ready()) return;
-        String layer = poiLayerId(c);
-        Map<String, UUID> active = new HashMap<>();
-        if (c.showWarps()) for (SkyService.MapPoi poi : poiSupplier.get()) {
-            if (closed || !sky.ready()) return;
-            String id = "poi-" + poi.id();
-            for (World world : sky.worlds()) {
-                if (!world.key().toString().equals(poi.world()) && !world.getName().equals(poi.world())) continue;
-                var marker = new MapMarkerSpec.PoiMarkerSpec(id, poi.label(), poi.detail(), poi.x(), poi.y(), poi.z(), null);
-                hook.putMarker(world.getUID(), layer, marker);
-                active.put(id, world.getUID());
-            }
+    private @Nullable MapOwners prepareNames(long epoch) {
+        var pending = owners;
+        if (pending != null) return pending.ready() ? pending : null;
+        var created = new MapOwners(ownerNames.get());
+        synchronized (this) {
+            if (!active(epoch)) return null;
+            owners = created;
         }
-        poiWorlds.forEach((id, world) -> {
-            if (!world.equals(active.get(id))) hook.removeMarker(world, layer, id);
-        });
-        poiWorlds = active;
+        return created.ready(() -> {
+            if (active(epoch) && owners == created) syncAll();
+        }) ? created : null;
     }
 
-    private void syncOne(Island island, SkyConfig.Integrations c) {
-        String ownerName = resolveOwnerName(island.owner());
+    private void syncIslands(long epoch, Set<UUID> ids, boolean full, IslandMapLayers current) {
         var growth = AetherServiceHub.find(IslandGrowthService.class);
-        long level = growth == null ? 0L : growth.rank(island.id()).level();
-        String detail = sky.text(null, "addons.map-detail", ownerName, level);
-        MapColor stroke = parseHex(c.mapStroke(), 0.85F);
-        MapColor fill = parseHex(c.mapFill(), (float) c.mapOpacity());
-        var style = new MapMarkerSpec.ShapeStyle(stroke, fill, 2, false);
-        var a = island.area();
-        String markerId = island.id().toString();
-        for (World world : sky.worlds()) {
-            if (closed || !sky.ready()) return;
-            if (c.hidePrivate() && sky.locked(island.id(), world)) {
-                hook.removeMarker(world.getUID(), c.mapLayerId(), markerId);
-                continue;
+        if (full) {
+            for (var island : sky.islands()) {
+                if (!active(epoch)) return;
+                var id = island.id();
+                current.sync(id, sky.island(id), growth);
             }
-            var marker = MapMarkerSpec.ShapeMarkerSpec.rect(
-                    markerId, island.name(), detail,
-                    a.minX(), a.minZ(), a.maxX() + 1, a.maxZ() + 1,
-                    (float) (a.baseY() + 1.0), style
-            );
-            hook.putMarker(world.getUID(), c.mapLayerId(), marker);
+        } else {
+            for (var id : ids) {
+                if (!active(epoch)) return;
+                current.sync(id, sky.island(id), growth);
+            }
         }
-    }
-
-    private static String poiLayerId(SkyConfig.Integrations c) { return c.mapLayerId() + "-warps"; }
-
-    private static MapColor parseHex(String hex, float alpha) {
-        String clean = hex.startsWith("#") ? hex.substring(1) : hex;
-        return MapColor.ofRgba(Integer.parseInt(clean, 16), alpha);
-    }
-
-    private void remove(UUID id) {
-        String layer = cfg().mapLayerId();
-        for (World world : sky.worlds()) {
-            hook.removeMarker(world.getUID(), layer, id.toString());
-        }
-    }
-
-    private String resolveOwnerName(UUID owner) {
-        String name = sky.playerName(owner);
-        return name != null && !name.isBlank() ? name : owner.toString().substring(0, 8);
     }
 
     public Listener listener() {
@@ -214,12 +214,38 @@ public final class IslandMapMarkers implements AutoCloseable {
         };
     }
 
+    @Override public void onJoin(AetherSession session, Player player) {
+        var names = owners;
+        if (names == null || !sky.ready()) return;
+        var island = sky.member(session.playerId());
+        if (island == null || !session.playerId().equals(island.owner())) return;
+        names.joined(session.playerId(), player.getName());
+        enqueue(island.id(), false, false);
+    }
+
     void changed(SkyEvents.Changed event) {
+        if (closed || !sky.ready() || !cfg.get().bluemap()) return;
         var kind = event.kind();
-        enqueue(event.island().id(), false, kind == SkyEvents.Changed.Kind.DELETE
-                || kind == SkyEvents.Changed.Kind.PURGE
-                || kind == SkyEvents.Changed.Kind.SETTINGS
-                || kind == SkyEvents.Changed.Kind.RESTORE
-                || kind == SkyEvents.Changed.Kind.RESET);
+        if (kind == SkyEvents.Changed.Kind.BIOME || kind == SkyEvents.Changed.Kind.PORTAL) return;
+        var names = owners;
+        if (names != null) updateNames(names, event);
+        boolean points = switch (kind) {
+            case DELETE, PURGE, SETTINGS, RESTORE, RESET -> true;
+            default -> false;
+        };
+        enqueue(event.island().id(), false, points);
+    }
+
+    private void updateNames(MapOwners names, SkyEvents.Changed event) {
+        switch (event.kind()) {
+            case DELETE, PURGE -> names.forget(event.island().owner());
+            case TRANSFER, RESTORE, CREATE -> {
+                if (event.before() != null) names.forget(event.before().owner());
+                names.remember(sky, event.island(), id -> {
+                    if (owners == names && !closed) enqueue(id, false, false);
+                });
+            }
+            default -> { }
+        }
     }
 }

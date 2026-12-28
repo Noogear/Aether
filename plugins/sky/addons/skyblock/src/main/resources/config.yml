@@ -26,6 +26,25 @@ blueprint:
   icon: GRASS_BLOCK
   price-minor: 0
   currency: coins
+  placement:
+    # Relative to the anchor block center in X/Z and its lower face in Y.
+    spawn: { offset-x: 0, offset-y: 3, offset-z: 0, yaw: 0, pitch: 0 }
+    # Position the schematic so its first bedrock block lands on the island anchor.
+    detect-bedrock-anchor: false
+    clip-structures-to-island-bounds: false
+    # Run once after a successful creation or reset. Console by default.
+    # [PLAYER] and [SUDO] use the online owner's own permissions.
+    # Tokens include <owner>, <player>, <island_id>, <world>, <x>, <y> and <z>.
+    post-paste-commands: []
+    glass-walls: true
+    wand:
+      material: BLAZE_ROD
+      name: "<aqua>Blueprint wand"
+      lore:
+        - "<gray>Left / right click to select corners"
+        - "<gray>Shift + right click to set the origin"
+      components:
+        enchantment_glint_override: true
 
 # Starter chest contents for newly generated Overworld classic islands.
 starter-chest:
@@ -39,5 +58,9 @@ starter-chest:
 # Allow players in Survival to reclaim Overworld obsidian into a lava bucket (nether portals excluded).
 lava-reclaim: true
 
-# Show a temporary welcome hologram above newly created or reset islands.
+# Visible to visitors while the island is occupied. Empty lines use the localized greeting.
 welcome-hologram: true
+welcome-hologram-offset-y: 5.1
+welcome-hologram-lines: []
+#  - "<gold>Welcome to <owner>'s island!"
+#  - "<gray>Use <menu> for island options."

@@ -31,7 +31,7 @@ icons:
       lore: ['${perms-world-context-lore}']
     actions:
       all:
-        - 'player: is advanced'
+        - 'player: {arg.root} advanced'
   'B':
     display:
       material: OAK_DOOR
@@ -46,6 +46,6 @@ icons:
       lore: ['${perms-world-context-lore}', '<aqua>{arg.access}', '<gold>{arg.preset_id}', '${perms-left-lock-right-open}']
     actions:
       left:
-        - 'player: is lock'
+        - 'player: {arg.root} lock'
       right:
-        - 'player: is open'
+        - 'player: {arg.root} open'

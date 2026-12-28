@@ -1,7 +1,7 @@
 package com.aether.sky.app.runtime;
 
 import com.aether.core.kernel.ResourceScope;
-import com.aether.engine.runtime.KeyedCoalescer;
+import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionListener;
@@ -16,8 +16,7 @@ import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.permission.IslandGridDirectory.Entry;
 import com.aether.sky.app.repository.IslandRepository;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.title.Title;
+import com.aether.sky.app.world.WorldDirectory.WorldEntry;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.util.NumberConversions;
@@ -37,17 +36,20 @@ public final class IslandPresence {
     private final SkyRuntime sky;
     private final SessionRegistry sessions;
     private final PlayerSpatialService spatial;
+    private final ShardedEventLoopGroup loops;
     private final BorderService borders;
     private final PermissionService permissions;
     private final HudArbitrator hud;
     private SessionKey<PlayerPresenceState> stateKey;
     private final Set<Consumer<UUID>> arrivals = ConcurrentHashMap.newKeySet();
-    private final KeyedCoalescer.SingleFlight<UUID> rescuing = new KeyedCoalescer.SingleFlight<>();
+    private final IslandRescue rescue;
 
     IslandPresence(SkyRuntime sky) {
         this.sky = sky;
+        rescue = new IslandRescue(sky);
         this.sessions = sky.plugin.get(SessionRegistry.class);
         spatial = sky.plugin.get(PlayerSpatialService.class);
+        loops = sky.plugin.get(ShardedEventLoopGroup.class);
         borders = sky.plugin.get(BorderService.class);
         permissions = sky.plugin.get(PermissionService.class);
         hud = sky.plugin.get(HudArbitrator.class);
@@ -76,10 +78,11 @@ public final class IslandPresence {
     }
 
     void watchWorlds(ResourceScope tasks) {
+        if (sky.config.worlds().outside().restrict()) tasks.own(spatial.onPositionChanged(this::rememberPosition));
         tasks.own(spatial.onChunkChanged(this::onChunkChanged));
         for (var world : sky.worldDirectory.all()) {
             var dim = Objects.requireNonNull(sky.worldDirectory.find(world));
-            tasks.own(spatial.onDescendBelow(dim.uid(), dim.voidY(), id -> scheduleRefresh(id, true)));
+            tasks.own(spatial.onDescendBelow(dim.uid(), sky.config.teleport().rescue().threshold(dim.voidY()), id -> scheduleRefresh(id, true)));
         }
     }
 
@@ -104,6 +107,7 @@ public final class IslandPresence {
 
     private void join(AetherSession session, Player player) {
         var players = sky.storage().players();
+        sky.storage().retention().touch(session.playerId(), System.currentTimeMillis());
         players.store.attachAsync(session.playerId(), player.getName()).thenAccept(loaded ->
                 sky.plugin.scheduler().deferOnEntity(player, () -> {
                     if (!sky.ready() || sessions.find(session.playerId()) != session || sky.storage().players() != players) return;
@@ -117,7 +121,33 @@ public final class IslandPresence {
     }
 
     public boolean bypass(Player player) {
-        return current(player) && permissions.hasPermission(player, "aethersky.bypass");
+        var session = sessions.findOnline(player);
+        if (session == null || !permissions.hasPermission(player, "aethersky.bypass")) return false;
+        if (!sky.config.worlds().outside().requireBypassToggle()) return true;
+        var state = session.get(stateKey);
+        return state != null && state.bypass;
+    }
+
+    public boolean toggle(Player player, boolean trace) {
+        var session = sessions.findOnline(player);
+        if (session == null) throw new SkyProblem("errors.online");
+        var state = session.getOrCreate(stateKey);
+        if (trace) return state.tracing = !state.tracing;
+        if (!permissions.hasPermission(player, "aethersky.bypass")) throw new SkyProblem("errors.denied", "aethersky.bypass");
+        if (!sky.config.worlds().outside().requireBypassToggle()) return true;
+        state.bypass = !state.bypass;
+        scheduleRefresh(session.playerId(), true);
+        return state.bypass;
+    }
+
+    public boolean tracing(Player player) {
+        var session = sessions.findOnline(player);
+        var state = session == null ? null : session.get(stateKey);
+        return state != null && state.tracing;
+    }
+
+    boolean restricted(com.aether.sky.app.world.WorldDirectory.WorldEntry dim, int x, int z) {
+        return sky.config.worlds().outside().restrict() && !sky.config.worlds().spawn().contains(dim.key(), x, z);
     }
 
     private void arrived(Player player) {
@@ -126,8 +156,10 @@ public final class IslandPresence {
         String pending = sky.storage().players().current(player).evict();
         Island current = sky.at(player.getLocation());
         if (!pending.isEmpty() && current != null && current.id().toString().equals(pending) && !current.sameIsland(sky.member(id))) {
+            var players = sky.storage().players();
+            String name = player.getName();
             evict(player, current.id(), false)
-                    .thenCompose(v -> sky.storage().players().store.mutateAsync(id, player.getName(), old -> old.arrived(pending)))
+                    .thenCompose(v -> players.store.mutateAsync(id, name, old -> old.arrived(pending)))
                     .whenComplete((data, error) -> {
                         if (error != null) sky.log(error);
                     });
@@ -140,6 +172,27 @@ public final class IslandPresence {
     ResourceScope.Registration onIslandEnter(Consumer<UUID> listener) {
         arrivals.add(listener);
         return () -> arrivals.remove(listener);
+    }
+
+    private void rememberPosition(UUID id, UUID world, double x, double y, double z) {
+        var repo = sky.repo;
+        if (!sky.ready() || repo == null) return;
+        var dim = sky.worldDirectory.find(world);
+        if (dim == null) return;
+        var session = sessions.find(id);
+        var state = session == null ? null : session.get(stateKey);
+        if (state == null) return;
+        int bx = NumberConversions.floor(x), bz = NumberConversions.floor(z);
+        var entry = repo.directory.atEntry(bx, bz);
+        if (entry != null) {
+            if (!entry.frozen()) state.remember(world, entry.id(), x, y, z);
+        } else if (sky.config.worlds().spawn().contains(dim.key(), bx, bz)) {
+            state.remember(world, null, x, y, z);
+        } else if (state.leftSpawn(world)) {
+            loops.executeFor(id, () -> {
+                if (sessions.find(id) == session && sky.repo == repo) scheduleRefresh(id, true);
+            });
+        }
     }
 
     private void onChunkChanged(UUID id, UUID world, int chunkX, int chunkZ) {
@@ -155,7 +208,7 @@ public final class IslandPresence {
         if (sky.ready() && island.equals(sky.repo.directory.position(player))) refreshPlayer(player);
     }
 
-    void refreshPlayer(UUID id) { scheduleRefresh(id, false); }
+    public void refreshPlayer(UUID id) { scheduleRefresh(id, false); }
 
     void scheduleRefresh(UUID id, boolean nextTick) {
         if (!sky.ready() || sky.storage().players().store.getOnline(id) == null) return;
@@ -208,13 +261,18 @@ public final class IslandPresence {
             leave(player);
             return;
         }
-        var entry = repository.directory.atEntry(NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()));
-        if ((player.getY() < world.voidY() || entry == null) && !bypass(player)) {
-            rescue(player, old);
+        int x = NumberConversions.floor(player.getX()), z = NumberConversions.floor(player.getZ());
+        var entry = repository.directory.atEntry(x, z);
+        var policy = sky.config.teleport().rescue();
+        boolean falling = policy.enabled() && player.getY() < policy.threshold(world.voidY());
+        boolean outside = entry == null && restricted(world, x, z);
+        if (needsRescue(player, falling, outside)) {
+            rescue(player, entry == null ? old : entry.id(), falling);
             return;
         }
         if (entry == null) {
             leave(player);
+            rememberSpawn(player, world, x, z);
             return;
         }
         if (entry.frozen()) {
@@ -224,6 +282,19 @@ public final class IslandPresence {
         IslandData data = entry.hot();
         if (data == null) loadPosition(player, repository, entry);
         else enter(player, data, old, world.key());
+    }
+
+    private void rememberSpawn(Player player, WorldEntry world, int x, int z) {
+        var settings = sky.config.worlds();
+        if (!settings.outside().restrict() || !settings.spawn().contains(world.key(), x, z)) return;
+        var session = sessions.findOnline(player);
+        if (session != null) {
+            session.getOrCreate(stateKey).remember(world.uid(), null, player.getX(), player.getY(), player.getZ());
+        }
+    }
+
+    private boolean needsRescue(Player player, boolean falling, boolean outside) {
+        return (falling || outside) && !bypass(player);
     }
 
     private void loadPosition(Player player, IslandRepository repository, Entry entry) {
@@ -252,8 +323,9 @@ public final class IslandPresence {
                 sky.log(error);
             }
         }
-        if (sky.config.welcome()) {
-            player.showTitle(Title.title(Component.text(at.name()), Component.text(data.meta().getOrDefault("welcome", ""))));
+        if (old != null) departure(player, old);
+        if (sky.config.features().welcome()) {
+            IslandNotices.enter(sky, hud, player, data);
         }
     }
 
@@ -265,34 +337,22 @@ public final class IslandPresence {
 
     private void leave(Player player) {
         UUID id = player.getUniqueId();
+        UUID old = sky.repo.directory.position(id);
         sky.repo.directory.track(id, null);
+        if (old != null) departure(player, old);
         AetherSession s = sessions.find(id);
         PlayerPresenceState st = s == null ? null : s.get(stateKey);
         if (st != null) st.leave(sky, borders, hud, player);
     }
 
-    void rescue(Player player, @Nullable UUID previous) {
-        UUID id = player.getUniqueId();
-        if (rescuing.busy(id)) return;
-        rescuing.run(id, () -> {
-            Island island = previous == null ? sky.member(id) : sky.island(previous);
-            if (island == null || !sky.repo.directory.active(island.id())) return sky.spawn.teleport(player);
-            return sky.spend(id, null, sky.config.costs().rescueMinor(), "rescue", () ->
-                    sky.repo.load(island.id()).thenCompose(data -> sky.travel.home(player, data, "", false))
-                            .thenApply(IslandPresence::requireReturned))
-                    .exceptionallyCompose(error -> {
-                        var safety = sky.spawn.teleport(player);
-                        sky.feedback.failure(player, error);
-                        return safety;
-                    });
-        }).whenComplete((ok, error) -> {
-            if (error != null) sky.feedback.failure(player, error);
-        });
+    private void departure(Player player, UUID previous) {
+        var island = sky.island(previous);
+        if (island != null) IslandNotices.leave(sky, hud, player, island);
     }
 
-    private static boolean requireReturned(boolean ok) {
-        if (!ok) throw new SkyProblem("errors.return");
-        return true;
+    void rescue(Player player, @Nullable UUID previous, boolean falling) {
+        var session = sessions.findOnline(player);
+        rescue.run(player, previous, falling, session == null ? null : session.get(stateKey));
     }
 
     public CompletableFuture<Void> evict(Player player, UUID island, boolean visitorCommand) {
@@ -309,15 +369,6 @@ public final class IslandPresence {
             if (!done) throw new SkyProblem("errors.evict");
         }).exceptionallyCompose(ex -> ignoreOffline && sessions.find(uid) == null
                 ? CompletableFuture.completedFuture(null) : CompletableFuture.failedFuture(ex));
-    }
-
-    CompletableFuture<Void> evictAll(UUID island) {
-        var futures = new ArrayList<CompletableFuture<Void>>();
-        for (UUID id : sky.repo.directory.onlinePlayersOnIsland(island)) {
-            Player player = sessions.onlinePlayer(id);
-            if (player != null) futures.add(evict(player, island, false));
-        }
-        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
     }
 
     CompletableFuture<Void> evictInArea(Island.Area area) {

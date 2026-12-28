@@ -2,18 +2,15 @@ package com.aether.sky.addon.bank;
 
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
-import com.aether.core.db.SharedDatabaseRegistry;
-import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
-import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.economy.CurrencyRegistry;
 import com.aether.gameplay.economy.CurrencySpec;
 import com.aether.gameplay.economy.EconomyError;
 import com.aether.gameplay.economy.EconomyLedgerService;
-import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerRoutingPolicy.Decision;
+import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
@@ -21,14 +18,13 @@ import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService;
 import com.aether.sky.api.IslandModifierService;
-import com.aether.sky.api.SkyService;
+import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService.TemplateRank;
+import com.aether.sky.api.SkyService;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +32,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static com.aether.sky.addon.bank.BankFixtures.handle;
+import static com.aether.sky.addon.bank.BankFixtures.proxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -44,18 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class BankBooksTest {
-    private static SharedDatabaseRegistry.Handle handle(DatabasePool pool) {
-        return new SharedDatabaseRegistry.Handle() {
-            @Override public DatabasePool pool() { return pool; }
-            @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
-            @Override public String table(String logicalName) { return logicalName; }
-        };
-    }
-
-    private static <T> T proxy(Class<T> type, InvocationHandler handler) {
-        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
-    }
-
     @Test
     void pendingOwnerPermissionNeverDivertsRevenueOrVisitorFees(@TempDir Path dir) {
         var coin = CurrencyId.COINS;
@@ -78,10 +64,11 @@ final class BankBooksTest {
         var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
             case "currency" -> coin;
             case "island" -> island;
+            case "trusted" -> true;
             case "modifiers" -> modifiers;
             default -> throw new AssertionError(method);
         });
-        var config = new BankConfig(100, 50, 0, Map.of(), 500_000, 0, new BankConfig.Interest(0, 0, 0), 0);
+        var config = new BankConfig(100, 50, 0, Map.of(), 500_000, 0, new BankConfig.Interest(0, 0, 0, false, 0, 24, 0), new BankConfig.Upkeep(0, 0), BankConfig.Policy.DEFAULT);
         var permission = new AtomicReference<CompletableFuture<Boolean>>();
         try (var io = new BackgroundIoExecutor("vip", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("vip.db"), "bank"), io);
@@ -90,11 +77,15 @@ final class BankBooksTest {
                 assertEquals(island.owner(), owner);
                 return java.util.Objects.requireNonNull(permission.get());
             }, books, () -> config);
+            bank.ready = true;
             var ctx = new LedgerRoutingPolicy.Context(UUID.randomUUID(), TxChannel.MINION, "test", "test");
             var actor = UUID.randomUUID();
             var fits = new LedgerRoutingPolicy.RoutingRequest(ctx, actor, actor, island.id(), coin, 20);
             var extra = new LedgerRoutingPolicy.RoutingRequest(ctx, actor, actor, island.id(), coin, 100);
-            assertEquals(10L, ((Decision.Allow) bank.planIncome(fits, ledger)).legs().getLast().deltaMinor());
+            Decision.Allow plan = (Decision.Allow) bank.planIncome(fits, ledger);
+            assertEquals(10L, plan.legs().getLast().deltaMinor());
+            assertThrows(SkyProblem.class, () -> bank.liquidation(island));
+            plan.onCommitted().run();
             permission.set(new CompletableFuture<>());
             assertEquals(EconomyError.STORAGE_BUSY, ((Decision.Deny) bank.planIncome(extra, ledger)).error());
             var fee = new IslandBankService.VisitorFee(UUID.randomUUID(), actor, coin, 50, 50);
@@ -105,7 +96,9 @@ final class BankBooksTest {
             pending.join();
             assertEquals(AccountId.island(island.id()), payout.resultNow().legs().getLast().account());
             assertEquals(50L, payout.resultNow().legs().getLast().deltaMinor());
-            assertEquals(50L, ((Decision.Allow) bank.planIncome(extra, ledger)).legs().getLast().deltaMinor());
+            var approved = (Decision.Allow) bank.planIncome(extra, ledger);
+            assertEquals(50L, approved.legs().getLast().deltaMinor());
+            approved.onRejected().run();
             permission.set(CompletableFuture.completedFuture(false));
             var overflow = ((Decision.Allow) bank.planIncome(extra, ledger)).legs().getLast();
             assertEquals(AccountId.player(island.owner()), overflow.account());
@@ -222,7 +215,7 @@ final class BankBooksTest {
                 return books;
             };
             var initial = restart.get();
-            var reserved = java.util.Objects.requireNonNull(initial.reserve(island, actor, new TemplateRank("default", 0), 70L, 10L));
+            var reserved = java.util.Objects.requireNonNull(initial.reserve(island, actor, 70L, 10L, 100L, true));
             pool.writeTransactionVoid(s -> s.execute("CREATE TRIGGER abort_prepare BEFORE INSERT ON sky_bank_pending "
                     + "BEGIN SELECT RAISE(ABORT,'unavailable'); END"));
             assertThrows(com.aether.core.db.UncheckedSqlException.class, () ->
@@ -275,13 +268,7 @@ final class BankBooksTest {
     void restoringIslandTablesNeverRollsBackLedgerQuotasOrSettlement(@TempDir Path dir) {
         try (var io = new BackgroundIoExecutor("archive", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("archive.db"), "bank"), io)) {
-            var handle = new SharedDatabaseRegistry.Handle() {
-                @Override public DatabasePool pool() { return pool; }
-                @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) {
-                    throw new AssertionError("Financial state must not be part of an island archive");
-                }
-                @Override public String table(String key) { return key; }
-            };
+            var handle = handle(pool);
             var island = UUID.randomUUID();
             var actor = UUID.randomUUID();
             var backup = new java.io.ByteArrayOutputStream();
@@ -297,7 +284,7 @@ final class BankBooksTest {
                 books.mutate(island, actor, m -> m.recordDeposit(500));
                 books.flush().join();
                 pool.writeTransactionVoid(s -> s.exportTables(tables, backup));
-                var wRes = java.util.Objects.requireNonNull(books.reserve(island, actor, new TemplateRank("default", 0), 70, 10));
+                var wRes = java.util.Objects.requireNonNull(books.reserve(island, actor, 70, 10, 100L, true));
                 books.mutate(island, actor, m -> m.charge(UUID.randomUUID(), wRes, false, false));
                 var eRes = java.util.Objects.requireNonNull(books.reserve(island, actor, new TemplateRank("default", 0), 10, 10));
                 books.mutate(island, actor, m -> m.charge(charge, eRes, false, true));
@@ -309,7 +296,8 @@ final class BankBooksTest {
                     assertEquals(430, restored.snapshot(island, actor).contribution());
                     assertEquals(10, restored.lastSettledDay());
                     assertEquals(attempt == 0 ? 80L : 70L, restored.snapshot(island, actor).spent());
-                    assertNull(restored.reserve(island, actor, new TemplateRank("default", 0), 100, 10));
+                    assertNull(restored.reserve(island, actor, 31, 10, 100, true));
+                    assertNotNull(restored.reserve(island, actor, new TemplateRank("default", 0), 90, 10));
                     restored.refund(island, actor, charge, 10);
                     assertEquals(70, restored.snapshot(island, actor).spent());
                     assertNotNull(restored.reserve(island, actor, new TemplateRank("default", 0), 100, 11));
@@ -398,5 +386,16 @@ final class BankBooksTest {
                 assertEquals(30, reopened.snapshot(island, player).contribution());
             }
         }
+    }
+
+    @Test void contributionsOrderByDecreasingNetThenStablePlayerId() {
+        var amounts = new it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap<UUID>();
+        var a = new UUID(0, 1);
+        var b = new UUID(0, 2);
+        var c = new UUID(0, 3);
+        amounts.put(c, 35L);
+        amounts.put(a, -50L);
+        amounts.put(b, 35L);
+        assertEquals(List.of(b, c, a), BankViews.ordered(amounts).stream().map(row -> row.getKey()).toList());
     }
 }

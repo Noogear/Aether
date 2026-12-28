@@ -1,12 +1,19 @@
 package com.aether.sky.app.protection;
 
+import com.aether.engine.spatial.SpatialProbe;
 import com.aether.sky.app.permission.ActionTargetClassifier.Key;
 import com.aether.sky.app.permission.ActionTargetClassifier.Match;
 import com.aether.sky.app.permission.CompiledPermissions;
 import com.aether.sky.app.permission.IslandGridDirectory.Entry;
 import com.aether.sky.app.permission.IslandPolicy;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.world.WorldDirectory.WorldEntry;
+import io.papermc.paper.event.player.PlayerFlowerPotManipulateEvent;
+import io.papermc.paper.event.player.PlayerOpenSignEvent;
+import org.bukkit.event.block.BlockReceiveGameEvent;
+import org.bukkit.event.block.SignChangeEvent;
+import org.bukkit.event.player.PlayerBucketEvent;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -48,6 +55,7 @@ final class BlockInteractionListener implements Listener {
         var dim = gate.worlds.find(block.getWorld());
         if (dim == null) return;
         var entry = gate.entry(block.getX(), block.getZ());
+        if (entry == null && gate.outside(event.getPlayer(), dim, block.getX(), block.getZ(), Key.BREAK)) return;
         if (entry == null || entry.frozen()) {
             event.setCancelled(true);
             gate.deny(event.getPlayer(), entry, null);
@@ -55,8 +63,8 @@ final class BlockInteractionListener implements Listener {
         }
         var policy = entry.access().policy(dim.index());
         var rights = entry.access().permissions(event.getPlayer().getUniqueId());
-        if (rights != null && rights.unrestricted(dim.index(), ActionSlot.BREAK)) return;
         var c = policy.classifier();
+        if (c.unrestricted(rights, dim.index(), ActionSlot.BREAK)) return;
         var pair = c.classifyBreak(block.getType(), c.customBreak() ? gate.blocks.identify(block) : null);
         if (!gate.check(event.getPlayer(), dim, entry, rights, pair, true)) event.setCancelled(true);
     }
@@ -69,14 +77,19 @@ final class BlockInteractionListener implements Listener {
         if (dim == null) return;
         Player player = event.getPlayer();
         var initial = gate.entry(placed.getX(), placed.getZ());
+        if (initial == null && outsidePlace(event, dim, placed)) return;
         if (initial == null || initial.frozen()) {
             event.setCancelled(true);
             gate.deny(player, initial, null);
             return;
         }
+        if (!BoundaryListener.contained(initial.island().area(), placed)) {
+            event.setCancelled(true);
+            return;
+        }
         var policy = initial.access().policy(dim.index());
         var rights = initial.access().permissions(player.getUniqueId());
-        boolean free = rights != null && rights.unrestricted(dim.index(), ActionSlot.PLACE);
+        boolean free = policy.classifier().unrestricted(rights, dim.index(), ActionSlot.PLACE);
         if (event instanceof BlockMultiPlaceEvent multi) {
             if (!multiPlace(multi, dim, policy, initial, rights, free)) event.setCancelled(true);
         } else if (!free) {
@@ -84,6 +97,11 @@ final class BlockInteractionListener implements Listener {
             String id = classifier.customPlace() ? gate.items.identify(event.getItemInHand()) : null;
             if (!gate.check(player, dim, initial, rights, classifier.classifyPlace(placed.getType(), id), true)) event.setCancelled(true);
         }
+    }
+
+    private boolean outsidePlace(BlockPlaceEvent event, WorldEntry dim, Block block) {
+        return !(event instanceof BlockMultiPlaceEvent)
+                && gate.outside(event.getPlayer(), dim, block.getX(), block.getZ(), Key.PLACE);
     }
 
     private boolean multiPlace(BlockMultiPlaceEvent event, WorldEntry dim, IslandPolicy policy, Entry initial, @Nullable CompiledPermissions rights, boolean free) {
@@ -118,15 +136,25 @@ final class BlockInteractionListener implements Listener {
         var dim = gate.worlds.find(block.getWorld());
         if (dim == null) return;
         Material type = block.getType();
-        if (event.getAction() != Action.RIGHT_CLICK_BLOCK && event.getAction() != Action.PHYSICAL
-                && type != Material.DRAGON_EGG) return;
+        if (!interaction(event, type)) return;
         if (!gate.sky.ready()) {
             event.setCancelled(true);
             return;
         }
         var entry = gate.entry(block.getX(), block.getZ());
         var policy = entry == null ? gate.flags.policy(dim.index()) : entry.access().policy(dim.index());
+        if (entry == null && interactOutside(event, dim, block)) return;
         interactBlock(event, block, type, dim, entry, policy);
+    }
+
+    private static boolean interaction(PlayerInteractEvent event, Material type) {
+        return event.getAction() == Action.RIGHT_CLICK_BLOCK || event.getAction() == Action.PHYSICAL || type == Material.DRAGON_EGG;
+    }
+
+    private boolean interactOutside(PlayerInteractEvent event, WorldEntry dim, Block block) {
+        if (!gate.outside(event.getPlayer(), dim, block.getX(), block.getZ(), Key.INTERACT)) return false;
+        if (!gate.bypass.test(event.getPlayer())) event.setUseItemInHand(Event.Result.DENY);
+        return true;
     }
 
     private void interactBlock(PlayerInteractEvent event, Block block, Material type, WorldEntry dim,
@@ -138,7 +166,7 @@ final class BlockInteractionListener implements Listener {
             if (!gate.check(event.getPlayer(), dim, entry, rights, pair, true)) event.setCancelled(true);
             return;
         }
-        if (canSkipInteraction(event, block, dim, entry, rights)) return;
+        if (canSkipInteraction(event, block, dim, entry, rights, c)) return;
         var pair = c.classifyInteractBlock(type, c.customInteract() ? gate.blocks.identify(block) : null);
         if (type == Material.DRAGON_EGG) {
             if (!gate.check(event.getPlayer(), dim, entry, rights, pair, true)) event.setCancelled(true);
@@ -148,8 +176,9 @@ final class BlockInteractionListener implements Listener {
     }
 
     private static boolean canSkipInteraction(PlayerInteractEvent event, Block block, WorldEntry dim,
-                                              @Nullable Entry entry, @Nullable CompiledPermissions rights) {
-        return entry != null && rights != null && rights.unrestricted(dim.index(), ActionSlot.INTERACT_BLOCK)
+                                              @Nullable Entry entry, @Nullable CompiledPermissions rights,
+                                              com.aether.sky.app.permission.ActionTargetClassifier classifier) {
+        return entry != null && classifier.unrestricted(rights, dim.index(), ActionSlot.INTERACT_BLOCK)
                 && entry.island().area().contains(block.getX() + event.getBlockFace().getModX(),
                 block.getZ() + event.getBlockFace().getModZ());
     }
@@ -173,8 +202,13 @@ final class BlockInteractionListener implements Listener {
                             @Nullable Entry entry, @Nullable CompiledPermissions rights, Match blockPair) {
         Player player = event.getPlayer();
         Material material = event.getMaterial();
-        boolean plain = blockPair.primary() == policy.classifier().fixed(Key.INTERACT).primary() && blockPair.secondary() == null;
-        var itemPair = policy.classifier().classifyUseItem(event.getItem(), material, gate.items);
+        var classifier = policy.classifier();
+        boolean plain = blockPair == classifier.defaults(ActionSlot.INTERACT_BLOCK);
+        if (isDefaultContainer(plain, block)) {
+            blockPair = classifier.fixed(Key.CONTAINER);
+            plain = false;
+        }
+        var itemPair = classifier.classifyUseItem(event.getItem(), material, gate.items);
         if (itemPair != null) {
             if (!gate.check(player, dim, entry, rights, itemPair, true)
                     || !eggTarget(event, block, dim, entry, itemPair)) {
@@ -195,12 +229,19 @@ final class BlockInteractionListener implements Listener {
                           @Nullable Entry entry, @Nullable CompiledPermissions rights, Match blockPair) {
         var player = event.getPlayer();
         if (event.getMaterial() == Material.BUCKET && type == Material.OBSIDIAN) {
-            if (!gate.check(player, dim, entry, rights, policy.classifier().fixed(Key.BUCKET), true)) event.setCancelled(true);
+            if (!gate.check(player, dim, entry, rights, policy.classifier().bucket(Material.BUCKET, type), true)) {
+                event.setCancelled(true);
+            }
             return;
         }
         if ("sign".equals(blockPair.primary().key()) && event.getHand() == org.bukkit.inventory.EquipmentSlot.HAND
                 && boundSign.test(block)) return;
         if (!gate.check(player, dim, entry, rights, blockPair, true)) event.setCancelled(true);
+    }
+
+    private static boolean isDefaultContainer(boolean plain, Block block) {
+        return plain && SpatialProbe.hasBlockEntityIfLoaded(block.getWorld(), block.getX(), block.getY(), block.getZ())
+                && block.getState(false) instanceof InventoryHolder;
     }
 
     private static boolean isAir(Material m) {
@@ -218,16 +259,53 @@ final class BlockInteractionListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onPlayerBucketFill(PlayerBucketFillEvent e) {
-        check(e, e.getPlayer(), e.getBlock(), Key.BUCKET);
+        bucket(e);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onPlayerBucketEmpty(PlayerBucketEmptyEvent e) {
-        check(e, e.getPlayer(), e.getBlock(), Key.BUCKET);
+        bucket(e);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onPlayerTakeLecternBook(PlayerTakeLecternBookEvent e) {
         check(e, e.getPlayer(), e.getLectern().getBlock(), Key.CONTAINER);
+    }
+
+    private void bucket(PlayerBucketEvent event) {
+        var block = event.getBlock();
+        var dim = gate.worlds.find(block.getWorld());
+        if (dim == null) return;
+        var entry = gate.entry(block.getX(), block.getZ());
+        if (entry == null && gate.outside(event.getPlayer(), dim, block.getX(), block.getZ(), Key.BUCKET)) return;
+        if (entry == null || entry.frozen()) {
+            event.setCancelled(true);
+            gate.deny(event.getPlayer(), entry, null);
+            return;
+        }
+        var classifier = entry.access().policy(dim.index()).classifier();
+        var match = classifier.bucket(event.getBucket(), event.getBlockClicked().getType());
+        if (!gate.allow(event.getPlayer(), dim, entry, match, true)) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onSignChange(SignChangeEvent e) {
+        check(e, e.getPlayer(), e.getBlock(), Key.SIGN);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onOpenSign(PlayerOpenSignEvent e) {
+        check(e, e.getPlayer(), e.getSign().getBlock(), Key.SIGN);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onFlowerPot(PlayerFlowerPotManipulateEvent e) {
+        check(e, e.getPlayer(), e.getFlowerpot(), Key.INTERACT);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onSculk(BlockReceiveGameEvent e) {
+        var actor = IslandProtection.responsiblePlayer(e.getEntity());
+        if (actor != null) check(e, actor, e.getBlock(), Key.SCULK_TRIGGER);
     }
 }

@@ -22,7 +22,7 @@ icons:
       name: '${danger-transfer-ownership}'
     actions:
       all:
-        - 'player: is transfer'
+        - 'player: {arg.root} transfer'
   'R':
     icons:
       - condition: '!{arg.is_owner}'
@@ -33,7 +33,7 @@ icons:
       name: '${danger-reset-island}'
     actions:
       all:
-        - 'player: is reset'
+        - 'player: {arg.root} reset'
   'L':
     icons:
       - condition: '{arg.is_owner}'
@@ -44,7 +44,7 @@ icons:
       name: '${danger-leave-team}'
     actions:
       all:
-        - 'player: is leave'
+        - 'player: {arg.root} leave'
   'D':
     icons:
       - condition: '!{arg.is_owner}'
@@ -55,7 +55,7 @@ icons:
       name: '${danger-delete-island}'
     actions:
       all:
-        - 'player: is delete'
+        - 'player: {arg.root} delete'
   'B':
     display:
       material: OAK_DOOR

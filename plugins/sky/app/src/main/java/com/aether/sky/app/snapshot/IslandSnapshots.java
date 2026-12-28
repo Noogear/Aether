@@ -56,6 +56,26 @@ public final class IslandSnapshots {
 
     public boolean restoring(org.bukkit.entity.Entity entity) { return !restoring.isEmpty() && restoring.contains(entity.getUniqueId()); }
 
+    /** Loads and places one blueprint column. Rejected entity spawns fail the owning paste transaction. */
+    public CompletableFuture<Void> placeEntities(World world, int cx, int cz, List<SnapshotEntity> entities) {
+        return placeEntities(world, cx, cz, entities, true);
+    }
+
+    private CompletableFuture<Void> placeEntities(World world, int cx, int cz, List<SnapshotEntity> entities,
+                                                   boolean blueprint) {
+        return world.getChunkAtAsync(cx, cz, blueprint).thenCompose(chunk ->
+                plugin.scheduler().supplyAtChunk(world, cx, cz, () -> {
+                    if (chunk == null || !world.isChunkLoaded(cx, cz)) throw new SkyProblem("errors.chunk", cx, cz);
+                    boolean ticket = world.addPluginChunkTicket(cx, cz, plugin);
+                    try {
+                        for (var entity : entities) entity.spawn(world, restoring, blueprint);
+                        return null;
+                    } finally {
+                        if (ticket) world.removePluginChunkTicket(cx, cz, plugin);
+                    }
+                }));
+    }
+
     public IslandSnapshots(AetherPlugin plugin, WorldDirectory worlds, Supplier<SkyConfig> config) {
         this.plugin = plugin;
         this.worlds = worlds;
@@ -93,7 +113,7 @@ public final class IslandSnapshots {
         if (!Files.isDirectory(path)) return List.of();
         try (var entries = Files.list(path)) {
             return entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(p.resolve("manifest.bin")))
-                    .map(p -> p.getFileName().toString()).filter(n -> n.matches("[0-9]{13}(-[0-9]{1,6})?"))
+                    .map(p -> p.getFileName().toString()).filter(n -> validName(n))
                     .sorted(IslandSnapshots::compareSnapshotNames).toList();
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
@@ -103,11 +123,31 @@ public final class IslandSnapshots {
     public static int compareSnapshotNames(String a, String b) {
         int da = a.indexOf('-'), db = b.indexOf('-');
         int cmp = Long.compare(Long.parseLong(db > 0 ? b.substring(0, db) : b), Long.parseLong(da > 0 ? a.substring(0, da) : a));
-        return cmp != 0 ? cmp : Integer.compare(db > 0 ? Integer.parseInt(b.substring(db + 1)) : 0, da > 0 ? Integer.parseInt(a.substring(da + 1)) : 0);
+        return cmp != 0 ? cmp : Integer.compare(sequence(b, db), sequence(a, da));
     }
 
-    public CompletableFuture<String> capture(IslandData data) {
-        String name = System.currentTimeMillis() + "-" + SEQ.incrementAndGet();
+    private static int sequence(String name, int dash) {
+        if (dash < 0) return 0;
+        int end = name.indexOf('-', dash + 1);
+        return Integer.parseInt(name, dash + 1, end < 0 ? name.length() : end, 10);
+    }
+
+    static boolean validName(String value) {
+        return value.matches("[0-9]{13}(-[0-9]{1,9}(-[\\p{L}0-9_-]{1,32})?)?");
+    }
+
+    public CompletableFuture<Void> delete(UUID id, String name) {
+        return disk.run(() -> {
+            if (!validName(name) || !listed(id).contains(name)) throw new SkyProblem("errors.missing-snapshot");
+            deleteFolder(root.resolve(id.toString()).resolve(name));
+        });
+    }
+
+    public CompletableFuture<String> capture(IslandData data) { return capture(data, ""); }
+
+    public CompletableFuture<String> capture(IslandData data, String label) {
+        String name = System.currentTimeMillis() + "-" + SEQ.incrementAndGet() + (label.isEmpty() ? "" : "-" + label);
+        if (!validName(name)) throw new SkyProblem("errors.invalid");
         Path folder = root.resolve(data.id().toString()).resolve(name);
         return discoverColumns(data.area(), folder).thenCompose(columns -> {
             var plan = new SnapshotPlan(columns, data.homes(), data.blueprint(),
@@ -133,7 +173,7 @@ public final class IslandSnapshots {
         List<World> worlds = List.copyOf(this.worlds.all());
         if (worlds.isEmpty()) return CompletableFuture.failedFuture(new IllegalStateException("No managed sky worlds bound"));
         int minCx = area.minX() >> 4, maxCx = area.maxX() >> 4, minCz = area.minZ() >> 4, maxCz = area.maxZ() >> 4;
-        boolean withEntities = config.get().entitySnapshots();
+        boolean withEntities = config.get().features().entitySnapshots();
         EntityMode mode = withEntities ? EntityMode.PERSISTENT : EntityMode.NONE;
         Predicate<EntityType> filter = withEntities ? SnapshotEntity::eligibleType : null;
         List<Column> columns = new ArrayList<>();
@@ -159,7 +199,7 @@ public final class IslandSnapshots {
 
     private CompletableFuture<Void> capture(Column c) {
         int cx = c.x() >> 4, cz = c.z() >> 4;
-        boolean withEntities = config.get().entitySnapshots();
+        boolean withEntities = config.get().features().entitySnapshots();
         return c.world().getChunkAtAsync(cx, cz, false).thenCompose(chunk -> {
             if (chunk == null) throw new SkyProblem("errors.chunk", cx, cz);
             return plugin.scheduler().supplyAtChunk(c.world(), cx, cz, () -> {
@@ -229,7 +269,7 @@ public final class IslandSnapshots {
             if (batch.isEmpty() && columnBiomes.isEmpty()) return CompletableFuture.completedFuture(null);
             return edits.applyBatchWithBiomes(world, batch, columnBiomes, WorldEditEngine.PasteOptions.ISLAND_PASTE)
                     .thenAccept(res -> {
-                        if (res.chunksTouched() < batch.chunkCount()) throw new SkyProblem("errors.paste");
+                        if (res.chunksTouched() != columnBiomes.size()) throw new SkyProblem("errors.paste");
                     });
         });
     }
@@ -239,17 +279,7 @@ public final class IslandSnapshots {
         for (var entry : entities.entrySet()) {
             Column c = entry.getKey();
             int cx = c.x() >> 4, cz = c.z() >> 4;
-            chain = chain.thenCompose(v -> c.world().getChunkAtAsync(cx, cz, false))
-                    .thenCompose(chunk -> plugin.scheduler().supplyAtChunk(c.world(), cx, cz, () -> {
-                        boolean ticket = c.world().addPluginChunkTicket(cx, cz, plugin);
-                        try {
-                            if (chunk == null || !chunk.isLoaded()) throw new SkyProblem("errors.chunk", cx, cz);
-                            for (var entity : entry.getValue()) entity.spawn(c.world(), restoring);
-                            return (Void) null;
-                        } finally {
-                            if (ticket) c.world().removePluginChunkTicket(cx, cz, plugin);
-                        }
-                    }));
+            chain = chain.thenCompose(v -> placeEntities(c.world(), cx, cz, entry.getValue(), false));
         }
         return chain;
     }

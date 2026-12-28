@@ -1,6 +1,7 @@
 package com.aether.sky.app.world;
 
 import com.aether.core.db.SqlSession;
+import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.world.ChunkOccupancyScanner.EntityMode;
@@ -13,27 +14,29 @@ import com.aether.sky.api.SkyService;
 import com.aether.sky.app.repository.IslandStore;
 import com.aether.sky.app.storage.SkySchema;
 import org.bukkit.World;
-import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /** Physical-truth island cell cleaner and lease-backed recycled slot drainer. */
 public final class IslandSlotCleaner {
     private static final int SCAN_WAVE = 16;
     private static final long LEASE_MS = 120_000L;
 
-    private record Lease(long slot, long until) {}
+    record Lease(long slot, long until) {}
 
     private final SkyService sky;
+    private final Function<Island.Area, CompletableFuture<Void>> requireFree;
     private final SkySchema t;
     private final WorldEditEngine edits;
     private final ChunkOccupancyScanner scanner;
     private CompletableFuture<Void> draining = CompletableFuture.completedFuture(null);
 
-    public IslandSlotCleaner(AetherPlugin plugin, SkyService sky, SkySchema schema) {
+    public IslandSlotCleaner(AetherPlugin plugin, SkyService sky, SkySchema schema,
+                             Function<Island.Area, CompletableFuture<Void>> requireFree) {
+        this.requireFree = requireFree;
         this.sky = sky;
         t = schema;
         edits = plugin.get(WorldEditEngine.class);
@@ -41,7 +44,7 @@ public final class IslandSlotCleaner {
     }
 
     public CompletableFuture<Void> clearIsland(Island island) {
-        return clearArea(island.area().resize(island.area().maxSizeChunks()));
+        return CompletableFuture.completedFuture(island.area()).thenCompose(this::clearArea);
     }
 
     private CompletableFuture<Void> clearArea(Island.Area area) {
@@ -51,7 +54,7 @@ public final class IslandSlotCleaner {
         }
         int minCx = area.minX() >> 4, maxCx = area.maxX() >> 4;
         int minCz = area.minZ() >> 4, maxCz = area.maxZ() >> 4;
-        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
+        CompletableFuture<Void> chain = requireFree.apply(area);
         for (World world : worlds) {
             var dim = Objects.requireNonNull(sky.dimension(world), () -> "Unbound world " + world.getName());
             var req = new ScanRequest(minCx, minCz, maxCx, maxCz, dim.biome(), EntityMode.NON_PLAYER, SCAN_WAVE);
@@ -81,20 +84,8 @@ public final class IslandSlotCleaner {
     }
 
     private CompletableFuture<Void> drainBatch(IslandStore store, int maxSlots) {
-        String mode = store.profile.id();
-        List<Lease> leases = new ArrayList<>();
-        return t.db.writeAsync(s -> {
-            for (int i = 0; i < maxSlots; i++) {
-                Lease next = claim(s, mode);
-                if (next == null) break;
-                leases.add(next);
-            }
-            return leases;
-        }).thenCompose(claimed -> {
-            CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
-            for (Lease lease : claimed) chain = chain.thenCompose(v -> drainOne(store, lease));
-            return chain;
-        });
+        return t.db.writeAsync(s -> claim(s, t, store.profile.id(), maxSlots, System.currentTimeMillis()))
+                .thenCompose(leases -> BackgroundIoExecutor.forEachAsync(leases, 1, lease -> drainOne(store, lease)));
     }
 
     private CompletableFuture<Void> drainOne(IslandStore store, Lease lease) {
@@ -117,17 +108,17 @@ public final class IslandSlotCleaner {
         });
     }
 
-    private @Nullable Lease claim(SqlSession s, String mode) {
-        long now = System.currentTimeMillis();
-        Long slot = s.queryOne("SELECT spiral_index FROM " + t.recycled
+    static List<Lease> claim(SqlSession s, SkySchema t, String mode, int limit, long now) {
+        if (limit < 1) throw new IllegalArgumentException("Empty drain batch");
+        var leases = s.queryList("SELECT spiral_index FROM " + t.recycled
                         + " WHERE game_mode=? AND cleaned=0 AND drain_lease_until<=?"
-                        + " ORDER BY spiral_index LIMIT 1" + t.rowLock(),
-                p -> p.setString(1, mode).setLong(2, now),
-                r -> r.getLong(1));
-        if (slot == null) return null;
-        long until = now + LEASE_MS;
-        s.update("UPDATE " + t.recycled + " SET drain_lease_until=? WHERE game_mode=? AND spiral_index=?",
-                p -> p.setLong(1, until).setString(2, mode).setLong(3, slot));
-        return new Lease(slot, until);
+                        + " ORDER BY drain_lease_until,spiral_index LIMIT ?" + t.rowLock(),
+                p -> p.setString(1, mode).setLong(2, now).setInt(3, limit),
+                r -> new Lease(r.getLong(1), now + LEASE_MS));
+        if (!leases.isEmpty()) {
+            s.batch("UPDATE " + t.recycled + " SET drain_lease_until=? WHERE game_mode=? AND spiral_index=?",
+                    leases, (p, lease) -> p.setLong(1, lease.until).setString(2, mode).setLong(3, lease.slot));
+        }
+        return leases;
     }
 }

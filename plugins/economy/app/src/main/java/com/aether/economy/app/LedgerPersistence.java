@@ -141,6 +141,17 @@ final class LedgerPersistence {
         pendingToken = null;
     }
 
+    CompletableFuture<List<EconomyReportService.IslandBalance>> queryIslandBalances(CurrencyId currency) {
+        String sql = """
+                SELECT owner_key, balance_minor FROM aethereco_accounts
+                WHERE account_type = ? AND currency_key = ? AND balance_minor > 0
+                ORDER BY balance_minor DESC, owner_key ASC
+                """;
+        return pool.readAsync(session -> session.queryList(sql,
+                p -> p.setInt(1, AccountId.Type.ISLAND.code()).setString(2, currency.code()),
+                row -> new EconomyReportService.IslandBalance(UUID.fromString(row.getString(1)), row.getLong(2))));
+    }
+
     CompletableFuture<List<EconomyReportService.BalanceRow>> queryLeaderboard(CurrencyId currency, int page, int pageSize) {
         long offset = (long) (page - 1) * pageSize;
         String sql = """
@@ -158,19 +169,32 @@ final class LedgerPersistence {
         ));
     }
 
-    CompletableFuture<List<EconomyReportService.LedgerRecord>> queryHistory(AccountId account, int page, int pageSize) {
+    CompletableFuture<List<EconomyReportService.LedgerRecord>> queryHistory(
+            AccountId account, EconomyReportService.HistoryFilter filter, int page, int pageSize
+    ) {
         long offset = (long) (page - 1) * pageSize;
+        String direction = switch (filter.direction()) {
+            case ANY -> "";
+            case CREDIT -> " AND delta_minor > 0";
+            case DEBIT -> " AND delta_minor < 0";
+        };
+        String channels = filter.channels().isEmpty() ? "" :
+                " AND channel IN (" + String.join(",", java.util.Collections.nCopies(filter.channels().size(), "?")) + ")";
         String sql = """
                 SELECT seq_id, tx_id, ts_ms, channel, account_type, owner_key, currency_key,
                        delta_minor, balance_after, actor_uuid, note
                 FROM aethereco_ledger
                 WHERE account_type = ? AND owner_key = ?
-                ORDER BY ts_ms DESC, seq_id DESC
-                LIMIT ? OFFSET ?
-                """;
+                """ + direction + (filter.actor() == null ? "" : " AND actor_uuid = ?") + channels
+                + " ORDER BY ts_ms DESC, seq_id DESC LIMIT ? OFFSET ?";
         return pool.readAsync(session -> session.queryList(
-                sql,
-                p -> p.setInt(1, account.type().code()).setString(2, account.ownerKey()).setInt(3, pageSize).setLong(4, offset),
+                sql, p -> {
+                    p.setInt(1, account.type().code()).setString(2, account.ownerKey());
+                    int index = 3;
+                    if (filter.actor() != null) p.setString(index++, filter.actor().toString());
+                    for (var channel : filter.channels()) p.setInt(index++, channel.code());
+                    p.setInt(index, pageSize).setLong(index + 1, offset);
+                },
                 row -> {
                     String rawActor = row.nullableString(10);
                     EconomyReportService.TxMeta meta = new EconomyReportService.TxMeta(
@@ -185,6 +209,13 @@ final class LedgerPersistence {
                     );
                 }
         ));
+    }
+
+    CompletableFuture<Long> queryNetSince(AccountId account, CurrencyId currency, long since) {
+        String sql = "SELECT COALESCE(SUM(delta_minor),0) FROM aethereco_ledger "
+                + "WHERE account_type=? AND owner_key=? AND currency_key=? AND ts_ms>=?";
+        return pool.readAsync(s -> Objects.requireNonNull(s.queryOne(sql, p -> p.setInt(1, account.type().code())
+                .setString(2, account.ownerKey()).setString(3, currency.code()).setLong(4, since), r -> r.getLong(1))));
     }
 
     CompletableFuture<Long> queryTotalSupply(CurrencyId currency) {

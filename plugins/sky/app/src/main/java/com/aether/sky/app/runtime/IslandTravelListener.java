@@ -6,6 +6,7 @@ import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.app.island.IslandData;
+import com.aether.sky.app.permission.ActionTargetClassifier.Key;
 import com.aether.sky.app.permission.IslandGridDirectory;
 import com.aether.sky.app.world.WorldDirectory;
 import org.bukkit.Location;
@@ -15,6 +16,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -32,12 +34,20 @@ final class IslandTravelListener implements Listener {
         portalCooldown = sky.plugin.get(CooldownStore.class).timer("sky:portal");
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onGameModeChange(PlayerGameModeChangeEvent event) {
+        switch (event.getNewGameMode()) {
+            case SURVIVAL, ADVENTURE -> sky.presence.scheduleRefresh(event.getPlayer().getUniqueId(), true);
+            default -> { }
+        }
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onEntityDamage(EntityDamageEvent event) {
         if (event.getCause() != EntityDamageEvent.DamageCause.VOID || !(event.getEntity() instanceof Player p)) return;
-        if (!sky.worldDirectory.managed(p.getWorld()) || sky.presence.bypass(p)) return;
+        if (!sky.config.teleport().rescue().enabled() || !sky.worldDirectory.managed(p.getWorld()) || sky.presence.bypass(p)) return;
         event.setCancelled(true);
-        if (sky.ready()) sky.presence.rescue(p, sky.repo.directory.position(p.getUniqueId()));
+        if (sky.ready()) sky.presence.rescue(p, sky.repo.directory.position(p.getUniqueId()), true);
         else sky.spawn.teleport(p);
     }
 
@@ -72,7 +82,7 @@ final class IslandTravelListener implements Listener {
         if (dim == null) return;
         var entry = sky.repo.directory.atEntry(e.getTo().getBlockX(), e.getTo().getBlockZ());
         if (entry == null) {
-            if (sky.presence.bypass(e.getPlayer())) sky.presence.scheduleRefresh(e.getPlayer().getUniqueId(), true);
+            if (!sky.presence.restricted(dim, e.getTo().getBlockX(), e.getTo().getBlockZ()) || sky.presence.bypass(e.getPlayer())) sky.presence.scheduleRefresh(e.getPlayer().getUniqueId(), true);
             else e.setCancelled(true);
             return;
         }
@@ -81,6 +91,15 @@ final class IslandTravelListener implements Listener {
             return;
         }
         Player player = e.getPlayer();
+        Key permission = switch (e.getCause()) {
+            case ENDER_PEARL -> Key.ENDER_PEARL;
+            case CONSUMABLE_EFFECT -> Key.CHORUS_FRUIT;
+            default -> null;
+        };
+        if (permission != null && !sky.gate.allow(player, toWorld, e.getTo().getBlockX(), e.getTo().getBlockZ(), permission)) {
+            e.setCancelled(true);
+            return;
+        }
         if (canEnter(player, entry, dim)) {
             sky.presence.scheduleRefresh(player.getUniqueId(), true);
             return;
@@ -89,30 +108,53 @@ final class IslandTravelListener implements Listener {
         player.sendMessage(sky.message("errors.locked"));
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onCommand(org.bukkit.event.player.PlayerCommandPreprocessEvent event) {
+        var rules = sky.config.teleport().restrictions();
+        if (rules.falling().isEmpty() && rules.visitors().isEmpty()) return;
+        Player p = event.getPlayer();
+        if (!sky.ready() || !sky.worldDirectory.managed(p.getWorld()) || sky.presence.bypass(p)) return;
+        String command = com.aether.sky.app.config.SkyConfig.Restrictions.label(event.getMessage());
+        boolean falling = rules.falling().contains(command) && p.getFallDistance() >= rules.threshold();
+        if (!falling && !blockedVisitor(p, rules.visitors().contains(command))) return;
+        event.setCancelled(true);
+        p.sendMessage(sky.message(falling ? "errors.falling" : "errors.visitor-command"));
+    }
+
+    private boolean blockedVisitor(Player p, boolean restricted) {
+        if (!restricted) return false;
+        var at = sky.at(p.getLocation());
+        return at != null && !sky.trusted(at.id(), p.getUniqueId());
+    }
+
     @EventHandler
     public void onPlayerRespawn(PlayerRespawnEvent event) {
         Player p = event.getPlayer();
         if (!sky.ready() || !sky.worldDirectory.managed(p.getWorld())) return;
         sky.presence.scheduleRefresh(p.getUniqueId(), true);
-        if (event.isBedSpawn() || event.isAnchorSpawn()) {
-            Location bed = event.getRespawnLocation();
-            var dim = sky.worldDirectory.find(bed.getWorld());
-            if (dim != null) {
-                var entry = sky.gate.active(bed.getBlockX(), bed.getBlockZ());
-                if (entry != null && canEnter(p, entry, dim)) return;
-            }
-        }
-        Island island = sky.member(p.getUniqueId());
+        var policy = sky.config.teleport();
+        if (policy.respectBed() && validBed(event)) return;
+        event.setRespawnLocation(policy.respawnOnIsland() ? respawn(p) : sky.spawn.location());
+    }
+
+    private boolean validBed(PlayerRespawnEvent event) {
+        if (!event.isBedSpawn() && !event.isAnchorSpawn()) return false;
+        Location bed = event.getRespawnLocation();
+        var dim = sky.worldDirectory.find(bed.getWorld());
+        if (dim == null) return true;
+        var entry = sky.gate.active(bed.getBlockX(), bed.getBlockZ());
+        return entry != null && canEnter(event.getPlayer(), entry, dim);
+    }
+
+    private Location respawn(Player player) {
+        Island island = sky.member(player.getUniqueId());
         IslandData data = island == null ? null : sky.repo.active(island.id());
-        if (data != null) {
-            String primary = data.meta().getOrDefault("primary", "main");
-            IslandSpot spot = data.homes().get(primary);
-            if (spot != null) {
-                event.setRespawnLocation(spot.location(sky));
-                return;
-            }
-        }
-        event.setRespawnLocation(sky.spawn.location());
+        if (data == null) return sky.spawn.location();
+        IslandSpot spot = data.homes().get(data.defaultHome(true));
+        if (spot == null) return sky.spawn.location();
+        String world = sky.worldDirectory.canonicalKey(spot.world());
+        if (world == null || !sky.enter(data, world, player.getUniqueId())) return sky.spawn.location();
+        return spot.location(sky);
     }
 
     private boolean canEnter(Player player, IslandGridDirectory.Entry entry, WorldDirectory.WorldEntry dim) {

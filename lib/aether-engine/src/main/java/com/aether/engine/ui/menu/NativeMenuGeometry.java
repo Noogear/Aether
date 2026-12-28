@@ -32,12 +32,14 @@ final class NativeMenuGeometry {
             case CHEST_6 -> MenuType.GENERIC_9x6;
             case GRID_3X3 -> MenuType.GENERIC_3x3;
             case HOPPER -> MenuType.HOPPER;
+            case CARTOGRAPHY_TABLE -> MenuType.CARTOGRAPHY_TABLE;
         };
     }
 
     static int topSlotX(MenuKind kind, int index) {
         return switch (kind) {
             case HOPPER -> 44 + index * 18;
+            case CARTOGRAPHY_TABLE -> index == 2 ? 145 : 15;
             case GRID_3X3 -> 62 + (index % 3) * 18;
             default -> 8 + (index % 9) * 18;
         };
@@ -46,6 +48,7 @@ final class NativeMenuGeometry {
     static int topSlotY(MenuKind kind, int index) {
         return switch (kind) {
             case HOPPER -> 20;
+            case CARTOGRAPHY_TABLE -> index == 0 ? 15 : index == 1 ? 52 : 39;
             case GRID_3X3 -> 17 + (index / 3) * 18;
             default -> 18 + (index / 9) * 18;
         };
@@ -54,7 +57,7 @@ final class NativeMenuGeometry {
     static int playerInventoryY(MenuKind kind) {
         return switch (kind) {
             case HOPPER -> 51;
-            case GRID_3X3 -> 84;
+            case GRID_3X3, CARTOGRAPHY_TABLE -> 84;
             default -> 103 + (kind.rows() - 4) * 18;
         };
     }

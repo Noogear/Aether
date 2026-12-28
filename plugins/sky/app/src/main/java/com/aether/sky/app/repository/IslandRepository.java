@@ -1,5 +1,6 @@
 package com.aether.sky.app.repository;
 
+import java.util.concurrent.atomic.LongAdder;
 import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.engine.runtime.KeyedCoalescer;
@@ -42,6 +43,20 @@ public final class IslandRepository {
     private final KeyedCoalescer.Loads<Island, IslandData> loads;
     private final ChangeListener listener;
     private final Logger logger;
+    private final LongAdder loadsCompleted = new LongAdder();
+    private final LongAdder commitsCompleted = new LongAdder();
+    private final LongAdder failures = new LongAdder();
+    private final LongAdder commitNanos = new LongAdder();
+
+    /** Lock-free, approximate counters reset with the active world binding. */
+    public record Stats(long hot, long loads, long commits, long failures, long meanMicros) {}
+
+    public Stats statistics() {
+        long commits = commitsCompleted.sum();
+        return new Stats(hot.estimatedSize(), loadsCompleted.sum(), commits, failures.sum(),
+                commitNanos.sum() / Math.max(1, commits) / 1000L);
+    }
+
     private final int preload;
     private int writes;
     private @Nullable CompletableFuture<Void> installing;
@@ -64,7 +79,7 @@ public final class IslandRepository {
         store.scanActive(s, preload, (data, full) -> {
             directory.index(data, full);
             data.coops().forEach((player, grant) ->
-                    expires.add(new CoopExpirations.Grant(data.id(), player, grant.expires(), grant.logout())));
+                    expires.add(new CoopExpirations.Grant(data.id(), player, grant.expires(), grant.logout(), grant.grantedAt())));
             if (full) hot.put(data.id(), data);
         });
         directory.publish();
@@ -99,6 +114,7 @@ public final class IslandRepository {
         if (current == null || current.island() != expected) throw new SkyProblem("errors.stale");
         if (current.hot() != null) return current.hot();
         IslandData loaded = store.t.db.readSnapshot(s -> required(s, expected.id()));
+        loadsCompleted.increment();
         if (loaded.status() != IslandStatus.ACTIVE) throw new SkyProblem("errors.unavailable");
         hot.asMap().compute(expected.id(), (id, prior) -> {
             directory.attach(expected, loaded);
@@ -161,6 +177,7 @@ public final class IslandRepository {
     private synchronized CompletableFuture<IslandData> commit(IslandData old, IslandData next, @Nullable UUID actor,
                                                                @Nullable Kind kind, SqlSession.SqlVoidWork changes) {
         if (installing != null) return installing.thenCompose(_ -> commit(old, next, actor, kind, changes));
+        long start = System.nanoTime();
         writes++;
         try {
             return store.t.db.writeAsync(s -> {
@@ -169,8 +186,16 @@ public final class IslandRepository {
             }).thenApply(access -> {
                 publish(old, next, access);
                 return next;
-            }).whenComplete((_, _) -> finishWrite());
+            }).whenComplete((_, error) -> {
+                if (error != null) failures.increment();
+                else {
+                    commitNanos.add(System.nanoTime() - start);
+                    commitsCompleted.increment();
+                }
+                finishWrite();
+            });
         } catch (RuntimeException | Error failure) {
+            failures.increment();
             writes--;
             throw failure;
         }
@@ -205,7 +230,7 @@ public final class IslandRepository {
             });
             if (active) {
                 next.coops().forEach((player, grant) ->
-                        expires.add(new CoopExpirations.Grant(next.id(), player, grant.expires(), grant.logout())));
+                        expires.add(new CoopExpirations.Grant(next.id(), player, grant.expires(), grant.logout(), grant.grantedAt())));
             }
         }
     }

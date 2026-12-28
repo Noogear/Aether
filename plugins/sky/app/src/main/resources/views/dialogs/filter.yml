@@ -17,7 +17,7 @@ buttons:
     display:
       label: '${filter-search}'
     actions:
-      - 'open: submit_filter branch={arg.branch} name={input.name}'
+      - 'open: invite branch={arg.branch} filter={input.name}'
 exit-action:
   display:
     label: '${addhome-cancel}'

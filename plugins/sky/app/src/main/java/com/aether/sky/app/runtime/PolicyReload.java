@@ -74,7 +74,7 @@ final class PolicyReload implements Reloadable {
             }
 
             @Override public void afterCommit() {
-                if (!standby) sky.presence.refreshAll();
+                if (!standby) sky.bootstrap.refreshViews();
             }
         };
     }

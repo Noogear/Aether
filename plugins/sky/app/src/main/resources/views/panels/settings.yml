@@ -23,7 +23,7 @@ icons:
       lore: ['<aqua>{arg.flight_state}']
     actions:
       all:
-        - 'player: is fly'
+        - 'player: {arg.root} fly'
   'C':
     icons:
       - condition: '{arg.is_border_on}'
@@ -34,7 +34,7 @@ icons:
       lore: ['${settings-blue-green-red-off}', '<aqua>{arg.border_state}']
     actions:
       all:
-        - 'player: is border'
+        - 'player: {arg.root} border'
   'T':
     icons:
       - condition: '{arg.is_time_locked}'
@@ -45,7 +45,7 @@ icons:
       lore: ['${settings-auto-day-night}', '<aqua>{arg.time_state}']
     actions:
       all:
-        - 'player: is time'
+        - 'player: {arg.root} time'
   'W':
     icons:
       - condition: '{arg.is_weather_locked}'
@@ -56,7 +56,7 @@ icons:
       lore: ['${settings-auto-clear-rain}', '<aqua>{arg.weather_state}']
     actions:
       all:
-        - 'player: is weather'
+        - 'player: {arg.root} weather'
   'Y':
     icons:
       - condition: '!{arg.has_biome}'
@@ -67,7 +67,7 @@ icons:
       name: '${settings-biomes}'
     actions:
       all:
-        - 'player: is biome'
+        - 'player: {arg.root} biome'
   'D':
     icons:
       - condition: '!{arg.has_decor}'
@@ -78,7 +78,7 @@ icons:
       name: '${settings-holograms-and-guides}'
     actions:
       all:
-        - 'player: is decor'
+        - 'player: {arg.root} decor'
   'B':
     display:
       material: OAK_DOOR

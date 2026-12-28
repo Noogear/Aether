@@ -37,8 +37,8 @@ public final class PlayerPose {
             UUID playerId, UUID worldId, double x, double y, double z,
             float yaw, float pitch, boolean onGround, byte inputFlags, long jumpSeq, long poseSeq, double eyeHeight
     ) {
-        this.playerId = playerId;
-        this.worldId = worldId;
+        if (this.playerId != playerId) this.playerId = playerId;
+        if (this.worldId != worldId) this.worldId = worldId;
         this.x = x;
         this.y = y;
         this.z = z;

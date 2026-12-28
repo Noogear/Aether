@@ -58,11 +58,9 @@ final class IslandListMenus {
     List<Entry> presets(Player p) {
         Island own = sky.member(p.getUniqueId());
         IslandData data = own == null ? null : sky.repository().cached(own.id());
-        Island standing = sky.at(p.getLocation());
+        if (data == null || !sky.flags.allowedIsland(data, p.getUniqueId(), "permissions")) return List.of();
         String worldKey = sky.worldDirectory.canonicalKey(p.getWorld());
-        if (data == null || worldKey == null || standing == null || !standing.id().equals(data.id())) {
-            return List.of();
-        }
+        if (worldKey == null) worldKey = sky.primaryWorld();
         IslandData.WorldAccess wa = data.world(worldKey);
         var policy = sky.flags.worldPolicy(worldKey);
         String activeId = wa != null ? wa.preset() : policy.seed().defaultPreset();
@@ -82,19 +80,19 @@ final class IslandListMenus {
         if (desc != null && !desc.isBlank()) builder.lore(Component.text(desc, NamedTextColor.GRAY));
         builder.lore(Component.text(sky.text(p, "access.scope-world", worldLabel), NamedTextColor.GOLD));
         if (presetId.equals(activeId)) builder.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
-        return Entry.extension(builder.build(), click -> ui.commands.run(p, "preset", presetId));
+        return Entry.extension(builder.build(), click -> ui.commands.run(p, "preset", presetId + " " + worldKey));
     }
 
     List<Entry> gallery(Player p) {
         var entries = new ArrayList<Entry>();
-        var catalogList = sky.blueprints.options();
+        var catalogList = sky.blueprints.unlocked(p, "");
         for (int i = 0; i < catalogList.size(); i++) {
             var b = catalogList.get(i);
             Material parsed = Material.matchMaterial(b.display().icon());
             Material mat = parsed != null && parsed.isItem() ? parsed : GALLERY_ICONS.get(i % GALLERY_ICONS.size());
-            var pricing = b.pricing();
-            String price = pricing.priceMinor() == 0L ? sky.text(p, "menus.free")
-                    : sky.text(p, "menus.cost", sky.formatMoney(pricing.priceMinor(), pricing.currency()));
+            var quote = sky.lifecycle.quote(b.id(), false);
+            String price = quote.amount() == 0L ? sky.text(p, "menus.free")
+                    : sky.text(p, "menus.cost", sky.formatMoney(quote.amount(), quote.currency()));
             var item = ItemFactory.of(mat).name(Component.text(sky.text(p, b.display().titleKey()), NamedTextColor.GREEN))
                     .lore(Component.text(sky.text(p, b.display().descriptionKey())), Component.text(price),
                             Component.text(sky.text(p, "menus.preview"))).build();
@@ -136,11 +134,16 @@ final class IslandListMenus {
     }
 
     private boolean canVisit(UUID viewer, UUID island) {
-        var data = sky.repository().active(island);
+        var entry = sky.repository().directory.entry(island);
+        if (entry == null || entry.frozen() || entry.access().banned(viewer)) return false;
+        var uniform = entry.access().uniformEntry(viewer);
+        if (Boolean.TRUE.equals(uniform) || sky.invitations.invited(entry, viewer)) return true;
+        if (uniform != null) return false;
+        var data = sky.repository().cached(entry);
         if (data == null) return false;
-        var spot = data.homes().get(data.meta().getOrDefault("primary", "main"));
-        String world = spot == null ? sky.worldDirectory.primaryName() : sky.worldDirectory.canonicalKey(spot.world());
-        return world != null && sky.enter(data, world, viewer);
+        var spot = data.homes().get(data.defaultHome(false));
+        var dim = spot == null ? null : sky.worldDirectory.find(spot.world());
+        return dim != null && entry.access().mayEnter(dim.index(), viewer);
     }
 
     private Entry head(UUID id, String lore, Consumer<MenuClick> click) {
@@ -156,12 +159,17 @@ final class IslandListMenus {
             UUID islandId = data.id();
             menus.liveSlicedList(p, sky.text(p, "actions." + branch), (ctx, offset, limit) -> {
                 var latest = sky.repository().cached(islandId);
-                if (latest == null) return ViewDataSource.PageResult.EMPTY;
+                if (latest == null || !latest.members().containsKey(p.getUniqueId())
+                        || !sky.flags.allowedIsland(latest, p.getUniqueId(), TeamCommands.requiredFlag(branch))) {
+                    return ViewDataSource.PageResult.EMPTY;
+                }
                 Set<UUID> ids = "uncoop".equals(branch) ? latest.coops().keySet()
                         : "unban".equals(branch) ? latest.bans() : latest.members().keySet();
                 List<UUID> filtered = new ArrayList<>(ids.size());
+                int priority = latest.priority(p.getUniqueId());
                 for (UUID id : ids) {
-                    if (!id.equals(p.getUniqueId()) && !id.equals(latest.owner())) filtered.add(id);
+                    if ("uncoop".equals(branch) && !latest.coop(id)) continue;
+                    if (latest.priority(id) < priority) filtered.add(id);
                 }
                 return ViewDataSource.mapPage(filtered, offset, limit, id ->
                         head(id, sky.text(p, "actions." + branch), click -> ui.commands.run(p, branch, id.toString())));
@@ -215,13 +223,22 @@ final class IslandListMenus {
         int priority = data.priority(actor);
         PermissionCommands.checkLadder(TemplateHierarchy.checkSuperior(priority, data.priority(target), 0));
         String name = sky.feedback.displayName(target);
-        menus.liveList(p, sky.text(p, "menus.template"), () -> data.templates().entrySet().stream()
-                .filter(e -> e.getValue().priority() < priority)
+        UUID island = data.id();
+        menus.liveList(p, sky.text(p, "menus.template"), () -> assignable(p, island, target, name), island);
+    }
+
+    private List<Entry> assignable(Player p, UUID island, UUID target, String name) {
+        var data = sky.repository().cached(island);
+        UUID actor = p.getUniqueId();
+        if (data == null || !PermissionCommands.editable(data, actor, "", target)
+                || !sky.flags.allowedIsland(data, actor, "assign")) return List.of();
+        int priority = data.priority(actor);
+        return data.templates().entrySet().stream().filter(e -> e.getValue().priority() < priority)
                 .sorted(Map.Entry.<String, PermissionTemplate>comparingByValue(
                         Comparator.comparingInt(PermissionTemplate::priority).reversed()).thenComparing(Map.Entry::getKey))
                 .map(e -> Entry.extension(IslandMenus.icon(Material.BOOK, sky.labels.templateName(p, data, e.getKey()),
                                 sky.text(p, "menus.assign", name, e.getValue().priority())),
-                        click -> ui.commands.run(p, "assign", target + " " + e.getKey()))).toList(), data.id());
+                        click -> ui.commands.run(p, "assign", target + " " + e.getKey()))).toList();
     }
 
     void inbox(Player p) {
@@ -246,13 +263,18 @@ final class IslandListMenus {
 
     private ViewDataSource.PageResult buildPeoplePaged(Player p, UUID islandId, String tab, int offset, int limit) {
         var data = sky.repository().cached(islandId);
-        if (data == null) return ViewDataSource.PageResult.EMPTY;
-        return ViewDataSource.mapPage(collectPeopleIds(data, tab), offset, limit, id -> buildPersonEntry(p, data, id, tab));
+        if (data == null || !data.members().containsKey(p.getUniqueId())) return ViewDataSource.PageResult.EMPTY;
+        var people = collectPeopleIds(data, tab);
+        boolean addBan = "bans".equals(tab) && sky.flags.allowedIsland(data, p.getUniqueId(), "ban");
+        if (addBan) people.addFirst(p.getUniqueId());
+        return ViewDataSource.mapPage(people, offset, limit, id -> addBan && id.equals(p.getUniqueId())
+                ? menus.button(Material.NAME_TAG, sky.text(p, "menus.add-ban"), "", () -> menus.open(p, "add-ban"))
+                : buildPersonEntry(p, data, id, tab));
     }
 
     private List<UUID> collectPeopleIds(IslandData data, String tab) {
         if ("bans".equals(tab)) return new ArrayList<>(data.bans());
-        if ("coop".equals(tab)) return new ArrayList<>(data.coops().keySet());
+        if ("coop".equals(tab)) return data.coops().keySet().stream().filter(data::coop).toList();
         if ("visitors".equals(tab)) {
             List<UUID> visitors = new ArrayList<>();
             for (UUID id : sky.repository().directory.onlinePlayersOnIsland(data.id())) {
@@ -274,8 +296,15 @@ final class IslandListMenus {
     }
 
     private Entry buildCoopEntry(Player p, IslandData data, UUID id) {
-        String template = sky.labels.templateName(p, data, data.coops().get(id).template());
-        return head(id, sky.text(p, "menus.uncoop", template), c -> ui.commands.run(p, "uncoop", id.toString()));
+        var coop = data.coops().get(id);
+        String template = sky.labels.templateName(p, data, coop.template());
+        boolean permanent = coop.expires() == Long.MAX_VALUE;
+        long minutes = Math.max(0, Math.ceilDiv(coop.expires() - System.currentTimeMillis(), 60_000L));
+        String lore = permanent ? sky.text(p, "menus.uncoop-permanent", template) : sky.text(p, "menus.uncoop", template, minutes);
+        return head(id, lore, c -> {
+            if (c.action() == MenuClick.Action.LEFT) ui.commands.run(p, "uncoop", id.toString());
+            if (!permanent && c.action() == MenuClick.Action.RIGHT) ui.commands.run(p, "coop", id + " +30m");
+        });
     }
 
     private Entry buildMemberEntry(Player p, IslandData data, UUID id) {
@@ -296,10 +325,11 @@ final class IslandListMenus {
         var data = sky.access.require(p, "");
         menus.liveList(p, sky.text(p, "menus.homes"), () -> {
             var current = sky.repository().cached(data.id());
-            if (current == null) return List.of();
+            if (current == null || !current.members().containsKey(p.getUniqueId())) return List.of();
             var entries = new ArrayList<Entry>();
-            String primary = current.meta().getOrDefault("primary", "main");
+            String primary = current.defaultHome(true);
             current.homes().forEach((name, h) -> {
+                if (IslandData.VISIT_HOME.equals(name)) return;
                 String text = "main".equals(name) ? sky.text(p, "main-home") : name;
                 if (name.equals(primary)) text = sky.text(p, "primary-label", text);
                 String worldLabel = sky.labels.worldLabel(p, h.world());
@@ -310,6 +340,8 @@ final class IslandListMenus {
             });
             entries.add(Entry.extension(IslandMenus.icon(Material.COMPASS, sky.text(p, "menus.add"), sky.text(p, "menus.create")),
                     click -> menus.open(p, "addhome")));
+            entries.add(menus.button(Material.COMPASS, sky.text(p, "menus.set-visit"), "", () -> ui.commands.run(p, "home", "setvisit")));
+            entries.add(menus.button(Material.TNT, sky.text(p, "menus.reset-homes"), "", () -> ui.commands.run(p, "home", "reset")));
             return entries;
         }, data.id());
     }

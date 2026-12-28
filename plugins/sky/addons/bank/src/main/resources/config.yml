@@ -1,9 +1,9 @@
 # AetherSky-Bank configuration (supports /asky reload via ConfigHandle and ${ENV_VAR} interpolation)
-# All monetary values are in minor units of the configured economy currency (UTC day boundary).
+# All monetary values are in minor units of the configured economy currency.
 capacity: 10000000
 vip-bonus: 5000000
 notify-above: 100000
-# Daily withdrawal/spend budget per template name.
+# Daily routing budget per template name.
 # Unlisted custom templates inherit by priority: >=500 -> manager, 100..499 -> member, otherwise default.
 daily:
   owner: 9223372036854775807
@@ -12,8 +12,22 @@ daily:
   default: 0
 machine-tax-ppm: 50000
 tenant-rent-ppm: 100000
+treasury:
+  daily-budget-reset-timezone: UTC
+  daily-withdrawal:
+    owner: 9223372036854775807
+    manager: 200000
+    member: 10000
+    default: 0
+  on-island-delete: REFUND_OWNER
 interest:
+  interval-hours: 24
+  activity-days: 0
+  enabled: true
+  max-interest: 9223372036854775807
   threshold: 1000000
   base-ppm: 500
   excess-ppm: 100
-maintenance: 100
+upkeep:
+  base: 100
+  per-size-chunk: 0

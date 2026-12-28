@@ -7,6 +7,7 @@ import com.aether.core.db.SqlSession;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.runtime.AetherPlugin;
+import com.aether.engine.text.CompiledNamespace;
 import com.aether.gameplay.economy.CurrencyId;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
@@ -32,7 +33,11 @@ import java.util.function.Supplier;
 public interface SkyService {
     Registration bind(GameModeProfile profile);
     @Nullable GameModeProfile profile();
+    AuditLogService audit();
+    ActionHintRegistry hints();
     boolean ready();
+    /** Publishes keys under {@code aethersky_<namespace>_}. Namespace names cannot contain underscores. */
+    Registration registerPlaceholders(CompiledNamespace namespace);
     Registration registerWarpSign(Predicate<Block> bound);
     /** Invokes {@code action} immediately if already ready, otherwise once startup completes. */
     Registration onReady(Runnable action);
@@ -42,6 +47,7 @@ public interface SkyService {
     Set<UUID> occupiedIslands();
     Island require(Player player, String permission);
     SkyCommandRegistry commands();
+    ProtectionRuleRegistry protectionRules();
     SkyViews views();
     IslandModifierService modifiers();
     /** Stages extension data for the reset transaction and publishes its cache changes on success. */
@@ -50,6 +56,8 @@ public interface SkyService {
 
     /** Rechecks upgrade access and commits the tier alongside the new area under the island lock. */
     CompletableFuture<Island> expand(Island expected, UUID actor, int size, long price, SqlSession.SqlVoidWork tier, Runnable committed);
+    /** Applies an administrative growth revision under the same allocation and size checks. */
+    CompletableFuture<Island> expandSystem(Island expected, @Nullable UUID actor, int size, SqlSession.SqlVoidWork tier, Runnable committed);
     /** Persists a paid update in the shared Sky database. Call inside the island's exclusive operation. */
     CompletableFuture<Void> purchase(UUID actor, Island island, long amount, String reason, SqlSession.SqlVoidWork update);
     void previewExpansion(Player viewer, Island island, int nextSizeChunks);
@@ -60,9 +68,19 @@ public interface SkyService {
     GameModeProfile.@Nullable Dimension dimension(World world);
     @Nullable Island island(UUID id);
     @Nullable Island member(UUID player);
+    /** Last position accepted by the island presence tracker. */
+    @Nullable Island currentIsland(UUID player);
+    /** Candidate collaborators. Check trusted before delivery because grants expire without a snapshot swap. */
+    Set<UUID> collaborators(UUID island);
     @Nullable Island at(UUID world, int blockX, int blockZ);
+    /** Last member activity in epoch milliseconds, or zero outside the active directory. */
+    long lastActiveAt(UUID island);
     /** Immutable membership directory snapshot, including islands whose detailed data is evicted. */
     Set<UUID> members(UUID island);
+    /** Includes the owner, members and unexpired collaborators of an active island. */
+    boolean trusted(UUID island, UUID player);
+    /** Effective protection bypass, including the administrator's session toggle. */
+    boolean bypass(Player player);
     /** Requires the same published revision and rejects an unavailable roster. */
     Set<UUID> requireMembers(Island expected);
     /** Immutable snapshot pairing a player's effective template key with its numeric ladder priority. */
@@ -93,7 +111,7 @@ public interface SkyService {
     boolean allowedBoth(UUID island, World world, UUID actor, String first, String second);
     /** Registers a spatial world-scoped permission under {@code parent}. */
     void worldPermission(String key, String parent);
-    void memberPermission(String key, String parent, boolean grantedByDefault);
+    void islandPermission(String key, String parent, boolean membersOnly, boolean memberDefault);
     int cap(Island island, String key, int fallback);
     CompletableFuture<Boolean> visit(Player player, Island island, Location target, BooleanSupplier eligible);
     /** Runs an exclusive island operation verifying an island-wide permission (or empty permission for membership). */
@@ -138,7 +156,10 @@ public interface SkyService {
     /** Accepts a canonical UUID or a known player name. Unknown names fail with errors.player. */
     CompletableFuture<UUID> resolvePlayerId(String input);
     CompletableFuture<@Nullable UUID> findPlayerByName(String name);
+    /** Online or cached only, suitable for synchronous rendering. */
     @Nullable String playerName(UUID player);
+    /** Also resolves an offline player from durable storage. */
+    CompletableFuture<@Nullable String> resolvePlayerName(UUID player);
     CompletableFuture<Integer> playerStat(UUID player, String key);
     CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta);
     CompletableFuture<Void> clearPlayerStat(UUID player, String key);

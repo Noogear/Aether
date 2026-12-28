@@ -24,7 +24,7 @@ import com.aether.sky.app.permission.PermissionScope;
 import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
 import com.aether.sky.app.policy.PermissionPolicyConfig;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.policy.ProtectionRuleConfig;
 import com.aether.sky.app.storage.SkySchema;
 import com.aether.sky.domain.IslandStatus;
@@ -54,10 +54,10 @@ final class PermissionWorkflowTest {
 
     @BeforeEach
     void seedFlags() {
-        flags.registerMember("sky_bank:funds", "", false);
-        flags.registerMember("sky_bank:deposit", "sky_bank:funds", true);
-        flags.registerMember("sky_bank:withdraw", "sky_bank:funds", false);
-        flags.registerMember("sky_bank:spend", "sky_bank:funds", false);
+        flags.registerIsland("sky_bank:funds", "", true, false);
+        flags.registerIsland("sky_bank:deposit", "sky_bank:funds", true, true);
+        flags.registerIsland("sky_bank:withdraw", "sky_bank:funds", true, false);
+        flags.registerIsland("sky_bank:spend", "sky_bank:funds", true, false);
         try (var io = new BackgroundIoExecutor("flag-test", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "sky"), io)) {
             var t = new SkySchema(db);
@@ -223,7 +223,7 @@ final class PermissionWorkflowTest {
         assertFalse(flags.policy(MAIN_WORLD).editable(TargetScope.VISITOR, flags.requireFlag("sky_bank:funds")));
         assertFalse(PermissionScope.of(flags, data, MAIN_WORLD, "coop").explain(flags.requireFlag("sky_bank:deposit")).allowed());
         UUID collaborator = UUID.randomUUID();
-        data.coops().put(collaborator, new IslandData.Coop(Long.MAX_VALUE, false, "member"));
+        data.coops().put(collaborator, new IslandData.Coop(Long.MAX_VALUE, false, "member", UUID.randomUUID(), 1L, false, false));
         assertFalse(flags.allowedIsland(data, collaborator, "sky_bank:deposit"));
         assertTrue(flags.allowed(data, MAIN_WORLD, collaborator, "place"));
         for (var player : List.of(collaborator, actor, owner, UUID.randomUUID())) {
@@ -237,8 +237,9 @@ final class PermissionWorkflowTest {
         }
         assertFalse(flags.allowed(data, MAIN_WORLD, owner, "pvp"));
         assertTrue(flags.allowed(data, MAIN_WORLD, owner, "visitor_safe"));
-        assertThrows(SkyProblem.class, () -> PermissionCommands.validate(data, actor, 7));
-        assertThrows(SkyProblem.class, () -> PermissionCommands.validate(data, owner, 6));
+        assertTrue(flags.allowedIsland(data, actor, "permissions"));
+        PermissionCommands.validate(data, actor, 7, flags);
+        assertThrows(SkyProblem.class, () -> PermissionCommands.validate(data, owner, 6, flags));
     }
 
     @Test
@@ -246,8 +247,8 @@ final class PermissionWorkflowTest {
         var dir = new IslandGridDirectory(new com.aether.sky.domain.SpiralGrid(32, 31), flags);
         var coop = UUID.randomUUID();
         var expired = UUID.randomUUID();
-        data.coops().put(coop, new IslandData.Coop(Long.MAX_VALUE, false, "coop"));
-        data.coops().put(expired, new IslandData.Coop(1L, false, "coop"));
+        data.coops().put(coop, new IslandData.Coop(Long.MAX_VALUE, false, "coop", UUID.randomUUID(), 1L, false, false));
+        data.coops().put(expired, new IslandData.Coop(1L, false, "coop", UUID.randomUUID(), 1L, false, false));
         data.world(NETHER_WORLD).setRules(TriStateBitSet.EMPTY);
         data.world(NETHER_WORLD).setLocked(true);
         data.removeMember(actor);
@@ -267,15 +268,15 @@ final class PermissionWorkflowTest {
         assertFalse(cold.access().mayEnter(1, actor));
         assertTrue(cold.access().mayEnter(1, coop));
         assertFalse(cold.access().mayEnter(1, expired));
-        assertTrue(flags.policy(0).rule(Key.FLUID).allows(cold.access(), 0));
-        assertFalse(flags.policy(1).rule(Key.FLUID).allows(cold.access(), 1));
-        assertTrue(flags.policy(2).rule(Key.FLUID).allows(cold.access(), 2));
+        assertTrue(flags.policy(0).rule(Key.WATER_FLOW).allows(cold.access(), 0));
+        assertFalse(flags.policy(1).rule(Key.WATER_FLOW).allows(cold.access(), 1));
+        assertTrue(flags.policy(2).rule(Key.WATER_FLOW).allows(cold.access(), 2));
         var next = data.copy();
         next.advanceVersion();
-        next.world(MAIN_WORLD).setRules(TriStateBitSet.EMPTY.with(flags.id("fluid"), DENY));
+        next.world(MAIN_WORLD).setRules(TriStateBitSet.EMPTY.with(flags.id("water_flow"), DENY));
         dir.update(next, data.members().keySet(), dir.project(data, next));
-        assertFalse(flags.policy(0).rule(Key.FLUID).allows(dir.entry(data.id()).access(), 0));
-        assertTrue(flags.policy(0).rule(Key.FLUID).allows(before.access(), 0));
+        assertFalse(flags.policy(0).rule(Key.WATER_FLOW).allows(dir.entry(data.id()).access(), 0));
+        assertTrue(flags.policy(0).rule(Key.WATER_FLOW).allows(before.access(), 0));
         assertNull(dir.atEntry(32, 0));
         assertNull(dir.atEntry(33, 0));
     }
@@ -324,7 +325,7 @@ final class PermissionWorkflowTest {
                   forced: {environment: DENY, manage: DENY, spawner: DENY}
                 worlds:
                   sky_islands:
-                    forced: {fluid: ALLOW, sethome: ALLOW}
+                    forced: {water_flow: ALLOW, sethome: ALLOW}
                 """), new ConfigDiagnostics());
         try (var io = new BackgroundIoExecutor("reload", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("test.db"), "sky"), io)) {
@@ -341,17 +342,17 @@ final class PermissionWorkflowTest {
         assertSame(policy, projection.policy(0));
         assertTrue(original.allowed(owner, 0, "sethome"));
         assertFalse(projection.allowed(owner, 0, "sethome"));
-        assertTrue(previous.rule(Key.FLUID).allows(original, 0));
-        assertFalse(policy.rule(Key.FLUID).allows(projection, 0));
-        assertTrue(previous.owner().unrestricted(0, ActionSlot.BREAK));
-        assertFalse(policy.owner().unrestricted(0, ActionSlot.BREAK));
-        assertFalse(policy.owner().unrestricted(0, ActionSlot.PHYSICAL));
-        assertTrue(policy.owner().unrestricted(0, ActionSlot.PLACE));
-        assertTrue(previous.rule(ActionTargetClassifier.Key.FLUID).allows(data.world(MAIN_WORLD).rules()));
-        assertFalse(policy.rule(ActionTargetClassifier.Key.FLUID).allows(data.world(MAIN_WORLD).rules()));
-        assertFalse(flags.allowed(data, MAIN_WORLD, owner, "fluid"));
+        assertTrue(previous.rule(Key.WATER_FLOW).allows(original, 0));
+        assertFalse(policy.rule(Key.WATER_FLOW).allows(projection, 0));
+        assertTrue(previous.classifier().unrestricted(previous.owner(), 0, ActionSlot.BREAK));
+        assertFalse(policy.classifier().unrestricted(policy.owner(), 0, ActionSlot.BREAK));
+        assertFalse(policy.classifier().unrestricted(policy.owner(), 0, ActionSlot.PHYSICAL));
+        assertTrue(policy.classifier().unrestricted(policy.owner(), 0, ActionSlot.PLACE));
+        assertTrue(previous.rule(ActionTargetClassifier.Key.WATER_FLOW).allows(data.world(MAIN_WORLD).rules()));
+        assertFalse(policy.rule(ActionTargetClassifier.Key.WATER_FLOW).allows(data.world(MAIN_WORLD).rules()));
+        assertFalse(flags.allowed(data, MAIN_WORLD, owner, "water_flow"));
         assertFalse(flags.allowed(data, MAIN_WORLD, owner, "sethome"));
-        var explained = PermissionScope.of(flags, data, MAIN_WORLD, "rule").explain(flags.requireFlag("fluid"));
+        var explained = PermissionScope.of(flags, data, MAIN_WORLD, "rule").explain(flags.requireFlag("water_flow"));
         assertFalse(explained.allowed());
         assertEquals("environment", explained.parent());
         assertFalse(flags.policy(MAIN_WORLD).editable(TargetScope.RULE, flags.requireFlag("fire")));
@@ -373,12 +374,12 @@ final class PermissionWorkflowTest {
             var tables = new SkySchema(db);
             tables.migrate();
             var reloaded = PermissionFixture.create();
-            reloaded.registerMember("sky_bank:funds", "", false);
-            reloaded.registerMember("sky_bank:spend", "sky_bank:funds", false);
+            reloaded.registerIsland("sky_bank:funds", "", true, false);
+            reloaded.registerIsland("sky_bank:spend", "sky_bank:funds", true, false);
             db.writeTransactionVoid(s -> reloaded.persist(tables, s));
             assertEquals(flags.id("sky_bank:spend"), reloaded.id("sky_bank:spend"));
             var changed = PermissionFixture.create();
-            changed.registerMember("sky_bank:spend", "manage", false);
+            changed.registerIsland("sky_bank:spend", "manage", true, false);
             assertThrows(IllegalStateException.class, () -> db.writeTransactionVoid(s -> changed.persist(tables, s)));
         }
     }
@@ -417,7 +418,7 @@ final class PermissionWorkflowTest {
     void packedPermissionsAgreeWithTransactionalChecksAcrossAllDimensions() {
         var temporary = UUID.randomUUID();
         var banned = UUID.randomUUID();
-        data.coops().put(temporary, new IslandData.Coop(Long.MAX_VALUE, false, "member"));
+        data.coops().put(temporary, new IslandData.Coop(Long.MAX_VALUE, false, "member", UUID.randomUUID(), 1L, false, false));
         data.bans().add(banned);
         data.world(NETHER_WORLD).members().put(actor, TriStateBitSet.EMPTY.with(flags.id("break"), DENY));
         data.world(NETHER_WORLD).setLocked(true);
@@ -437,7 +438,7 @@ final class PermissionWorkflowTest {
     @Test
     void changingOneTemplateRebindsMembersAndTemporaryGrantsTogether() {
         UUID temp = UUID.randomUUID();
-        data.coops().put(temp, new IslandData.Coop(Long.MAX_VALUE, false, "member"));
+        data.coops().put(temp, new IslandData.Coop(Long.MAX_VALUE, false, "member", UUID.randomUUID(), 1L, false, false));
         var original = new IslandAccessSnapshot(data, flags.requireLive());
         var next = data.copy();
         PermissionScope.of(flags, next, MAIN_WORLD, "member").withFlag(flags.requireFlag("build"), DENY).store(next);
@@ -465,10 +466,10 @@ final class PermissionWorkflowTest {
 
     @Test
     void cachedHotFlagsAndOwnerPrecedenceWork() {
-        assertNotNull(flags.flag("fluid"));
+        assertNotNull(flags.flag("water_flow"));
         assertNotNull(flags.flag("pistons"));
         assertNotNull(flags.flag("visitor_keep"));
-        assertTrue(flags.policy(MAIN_WORLD).rule(ActionTargetClassifier.Key.FLUID).allows(data.world(MAIN_WORLD).rules()));
+        assertTrue(flags.policy(MAIN_WORLD).rule(ActionTargetClassifier.Key.WATER_FLOW).allows(data.world(MAIN_WORLD).rules()));
         assertTrue(flags.policy(MAIN_WORLD).rule(ActionTargetClassifier.Key.VISITOR_KEEP).allows(data.world(MAIN_WORLD).rules()));
         assertTrue(flags.allowed(data, MAIN_WORLD, owner, "break"));
         data.bans().add(owner);
@@ -481,14 +482,14 @@ final class PermissionWorkflowTest {
         for (String locale : List.of("zh_cn", "en_us")) {
             var labels = YamlLoader.loadFile(resources.resolve("lang/" + locale + "/views.yml"));
             var opts = new YamlLoadOptions(ConfigInterpolator.of(k -> labels.string(k, null)), true);
-            for (String view : List.of("coop", "template-edit", "profile", "addhome", "homeedit")) {
+            for (String view : List.of("coop", "filter", "template-edit", "profile", "addhome", "homeedit")) {
                 var diag = new ConfigDiagnostics();
                 var parsed = YamlLoader.loadFile(view, resources.resolve("views/dialogs/" + view + ".yml"), opts, diag);
                 diag.throwIfErrors(locale + ":" + view);
                 var compiled = assertInstanceOf(DialogTemplate.class, ViewTemplates.parse(parsed));
                 if ("coop".equals(view)) assertTrue(compiled.sourceIds().contains("sky:coop_templates"));
             }
-            for (String panel : List.of("perms", "advanced", "permission-editor", "team", "hub")) {
+            for (String panel : List.of("perms", "advanced", "permission-editor", "team", "invite", "hub")) {
                 var diag = new ConfigDiagnostics();
                 var parsed = YamlLoader.loadFile(panel, resources.resolve("views/panels/" + panel + ".yml"), opts, diag);
                 diag.throwIfErrors(locale + ":" + panel);
@@ -502,5 +503,86 @@ final class PermissionWorkflowTest {
                 if ("perms".equals(panel)) assertTrue(compiled.sourceIds().contains("sky:presets"));
             }
         }
+    }
+
+    @Test void delegatedEditsRespectTheLadderAndRecheckDemotion() {
+        data.members().put(actor, new IslandData.Member("manager", TriStateBitSet.EMPTY));
+        PermissionCommands.validate(data, actor, 7, flags);
+        assertTrue(PermissionCommands.editable(data, actor, "member", null));
+        assertTrue(PermissionCommands.editable(data, actor, "rule", null));
+        assertFalse(PermissionCommands.editable(data, actor, "manager", null));
+        assertFalse(PermissionCommands.editable(data, actor, actor.toString(), actor));
+        assertFalse(PermissionCommands.editable(data, actor, owner.toString(), owner));
+        data.members().put(actor, new IslandData.Member("member", TriStateBitSet.EMPTY));
+        assertThrows(SkyProblem.class, () -> PermissionCommands.validate(data, actor, 7, flags));
+        assertFalse(PermissionCommands.editable(data, actor, "member", null));
+    }
+
+    @Test
+    void renewalPreservesTermsAndCannotBypassCapacityOrExpiry() {
+        var policy = new com.aether.sky.app.config.SkyConfig.CoopPolicy(false, false, true);
+        var limits = new com.aether.sky.app.config.SkyConfig.Limits(4, 16, 300, 2, "manager", true, policy);
+        UUID helper = UUID.randomUUID();
+        CoopGrants.policy(data, "team", "on");
+        assertThrows(SkyProblem.class, () -> CoopGrants.grant(new String[]{"x", "0"}, owner, helper, data, limits, 1, id -> false));
+        CoopGrants.grant(new String[]{"x", "30m", "true"}, owner, helper, data, limits, 1, id -> true);
+        var first = data.coops().get(helper);
+        assertTrue(first.revoke(true, true));
+        assertFalse(first.revoke(true, false));
+        assertThrows(SkyProblem.class, () -> CoopGrants.grant(new String[]{"x", "+30m"}, owner, helper, data, limits, 1, owner::equals));
+        CoopGrants.policy(data, "team", "off");
+        CoopGrants.grant(new String[]{"x", "+30m"}, owner, helper, data, limits, 1, id -> true);
+        assertEquals(first.revise(first.expires() + 1_800_000L, "coop"), data.coops().get(helper));
+        assertThrows(SkyProblem.class, () -> CoopGrants.grant(new String[]{"y"}, owner, UUID.randomUUID(), data, limits, 1, id -> true));
+        CoopGrants.grant(new String[]{"x", "0"}, owner, helper, data, limits, 1, id -> true);
+        assertEquals(Long.MAX_VALUE, data.coops().get(helper).expires());
+        assertThrows(SkyProblem.class, () -> CoopGrants.grant(new String[]{"x", "+30m"}, owner, helper, data, limits, 1, id -> true));
+        assertThrows(SkyProblem.class, () -> CoopGrants.expiry("3d", 0, 2));
+        assertThrows(SkyProblem.class, () -> CoopGrants.expiry("bad", 0, 2));
+    }
+
+    @Test
+    void visitorSpotIsSeparateFromMemberHomesAndResetClearsBoth() {
+        var spot = new com.aether.sky.api.IslandSpot(MAIN_WORLD, 0, 80, 0, 0, 0);
+        data.homes().put("main", spot);
+        assertTrue(data.addsMemberHome("cave"));
+        assertFalse(data.addsMemberHome("main"));
+        assertFalse(data.addsMemberHome(IslandData.VISIT_HOME));
+        data.homes().put(IslandData.VISIT_HOME, spot);
+        data.meta().put("primary", "other");
+        var outsider = UUID.randomUUID();
+        assertEquals(1, data.homeCount());
+        assertEquals("other", data.defaultHome(true));
+        assertTrue(flags.canUseHome(data, IslandData.VISIT_HOME, MAIN_WORLD, outsider, false, false));
+        assertFalse(flags.canUseHome(data, "other", MAIN_WORLD, outsider, false, false));
+        assertFalse(flags.canUseHome(data, IslandData.VISIT_HOME, MAIN_WORLD, actor, true, false));
+        data.resetHomes(spot);
+        assertEquals("main", data.defaultHome(false));
+        assertEquals(java.util.Map.of("main", spot), data.homes());
+    }
+
+    @Test
+    void richNamesKeepRawAndPlainRepresentationsWithoutInteractiveEvents() {
+        String name = IslandSettingsCommands.checkedName("<green>Forest</green>");
+        data.rename(name);
+        assertEquals("Forest", data.view().name());
+        assertEquals(name, data.view().rawName());
+        assertEquals(name, data.copy().name());
+        assertThrows(SkyProblem.class, () -> IslandSettingsCommands.checkedName("a\nb"));
+        assertThrows(SkyProblem.class, () -> IslandSettingsCommands.checkedName("<red>" + "x".repeat(33)));
+        assertThrows(SkyProblem.class, () -> IslandSettingsCommands.checkedName("<green></green>"));
+        data.rename(IslandSettingsCommands.checkedName("<click:run_command:'/op'>x"));
+        assertNull(data.view().displayName().clickEvent());
+    }
+
+    @Test
+    void commandRootsRejectDuplicatesAndMalformedAliases() {
+        assertThrows(IllegalArgumentException.class, () -> new com.aether.sky.app.config.SkyConfig.Commands(
+                "home", List.of("is"), "is", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new com.aether.sky.app.config.SkyConfig.Commands(
+                "my island", List.of(), "asky", List.of()));
+        assertEquals(1, IslandCommands.page(new String[]{"team"}, 1));
+        assertEquals(3, IslandCommands.page(new String[]{"addons", "3"}, 1));
+        assertThrows(SkyProblem.class, () -> IslandCommands.page(new String[]{"2", "3"}, 0));
     }
 }

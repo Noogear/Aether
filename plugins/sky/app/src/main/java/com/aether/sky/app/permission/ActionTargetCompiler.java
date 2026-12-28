@@ -11,7 +11,7 @@ import com.aether.sky.app.permission.ActionTargetClassifier.Match;
 import com.aether.sky.app.permission.ActionTargetClassifier.MaterialTables;
 import com.aether.sky.app.permission.ActionTargetClassifier.PrefixRule;
 import com.aether.sky.app.permission.IslandPermissions.Flag;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.policy.ProtectionRuleConfig.FlagPair;
 import com.aether.sky.app.policy.ProtectionRuleConfig;
 import org.bukkit.Bukkit;
@@ -43,7 +43,7 @@ final class ActionTargetCompiler {
         for (ActionSlot slot : ActionSlot.values()) {
             List<TargetRule> bound = new ArrayList<>();
             for (var rule : config.rulesFor(slot)) {
-                bound.add(new TargetRule(rule.targets(), bind(rule.permission(), bound.size())));
+                bound.add(new TargetRule(rule.targets(), bindRule(config.defaults().vanilla(), slot, rule.permission(), bound.size())));
             }
             rules.put(slot, bound);
         }
@@ -55,10 +55,22 @@ final class ActionTargetCompiler {
         return flag;
     }
 
+    private Match bindRule(ProtectionRuleConfig.VanillaDefaults defaults, ActionSlot slot, FlagPair pair, int order) {
+        if (!pair.primary().equalsIgnoreCase("none") && !pair.primary().equalsIgnoreCase("off")) return bind(pair, order);
+        if (pair.secondary() != null || pair.rule() != null) throw new IllegalArgumentException("Invalid exemption: " + pair);
+        return switch (slot) {
+            case BREAK -> bind(defaults.breakBlock(), order);
+            case PLACE -> bind(defaults.placeBlock(), order);
+            case INTERACT_BLOCK, PHYSICAL, PROJECTILE_HITS, PROJECTILE_TAGS, BUCKET_RULES, USE_ITEM, OPEN_CONTAINER ->
+                    new Match(require("interact", false), null, null, order, true);
+            default -> throw new IllegalArgumentException("Cannot exempt " + slot);
+        };
+    }
+
     private Match bind(FlagPair pair, int order) {
         return new Match(require(pair.primary(), false),
                 pair.secondary() == null ? null : require(pair.secondary(), false),
-                pair.rule() == null ? null : require(pair.rule(), true), order);
+                pair.rule() == null ? null : require(pair.rule(), true), order, false);
     }
 
     private Match[] fixed() {
@@ -66,7 +78,7 @@ final class ActionTargetCompiler {
         Match[] table = new Match[keys.length];
         for (Key key : keys) {
             var flag = Objects.requireNonNull(flags.get(key.name().toLowerCase(Locale.ROOT)));
-            table[key.ordinal()] = new Match(flag, null, null, Integer.MAX_VALUE);
+            table[key.ordinal()] = new Match(flag, null, null, Integer.MAX_VALUE, false);
         }
         return table;
     }
@@ -101,10 +113,16 @@ final class ActionTargetCompiler {
         CustomMatcher physicalCustom = compileMaterialSlot(ActionSlot.PHYSICAL, rules.get(ActionSlot.PHYSICAL), allMaterials, physicalTable, diag);
         CustomMatcher useItemCustom = compileMaterialSlot(ActionSlot.USE_ITEM, rules.get(ActionSlot.USE_ITEM), allMaterials, useItemTable, diag);
 
+        var hits = new ArrayList<>(rules.get(ActionSlot.PROJECTILE_HITS));
+        hits.addAll(rules.get(ActionSlot.PROJECTILE_TAGS));
+        var projectiles = new Match[matCount];
+        var buckets = new Match[matCount];
+        compileMaterialSlot(ActionSlot.PROJECTILE_HITS, hits, allMaterials, projectiles, diag);
+        compileMaterialSlot(ActionSlot.BUCKET_RULES, rules.get(ActionSlot.BUCKET_RULES), allMaterials, buckets, diag);
         EntityTables entityTables = compileEntities(defaults.get(ActionSlot.OPEN_CONTAINER), allMaterials, containerBlockTable, diag);
         return new ActionTargetClassifier(
                 defaults, customDefaults(defs.custom()), fixed(), candidates(),
-                new MaterialTables(breakTable, placeTable, interactTable, physicalTable, useItemTable, containerBlockTable),
+                new MaterialTables(breakTable, placeTable, interactTable, physicalTable, useItemTable, projectiles, buckets, containerBlockTable),
                 entityTables,
                 new CustomTables(breakCustom, placeCustom, interactCustom, physicalCustom, useItemCustom));
     }
@@ -142,12 +160,16 @@ final class ActionTargetCompiler {
         List<PrefixRule> prefixes = new ArrayList<>();
         for (TargetRule rule : rules) {
             for (String raw : rule.targets()) {
-                compileMaterialToken(slot, raw.strip(), all, slot.isBlockTarget(), rule, table, claimed, exact, prefixes, diag);
+                String token = raw.strip();
+                if (token.isEmpty()) throw new IllegalArgumentException("Empty target for " + slot);
+                compileMaterialToken(slot, token, all, slot.isBlockTarget(), rule, table, claimed, exact, prefixes, diag);
             }
         }
-        return exact.isEmpty() && prefixes.isEmpty()
-                ? CustomMatcher.EMPTY
-                : new CustomMatcher(Map.copyOf(exact), prefixes.toArray(PrefixRule[]::new));
+        if (exact.isEmpty() && prefixes.isEmpty()) return CustomMatcher.EMPTY;
+        if (slot == ActionSlot.BUCKET_RULES || slot == ActionSlot.PROJECTILE_HITS) {
+            report(diag, slot, "Only vanilla materials and tags are supported");
+        }
+        return new CustomMatcher(Map.copyOf(exact), prefixes.toArray(PrefixRule[]::new));
     }
 
     private static void compileMaterialToken(
@@ -155,7 +177,6 @@ final class ActionTargetCompiler {
             @Nullable Match[] table, boolean[] claimed,
             Map<String, Match> exact, List<PrefixRule> prefixes, @Nullable ConfigDiagnostics diag
     ) {
-        if (token.isEmpty()) return;
         String lower = token.toLowerCase(Locale.ROOT);
         if (blockOnly && (lower.startsWith("block:") || lower.startsWith("furniture:"))) {
             int colon = lower.indexOf(':');
@@ -224,7 +245,7 @@ final class ActionTargetCompiler {
         boolean matched = false;
         for (Material m : all) {
             if (!matchesSlotKind(m, blockOnly)) continue;
-            if (matchesGlob(m.name(), pattern)) {
+            if (ProtectionRuleConfig.matchesGlob(m.name(), pattern)) {
                 claimMaterial(m, rule, table, claimed);
                 matched = true;
             }
@@ -259,28 +280,6 @@ final class ActionTargetCompiler {
         if (claimed[ord]) return;
         claimed[ord] = true;
         table[ord] = rule.permission();
-    }
-
-    /** Matches arbitrary {@code *} wildcards in linear time without regex allocation. */
-    static boolean matchesGlob(String value, String pattern) {
-        int v = 0, p = 0, star = -1, match = 0;
-        int vLen = value.length(), pLen = pattern.length();
-        while (v < vLen) {
-            if (p < pLen && pattern.charAt(p) == value.charAt(v)) {
-                v++;
-                p++;
-            } else if (p < pLen && pattern.charAt(p) == '*') {
-                star = p++;
-                match = v;
-            } else if (star >= 0) {
-                p = star + 1;
-                v = ++match;
-            } else {
-                return false;
-            }
-        }
-        while (p < pLen && pattern.charAt(p) == '*') p++;
-        return p == pLen;
     }
 
     private EntityTables compileEntities(

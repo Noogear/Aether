@@ -13,19 +13,71 @@ database:
   # pool-size: 8
 
 economy:
+  # 仅控制建岛、重置、新增家和救援。银行、地标及扩展的交易独立结算。
+  enabled: true
+  # 账本未安装时，默认拒绝付费操作。关闭后缺少账本时免除核心费用。
+  fail-closed: true
   # 用于建岛/重置/扩容/地标/群系/金库的默认货币 ID
   currency: coins
 
 costs:
   # 单位：最小货币单位（若 coins scale=2，则 100 = 1.00）
+  # 建岛和重置分别叠加在蓝图价格上，使用蓝图的结算币种。
+  create-island-minor: 0
+  # 仅增加成员家数量时收取，覆盖、重命名、访客落点免费。
+  create-home-minor: 0
   reset-minor: 0
   rescue-minor: 0
 
 teleport:
   # 传送预热 tick（20 tick = 1 秒；0 为立即传送）
   warmup-ticks: 0
-  # 找不到落点时是否生成 3x3 临时玻璃平台
+  # 找不到落点时是否生成临时安全平台
   platform: true
+  search-radius-xz: 16
+  landing:
+    search-radius-y: 32
+    cancel-on-move: true
+    cancel-on-damage: true
+    normal: GLASS
+    nether: NETHERRACK
+    end: END_STONE
+  teleport-on-respawn-to-island: true
+  respect-bed-and-anchor-respawn: true
+  void-teleport-enabled: true
+  # 省略时采用各世界最低高度减 2。更改此高度需要重启。
+  # void-teleport-y: -66
+  void-rescue-mode: CURRENT_OR_OWN
+  void-rescue-members-only: false
+  void-rescue-damage: 0
+  prevent-teleport-when-falling: false
+  falling-threshold: 3
+  falling-blocked-commands: []
+  visitor-blocked-commands: []
+
+# Use an empty string to mute the respective sound or particle.
+effects:
+  create: {sound: "minecraft:ui.toast.challenge_complete", volume: 0.9, particle: HAPPY_VILLAGER}
+  reset: {sound: "minecraft:entity.player.levelup", volume: 0.8, pitch: 1.1, particle: PORTAL, count: 16, spread: 0.6}
+  warmup: {sound: "minecraft:block.note_block.pling", volume: 0.6, pitch: 1.2}
+  teleport: {sound: "minecraft:entity.enderman.teleport", particle: PORTAL, spread: 0.4}
+  cancel: {sound: "minecraft:entity.villager.no"}
+  rescue: {sound: "minecraft:entity.enderman.teleport", pitch: 1.2, particle: CLOUD, spread: 0.4, speed: 0.04}
+  deny: {sound: "minecraft:entity.villager.no", volume: 0.5, pitch: 1.1}
+  resize: {sound: "minecraft:entity.player.levelup", pitch: 1.3, particle: END_ROD, count: 10, speed: 0.02}
+  danger: {sound: "minecraft:entity.tnt.primed", volume: 0.6}
+
+feedback:
+  # 可用 NONE、CHAT、ACTION_BAR、TITLE
+  enter: TITLE
+  leave: NONE
+  fade-in-ms: 500
+  stay-ms: 3500
+  fade-out-ms: 1000
+  deny-notice-cooldown-ms: 900
+  default-border-color: blue
+  border-warning-distance: 2
+  border-warning-time: 5
 
 cooldowns:
   create-seconds: 15
@@ -37,6 +89,36 @@ limits:
   max-templates: 16
   invite-seconds: 300
   max-coop-days: 30
+  default-admin-role-name: manager
+  teleport-on-accept: true
+  coop:
+    revoke-on-owner-offline: false
+    revoke-on-all-members-offline: false
+    notify-on-expire: true
+
+worlds:
+  default-world-difficulty: NORMAL
+  default-world-game-rules: {}
+  # Only permits adjacent, disjoint cells. Stored world spacing and non-overlap are always enforced.
+  override-spacing-safety-check: false
+  lazy-paste-extra-dimensions: true
+  reserved-grid-slots: []
+  require-bypass-toggle: true
+  allow-off-island-interact: false
+  restrict-player-movement: true
+  world-default-settings: {}
+  spawn-region:
+    enabled: false
+    world: "*"
+    min-x: -32
+    min-z: -32
+    max-x: 31
+    max-z: 31
+
+# Set positive day counts independently to enable soft deletion and permanent expiry.
+retention:
+  auto-purge-inactive-days: 0
+  soft-delete-retention-days: 0
 
 storage:
   # 启动时始终建立所有活跃岛的授权索引。开启后按岛屿 ID 顺序同步预载前 hot-cache-size 座岛的完整数据。
@@ -47,6 +129,8 @@ storage:
   snapshots: 5
   # 自动保留的最近全库备份文件数
   backup-retain: 10
+  # 0 关闭。手动和定时备份共用上述保留份数，恢复目标与安全副本会锁定。
+  auto-backup-interval-minutes: 0
   # 审计日志保留天数
   audit-retention-days: 90
   # 每次回收任务清理的槽位上限
@@ -58,7 +142,10 @@ protection:
 
 features:
   team-chat: true
+  include-coop-in-team-chat: false
   time-weather: true
+  time-lock-day-ticks: 6000
+  time-lock-night-ticks: 18000
   welcome: true
   entity-snapshots: true
 
@@ -70,4 +157,16 @@ integrations:
   bluemap-opacity: 0.16
   bluemap-hide-private: false
   bluemap-show-warps: true
+  map-markers:
+    marker-set-label: ""
+    label-template: "{island} ({owner})"
+    untitled-template: "{owner}"
+    extrude: false
   quests: true
+
+# Command labels take effect on restart.
+commands:
+  player: is
+  player-aliases: [island, skyblock]
+  admin: asky
+  admin-aliases: [aethersky, as]

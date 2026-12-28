@@ -1,0 +1,24 @@
+id: add-ban
+mode: dialog
+title: '${ban-add}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+inputs:
+  name:
+    type: text
+    display:
+      label: '${ban-name}'
+      initial: ''
+      max-length: 16
+buttons:
+  action_0:
+    display:
+      label: '${ban-confirm}'
+    actions:
+      - 'open: submit_ban name={input.name}'
+exit-action:
+  display:
+    label: '${addhome-cancel}'
+  actions: ['back']

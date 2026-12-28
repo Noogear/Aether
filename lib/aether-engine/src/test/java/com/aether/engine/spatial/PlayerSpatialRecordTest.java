@@ -48,4 +48,34 @@ final class PlayerSpatialRecordTest {
         record.disconnected = true;
         assertTrue(Double.isNaN(record.distanceSquared2D(13.0, 24.0, null)));
     }
+
+    @Test
+    void reusablePoseFollowsItsCurrentReaderAndWorld() {
+        var a = UUID.randomUUID();
+        var b = UUID.randomUUID();
+        var world = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        var first = new PlayerSpatialRecord(a, null, null, world);
+        var second = new PlayerSpatialRecord(b, null, null, world);
+        var pose = new PlayerPose();
+        first.updatePose(world, 1, 2, 3, 0, 0, true);
+        assertTrue(first.readPose(pose));
+        assertEquals(a, pose.playerId());
+        second.updatePose(world, 2, 3, 4, 0, 0, true);
+        assertTrue(second.readPose(pose));
+        assertEquals(b, pose.playerId());
+        second.updatePose(other, 3, 4, 5, 0, 0, true);
+        assertTrue(second.readPose(pose));
+        assertEquals(other, pose.worldId());
+        assertEquals(3, pose.x());
+    }
+
+    @Test
+    void descentHistoryIsLocalToTheWorld() {
+        UUID world = UUID.randomUUID();
+        var record = new PlayerSpatialRecord(UUID.randomUUID(), null, null, world);
+        assertTrue(Double.isNaN(record.updatePose(world, 1, -80, 3, 0, 0, false)));
+        assertEquals(-80, record.updatePose(UUID.fromString(world.toString()), 2, -82, 4, 0, 0, false));
+        assertTrue(Double.isNaN(record.updatePose(UUID.randomUUID(), 0, -70, 0, 0, 0, false)));
+    }
 }

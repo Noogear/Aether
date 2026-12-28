@@ -41,17 +41,17 @@ buttons:
     display:
       label: '${biome-btn-island}'
     actions:
-      - 'player: is biome {arg.biome} island'
+      - 'player: {arg.root} biome {arg.biome} island'
   chunk:
     display:
       label: '${biome-btn-chunk}'
     actions:
-      - 'player: is biome {arg.biome} chunk'
+      - 'player: {arg.root} biome {arg.biome} chunk'
   custom:
     display:
       label: '${biome-btn-custom}'
     actions:
-      - 'player: is biome {arg.biome} area {input.minx} {input.minz} {input.maxx} {input.maxz}'
+      - 'player: {arg.root} biome {arg.biome} area {input.minx} {input.minz} {input.maxx} {input.maxz}'
 exit-action:
   display:
     label: '${biome-cancel}'

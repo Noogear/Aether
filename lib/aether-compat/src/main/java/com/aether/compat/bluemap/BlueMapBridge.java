@@ -1,14 +1,15 @@
 package com.aether.compat.bluemap;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.gameplay.map.MapColor;
 import com.aether.gameplay.map.MapMarkerSetSpec;
 import com.aether.gameplay.map.MapMarkerSpec;
 import com.aether.gameplay.map.WebMapService;
 import com.flowpowered.math.vector.Vector2d;
+import com.google.common.html.HtmlEscapers;
 import de.bluecolored.bluemap.api.BlueMapAPI;
 import de.bluecolored.bluemap.api.BlueMapMap;
-import de.bluecolored.bluemap.api.BlueMapWorld;
 import de.bluecolored.bluemap.api.markers.ExtrudeMarker;
 import de.bluecolored.bluemap.api.markers.Marker;
 import de.bluecolored.bluemap.api.markers.MarkerSet;
@@ -18,12 +19,12 @@ import de.bluecolored.bluemap.api.math.Color;
 import de.bluecolored.bluemap.api.math.Shape;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /**
  * Package-private BlueMap bridge replaying desired-state marker snapshots asynchronously
@@ -32,113 +33,137 @@ import java.util.function.Supplier;
 @ThreadSafe
 final class BlueMapBridge implements WebMapService.Backend {
 
-    private final Supplier<Collection<WebMapService.SetSnapshot>> snapshotSupplier;
-    private final AtomicReference<@Nullable BlueMapAPI> activeApi = new AtomicReference<>();
-    private final Consumer<BlueMapAPI> enableListener;
-    private final Consumer<BlueMapAPI> disableListener;
+    private record Generation(BlueMapAPI api) {}
+
+    private record Attached(String id, MarkerSet set, List<BlueMapMap> maps) {
+        void detach() {
+            for (var map : maps) map.getMarkerSets().remove(id, set);
+        }
+    }
+
+    private final WebMapService service;
+    private final Executor executor;
+    private final Consumer<BlueMapAPI> enableListener = this::handleEnable;
+    private final Consumer<BlueMapAPI> disableListener = this::handleDisable;
+    private final Map<UUID, Map<String, Attached>> layers = new HashMap<>();
+    private volatile @Nullable Generation requested;
+    private volatile @Nullable Generation ready;
     private volatile boolean closed;
 
-    private BlueMapBridge(Supplier<Collection<WebMapService.SetSnapshot>> snapshotSupplier) {
-        this.snapshotSupplier = snapshotSupplier;
-        this.enableListener = this::handleEnable;
-        this.disableListener = this::handleDisable;
-        BlueMapAPI.onEnable(enableListener);
-        BlueMapAPI.onDisable(disableListener);
-        BlueMapAPI.getInstance().ifPresent(this::handleEnable);
+    BlueMapBridge(WebMapService service, Executor executor) {
+        this.service = service;
+        this.executor = executor;
     }
 
-    static WebMapService.Backend create(Supplier<Collection<WebMapService.SetSnapshot>> snapshotSupplier) {
-        return new BlueMapBridge(snapshotSupplier);
-    }
-
-    @Override
-    public boolean isAvailable() {
-        return !closed && activeApi.get() != null;
-    }
-
-    @Override
-    public void syncMarkerSet(UUID worldId, MapMarkerSetSpec spec, Map<String, MapMarkerSpec> markers) {
-        BlueMapAPI api = activeApi.get();
-        if (closed || api == null) return;
-        api.getWorld(worldId).ifPresent(bmWorld -> applySetToWorld(bmWorld, spec, markers));
-    }
-
-    @Override
-    public void removeMarkerSet(UUID worldId, String setId) {
-        BlueMapAPI api = activeApi.get();
-        if (api == null) return;
-        api.getWorld(worldId).ifPresent(bmWorld -> {
-            for (BlueMapMap map : bmWorld.getMaps()) {
-                map.getMarkerSets().remove(setId);
+    static Registration install(WebMapService service, Executor executor) {
+        var bridge = new BlueMapBridge(service, executor);
+        var handle = service.installBackend(bridge, false);
+        try {
+            if (!bridge.closed) {
+                BlueMapAPI.onDisable(bridge.disableListener);
+                // onEnable immediately invokes the callback if a provider is already running.
+                BlueMapAPI.onEnable(bridge.enableListener);
+                if (bridge.closed) bridge.unregister();
             }
-        });
+            return handle;
+        } catch (RuntimeException | Error failure) {
+            handle.close();
+            throw failure;
+        }
+    }
+
+    @Override public boolean isAvailable() {
+        return !closed && ready != null && ready == requested;
     }
 
     @Override
-    public void putMarker(UUID worldId, MapMarkerSetSpec setSpec, MapMarkerSpec marker) {
-        BlueMapAPI api = activeApi.get();
-        if (closed || api == null) return;
-        Marker built = toBlueMapMarker(marker);
-        api.getWorld(worldId).ifPresent(bmWorld -> {
-            for (BlueMapMap map : bmWorld.getMaps()) {
-                MarkerSet set = map.getMarkerSets().computeIfAbsent(setSpec.id(), ignored -> toMarkerSet(setSpec));
-                set.put(marker.id(), built);
-            }
-        });
+    public synchronized void syncMarkerSet(UUID world, MapMarkerSetSpec spec, Map<String, MapMarkerSpec> markers) {
+        var provider = ready;
+        if (provider == null || !isAvailable()) return;
+        attach(provider, world, spec, markers);
     }
 
-    @Override
-    public void removeMarker(UUID worldId, String setId, String markerId) {
-        BlueMapAPI api = activeApi.get();
-        if (closed || api == null) return;
-        api.getWorld(worldId).ifPresent(bmWorld -> {
-            for (BlueMapMap map : bmWorld.getMaps()) {
-                MarkerSet set = map.getMarkerSets().get(setId);
-                if (set != null) set.remove(markerId);
-            }
-        });
+    @Override public synchronized void removeMarkerSet(UUID world, String id) {
+        var sets = layers.get(world);
+        if (sets == null) return;
+        var previous = sets.remove(id);
+        if (previous != null) previous.detach();
+        if (sets.isEmpty()) layers.remove(world);
     }
 
-    @Override
-    public void close() {
+    @Override public synchronized void putMarker(UUID world, MapMarkerSetSpec spec, MapMarkerSpec marker) {
+        var provider = ready;
+        if (provider == null || !isAvailable()) return;
+        var layer = layers.getOrDefault(world, Map.of()).get(spec.id());
+        if (layer == null) layer = attach(provider, world, spec, Map.of());
+        if (layer != null) layer.set.put(marker.id(), toBlueMapMarker(marker));
+    }
+
+    @Override public synchronized void removeMarker(UUID world, String setId, String markerId) {
+        var layer = layers.getOrDefault(world, Map.of()).get(setId);
+        if (layer != null) layer.set.remove(markerId);
+    }
+
+    @Override public void close() {
         if (closed) return;
         closed = true;
+        requested = null;
+        unregister();
+        detach();
+    }
+
+    private void unregister() {
         BlueMapAPI.unregisterListener(enableListener);
         BlueMapAPI.unregisterListener(disableListener);
-        BlueMapAPI api = activeApi.getAndSet(null);
-        if (api != null) {
-            for (WebMapService.SetSnapshot snap : snapshotSupplier.get()) {
-                api.getWorld(snap.worldId()).ifPresent(bmWorld -> {
-                    for (BlueMapMap map : bmWorld.getMaps()) {
-                        map.getMarkerSets().remove(snap.spec().id());
-                    }
-                });
-            }
-        }
     }
 
-    private void handleEnable(BlueMapAPI api) {
+    void handleEnable(BlueMapAPI api) {
         if (closed) return;
-        activeApi.set(api);
-        for (WebMapService.SetSnapshot snap : snapshotSupplier.get()) {
-            api.getWorld(snap.worldId()).ifPresent(bmWorld -> applySetToWorld(bmWorld, snap.spec(), snap.markers()));
-        }
+        var next = new Generation(api);
+        requested = next;
+        executor.execute(() -> replay(next));
     }
 
-    private void handleDisable(BlueMapAPI api) {
-        activeApi.compareAndSet(api, null);
+    void handleDisable(BlueMapAPI api) {
+        var current = requested;
+        if (current == null || current.api != api) return;
+        requested = null;
+        detach();
     }
 
-    private static void applySetToWorld(
-            BlueMapWorld bmWorld, MapMarkerSetSpec spec, Map<String, MapMarkerSpec> markers
-    ) {
-        for (BlueMapMap map : bmWorld.getMaps()) {
-            MarkerSet set = toMarkerSet(spec);
-            for (MapMarkerSpec m : markers.values()) {
-                set.put(m.id(), toBlueMapMarker(m));
-            }
-            map.getMarkerSets().put(spec.id(), set);
+    // A mutation before this snapshot is already included. Later mutations serialize behind replay.
+    private synchronized void replay(Generation next) {
+        if (closed || requested != next) return;
+        detach();
+        for (var snap : service.snapshotAll()) {
+            if (closed || requested != next) return;
+            attach(next, snap.worldId(), snap.spec(), snap.markers());
         }
+        if (!closed && requested == next) ready = next;
+    }
+
+    private synchronized void detach() {
+        ready = null;
+        for (var sets : layers.values()) {
+            for (var layer : sets.values()) layer.detach();
+        }
+        layers.clear();
+    }
+
+    private @Nullable Attached attach(Generation generation, UUID worldId, MapMarkerSetSpec spec,
+                                      Map<String, MapMarkerSpec> markers) {
+        var world = generation.api.getWorld(worldId).orElse(null);
+        if (world == null || world.getMaps().isEmpty()) return null;
+        var set = toMarkerSet(spec);
+        for (MapMarkerSpec marker : markers.values()) {
+            if (closed || generation != requested) return null;
+            set.put(marker.id(), toBlueMapMarker(marker));
+        }
+        var layer = new Attached(spec.id(), set, List.copyOf(world.getMaps()));
+        removeMarkerSet(worldId, spec.id());
+        layers.computeIfAbsent(worldId, ignored -> new HashMap<>()).put(spec.id(), layer);
+        for (var map : layer.maps) map.getMarkerSets().put(layer.id, layer.set);
+        return layer;
     }
 
     private static MarkerSet toMarkerSet(MapMarkerSetSpec spec) {
@@ -162,7 +187,7 @@ final class BlueMapBridge implements WebMapService.Backend {
         POIMarker.Builder builder = POIMarker.builder()
                 .label(poi.label())
                 .position(poi.x(), poi.y(), poi.z());
-        if (poi.detail() != null) builder.detail(poi.detail());
+        if (poi.detail() != null) builder.detail(HtmlEscapers.htmlEscaper().escape(poi.detail()));
         if (poi.iconAddress() != null) builder.icon(poi.iconAddress(), 0, 0);
         return builder.build();
     }
@@ -176,7 +201,7 @@ final class BlueMapBridge implements WebMapService.Backend {
                 .fillColor(toColor(spec.style().fillColor()))
                 .lineWidth(spec.style().lineWidth())
                 .depthTestEnabled(spec.style().depthTest());
-        if (spec.detail() != null) builder.detail(spec.detail());
+        if (spec.detail() != null) builder.detail(HtmlEscapers.htmlEscaper().escape(spec.detail()));
         return builder.build();
     }
 
@@ -189,7 +214,7 @@ final class BlueMapBridge implements WebMapService.Backend {
                 .fillColor(toColor(spec.style().fillColor()))
                 .lineWidth(spec.style().lineWidth())
                 .depthTestEnabled(spec.style().depthTest());
-        if (spec.detail() != null) builder.detail(spec.detail());
+        if (spec.detail() != null) builder.detail(HtmlEscapers.htmlEscaper().escape(spec.detail()));
         return builder.build();
     }
 

@@ -63,14 +63,14 @@ buttons:
         display:
           label: '${ornament-btn-move}'
         actions:
-          - 'player: is decor move {arg.id} {arg.version}'
+          - 'player: {arg.root} decor move {arg.id} {arg.version}'
   remove:
     buttons:
       - condition: '{arg.existing}'
         display:
           label: '${ornament-btn-remove}'
         actions:
-          - 'player: is decor delete {arg.id} {arg.version}'
+          - 'player: {arg.root} decor delete {arg.id} {arg.version}'
 exit-action:
   display:
     label: '${ornament-cancel}'

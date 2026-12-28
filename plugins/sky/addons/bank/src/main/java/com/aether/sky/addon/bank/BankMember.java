@@ -9,7 +9,7 @@ import java.util.UUID;
 
 /** Pure in-memory per-member daily budget, contribution, and expense-refund state machine. */
 final class BankMember {
-    record Reservation(long dayEpoch, long amount) {
+    record Reservation(long dayEpoch, long amount, boolean withdrawal) {
         Reservation {
             if (amount <= 0L) throw new IllegalArgumentException("Reservation amount must be positive: " + amount);
         }
@@ -17,19 +17,22 @@ final class BankMember {
 
     interface StateListener {
         void onReservation(boolean hasReservation);
-        void onDirty(long day, long spent, long net, String refunds, boolean hasReservation);
+        void onDirty(long day, long spent, long withdrawn, long net, String refunds, boolean hasReservation);
     }
 
     private final StateListener listener;
     private long day;
     private long spent;
     private long reserved;
+    private long withdrawn;
+    private long pendingCash;
     private volatile long net;
     private final Set<String> refunds = new HashSet<>();
 
-    BankMember(long day, long spent, long net, @Nullable String refundsCsv, StateListener listener) {
+    BankMember(long day, long spent, long withdrawn, long net, @Nullable String refundsCsv, StateListener listener) {
         this.day = day;
         this.spent = spent;
+        this.withdrawn = withdrawn;
         this.net = net;
         this.listener = listener;
         parseRefunds(refundsCsv);
@@ -49,7 +52,7 @@ final class BankMember {
 
     long contribution() { return net; }
     synchronized long currentDay() { return day; }
-    synchronized long currentSpent() { return spent; }
+    synchronized long currentSpent() { return MoneyMath128.saturatingAdd(spent, withdrawn); }
 
     synchronized long remainingDaily(long limit, long period) {
         if (limit <= 0L) return 0L;
@@ -59,23 +62,33 @@ final class BankMember {
         return left <= reserved ? 0L : left - reserved;
     }
 
-    synchronized @Nullable Reservation reserve(long amount, long limit, long period) {
+    synchronized @Nullable Reservation reserve(long amount, long limit, long period, boolean withdrawal) {
         if (amount <= 0L) throw new IllegalArgumentException("Reservation amount must be positive: " + amount);
         rollover(period);
-        if (amount > remainingDaily(limit, period)) return null;
-        reserved += amount;
+        if (period < day) return null;
+        if (withdrawal) {
+            if (limit < withdrawn || limit - withdrawn - pendingCash < amount) return null;
+            pendingCash += amount;
+        } else {
+            if (amount > remainingDaily(limit, period)) return null;
+            reserved += amount;
+        }
         listener.onReservation(true);
-        return new Reservation(period, amount);
+        return new Reservation(period, amount, withdrawal);
     }
 
     synchronized void release(Reservation reservation) {
         if (reservation.dayEpoch != day) return;
-        if (reserved < reservation.amount) {
-            throw new IllegalStateException("Reservation underflow on release: reserved=" + reserved
-                    + ", amount=" + reservation.amount);
+        unreserve(reservation);
+        listener.onReservation(reserved > 0L || pendingCash > 0L);
+    }
+
+    private void unreserve(Reservation reservation) {
+        if ((reservation.withdrawal ? pendingCash : reserved) < reservation.amount) {
+            throw new IllegalStateException("Reservation underflow");
         }
-        reserved -= reservation.amount;
-        listener.onReservation(reserved > 0L);
+        if (reservation.withdrawal) pendingCash -= reservation.amount;
+        else reserved -= reservation.amount;
     }
 
     synchronized void refund(UUID charge, long amount) {
@@ -88,7 +101,10 @@ final class BankMember {
     synchronized void charge(UUID tx, Reservation reservation, boolean recovering, boolean expense) {
         if (recovering) {
             rollover(reservation.dayEpoch);
-            if (day == reservation.dayEpoch) reserved = Math.addExact(reserved, reservation.amount);
+            if (day == reservation.dayEpoch) {
+                if (reservation.withdrawal) pendingCash = Math.addExact(pendingCash, reservation.amount);
+                else reserved = Math.addExact(reserved, reservation.amount);
+            }
         }
         if (expense && day == reservation.dayEpoch) refunds.add(tx + "=" + reservation.amount);
         commitWithdrawal(reservation, reservation.amount, expense ? 0L : -reservation.amount);
@@ -104,12 +120,9 @@ final class BankMember {
         if (cost < 0L) throw new IllegalArgumentException("Negative withdrawal cost: " + cost);
         rollover(reservation.dayEpoch);
         if (reservation.dayEpoch == day) {
-            if (reserved < reservation.amount) {
-                throw new IllegalStateException("Reservation underflow on commit: reserved=" + reserved
-                        + ", amount=" + reservation.amount);
-            }
-            reserved -= reservation.amount;
-            spent = Math.addExact(spent, cost);
+            unreserve(reservation);
+            if (reservation.withdrawal) withdrawn = Math.addExact(withdrawn, cost);
+            else spent = Math.addExact(spent, cost);
         }
         if (netDelta != 0L) net = MoneyMath128.saturatingAdd(net, netDelta);
         emitDirty();
@@ -123,14 +136,13 @@ final class BankMember {
     }
 
     private void emitDirty() {
-        listener.onDirty(day, spent, net, String.join(",", refunds), reserved > 0L);
+        listener.onDirty(day, spent, withdrawn, net, String.join(",", refunds), pendingCash > 0L || reserved > 0L);
     }
 
     private void rollover(long period) {
         if (period <= day) return;
         refunds.clear();
         day = period;
-        spent = 0L;
-        reserved = 0L;
+        spent = reserved = withdrawn = pendingCash = 0L;
     }
 }

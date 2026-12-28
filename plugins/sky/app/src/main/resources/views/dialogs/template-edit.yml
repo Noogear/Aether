@@ -37,7 +37,7 @@ buttons:
     display:
       label: '${advanced-template-permissions}'
     actions:
-      - 'player: is expert {arg.template}'
+      - 'player: {arg.root} expert {arg.template}'
   action_3:
     buttons:
       - condition: '{arg.is_custom}'

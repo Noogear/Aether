@@ -40,6 +40,8 @@ class MessageBundleTest {
             assertTrue(MessageBundle.hasTranslation(Component.text("nested").append(key)));
             assertFalse(MessageBundle.hasTranslation(Component.text("plain")));
             assertSame(bundle.render("ready"), bundle.render("ready"));
+            assertSame(bundle.render("ready"), bundle.render("ready", new Object[0]));
+            assertEquals("unknown", plain(bundle.render("unknown", "unused")));
             assertTrue(global.sources().iterator().hasNext());
             assertEquals("[A] Ready", plain(bundle.render("ready")));
             assertEquals("[A] 就绪", bundle.text(null, "ready"));

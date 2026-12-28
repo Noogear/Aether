@@ -24,7 +24,7 @@ icons:
       name: '${advanced-assign-template}'
     actions:
       all:
-        - 'player: is assign'
+        - 'player: {arg.root} assign'
   'R':
     display:
       material: BOOK
@@ -32,7 +32,7 @@ icons:
       lore: ['${perms-world-context-lore}']
     actions:
       all:
-        - 'player: is expert'
+        - 'player: {arg.root} expert'
   'V':
     display:
       material: SPYGLASS
@@ -40,7 +40,7 @@ icons:
       lore: ['${perms-world-context-lore}']
     actions:
       all:
-        - 'player: is expert visitor'
+        - 'player: {arg.root} expert visitor'
   'E':
     display:
       material: GRASS_BLOCK
@@ -48,7 +48,7 @@ icons:
       lore: ['${perms-world-context-lore}']
     actions:
       all:
-        - 'player: is expert rule'
+        - 'player: {arg.root} expert rule'
   'M':
     display:
       material: PLAYER_HEAD
@@ -56,14 +56,14 @@ icons:
       lore: ['${perms-world-context-lore}']
     actions:
       all:
-        - 'player: is members team'
+        - 'player: {arg.root} members team'
   'N':
     display:
       material: WRITABLE_BOOK
       name: '${advanced-add-template}'
     actions:
       all:
-        - 'player: is newtemplate'
+        - 'player: {arg.root} newtemplate'
   'B':
     display:
       material: OAK_DOOR

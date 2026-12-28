@@ -20,12 +20,20 @@ final class IslandExpansion {
     CompletableFuture<Island> resize(UUID islandId, int newSizeChunks, @Nullable UUID actor) {
         return sky.repo.withIslandLock(islandId, () -> sky.repo.load(islandId).thenCompose(old -> {
             if (newSizeChunks == old.area().sizeChunks()) return CompletableFuture.completedFuture(old.view());
-            return sky.repo.save(old, expanded(old, newSizeChunks), actor, SkyEvents.Changed.Kind.RESIZE).thenApply(IslandData::view);
+            return expandSystem(old, actor, newSizeChunks, s -> {}, () -> {});
         }));
+    }
+
+    CompletableFuture<Island> expandSystem(IslandData old, @Nullable UUID actor, int size,
+                                            SqlSession.SqlVoidWork tier, Runnable committed) {
+        IslandData next = expanded(old, size);
+        return sky.chunks.requireFree(next.area()).thenCompose(v -> sky.repo.save(old, next, actor,
+                SkyEvents.Changed.Kind.RESIZE, tier, committed)).thenApply(IslandData::view);
     }
 
     private IslandData expanded(IslandData old, int size) {
         int checked = sky.repo.store.grid.checkedSize(size);
+        if (checked > old.area().maxSizeChunks()) throw new SkyProblem("errors.bounds");
         if (checked <= old.area().sizeChunks()) throw new SkyProblem("errors.shrink");
         IslandData next = old.copy();
         next.resize(old.area().resize(checked));
@@ -35,11 +43,11 @@ final class IslandExpansion {
     CompletableFuture<Island> expand(IslandData old, UUID actor, int size, long price,
                                       SqlSession.SqlVoidWork tier, Runnable committed) {
         IslandData next = expanded(old, size);
-        return sky.payments.purchase(actor, old.view(), price, null, "upgrade/size", delivered ->
+        return sky.chunks.requireFree(next.area()).thenCompose(v -> sky.payments.purchase(actor, old.view(), price, null, "upgrade/size", delivered ->
                 sky.repo.save(old, next, actor, SkyEvents.Changed.Kind.RESIZE, session -> {
                     tier.execute(session);
                     delivered.execute(session);
-                }, committed)).thenApply(IslandData::view);
+                }, committed))).thenApply(IslandData::view);
     }
 
     void previewExpansion(Player viewer, Island island, int nextSizeChunks) {

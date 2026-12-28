@@ -11,6 +11,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.AreaEffectCloudApplyEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.entity.PotionSplashEvent;
@@ -45,7 +46,7 @@ final class CombatListener implements Listener {
             }
             return;
         }
-        if (!damageAllowed(blast, actor, target, entry, dim)) e.setCancelled(true);
+        if (!damageAllowed(e.getCause(), actor, target, entry, dim)) e.setCancelled(true);
     }
 
     private static boolean isBlast(EntityDamageEvent.DamageCause cause) {
@@ -59,9 +60,11 @@ final class CombatListener implements Listener {
         return actor == null || actor.equals(target) ? null : actor;
     }
 
-    private boolean damageAllowed(boolean blast, @Nullable Player actor, Entity target, Entry entry, WorldEntry dim) {
+    private boolean damageAllowed(EntityDamageEvent.DamageCause cause, @Nullable Player actor, Entity target, Entry entry, WorldEntry dim) {
         var policy = entry.access().policy(dim.index());
-        if (blast && !policy.rule(Key.EXPLOSION_DAMAGE).allows(entry.access(), dim.index())) return false;
+        if (target instanceof Player && cause == EntityDamageEvent.DamageCause.FALL
+                && !policy.rule(Key.FALL_DAMAGE).allows(entry.access(), dim.index())) return false;
+        if (isBlast(cause) && !policy.rule(Key.EXPLOSION_DAMAGE).allows(entry.access(), dim.index())) return false;
         if (target instanceof Player p && protectedVisitor(p, entry, dim, policy, Key.VISITOR_SAFE)) return false;
         return actor == null || attack(actor, target, entry, dim, policy);
     }
@@ -69,7 +72,7 @@ final class CombatListener implements Listener {
     private boolean attack(Player actor, Entity target, Entry entry, WorldEntry dim, IslandPolicy policy) {
         if (target instanceof Player) return gate.pvp(actor, entry, dim, policy);
         var rights = entry.access().permissions(actor.getUniqueId());
-        if (rights != null && rights.unrestricted(dim.index(), com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot.DAMAGE_ENTITY)) return true;
+        if (policy.classifier().unrestricted(rights, dim.index(), com.aether.sky.api.ProtectionRuleRegistry.ActionSlot.DAMAGE_ENTITY)) return true;
         return gate.check(actor, dim, entry, rights, policy.classifier().classifyDamageEntity(target), true);
     }
 
@@ -82,7 +85,7 @@ final class CombatListener implements Listener {
             gate.deny(actor, entry, null);
             return true;
         }
-        return !attack(actor, target, entry, dim, entry.access().policy(dim.index()));
+        return !damageAllowed(EntityDamageEvent.DamageCause.MAGIC, actor, target, entry, dim);
     }
 
     private static boolean protectedVisitor(Player p, Entry entry, WorldEntry dim, IslandPolicy policy, Key rule) {
@@ -127,5 +130,16 @@ final class CombatListener implements Listener {
             if (effect.getType().getEffectCategory() == PotionEffectType.Category.HARMFUL) return true;
         }
         return false;
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onHunger(FoodLevelChangeEvent e) {
+        if (!(e.getEntity() instanceof Player player) || e.getFoodLevel() >= player.getFoodLevel()) return;
+        var dim = gate.worlds.find(player.getWorld());
+        if (dim == null) return;
+        var entry = gate.active(NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()));
+        if (entry != null && !entry.access().policy(dim.index()).rule(Key.HUNGER_LOSS).allows(entry.access(), dim.index())) {
+            e.setCancelled(true);
+        }
     }
 }

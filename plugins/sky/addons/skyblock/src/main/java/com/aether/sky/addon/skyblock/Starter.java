@@ -1,18 +1,22 @@
 package com.aether.sky.addon.skyblock;
 
+import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.world.ChunkTemplate;
-import com.aether.engine.world.ChunkTemplateImporters;
 import com.aether.engine.world.ChunkTemplateImporters.SlotItem;
+import com.aether.engine.world.ChunkTemplateImporters;
 import org.bukkit.World;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 final class Starter {
     static final List<SlotItem> DEFAULT_CHEST = List.of(
@@ -30,19 +34,43 @@ final class Starter {
         this.chestItems = List.copyOf(chestItems);
     }
 
-    private final Map<World.Environment, ChunkTemplate> cache = new ConcurrentHashMap<>();
+    // A cleared generation cannot be repopulated by a late disk read.
+    static final class Slot {
+        private volatile @Nullable ChunkTemplate value;
 
-    @Nullable ChunkTemplate getCached(World.Environment env) { return cache.get(env); }
+        CompletableFuture<ChunkTemplate> read(KeyedCoalescer.Loads<Slot, ChunkTemplate> loads, Supplier<ChunkTemplate> load) {
+            var hit = value;
+            if (hit != null) return CompletableFuture.completedFuture(hit);
+            return loads.async(this, () -> {
+                var cached = value;
+                if (cached != null) return cached;
+                var fresh = load.get();
+                value = fresh;
+                return fresh;
+            });
+        }
+    }
 
-    ChunkTemplate load(Path path, World.Environment env) {
-        ChunkTemplate cached = cache.get(env);
-        if (cached != null) return cached;
-        return cache.computeIfAbsent(env, key -> loadOrCreate(path, key, chestItems));
+    private final Map<World.Environment, Slot> cache = new ConcurrentHashMap<>();
+
+    int clearCache() {
+        int retained = cache.size();
+        cache.clear();
+        return retained;
+    }
+
+    Slot slot(World.Environment env) { return cache.computeIfAbsent(env, ignored -> new Slot()); }
+
+    CompletableFuture<ChunkTemplate> load(Path folder, World.Environment env, KeyedCoalescer.Loads<Slot, ChunkTemplate> loads) {
+        return slot(env).read(loads, () -> {
+            var file = folder.resolve("classic_" + env.name().toLowerCase(java.util.Locale.ROOT) + ".aeth");
+            return loadOrCreate(file, env, chestItems);
+        });
     }
 
     private static ChunkTemplate loadOrCreate(Path path, World.Environment env, List<SlotItem> chestItems) {
         try {
-            if (!Files.isRegularFile(path)) {
+            if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectories(path.getParent());
                 ChunkTemplate built = build(env, chestItems);
                 built.saveToFile(path);

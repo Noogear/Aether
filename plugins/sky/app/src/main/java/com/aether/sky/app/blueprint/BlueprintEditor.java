@@ -8,49 +8,42 @@ import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
-import com.aether.engine.world.ChunkRegionScanner;
-import com.aether.engine.world.ChunkTemplate;
 import com.aether.engine.world.ChunkTemplateImporters;
 import com.aether.sky.api.GameModeProfile.Blueprint;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
+import com.aether.sky.app.blueprint.SchematicCommand.Action;
 import com.aether.sky.app.i18n.SkyFeedback;
-import org.bukkit.Bukkit;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
-import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 
 /** Handles blueprint selection and capture by administrators. */
 public final class BlueprintEditor {
-    private record Selection(UUID worldId, RegionBox box) {}
-
-    private static final class BlueprintSessionState {
-        final SceneOverlayKit.Slot overlay = new SceneOverlayKit.Slot();
-        volatile @Nullable Location start;
-        volatile @Nullable Selection box;
-    }
-
     private final AetherPlugin plugin;
+    private final BlueprintPlacement placement;
     private final SkyService sky;
     private final SkyFeedback feedback;
     private final BlueprintCatalog catalog;
     private final SessionRegistry sessions;
     private final BackgroundIoExecutor disk;
-    private SessionKey<BlueprintSessionState> stateKey;
+    private SessionKey<BlueprintSelection> stateKey;
 
-    public BlueprintEditor(AetherPlugin plugin, SkyService sky, SkyFeedback feedback, BlueprintCatalog catalog) {
+    public BlueprintEditor(AetherPlugin plugin, SkyService sky, SkyFeedback feedback, BlueprintCatalog catalog,
+                           BlueprintPlacement placement) {
+        this.placement = placement;
         this.plugin = plugin;
         this.sky = sky;
         this.feedback = feedback;
@@ -61,15 +54,15 @@ public final class BlueprintEditor {
 
     public void install(com.aether.core.kernel.ResourceScope scope) {
         stateKey = sessions.keys().register("aethersky:blueprint_state",
-                ignored -> new BlueprintSessionState(), state -> state.overlay.close(), true, scope);
+                ignored -> new BlueprintSelection(), state -> state.overlay.close(), true, scope);
     }
 
-    private @Nullable BlueprintSessionState state(UUID id) {
+    private @Nullable BlueprintSelection state(UUID id) {
         AetherSession session = sessions.find(id);
         return session == null ? null : session.get(stateKey);
     }
 
-    private @Nullable BlueprintSessionState stateOrCreate(UUID id) {
+    private @Nullable BlueprintSelection stateOrCreate(UUID id) {
         AetherSession session = sessions.find(id);
         return session == null ? null : session.getOrCreate(stateKey);
     }
@@ -82,18 +75,14 @@ public final class BlueprintEditor {
 
     public void preview(Player player, String id) {
         UUID uid = player.getUniqueId();
-        BlueprintSessionState state = stateOrCreate(uid);
+        BlueprintSelection state = stateOrCreate(uid);
         if (state == null) return;
         if ("exit".equals(id)) {
             state.overlay.clear();
             return;
         }
-        List<Blueprint> options = catalog.options();
-        int selected = 0;
-        if (!id.isBlank()) {
-            while (selected < options.size() && !options.get(selected).id().equals(id)) selected++;
-        }
-        if (selected == options.size()) throw new SkyProblem("errors.blueprint", id);
+        List<Blueprint> options = catalog.unlocked(player, id);
+        int selected = index(options, id);
         Blueprint option = options.get(selected);
         Blueprint next = options.get((selected + 1) % options.size());
         player.closeInventory();
@@ -104,28 +93,42 @@ public final class BlueprintEditor {
             .append(feedback.link(sky.message("exit"), "preview", "exit"));
         var kit = plugin.get(SceneOverlayKit.class);
         var overlay = state.overlay.replace();
+        var reply = plugin.scheduler().replyTo(player);
         catalog.template(option.id(), World.Environment.NORMAL)
-            .thenAcceptAsync(t -> kit.preview(overlay, uid, anchor, t, 600), disk)
+            .thenAcceptAsync(t -> {
+                if (!state.overlay.owns(overlay) || sessions.findOnline(player) == null) return;
+                if (!catalog.require(option.id()).unlocked(player)) throw new SkyProblem("errors.unlock");
+                BlueprintGeometry.checkSize(t);
+                kit.preview(overlay, uid, anchor, t, 600);
+            }, disk)
             .whenComplete((ignored, failure) -> {
                 if (!state.overlay.owns(overlay) || failure == null && overlay.isClosed()) return;
                 if (failure != null) {
                     overlay.close();
-                    feedback.failure(player, failure);
+                    reply.accept(feedback.errorMessage(player, failure));
                 } else {
-                    player.sendMessage(links);
+                    reply.accept(links);
                 }
             });
     }
 
+    private static int index(List<Blueprint> available, String id) {
+        if (id.isBlank()) return 0;
+        for (int i = 0; i < available.size(); i++) if (available.get(i).id().equals(id)) return i;
+        throw new SkyProblem("errors.blueprint", id);
+    }
+
     public void stop(Player player) {
-        BlueprintSessionState state = state(player.getUniqueId());
+        BlueprintSelection state = state(player.getUniqueId());
         if (state != null) state.overlay.clear();
     }
 
     public void wand(Player player) {
-        var item = ItemCustomData.update(ItemStack.of(Material.BLAZE_ROD), w -> w.putBoolean("sky_wand", true));
-        player.getInventory().addItem(item);
-        player.sendMessage(sky.message("wand"));
+        var item = catalog.primary().placement().wand().build(player);
+        var wand = ItemCustomData.update(item, w -> w.putBoolean("sky_wand", true));
+        if (!player.getInventory().addItem(wand).isEmpty()) throw new SkyProblem("addons.space");
+        player.sendMessage(sky.message("wand", sky.commands().adminCommand("saveblueprint")));
+        player.sendMessage(sky.message("schem-wand"));
     }
 
     public Listener wandListener() {
@@ -135,84 +138,108 @@ public final class BlueprintEditor {
     }
 
     private void select(PlayerInteractEvent event) {
-        if (event.getMaterial() != Material.BLAZE_ROD || event.getHand() != EquipmentSlot.HAND
-                || event.getClickedBlock() == null) return;
+        if (event.getHand() != EquipmentSlot.HAND || event.getClickedBlock() == null || event.getItem() == null) return;
         Player player = event.getPlayer();
         if (!player.hasPermission("aethersky.admin")) return;
         if (!ItemCustomData.readBoolean(event.getItem(), "sky_wand", false)) return;
         event.setCancelled(true);
-        UUID id = player.getUniqueId();
-        BlueprintSessionState state = stateOrCreate(id);
-        if (state == null) return;
-        Location pos = event.getClickedBlock().getLocation();
-        if (event.getAction().isLeftClick()) {
-            state.start = pos;
-            state.box = null;
-            player.sendMessage(sky.message("start"));
-            return;
+        Action action = event.getAction().isLeftClick() ? Action.POS1 : player.isSneaking() ? Action.ORIGIN : Action.POS2;
+        try {
+            mark(player, action, event.getClickedBlock().getLocation());
+        } catch (SkyProblem problem) {
+            feedback.failure(player, problem);
         }
-        Location start = state.start;
-        if (start == null || !start.getWorld().getUID().equals(pos.getWorld().getUID())) {
-            player.sendMessage(sky.message("start"));
-            return;
-        }
-        var box = new RegionBox(start.getBlockX(), start.getBlockY(), start.getBlockZ(),
-                pos.getBlockX(), pos.getBlockY(), pos.getBlockZ());
-        state.box = new Selection(pos.getWorld().getUID(), box);
-        selection(player, box, 300);
     }
 
-    public void save(Player player, String id) {
-        catalog.validateName(id);
-        BlueprintSessionState state = state(player.getUniqueId());
-        Selection selection = state == null ? null : state.box;
-        if (selection == null) throw new SkyProblem("errors.selection");
-        World world = Bukkit.getWorld(selection.worldId());
-        if (world == null) throw new SkyProblem("errors.world");
-        RegionBox box = selection.box();
-        int width = box.maxX() - box.minX() + 1;
-        int depth = box.maxZ() - box.minZ() + 1;
-        int height = box.maxY() - box.minY() + 1;
-        if ((long) width * height * depth > 1_048_576L) throw new SkyProblem("errors.volume");
-        var builder = ChunkTemplate.builder(width, height, depth, width / 2, 0, depth / 2);
-        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
-        for (int cx = box.minX() >> 4; cx <= box.maxX() >> 4; cx++) {
-            for (int cz = box.minZ() >> 4; cz <= box.maxZ() >> 4; cz++) {
-                int x = cx, z = cz;
-                chain = chain.thenCompose(v -> capture(world, box, x, z, builder));
+    public void command(Player player, String args) {
+        var request = SchematicCommand.parse(args);
+        switch (request.action()) {
+            case POS1, POS2, ORIGIN -> mark(player, request.action(), player.getLocation());
+            case SHOW -> {
+                if (request.flag(2, true)) show(player, selected(player));
+                else stop(player);
             }
+            case LIST -> player.sendMessage(sky.message("schem-list", catalog.options().stream()
+                    .map(Blueprint::id).collect(Collectors.joining(", "))));
+            case IMPORT -> importFile(player, request.name());
+            case EXPORT -> exportFile(player, request.name());
+            case SAVE -> save(player, request.name(), request.flag(3, false));
+            default -> complete(player, edit(player, request), sky.message("done"));
         }
-        chain.thenCompose(v -> catalog.save(id, builder.build()))
-                .thenRun(() -> player.sendMessage(sky.message("saved", id)))
-                .exceptionally(ex -> feedback.failure(player, ex));
     }
 
-    private CompletableFuture<Void> capture(World world, RegionBox box, int cx, int cz, ChunkTemplate.Builder builder) {
-        int x0 = Math.max(cx << 4, box.minX()), z0 = Math.max(cz << 4, box.minZ());
-        var slice = new RegionBox(x0, box.minY(), z0, Math.min((cx << 4) + 15, box.maxX()), box.maxY(), Math.min((cz << 4) + 15, box.maxZ()));
-        return world.getChunkAtAsync(cx, cz)
-                .thenCompose(chunk -> plugin.scheduler().supplyAtChunk(world, cx, cz,
-                        () -> ChunkRegionScanner.captureRegion(world, slice, x0, box.minY(), z0)))
-                .thenAcceptAsync(t -> {
-                    for (int i = 0; i < t.volume(); i++) {
-                        int x = i % t.sizeX(), y = i / (t.sizeX() * t.sizeZ()), z = (i / t.sizeX()) % t.sizeZ();
-                        String state = t.stateAt(x, y, z);
-                        if ("minecraft:air".equals(state) || "minecraft:void_air".equals(state) || "minecraft:cave_air".equals(state)) continue;
-                        int dx = x + x0 - box.minX(), dz = z + z0 - box.minZ();
-                        builder.set(dx, y, dz, state);
-                        byte[] nbt = t.blockEntityNbtAt(x, y, z);
-                        if (nbt != null) builder.setBlockEntityNbt(dx, y, dz, nbt);
-                    }
-                }, disk);
+    private CompletableFuture<Void> edit(Player player, SchematicCommand request) {
+        return switch (request.action()) {
+            case CLEARCACHE -> catalog.clearCache();
+            case DELETE -> catalog.delete(request.name());
+            case RENAME -> catalog.rename(request.name(), request.words()[3]);
+            case PASTE -> placement.manual(request.name(), player.getLocation(), player.getName(), request.options());
+            default -> throw new SkyProblem("schem-usage");
+        };
+    }
+
+    private void mark(Player player, Action action, Location pos) {
+        var state = stateOrCreate(player.getUniqueId());
+        if (state == null) return;
+        var point = new BlueprintGeometry.Point(pos.getBlockX(), pos.getBlockY(), pos.getBlockZ());
+        state.mark(player.getWorld().getUID(), action, point);
+        switch (action) {
+            case POS1 -> player.sendMessage(sky.message("start"));
+            case POS2 -> player.sendMessage(sky.message("schem-end"));
+            case ORIGIN -> player.sendMessage(sky.message("schem-origin", point.x(), point.y(), point.z()));
+            default -> throw new SkyProblem("schem-usage");
+        }
+        if (action != Action.ORIGIN && state.box(player.getWorld().getUID()) != null) show(player, state);
+    }
+
+    private BlueprintSelection selected(Player player) {
+        var state = state(player.getUniqueId());
+        if (state == null) throw new SkyProblem("errors.selection", sky.commands().adminCommand("wand"));
+        return state;
+    }
+
+    private RegionBox region(Player player, BlueprintSelection state) {
+        var box = state.box(player.getWorld().getUID());
+        if (box == null) throw new SkyProblem("errors.selection", sky.commands().adminCommand("wand"));
+        return box;
+    }
+
+    private void show(Player player, BlueprintSelection state) {
+        RegionBox box = region(player, state);
+        int width = box.maxX() - box.minX() + 1, depth = box.maxZ() - box.minZ() + 1;
+        int height = box.maxY() - box.minY() + 1;
+        player.sendMessage(sky.message("schem-size", width, height, depth, (long) width * height * depth));
+        state.display(plugin, player.getUniqueId(), player.getWorld(), box, catalog.primary().placement().glassWalls());
+    }
+
+    public void save(Player player, String id) { save(player, id, false); }
+
+    private void save(Player player, String id, boolean saveAir) {
+        catalog.validateName(id);
+        var state = selected(player);
+        var box = region(player, state);
+        var captured = BlueprintCapture.capture(plugin, player.getWorld(), box, state.origin(box), saveAir);
+        complete(player, captured.thenCompose(t -> catalog.save(id, t)), sky.message("saved", id));
     }
 
     public void importFile(Player player, String name) {
         Path input = catalog.importPath(name);
         String id = name.substring(0, name.indexOf('.'));
         catalog.validateName(id);
-        plugin.get(ChunkTemplateImporters.class).load(input)
-                .thenCompose(template -> catalog.save(id, template))
-                .thenRun(() -> player.sendMessage(sky.message("imported", id)))
-                .exceptionally(ex -> feedback.failure(player, ex));
+        var imported = plugin.get(ChunkTemplateImporters.class).load(input).thenCompose(t -> catalog.save(id, t));
+        complete(player, imported, sky.message("imported", id));
+    }
+
+    private void exportFile(Player player, String id) {
+        catalog.require(id);
+        var path = catalog.importPath(id + ".schem");
+        var formats = plugin.get(ChunkTemplateImporters.class);
+        var export = catalog.template(id, World.Environment.NORMAL).thenCompose(t -> formats.exportSponge(path, t));
+        complete(player, export, sky.message("schem-export", id));
+    }
+
+    private void complete(Player player, CompletableFuture<Void> operation, Component ok) {
+        var reply = plugin.scheduler().replyTo(player);
+        operation.handle((v, error) -> error == null ? ok : feedback.errorMessage(player, error)).thenAccept(reply);
     }
 }

@@ -3,7 +3,9 @@ package com.aether.engine.world;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.jpountz.lz4.LZ4Compressor;
 import net.jpountz.lz4.LZ4Factory;
-import net.jpountz.lz4.LZ4FastDecompressor;
+import net.jpountz.lz4.LZ4Exception;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
 import org.jspecify.annotations.Nullable;
 
 import java.io.ByteArrayInputStream;
@@ -11,6 +13,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 
 /**
  * Package-private native Paper 26.3 {@code LZ4} binary serializer for {@link ChunkTemplate}
@@ -25,8 +31,22 @@ final class ChunkTemplateCodec {
 
     private ChunkTemplateCodec() {}
 
+    static ChunkTemplate read(Path path) throws IOException {
+        int max = 14 + LZ4.fastCompressor().maxCompressedLength(MAX_PAYLOAD_BYTES);
+        try (var input = Files.newByteChannel(path, LinkOption.NOFOLLOW_LINKS)) {
+            long size = input.size();
+            if (size < 14 || size > max) throw new IOException("Invalid compressed template size");
+            ByteBuffer bytes = ByteBuffer.allocate((int) size);
+            while (bytes.hasRemaining()) {
+                if (input.read(bytes) < 0) throw new IOException("Template truncated during read");
+            }
+            return decodeLz4(bytes.array());
+        }
+    }
+
     static byte[] encodeLz4(ChunkTemplate template) throws IOException {
         byte[] raw = encodePayload(template);
+        if (raw.length > MAX_PAYLOAD_BYTES) throw new IOException("Template exceeds 64 MiB");
         LZ4Compressor compressor = LZ4.fastCompressor();
         int maxCompressed = compressor.maxCompressedLength(raw.length);
         byte[] compressed = new byte[maxCompressed];
@@ -53,15 +73,17 @@ final class ChunkTemplateCodec {
             }
             int rawLen = dis.readInt();
             int compressedLen = dis.readInt();
-            if (rawLen <= 0 || compressedLen <= 0 || rawLen > MAX_PAYLOAD_BYTES) {
+            if (rawLen <= 0 || compressedLen <= 0 || rawLen > MAX_PAYLOAD_BYTES || compressedLen != dis.available()) {
                 throw new IOException("Invalid ChunkTemplate payload sizes: raw=" + rawLen + ", comp=" + compressedLen);
             }
-            byte[] compressed = dis.readNBytes(compressedLen);
-            if (compressed.length != compressedLen) throw new IOException("Truncated LZ4 ChunkTemplate payload");
             byte[] raw = new byte[rawLen];
-            LZ4FastDecompressor decompressor = LZ4.fastDecompressor();
-            decompressor.decompress(compressed, 0, raw, 0, rawLen);
-            return decodePayload(raw);
+            try {
+                int n = LZ4.safeDecompressor().decompress(encoded, 14, compressedLen, raw, 0, rawLen);
+                if (n != rawLen) throw new IOException("Incorrect decompressed template size");
+                return decodePayload(raw);
+            } catch (LZ4Exception | IllegalArgumentException | ArithmeticException ex) {
+                throw new IOException("Invalid ChunkTemplate payload", ex);
+            }
         }
     }
 
@@ -86,6 +108,10 @@ final class ChunkTemplateCodec {
                 else dos.writeInt(v);
             }
             writeBlockEntities(dos, blockEntities);
+            var layers = t.content();
+            if (!layers.saveAir() || layers.hasBiomes() || !layers.entities().isEmpty()) {
+                NbtIo.write(SpongeTemplate.layers(t), dos);
+            }
         }
         return raw.toByteArray();
     }
@@ -99,6 +125,7 @@ final class ChunkTemplateCodec {
         for (var it = beMap.int2ObjectEntrySet().fastIterator(); it.hasNext(); ) {
             var entry = it.next();
             byte[] nbt = entry.getValue();
+            if (nbt.length > 1024 * 1024) throw new IOException("Oversized BlockEntity");
             dos.writeInt(entry.getIntKey());
             dos.writeInt(nbt.length);
             dos.write(nbt);
@@ -110,25 +137,34 @@ final class ChunkTemplateCodec {
             int sx = dis.readInt(), sy = dis.readInt(), sz = dis.readInt();
             int ox = dis.readInt(), oy = dis.readInt(), oz = dis.readInt();
             int paletteLen = dis.readInt();
+            if (paletteLen < 1 || paletteLen > Math.min(1 << 20, dis.available() / 2)) throw new IOException("Invalid palette size");
             String[] palette = new String[paletteLen];
             for (int i = 0; i < paletteLen; i++) palette[i] = dis.readUTF();
             boolean useShort = dis.readBoolean();
             ChunkTemplate.Bounds bounds = new ChunkTemplate.Bounds(sx, sy, sz, ox, oy, oz);
             int volume = bounds.volume();
+            if (volume > Math.min(1 << 24, dis.available() / (useShort ? 2 : 4))) throw new IOException("Invalid volume");
             int[] indices = new int[volume];
             for (int i = 0; i < volume; i++) {
                 indices[i] = useShort ? dis.readUnsignedShort() : dis.readInt();
+                if (indices[i] < 0 || indices[i] >= paletteLen) throw new IOException("Invalid palette index");
             }
-            return new ChunkTemplate(bounds, palette, indices, readBlockEntities(dis));
+            var template = new ChunkTemplate(bounds, palette, indices, readBlockEntities(dis, volume), TemplateContent.EMPTY);
+            if (dis.available() == 0) return template;
+            var layers = NbtIo.read(dis, NbtAccounter.create(128L << 20));
+            if (dis.available() != 0) throw new IOException("Trailing template data");
+            return SpongeTemplate.content(template, layers, 3);
         }
     }
 
-    private static @Nullable Int2ObjectOpenHashMap<byte[]> readBlockEntities(DataInputStream dis) throws IOException {
+    private static @Nullable Int2ObjectOpenHashMap<byte[]> readBlockEntities(DataInputStream dis, int volume) throws IOException {
         int count = dis.readInt();
-        if (count <= 0) return null;
+        if (count == 0) return null;
+        if (count < 0 || count > Math.min(dis.available() / 8, volume)) throw new IOException("Invalid BlockEntity count");
         Int2ObjectOpenHashMap<byte[]> map = new Int2ObjectOpenHashMap<>(count);
         for (int i = 0; i < count; i++) {
             int flatIdx = dis.readInt();
+            if (flatIdx < 0 || flatIdx >= volume || map.containsKey(flatIdx)) throw new IOException("Invalid BlockEntity index");
             int len = dis.readInt();
             if (len < 0 || len > 1024 * 1024) throw new IOException("Invalid BlockEntity NBT length: " + len);
             byte[] bytes = dis.readNBytes(len);

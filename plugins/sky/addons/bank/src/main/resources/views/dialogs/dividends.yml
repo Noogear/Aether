@@ -17,12 +17,12 @@ buttons:
     display:
       label: '${dividends-btn-equal}'
     actions:
-      - 'player: is bank divide {input.amount}'
+      - 'player: {arg.root} bank divide {input.amount}'
   weight:
     display:
       label: '${dividends-btn-weight}'
     actions:
-      - 'player: is bank weighted {input.amount}'
+      - 'player: {arg.root} bank weighted {input.amount}'
 exit-action:
   display:
     label: '${dividends-cancel}'

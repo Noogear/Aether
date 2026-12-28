@@ -4,6 +4,7 @@ import com.aether.sky.api.IslandSpot;
 import com.aether.sky.app.storage.IslandSpotCodec;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Entity;
@@ -26,7 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /** One persistent entity with its passengers and equipment, encoded by Paper. */
-record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
+public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
     private static final Logger LOG = LoggerFactory.getLogger(SnapshotEntity.class);
     private static final int MAX_BYTES = 16 * 1024 * 1024;
 
@@ -48,7 +49,7 @@ record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
         return entities;
     }
 
-    static boolean eligibleType(EntityType type) {
+    public static boolean eligibleType(EntityType type) {
         Class<? extends Entity> cls = type.getEntityClass();
         return cls != null
                 && !Player.class.isAssignableFrom(cls)
@@ -63,7 +64,7 @@ record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
     }
 
     private static void checkBounds(IslandSpot spot, String world, int x, int z) throws IOException {
-        if (!world.equals(spot.world()) || spot.x() < x || spot.x() >= x + 16 || spot.z() < z || spot.z() >= z + 16) {
+        if (!world.equals(spot.world()) || spot.x() < x || spot.x() >= x + 16L || spot.z() < z || spot.z() >= z + 16L) {
             throw new IOException("Entity outside snapshot column");
         }
     }
@@ -97,48 +98,56 @@ record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
         return entities;
     }
 
-    public void spawn(World world, Set<UUID> restoring) {
-        Entity entity;
+    void spawn(World world, Set<UUID> restoring, boolean required) {
         try {
-            entity = data.createEntity(world);
-        } catch (RuntimeException ex) {
-            LOG.warn("Skipping entity snapshot {} that failed to instantiate in {}", data.getEntityType(), world.getName(), ex);
-            return;
-        }
-        if (!eligible(entity)) {
-            LOG.warn("Skipping ineligible entity snapshot {} in world {}", data.getEntityType(), world.getName());
-            return;
-        }
-        List<UUID> ids;
-        if (entity.getPassengers().isEmpty()) {
-            ids = List.of(entity.getUniqueId());
-        } else {
-            ArrayList<UUID> collected = new ArrayList<>();
-            if (!collect(entity, collected)) {
-                LOG.warn("Skipping ineligible entity snapshot {} in world {}", data.getEntityType(), world.getName());
-                return;
-            }
-            ids = collected;
-        }
-        var target = spot.location(world);
-        restoring.addAll(ids);
-        try {
-            if (!entity.spawnAt(target, CreatureSpawnEvent.SpawnReason.CUSTOM)) {
-                LOG.warn("Skipped entity {} whose spawn was cancelled at {}", data.getEntityType(), spot);
-            }
-        } catch (IllegalArgumentException ex) {
-            LOG.warn("Skipped entity {} that threw during spawn at {}", data.getEntityType(), spot, ex);
-        } finally {
-            for (int i = 0; i < ids.size(); i++) restoring.remove(ids.get(i));
+            var target = spot.location(world);
+            spawnTree(data.createEntity(world), target, restoring);
+        } catch (RuntimeException failure) {
+            if (required) throw failure;
+            LOG.warn("Skipping entity {} that failed to spawn at {}", data.getEntityType(), spot, failure);
         }
     }
 
-    private static boolean collect(Entity entity, List<UUID> ids) {
-        if (!eligible(entity)) return false;
-        ids.add(entity.getUniqueId());
-        for (Entity passenger : entity.getPassengers()) {
-            if (!collect(passenger, ids)) return false;
+    // Paper's spawnAt adds one entity. Detached passengers returned by createEntity must also enter the world.
+    static void spawnTree(Entity root, Location target, Set<UUID> restoring) {
+        var tree = new ArrayList<Entity>();
+        tree.add(root);
+        int reserved = 0;
+        try {
+            for (int i = 0; i < tree.size(); i++) {
+                var entity = tree.get(i);
+                if (!eligible(entity) || entity.isValid() || !restoring.add(entity.getUniqueId())) {
+                    throw new IllegalStateException("Invalid snapshot entity " + entity.getUniqueId());
+                }
+                reserved++;
+                tree.addAll(entity.getPassengers());
+            }
+            spawnAll(tree, target);
+        } finally {
+            for (int i = 0; i < reserved; i++) restoring.remove(tree.get(i).getUniqueId());
         }
-        return true;
+    }
+
+    private static void spawnAll(List<Entity> tree, Location base) {
+        try {
+            for (int i = 0; i < tree.size(); i++) {
+                Entity entity = tree.get(i);
+                if (i != 0 && entity.isValid()) continue;
+                Location target = i == 0 ? base : base.clone();
+                if (i != 0) {
+                    target.setYaw(entity.getYaw());
+                    target.setPitch(entity.getPitch());
+                }
+                if (!entity.spawnAt(target, CreatureSpawnEvent.SpawnReason.CUSTOM)) {
+                    throw new IllegalStateException("Cancelled snapshot spawn " + entity.getUniqueId());
+                }
+            }
+        } catch (RuntimeException failure) {
+            for (int i = tree.size() - 1; i >= 0; i--) {
+                Entity entity = tree.get(i);
+                if (entity.isValid()) entity.remove();
+            }
+            throw failure;
+        }
     }
 }

@@ -48,16 +48,21 @@ final class TeamChatListenerTest {
         sessions.attachPlayer(spy);
         var island = new Island(UUID.randomUUID(), sender.getUniqueId(), "demo",
                 new Island.Area(0, 0, 32, 3, 31, 80), "classic", 7);
+        var helpers = new HashSet<UUID>();
         var members = new HashSet<>(Set.of(sender.getUniqueId(), spy.getUniqueId()));
         var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
             case "members" -> Set.copyOf(members);
+            case "collaborators" -> Set.copyOf(helpers);
+            case "currentIsland" -> island;
+            case "trusted" -> helpers.contains(args[1]);
             case "member" -> members.contains(args[0]) ? island : null;
             case "message" -> Component.translatable((String) args[0]);
             default -> throw new AssertionError(method);
         });
         var enabled = new AtomicBoolean(true);
         try (var scope = new ResourceScope(error -> { throw new AssertionError(error); })) {
-            var listener = new TeamChatListener(sky, sessions, enabled::get);
+            var coop = new AtomicBoolean();
+            var listener = new TeamChatListener(sky, sessions, enabled::get, coop::get);
             listener.install(registry, scope);
             commands.get("spy").accept(spy, "");
             inbox.clear();
@@ -68,6 +73,7 @@ final class TeamChatListenerTest {
             members.remove(spy.getUniqueId());
             chat.run();
             assertEquals(2, inbox.size());
+            assertEquals("spy-format", ((net.kyori.adventure.text.TranslatableComponent) inbox.getLast()).key());
             grants.remove("aethersky.admin");
             chat.run();
             grants.add("aethersky.admin");
@@ -81,12 +87,13 @@ final class TeamChatListenerTest {
             assertEquals(5, out.size());
             commands.get("chat").accept(sender, "");
             out.clear();
+            var cancelled = new AtomicBoolean(true);
             Runnable event = () -> {
                 var body = Component.text("private");
                 var e = new AsyncChatEvent(true, sender, Set.of(), ChatRenderer.defaultRenderer(),
                         body, body, SignedMessage.system("private", body));
                 listener.onAsyncChat(e);
-                assertTrue(e.isCancelled());
+                assertEquals(cancelled.get(), e.isCancelled());
             };
             CompletableFuture.runAsync(event).join();
             assertEquals(1, out.size());
@@ -99,8 +106,19 @@ final class TeamChatListenerTest {
             enabled.set(true);
             members.clear();
             event.run();
+            assertEquals("team-chat", ((net.kyori.adventure.text.TranslatableComponent) out.removeLast()).key());
+            cancelled.set(false);
             assertEquals(1, out.size());
             assertEquals("errors.membership", assertThrows(SkyProblem.class, chat::run).key());
+            helpers.add(sender.getUniqueId());
+            coop.set(true);
+            chat.run();
+            assertEquals(2, out.size());
+            helpers.clear();
+            assertThrows(SkyProblem.class, chat::run);
+            members.add(sender.getUniqueId());
+            event.run();
+            assertEquals(2, out.size());
         }
     }
 
@@ -145,5 +163,14 @@ final class TeamChatListenerTest {
 
     private static <T> T proxy(Class<T> type, InvocationHandler handler) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
+    }
+
+    @Test void explicitFlightPreferencesAreIdempotent() {
+        for (boolean previous : new boolean[]{true, false}) {
+            assertTrue(IslandSettingsCommands.flightPreference("on", previous));
+            assertFalse(IslandSettingsCommands.flightPreference("OFF", previous));
+            assertEquals(!previous, IslandSettingsCommands.flightPreference("", previous));
+        }
+        assertThrows(SkyProblem.class, () -> IslandSettingsCommands.flightPreference("on off", false));
     }
 }

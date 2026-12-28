@@ -1,5 +1,6 @@
 package com.aether.sky.app.player;
 
+import com.aether.core.db.SqlSession;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherPlugin;
@@ -17,8 +18,10 @@ import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -38,10 +41,10 @@ public final class SkyPlayers {
     private static final JSONComponentSerializer JSON = JSONComponentSerializer.json();
     private final BatchedPlayerNotifier<Component> messages;
 
-    public SkyPlayers(AetherPlugin plugin, SkySchema tables, ResourceScope scope) {
+    public SkyPlayers(AetherPlugin plugin, SkySchema tables, ResourceScope scope, java.util.function.Supplier<String> border) {
         this.plugin = plugin;
         t = tables;
-        store = scope.own(new PlayerDataStore<>(new Codec(tables), plugin.io(BackgroundIoExecutor.IoDomain.DATABASE),
+        store = scope.own(new PlayerDataStore<>(new Codec(tables, border), plugin.io(BackgroundIoExecutor.IoDomain.DATABASE),
                 PlayerDataStore.Options.DEFAULT, ex -> plugin.getSLF4JLogger().error("Sky player data", ex)));
         sessions = plugin.get(SessionRegistry.class);
         scope.own(store.registerEvents(plugin));
@@ -122,11 +125,17 @@ public final class SkyPlayers {
     }
 
     public CompletableFuture<@Nullable UUID> byName(String name) {
+        if (name.isBlank()) return CompletableFuture.completedFuture(null);
         Player online = Bukkit.getPlayerExact(name);
         if (online != null) return CompletableFuture.completedFuture(online.getUniqueId());
-        String lower = name.toLowerCase(Locale.ROOT);
-        return t.db.readAsync(s -> s.queryOne("SELECT player_uuid FROM " + t.players + " WHERE last_name_lower=?",
-                p -> p.setString(1, lower), row -> UUID.fromString(row.getString(1))));
+        return t.db.readAsync(s -> resolveOffline(s, t, name));
+    }
+
+    static @Nullable UUID resolveOffline(SqlSession s, SkySchema schema, String name) {
+        var ids = s.queryList("SELECT player_uuid FROM " + schema.players + " WHERE last_name_lower=? LIMIT 2",
+                p -> p.setString(1, name.toLowerCase(Locale.ROOT)), row -> UUID.fromString(row.getString(1)));
+        if (ids.size() > 1) throw new SkyProblem("errors.ambiguous-player", name);
+        return ids.isEmpty() ? null : ids.getFirst();
     }
 
     public @Nullable String cachedName(UUID id) {
@@ -134,6 +143,23 @@ public final class SkyPlayers {
         if (online != null) return online.getName();
         var data = store.getCached(id);
         return data != null && !data.name().isEmpty() ? data.name() : null;
+    }
+
+    public CompletableFuture<@Nullable String> resolveName(UUID id) {
+        String cached = cachedName(id);
+        if (cached != null) return CompletableFuture.completedFuture(cached);
+        return store.loadAsync(id, "").thenApply(data -> data.name().isBlank() ? null : data.name());
+    }
+
+    /** One indexed join for a profile; avoids loading player preferences and notifications for map labels. */
+    public static CompletableFuture<Map<UUID, String>> islandOwnerNames(SkySchema t, String mode) {
+        return t.db.readAsync(s -> {
+            Map<UUID, String> names = new HashMap<>();
+            s.forEachRow("SELECT i.owner_uuid,p.last_name FROM " + t.islands + " i JOIN " + t.players
+                            + " p ON p.player_uuid=i.owner_uuid WHERE i.game_mode=? AND i.status='ACTIVE' AND p.last_name<>''",
+                    p -> p.setString(1, mode), row -> names.put(UUID.fromString(row.getString(1)), row.getString(2)));
+            return names;
+        });
     }
 
     public CompletableFuture<Integer> stat(UUID id, String key) {
@@ -159,7 +185,7 @@ public final class SkyPlayers {
                 p -> p.setString(1, id.toString()).setString(2, key)));
     }
 
-    record Codec(SkySchema t) implements PlayerDataCodec<SkyPlayerData> {
+    record Codec(SkySchema t, java.util.function.Supplier<String> border) implements PlayerDataCodec<SkyPlayerData> {
         @Override
         public @Nullable SkyPlayerData load(UUID id) {
             return t.db.read(s -> s.queryOne("SELECT " + SkySchema.PLAYER_COLUMNS.substring("player_uuid,".length())
@@ -173,7 +199,7 @@ public final class SkyPlayers {
         @Override
         public SkyPlayerData createDefault(UUID id, String name) {
             return new SkyPlayerData(name,
-                    new SkyPlayerData.Preferences("smart", "blue", false),
+                    new SkyPlayerData.Preferences("smart", border.get(), false),
                     new SkyPlayerData.Progress(0, 0, 0, ""), List.of(), false, "");
         }
 

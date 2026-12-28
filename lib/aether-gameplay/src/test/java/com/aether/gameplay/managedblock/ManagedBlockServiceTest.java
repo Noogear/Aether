@@ -219,15 +219,15 @@ final class ManagedBlockServiceTest {
         var file = root.resolve("temp.bin");
         var entry = new TempBlockJournal.SavedBlock(id, 1L, "minecraft:stone");
         TempBlockJournal.write(file, List.of(entry));
-        var journal = new TempBlockJournal(null, file);
+        var journal = new TempBlockJournal(null, file, List::of);
         journal.recoverFromDisk((w, e) -> {}, () -> {});
         assertEquals(1, journal.recoverWorld(world, (w, e) -> {}));
         assertEquals(0, journal.recoverWorld(world, (w, e) -> {}));
         journal.closeAndFlush();
         assertEquals(List.of(entry), TempBlockJournal.read(file));
-        var retry = new TempBlockJournal(null, file);
+        var retry = new TempBlockJournal(null, file, List::of);
         retry.recoverFromDisk((w, e) -> {}, () -> {});
-        assertEquals(1, retry.recoverWorld(world, (w, e) -> retry.restored(e, List::of)));
+        assertEquals(1, retry.recoverWorld(world, (w, e) -> retry.restored(e)));
         assertFalse(Files.exists(file));
     }
 

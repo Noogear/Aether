@@ -14,6 +14,7 @@ dependencies {
     compileOnly(project(":plugins:sky:api"))
 
     testImplementation(project(":lib:aether-core"))
+    testRuntimeOnly(libs.caffeine)
     testImplementation(libs.paper.api)
     testImplementation(project(":lib:aether-engine"))
     testImplementation(project(":lib:aether-gameplay"))

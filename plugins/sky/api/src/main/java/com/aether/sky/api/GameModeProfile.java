@@ -1,6 +1,7 @@
 package com.aether.sky.api;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.engine.item.ItemSpec;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.gameplay.economy.CurrencyId;
 import org.bukkit.World;
@@ -60,14 +61,41 @@ public interface GameModeProfile {
         }
     }
 
+    /** Island spawn relative to the structure anchor. Horizontal offsets are measured from block centers. */
+    @ThreadSafe
+    record Spawn(double x, double y, double z, float yaw, float pitch) {
+        public Spawn {
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                    || !Float.isFinite(yaw) || !Float.isFinite(pitch) || Math.abs(pitch) > 90) {
+                throw new IllegalArgumentException("Invalid blueprint spawn");
+            }
+        }
+    }
+
+    /** Placement defaults shared by the active game mode and its custom templates. */
+    @ThreadSafe
+    record Placement(Spawn spawn, boolean detectBedrockAnchor, boolean clipStructuresToIslandBounds,
+                     List<String> postPasteCommands, ItemSpec wand, boolean glassWalls) {
+        public Placement {
+            Objects.requireNonNull(spawn, "spawn");
+            Objects.requireNonNull(wand, "wand");
+            postPasteCommands = List.copyOf(postPasteCommands);
+        }
+    }
+
     /** Display, access and pricing information for a template pack. Zero uses means unlimited. */
     @ThreadSafe
     record Blueprint(String id, Display display, String permission, Pricing pricing,
-                     Map<World.Environment, Biome> biomes) {
+                     Map<World.Environment, Biome> biomes, Placement placement) {
         private static final Pattern ID_PATTERN = Pattern.compile("[a-z0-9_-]{1,40}");
+
+        public boolean unlocked(org.bukkit.entity.Player player) {
+            return permission.isEmpty() || player.hasPermission(permission);
+        }
 
         public Blueprint {
             biomes = Map.copyOf(biomes);
+            Objects.requireNonNull(placement, "placement");
             Objects.requireNonNull(display, "display");
             Objects.requireNonNull(permission, "permission");
             Objects.requireNonNull(pricing, "pricing");
@@ -82,6 +110,9 @@ public interface GameModeProfile {
     List<Dimension> dimensions();
     List<Blueprint> blueprints();
     CompletableFuture<ChunkTemplate> template(String blueprint, World.Environment dimension);
+    /** Number of retained dimension templates evicted. Profiles that stream templates retain none. */
+    default int clearTemplateCache() { return 0; }
+
     /** Supplies secondary dimensions for a player-authored overworld blueprint. */
     CompletableFuture<ChunkTemplate> customIslandTemplate(World.Environment dimension);
 }

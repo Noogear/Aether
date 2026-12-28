@@ -16,6 +16,9 @@ dependencies {
 
     testImplementation(project(":lib:aether-core"))
     testImplementation(libs.paper.api)
+    testRuntimeOnly(libs.caffeine)
+    testRuntimeOnly(libs.hikaricp)
+    testRuntimeOnly(libs.sqlite.jdbc)
     testImplementation(project(":lib:aether-engine"))
     testImplementation(project(":lib:aether-gameplay"))
     testImplementation(project(":plugins:sky:api"))

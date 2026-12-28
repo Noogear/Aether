@@ -19,42 +19,42 @@ icons:
       name: '${people-members}'
     actions:
       all:
-        - 'player: is members team'
+        - 'player: {arg.root} members team'
   'C':
     display:
       material: CLOCK
       name: '${coop-temporary-access}'
     actions:
       all:
-        - 'player: is members coop'
+        - 'player: {arg.root} members coop'
   'V':
     display:
       material: SPYGLASS
       name: '${people-visitors}'
     actions:
       all:
-        - 'player: is members visitors'
+        - 'player: {arg.root} members visitors'
   'L':
     display:
       material: BARRIER
       name: '${people-banned-players}'
     actions:
       all:
-        - 'player: is members bans'
+        - 'player: {arg.root} members bans'
   'I':
     display:
       material: PAPER
       name: '${people-invite}'
     actions:
       all:
-        - 'player: is invite'
+        - 'player: {arg.root} invite'
   'A':
     display:
       material: WRITABLE_BOOK
       name: '${people-grant-access}'
     actions:
       all:
-        - 'player: is coop'
+        - 'player: {arg.root} coop'
   'K':
     icons:
       - condition: '{arg.is_visitor_open}'
@@ -65,16 +65,16 @@ icons:
       lore: ['${perms-world-context-lore}', '<aqua>{arg.access}', '${people-left-lock-right-open}']
     actions:
       left:
-        - 'player: is lock'
+        - 'player: {arg.root} lock'
       right:
-        - 'player: is open'
+        - 'player: {arg.root} open'
   'X':
     display:
       material: BELL
       name: '${people-evacuate-visitors}'
     actions:
       all:
-        - 'player: is clearvisitors'
+        - 'player: {arg.root} clearvisitors'
   'B':
     display:
       material: OAK_DOOR

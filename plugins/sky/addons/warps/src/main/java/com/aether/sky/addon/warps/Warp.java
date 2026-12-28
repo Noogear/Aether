@@ -1,13 +1,14 @@
 package com.aether.sky.addon.warps;
 
+import com.aether.engine.text.SafeMiniMessage;
 import com.aether.engine.ui.view.core.QueryFilterState;
-import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -19,11 +20,35 @@ record Warp(UUID id, UUID island, IslandSpot spot, Listing listing, Access acces
          long promoted, long revision, long visits) {
         this(id, island, spot, listing, access, promoted, revision, visits, 0L);
     }
-    record Listing(String label, String category, long price, String search) {
+    record Listing(String label, String category, long price, String description, String icon, String search) {
         Listing(String label, String category, long price) {
-            this(label, category, price, (label + " " + category).toLowerCase(Locale.ROOT));
-            if (label.isBlank() || label.length() > 32 || category.length() > 16) throw new SkyProblem("errors.text");
+            this(label, category, price, "", "");
+        }
+
+        Listing(String label, String category, long price, String description, String icon) {
+            this(label, category, price, description, icon, search(label, category, description));
+        }
+
+        Listing {
+            if (label.isBlank() || label.length() > 32 || category.length() > 16 || icon.length() > 128) {
+                throw new SkyProblem("errors.text");
+            }
             if (search.chars().anyMatch(Character::isISOControl) || price < 0) throw new SkyProblem("errors.invalid");
+        }
+
+        private static String search(String label, String category, String description) {
+            String text = description.isEmpty() ? "" : " " + SafeMiniMessage.plainText(
+                    SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, description));
+            return (label + " " + category + text).toLowerCase(Locale.ROOT);
+        }
+
+        static String checkedDescription(String text, int limit) {
+            int maxRaw = limit * 3;
+            var result = SafeMiniMessage.parseAndValidate(SafeMiniMessage.SafeProfile.SAFE_USER, text, 0, limit, maxRaw);
+            if (!(result instanceof SafeMiniMessage.ParseResult.Ok ok) || ok.canonicalRaw().length() > maxRaw) {
+                throw new SkyProblem("errors.text");
+            }
+            return ok.canonicalRaw();
         }
 
         String category(String defaultName) {
@@ -32,12 +57,14 @@ record Warp(UUID id, UUID island, IslandSpot spot, Listing listing, Access acces
 
         boolean matches(QueryFilterState filter, String defaultName) {
             if (filter.hasCategory() && !category(defaultName).equalsIgnoreCase(filter.category())) return false;
-            if (category.isEmpty() && filter.hasQuery()) return filter.matchesText(search + defaultName);
+            if (category.isEmpty() && filter.hasQuery() && !filter.matchesLower(search)) return filter.matchesText(label + " " + defaultName);
             return filter.matchesLower(search);
         }
     }
 
-    record Access(String hash, Set<UUID> allowed, long lockedUntil) {
+    record Access(String hash, Set<UUID> allowed, long lockedUntil, boolean published, boolean whitelist, boolean locked) {
+        static final Access PUBLIC = new Access("", Set.of(), 0L, true, false, false);
+
         static final int MAX_ALLOWED = 25;
 
         Access {
@@ -54,15 +81,32 @@ record Warp(UUID id, UUID island, IslandSpot spot, Listing listing, Access acces
             return out;
         }
         String encode() { return allowed.stream().map(UUID::toString).sorted().collect(Collectors.joining(",")); }
-        boolean open(UUID player, long now) { return now >= lockedUntil && (allowed.isEmpty() || allowed.contains(player)); }
+        boolean locked(long now) { return locked || now < lockedUntil; }
+        boolean open(UUID player, long now) { return published && !locked(now) && (!whitelist || allowed.contains(player)); }
+        Access visible(boolean value) { return new Access(hash, allowed, lockedUntil, value, whitelist, locked); }
+        Access gate(boolean value) { return new Access(hash, allowed, lockedUntil, published, value, locked); }
+        Access lock(boolean permanent, long until) { return new Access(hash, allowed, until, published, whitelist, permanent); }
+        Access password(String value) { return new Access(value, allowed, lockedUntil, published, whitelist, locked); }
+        Access allow(UUID id, boolean add) {
+            var next = new HashSet<>(allowed);
+            if (add) next.add(id);
+            else next.remove(id);
+            return new Access(hash, next, lockedUntil, published, whitelist, locked);
+        }
+
         boolean hasPassword() { return !hash.isEmpty(); }
     }
 
-    boolean isPubliclyOpen(SkyService sky, long now) {
-        Island target = sky.island(island);
-        return target != null && !sky.locked(target.id(), spot.world())
-                && !access.hasPassword() && access.allowed().isEmpty() && access.lockedUntil() <= now;
+    boolean publiclyOpen(SkyService sky, long now, WarpConfig.Directory policy) {
+        if (!access.published || !policy.published() || access.hasPassword() || access.whitelist || access.locked(now)) return false;
+        return sky.island(island) != null && !sky.locked(island, spot.world()) && policy.active(sky, island, now);
     }
+
+    Warp edit(Listing details, Access rights) {
+        return new Warp(id, island, spot, details, rights, promoted, revision + 1, visits, createdAtMs);
+    }
+
+    Warp access(Access rights) { return edit(listing, rights); }
 
     void checkRevision(@Nullable String expected) {
         if (!Long.toString(revision).equals(expected)) throw new SkyProblem("addons.stale");

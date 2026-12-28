@@ -1,58 +1,49 @@
 package com.aether.sky.addon.warps;
 
 import com.aether.core.config.ConfigHandle;
-import com.aether.core.config.YamlCodec;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
+import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.runtime.AetherPlugin;
-import com.aether.engine.ui.view.core.QueryFilterState;
-import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.engine.session.SessionRegistry;
+import com.aether.engine.skin.SkinService;
+import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.gameplay.common.SignBinding;
+import com.aether.gameplay.player.PlayerVisibilityService;
+import com.aether.sky.api.ActionHintRegistry;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import io.papermc.paper.command.brigadier.Commands;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.util.NumberConversions;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /** Connects the visual warp plaza, player-friendly forms and verified signs to island travel. */
 public final class WarpsPlugin extends AetherPlugin {
     static final String MANAGE = "sky_warps:manage";
 
-    enum Mode { LIST, FILTER, CATEGORY, POPULAR, PRICE, FAVORITES, RANDOM, MANAGE, GO, STAR, NEW, EDIT, ALLOW, MOVE, PROMOTE, DELETE }
-    record Config(int taxPpm, long promoCost, long promoMinutes, int promotedSlots) {
-        long promoDurationMs() { return Math.multiplyExact(60_000L, promoMinutes); }
-    }
-
-    private static final YamlCodec<Config> CONFIG_CODEC = YamlCodec.record(
-            YamlCodec.intRange(0, 999_999).optional("tax-ppm", 50_000),
-            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("promotion-minor", 1000L),
-            YamlCodec.longRange(1L, 525_600L).optional("promotion-minutes", 1440L),
-            YamlCodec.intRange(0, 45).optional("promoted-slots", 3),
-            Config::new
-    );
-
     private SkyService sky;
-    private ConfigHandle<Config> configHandle;
-    private WarpEditors editors;
+    private ConfigHandle<WarpConfig> configHandle;
+    private WarpPlaza plaza;
+    WarpIcons icons;
     private volatile @Nullable WarpStore store;
     private volatile @Nullable WarpTravel travel;
 
@@ -61,22 +52,30 @@ public final class WarpsPlugin extends AetherPlugin {
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
         sky.worldPermission(MANAGE, "manage");
-        configHandle = sky.registerConfig(this, ctx, "sky-warps", "config.yml", CONFIG_CODEC, null);
-        editors = new WarpEditors(this, sky, configHandle::get);
+        configHandle = sky.registerConfig(this, ctx, "sky-warps", "config.yml", WarpConfig.CODEC, builder ->
+                builder.validateReload((old, next) -> {
+                    if (!old.shortcut().equals(next.shortcut())) throw new IllegalArgumentException("Warp shortcuts require restart");
+                }).afterCommit(this::refreshRanking));
+        icons = new WarpIcons(get(ItemRegistry.class), get(SkinService.class));
+        plaza = new WarpPlaza(this, sky);
+        var editors = new WarpEditors(this, sky);
+        var commands = new WarpCommands(this, sky, plaza, editors);
         var scope = ctx.scope();
+        get(SessionRegistry.class).addListener(plaza, scope);
         registerListener(new LifecycleListener());
-        var signs = new WarpSigns(sky, () -> store, get(SignBinding.class), new NamespacedKey(this, "warp"));
+        var signs = new WarpSigns(this, sky, plaza, () -> store, get(SignBinding.class), new NamespacedKey(this, "warp"));
         registerListener(signs);
         scope.own(sky.registerWarpSign(block -> signs.resolve(block) != null));
         scope.own(get(SharedDatabaseRegistry.class).onPublishAsync("aether-sky", db -> attachDatabase(ctx, db)));
-        scope.own(sky.commands().player("warp", this::command, this::suggestWarps));
-        scope.own(sky.commands().admin("warp", this::adminWarp));
+        scope.own(sky.commands().player("warp", commands::command, commands::suggest));
+        scope.own(sky.commands().admin("warps", commands::admin, sender -> WarpCommands.ADMIN));
+        scope.own(sky.hints().register(ActionHintRegistry.SET_WARP, this::setHint));
         scope.own(sky.views().extension(this, "sky_warps:plaza", Material.ENDER_PEARL, "addons.warp", "warp"));
         sky.views().register(this, scope, "plaza", "waypoint", "travel");
         scope.own(sky.views().submission("save_warp", editors::save));
         scope.own(sky.views().submission("enter_warp", (p, args) -> requireTravel().submit(p, args)));
         scope.own(sky.registerMapPoiSource("sky_warps", this::mapPois));
-        registerPwarp();
+        registerPwarp(commands);
     }
 
     private java.util.concurrent.CompletableFuture<Void> attachDatabase(ComponentContext ctx, SharedDatabaseRegistry.Handle db) {
@@ -84,11 +83,18 @@ public final class WarpsPlugin extends AetherPlugin {
             var scope = ctx.scope();
             WarpStore created = scope.own(WarpStore.create(this, sky, db));
             store = created;
+            scope.own(sky.registerPlaceholders(WarpRanking.placeholders(sky, created, plaza::ownerName)));
+            scope.own(sky.onReady(() -> {
+                created.restoreAdvertisements();
+                refreshRanking(configHandle.get());
+            }));
+            scope.own(scheduler().runAsyncRepeating(60_000, 60_000, () -> refreshRanking(configHandle.get())));
             var payouts = new WarpPayouts(sky, db, getSLF4JLogger());
-            travel = new WarpTravel(this, sky, created, payouts, () -> configHandle.get().taxPpm(), scope);
+            travel = new WarpTravel(this, sky, created, payouts, configHandle::get, scope);
             scope.own(scheduler().runAsyncRepeating(5000, 60000, payouts::retry));
             scope.own(db.registerTable("sky_warps", List.of(), session -> {
                 created.load(session);
+                plaza.loadOwners(db, session);
                 payouts.checkInterrupted(session);
             }));
             scope.own(db.registerTable("sky_warp_favorites", List.of("sky_warps"), created::loadFavorites));
@@ -96,11 +102,29 @@ public final class WarpsPlugin extends AetherPlugin {
         });
     }
 
+    private ActionHintRegistry.Hint setHint(Player p, Island island) {
+        var store = requireStore();
+        boolean allowed = island.sameIsland(sky.member(p.getUniqueId()))
+                && island.sameIsland(sky.at(p.getWorld().getUID(), NumberConversions.floor(p.getX()), NumberConversions.floor(p.getZ())))
+                && sky.allowed(island.id(), p.getWorld(), p.getUniqueId(), MANAGE)
+                && store.count(island.id()) < sky.cap(island, "warps", 2);
+        return new ActionHintRegistry.Hint(config().fees().create(), 0, allowed);
+    }
+
+    private void refreshRanking(WarpConfig config) {
+        WarpStore current = store;
+        if (current == null) return;
+        var sessions = get(SessionRegistry.class);
+        var visibility = get(PlayerVisibilityService.class);
+        current.refresh(config.directory(), id -> sessions.onlinePlayer(id) != null && visibility.isPubliclyVisibleAsync(id));
+    }
+
     private final class LifecycleListener implements Listener {
         @EventHandler
         public void onChanged(SkyEvents.Changed event) {
             WarpStore s = store;
             if (s != null) s.onChanged(event);
+            plaza.changed(event);
         }
     }
 
@@ -116,6 +140,37 @@ public final class WarpsPlugin extends AetherPlugin {
         return t;
     }
 
+    WarpConfig config() { return configHandle.get(); }
+
+    int open(Player player, String args) {
+        sky.commands().run(player, "warp", args);
+        return 1;
+    }
+
+    <T> void after(Player player, CompletableFuture<T> data, Consumer<T> show) {
+        get(ViewNavHub.class).openAfter(player, scheduler(), data, show).whenComplete((v, error) -> {
+            if (error != null) sky.commands().done(player, CompletableFuture.failedFuture(error));
+        });
+    }
+
+    Component state(boolean enabled) {
+        return sky.message(enabled ? "addons.warp-yes" : "addons.warp-no");
+    }
+
+    void audit(Warp warp, @Nullable UUID actor, String action) {
+        try {
+            sky.audit().recordCustom(warp.island(), actor, null, Key.key("sky_warps", action),
+                    warp.id() + " " + warp.listing().label());
+        } catch (RuntimeException ex) {
+            getSLF4JLogger().error("Could not audit committed {} on {}", action, warp.id(), ex);
+        }
+        try {
+            plaza.remember(warp.island());
+        } catch (RuntimeException ex) {
+            getSLF4JLogger().warn("Cannot refresh warp owner on {}", warp.island(), ex);
+        }
+    }
+
     private List<SkyService.MapPoi> mapPois() {
         WarpStore s = store;
         if (s == null) return List.of();
@@ -123,7 +178,7 @@ public final class WarpsPlugin extends AetherPlugin {
         long now = System.currentTimeMillis();
         List<SkyService.MapPoi> out = new ArrayList<>();
         for (Warp w : s.entries.values()) {
-            if (!w.isPubliclyOpen(sky, now)) continue;
+            if (!s.publiclyOpen(w, now)) continue;
             var sp = w.spot();
             out.add(new SkyService.MapPoi(w.id().toString(), sp.world(), sp.x(), sp.y(), sp.z(),
                     w.listing().label(), w.listing().category(defaultName)));
@@ -131,201 +186,23 @@ public final class WarpsPlugin extends AetherPlugin {
         return out;
     }
 
-    private void adminWarp(CommandSender sender, String args) {
-        String[] parts = args.split(" +");
-        if (parts.length < 2 || !"unpromote".equalsIgnoreCase(parts[0])) throw new SkyProblem("errors.invalid");
-        WarpStore s = requireStore();
-        Warp target = findAny(s, parts[1]);
-        if (target == null) throw new SkyProblem("addons.ineligible");
-        Island island = sky.island(target.island());
-        if (island == null) throw new SkyProblem("errors.unknown");
-        Warp updated = target.promote(0L);
-        sky.exclusiveSystem(island, () -> s.save(island, updated)).handle((v, ex) -> {
-            if (ex != null) {
-                getSLF4JLogger().warn("Admin unpromote failed for {}", updated.id(), ex);
-                return sky.message("errors.failed");
-            }
-            return sky.message("admin-warp-unpromoted", updated.listing().label());
-        }).thenAccept(scheduler().replyTo(sender));
-    }
-
-    private static @Nullable Warp findAny(WarpStore s, String key) {
-        Warp byId = tryUuidLookup(s, key);
-        if (byId != null) return byId;
-        List<Warp> matches = s.byLabel(key);
-        return matches.isEmpty() ? null : matches.getFirst();
-    }
-
-    private void registerPwarp() {
-        var root = Commands.literal("pwarp")
+    private void registerPwarp(WarpCommands commands) {
+        var shortcut = config().shortcut();
+        if (!shortcut.enabled()) return;
+        var root = Commands.literal(shortcut.primary())
                 .requires(AetherBrigadier.requirePlayerWithPermission("aethersky.use"))
-                .executes(c -> open((Player) c.getSource().getSender(), ""));
-        for (String sub : List.of("list", "popular", "price", "favorites", "random", "manage", "new")) {
-            root.then(Commands.literal(sub).executes(c -> open((Player) c.getSource().getSender(), sub)));
-        }
-        for (String sub : List.of("category", "go", "edit")) {
-            root.then(Commands.literal(sub).then(Commands.argument("target", StringArgumentType.greedyString())
-                    .suggests(AetherBrigadier.suggestStrings(ctx -> ctx.getSource().getSender() instanceof Player p
-                            ? suggestFor(p, sub) : List.of()))
-                    .executes(c -> open((Player) c.getSource().getSender(),
-                            sub + " " + StringArgumentType.getString(c, "target")))));
-        }
-        AetherBrigadier.register(this, registrar -> registrar.register(root.build()));
-    }
-
-    private List<String> suggestFor(Player viewer, String sub) {
-        WarpStore s = store;
-        WarpTravel t = travel;
-        if (s == null || t == null) return List.of();
-        if ("category".equals(sub)) {
-            String defaultName = sky.text(viewer, "addons.category");
-            return s.entries.values().stream().filter(w -> t.visible(viewer.getUniqueId(), w))
-                    .map(w -> w.listing().category(defaultName)).distinct().sorted().limit(30).toList();
-        }
-        if ("edit".equals(sub)) {
-            Island own = sky.member(viewer.getUniqueId());
-            if (own == null) return List.of();
-            return s.ofIsland(own.id()).stream().map(w -> w.listing().label()).distinct().sorted().limit(30).toList();
-        }
-        return suggestWarps(viewer);
-    }
-
-    private List<String> suggestWarps(Player viewer) {
-        WarpStore s = store;
-        WarpTravel t = travel;
-        if (s == null || t == null) return List.of();
-        UUID actor = viewer.getUniqueId();
-        return s.entries.values().stream().filter(w -> t.visible(actor, w))
-                .map(w -> w.listing().label()).distinct().sorted().limit(30).toList();
-    }
-
-    int open(Player player, String args) {
-        sky.commands().run(player, "warp", args);
-        return 1;
-    }
-
-    private void command(Player p, String args) {
-        if (args.isBlank()) {
-            browse(p, Mode.LIST, "");
-            return;
-        }
-        String[] parts = args.split(" ", 2);
-        Mode mode;
-        try {
-            mode = Mode.valueOf(parts[0].toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException notVerb) {
-            Warp byLabel = findVisible(p.getUniqueId(), args.strip());
-            if (byLabel != null) requireTravel().offer(p, byLabel);
-            else browse(p, Mode.LIST, args.strip());
-            return;
-        }
-        String key = parts.length == 2 ? parts[1].strip() : "";
-        WarpStore s = requireStore();
-        WarpTravel t = requireTravel();
-        switch (mode) {
-            case FILTER -> sky.views().open(p, "plaza", Map.of());
-            case GO -> t.offer(p, requireVisible(p.getUniqueId(), s, t, key));
-            case STAR -> sky.commands().done(p, s.star(p.getUniqueId(), requireVisible(p.getUniqueId(), s, t, key).id()));
-            case LIST, CATEGORY, POPULAR, PRICE, FAVORITES, RANDOM -> browse(p, mode, key);
-            default -> editors.manage(p, mode, key);
-        }
-    }
-
-    private static Warp requireVisible(UUID actor, WarpStore s, WarpTravel t, String key) {
-        Warp byId = tryUuidLookup(s, key);
-        if (byId != null) {
-            if (t.visible(actor, byId)) return byId;
-            throw new SkyProblem("addons.ineligible");
-        }
-        for (Warp w : s.byLabel(key)) {
-            if (t.visible(actor, w)) return w;
-        }
-        throw new SkyProblem("addons.ineligible");
-    }
-
-    private @Nullable Warp findVisible(UUID actor, String label) {
-        WarpStore s = requireStore();
-        WarpTravel t = requireTravel();
-        for (Warp w : s.byLabel(label)) {
-            if (t.visible(actor, w)) return w;
-        }
-        return null;
-    }
-
-    private static @Nullable Warp tryUuidLookup(WarpStore s, String key) {
-        try {
-            return s.entries.get(UUID.fromString(key));
-        } catch (IllegalArgumentException notUuid) {
-            return null;
-        }
-    }
-
-    private void browse(Player p, Mode mode, String query) {
-        WarpStore s = requireStore();
-        WarpTravel t = requireTravel();
-        String defaultName = sky.text(p, "addons.category");
-        if (mode == Mode.RANDOM) {
-            Island own = sky.member(p.getUniqueId());
-            List<Warp> items = filterWarps(p.getUniqueId(), own == null ? null : own.id(), s, t, mode, query, defaultName);
-            if (items.isEmpty()) throw new SkyProblem("addons.empty");
-            t.offer(p, items.get(ThreadLocalRandom.current().nextInt(items.size())));
-            return;
-        }
-        Island own = sky.member(p.getUniqueId());
-        sky.views().list(p, sky.text(p, "addons.warp"), () -> {
-            var current = sky.member(p.getUniqueId());
-            List<Warp> items = filterWarps(p.getUniqueId(), current == null ? null : current.id(), s, t, mode, query, defaultName);
-            var result = new ArrayList<Entry>();
-            result.add(sky.views().button(Material.SPYGLASS, sky.text(p, "addons.warp"), "", () -> sky.views().open(p, "plaza", Map.of())));
-            result.add(sky.views().button(Material.PAPER, sky.text(p, "addons.warp-tab-all"), "", () -> open(p, "list")));
-            result.add(sky.views().button(Material.NETHER_STAR, sky.text(p, "addons.warp-tab-popular"), "", () -> open(p, "popular")));
-            result.add(sky.views().button(Material.GOLD_INGOT, sky.text(p, "addons.warp-tab-fav"), "", () -> open(p, "favorites")));
-            result.add(sky.views().button(Material.COMPASS, sky.text(p, "addons.waypoints"), "", () -> open(p, "manage")));
-            appendWarpEntries(p, result, items, defaultName);
-            return result;
-        }, own == null ? null : own.id());
-    }
-
-    private static List<Warp> filterWarps(UUID actor, @Nullable UUID ownIslandId, WarpStore s, WarpTravel t, Mode mode, String query, String defaultName) {
-        var empty = QueryFilterState.EMPTY;
-        var filter = mode == Mode.CATEGORY ? empty.withCategory(query) : empty.withQuery(query.toLowerCase(Locale.ROOT));
-        Set<UUID> favs = mode == Mode.FAVORITES ? s.favoritesOf(actor) : null;
-        if (favs != null && favs.isEmpty()) return List.of();
-        long now = System.currentTimeMillis();
-        return s.sorted(mode.name())
-            .filter(w -> favs == null || favs.contains(w.id()))
-            .filter(w -> t.visible(actor, ownIslandId, now, w))
-            .filter(w -> w.listing().matches(filter, defaultName))
-            .toList();
-    }
-
-    private void appendWarpEntries(Player p, List<Entry> result, List<Warp> items, String defaultName) {
-        if (items.isEmpty()) {
-            result.add(sky.views().button(Material.BARRIER, sky.text(p, "addons.empty"), "", () -> sky.views().open(p, "plaza", Map.of())));
-            return;
-        }
-        long now = System.currentTimeMillis();
-        int promoCap = configHandle.get().promotedSlots();
-        List<Warp> promoted = new ArrayList<>(Math.min(promoCap, items.size()));
-        List<Warp> regular = new ArrayList<>(items.size());
-        for (Warp w : items) {
-            if (w.promoted() > now && promoted.size() < promoCap) promoted.add(w);
-            else regular.add(w);
-        }
-        for (Warp w : promoted) result.add(icon(p, w, true, defaultName));
-        for (Warp w : regular) result.add(icon(p, w, false, defaultName));
-    }
-
-    private Entry icon(Player p, Warp w, boolean ad, String defaultName) {
-        String name = ad ? sky.text(p, "addons.promoted", w.listing().label()) : w.listing().label();
-        String fee = w.listing().price() == 0L ? sky.text(p, "menus.free") : sky.formatMoney(w.listing().price());
-        return sky.views().button(ad ? Material.NETHER_STAR : Material.ENDER_PEARL, name,
-                sky.text(p, "addons.warp-info", w.listing().category(defaultName), w.visits(), fee), () -> open(p, "go " + w.id()));
+                .executes(c -> open((Player) c.getSource().getSender(), ""))
+                .then(Commands.argument("target", StringArgumentType.greedyString())
+                        .suggests((ctx, builder) -> AetherBrigadier.suggestStrings(() ->
+                                commands.suggest((Player) ctx.getSource().getSender(), builder.getRemaining()))
+                                .getSuggestions(ctx, builder))
+                        .executes(c -> open((Player) c.getSource().getSender(), StringArgumentType.getString(c, "target"))));
+        AetherBrigadier.register(this, registrar -> registrar.register(root.build(), sky.text(null, "addons.warp"), shortcut.aliases()));
     }
 
     Warp owned(Island island, String key) {
         WarpStore s = requireStore();
-        Warp w = tryUuidLookup(s, key);
+        Warp w = s.findId(key);
         if (w == null) {
             for (Warp candidate : s.ofIsland(island.id())) {
                 if (candidate.listing().label().equalsIgnoreCase(key)) {

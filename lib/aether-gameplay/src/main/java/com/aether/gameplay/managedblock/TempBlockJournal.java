@@ -3,6 +3,7 @@ package com.aether.gameplay.managedblock;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.io.AtomicFiles;
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.jspecify.annotations.Nullable;
@@ -20,7 +21,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
@@ -55,11 +55,12 @@ final class TempBlockJournal {
     private final java.util.Set<SavedBlock> dispatched = ConcurrentHashMap.newKeySet();
     private volatile boolean readFailed;
     private final ReentrantLock writeLock = new ReentrantLock();
-    private final AtomicBoolean flushScheduled = new AtomicBoolean(false);
-    private final AtomicBoolean flushDirty = new AtomicBoolean(false);
+    private final Refresh flush = new Refresh();
+    private final Supplier<List<SavedBlock>> liveSnapshot;
     private volatile boolean closed;
 
-    TempBlockJournal(@Nullable BackgroundIoExecutor io, @Nullable Path file) {
+    TempBlockJournal(@Nullable BackgroundIoExecutor io, @Nullable Path file, Supplier<List<SavedBlock>> liveSnapshot) {
+        this.liveSnapshot = liveSnapshot;
         this.io = io;
         this.file = file;
     }
@@ -72,25 +73,21 @@ final class TempBlockJournal {
 
     void deferBlock(SavedBlock entry) { pendingRecovery.putIfAbsent(entry.position(), entry); }
 
-    void restored(SavedBlock entry, Supplier<List<SavedBlock>> liveSnapshot) {
+    void restored(SavedBlock entry) {
         pendingRecovery.remove(entry.position(), entry);
         dispatched.remove(entry);
-        scheduleFlush(liveSnapshot);
+        scheduleFlush();
     }
 
     void failed(SavedBlock entry) { dispatched.remove(entry); }
 
-    void scheduleFlush(Supplier<List<SavedBlock>> liveSnapshot) {
-        if (file == null || closed) {
-            return;
-        }
+    void scheduleFlush() {
+        if (file == null || closed) return;
         if (io == null) {
-            writeSnapshotLocked(liveSnapshot);
-            return;
-        }
-        flushDirty.set(true);
-        if (flushScheduled.compareAndSet(false, true)) {
-            io.execute(() -> drainFlushes(liveSnapshot));
+            withWriteLock(this::writeSnapshot);
+        } else if (!flush.pending()) {
+            // Release the pending slot under the writer lock so at most one successor waits for I/O.
+            flush.submit(task -> io.execute(() -> withWriteLock(task)), this::writeSnapshot);
         }
     }
 
@@ -145,14 +142,8 @@ final class TempBlockJournal {
 
     void closeAndFlush() {
         closed = true;
-        if (file != null && !readFailed) {
-            writeLock.lock();
-            try {
-                write(file, snapshotPendingOnly());
-            } finally {
-                writeLock.unlock();
-            }
-        }
+        flush.cancel();
+        if (file != null && !readFailed) withWriteLock(() -> write(file, new ArrayList<>(pendingRecovery.values())));
         pendingRecovery.clear();
         dispatched.clear();
     }
@@ -206,43 +197,25 @@ final class TempBlockJournal {
         return decodePayload(source, framed);
     }
 
-    private void drainFlushes(Supplier<List<SavedBlock>> liveSnapshot) {
-        try {
-            while (flushDirty.getAndSet(false) && !closed) {
-                writeSnapshotLocked(liveSnapshot);
-            }
-        } finally {
-            flushScheduled.set(false);
-            if (flushDirty.get() && !closed && io != null && flushScheduled.compareAndSet(false, true)) {
-                io.execute(() -> drainFlushes(liveSnapshot));
-            }
-        }
-    }
-
-    private void writeSnapshotLocked(Supplier<List<SavedBlock>> liveSnapshot) {
-        if (file == null) {
-            return;
-        }
+    private void withWriteLock(Runnable action) {
         writeLock.lock();
         try {
-            if (closed || readFailed) {
-                return;
-            }
-            var live = liveSnapshot.get();
-            if (pendingRecovery.isEmpty()) {
-                write(file, live);
-            } else {
-                var merged = new java.util.HashMap<>(pendingRecovery);
-                for (var entry : live) merged.putIfAbsent(entry.position(), entry);
-                write(file, new ArrayList<>(merged.values()));
-            }
+            action.run();
         } finally {
             writeLock.unlock();
         }
     }
 
-    private List<SavedBlock> snapshotPendingOnly() {
-        return new ArrayList<>(pendingRecovery.values());
+    private void writeSnapshot() {
+        if (file == null || closed || readFailed) return;
+        var live = liveSnapshot.get();
+        if (pendingRecovery.isEmpty()) {
+            write(file, live);
+        } else {
+            var merged = new java.util.HashMap<>(pendingRecovery);
+            for (var entry : live) merged.putIfAbsent(entry.position(), entry);
+            write(file, new ArrayList<>(merged.values()));
+        }
     }
 
     private static boolean verifyChecksum(byte[] framed) {

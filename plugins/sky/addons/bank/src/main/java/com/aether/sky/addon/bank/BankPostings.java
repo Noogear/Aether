@@ -106,6 +106,8 @@ final class BankPostings {
         }
     }
 
+    boolean pending(UUID tx) { return pending.containsKey(tx); }
+
     boolean unsettled(UUID island) {
         return pending.values().stream().anyMatch(intent -> intent.island.equals(island));
     }
@@ -156,8 +158,11 @@ final class BankPostings {
 
     /** Only startup may scan every pending intent. A live retry must never release an in-flight reservation. */
     CompletableFuture<Void> recover(BankBooks books, EconomyLedgerService ledger, @Nullable UUID failedTx) {
-        return ledger.flush().thenCompose(ignored -> failedTx == null ? db.pool().readAsync(this::load)
-                : CompletableFuture.completedFuture(List.of(failedTx))).thenCompose(ids -> {
+        if (failedTx != null) {
+            return ledger.flush().thenCompose(ignored -> ledger.durableReceipt(failedTx))
+                    .thenCompose(paid -> books.completeAndFlush(failedTx, paid)).thenApply(count -> null);
+        }
+        return ledger.flush().thenCompose(ignored -> db.pool().readAsync(this::load)).thenCompose(ids -> {
             CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
             for (UUID tx : ids) {
                 chain = chain.thenCompose(v -> ledger.durableReceipt(tx).thenCompose(paid -> books.completeAsync(tx, paid)));
@@ -170,7 +175,7 @@ final class BankPostings {
         var intent = pending.get(tx);
         if (intent == null) return false;
         var ownerKey = new BankMemberCache.Key(intent.island(), intent.actor());
-        var reservation = new BankMember.Reservation(intent.day(), intent.amount());
+        var reservation = new BankMember.Reservation(intent.day(), intent.amount(), intent.kind() == Kind.WITHDRAW);
         boolean expense = intent.kind() == Kind.EXPENSE;
         if (paid == null) {
             if (!intent.recovered() && (expense || intent.kind() == Kind.WITHDRAW)) {

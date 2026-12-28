@@ -15,7 +15,7 @@ defaults:
   interact-block: interact
   physical: button
   interact-entity: interact
-  damage-entity: damage_entity
+  damage-entity: damage_passive
   open-container: container
   custom-block-place: [place, custom]
   custom-block-break: [break, custom]
@@ -35,6 +35,8 @@ break:
 place: []
 
 interact-block:
+  - targets: [ENDER_CHEST]
+    permission: ender_chest
   - targets: [DRAGON_EGG]
     permission: dragon_egg
   - targets: ["*_SIGN"]
@@ -64,6 +66,8 @@ interact-block:
     permission: door
 
 physical:
+  - targets: [SNIFFER_EGG]
+    permission: break
   - targets: [FARMLAND, TURTLE_EGG]
     permission: farmland
     rule: trample
@@ -87,3 +91,28 @@ damage-entity:
 open-container:
   - targets: ["@villager"]
     permission: trade
+
+# 材质规则优先于标签。桶先查手持物，再查目标方块。
+projectile-hits:
+  - targets: [TNT, CHORUS_FLOWER, DECORATED_POT]
+    permission: break
+  - targets: ["*_BUTTON", LEVER]
+    permission: button
+  - targets: ["*_DOOR", "*_TRAPDOOR", "*_FENCE_GATE"]
+    permission: door
+  - targets: ["*COPPER_BULB", TARGET, BELL]
+    permission: redstone
+projectile-tags: []
+bucket-rules: []
+
+# 可在任一材质槽位前加 disabled-，列表也可使用 "#minecraft:..." 标签。
+# permission: none 或 "off" 同样豁免特殊检查。破坏和放置仍须有基础权限。
+disabled-interact-block: []
+disabled-break: []
+disabled-place: []
+disabled-physical: []
+disabled-use-item: []
+disabled-open-container: []
+disabled-projectile-hits: []
+disabled-projectile-tags: []
+disabled-bucket-rules: []

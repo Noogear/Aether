@@ -1,7 +1,6 @@
 package com.aether.sky.addon.biomes;
 
 import com.aether.core.config.ConfigHandle;
-import com.aether.core.config.YamlCodec;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ComponentLifecycle;
 import com.aether.engine.item.ItemCustomData;
@@ -12,9 +11,10 @@ import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.TextParams;
+import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
-import com.aether.engine.world.WorldEditEngine;
+import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.permission.PermissionService;
 import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.Island;
@@ -23,9 +23,6 @@ import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
-import it.unimi.dsi.fastutil.objects.Object2LongMap;
-import it.unimi.dsi.fastutil.objects.Object2LongMaps;
-import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -42,13 +39,13 @@ import org.bukkit.util.NumberConversions;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -60,81 +57,44 @@ public final class BiomesPlugin extends AetherPlugin {
             SkyEvents.Changed.Kind.RESET, SkyEvents.Changed.Kind.RESTORE
     );
     private static final Set<SkyEvents.Changed.Kind> RECHECK_WAND_KINDS = Set.of(
-            SkyEvents.Changed.Kind.TEAM, SkyEvents.Changed.Kind.SETTINGS
+            SkyEvents.Changed.Kind.TEAM, SkyEvents.Changed.Kind.SETTINGS, SkyEvents.Changed.Kind.TRANSFER
     );
     private static final Pattern SPACE_SPLIT = Pattern.compile(" +");
-    private static final WorldEditEngine.BiomeFillOptions SAFE_FILL = new WorldEditEngine.BiomeFillOptions(false, true, 8);
-    private static final List<String> CATEGORIES = List.of("all", "forest", "desert", "snow", "ocean", "nether", "end");
-    private static final Map<String, List<String>> CATEGORY_KEYWORDS = Map.of(
-            "forest", List.of("forest", "taiga", "jungle", "grove", "cherry", "woods", "birch"),
-            "desert", List.of("desert", "badlands", "savanna", "mesa"),
-            "snow", List.of("snow", "ice", "frozen", "glacier", "peaks"),
-            "ocean", List.of("ocean", "river", "beach", "swamp", "mangrove"),
-            "nether", List.of("nether", "crimson", "warped", "soul_sand", "basalt"),
-            "end", List.of("end")
-    );
-    private record IconRule(Material material, List<String> keywords) {}
-    private static final List<IconRule> BIOME_ICONS = List.of(
-            new IconRule(Material.SAND, CATEGORY_KEYWORDS.get("desert")),
-            new IconRule(Material.SNOW_BLOCK, CATEGORY_KEYWORDS.get("snow")),
-            new IconRule(Material.CHERRY_SAPLING, List.of("cherry")),
-            new IconRule(Material.WATER_BUCKET, CATEGORY_KEYWORDS.get("ocean")),
-            new IconRule(Material.NETHERRACK, CATEGORY_KEYWORDS.get("nether")),
-            new IconRule(Material.END_STONE, CATEGORY_KEYWORDS.get("end"))
-    );
-
-    private record DimFilters(List<String> nether, List<String> end, List<String> normal) {}
-    private record Config(long defaultRate, Set<String> blacklist, Object2LongMap<String> prices,
-                          Map<String, String> permissions, Map<String, World.Environment> filters) {
-        long priceFor(String key) { return prices.getLong(key); }
-    }
-
-    private static final YamlCodec<DimFilters> DIM_CODEC = YamlCodec.record(
-            YamlCodec.STRING_LIST.optional("nether", List.of()),
-            YamlCodec.STRING_LIST.optional("end", List.of()),
-            YamlCodec.STRING_LIST.optional("normal", List.of()),
-            DimFilters::new);
-    private static final YamlCodec<Config> CONFIG_CODEC = YamlCodec.record(
-            YamlCodec.longRange(0L, 1_000_000_000_000L).optional("cost-per-chunk", 100L),
-            YamlCodec.STRING_LIST.optional("blacklist", List.of()),
-            YamlCodec.mapOf(YamlCodec.longRange(0L, 1_000_000_000_000L)).optional("prices", Map.of()),
-            YamlCodec.mapOf(YamlCodec.STRING).optional("permissions", Map.of()),
-            DIM_CODEC.optional("dimensions", new DimFilters(List.of(), List.of(), List.of())),
-            (rate, blacklist, pricesMap, perms, dims) -> {
-                Object2LongOpenHashMap<String> prices = new Object2LongOpenHashMap<>(pricesMap.size());
-                prices.defaultReturnValue(rate);
-                for (var entry : pricesMap.entrySet()) prices.put(entry.getKey(), entry.getValue().longValue());
-                Map<String, World.Environment> filters = new HashMap<>();
-                dims.nether.forEach(k -> filters.put(k, World.Environment.NETHER));
-                dims.end.forEach(k -> filters.put(k, World.Environment.THE_END));
-                dims.normal.forEach(k -> filters.put(k, World.Environment.NORMAL));
-                return new Config(rate, Set.copyOf(blacklist), Object2LongMaps.unmodifiable(prices),
-                        Map.copyOf(perms), Map.copyOf(filters));
-            });
-
-    private record Selection(UUID islandId, UUID worldId, String worldKey, BiomeArea area) {}
+    private record Selection(UUID islandId, UUID worldId, BiomeArea area) {}
     private record StartPos(UUID islandId, UUID worldId, String worldKey, int x, int z) {}
-    private record BiomeMeta(NamespacedKey key, String keyStr, String value, Material icon) {}
 
     private static final class BiomeWandState {
+        final AetherSession session;
+        BiomeWandState(AetherSession session) { this.session = session; }
+        boolean retired;
         volatile @Nullable StartPos start;
         volatile @Nullable Selection selection;
         final SceneOverlayKit.Slot overlay = new SceneOverlayKit.Slot();
     }
 
+    // Reverse index only. The session key owns selection and overlay lifetimes.
+    private final Map<UUID, Set<BiomeWandState>> selectionsByIsland = new ConcurrentHashMap<>();
     private SessionRegistry sessions;
     private SessionKey<BiomeWandState> wandKey;
-    private volatile @Nullable List<BiomeMeta> cachedBiomes;
-    private ConfigHandle<Config> configHandle;
+    private List<BiomeMeta> catalog;
+    private ConfigHandle<BiomePolicy> configHandle;
     private SkyService sky;
+    private BiomeChanges changes;
 
     @Override protected List<Object> components() { return List.of((ComponentLifecycle) this::install); }
 
     private void install(ComponentContext ctx) {
         sky = get(SkyService.class);
         sky.worldPermission(CHANGE, "manage");
-        configHandle = sky.registerConfig(this, ctx, "sky-biomes", "config.yml", CONFIG_CODEC, null);
-        ctx.scope().own(sky.commands().player("biome", this::command));
+        configHandle = sky.registerConfig(this, ctx, "sky-biomes", "config.yml", BiomePolicy.CODEC, null);
+        changes = new BiomeChanges(this, sky, get(CooldownStore.class).timer("sky:biome"));
+        var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
+        var commands = new BiomeAdmin(this, sky, changes, registry);
+        catalog = BiomeMeta.catalog(registry);
+        var names = catalog.stream().map(BiomeMeta::keyStr).toList();
+        ctx.scope().own(sky.commands().player("biome", this::command, (p, args) -> suggest(p, args)));
+        ctx.scope().own(sky.commands().admin("biomes", commands::execute,
+                (sender, args) -> commands.suggest(sender, args, names)));
         sky.views().register(this, ctx.scope(), "biome", "biome_search");
         ctx.scope().own(sky.views().submission("search_biome", (p, args) -> {
             String q = args.getOrDefault("query", "").strip().toLowerCase(Locale.ROOT);
@@ -143,39 +103,53 @@ public final class BiomesPlugin extends AetherPlugin {
         ctx.scope().own(sky.views().extension(this, CHANGE, Material.GRASS_BLOCK, "addons.biomes", "biome"));
         sessions = get(SessionRegistry.class);
         wandKey = sessions.keys().register("aethersky_biomes:wand_state",
-                ignored -> new BiomeWandState(), state -> state.overlay.close(), true, ctx.scope());
+                BiomeWandState::new, this::retire, true, ctx.scope());
         registerListener(new WandListener());
         registerListener(new LifecycleListener());
     }
 
-    private boolean matches(NamespacedKey key, World.Environment env) {
-        Config cfg = configHandle.get();
-        if (cfg.blacklist().contains(key.toString())) return false;
-        var fallback = "minecraft".equals(key.getNamespace()) ? World.Environment.NORMAL : env;
-        return cfg.filters().getOrDefault(key.toString(), fallback) == env;
-    }
-
-    private static boolean matchesCategory(String biomeValue, String filter) {
-        if (filter.isEmpty()) return true;
-        List<String> keywords = CATEGORY_KEYWORDS.get(filter);
-        if (keywords == null) return biomeValue.contains(filter);
-        for (String kw : keywords) {
-            if (biomeValue.contains(kw)) return true;
-        }
-        return false;
-    }
+    BiomePolicy policy() { return configHandle.get(); }
 
     private static long safeCost(long rate, long chunks) {
         return Math.multiplyExact(rate, chunks);
     }
 
+    private List<String> suggest(Player player, String args) {
+        int split = args.indexOf(' ');
+        if (split >= 0) {
+            String first = args.substring(0, split);
+            if (first.equals("info") || first.equals("wand")) return List.of();
+            return List.of(first + " island", first + " chunk", first + " area");
+        }
+        var session = sessions.findOnline(player);
+        if (session == null) return List.of();
+        var world = session.clientWorldId();
+        for (var candidate : sky.worlds()) {
+            if (!candidate.getUID().equals(world)) continue;
+            var dim = sky.dimension(candidate);
+            if (dim != null) return suggestions(player, dim);
+        }
+        return List.of("info", "wand");
+    }
+
+    private List<String> suggestions(Player player, GameModeProfile.Dimension dim) {
+        var cfg = policy();
+        var permissions = get(PermissionService.class).batchChecker(player);
+        var suggestions = new ArrayList<>(List.of("info", "wand"));
+        for (var meta : catalog) {
+            if (canUseBiome(cfg, permissions, dim.environment(), meta.key(), meta.keyStr())) suggestions.add(meta.keyStr());
+        }
+        return suggestions;
+    }
+
     private void command(Player p, String args) {
+        args = args.strip();
         var island = sky.require(p, CHANGE);
-        if ("wand".equalsIgnoreCase(args.strip())) {
+        if ("wand".equalsIgnoreCase(args)) {
             var wand = ItemCustomData.update(ItemStack.of(Material.STICK), w -> w.putBoolean("sky_biome_wand", true));
             var leftovers = p.getInventory().addItem(wand);
             if (!leftovers.isEmpty()) leftovers.values().forEach(i -> p.getWorld().dropItemNaturally(p.getLocation(), i));
-            p.sendMessage(sky.message("addons.biome-wand"));
+            p.sendMessage(sky.message("addons.biome-wand", sky.commands().command("biome", "")));
             return;
         }
         var pos = p.getLocation();
@@ -184,6 +158,11 @@ public final class BiomesPlugin extends AetherPlugin {
         if (!island.sameIsland(sky.at(world.getUID(), x, z))) throw new SkyProblem("addons.biome-region");
         var dim = Objects.requireNonNull(sky.dimension(world));
         var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
+        if ("info".equalsIgnoreCase(args)) {
+            var current = registry.getKeyOrThrow(world.getBiome(x, pos.getBlockY(), z));
+            p.sendMessage(sky.message("addons.biome-info", biomeName(current), changes.remaining(island.id())));
+            return;
+        }
         if (args.isEmpty()) {
             openPicker(p, island, registry, dim, "");
             return;
@@ -195,53 +174,49 @@ public final class BiomesPlugin extends AetherPlugin {
         handleApply(p, island, world, dim.environment(), args, x, z, registry);
     }
 
-    private List<BiomeMeta> biomeCatalog(Registry<Biome> registry) {
-        List<BiomeMeta> cached = cachedBiomes;
-        if (cached != null) return cached;
-        List<BiomeMeta> built = new ArrayList<>();
-        for (var biome : registry) {
-            var key = registry.getKeyOrThrow(biome);
-            String value = key.value();
-            built.add(new BiomeMeta(key, key.toString(), value, biomeIcon(value)));
-        }
-        List<BiomeMeta> immutable = List.copyOf(built);
-        cachedBiomes = immutable;
-        return immutable;
-    }
-
     private void openPicker(Player p, Island island, Registry<Biome> registry,
                             GameModeProfile.Dimension dim, String filter) {
-        Config cfg = configHandle.get();
-        Predicate<String> permCheck = get(PermissionService.class).batchChecker(p);
-        NamespacedKey defaultKey = registry.getKeyOrThrow(dim.biome());
-        long areaChunks = (long) island.area().sizeChunks() * island.area().sizeChunks();
-        List<Entry> entries = new ArrayList<>();
-        entries.add(sky.views().button(Material.SPYGLASS, sky.text(p, "addons.biome-search"), "",
-                () -> sky.views().open(p, "biome_search", Map.of())));
-        addResetButton(entries, p, cfg, permCheck, dim.environment(), defaultKey, areaChunks);
-        for (String cat : CATEGORIES) {
-            String cmd = "all".equals(cat) ? "" : "cat:" + cat;
-            entries.add(sky.views().button(biomeIcon(cat), sky.text(p, "addons.biome-cat-" + cat), "",
-                    () -> sky.commands().run(p, "biome", cmd)));
-        }
-        for (BiomeMeta meta : biomeCatalog(registry)) {
-            if (!canUseBiome(cfg, permCheck, dim.environment(), meta.key(), meta.keyStr())
-                    || !matchesCategory(meta.value(), filter)) continue;
-            String est = sky.formatMoney(safeCost(cfg.priceFor(meta.keyStr()), areaChunks));
-            entries.add(sky.views().button(meta.icon(), biomeName(meta.key()),
-                    List.of(Component.text(sky.text(p, "addons.biome-est", est))), click -> sky.commands().run(p, "biome", meta.keyStr())));
-        }
-        sky.views().list(p, sky.text(p, "addons.biomes"), entries);
+        var cfg = policy();
+        var permitted = get(PermissionService.class).batchChecker(p);
+        var key = registry.getKeyOrThrow(dim.biome());
+        var normal = new BiomeMeta(key, key.toString(), key.value(), Material.WATER_BUCKET);
+        boolean reset = canUseBiome(cfg, permitted, dim.environment(), key, normal.keyStr());
+        var choices = catalog.stream()
+                .filter(meta -> meta.matchesCategory(filter))
+                .filter(meta -> canUseBiome(cfg, permitted, dim.environment(), meta.key(), meta.keyStr())).toList();
+        int header = 1 + BiomeMeta.CATEGORIES.size() + (reset ? 1 : 0);
+        int count = header + choices.size();
+        var source = ViewDataSource.syncSliced((context, offset, limit) -> {
+            var current = sky.member(p.getUniqueId());
+            if (policy() != cfg || !island.sameIsland(current)) return ViewDataSource.PageResult.EMPTY;
+            long chunks = (long) current.area().sizeChunks() * current.area().sizeChunks();
+            List<Entry> page = new ArrayList<>(limit);
+            for (int i = offset; i < count && page.size() < limit; i++) {
+                if (i >= header) page.add(button(p, choices.get(i - header), chunks, false));
+                else if (i == 1 && reset) page.add(button(p, normal, chunks, true));
+                else page.add(control(p, reset && i > 0 ? i - 1 : i));
+            }
+            return new ViewDataSource.PageResult(page, count, count);
+        });
+        sky.views().list(p, sky.text(p, "addons.biomes"), source, island.id());
     }
 
-    private void addResetButton(List<Entry> entries, Player p, Config cfg, Predicate<String> permCheck,
-                                World.Environment env, NamespacedKey defaultKey, long areaChunks) {
-        String keyStr = defaultKey.toString();
-        if (!canUseBiome(cfg, permCheck, env, defaultKey, keyStr)) return;
-        entries.add(sky.views().button(Material.WATER_BUCKET,
-                MessageBundle.localized(p, sky.message("addons.reset-biome", biomeName(defaultKey))),
-                List.of(Component.text(sky.text(p, "addons.biome-est", sky.formatMoney(safeCost(cfg.priceFor(keyStr), areaChunks))))),
-                click -> sky.commands().run(p, "biome", keyStr)));
+    private Entry control(Player p, int index) {
+        if (index == 0) return sky.views().button(Material.SPYGLASS, sky.text(p, "addons.biome-search"), "",
+                () -> sky.views().open(p, "biome_search", Map.of()));
+        String cat = BiomeMeta.CATEGORIES.get(index - 1);
+        String cmd = "all".equals(cat) ? "" : "cat:" + cat;
+        return sky.views().button(BiomeMeta.icon(cat), sky.text(p, "addons.biome-cat-" + cat), "",
+                () -> sky.commands().run(p, "biome", cmd));
+    }
+
+    private Entry button(Player p, BiomeMeta meta, long chunks, boolean reset) {
+        String estimate = chunks > BiomeArea.MAX_CHUNKS ? sky.text(p, "errors.volume")
+                : sky.text(p, "addons.biome-est", sky.formatMoney(safeCost(policy().priceFor(meta.keyStr()), chunks)));
+        var name = biomeName(meta.key());
+        Component title = reset ? MessageBundle.localized(p, sky.message("addons.reset-biome", name)) : name;
+        return sky.views().button(meta.icon(), title, List.of(Component.text(estimate)),
+                click -> sky.commands().run(p, "biome", meta.keyStr()));
     }
 
     static Component biomeName(NamespacedKey key) {
@@ -249,27 +224,18 @@ public final class BiomesPlugin extends AetherPlugin {
                 .fallback(key.toString());
     }
 
-    private boolean canUseBiome(Config cfg, Predicate<String> permCheck,
+    private boolean canUseBiome(BiomePolicy cfg, Predicate<String> permCheck,
                                 World.Environment env, NamespacedKey key, String keyStr) {
-        if (!matches(key, env)) return false;
+        if (!cfg.matches(key, keyStr, env)) return false;
         String reqPerm = cfg.permissions().get(keyStr);
         return reqPerm == null || reqPerm.isEmpty() || permCheck.test(reqPerm);
-    }
-
-    private static Material biomeIcon(String name) {
-        for (IconRule rule : BIOME_ICONS) {
-            for (String kw : rule.keywords) {
-                if (name.contains(kw)) return rule.material;
-            }
-        }
-        return Material.GRASS_BLOCK;
     }
 
     private void handleApply(Player p, Island island, World world, World.Environment env, String args, int x, int z,
                              Registry<Biome> registry) {
         String[] parts = SPACE_SPLIT.split(args);
         NamespacedKey key = NamespacedKey.fromString(parts[0]);
-        if (key == null || !matches(key, env) || registry.get(key) == null) throw new SkyProblem("addons.biome-error");
+        if (key == null || !policy().matches(key, env) || registry.get(key) == null) throw new SkyProblem("addons.biome-error");
         requireUnlocked(p, key);
         if (parts.length == 1) {
             openBiomeDialog(p, island, world, key, x, z);
@@ -286,7 +252,7 @@ public final class BiomesPlugin extends AetherPlugin {
     }
 
     private void openBiomeDialog(Player p, Island island, World world, NamespacedKey key, int x, int z) {
-        AetherSession session = sessions.find(p.getUniqueId());
+        AetherSession session = sessions.findOnline(p);
         BiomeWandState state = session == null ? null : session.get(wandKey);
         Selection sel = state == null ? null : state.selection;
         boolean same = sel != null && sel.islandId.equals(island.id()) && sel.worldId.equals(world.getUID());
@@ -300,20 +266,22 @@ public final class BiomesPlugin extends AetherPlugin {
     private void confirmBiomeApply(Player p, Island island, World world, NamespacedKey key, String[] parts,
                                    int x, int z, Biome target) {
         BiomeArea region = BiomeArea.select(island.area(), parts, x, z);
-        long[] chunks = region.chunks();
+        int chunks = region.chunkCount();
         var quote = configHandle.get();
-        long cost = safeCost(quote.priceFor(key.toString()), chunks.length);
-        Component detail = sky.message("addons.biome-confirm", biomeName(key), chunks.length, sky.formatMoney(cost));
-        var box = new RegionBox(region.x(), world.getMinHeight(), region.z(), region.endX(), world.getMaxHeight() - 1, region.endZ());
+        long cost = safeCost(quote.priceFor(key.toString()), chunks);
+        var currency = sky.currency();
+        Component detail = sky.message("addons.biome-confirm", biomeName(key), chunks, sky.formatMoney(cost, currency));
+        var edit = new BiomeChanges.Edit(island, world, key, target, region);
         UUID actor = p.getUniqueId();
-        var edits = get(WorldEditEngine.class);
         sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, viewer -> {
-            if (quote != configHandle.get()) throw new SkyProblem("errors.stale");
-            requireUnlocked(viewer, key);
-            sky.commands().done(viewer, sky.exclusive(island, world.getName(), actor, CHANGE, () ->
-                        sky.spend(actor, island.id(), cost, "biome", () ->
-                                edits.fillBiomes(world, box, target, SAFE_FILL))
-                                .thenRun(() -> sky.changed(null, island, SkyEvents.Changed.Kind.BIOME, actor))));
+            Runnable validate = () -> {
+                if (quote != policy() || sessions.onlinePlayer(actor) != viewer || !currency.equals(sky.currency())) {
+                    throw new SkyProblem("errors.stale");
+                }
+                requireUnlocked(viewer, key);
+            };
+            sky.commands().done(viewer, sky.exclusive(island, world.getName(), actor, CHANGE,
+                    () -> changes.apply(edit, viewer, cost, currency, quote.style(), validate)));
         });
     }
 
@@ -325,19 +293,19 @@ public final class BiomesPlugin extends AetherPlugin {
             var block = e.getClickedBlock();
             World world = block.getWorld();
             int bx = block.getX(), bz = block.getZ();
-            Island island = editableIslandAt(p, world, bx, bz);
-            if (island == null) return;
-            e.setCancelled(true);
-            AetherSession session = sessions.find(p.getUniqueId());
+            AetherSession session = sessions.findOnline(p);
             if (session == null) return;
             BiomeWandState state = session.getOrCreate(wandKey);
+            var start = state.start;
+            Island island = e.getAction().isRightClick() && start != null && start.worldId().equals(world.getUID())
+                    ? sky.island(start.islandId()) : sky.at(world.getUID(), bx, bz);
+            if (island == null || !sky.allowed(island.id(), world, p.getUniqueId(), CHANGE)) return;
+            e.setCancelled(true);
             if (e.getAction().isLeftClick()) {
-                state.start = new StartPos(island.id(), world.getUID(), world.getName(), bx, bz);
-                state.selection = null;
-                p.sendMessage(sky.message("start"));
+                begin(p, state, island.id(), world, bx, bz);
                 return;
             }
-            finishWandSelection(p, session.playerId(), state, island.id(), world, bx, bz);
+            finishWandSelection(p, session.playerId(), state, island, world, bx, bz);
         }
 
         private static boolean isWandClick(PlayerInteractEvent e) {
@@ -347,31 +315,57 @@ public final class BiomesPlugin extends AetherPlugin {
                     && ItemCustomData.readBoolean(e.getItem(), "sky_biome_wand", false);
         }
 
-        private @Nullable Island editableIslandAt(Player p, World world, int bx, int bz) {
-            Island island = sky.at(world.getUID(), bx, bz);
-            return island != null && sky.allowed(island.id(), world, p.getUniqueId(), CHANGE) ? island : null;
-        }
-
         private void finishWandSelection(
-                Player p, UUID uid, BiomeWandState state, UUID islandId, World world, int bx, int bz
+                Player p, UUID uid, BiomeWandState state, Island island, World world, int bx, int bz
         ) {
+            UUID islandId = island.id();
             StartPos start = state.start;
             if (start == null || !start.islandId().equals(islandId) || !start.worldId().equals(world.getUID())) {
-                state.start = new StartPos(islandId, world.getUID(), world.getName(), bx, bz);
-                state.selection = null;
-                state.overlay.clear();
-                p.sendMessage(sky.message("start"));
+                begin(p, state, islandId, world, bx, bz);
                 return;
             }
-            BiomeArea area = new BiomeArea(
-                    Math.min(start.x(), bx) & ~3, Math.min(start.z(), bz) & ~3,
-                    Math.max(start.x(), bx) | 3, Math.max(start.z(), bz) | 3
-            );
-            state.selection = new Selection(islandId, world.getUID(), world.getName(), area);
+            if (!island.area().contains(start.x(), start.z())) {
+                clear(state);
+                return;
+            }
+            BiomeArea area = BiomeArea.rectangle(start.x(), start.z(), bx, bz).clip(island.area());
+            state.selection = new Selection(islandId, world.getUID(), area);
             int y = NumberConversions.floor(p.getY());
             var box = new RegionBox(area.x(), y - 1, area.z(), area.endX(), y + 4, area.endZ());
             get(SceneOverlayKit.class).selection(state.overlay, uid, world, box, 200);
         }
+    }
+
+    private void begin(Player p, BiomeWandState state, UUID island, World world, int x, int z) {
+        clear(state);
+        var start = new StartPos(island, world.getUID(), world.getName(), x, z);
+        synchronized (state) {
+            if (state.retired) return;
+            state.start = start;
+            selectionsByIsland.compute(island, (id, previous) -> {
+                var active = previous == null ? ConcurrentHashMap.<BiomeWandState>newKeySet() : previous;
+                active.add(state);
+                return active;
+            });
+        }
+        p.sendMessage(sky.message("start"));
+    }
+
+    private void retire(BiomeWandState state) {
+        synchronized (state) { state.retired = true; }
+        clear(state);
+        state.overlay.close();
+    }
+
+    private void clear(BiomeWandState state) {
+        var start = state.start;
+        state.start = null;
+        state.selection = null;
+        if (start != null) selectionsByIsland.computeIfPresent(start.islandId(), (id, active) -> {
+            active.remove(state);
+            return active.isEmpty() ? null : active;
+        });
+        state.overlay.clear();
     }
 
     private final class LifecycleListener implements Listener {
@@ -380,29 +374,18 @@ public final class BiomesPlugin extends AetherPlugin {
             var kind = event.kind();
             boolean clearAll = CLEAR_WAND_KINDS.contains(kind);
             if (!clearAll && !RECHECK_WAND_KINDS.contains(kind)) return;
-            UUID islandId = event.island().id();
-            for (AetherSession session : sessions.onlineSnapshot()) {
-                clearWandIfNeeded(session, islandId, clearAll);
+            UUID id = event.island().id();
+            var active = selectionsByIsland.get(id);
+            if (active == null) return;
+            for (var state : active) {
+                var start = state.start;
+                if (start == null || !start.islandId().equals(id)) continue;
+                if (!clearAll && sky.allowed(id, start.worldKey(), state.session.playerId(), CHANGE)) continue;
+                var player = state.session.onlinePlayer();
+                if (player != null) scheduler().runOnEntity(player, () -> {
+                    if (state.start == start) clear(state);
+                }, null);
             }
         }
-    }
-
-    private void clearWandIfNeeded(AetherSession session, UUID islandId, boolean clearAll) {
-        BiomeWandState state = session.get(wandKey);
-        if (state == null) return;
-        String worldKey = referencedWorld(state, islandId);
-        if (worldKey == null) return;
-        if (clearAll || !sky.allowed(islandId, worldKey, session.playerId(), CHANGE)) {
-            state.start = null;
-            state.selection = null;
-            state.overlay.clear();
-        }
-    }
-
-    private static @Nullable String referencedWorld(BiomeWandState state, UUID islandId) {
-        Selection sel = state.selection;
-        if (sel != null && islandId.equals(sel.islandId())) return sel.worldKey();
-        StartPos st = state.start;
-        return st != null && islandId.equals(st.islandId()) ? st.worldKey() : null;
     }
 }

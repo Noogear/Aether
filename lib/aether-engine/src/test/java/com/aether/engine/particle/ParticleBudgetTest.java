@@ -20,6 +20,8 @@ final class ParticleBudgetTest {
     void configAndInputsRejectInvalidValuesWithoutSelfClamping() {
         assertThrows(IllegalArgumentException.class, () -> new ParticleBudget.Config(0, 16, true));
         assertThrows(IllegalArgumentException.class, () -> new ParticleBudget.Config(16, 0, true));
+        assertThrows(IllegalArgumentException.class, () -> new ParticleBudget.Config(1 << 24, 16, true));
+        assertThrows(IllegalArgumentException.class, () -> new ParticleBudget.Config(16, 1 << 24, true));
 
         SessionRegistry sessions = SessionRegistry.forStandalone();
         try (ParticleBudget budget = new ParticleBudget(sessions)) {
@@ -133,6 +135,25 @@ final class ParticleBudgetTest {
             assertThrows(IllegalArgumentException.class, () -> budget.refundGlobal(nextBucket, 0));
         } finally {
             sessions.close();
+        }
+    }
+
+    @Test
+    void exactViewerChargesCannotWrapOrPartiallyConsumeTheBucket() {
+        var viewer = UUID.randomUUID();
+        var priority = ParticleBudget.Priority.NORMAL;
+        int cap = (1 << 24) - 1;
+        try (var sessions = SessionRegistry.forStandalone();
+             var budget = new ParticleBudget(sessions, new ParticleBudget.Config(cap, cap, true))) {
+            assertEquals(cap, budget.reserveGlobal(priority, Integer.MAX_VALUE, 1, 7));
+            assertEquals(0, budget.reserveGlobal(priority, 1, 1, 7));
+            assertTrue(budget.tryReserveViewer(viewer, priority, cap - 1, 7));
+            assertFalse(budget.tryReserveViewer(viewer, priority, Integer.MAX_VALUE, 7));
+            assertTrue(budget.tryReserveViewer(viewer, priority, 1, 7));
+            assertFalse(budget.tryReserveViewer(viewer, priority, 1, 7));
+            budget.setTier(ParticleBudget.LoadTier.BALANCED);
+            assertEquals(7, budget.reserveGlobal(priority, 10, 1, 8));
+            assertEquals(9, budget.reserveGlobal(priority, 10, 9, 8));
         }
     }
 }

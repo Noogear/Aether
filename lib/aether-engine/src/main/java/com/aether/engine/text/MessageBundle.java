@@ -26,6 +26,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.MessageFormat;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -96,7 +97,7 @@ public final class MessageBundle implements Reloadable, Translator {
                 if (id.equals(FALLBACK)) next.register(prefix + key, Locale.CHINESE, template);
             });
         }
-        return new Snapshot(next, Map.copyOf(keys));
+        return new Snapshot(next, Collections.unmodifiableMap(keys));
     }
 
     @Override public Key name() { return name; }
@@ -145,7 +146,8 @@ public final class MessageBundle implements Reloadable, Translator {
             String local = overrides.get(id);
             if (local != null && !local.isBlank()) return local;
         }
-        if (hasKey(key)) return text(viewer, key);
+        var template = snapshot.keys().get(key);
+        if (template != null) return plain(viewer, template);
         String fallback = overrides.get(FALLBACK);
         return fallback == null || fallback.isBlank() ? missing : fallback;
     }
@@ -162,10 +164,14 @@ public final class MessageBundle implements Reloadable, Translator {
 
     public boolean hasKey(String key) { return snapshot.keys().containsKey(key); }
 
-    public Component render(String key, Object... args) {
+    public Component render(String key) {
         var template = snapshot.keys().get(key);
-        if (template == null) return Component.text(key);
-        if (args.length == 0) return template;
+        return template == null ? Component.text(key) : template;
+    }
+
+    public Component render(String key, Object... args) {
+        var message = render(key);
+        if (args.length == 0 || !(message instanceof TranslatableComponent template)) return message;
         ComponentLike[] values = new ComponentLike[args.length];
         for (int i = 0; i < args.length; i++) {
             values[i] = switch (args[i]) {

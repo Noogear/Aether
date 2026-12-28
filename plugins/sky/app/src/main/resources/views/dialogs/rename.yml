@@ -11,7 +11,7 @@ inputs:
     display:
       label: '${rename-new-name}'
       initial: '{arg.name}'
-      max-length: 32
+      max-length: 96
 buttons:
   action_0:
     display:

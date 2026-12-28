@@ -1,6 +1,5 @@
 package com.aether.sky.addon.bank;
 
-import org.jspecify.annotations.Nullable;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
@@ -10,6 +9,7 @@ import com.aether.gameplay.economy.LedgerRoutingPolicy;
 import com.aether.gameplay.economy.LedgerTransfer.Leg;
 import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.MoneyMath128;
+import com.aether.gameplay.economy.TransferResult.BalanceKey;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.addon.bank.BankPostings.Kind;
@@ -20,6 +20,7 @@ import com.aether.sky.api.SkyService;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import org.jspecify.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -27,10 +28,25 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class Treasury implements IslandBankService, LedgerRoutingPolicy {
+    enum Adjustment {
+        GIVE, TAKE, SET;
+
+        static Adjustment parse(String value) {
+            return switch (value) {
+                case "give" -> GIVE;
+                case "take" -> TAKE;
+                case "set" -> SET;
+                default -> throw new SkyProblem("errors.invalid");
+            };
+        }
+    }
+
+    private final ConcurrentHashMap<UUID, UUID> incomes = new ConcurrentHashMap<>();
     private final SkyService sky;
     private final EconomyLedgerService ledger;
     private final Function<UUID, CompletableFuture<Boolean>> vipLookup;
@@ -80,13 +96,25 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
 
     @Override
     public CompletableFuture<Long> spendableAsync(UUID island, UUID actor) {
-        if (!ready) return CompletableFuture.completedFuture(0L);
-        var rank = sky.authorizedMemberRank(island, actor, "sky_bank:spend");
+        if (!ready || books.personal(actor)) return CompletableFuture.completedFuture(0L);
+        var rank = counterRank(island, actor, "sky_bank:spend");
         if (rank == null) return CompletableFuture.completedFuture(0L);
-        return books.remainingDailyAsync(island, actor, rank).thenCompose(remaining -> {
+        return books.remainingDailyAsync(island, actor, rank, cfg().policy().day(System.currentTimeMillis())).thenCompose(remaining -> {
             if (remaining <= 0L) return CompletableFuture.completedFuture(0L);
             return balanceAsync(island).thenApply(balance -> Math.min(balance, remaining));
         });
+    }
+
+    CompletableFuture<Integer> setMode(UUID actor, String mode) {
+        return switch (mode.toUpperCase(java.util.Locale.ROOT)) {
+            case "AUTO" -> books.personal(actor, false);
+            case "PERSONAL" -> books.personal(actor, true);
+            default -> throw new SkyProblem("errors.invalid");
+        };
+    }
+
+    @Nullable Long cachedBalance(UUID island) {
+        return ledger.balanceIfReady(AccountId.island(island), sky.currency());
     }
 
     long balance(UUID island) { return ledger.balanceMinor(AccountId.island(island), sky.currency()); }
@@ -101,8 +129,12 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     }
 
     private Leg leg(AccountId id, long delta) {
-        long limit = id.isSystem() ? Long.MAX_VALUE : ledger.currencies().require(sky.currency()).rules().maxBalanceMinor();
-        return new Leg(id, sky.currency(), delta, !id.isSystem(), limit);
+        return leg(id, currency(), delta);
+    }
+
+    private Leg leg(AccountId id, CurrencyId coin, long delta) {
+        long limit = id.isSystem() ? Long.MAX_VALUE : ledger.currencies().require(coin).rules().maxBalanceMinor();
+        return new Leg(id, coin, delta, !id.isSystem(), limit);
     }
 
     private void credit(List<Leg> legs, Island island, long amount, long cap, long funds) {
@@ -126,7 +158,9 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         }, io).thenCompose(ledger::submit);
     }
 
-    CompletableFuture<Integer> flushSettlement() { return ledger.flush(); }
+    @Override public CompletableFuture<Void> flushAsync() {
+        return CompletableFuture.allOf(ledger.flush(), books.flush());
+    }
 
     CompletableFuture<Integer> confirm(TransferResult.Committed receipt) {
         return ledger.confirm(receipt).thenCompose(ignored -> confirmExpense(receipt)).whenComplete((count, error) -> {
@@ -137,7 +171,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     private void retryPosting(UUID tx) {
         if (!ready) return;
         ledger.retryNotification(tx, () -> {
-            if (!ready) return;
+            if (!ready || !books.postings.pending(tx)) return;
             books.postings.recover(books, ledger, tx).whenComplete((v, error) -> {
                 if (error != null) retryPosting(tx);
             });
@@ -151,16 +185,30 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
                 transferLegs(island, actor, amount, deposit, vip)), io);
     }
 
+    boolean canView(Island island, UUID actor) {
+        return ready && island.equals(sky.island(island.id())) && sky.trusted(island.id(), actor)
+                && (books.coop(island.id()) || island.sameIsland(sky.member(actor)));
+    }
+
+    private SkyService.@Nullable TemplateRank counterRank(UUID id, UUID actor, String permission) {
+        var member = sky.authorizedMemberRank(id, actor, permission);
+        if (member != null || !books.coop(id) || !sky.trusted(id, actor) || sky.members(id).contains(actor)) return member;
+        return sky.allowed(id, actor, permission) ? new SkyService.TemplateRank("coop", 0) : null;
+    }
+
     private BankMember.@Nullable Reservation reserveWithdrawal(UUID id, UUID actor, long amount) {
-        var rank = sky.authorizedMemberRank(id, actor, "sky_bank:withdraw");
+        var rank = counterRank(id, actor, "sky_bank:withdraw");
         if (rank == null) throw new SkyProblem("errors.access");
-        return books.reserve(id, actor, rank, amount);
+        var c = cfg();
+        var limits = c.policy().withdrawals().isEmpty() ? c.daily() : c.policy().withdrawals();
+        return books.reserve(id, actor, amount, c.policy().day(System.currentTimeMillis()),
+                BankConfig.resolveDailyLimit(limits, rank), true);
     }
 
     private TransferResult.Committed post(Island island, UUID actor, long amount, Kind kind, List<Leg> legs) {
         UUID tx = UUID.randomUUID();
         var reservation = kind == Kind.WITHDRAW ? reserveWithdrawal(island.id(), actor, amount) : null;
-        if (kind == Kind.DEPOSIT && sky.authorizedMemberRank(island.id(), actor, "sky_bank:deposit") == null) {
+        if (kind == Kind.DEPOSIT && counterRank(island.id(), actor, "sky_bank:deposit") == null) {
             throw new SkyProblem("errors.access");
         }
         if (kind == Kind.WITHDRAW && reservation == null) throw new SkyProblem("addons.budget");
@@ -235,7 +283,8 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         UUID tx = request.context().txId();
         long amount = request.amountMinor();
         if (books.postings.pendingExpense(tx, id, actor, coin, amount)) return PENDING;
-        var rank = sky.authorizedMemberRank(id, actor, "sky_bank:spend");
+        if (books.personal(actor)) return Decision.Direct.INSTANCE;
+        var rank = counterRank(id, actor, "sky_bank:spend");
         if (rank == null || balance(id) < amount) return Decision.Direct.INSTANCE;
         return reserveExpense(tx, id, actor, rank, coin, amount);
     }
@@ -243,19 +292,30 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     private static final Decision.Deny PENDING = new Decision.Deny(EconomyError.STORAGE_BUSY, "Expense already pending");
 
     private Decision reserveExpense(UUID tx, UUID id, UUID actor, SkyService.TemplateRank rank, CurrencyId coin, long amount) {
-        var reservation = books.reserve(id, actor, rank, amount);
+        var reservation = books.reserve(id, actor, rank, amount, cfg().policy().day(System.currentTimeMillis()));
         if (reservation == null) return Decision.Direct.INSTANCE;
+        boolean prepared;
         try {
-            if (books.prepareIntent(tx, id, actor, coin, Kind.EXPENSE, amount, reservation)) {
-                return new Decision.Allow(List.of(leg(AccountId.island(id), -amount), leg(AccountId.SYSTEM_SINK, amount)),
-                        null, () -> reject(tx));
-            }
+            prepared = books.prepareIntent(tx, id, actor, coin, Kind.EXPENSE, amount, reservation);
         } catch (RuntimeException ex) {
             books.release(id, actor, reservation);
             throw ex;
         }
-        books.release(id, actor, reservation);
-        return PENDING;
+        if (!prepared) {
+            books.release(id, actor, reservation);
+            return PENDING;
+        }
+        try {
+            if (ready && !books.personal(actor) && rank.equals(counterRank(id, actor, "sky_bank:spend"))) {
+                return new Decision.Allow(List.of(leg(AccountId.island(id), coin, -amount), leg(AccountId.SYSTEM_SINK, coin, amount)),
+                        () -> retryPosting(tx), () -> reject(tx));
+            }
+        } catch (RuntimeException failure) {
+            reject(tx);
+            throw failure;
+        }
+        reject(tx);
+        return new Decision.Deny(EconomyError.ROUTING_REJECTED, "Treasury access changed during reservation");
     }
 
     @Override
@@ -283,31 +343,91 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         legs.add(leg(AccountId.SYSTEM_FAUCET, -request.amountMinor()));
         if (share < request.amountMinor()) legs.add(leg(AccountId.player(request.ownerId()), request.amountMinor() - share));
         credit(legs, island, share, cap, funds);
-        return new Decision.Allow(legs, null);
+        return routeIncome(request, island, legs);
     }
 
-    boolean needsVipForSettle(Island island, long amount) {
-        BankConfig c = cfg();
-        if (c.vipBonus() <= 0L) return false;
-        long interest = computeInterest(amount, c);
-        long baseCap = capacity(island, false);
-        return interest > 0L && amount > baseCap - interest;
+    private Decision routeIncome(RoutingRequest request, Island island, List<Leg> legs) {
+        // Mark the short synchronous posting before inspecting the lifecycle fence.
+        UUID tx = request.context().txId();
+        if (incomes.putIfAbsent(tx, island.id()) != null) return PENDING;
+        Runnable release = () -> incomes.remove(tx, island.id());
+        if (!ready || !sky.trusted(island.id(), island.owner())) {
+            release.run();
+            return new Decision.Deny(EconomyError.STORAGE_BUSY, "Island treasury is frozen");
+        }
+        return new Decision.Allow(legs, release, release);
     }
 
-    private static long computeInterest(long amount, BankConfig c) {
-        long first = Math.min(amount, c.interest().threshold());
-        return MoneyMath128.multiplyPpm(first, c.interest().basePpm(), MoneyMath128.Rounding.FLOOR)
-                + MoneyMath128.multiplyPpm(amount - first, c.interest().excessPpm(), MoneyMath128.Rounding.FLOOR);
-    }
-
-    void settle(Island island, long day, long amount, boolean vip) {
-        BankConfig c = cfg();
-        long interest = computeInterest(amount, c);
-        long delta = Math.min(Math.max(0L, capacity(island, vip) - amount), interest)
-                - Math.min(amount, c.maintenance());
-        if (delta == 0L) return;
-        var tx = UUID.nameUUIDFromBytes(("daily/" + day + "/" + island.id()).getBytes(StandardCharsets.UTF_8));
+    CompletableFuture<Void> settle(Island island, String cycle, long delta) {
+        if (delta == 0L) return CompletableFuture.completedFuture(null);
+        var tx = UUID.nameUUIDFromBytes((cycle + "/" + island.id()).getBytes(StandardCharsets.UTF_8));
         var clearing = delta > 0L ? AccountId.SYSTEM_FAUCET : AccountId.SYSTEM_SINK;
-        execute(tx, island.owner(), List.of(leg(clearing, -delta), leg(AccountId.island(island.id()), delta)), "daily");
+        return ledger.durableReceipt(tx).thenComposeAsync(previous -> {
+            if (previous != null) return CompletableFuture.completedFuture(null);
+            return ledger.confirm(execute(tx, island.owner(), List.of(leg(clearing, -delta),
+                    leg(AccountId.island(island.id()), delta)), delta > 0 ? "interest" : "upkeep"));
+        }, io);
+    }
+
+    private void requireSettled(UUID id) {
+        if (!ready || incomes.containsValue(id) || books.postings.unsettled(id)) throw new SkyProblem("errors.economy");
+    }
+
+    @Override public CompletableFuture<Liquidation> liquidation(Island island) {
+        requireSettled(island.id());
+        boolean refund = cfg().policy().onDelete() == BankConfig.Delete.REFUND_OWNER;
+        return balanceAsync(island.id()).thenCompose(amount -> {
+            var terms = new Liquidation(currency(), amount, refund);
+            if (!refund || amount == 0) return CompletableFuture.completedFuture(terms);
+            long limit = ledger.currencies().require(terms.currency()).rules().maxBalanceMinor();
+            return wallet(island.owner()).thenApply(current -> {
+                if (current > limit - amount) throw new SkyProblem("errors.charge", EconomyError.BALANCE_CAP_EXCEEDED.message());
+                return terms;
+            });
+        });
+    }
+
+    @Override public CompletableFuture<Void> liquidate(Island island, Liquidation terms) {
+        requireSettled(island.id());
+        var coin = terms.currency();
+        var account = AccountId.island(island.id());
+        ledger.currencies().require(coin);
+        var tx = UUID.nameUUIDFromBytes(("retire/" + island.id() + "/" + island.version()).getBytes(StandardCharsets.UTF_8));
+        var recipient = terms.refundOwner() ? AccountId.player(island.owner()) : AccountId.SYSTEM_TAX;
+        return ledger.balanceAsync(account, coin).thenComposeAsync(amount -> {
+            if (amount == 0L && terms.amount() > 0) {
+                return ledger.flush().thenCompose(count -> ledger.durableReceipt(tx)).thenAccept(receipt -> {
+                    var expected = java.util.Map.of(new BalanceKey(account, coin), -terms.amount(),
+                            new BalanceKey(recipient, coin), terms.amount());
+                    if (receipt == null || !receipt.deltas().equals(expected)) throw new SkyProblem("errors.stale");
+                });
+            }
+            if (amount != terms.amount()) throw new SkyProblem("errors.stale");
+            if (amount == 0) return CompletableFuture.completedFuture(null);
+            return ledger.confirm(execute(tx, island.owner(), List.of(leg(account, coin, -amount),
+                    leg(recipient, coin, amount)), "retire"));
+        }, io).thenCompose(v -> ledger.balanceAsync(account, coin)).thenAccept(left -> {
+            if (left != 0) throw new SkyProblem("errors.economy");
+        });
+    }
+
+    CompletableFuture<Long> adjust(Island island, @Nullable UUID actor, Adjustment op, long amount) {
+        return isVipAsync(island.owner()).thenComposeAsync(vip -> {
+            UUID tx = UUID.randomUUID();
+            var id = AccountId.island(island.id());
+            long limit = capacity(island, vip);
+            if (amount < 0 || amount == 0 && op != Adjustment.SET) throw new SkyProblem("addons.amount");
+            if (op != Adjustment.TAKE && amount > limit) throw new SkyProblem("addons.amount");
+            if (op == Adjustment.SET && balance(island.id()) == amount) return CompletableFuture.completedFuture(null);
+            TransferResult result = switch (op) {
+                case GIVE -> ledger.executeAtomic(new LedgerTransfer(tx, TxChannel.ADMIN, "AetherSky-Bank", actor,
+                        List.of(leg(AccountId.SYSTEM_FAUCET, -amount), new Leg(id, currency(), amount, true, limit)), "give"));
+                case TAKE -> ledger.executeAtomic(LedgerTransfer.burn(tx, TxChannel.ADMIN, "AetherSky-Bank", actor,
+                        id, ledger.currencies().require(currency()), amount, "take"));
+                case SET -> ledger.setBalance(tx, "AetherSky-Bank", actor, id, currency(), amount, "set");
+            };
+            if (result instanceof TransferResult.Rejected denied) throw new SkyProblem("errors.charge", denied.error().message());
+            return ledger.confirm((TransferResult.Committed) result);
+        }, io).thenCompose(v -> balanceAsync(island.id()));
     }
 }

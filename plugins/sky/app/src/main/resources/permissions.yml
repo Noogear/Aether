@@ -56,7 +56,7 @@ global:
       deny: [spawner, beacon, hopper, dragon_egg, sethome, fly, team, manage]
 
   # 新岛默认开启的环境规则
-  initial-rules: [pistons, fluid, spawn, visitor_safe, visitor_keep]
+  initial-rules: [pistons, water_flow, lava_flow, leaf_decay, ice_snow_form, ice_snow_melt, hunger_loss, fall_damage, raid_trigger, spawn, visitor_safe, visitor_keep]
 
   # 新岛默认应用的安全预设
   default-preset: private
@@ -78,7 +78,7 @@ global:
       icon: FISHING_ROD
       locked: false
       allow: [home, door, button, trade, fish]
-      deny: [build, container, sign, redstone, vehicle, damage_entity, items, portal]
+      deny: [build, container, sign, redstone, vehicle, damage_passive, damage_hostile, items, portal]
     market:
       icon: EMERALD
       locked: false

@@ -26,6 +26,19 @@ public interface IslandBankService {
     CompletableFuture<Integer> confirmExpense(TransferResult.Committed paid);
     /** Returns only the allowance consumed by this original charge. */
     CompletableFuture<Integer> expenseRefunded(UUID chargeId, UUID island, UUID actor, long amount);
+    /** Immutable deletion terms retained through a restart, including the originally authorized destination. */
+    record Liquidation(CurrencyId currency, long amount, boolean refundOwner) {
+        public Liquidation {
+            java.util.Objects.requireNonNull(currency);
+            if (amount < 0) throw new IllegalArgumentException("Negative liquidation");
+        }
+    }
+    /** Checks outstanding postings and the recipient's capacity before committing deletion. */
+    CompletableFuture<Liquidation> liquidation(Island island);
+    /** Called under the lifecycle lock with the persisted terms. Completion requires a durable zero balance. */
+    CompletableFuture<Void> liquidate(Island island, Liquidation terms);
+    /** Drains pending account and allowance writes without blocking the caller. */
+    CompletableFuture<Void> flushAsync();
     /** Applies an already debited visitor fee without charging the visitor again. */
     CompletableFuture<TransferResult> creditPrepaid(Island island, VisitorFee fee);
 

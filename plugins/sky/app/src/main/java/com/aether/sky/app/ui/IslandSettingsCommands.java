@@ -27,21 +27,23 @@ final class IslandSettingsCommands {
 
     void install() {
         cmd.player("rename", this::rename);
+        cmd.player("desc", (p, text) -> editIsland(p, "settings", Kind.SETTINGS,
+                d -> d.describe(checked(text, 100))));
         cmd.player("profile", this::profile);
-        cmd.player("fly", (p, arg) -> preference(p, "fly", arg));
-        cmd.player("border", (p, arg) -> preference(p, "border", arg));
-        cmd.player("mode", (p, arg) -> preference(p, "mode", arg));
+        cmd.player("fly", (p, arg) -> preference(p, "fly", arg), p -> List.of("on", "off"));
+        cmd.player("border", (p, arg) -> preference(p, "border", arg), p -> List.of("blue", "green", "red", "off"));
+        cmd.player("mode", (p, arg) -> preference(p, "mode", arg), p -> List.of("smart", "go", "menu"));
         cmd.player("open", (p, arg) -> lock(p, false));
         cmd.player("lock", (p, arg) -> lock(p, true));
-        cmd.player("time", (p, arg) -> climate(p, "time", arg));
-        cmd.player("weather", (p, arg) -> climate(p, "weather", arg));
+        cmd.player("time", (p, arg) -> climate(p, "time", arg), p -> List.of("auto", "day", "night"));
+        cmd.player("weather", (p, arg) -> climate(p, "weather", arg), p -> List.of("auto", "rain", "clear"));
     }
 
     private void editIsland(Player p, String permission, Kind kind, Consumer<IslandData> change) {
         var island = sky.access.require(p, permission);
         UUID actor = p.getUniqueId();
         cmd.done(p, sky.repository().edit(island.id(), actor, kind, d -> {
-            if (!sky.flags.allowedIsland(d, actor, permission)) throw new SkyProblem("errors.access");
+            if (!d.members().containsKey(actor) || !sky.flags.allowedIsland(d, actor, permission)) throw new SkyProblem("errors.access");
             change.accept(d);
         }));
     }
@@ -51,7 +53,7 @@ final class IslandSettingsCommands {
             ui.menus.open(p, "rename");
             return;
         }
-        editIsland(p, "rename", Kind.RENAME, d -> d.rename(plain(name, 32)));
+        editIsland(p, "rename", Kind.RENAME, d -> d.rename(checkedName(name)));
     }
 
     private void profile(Player p, String args) {
@@ -61,30 +63,38 @@ final class IslandSettingsCommands {
         }
         String[] parts = args.split("\\|", -1);
         if (parts.length != 3) throw new SkyProblem("errors.pipe");
-        String name = plain(parts[0], 32);
+        profile(p, parts[0], parts[1], parts[2]);
+    }
+
+    void profile(Player p, String rawName, String description, String welcome) {
+        String name = checkedName(rawName);
         UUID actor = p.getUniqueId();
         editIsland(p, "settings", Kind.RENAME, d -> {
             if (!name.equals(d.name()) && !sky.flags.allowedIsland(d, actor, "rename")) {
                 throw new SkyProblem("errors.denied", "rename");
             }
             d.rename(name);
-            d.meta().put("description", checked(parts[1], 100));
-            d.meta().put("welcome", checked(parts[2], 80));
+            d.describe(checked(description, 100));
+            d.meta().put("welcome", checked(welcome, 80));
         });
     }
 
-    private static String checked(String value, int length) {
-        String trimmed = value.strip();
-        if (SafeMiniMessage.parseAndValidate(SafeMiniMessage.SafeProfile.PLAIN, trimmed, 0, length, length)
-                instanceof SafeMiniMessage.ParseResult.Rejected) {
-            throw new SkyProblem("errors.text");
-        }
-        return trimmed;
+    static String checked(String value, int length) {
+        return checked(value, 0, length);
     }
 
-    private static String plain(String value, int length) {
+    private static String checked(String value, int min, int length) {
+        int maxRaw = length * 3;
+        var result = SafeMiniMessage.parseAndValidate(SafeMiniMessage.SafeProfile.SAFE_USER, value, min, length, maxRaw);
+        if (!(result instanceof SafeMiniMessage.ParseResult.Ok ok) || ok.canonicalRaw().length() > maxRaw) {
+            throw new SkyProblem("errors.text");
+        }
+        return ok.canonicalRaw();
+    }
+
+    static String checkedName(String value) {
         if (value.isBlank()) throw new SkyProblem("errors.blank");
-        return checked(value, length);
+        return checked(value, 1, 32);
     }
 
     private enum Preference { FLY, BORDER, MODE }
@@ -104,8 +114,8 @@ final class IslandSettingsCommands {
         boolean flying = old.flight();
         switch (Preference.valueOf(key.toUpperCase(Locale.ROOT))) {
             case FLY -> {
-                if (!flying && !canFlyHere(p)) throw new SkyProblem("errors.flight");
-                flying = !flying;
+                flying = flightPreference(value, flying);
+                if (flying && !canFlyHere(p)) throw new SkyProblem("errors.flight");
             }
             case BORDER -> border = option(value, border, List.of("blue", "green", "red", "off"));
             case MODE -> mode = option(value, mode, List.of("smart", "go", "menu"));
@@ -117,6 +127,15 @@ final class IslandSettingsCommands {
                 sky.message(flying ? "yes" : "no")));
     }
 
+    static boolean flightPreference(String value, boolean current) {
+        return switch (value.strip().toLowerCase(Locale.ROOT)) {
+            case "" -> !current;
+            case "on" -> true;
+            case "off" -> false;
+            default -> throw new SkyProblem("errors.invalid");
+        };
+    }
+
     private static String option(String value, String old, List<String> options) {
         if (value.isEmpty()) return options.get((options.indexOf(old) + 1) % options.size());
         if (!options.contains(value)) throw new SkyProblem("errors.invalid");
@@ -124,13 +143,13 @@ final class IslandSettingsCommands {
     }
 
     private void climate(Player p, String key, String value) {
-        if (!sky.config().weather()) throw new SkyProblem("errors.climate");
+        if (!sky.config().features().weather()) throw new SkyProblem("errors.climate");
         var options = "time".equals(key) ? List.of("auto", "day", "night") : List.of("auto", "clear", "rain");
         editIsland(p, "settings", Kind.SETTINGS, d -> d.meta().put(key, option(value, d.meta().getOrDefault(key, "auto"), options)));
     }
 
     private void lock(Player p, boolean locked) {
-        var ctx = PermissionCommands.requireStandingContext(sky, p, "settings");
+        var ctx = PermissionCommands.context(sky, p, "settings");
         editIsland(p, "settings", Kind.SETTINGS, d -> sky.flags.ensureWorld(d, ctx.worldKey()).setLocked(locked));
     }
 }

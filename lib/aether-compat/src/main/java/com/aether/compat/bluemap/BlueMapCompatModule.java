@@ -4,6 +4,7 @@ import com.aether.compat.binder.AbstractSoftCompatModule;
 import com.aether.compat.binder.CompatContext;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.runtime.AetherScheduler;
 import com.aether.gameplay.map.WebMapService;
 
 /**
@@ -23,6 +24,6 @@ public final class BlueMapCompatModule extends AbstractSoftCompatModule {
     @Override
     protected ResourceScope.Registration attach(CompatContext ctx) {
         WebMapService webMap = ctx.service(WebMapService.class);
-        return webMap.installBackend(BlueMapBridge.create(webMap::snapshotAll), false);
+        return BlueMapBridge.install(webMap, ctx.service(AetherScheduler.class)::runAsync);
     }
 }

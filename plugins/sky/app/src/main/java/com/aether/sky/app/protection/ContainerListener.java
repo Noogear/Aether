@@ -1,12 +1,13 @@
 package com.aether.sky.app.protection;
 
+import com.aether.sky.app.permission.ActionTargetClassifier.Key;
 import com.aether.engine.item.InventoryOps;
 import com.aether.sky.app.permission.ActionTargetClassifier.Match;
 import com.aether.sky.app.permission.IslandGridDirectory.Entry;
 import com.aether.sky.app.permission.IslandPolicy;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import org.bukkit.World;
-import org.bukkit.block.Container;
+import org.bukkit.block.BlockState;
 import org.bukkit.block.DoubleChest;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -48,7 +49,7 @@ final class ContainerListener implements Listener {
 
     private void checkInventory(Cancellable e, Player player, Inventory inventory) {
         var holder = inventory.getHolder(false);
-        if (!(holder instanceof Container || holder instanceof DoubleChest || holder instanceof Entity && !(holder instanceof Player))) return;
+        if (!(holder instanceof BlockState || holder instanceof DoubleChest || holder instanceof Entity && !(holder instanceof Player))) return;
         InventoryOps.forEachPosition(inventory, new ContainerCheck(e, player, holder));
     }
 
@@ -67,13 +68,18 @@ final class ContainerListener implements Listener {
             this.holder = holder;
         }
 
+        private boolean alreadyChecked(World world, int x, int z) {
+            return world == checkedWorld && checked != null && checked.island().area().contains(x, z);
+        }
+
         @Override
         public void accept(World world, int x, int z) {
             if (event.isCancelled()) return;
-            if (world == checkedWorld && checked != null && checked.island().area().contains(x, z)) return;
+            if (alreadyChecked(world, x, z)) return;
             var dim = gate.worlds.find(world);
             if (dim == null) return;
             var entry = gate.entry(x, z);
+            if (entry == null && gate.outside(player, dim, x, z, Key.CONTAINER)) return;
             if (entry == null || entry.frozen()) {
                 event.setCancelled(true);
                 gate.deny(player, entry, null);
@@ -81,7 +87,7 @@ final class ContainerListener implements Listener {
             }
             var policy = entry.access().policy(dim.index());
             var rights = entry.access().permissions(player.getUniqueId());
-            if (rights != null && rights.unrestricted(dim.index(), ActionSlot.OPEN_CONTAINER)) return;
+            if (policy.classifier().unrestricted(rights, dim.index(), ActionSlot.OPEN_CONTAINER)) return;
             if (policy != bound) {
                 bound = policy;
                 container = policy.classifier().classifyContainer(holder);

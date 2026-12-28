@@ -4,6 +4,7 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.math.CompiledFormula;
 import com.aether.core.math.FormulaEngine;
 import com.aether.core.registry.AetherRegistry;
+import com.aether.core.registry.AssetKey;
 import com.aether.sky.api.SkyProblem;
 import org.jspecify.annotations.Nullable;
 
@@ -14,14 +15,14 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 record UpgradeNode(String id, int base, long step, int limit, int points, CompiledFormula cost,
-                   long[] prices, List<String> requires, @Nullable String title, @Nullable String description) {
+                   long[] prices, List<String> requires, @Nullable String title, @Nullable String description, String permission) {
     private static final AtomicLong CONFIG_EPOCH = new AtomicLong();
 
     record Config(boolean resetKeepsUpgrades, AetherRegistry<UpgradeNode> nodes,
                   @Nullable UpgradeNode bankCapacityNode, @Nullable UpgradeNode machineBoostNode, long epoch) {}
 
     private record RawNode(int base, long step, int limit, int points, CompiledFormula cost,
-                           List<String> requires, String title, String description) {}
+                           List<String> requires, String title, String description, String permission) {}
     private record RawConfig(boolean resetKeepsUpgrades, Map<String, RawNode> nodes) {}
 
     private static final YamlCodec<CompiledFormula> COST_CODEC = FormulaEngine.codec(List.of("level"));
@@ -34,6 +35,7 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
             YamlCodec.STRING_LIST.optional("requires", List.of()),
             YamlCodec.STRING.optional("title", ""),
             YamlCodec.STRING.optional("description", ""),
+            YamlCodec.STRING.optional("permission", ""),
             RawNode::new);
     private static final YamlCodec<RawConfig> RAW_CONFIG_CODEC = YamlCodec.record(
             YamlCodec.BOOL.optional("reset-keeps-upgrades", true),
@@ -52,17 +54,15 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
     });
 
     static AetherRegistry<UpgradeNode> parse(com.aether.core.config.YamlSection section) {
-        return YamlCodec.mapOf(NODE_CODEC).decodeOrThrow(section).entrySet().stream()
-                .collect(java.util.stream.Collectors.collectingAndThen(
-                        java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
-                                (a, b) -> b, java.util.LinkedHashMap::new),
-                        UpgradeNode::buildTree));
+        return buildTree(YamlCodec.mapOf(NODE_CODEC).decodeOrThrow(section));
     }
 
     private static AetherRegistry<UpgradeNode> buildTree(Map<String, RawNode> rawNodes) {
         var tree = AetherRegistry.<UpgradeNode>create("sky_upgrades");
         for (var entry : rawNodes.entrySet()) {
-            tree.register(entry.getKey(), toNode(entry.getKey(), entry.getValue()));
+            String id = AssetKey.parse(entry.getKey()).shortKey();
+            if (id.length() > 64 || tree.find(id) != null) throw new IllegalArgumentException("Invalid or duplicate node " + id);
+            tree.register(id, toNode(id, entry.getValue()));
         }
         var checked = new HashSet<String>();
         for (UpgradeNode node : tree.values()) node.validate(tree, new HashSet<>(), checked);
@@ -82,16 +82,24 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
             }
             prices[i] = (long) Math.ceil(amount);
         }
-        return new UpgradeNode(id, r.base, r.step, r.limit, r.points, r.cost, prices, r.requires, title, desc);
+        var requires = r.requires.stream().map(parent -> AssetKey.parse(parent).shortKey()).distinct().toList();
+        return new UpgradeNode(id, r.base, r.step, r.limit, r.points, r.cost, prices, requires, title, desc, r.permission.strip());
     }
 
     private void validate(AetherRegistry<UpgradeNode> tree, Set<String> path, Set<String> checked) {
         if (checked.contains(id)) return;
         if (!path.add(id)) throw new IllegalArgumentException("Cycle: " + id);
-        for (String parent : requires) tree.require(parent).validate(tree, path, checked);
+        for (String parent : requires) {
+            var dependency = tree.find(parent);
+            if (dependency == null) throw new IllegalArgumentException("Unknown prerequisite " + parent + " for " + id);
+            dependency.validate(tree, path, checked);
+        }
         path.remove(id);
         checked.add(id);
     }
+
+    // A reduced cap affects benefits and points without deleting previously purchased tiers.
+    int activeTier(int purchased) { return Math.min(purchased, limit); }
 
     long price(int next) {
         if (next <= 0 || next > limit) throw new SkyProblem("addons.limit");

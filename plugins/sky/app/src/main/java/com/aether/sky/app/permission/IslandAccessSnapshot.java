@@ -20,6 +20,7 @@ public final class IslandAccessSnapshot {
     private static final Grant BANNED = new Grant(TemplateRank.VISITOR, "visitor", null, 0);
     private final LiveState state;
     private final Set<UUID> members;
+    private final Set<UUID> collaborators;
     private final Map<UUID, Grant> subjects;
     private final Grant visitor;
     private final BitSet rules;
@@ -27,14 +28,16 @@ public final class IslandAccessSnapshot {
     public IslandAccessSnapshot(IslandData data, LiveState state) {
         this.state = state;
         members = Set.copyOf(data.members().keySet());
+        collaborators = Set.copyOf(data.coops().keySet());
         rules = state.compiler().rules(data, null, null);
         visitor = state.compiler().visitor(data);
         subjects = bind(data, null);
     }
 
-    private IslandAccessSnapshot(LiveState state, Set<UUID> members, Map<UUID, Grant> subjects, Grant visitor, BitSet rules) {
+    private IslandAccessSnapshot(LiveState state, Set<UUID> members, Set<UUID> collaborators, Map<UUID, Grant> subjects, Grant visitor, BitSet rules) {
         this.state = state;
         this.members = members;
+        this.collaborators = collaborators;
         this.subjects = subjects;
         this.visitor = visitor;
         this.rules = rules;
@@ -68,7 +71,8 @@ public final class IslandAccessSnapshot {
         var nextSubjects = changes.subjects ? bind(next, before) : subjects;
         if (nextRules == rules && nextVisitor == visitor && nextSubjects == subjects) return this;
         var nextMembers = changes.subjects && !members.equals(next.members().keySet()) ? Set.copyOf(next.members().keySet()) : members;
-        return new IslandAccessSnapshot(state, nextMembers, nextSubjects, nextVisitor, nextRules);
+        var nextCoops = changes.subjects && !collaborators.equals(next.coops().keySet()) ? Set.copyOf(next.coops().keySet()) : collaborators;
+        return new IslandAccessSnapshot(state, nextMembers, nextCoops, nextSubjects, nextVisitor, nextRules);
     }
 
     private Map<UUID, Grant> bind(IslandData data, @Nullable IslandData before) {
@@ -109,6 +113,7 @@ public final class IslandAccessSnapshot {
 
     public IslandPolicy policy(int index) { return state.policy(index); }
     public Set<UUID> members() { return members; }
+    public Set<UUID> collaborators() { return collaborators; }
     public TemplateRank rank(UUID actor) { return grant(actor).rank(); }
     public String name(UUID actor) { return grant(actor).name(); }
     public boolean banned(UUID actor) { return subjects.get(actor) == BANNED; }
@@ -123,6 +128,17 @@ public final class IslandAccessSnapshot {
     public boolean mayEnter(int index, UUID actor) {
         var g = grant(actor);
         return g != BANNED && (g != visitor || !locked(index));
+    }
+
+    /** Null means the visitor destination is needed to disambiguate world-specific locks. */
+    public @Nullable Boolean uniformEntry(UUID actor) {
+        var subject = grant(actor);
+        if (subject != visitor) return subject != BANNED;
+        boolean closed = locked(0);
+        for (int i = 1; i < state.dimensions().size(); i++) {
+            if (locked(i) != closed) return null;
+        }
+        return !closed;
     }
 
     public @Nullable CompiledPermissions permissions(UUID actor) { return grant(actor).rights(); }

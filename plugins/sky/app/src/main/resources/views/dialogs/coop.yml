@@ -17,7 +17,7 @@ inputs:
     display:
       label: '${coop-minutes}'
       initial: '30'
-      start: '5'
+      start: '0'
       end: '1440'
       step: '5'
   logout:
@@ -42,7 +42,7 @@ buttons:
     display:
       label: '${invite-find-player}'
     actions:
-      - 'player: is coopselect'
+      - 'open: invite branch=coop'
 exit-action:
   display:
     label: '${addhome-cancel}'

@@ -8,12 +8,12 @@ import com.aether.core.db.SqlSession;
 import com.aether.core.kernel.ComponentContext;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.kernel.ResourceScope;
-import com.aether.core.registry.AetherRegistry;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.text.MessageBundle;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.protection.RegionQuotaService;
 import com.aether.gameplay.teleport.SafeTeleportService;
+import com.aether.sky.api.ActionHintRegistry;
 import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandModifierService;
@@ -25,6 +25,7 @@ import com.aether.sky.api.SkyViews;
 import com.aether.sky.app.blueprint.BlueprintCatalog;
 import com.aether.sky.app.blueprint.BlueprintEditor;
 import com.aether.sky.app.blueprint.BlueprintPlacement;
+import com.aether.sky.app.config.IslandEffects.Cue;
 import com.aether.sky.app.config.SkyConfig;
 import com.aether.sky.app.economy.SkyPayments;
 import com.aether.sky.app.i18n.SkyFeedback;
@@ -36,11 +37,9 @@ import com.aether.sky.app.policy.PermissionPolicyConfig.FlagDomain;
 import com.aether.sky.app.protection.IslandProtection;
 import com.aether.sky.app.repository.IslandRepository;
 import com.aether.sky.app.snapshot.IslandSnapshots;
-import com.aether.sky.app.storage.SkyArchive;
-import com.aether.sky.app.storage.SkySchema;
+import com.aether.sky.app.storage.SkyAudit;
 import com.aether.sky.app.team.CoopExpiry;
 import com.aether.sky.app.team.IslandInvitations;
-import com.aether.sky.app.world.IslandSlotCleaner;
 import com.aether.sky.app.world.ServerSpawn;
 import com.aether.sky.app.world.WorldDirectory;
 import net.kyori.adventure.text.Component;
@@ -50,15 +49,12 @@ import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -78,39 +74,31 @@ public final class SkyRuntime implements SkyService {
 
     public final AetherPlugin plugin;
     private final UserInterface ui;
+    private final ActionHintRegistry hints = new ActionHintRegistry();
+    @Override public ActionHintRegistry hints() { return hints; }
     public final SkyFeedback feedback;
     volatile SkyConfig config;
     final MessageBundle messages;
     public final IslandPermissions flags;
-    final SkyPayments payments;
+    public final SkyPayments payments;
     public final IslandSnapshots snapshots;
     public final SafeTeleportService teleports;
     public final BlueprintCatalog blueprints;
-    final BlueprintPlacement placement;
+    public final BlueprintPlacement placement;
     public final BlueprintEditor blueprintEditor;
     public final IslandLifecycle lifecycle;
     public final IslandPresence presence;
     public final IslandInvitations invitations;
     final CoopExpiry coopExpiry;
     public final IslandProtection gate;
+    final PersistentChunkGuard chunks = new PersistentChunkGuard(this);
     public final WorldDirectory worldDirectory;
     final SkyBootstrap bootstrap;
     public final SkyLabels labels;
     public final IslandAuthorization access;
-    private static final class ReadyEntry {
-        final Runnable action;
-        final AtomicLong deliveredGen = new AtomicLong(-1L);
-        ReadyEntry(Runnable action) { this.action = action; }
-    }
-
-    private final AetherRegistry<Supplier<List<MapPoi>>> mapPoiSources = AetherRegistry.create("sky_map_pois");
     private final AtomicReference<@Nullable Predicate<Block>> warpSign = new AtomicReference<>();
     private final AtomicReference<@Nullable GameModeProfile> active = new AtomicReference<>();
-    private final Set<ReadyEntry> readyCallbacks = ConcurrentHashMap.newKeySet();
-    private final AtomicLong readyGen = new AtomicLong();
-    /** Services bound to the active database. */
-    public record Storage(SkySchema tables, SkyArchive archive, SkyPlayers players, IslandSlotCleaner cleaner) {}
-    volatile @Nullable Storage storage;
+    volatile @Nullable SkyStorage storage;
     volatile boolean installed;
     private volatile boolean ready;
     volatile @Nullable Throwable startupError;
@@ -126,7 +114,7 @@ public final class SkyRuntime implements SkyService {
         flags = new IslandPermissions(worldDirectory::keys, policies.loadPolicies());
         config = SkyConfig.createHandle(plugin, context, next -> config = next).get();
         messages = new MessageBundle("sky", plugin, context);
-        payments = new SkyPayments(plugin, () -> config.currency());
+        payments = new SkyPayments(plugin, () -> config.economy());
         teleports = plugin.get(SafeTeleportService.class);
         snapshots = new IslandSnapshots(plugin, worldDirectory, () -> config);
         expansion = new IslandExpansion(this);
@@ -135,12 +123,12 @@ public final class SkyRuntime implements SkyService {
         labels = new SkyLabels(messages, flags, worldDirectory);
         feedback = new SkyFeedback(this, labels, plugin.getSLF4JLogger());
         blueprints = new BlueprintCatalog(plugin, this, this::mode);
-        placement = new BlueprintPlacement(plugin, worldDirectory, blueprints);
-        blueprintEditor = new BlueprintEditor(plugin, this, feedback, blueprints);
+        placement = new BlueprintPlacement(plugin, worldDirectory, blueprints, snapshots);
+        blueprintEditor = new BlueprintEditor(plugin, this, feedback, blueprints, placement);
         lifecycle = new IslandLifecycle(this);
         presence = new IslandPresence(this);
-        invitations = new IslandInvitations(plugin.scheduler(), flags, presence::refreshVisitor);
-        coopExpiry = new CoopExpiry(plugin, this, feedback, () -> repo);
+        invitations = new IslandInvitations(plugin.scheduler()::runAsyncDelayed, flags, presence::refreshVisitor);
+        coopExpiry = new CoopExpiry(plugin, this, feedback, () -> repo, () -> config.limits().coop());
         bootstrap = new SkyBootstrap(this);
         access = new IslandAuthorization(this);
         gate = new IslandProtection(plugin, this, worldDirectory, flags, () -> repo, labels, presence::bypass, context.scope());
@@ -155,7 +143,6 @@ public final class SkyRuntime implements SkyService {
     }
 
     void setReady(boolean value) {
-        if (value) readyGen.incrementAndGet();
         ready = value;
     }
     public @Nullable Throwable startupError() { return startupError; }
@@ -167,14 +154,10 @@ public final class SkyRuntime implements SkyService {
 
     public IslandRepository repository() { return Objects.requireNonNull(repo, "Island repository not initialized"); }
     public SkyConfig config() { return config; }
-    public Storage storage() { return Objects.requireNonNull(storage, "Storage not initialized"); }
-    public DatabasePool db() { return storage().tables.db; }
-    private @Nullable SkyPlayers players() { return storage == null ? null : storage.players; }
-
-    void fireReadyCallbacks() {
-        long gen = readyGen.get();
-        for (ReadyEntry callback : readyCallbacks) deliverReady(callback, gen);
-    }
+    public SkyStorage storage() { return Objects.requireNonNull(storage, "Storage not initialized"); }
+    @Override public SkyAudit audit() { return storage().audit(); }
+    public DatabasePool db() { return storage().tables().db; }
+    private @Nullable SkyPlayers players() { return storage == null ? null : storage.players(); }
 
     @Override
     public Registration bind(GameModeProfile profile) {
@@ -189,33 +172,7 @@ public final class SkyRuntime implements SkyService {
         };
     }
 
-    @Override
-    public Registration onReady(Runnable action) {
-        Objects.requireNonNull(action);
-        ReadyEntry callback = new ReadyEntry(action);
-        readyCallbacks.add(callback);
-        try {
-            if (ready) {
-                long gen = readyGen.get();
-                plugin.scheduler().runGlobal(() -> deliverReady(callback, gen));
-            }
-            return () -> readyCallbacks.remove(callback);
-        } catch (RuntimeException | Error failure) {
-            readyCallbacks.remove(callback);
-            throw failure;
-        }
-    }
-
-    private void deliverReady(ReadyEntry callback, long gen) {
-        if (!ready || gen == 0L || !readyCallbacks.contains(callback)) return;
-        if (callback.deliveredGen.getAndUpdate(prev -> Math.max(prev, gen)) >= gen) return;
-        try {
-            callback.action.run();
-        } catch (RuntimeException failure) {
-            log(failure);
-        }
-    }
-
+    @Override public Registration onReady(Runnable action) { return bootstrap.onReady(action); }
     @Override public Registration onIslandEnter(Consumer<UUID> listener) { return presence.onIslandEnter(listener); }
     @Override public Set<UUID> occupiedIslands() { return ready ? repo.directory.occupiedIslands() : Set.of(); }
 
@@ -240,12 +197,6 @@ public final class SkyRuntime implements SkyService {
         return handle;
     }
 
-    List<MapPoi> collectMapPois() {
-        List<MapPoi> out = new ArrayList<>();
-        for (Supplier<List<MapPoi>> src : mapPoiSources.values()) out.addAll(src.get());
-        return out;
-    }
-
     GameModeProfile mode() { return Objects.requireNonNull(active.get(), () -> text(null, "no-profile-log")); }
     @Override public @Nullable GameModeProfile profile() { return active.get(); }
     @Override public boolean ready() { return ready; }
@@ -257,6 +208,24 @@ public final class SkyRuntime implements SkyService {
     @Override public String primaryWorld() { return worldDirectory.primaryName(); }
     @Override public @Nullable Island island(UUID id) { return ready ? repo.directory.get(id) : null; }
     @Override public @Nullable Island member(UUID player) { return ready ? repo.directory.member(player) : null; }
+    @Override
+    public @Nullable Island currentIsland(UUID player) {
+        UUID id = ready ? repo.directory.position(player) : null;
+        return id == null ? null : island(id);
+    }
+
+    @Override
+    public Set<UUID> collaborators(UUID island) {
+        var entry = ready ? repo.directory.entry(island) : null;
+        return entry == null || entry.frozen() ? Set.of() : entry.access().collaborators();
+    }
+
+    @Override
+    public Registration registerPlaceholders(com.aether.engine.text.CompiledNamespace namespace) {
+        if (namespace.namespace().indexOf('_') >= 0) throw new IllegalArgumentException("Sky namespace cannot contain '_'");
+        return bootstrap.placeholders.register(namespace.namespace(), namespace);
+    }
+
     @Override public CurrencyId currency() { return payments.currency(); }
     @Override
     public CompletableFuture<Long> availableFundsAsync(UUID actor, @Nullable Island island) {
@@ -275,7 +244,7 @@ public final class SkyRuntime implements SkyService {
 
     @Override
     public Registration registerMapPoiSource(String id, Supplier<List<MapPoi>> source) {
-        return mapPoiSources.register(id, source);
+        return bootstrap.registerMapPoiSource(id, source);
     }
 
     @Override public String formatMoney(long minor) { return payments.format(minor); }
@@ -289,8 +258,9 @@ public final class SkyRuntime implements SkyService {
 
     @Override public CompletableFuture<UUID> resolvePlayerId(String input) { return withPlayers(p -> p.resolveId(input)); }
     @Override public CompletableFuture<@Nullable UUID> findPlayerByName(String name) { return withPlayers(p -> p.byName(name)); }
-    @Override public @Nullable String playerName(UUID player) { return storage == null ? null : storage.players.cachedName(player); }
+    @Override public @Nullable String playerName(UUID player) { return storage == null ? null : storage.players().cachedName(player); }
 
+    @Override public CompletableFuture<@Nullable String> resolvePlayerName(UUID player) { return withPlayers(p -> p.resolveName(player)); }
     @Override public CompletableFuture<Integer> playerStat(UUID player, String key) { return withPlayers(p -> p.stat(player, key)); }
     @Override public CompletableFuture<Integer> incrementPlayerStat(UUID player, String key, int delta) { return withPlayers(p -> p.incrementStat(player, key, delta)); }
     @Override public CompletableFuture<Void> clearPlayerStat(UUID player, String key) { return withPlayers(p -> p.clearStat(player, key)); }
@@ -304,6 +274,12 @@ public final class SkyRuntime implements SkyService {
     @Override
     public CompletableFuture<Island> expand(Island expected, UUID actor, int size, long price, SqlSession.SqlVoidWork tier, Runnable committed) {
         return access.withAccess(expected, null, null, actor, "upgrade", old -> expansion.expand(old, actor, size, price, tier, committed));
+    }
+
+    @Override
+    public CompletableFuture<Island> expandSystem(Island expected, @Nullable UUID actor, int size,
+                                                   SqlSession.SqlVoidWork tier, Runnable committed) {
+        return access.withRevision(expected, old -> expansion.expandSystem(old, actor, size, tier, committed));
     }
 
     @Override
@@ -351,9 +327,17 @@ public final class SkyRuntime implements SkyService {
         return pos.getWorld() == null ? null : at(pos.getWorld().getUID(), pos.getBlockX(), pos.getBlockZ());
     }
 
+    @Override public long lastActiveAt(UUID island) { return ready ? repo.directory.lastActiveAt(island) : 0L; }
+
     @Override
     public Set<UUID> members(UUID id) {
         return ready ? repo.directory.members(id) : Set.of();
+    }
+
+    @Override
+    public boolean trusted(UUID id, UUID player) {
+        var entry = ready ? repo.directory.entry(id) : null;
+        return entry != null && !entry.frozen() && !entry.access().visitor(player);
     }
 
     @Override
@@ -367,6 +351,9 @@ public final class SkyRuntime implements SkyService {
         return access.authorizedMemberRank(id, player, permission);
     }
 
+    @Override
+    public com.aether.sky.api.ProtectionRuleRegistry protectionRules() { return flags.rules(); }
+
     @Override public boolean locked(UUID id, World world) { return access.locked(id, worldDirectory.find(world)); }
     @Override public boolean locked(UUID id, String worldKey) { return access.locked(id, worldDirectory.find(worldKey)); }
     @Override
@@ -376,13 +363,14 @@ public final class SkyRuntime implements SkyService {
         return entry != null && !entry.frozen() && entry.access().allowedBoth(actor, dim.index(), first, second);
     }
 
+    @Override public boolean bypass(Player player) { return presence.bypass(player); }
     @Override public boolean allowed(UUID id, UUID player, String permission) { return access.allowed(id, player, permission); }
     @Override public boolean allowed(UUID id, World world, UUID player, String permission) { return access.allowed(id, worldDirectory.find(world), player, permission); }
     @Override public boolean allowed(UUID id, String worldKey, UUID player, String permission) { return access.allowed(id, worldDirectory.find(worldKey), player, permission); }
 
     @Override
-    public void memberPermission(String key, String parent, boolean grantedByDefault) {
-        flags.registerMember(key, parent, grantedByDefault);
+    public void islandPermission(String key, String parent, boolean membersOnly, boolean memberDefault) {
+        flags.registerIsland(key, parent, membersOnly, memberDefault);
     }
 
     @Override
@@ -404,7 +392,7 @@ public final class SkyRuntime implements SkyService {
     @Override
     public CompletableFuture<Boolean> visit(Player player, Island island, Location target, BooleanSupplier eligible) {
         return withRepository(r -> r.load(island.id()).thenCompose(data ->
-                travel.teleport(player, data, target, true, (latest, bypass) -> eligible.getAsBoolean())));
+                travel.teleport(player, data, target, true, bypass -> eligible.getAsBoolean())));
     }
 
     @Override
@@ -428,7 +416,10 @@ public final class SkyRuntime implements SkyService {
 
     @Override
     public <T> CompletableFuture<T> exclusiveSystem(Island expected, Supplier<CompletableFuture<T>> task) {
-        return access.withRevision(expected, ignored -> task.get());
+        return withRepository(r -> r.withIslandLock(expected.id(), () -> {
+            r.directory.requireActive(expected);
+            return task.get();
+        }));
     }
 
     @Override
@@ -446,8 +437,14 @@ public final class SkyRuntime implements SkyService {
 
     @Override
     public void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor) {
+        if (kind == SkyEvents.Changed.Kind.CREATE) config.effects().play(plugin, island.owner(), Cue.CREATE);
+        if (kind == SkyEvents.Changed.Kind.RESET) config.effects().play(plugin, island.owner(), Cue.RESET);
+        if (kind == SkyEvents.Changed.Kind.RESIZE) config.effects().play(plugin, actor == null ? island.owner() : actor, Cue.RESIZE);
         if (kind == SkyEvents.Changed.Kind.DELETE || kind == SkyEvents.Changed.Kind.PURGE) {
             invitations.clearInvitationsForIsland(island.id());
+        }
+        if (kind == SkyEvents.Changed.Kind.TEAM || kind == SkyEvents.Changed.Kind.TRANSFER) {
+            coopExpiry.reconcile(island.id());
         }
         if (SkyEvents.Changed.getHandlerList().getRegisteredListeners().length == 0) {
             publishChange(before, island, kind);

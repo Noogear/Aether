@@ -35,7 +35,8 @@ final class PermissionSharingTest {
     @TempDir Path folder;
 
     @BeforeEach void setUp() {
-        flags.registerMember("bank:member", "", true);
+        flags.registerIsland("bank:member", "", true, true);
+        flags.registerIsland("bank:shared", "", false, true);
         try (var io = new BackgroundIoExecutor("permissions", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(folder.resolve("policy.db"), "sky"), io)) {
             var tables = new SkySchema(db);
@@ -51,12 +52,29 @@ final class PermissionSharingTest {
         flags.initialize(data, flags.requireLive().dimensions());
         data.members().put(player, new IslandData.Member("member", EMPTY));
         data.members().put(other, new IslandData.Member("manager", EMPTY));
-        data.coops().put(helper, new IslandData.Coop(Long.MAX_VALUE, false, "member"));
+        data.coops().put(helper, new IslandData.Coop(Long.MAX_VALUE, false, "member", UUID.randomUUID(), 1L, false, false));
         return data;
     }
 
     private IslandAccessSnapshot snapshot(IslandData data) {
         return new IslandAccessSnapshot(data, flags.requireLive());
+    }
+
+    @Test void coldVisitLookupOnlyNeedsHomesForGuestsWithMixedWorldLocks() {
+        var initial = island();
+        initial.worlds().values().forEach(world -> world.setLocked(false));
+        var original = snapshot(initial);
+        assertEquals(Boolean.TRUE, original.uniformEntry(guest));
+        var next = initial.copy();
+        next.world("sky_nether").setLocked(true);
+        var updated = original.revise(initial, next);
+        assertNull(updated.uniformEntry(guest));
+        assertEquals(Boolean.TRUE, updated.uniformEntry(helper));
+        assertEquals(Boolean.TRUE, updated.uniformEntry(player));
+        next.worlds().values().forEach(world -> world.setLocked(true));
+        assertEquals(Boolean.FALSE, snapshot(next).uniformEntry(guest));
+        initial.bans().add(guest);
+        assertEquals(Boolean.FALSE, snapshot(initial).uniformEntry(guest));
     }
 
     @Test void identicalSourceAndEffectiveRightsKeepTheirOwnMetadataAndExpiry() {
@@ -74,7 +92,7 @@ final class PermissionSharingTest {
         var template = b.requireTemplate("member");
         b.putTemplate("artisan", new PermissionTemplate("工匠", 347, template.bits(), template.worlds()));
         b.members().put(player, new IslandData.Member("artisan", EMPTY));
-        b.coops().put(helper, new IslandData.Coop(1, false, "member"));
+        b.coops().put(helper, new IslandData.Coop(1, false, "member", UUID.randomUUID(), 1L, false, false));
         var edited = snapshot(b);
         assertSame(base.permissions(player), edited.permissions(player));
         assertEquals("artisan", edited.rank(player).template());
@@ -156,14 +174,15 @@ final class PermissionSharingTest {
         var c = b.copy();
         var target = c.world("sky_end");
         target.setLocked(!target.locked());
-        target.setRules(target.rules().with(flags.id("fire"), ALLOW).with(flags.id("fluid"), DENY));
+        target.setRules(target.rules().with(flags.id("fire"), ALLOW).with(flags.id("water_flow"), DENY));
         var changedRules = compare(edited, b, c);
         assertSame(edited.permissions(player), changedRules.permissions(player));
         assertSame(edited.members(), changedRules.members());
         assertNotEquals(edited.locked(2), changedRules.locked(2));
         var d = c.copy();
         d.world("sky_end").setRules(EMPTY);
-        d.transferOwner(c.owner(), other);
+        d.transferOwner(c.owner(), other, "manager");
+        assertEquals("manager", d.template(c.owner()));
         d.members().put(player, new IslandData.Member("manager", EMPTY.with(flags.id("manage"), DENY)));
         d.coops().remove(helper);
         d.bans().add(helper);
@@ -191,5 +210,16 @@ final class PermissionSharingTest {
             }
         }
         return next;
+    }
+
+    @Test void temporaryGrantsUseOnlyShareableFlagsAndVisitorsNeverInheritFinanceRights() {
+        var data = island();
+        var access = snapshot(data);
+        assertTrue(access.allowedIsland(player, "bank:member"));
+        assertFalse(access.allowedIsland(helper, "bank:member"));
+        assertTrue(access.allowedIsland(helper, "bank:shared"));
+        assertFalse(access.allowedIsland(guest, "bank:shared"));
+        data.coops().clear();
+        assertFalse(snapshot(data).allowedIsland(helper, "bank:shared"));
     }
 }

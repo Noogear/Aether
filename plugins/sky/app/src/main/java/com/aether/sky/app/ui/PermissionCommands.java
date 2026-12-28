@@ -1,6 +1,5 @@
 package com.aether.sky.app.ui;
 
-import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.island.IslandData;
@@ -28,7 +27,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 final class PermissionCommands {
-    /** Verified editing context guaranteeing the actor is standing on their own island in a managed world. */
+    /** Island, dimension and policy captured when an edit starts. */
     record EditContext(IslandData data, String worldKey, String worldLabel, IslandPermissions.LiveState policy) {}
 
     private final SkyUi ui;
@@ -54,43 +53,45 @@ final class PermissionCommands {
         cmd.player("templateprio", this::templatePriority);
         cmd.player("deltemplate", this::deleteTemplate);
         cmd.player("templateedit", this::templateEdit);
+        cmd.player("access", (p, args) -> {
+            var parts = args.split(" +", 2);
+            if (!"visitors".equals(parts[0])) throw new SkyProblem("errors.invalid");
+            expert(p, parts.length == 1 ? "visitor" : "visitor " + parts[1]);
+        }, p -> java.util.List.of("visitors"));
         cmd.player("expert", this::expert);
         cmd.player("copyworld", this::copyWorld);
     }
 
-    /** Single authoritative guard requiring the player to stand on their own island in a managed world. */
-    static EditContext requireStandingContext(SkyRuntime sky, Player p, String permission) {
+    static EditContext context(SkyRuntime sky, Player p, String permission) {
         IslandData data = sky.access.require(p, permission);
         String worldKey = sky.worldDirectory.canonicalKey(p.getWorld());
-        if (worldKey == null) throw new SkyProblem("errors.edit-here");
-        Island standing = sky.at(p.getLocation());
-        if (standing == null || !standing.id().equals(data.id())) throw new SkyProblem("errors.edit-here");
-        return new EditContext(data, worldKey, sky.labels.worldLabel(p, worldKey), sky.flags.currentState());
+        if (worldKey == null) worldKey = sky.primaryWorld();
+        return new EditContext(data, worldKey, sky.labels.worldLabel(p, worldKey), sky.flags.requireLive());
     }
 
-    EditContext requireContext(Player p, String permission) {
-        return requireStandingContext(sky, p, permission);
+    static boolean editable(IslandData data, UUID actor, String target, @Nullable UUID member) {
+        if (!data.members().containsKey(actor)) return false;
+        int priority = 0;
+        if (member != null) {
+            if (!data.members().containsKey(member)) return false;
+            priority = data.priority(member);
+        } else if (!"rule".equals(target) && !"visitor".equals(target)) {
+            var template = data.templates().get(target);
+            if (template == null) return false;
+            priority = template.priority();
+        }
+        return TemplateHierarchy.checkSuperior(data.priority(actor), priority) == TemplateHierarchy.Violation.NONE;
     }
 
-    EditContext ownerContext(Player p, String permission) {
-        EditContext ctx = requireContext(p, permission);
-        requireOwner(ctx.data(), p.getUniqueId());
-        return ctx;
-    }
-
-    void verifyStillHere(Player p, UUID islandId, String worldKey) {
-        if (!worldKey.equals(sky.worldDirectory.canonicalKey(p.getWorld()))) throw new SkyProblem("errors.edit-here");
-        Island standing = sky.at(p.getLocation());
-        if (standing == null || !standing.id().equals(islandId)) throw new SkyProblem("errors.edit-here");
-    }
-
-    static void requireOwner(IslandData data, UUID actor) {
-        if (!data.owner().equals(actor)) throw new SkyProblem("errors.permissions");
-    }
-
-    static void validate(IslandData data, UUID actor, long version) {
-        requireOwner(data, actor);
+    static void validate(IslandData data, UUID actor, long version, IslandPermissions flags) {
         if (data.version() != version) throw new SkyProblem("errors.stale");
+        if (!data.members().containsKey(actor) || !flags.allowedIsland(data, actor, "permissions")) {
+            throw new SkyProblem("errors.permissions");
+        }
+    }
+
+    private static void checkTarget(IslandData data, UUID actor, String target, @Nullable UUID member) {
+        if (!editable(data, actor, target, member)) throw new SkyProblem("errors.hierarchy");
     }
 
     static void checkPolicy(SkyRuntime sky, IslandData data, UUID actor, IslandPermissions.LiveState policy, String key) {
@@ -104,10 +105,9 @@ final class PermissionCommands {
     }
 
     private void commit(Player p, EditContext ctx, Consumer<IslandData> action, @Nullable Runnable saved) {
-        verifyStillHere(p, ctx.data().id(), ctx.worldKey());
         UUID actor = p.getUniqueId();
         var write = sky.repository().edit(ctx.data().id(), actor, Kind.SETTINGS, next -> {
-            validate(next, actor, ctx.data().version());
+            validate(next, actor, ctx.data().version(), sky.flags);
             checkPolicy(sky, next, actor, ctx.policy(), "permissions");
             action.accept(next);
         });
@@ -116,7 +116,7 @@ final class PermissionCommands {
     }
 
     private void expert(Player p, String target) {
-        EditContext ctx = requireContext(p, "permissions");
+        EditContext ctx = context(sky, p, "permissions");
         if (target.isBlank()) {
             library.templates(p, ctx);
             return;
@@ -128,18 +128,14 @@ final class PermissionCommands {
             library.dimensions(p, ctx, parts[0]);
             return;
         }
-        String world = ctx.worldKey();
-        if (parts.length == 2) {
-            if (!template || !ctx.policy().dimensions().contains(parts[1])) throw new SkyProblem("errors.world");
-            world = parts[1];
-        }
+        String world = world(ctx, parts, 1);
         var scope = PermissionScope.of(sky.flags, ctx.data(), world, parts[0]);
         new PermissionEditor(ui, this, p, ctx, scope)
                 .open(scope, ctx.data().name(), sky.labels.worldLabel(p, world));
     }
 
     private void copyWorld(Player p, String args) {
-        var ctx = ownerContext(p, "permissions");
+        var ctx = context(sky, p, "permissions");
         var parts = args.strip().split(" +");
         if (parts.length != 4) throw new SkyProblem("errors.invalid");
         if (!ctx.policy().dimensions().contains(parts[1]) || !ctx.policy().dimensions().contains(parts[3])) {
@@ -153,28 +149,34 @@ final class PermissionCommands {
     }
 
     private void newTemplate(Player p, String args) {
-        EditContext ctx = ownerContext(p, "permissions");
+        EditContext ctx = context(sky, p, "permissions");
         if (args.isBlank()) {
             ui.menus.open(p, "create-template");
             return;
         }
-        String[] parts = args.split(" ");
+        String[] parts = args.split(" +");
         if (parts.length != 2) throw new SkyProblem("errors.policy-name");
         String key = PermissionScope.requireName(parts[0]);
         if (PermissionTemplate.SYSTEM.contains(key)) throw new SkyProblem("errors.reserved");
         int priority = parsePriority(parts[1]);
         commit(p, ctx, d -> {
-            if (d.templates().size() >= sky.config().limits().maxTemplates()) throw new SkyProblem("errors.limit");
-            if (d.templates().containsKey(key) || d.templates().values().stream().anyMatch(v -> v.name().equals(key))) {
-                throw new SkyProblem("errors.duplicate");
-            }
-            d.putTemplate(key, new PermissionTemplate(key, priority, TriStateBitSet.EMPTY, Map.of()));
+            checkLadder(TemplateHierarchy.checkSuperior(d.priority(p.getUniqueId()), 0, priority));
+            createTemplate(d, key, priority, sky.config().limits().maxTemplates());
         }, () -> ui.commands.run(p, "expert", key));
     }
 
+    static void createTemplate(IslandData d, String key, int priority, int limit) {
+        if (!PermissionTemplate.validId(key)) throw new SkyProblem("errors.reserved");
+        if (d.templates().size() >= limit) throw new SkyProblem("errors.limit");
+        if (d.templates().containsKey(key) || d.templates().values().stream().anyMatch(v -> v.name().equals(key))) {
+            throw new SkyProblem("errors.duplicate");
+        }
+        d.putTemplate(key, new PermissionTemplate(key, priority, TriStateBitSet.EMPTY, Map.of()));
+    }
+
     private void renameTemplate(Player p, String args) {
-        EditContext ctx = ownerContext(p, "permissions");
-        String[] parts = args.split(" ");
+        EditContext ctx = context(sky, p, "permissions");
+        String[] parts = args.split(" +");
         if (parts.length != 2) throw new SkyProblem("errors.policy-name");
         String oldKey = PermissionScope.requireName(parts[0]);
         String newKey = PermissionScope.requireName(parts[1]);
@@ -183,6 +185,7 @@ final class PermissionCommands {
         }
         if (!ctx.data().templates().containsKey(oldKey)) throw new SkyProblem("errors.unknown-template");
         commit(p, ctx, d -> {
+            checkTarget(d, p.getUniqueId(), oldKey, null);
             var value = d.requireTemplate(oldKey);
             if (d.templates().containsKey(newKey) || d.templates().values().stream().anyMatch(v -> v.name().equals(newKey))) {
                 throw new SkyProblem("errors.duplicate");
@@ -192,8 +195,8 @@ final class PermissionCommands {
     }
 
     private void templatePriority(Player p, String args) {
-        EditContext ctx = ownerContext(p, "permissions");
-        String[] parts = args.split(" ");
+        EditContext ctx = context(sky, p, "permissions");
+        String[] parts = args.split(" +");
         if (parts.length != 2) throw new SkyProblem("errors.invalid");
         String key = PermissionScope.requireName(parts[0]);
         if (PermissionTemplate.SYSTEM.contains(key)) throw new SkyProblem("errors.reserved");
@@ -202,11 +205,12 @@ final class PermissionCommands {
         commit(p, ctx, d -> {
             var existing = d.templates().get(key);
             if (existing == null) throw new SkyProblem("errors.unknown-template");
+            checkLadder(TemplateHierarchy.checkSuperior(d.priority(p.getUniqueId()), existing.priority(), priority));
             d.putTemplate(key, new PermissionTemplate(existing.name(), priority, existing.bits(), existing.worlds()));
         }, null);
     }
 
-    private static int parsePriority(String raw) {
+    static int parsePriority(String raw) {
         int priority;
         try {
             priority = Integer.parseInt(raw);
@@ -218,20 +222,32 @@ final class PermissionCommands {
     }
 
     private void deleteTemplate(Player p, String raw) {
-        EditContext ctx = ownerContext(p, "permissions");
+        EditContext ctx = context(sky, p, "permissions");
         String template = PermissionScope.requireName(raw.strip());
         if (PermissionTemplate.reserved(template)) throw new SkyProblem("errors.reserved");
         if (!ctx.data().templates().containsKey(template)) throw new SkyProblem("errors.unknown-template");
         String templateLabel = sky.labels.templateName(p, ctx.data(), template);
-        cmd.confirm(p, sky.text(p, "access.delete-template", templateLabel), Component.text(templateLabel), viewer ->
-                commit(viewer, ctx, d -> d.deleteTemplate(template), null));
+        cmd.danger(p, sky.text(p, "access.delete-template", templateLabel), Component.text(templateLabel), viewer ->
+                commit(viewer, ctx, d -> removeTemplate(d, viewer.getUniqueId(), template), null));
+    }
+
+    static void removeTemplate(IslandData data, UUID actor, String key) {
+        checkTarget(data, actor, key, null);
+        if (data.members().values().stream().anyMatch(m -> key.equals(m.template()))) {
+            checkTarget(data, actor, "member", null);
+        }
+        if (data.coops().values().stream().anyMatch(c -> key.equals(c.template()))) {
+            checkTarget(data, actor, "coop", null);
+        }
+        data.deleteTemplate(key);
     }
 
     private void templateEdit(Player p, String raw) {
-        EditContext ctx = ownerContext(p, "permissions");
+        EditContext ctx = context(sky, p, "permissions");
         String key = PermissionScope.requireName(raw.strip());
         var template = ctx.data().templates().get(key);
         if (template == null) throw new SkyProblem("errors.unknown-template");
+        checkTarget(ctx.data(), p.getUniqueId(), key, null);
         ui.menus.open(p, "template-edit", Map.of(
                 "template", key,
                 "template_label", sky.labels.templateName(p, ctx.data(), key),
@@ -242,35 +258,44 @@ final class PermissionCommands {
         ));
     }
 
+    static String world(EditContext ctx, String[] parts, int required) {
+        if (parts.length == required) return ctx.worldKey();
+        if (parts.length != required + 1) throw new SkyProblem("errors.invalid");
+        if (!ctx.policy().dimensions().contains(parts[required])) throw new SkyProblem("errors.world");
+        return parts[required];
+    }
+
     private void preset(Player p, String arg) {
-        EditContext ctx = ownerContext(p, "permissions");
+        EditContext ctx = context(sky, p, "permissions");
         IslandData data = ctx.data();
-        String worldKey = ctx.worldKey();
+        var parts = arg.split(" +");
+        String worldKey = world(ctx, parts, 1);
+        String worldLabel = sky.labels.worldLabel(p, worldKey);
+        checkTarget(data, p.getUniqueId(), "visitor", null);
         var next = data.copy();
-        sky.flags.preset(next, worldKey, arg);
+        sky.flags.preset(next, worldKey, parts[0]);
         String chosenId = sky.flags.ensureWorld(next, worldKey).preset();
         String presetLabel = sky.labels.presetLabel(p, worldKey, chosenId);
-        String title = sky.text(p, "access.preset-world", presetLabel, ctx.worldLabel());
-        String info = sky.text(p, "access.preset-info", ctx.worldLabel(),
+        String title = sky.text(p, "access.preset-world", presetLabel, worldLabel);
+        String info = sky.text(p, "access.preset-info", worldLabel,
                 sky.text(p, sky.flags.lockedIn(next, worldKey) ? "menus.private" : "menus.public"),
                 difference(p, PermissionScope.of(sky.flags, data, worldKey, "visitor"),
                         PermissionScope.of(sky.flags, next, worldKey, "visitor")));
         cmd.review(p, data.id(), title, info, actor -> {
-            commit(actor, ctx, d -> sky.flags.preset(d, worldKey, arg), null);
+            commit(actor, ctx, d -> sky.flags.preset(d, worldKey, parts[0]), null);
         });
     }
 
     private void flag(Player p, String args) {
-        EditContext ctx = ownerContext(p, "permissions");
-        String[] parts = args.split(" ");
-        if (parts.length != 3) throw new SkyProblem("errors.invalid");
+        EditContext ctx = context(sky, p, "permissions");
+        String[] parts = args.split(" +");
+        String worldKey = world(ctx, parts, 3);
         Value state;
         try {
             state = Value.valueOf(parts[2].toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException invalid) {
             throw new SkyProblem("errors.invalid");
         }
-        String worldKey = ctx.worldKey();
         PermissionScope scope = PermissionScope.of(sky.flags, ctx.data(), worldKey, parts[0]);
         String key = parts[1];
         var policy = ctx.policy().policy(worldKey);
@@ -281,18 +306,24 @@ final class PermissionCommands {
         boolean sensitive = flag.membersOnly() || flag.parentKey().isEmpty()
                 || "permissions".equals(key) || scope.kind() == TargetScope.RULE;
         if (sensitive) review(p, ctx, scope, after, null);
-        else commit(p, ctx, after::store, null);
+        else apply(p, ctx, after, null);
     }
 
     void review(Player p, EditContext ctx, PermissionScope before, PermissionScope after, @Nullable Runnable saved) {
-        requireOwner(ctx.data(), p.getUniqueId());
+        checkTarget(ctx.data(), p.getUniqueId(), after.target(), after.member());
         String subject = ui.team.subject(p, before);
         String destination = sky.labels.worldLabel(p, before.worldKey());
         String title = sky.text(p, "access.apply-world", subject, destination);
         String info = sky.text(p, "access.change-info", subject, destination, difference(p, before, after));
-        cmd.review(p, ctx.data().id(), title, info, actor -> {
-            commit(actor, ctx, after::store, saved);
-        });
+        cmd.review(p, ctx.data().id(), title, info, actor -> apply(actor, ctx, after, saved));
+    }
+
+    private void apply(Player p, EditContext ctx, PermissionScope after, @Nullable Runnable saved) {
+        UUID actor = p.getUniqueId();
+        commit(p, ctx, d -> {
+            checkTarget(d, actor, after.target(), after.member());
+            after.store(d);
+        }, saved);
     }
 
     String difference(Player p, PermissionScope before, PermissionScope after) {

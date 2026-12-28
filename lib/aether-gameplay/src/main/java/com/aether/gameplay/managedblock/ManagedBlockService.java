@@ -93,7 +93,7 @@ public final class ManagedBlockService implements AutoCloseable {
         this.bucketKey = worlds.keys().register(
                 "aether:managed_blocks", ManagedBlockBucket::new, null, null, this::unload, true
         );
-        this.journal = new TempBlockJournal(io, journalFile);
+        this.journal = new TempBlockJournal(io, journalFile, this::snapshotLive);
         this.blockDataParser = Objects.requireNonNull(blockDataParser, "blockDataParser");
         this.listener = new ManagedBlockListener(this);
     }
@@ -223,7 +223,7 @@ public final class ManagedBlockService implements AutoCloseable {
         else {
             tempCounter.incrementAndGet();
             totalTracked.incrementAndGet();
-            journal.scheduleFlush(this::snapshotLive);
+            journal.scheduleFlush();
         }
         block.setBlockData(temporaryData, false);
     }
@@ -338,7 +338,7 @@ public final class ManagedBlockService implements AutoCloseable {
         totalTracked.decrementAndGet();
         cancelExpiry(entry);
         retireIfBucketEmpty(chunk, bucket);
-        journal.scheduleFlush(this::snapshotLive);
+        journal.scheduleFlush();
         return true;
     }
 
@@ -405,7 +405,7 @@ public final class ManagedBlockService implements AutoCloseable {
                 journal.failed(entry);
                 throw failure;
             }
-            journal.restored(entry, this::snapshotLive);
+            journal.restored(entry);
         });
     }
 

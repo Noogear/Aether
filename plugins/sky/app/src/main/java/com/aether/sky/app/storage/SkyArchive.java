@@ -35,6 +35,9 @@ public final class SkyArchive {
     private final SkySchema schema;
     private final BackgroundIoExecutor io;
     private final Path directory;
+    private final com.aether.engine.runtime.KeyedCoalescer.SingleFlight<String> captures =
+            new com.aether.engine.runtime.KeyedCoalescer.SingleFlight<>();
+    private volatile long lastCapture = System.nanoTime();
     private volatile List<String> names = List.of();
 
     public SkyArchive(SkySchema schema, Path root, BackgroundIoExecutor io) {
@@ -44,8 +47,19 @@ public final class SkyArchive {
         names = list();
     }
 
-    public CompletableFuture<String> captureAsync(int retainCount) {
-        return io.supply(() -> schema.db.readSnapshot(s -> capture(s, retainCount)));
+    public boolean busy() { return captures.busy("archive"); }
+
+    public boolean due(int minutes) {
+        return minutes > 0 && System.nanoTime() - lastCapture >= java.util.concurrent.TimeUnit.MINUTES.toNanos(minutes);
+    }
+
+    public CompletableFuture<String> captureAsync(int retainCount, java.util.function.Supplier<CompletableFuture<?>> flush) {
+        return captures.run("archive", () -> flush.get().thenCompose(ignored ->
+                io.supply(() -> schema.db.readSnapshot(s -> capture(s, retainCount))))
+                .thenApply(file -> {
+                    lastCapture = System.nanoTime();
+                    return file;
+                }));
     }
 
     public CompletableFuture<List<String>> listAsync() {

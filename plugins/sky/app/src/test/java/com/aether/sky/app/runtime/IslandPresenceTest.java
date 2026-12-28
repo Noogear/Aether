@@ -1,5 +1,7 @@
 package com.aether.sky.app.runtime;
 
+import java.util.UUID;
+import com.aether.sky.api.SkyProblem;
 import com.aether.engine.runtime.KeyedCoalescer;
 import org.junit.jupiter.api.Test;
 
@@ -57,5 +59,24 @@ final class IslandPresenceTest {
         queue.removeFirst().run();
         assertEquals(List.of(2, 3), calls);
         assertTrue(queue.isEmpty());
+    }
+
+    @Test void spawnExitIsDeliveredOnceAndStaysWithinTheSameWorld() {
+        var state = new PlayerPresenceState();
+        var world = UUID.randomUUID();
+        state.remember(world, null, 8, 72, 12);
+        assertFalse(state.leftSpawn(UUID.randomUUID()));
+        assertTrue(state.leftSpawn(world));
+        assertFalse(state.leftSpawn(world));
+        state.remember(world, UUID.randomUUID(), 8, 72, 12);
+        assertFalse(state.leftSpawn(world));
+    }
+
+    @Test void zeroDaysDisablesRetentionAndInvalidSchedulesFailClosed() {
+        long now = 2_000_000_000_000L;
+        assertEquals(0, IslandRetention.cutoff(now, 0));
+        assertEquals(now - 7 * 86_400_000L, IslandRetention.cutoff(now, 7));
+        assertThrows(SkyProblem.class, () -> IslandRetention.cutoff(now, -1));
+        assertThrows(SkyProblem.class, () -> IslandRetention.cutoff(now, Integer.MAX_VALUE));
     }
 }

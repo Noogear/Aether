@@ -2,7 +2,7 @@ package com.aether.sky.app.permission;
 
 import com.aether.gameplay.protection.ProtectionAction;
 import com.aether.sky.app.permission.IslandPermissions.Flag;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import org.jspecify.annotations.Nullable;
 
 import java.util.BitSet;
@@ -59,19 +59,19 @@ public final class CompiledPermissions {
         return second == null || allowed.get(base + second.id()) ? null : second;
     }
 
-    public boolean unrestricted(int index, ActionSlot slot) {
+    boolean unrestricted(int index, ActionSlot slot) {
         return allowed.get((index + 1) * width - SLOTS + slot.ordinal());
     }
 
     public boolean unrestricted(int index, ProtectionAction action, ActionTargetClassifier classifier) {
         return switch (action) {
-            case BREAK -> unrestricted(index, ActionSlot.BREAK);
-            case INTERACT -> unrestricted(index, ActionSlot.INTERACT_BLOCK);
-            case CUSTOM_BLOCK_BREAK, FURNITURE_BREAK -> unrestricted(index, ActionSlot.BREAK)
+            case BREAK -> classifier.unrestricted(this, index, ActionSlot.BREAK);
+            case INTERACT -> classifier.unrestricted(this, index, ActionSlot.INTERACT_BLOCK);
+            case CUSTOM_BLOCK_BREAK, FURNITURE_BREAK -> classifier.unrestricted(this, index, ActionSlot.BREAK)
                     && allows(index, classifier.classifyCustomBlockAction(action, null));
-            case CUSTOM_BLOCK_PLACE, FURNITURE_PLACE -> unrestricted(index, ActionSlot.PLACE)
+            case CUSTOM_BLOCK_PLACE, FURNITURE_PLACE -> classifier.unrestricted(this, index, ActionSlot.PLACE)
                     && allows(index, classifier.classifyCustomBlockAction(action, null));
-            case CUSTOM_BLOCK_INTERACT, FURNITURE_INTERACT -> unrestricted(index, ActionSlot.INTERACT_BLOCK)
+            case CUSTOM_BLOCK_INTERACT, FURNITURE_INTERACT -> classifier.unrestricted(this, index, ActionSlot.INTERACT_BLOCK)
                     && allows(index, classifier.classifyCustomBlockAction(action, null));
             default -> false;
         };

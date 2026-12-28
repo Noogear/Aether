@@ -6,10 +6,10 @@ import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.gameplay.protection.ProtectionAction;
 import com.aether.sky.app.permission.IslandPermissions.Flag;
-import com.aether.sky.app.policy.ProtectionRuleConfig.ActionSlot;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.policy.ProtectionRuleConfig;
 import org.bukkit.Material;
-import org.bukkit.block.Container;
+import org.bukkit.block.BlockState;
 import org.bukkit.block.DoubleChest;
 import org.bukkit.entity.AbstractVillager;
 import org.bukkit.entity.Entity;
@@ -28,12 +28,14 @@ import java.util.Objects;
 public @ThreadSafe
 final class ActionTargetClassifier {
     /** Permissions required by one resolved protection route. */
-    public record Match(Flag primary, @Nullable Flag secondary, @Nullable Flag rule, int order) {}
+    public record Match(Flag primary, @Nullable Flag secondary, @Nullable Flag rule, int order, boolean exempt) {}
 
     /** Built-in permission slots used by event handlers. */
     public enum Key {
         BUCKET, CONTAINER, DROP, PICKUP, ENTITY_PLACE, ENTITY_BREAK, LEASH, BREED, VEHICLE, FISH, PVP,
-        BREAK, PLACE, INTERACT, MANAGE, TRADE, FLUID, PISTONS, FIRE, EXPLOSION, SPAWN, MOB_GRIEF, EXPLOSION_DAMAGE, VISITOR_SAFE, VISITOR_KEEP
+        BREAK, PLACE, INTERACT, MANAGE, TRADE, WATER_FLOW, LAVA_FLOW, PISTONS, FIRE, EXPLOSION, SPAWN, MOB_GRIEF, EXPLOSION_DAMAGE, VISITOR_SAFE, VISITOR_KEEP,
+        LEAF_DECAY, ICE_SNOW_FORM, ICE_SNOW_MELT, HUNGER_LOSS, FALL_DAMAGE, RAID_TRIGGER, DAMAGE_HOSTILE,
+        SCULK_TRIGGER, PROJECTILE_THROW, EXP_BOTTLE, EXPERIENCE_PICKUP, ENDER_PEARL, CHORUS_FRUIT, ELYTRA_GLIDE, SIGN
     }
 
     record PrefixRule(String prefix, Match permission) {}
@@ -60,6 +62,8 @@ final class ActionTargetClassifier {
             @Nullable Match[] interactBlockTable,
             Match[] physicalTable,
             @Nullable Match[] useItemTable,
+            @Nullable Match[] projectileTable,
+            @Nullable Match[] bucketTable,
             @Nullable Match[] containerBlockTable
     ) {}
 
@@ -80,6 +84,14 @@ final class ActionTargetClassifier {
             CustomMatcher physicalCustom,
             CustomMatcher useItemCustom
     ) {}
+
+    volatile ActionTargetClassifier current = this;
+    long epoch;
+    int dynamicSlots;
+
+    public boolean unrestricted(@Nullable CompiledPermissions rights, int index, ActionSlot slot) {
+        return rights != null && (dynamicSlots & (1 << slot.ordinal())) == 0 && rights.unrestricted(index, slot);
+    }
 
     private final Map<ActionSlot, Match> defaults;
     private final Map<ProtectionAction, Match> customDefaults;
@@ -130,8 +142,20 @@ final class ActionTargetClassifier {
             allowed &= ~(1 << ActionSlot.INTERACT_ENTITY.ordinal());
             allowed &= ~(1 << ActionSlot.INTERACT_BLOCK.ordinal());
         }
-        if (!permissions.allows(index, fixed(Key.BUCKET))) allowed &= ~(1 << ActionSlot.INTERACT_BLOCK.ordinal());
+        if ((allowed & 1 << ActionSlot.BUCKET_RULES.ordinal()) == 0 || !permissions.allows(index, fixed(Key.BUCKET))) allowed &= ~(1 << ActionSlot.INTERACT_BLOCK.ordinal());
+        if (!permissions.allows(index, fixed(Key.DAMAGE_HOSTILE))) allowed &= ~(1 << ActionSlot.DAMAGE_ENTITY.ordinal());
+        if (!permissions.allows(index, fixed(Key.CONTAINER))) allowed &= ~(1 << ActionSlot.INTERACT_BLOCK.ordinal());
         return allowed;
+    }
+
+    public @Nullable Match projectile(Material target) {
+        return materials.projectileTable[target.ordinal()];
+    }
+
+    public Match bucket(Material bucket, Material block) {
+        Match match = materials.bucketTable[bucket.ordinal()];
+        if (match == null) match = materials.bucketTable[block.ordinal()];
+        return match == null ? fixed(Key.BUCKET) : match;
     }
 
     public boolean customBreak() { return !custom.breakCustom.isEmpty(); }
@@ -168,9 +192,11 @@ final class ActionTargetClassifier {
     public @HotPath
     @Nullable Match classifyUseItem(@Nullable ItemStack stack, Material type, @Nullable ItemRegistry items) {
         Match vanilla = materials.useItemTable[type.ordinal()];
-        if (custom.useItemCustom.isEmpty() || items == null || stack == null) return vanilla;
-        String id = items.identify(stack);
-        return id == null ? vanilla : earlier(vanilla, custom.useItemCustom.match(id));
+        if (!custom.useItemCustom.isEmpty() && items != null && stack != null) {
+            String id = items.identify(stack);
+            if (id != null) vanilla = earlier(vanilla, custom.useItemCustom.match(id));
+        }
+        return vanilla != null && vanilla.exempt() ? null : vanilla;
     }
 
     public @HotPath
@@ -189,7 +215,8 @@ final class ActionTargetClassifier {
     Match classifyDamageEntity(Entity target) {
         Match match = entities.damageTable[target.getType().ordinal()];
         if (target instanceof Hanging) match = earlier(match, entities.hangingDamage);
-        return match != null ? match : defaults(ActionSlot.DAMAGE_ENTITY);
+        if (match != null) return match;
+        return target instanceof org.bukkit.entity.Enemy ? fixed(Key.DAMAGE_HOSTILE) : defaults(ActionSlot.DAMAGE_ENTITY);
     }
 
     public @HotPath
@@ -198,14 +225,21 @@ final class ActionTargetClassifier {
             Match byType = entities.containerEntityTable[entity.getType().ordinal()];
             if (holder instanceof AbstractVillager) byType = earlier(byType, entities.villagerContainer);
             if (byType != null) return byType;
-        } else if (blockContainers && holder instanceof Container container) {
-            Match byMat = materials.containerBlockTable[container.getBlock().getType().ordinal()];
-            if (byMat != null) return byMat;
-        } else if (blockContainers && holder instanceof DoubleChest) {
-            Match byMat = materials.containerBlockTable[Material.CHEST.ordinal()];
-            if (byMat != null) return byMat;
+        } else if (blockContainers) {
+            if (holder instanceof DoubleChest chest) {
+                holder = chest.getLeftSide(false);
+                if (holder == null) holder = chest.getRightSide(false);
+            }
+            if (holder instanceof BlockState state) return classifyContainerMaterial(state.getType());
         }
         return defaults(ActionSlot.OPEN_CONTAINER);
+    }
+
+    public boolean blockContainerRules() { return blockContainers; }
+
+    public Match classifyContainerMaterial(@Nullable Material type) {
+        Match match = type == null ? null : materials.containerBlockTable[type.ordinal()];
+        return match == null ? defaults(ActionSlot.OPEN_CONTAINER) : match;
     }
 
     public @HotPath

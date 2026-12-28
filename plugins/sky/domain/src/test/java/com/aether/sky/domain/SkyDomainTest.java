@@ -80,11 +80,11 @@ final class SkyDomainTest {
     void coopRenewalCompactionAndOverflowSafeReminders() {
         var index = new CoopExpirations();
         UUID player = UUID.randomUUID(), island = UUID.randomUUID();
-        var later = new CoopExpirations.Grant(island, player, 20, true);
-        index.add(new CoopExpirations.Grant(island, player, 10, false));
+        var later = new CoopExpirations.Grant(island, player, 20, true, 1L);
+        index.add(new CoopExpirations.Grant(island, player, 10, false, 1L));
         index.add(later);
-        index.add(new CoopExpirations.Grant(UUID.randomUUID(), player, 40, false));
-        index.add(new CoopExpirations.Grant(island, player, 20, true));
+        index.add(new CoopExpirations.Grant(UUID.randomUUID(), player, 40, false, 1L));
+        index.add(new CoopExpirations.Grant(island, player, 20, true, 1L));
         assertTrue(index.expiring(5, 6).isEmpty());
         assertEquals(List.of(later), index.expiring(10, 10));
         assertTrue(index.expiring(11, 10).isEmpty());
@@ -93,10 +93,10 @@ final class SkyDomainTest {
         assertEquals(List.of(later), index.due(20));
         assertTrue(index.logout(player).isEmpty());
         assertEquals(1, index.due(40).size());
-        var keep = new CoopExpirations.Grant(island, player, 5000, false);
+        var keep = new CoopExpirations.Grant(island, player, 5000, false, 1L);
         index.add(keep);
         assertEquals(List.of(keep), index.expiring(4990, 20));
-        for (int i = 0; i < 200; i++) index.add(new CoopExpirations.Grant(UUID.randomUUID(), player, 6000 + i, false));
+        for (int i = 0; i < 200; i++) index.add(new CoopExpirations.Grant(UUID.randomUUID(), player, 6000 + i, false, 1L));
         assertTrue(index.expiring(4995, 20).isEmpty());
         index.remove(island, player);
         assertEquals(200, index.due(7000).size());
@@ -112,5 +112,15 @@ final class SkyDomainTest {
         assertFalse(IslandStatus.ACTIVE.transition(IslandStatus.SOFT_DELETED).locksMembers());
         assertEquals(IslandStatus.ACTIVE, IslandStatus.ACTIVE.transition(IslandStatus.MUTATING).transition(IslandStatus.ACTIVE));
         assertThrows(IllegalStateException.class, () -> IslandStatus.DELETED.transition(IslandStatus.ACTIVE));
+    }
+
+    @Test
+    void permanentGrantHasNoTimerButMayEndOnLogout() {
+        var index = new CoopExpirations();
+        var player = UUID.randomUUID();
+        var grant = new CoopExpirations.Grant(UUID.randomUUID(), player, Long.MAX_VALUE, true, 1L);
+        index.add(grant);
+        assertEquals(java.util.List.of(grant), index.logout(player));
+        assertTrue(index.due(Long.MAX_VALUE).isEmpty());
     }
 }

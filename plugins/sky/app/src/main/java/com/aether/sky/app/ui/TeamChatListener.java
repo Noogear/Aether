@@ -14,6 +14,7 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
 import java.util.Set;
@@ -26,19 +27,20 @@ import java.util.function.Consumer;
 final class TeamChatListener implements Listener {
     private static final class TeamFlags {
         final UUID id;
-        volatile boolean chatting;
+        volatile @Nullable UUID channel;
         TeamFlags(AetherSession session) { id = session.playerId(); }
     }
 
     private final Map<UUID, TeamFlags> spies = new ConcurrentHashMap<>();
     private final SkyService sky;
-    private final BooleanSupplier enabled;
+    private final BooleanSupplier enabled, includeCoop;
     private final SessionRegistry sessions;
     private SessionKey<TeamFlags> flagsKey;
 
-    TeamChatListener(SkyService sky, SessionRegistry sessions, BooleanSupplier enabled) {
+    TeamChatListener(SkyService sky, SessionRegistry sessions, BooleanSupplier enabled, BooleanSupplier includeCoop) {
         this.sky = sky;
         this.enabled = enabled;
+        this.includeCoop = includeCoop;
         this.sessions = sessions;
     }
 
@@ -57,34 +59,54 @@ final class TeamChatListener implements Listener {
 
     private void chat(Player player, String text) {
         if (!enabled.getAsBoolean()) throw new SkyProblem("errors.chat");
-        Island island = sky.member(player.getUniqueId());
+        Island island = channel(player.getUniqueId());
         if (island == null) throw new SkyProblem("errors.membership");
         if (text.isBlank()) {
             TeamFlags flags = sessions.require(player.getUniqueId()).getOrCreate(flagsKey);
-            flags.chatting = !flags.chatting;
-            player.sendMessage(sky.message("team-chat", sky.message(flags.chatting ? "yes" : "no")));
+            flags.channel = flags.channel == null ? island.id() : null;
+            player.sendMessage(sky.message("team-chat", sky.message(flags.channel != null ? "yes" : "no")));
         } else {
             send(player, island, Component.text(text));
         }
     }
 
+    private @Nullable Island channel(UUID id) {
+        Island own = sky.member(id);
+        if (own != null || !includeCoop.getAsBoolean()) return own;
+        Island current = sky.currentIsland(id);
+        return current != null && sky.trusted(current.id(), id) ? current : null;
+    }
+
     private void send(Player player, Island island, Component message) {
-        Component line = sky.message("chat", sky.message("team"), island.name(), player.getName()).append(message);
+        Component line = sky.message("chat", sky.message("team"), island.displayName(), player.getName()).append(message);
         var deliver = Audiences.sendingMessage(line);
         var members = sky.members(island.id());
-        if (!members.contains(player.getUniqueId())) return;
+        boolean coop = includeCoop.getAsBoolean();
+        if (!members.contains(player.getUniqueId()) && !(coop && sky.trusted(island.id(), player.getUniqueId()))) return;
         for (UUID id : members) {
             var session = sessions.find(id);
             if (session == null || !island.sameIsland(sky.member(id))) continue;
             var receiver = session.onlinePlayer();
             if (receiver != null && sessions.find(id) == session) deliver.accept(receiver);
         }
-        sendToSpies(members, deliver);
+        if (coop) sendToCollaborators(island, members, deliver);
+        if (!spies.isEmpty()) {
+            var spy = sky.message("spy-format", island.displayName(), player.getName()).append(message);
+            sendToSpies(island.id(), members, coop, Audiences.sendingMessage(spy));
+        }
     }
 
-    private void sendToSpies(Set<UUID> members, Consumer<? super Player> deliver) {
+    private void sendToCollaborators(Island island, Set<UUID> members, Consumer<? super Player> deliver) {
+        for (UUID id : sky.collaborators(island.id())) {
+            if (members.contains(id) || !sky.trusted(island.id(), id)) continue;
+            var receiver = sessions.onlinePlayer(id);
+            if (receiver != null) deliver.accept(receiver);
+        }
+    }
+
+    private void sendToSpies(UUID island, Set<UUID> members, boolean coop, Consumer<? super Player> deliver) {
         for (var flags : spies.values()) {
-            if (members.contains(flags.id)) continue;
+            if (members.contains(flags.id) || coop && sky.trusted(island, flags.id)) continue;
             var session = sessions.find(flags.id);
             if (session == null || session.get(flagsKey) != flags) continue;
             var receiver = session.onlinePlayer();
@@ -99,10 +121,16 @@ final class TeamChatListener implements Listener {
         AetherSession s = sessions.findOnline(player);
         if (s == null) return;
         TeamFlags f = s.get(flagsKey);
-        if (f == null || !f.chatting) return;
+        UUID selected = f == null ? null : f.channel;
+        if (selected == null) return;
         event.setCancelled(true);
-        Island island = sky.member(s.playerId());
-        if (island != null && enabled.getAsBoolean() && player.hasPermission("aethersky.use")) {
+        Island island = channel(s.playerId());
+        if (island == null || !selected.equals(island.id())) {
+            f.channel = null;
+            player.sendMessage(sky.message("team-chat", sky.message("no")));
+            return;
+        }
+        if (enabled.getAsBoolean() && player.hasPermission("aethersky.use")) {
             send(player, island, event.message());
         }
     }

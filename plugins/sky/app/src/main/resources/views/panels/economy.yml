@@ -22,7 +22,7 @@ icons:
       name: '${economy-island-treasury}'
     actions:
       all:
-        - 'player: is bank'
+        - 'player: {arg.root} bank'
   'W':
     icons:
       - condition: '!{arg.has_warp}'
@@ -33,7 +33,7 @@ icons:
       name: '${economy-warp-plaza}'
     actions:
       all:
-        - 'player: is warp'
+        - 'player: {arg.root} warp'
   'R':
     icons:
       - condition: '!{arg.has_warp}'
@@ -44,7 +44,7 @@ icons:
       name: '${economy-random-island}'
     actions:
       all:
-        - 'player: is warp random'
+        - 'player: {arg.root} warp random'
   'C':
     icons:
       - condition: '!{arg.has_chat}'
@@ -55,7 +55,7 @@ icons:
       name: '${economy-toggle-team-chat}'
     actions:
       all:
-        - 'player: is chat'
+        - 'player: {arg.root} chat'
   'B':
     display:
       material: OAK_DOOR

@@ -31,7 +31,7 @@ final class BankMemberCache {
     private static final int EPOCH_STRIPES = 64;
 
     record Key(UUID island, UUID member) {}
-    record Row(Key key, long day, long spent, long net, String refunds) {}
+    record Row(Key key, long day, long spent, long withdrawn, long net, String refunds) {}
     record WriteOp(Slot slot, Row row, boolean alreadyPersisted) {}
     private record LoadedRow(long epoch, @Nullable Row row) {}
     private record LoadedIsland(long epoch, Map<UUID, Row> rows) {}
@@ -51,15 +51,15 @@ final class BankMemberCache {
             this.owner = owner;
             this.persisted = row != null;
             this.member = row == null
-                    ? new BankMember(0L, 0L, 0L, null, this)
-                    : new BankMember(row.day, row.spent, row.net, row.refunds, this);
+                    ? new BankMember(0L, 0L, 0L, 0L, null, this)
+                    : new BankMember(row.day, row.spent, row.withdrawn, row.net, row.refunds, this);
         }
 
         @Override public void onReservation(boolean active) { owner.onReservation(this, active); }
 
         @Override
-        public void onDirty(long day, long spent, long net, String refunds, boolean active) {
-            owner.onDirty(this, day, spent, net, refunds, active);
+        public void onDirty(long day, long spent, long withdrawn, long net, String refunds, boolean active) {
+            owner.onDirty(this, day, spent, withdrawn, net, refunds, active);
         }
     }
 
@@ -209,12 +209,12 @@ final class BankMemberCache {
         String island = row.key.island.toString();
         String player = row.key.member.toString();
         int written = op.alreadyPersisted
-                ? s.update("UPDATE " + table + " SET period=?,spent=?,net=?,refunds=? WHERE island_id=? AND player_id=?",
+                ? s.update("UPDATE " + table + " SET period=?,spent=?,net=?,refunds=?,withdrawn=? WHERE island_id=? AND player_id=?",
                         p -> p.setLong(1, row.day).setLong(2, row.spent).setLong(3, row.net)
-                                .setString(4, row.refunds).setString(5, island).setString(6, player))
-                : s.update("INSERT INTO " + table + "(player_id,period,spent,net,refunds,island_id) VALUES(?,?,?,?,?,?)",
+                                .setString(4, row.refunds).setLong(5, row.withdrawn).setString(6, island).setString(7, player))
+                : s.update("INSERT INTO " + table + "(player_id,period,spent,net,refunds,withdrawn,island_id) VALUES(?,?,?,?,?,?,?)",
                         p -> p.setString(1, player).setLong(2, row.day).setLong(3, row.spent)
-                                .setLong(4, row.net).setString(5, row.refunds).setString(6, island));
+                                .setLong(4, row.net).setString(5, row.refunds).setLong(6, row.withdrawn).setString(7, island));
         if (written != 1 && s.queryOne("SELECT 1 FROM " + table + " WHERE island_id=? AND player_id=?",
                 p -> p.setString(1, island).setString(2, player), r -> r.getInt(1)) == null) {
             throw new IllegalStateException("Missing bank member row " + row.key);
@@ -243,12 +243,12 @@ final class BankMemberCache {
         }
     }
 
-    private void onDirty(Slot slot, long day, long spent, long net, String refunds, boolean hasReservation) {
+    private void onDirty(Slot slot, long day, long spent, long withdrawn, long net, String refunds, boolean hasReservation) {
         synchronized (stateLock) {
             if (!slot.pinned) throw new IllegalStateException("Dirty mutation on unpinned slot " + slot.key);
             slot.hasReservation = hasReservation;
             islandEpochs[stripeOf(slot.key.island)]++;
-            dirty.put(slot.key, new Row(slot.key, day, spent, net, refunds));
+            dirty.put(slot.key, new Row(slot.key, day, spent, withdrawn, net, refunds));
         }
     }
 
@@ -361,9 +361,9 @@ final class BankMemberCache {
     private LoadedRow fetchRow(Key key) {
         long epoch = readEpoch(key.island);
         Row row = db.pool().read(s -> s.queryOne(
-                "SELECT period,spent,net,refunds FROM " + table + " WHERE island_id=? AND player_id=?",
+                "SELECT period,spent,net,refunds,withdrawn FROM " + table + " WHERE island_id=? AND player_id=?",
                 p -> p.setString(1, key.island.toString()).setString(2, key.member.toString()),
-                r -> new Row(key, r.getLong(1), r.getLong(2), r.getLong(3), Objects.requireNonNullElse(r.getString(4), ""))));
+                r -> new Row(key, r.getLong(1), r.getLong(2), r.getLong(5), r.getLong(3), Objects.requireNonNullElse(r.getString(4), ""))));
         return new LoadedRow(epoch, row);
     }
 
@@ -371,11 +371,11 @@ final class BankMemberCache {
         long epoch = readEpoch(island);
         Map<UUID, Row> rows = new HashMap<>();
         db.pool().read(s -> {
-            s.forEachRow("SELECT player_id,period,spent,net,refunds FROM " + table + " WHERE island_id=?",
+            s.forEachRow("SELECT player_id,period,spent,net,refunds,withdrawn FROM " + table + " WHERE island_id=?",
                     p -> p.setString(1, island.toString()),
                     r -> {
                         UUID player = UUID.fromString(r.getString(1));
-                        rows.put(player, new Row(new Key(island, player), r.getLong(2), r.getLong(3), r.getLong(4),
+                        rows.put(player, new Row(new Key(island, player), r.getLong(2), r.getLong(3), r.getLong(6), r.getLong(4),
                                 Objects.requireNonNullElse(r.getString(5), "")));
                     });
             return null;

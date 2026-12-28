@@ -12,7 +12,8 @@ public enum MenuKind {
     CHEST_5(5, 9),
     CHEST_6(6, 9),
     GRID_3X3(3, 3),
-    HOPPER(1, 5);
+    HOPPER(1, 5),
+    CARTOGRAPHY_TABLE(3, 1);
 
     private final int rows;
     private final int columns;
