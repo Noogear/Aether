@@ -1,5 +1,8 @@
 package com.aether.sky.app.ui;
 
+import java.util.Map;
+import org.bukkit.command.CommandSender;
+import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.island.PermissionTemplate;
 import com.aether.sky.app.permission.IslandPolicy;
@@ -16,6 +19,15 @@ import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 record CommandSuggestions(SkyRuntime sky) {
+    private static final Map<String, List<String>> ADMIN_FIRST = Map.of(
+            "purge", List.of("protect"), "snapshot", List.of("create", "list", "restore", "delete"));
+    private static final Map<String, List<String>> ADMIN_ACTIONS = Map.of(
+            "delete", List.of("hard"), "home", List.of("list", "set", "delete"),
+            "role", List.of("list", "create", "delete", "assign", "set"),
+            "meta", List.of("list", "get", "set", "remove"), "coop", List.of("list", "add", "remove"),
+            "guest", List.of("set"), "member", List.of("set"));
+    private static final Map<String, List<String>> ADMIN_PLAYER_ACTIONS = Map.of(
+            "role", List.of("assign"), "coop", List.of("add", "remove"), "member", List.of("set"));
     private static final Set<String> PERMISSIONS = Set.of("flag", "expert", "copyworld", "deltemplate",
             "renametemplate", "templateprio", "templateedit", "preset", "access");
     private static final List<String> STATES = List.of("inherit", "allow", "deny");
@@ -49,8 +61,57 @@ record CommandSuggestions(SkyRuntime sky) {
         var state = sky.flags.requireLive();
         var policy = state.policy(world == null ? sky.primaryWorld() : world);
         var values = values(name, parts, actor, data, policy, state.dimensions());
+        return prefixed(input, values);
+    }
+
+    static List<String> prefixed(String input, List<String> values) {
+        if (values.isEmpty()) return values;
         String prefix = input.substring(0, input.lastIndexOf(' ') + 1);
         return prefix.isEmpty() ? values : values.stream().map(prefix::concat).toList();
+    }
+
+    List<String> admin(CommandSender sender, String branch, String input) {
+        String[] a = input.split(" +", -1);
+        int pos = a.length - 1;
+        if (adminPlayer(branch, a)) {
+            return prefixed(input, sky.plugin.get(PlayerVisibilityService.class).visibleNames(sender));
+        }
+        if (pos == 1 && ("create".equals(branch) || "reset".equals(branch))) {
+            return prefixed(input, sky.blueprints.options().stream().map(b -> b.id()).toList());
+        }
+        var state = sky.flags.requireLive();
+        return prefixed(input, adminValues(branch, a, state.policy(sky.primaryWorld()), state.dimensions()));
+    }
+
+    static boolean adminPlayer(String branch, String[] a) {
+        if (a.length == 1) return !ADMIN_FIRST.containsKey(branch);
+        if (a.length == 2) return AdminIslands.ROSTER.contains(branch) || "snapshot".equals(branch)
+                || "purge".equals(branch) && "protect".equals(a[0]);
+        return a.length == 3 && ADMIN_PLAYER_ACTIONS.getOrDefault(branch, List.of()).contains(a[1]);
+    }
+
+    static List<String> adminValues(String branch, String[] a, IslandPolicy policy, List<String> worlds) {
+        int pos = a.length - 1;
+        if (pos == 0) return ADMIN_FIRST.getOrDefault(branch, List.of());
+        if ("setting".equals(branch)) return adminFlags(policy, TargetScope.RULE, pos - 1, worlds);
+        if (pos == 1) return "open".equals(branch) || "lock".equals(branch) ? worlds : ADMIN_ACTIONS.getOrDefault(branch, List.of());
+        if ("purge".equals(branch) && pos == 2 && "protect".equals(a[0])) return List.of("on", "off");
+        if (!"set".equals(a[1])) return List.of();
+        return switch (branch) {
+            case "role" -> adminFlags(policy, TargetScope.TEMPLATE, pos - 3, worlds);
+            case "member" -> adminFlags(policy, TargetScope.MEMBER, pos - 3, worlds);
+            case "guest" -> adminFlags(policy, TargetScope.VISITOR, pos - 2, worlds);
+            default -> List.of();
+        };
+    }
+
+    private static List<String> adminFlags(IslandPolicy policy, TargetScope kind, int index, List<String> worlds) {
+        return switch (index) {
+            case 0 -> editableFlags(policy, kind);
+            case 1 -> STATES;
+            case 2 -> worlds;
+            default -> List.of();
+        };
     }
 
     private @Nullable IslandData editableIsland(UUID actor, String permission) {
@@ -82,7 +143,7 @@ record CommandSuggestions(SkyRuntime sky) {
         return switch (name) {
             case "preset" -> List.copyOf(policy.world().seed().presets().keySet());
             case "access" -> List.of("visitors");
-            case "expert", "copyworld" -> targets(name, actor, data, true);
+            case "expert" -> targets(name, actor, data, true);
             default -> targets(name, actor, data, false);
         };
     }
@@ -106,7 +167,10 @@ record CommandSuggestions(SkyRuntime sky) {
         if (index != 1 && index != 2) return List.of();
         var kind = scope(target, data, actor);
         if (kind == null) return List.of();
-        if (index == 2) return STATES;
+        return index == 2 ? STATES : editableFlags(policy, kind);
+    }
+
+    private static List<String> editableFlags(IslandPolicy policy, TargetScope kind) {
         var values = new ArrayList<String>();
         for (var flag : policy.visible(kind).flags()) if (policy.editable(kind, flag)) values.add(flag.key());
         return values;

@@ -29,7 +29,7 @@ final class HologramRefresh implements AutoCloseable {
     private final Registration ticks;
     private final AtomicBoolean sampling = new AtomicBoolean();
     private volatile boolean closed;
-    private volatile Component label;
+    private volatile @Nullable Component label;
 
     HologramRefresh(DecorPlugin plugin, SkyService sky, SceneHandle handle, UUID island, HologramStyle style,
                     CompiledRichText template) {
@@ -42,11 +42,10 @@ final class HologramRefresh implements AutoCloseable {
         values = new String[template.placeholderCount()];
         sessions = plugin.get(SessionRegistry.class);
         placeholders = plugin.get(PlaceholderService.class);
-        label = Component.empty();
         ticks = plugin.get(ShardedEventLoopGroup.class).registerTick(island, style.refreshTicks(), this::refresh);
     }
 
-    Component label() { return label; }
+    @Nullable Component label() { return label; }
 
     // The first visibility pass can run after the scene has been installed. Do not wait an entire period.
     void prime() {

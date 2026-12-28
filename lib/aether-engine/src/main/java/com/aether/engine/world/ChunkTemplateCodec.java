@@ -153,7 +153,7 @@ final class ChunkTemplateCodec {
             if (dis.available() == 0) return template;
             var layers = NbtIo.read(dis, NbtAccounter.create(128L << 20));
             if (dis.available() != 0) throw new IOException("Trailing template data");
-            return SpongeTemplate.content(template, layers, 3);
+            return SpongeTemplate.content(template, layers, 3, SpongeCoordinates.LOCAL);
         }
     }
 

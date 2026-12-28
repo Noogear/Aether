@@ -34,6 +34,7 @@ final class TeamChatListenerTest {
     void asyncDeliveryUsesLiveMembershipPermissionsAndSessionsExactlyOnce() {
         var commands = new HashMap<String, BiConsumer<Player, String>>();
         var registry = proxy(SkyCommandRegistry.class, (p, method, args) -> {
+            if (method.getName().equals("command")) return "/is " + args[0] + " " + args[1];
             commands.put((String) args[0], (BiConsumer<Player, String>) args[1]);
             return null;
         });
@@ -50,12 +51,15 @@ final class TeamChatListenerTest {
                 new Island.Area(0, 0, 32, 3, 31, 80), "classic", 7);
         var helpers = new HashSet<UUID>();
         var members = new HashSet<>(Set.of(sender.getUniqueId(), spy.getUniqueId()));
+        var other = new java.util.concurrent.atomic.AtomicReference<Island>();
         var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
             case "members" -> Set.copyOf(members);
             case "collaborators" -> Set.copyOf(helpers);
-            case "currentIsland" -> island;
+            case "commands" -> registry;
+            case "island" -> args[0].equals(island.id()) ? island : null;
+            case "currentIsland" -> other.get() == null ? island : other.get();
             case "trusted" -> helpers.contains(args[1]);
-            case "member" -> members.contains(args[0]) ? island : null;
+            case "member" -> members.contains(args[0]) ? island : other.get();
             case "message" -> Component.translatable((String) args[0]);
             default -> throw new AssertionError(method);
         });
@@ -99,14 +103,26 @@ final class TeamChatListenerTest {
             assertEquals(1, out.size());
             access.clear();
             event.run();
+            assertEquals("team-chat-ended", ((net.kyori.adventure.text.TranslatableComponent) out.removeLast()).key());
+            cancelled.set(false);
+            event.run();
             access.add("aethersky.use");
+            commands.get("chat").accept(sender, "");
+            out.removeLast();
+            cancelled.set(true);
             enabled.set(false);
+            event.run();
+            assertEquals("team-chat-ended", ((net.kyori.adventure.text.TranslatableComponent) out.removeLast()).key());
+            cancelled.set(false);
             event.run();
             assertEquals("errors.chat", assertThrows(SkyProblem.class, chat::run).key());
             enabled.set(true);
+            commands.get("chat").accept(sender, "");
+            out.removeLast();
+            cancelled.set(true);
             members.clear();
             event.run();
-            assertEquals("team-chat", ((net.kyori.adventure.text.TranslatableComponent) out.removeLast()).key());
+            assertEquals("team-chat-ended", ((net.kyori.adventure.text.TranslatableComponent) out.removeLast()).key());
             cancelled.set(false);
             assertEquals(1, out.size());
             assertEquals("errors.membership", assertThrows(SkyProblem.class, chat::run).key());
@@ -114,11 +130,24 @@ final class TeamChatListenerTest {
             coop.set(true);
             chat.run();
             assertEquals(2, out.size());
+            members.add(spy.getUniqueId());
+            helpers.add(spy.getUniqueId());
+            other.set(new Island(UUID.randomUUID(), sender.getUniqueId(), "elsewhere", island.area(), "classic", 1));
+            commands.get("chat").accept(sender, "@" + island.id() + " reply");
+            assertEquals(3, out.size());
+            assertThrows(SkyProblem.class, () -> commands.get("chat").accept(sender, "@" + UUID.randomUUID() + " hidden"));
+            commands.get("chat").accept(sender, "@" + island.id());
+            out.removeLast();
+            cancelled.set(true);
             helpers.clear();
+            event.run();
+            assertEquals("team-chat-ended", ((net.kyori.adventure.text.TranslatableComponent) out.removeLast()).key());
+            cancelled.set(false);
+            other.set(null);
             assertThrows(SkyProblem.class, chat::run);
             members.add(sender.getUniqueId());
             event.run();
-            assertEquals(2, out.size());
+            assertEquals(3, out.size());
         }
     }
 

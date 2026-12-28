@@ -94,8 +94,8 @@ final class SkyPlayerDataTest {
                     new DirtyEntry<>(other, codec.createDefault(other, "Gamma"))));
             db.writeTransactionVoid(s -> {
                 var sql = "INSERT INTO " + schema.islands
-                        + "(id,owner_uuid,name,game_mode,grid_x,grid_z,spiral_index,size_chunks,status,version,blueprint,created_at)"
-                        + " VALUES(?,?,'',?,?,0,?,3,?,1,'classic',0)";
+                        + "(id,owner_uuid,name,game_mode,grid_x,grid_z,spiral_index,size_chunks,status,version,blueprint,created_at,last_active_at,max_size_chunks)"
+                        + " VALUES(?,?,'',?,?,0,?,3,?,1,'classic',0,0,3)";
                 s.update(sql, p -> p.setString(1, "a").setString(2, active.toString()).setString(3, "sky")
                         .setInt(4, 1).setInt(5, 1).setString(6, "ACTIVE"));
                 s.update(sql, p -> p.setString(1, "b").setString(2, deleted.toString()).setString(3, "sky")

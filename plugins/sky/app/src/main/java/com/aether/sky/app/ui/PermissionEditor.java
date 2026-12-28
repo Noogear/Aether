@@ -101,7 +101,7 @@ final class PermissionEditor {
         draft = stashed != null && stashed.current(sky.flags, ctx.data().version()) ? stashed : new Draft(sky.flags);
     }
 
-    void open(PermissionScope scope, String islandName, String worldLabel) {
+    void open(PermissionScope scope, Component islandName, String worldLabel) {
         if (draft.size() > 0) p.sendMessage(sky.message("access.draft-restored", draft.size()));
         String title = sky.text(p, "menus.flags-world", ui.team.subject(p, scope), islandName, worldLabel);
         session = ui.menus.editor(p, title)

@@ -149,8 +149,7 @@ public final class BankPlugin extends AetherPlugin {
         if (a.length != (read ? 2 : 3)) throw new SkyProblem("errors.invalid");
         var operation = read ? null : Treasury.Adjustment.parse(a[0]);
         long amount = read ? 0L : sky.parseMoney(a[2]);
-        sky.resolvePlayerId(a[1]).thenAcceptAsync(target -> {
-            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
+        sky.commands().afterAdminLookup(sender, sky.resolvePlayerId(a[1]), target -> {
             Island island = sky.member(target);
             if (island == null) throw new SkyProblem("errors.unknown");
             if (operation == null) {
@@ -166,9 +165,6 @@ public final class BankPlugin extends AetherPlugin {
                             return balance;
                         }));
             });
-        }, scheduler().senderThread(sender)).exceptionally(ex -> {
-            sky.commands().done(sender, CompletableFuture.failedFuture(ex));
-            return null;
         });
     }
 

@@ -249,6 +249,7 @@ public final class IslandData {
     }
 
     public void transferOwner(UUID previous, UUID next, String adminRole) {
+        if (!templates().containsKey(adminRole)) adminRole = "manager";
         requireTemplate(adminRole);
         owner = next;
         members.put(next, new Member("owner", TriStateBitSet.EMPTY, members.get(next).joinedAt()));

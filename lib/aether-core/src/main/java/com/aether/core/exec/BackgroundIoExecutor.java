@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -110,12 +111,17 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
         var results = new ArrayList<CompletableFuture<T>>(count);
         var jobs = new ArrayList<FutureTask<Void>>(count);
         Executor schedule = command -> {
+            if (isShutdown(executor)) throw new IllegalStateException("Executor is shut down");
             var job = new FutureTask<Void>(command, null);
             jobs.add(job);
             if (jobs.size() == count) return;
             try {
                 executor.execute(job);
             } catch (RejectedExecutionException busy) {
+                if (isShutdown(executor)) {
+                    job.cancel(false);
+                    throw new IllegalStateException("Executor is shut down", busy);
+                }
                 job.run();
             } catch (IllegalStateException closed) {
                 job.cancel(false);
@@ -134,10 +140,15 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
         return results;
     }
 
+    private static boolean isShutdown(Executor executor) {
+        return executor instanceof ExecutorService pool && pool.isShutdown()
+                || executor instanceof BackgroundIoExecutor io && io.isShutdown();
+    }
+
     /** Starts the next operation even after failure and reports the first failure after both complete. */
     public static CompletableFuture<Void> continueAfter(CompletableFuture<Void> prior, Supplier<CompletableFuture<Void>> next) {
         var step = prior.handle((ignored, error) -> next.get()).thenCompose(Function.identity());
-        return CompletableFuture.allOf(prior, step);
+        return collectFailures(prior, step);
     }
 
     /**
@@ -156,11 +167,24 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
                 for (int i = start; i < end; i++) {
                     wave[i - start] = CompletableFuture.completedFuture(items.get(i)).thenCompose(action);
                 }
-                return CompletableFuture.allOf(wave);
+                return collectFailures(wave);
             });
             from = end;
         }
         return tail;
+    }
+
+    private static CompletableFuture<Void> collectFailures(CompletableFuture<?>... tasks) {
+        return CompletableFuture.allOf(tasks).whenComplete((ignored, error) -> {
+            if (error == null) return;
+            Throwable first = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
+            for (var task : tasks) {
+                if (task.isCompletedExceptionally() && !task.isCancelled()) {
+                    Throwable cause = task.exceptionNow();
+                    if (cause != first) first.addSuppressed(cause);
+                }
+            }
+        });
     }
 
     public String name() { return name; }

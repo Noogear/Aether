@@ -129,9 +129,9 @@ final class WarpPlaza implements SessionListener {
         sky.views().list(player, sky.text(player, "addons.warp"), source, own == null ? null : own.id());
     }
 
-    private boolean matches(Query q, Warp w, @Nullable UUID own, long now, WarpTravel travel, WarpStore store) {
+    private boolean matches(Query q, Warp w, @Nullable UUID own, long now, WarpStore store) {
         if (q.mode == WarpCommands.Mode.FAV && !store.favorite(q.actor, w.id())) return false;
-        if (!travel.visible(q.actor, own, now, w)) return false;
+        if (!w.discoverable(sky, plugin.config().directory(), q.actor, own, now, q.mode == WarpCommands.Mode.FAV)) return false;
         if (w.listing().matches(q.filter, q.defaultName)) return true;
         if (!q.filter.hasQuery()) return false;
         var owner = owners.get(w.island());
@@ -142,24 +142,23 @@ final class WarpPlaza implements SessionListener {
 
     private WarpPages select(Query q) {
         var store = plugin.requireStore();
-        var travel = plugin.requireTravel();
         var mine = sky.member(q.actor);
         UUID own = mine == null ? null : mine.id();
         long now = System.currentTimeMillis();
         var cfg = plugin.config().sponsor();
-        var featured = featured(q, own, now, store, travel);
+        var featured = featured(q, own, now, store);
         return new WarpPages(store.order(q.mode, q.actor), featured, cfg.deduplicate(), id -> {
             var w = store.entries.get(id);
-            return w != null && matches(q, w, own, now, travel, store);
+            return w != null && matches(q, w, own, now, store);
         });
     }
 
-    private List<UUID> featured(Query q, @Nullable UUID own, long now, WarpStore store, WarpTravel travel) {
+    private List<UUID> featured(Query q, @Nullable UUID own, long now, WarpStore store) {
         List<UUID> featured = new ArrayList<>();
         // A lower limit after reload blocks new sales but never truncates already paid time.
         for (UUID id : store.sponsors.advertised(now)) {
             var w = store.entries.get(id);
-            if (w != null && store.publiclyOpen(w, now) && matches(q, w, own, now, travel, store)) featured.add(id);
+            if (w != null && store.publiclyOpen(w, now) && matches(q, w, own, now, store)) featured.add(id);
         }
         return featured;
     }
@@ -204,7 +203,7 @@ final class WarpPlaza implements SessionListener {
         Warp w = store.entries.get(id);
         var mine = sky.member(query.actor);
         long now = System.currentTimeMillis();
-        if (w == null || !matches(query, w, mine == null ? null : mine.id(), now, plugin.requireTravel(), store)) return empty(p);
+        if (w == null || !matches(query, w, mine == null ? null : mine.id(), now, store)) return empty(p);
         if (ad && (w.promoted() <= now || !store.publiclyOpen(w, now))) return empty(p);
         var island = sky.island(w.island());
         if (island == null) return empty(p);
@@ -214,7 +213,7 @@ final class WarpPlaza implements SessionListener {
         return Entry.extension(item, click -> {
             if (click.action() == MenuClick.Action.RIGHT || click.action() == MenuClick.Action.SHIFT_RIGHT) {
                 var current = store.require(id);
-                if (!plugin.requireTravel().visible(query.actor, current)) return;
+                if (!plugin.requireTravel().addressable(query.actor, current)) return;
                 plugin.after(p, store.star(query.actor, id), ignored -> browse(p, query.mode, query.raw));
             } else plugin.open(p, "go " + id);
         });

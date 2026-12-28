@@ -1,5 +1,6 @@
 package com.aether.sky.app.blueprint;
 
+import java.util.List;
 import com.aether.sky.api.SkyProblem;
 import org.bukkit.block.structure.StructureRotation;
 
@@ -18,6 +19,13 @@ record SchematicCommand(Action action, String[] words) {
             this.max = max;
         }
     }
+
+    private static final List<String> FILE_COMMANDS = List.of("schem list", "schem clearcache", "schem export",
+            "schem import", "schem delete", "schem rename");
+    private static final List<String> PLAYER_COMMANDS = java.util.stream.Stream.concat(FILE_COMMANDS.stream(),
+            java.util.stream.Stream.of("schem pos1", "schem pos2", "schem origin", "schem show", "schem save", "schem paste")).toList();
+
+    static List<String> suggestions(boolean player) { return player ? PLAYER_COMMANDS : FILE_COMMANDS; }
 
     static SchematicCommand parse(String raw) {
         String[] words = raw.strip().split(" +");

@@ -1,10 +1,12 @@
 package com.aether.sky.api;
 
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.kernel.ResourceScope.Registration;
 
 import java.util.List;
 
 /** Adds scoped target rules to the current policy. Configured targets take precedence. */
+@ThreadSafe
 public interface ProtectionRuleRegistry {
     /** Categorized action slot evaluated by protection listeners and SPI bridges. */
     enum ActionSlot {
@@ -29,6 +31,7 @@ public interface ProtectionRuleRegistry {
         }
 
         public String yamlKey() { return yamlKey; }
+        public boolean isBlockTarget() { return blockTarget; }
     }
 
     /** Installs an ordered rule after Sky is ready. Close the handle to remove it. */

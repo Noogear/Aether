@@ -35,7 +35,12 @@ final class ManagedBlockBucket {
             long packedPos,
             String originalData,
             AtomicReference<ResourceScope.@Nullable Registration> expiryTask
-    ) {}
+    ) {
+        void cancelExpiry() {
+            var handle = expiryTask.getAndSet(null);
+            if (handle != null) handle.close();
+        }
+    }
 
     record BreakProbe(boolean temporary, boolean hasManaged, ManagedBlockService.@Nullable BlockBreakGuard guard) {
         static final BreakProbe ALLOWED = new BreakProbe(false, false, null);

@@ -5,6 +5,8 @@ import com.aether.sky.app.permission.IslandGridDirectory.Entry;
 import com.aether.sky.app.permission.IslandPolicy;
 import com.aether.sky.app.world.WorldDirectory.WorldEntry;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Hanging;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -31,22 +33,31 @@ final class CombatListener implements Listener {
     public void onEntityDamage(EntityDamageEvent e) {
         Entity target = e.getEntity();
         boolean blast = isBlast(e.getCause());
+        if (target instanceof ArmorStand || target instanceof Hanging) {
+            protectDisplay(e, target, blast);
+            return;
+        }
         boolean incidental = !blast && !(target instanceof Player);
         if (incidental && !(e instanceof EntityDamageByEntityEvent)) return;
         var dim = gate.worlds.find(target.getWorld());
         if (dim == null) return;
         Player actor = attackerOf(e, target);
         if (incidental && actor == null) return;
+        if (blast && !localBlast(e, target, dim) || !permitted(e.getCause(), actor, target, dim)) e.setCancelled(true);
+    }
+
+    private void protectDisplay(EntityDamageEvent event, Entity target, boolean blast) {
+        var direct = event.getDamageSource().getDirectEntity();
+        if ((blast || direct != null) && !gate.mayBreak(target, direct, blast, direct != null)) event.setCancelled(true);
+    }
+
+    private boolean localBlast(EntityDamageEvent event, Entity target, WorldEntry dim) {
+        var source = event.getDamageSource();
+        var direct = source.getDirectEntity();
+        var origin = direct == null || direct instanceof Player ? source.getDamageLocation() : direct.getOrigin();
+        if (origin == null) return direct == null || direct instanceof Player;
         var entry = gate.entry(NumberConversions.floor(target.getX()), NumberConversions.floor(target.getZ()));
-        if (entry == null || entry.frozen()) {
-            if (blast) e.setCancelled(true);
-            else if (actor != null) {
-                e.setCancelled(true);
-                gate.deny(actor, entry, null);
-            }
-            return;
-        }
-        if (!damageAllowed(e.getCause(), actor, target, entry, dim)) e.setCancelled(true);
+        return gate.sameOrigin(dim, entry, origin, Key.EXPLOSION_DAMAGE);
     }
 
     private static boolean isBlast(EntityDamageEvent.DamageCause cause) {
@@ -58,6 +69,27 @@ final class CombatListener implements Listener {
         if (!(e instanceof EntityDamageByEntityEvent attack)) return null;
         Player actor = IslandProtection.responsiblePlayer(attack.getDamager());
         return actor == null || actor.equals(target) ? null : actor;
+    }
+
+    private boolean permitted(EntityDamageEvent.DamageCause cause, @Nullable Player actor, Entity target, WorldEntry dim) {
+        int x = NumberConversions.floor(target.getX()), z = NumberConversions.floor(target.getZ());
+        var entry = gate.entry(x, z);
+        if (entry == null) return outside(cause, actor, target, dim, x, z);
+        if (entry.frozen()) return actor != null && gate.deny(actor, entry, null);
+        return damageAllowed(cause, actor, target, entry, dim);
+    }
+
+    private boolean outside(EntityDamageEvent.DamageCause cause, @Nullable Player actor, Entity target,
+                            WorldEntry dim, int x, int z) {
+        if (!gate.sky.ready()) return false;
+        if (target instanceof Player && cause == EntityDamageEvent.DamageCause.FALL
+                && !gate.outside(null, dim, x, z, Key.FALL_DAMAGE)) return false;
+        if (isBlast(cause) && !gate.outside(null, dim, x, z, Key.EXPLOSION_DAMAGE)) return false;
+        if (target instanceof Player && gate.outside(null, dim, x, z, Key.VISITOR_SAFE)) return false;
+        if (actor == null) return true;
+        boolean allowed = target instanceof Player ? gate.outside(actor, dim, x, z, Key.PVP)
+                : gate.outside(actor, dim, x, z, gate.flags.policy(dim.index()).classifier().classifyDamageEntity(target));
+        return allowed || gate.deny(actor, null, null);
     }
 
     private boolean damageAllowed(EntityDamageEvent.DamageCause cause, @Nullable Player actor, Entity target, Entry entry, WorldEntry dim) {
@@ -80,12 +112,7 @@ final class CombatListener implements Listener {
         if (target.equals(actor)) return false;
         var dim = gate.worlds.find(target.getWorld());
         if (dim == null) return false;
-        var entry = gate.entry(NumberConversions.floor(target.getX()), NumberConversions.floor(target.getZ()));
-        if (entry == null || entry.frozen()) {
-            gate.deny(actor, entry, null);
-            return true;
-        }
-        return !damageAllowed(EntityDamageEvent.DamageCause.MAGIC, actor, target, entry, dim);
+        return !permitted(EntityDamageEvent.DamageCause.MAGIC, actor, target, dim);
     }
 
     private static boolean protectedVisitor(Player p, Entry entry, WorldEntry dim, IslandPolicy policy, Key rule) {
@@ -97,9 +124,10 @@ final class CombatListener implements Listener {
         Player p = e.getPlayer();
         var dim = gate.worlds.find(p.getWorld());
         if (dim == null) return;
-        var entry = gate.active(NumberConversions.floor(p.getX()), NumberConversions.floor(p.getZ()));
-        if (entry == null) return;
-        if (!protectedVisitor(p, entry, dim, entry.access().policy(dim.index()), Key.VISITOR_KEEP)) return;
+        int x = NumberConversions.floor(p.getX()), z = NumberConversions.floor(p.getZ());
+        var entry = gate.entry(x, z);
+        if (entry == null ? !gate.outside(null, dim, x, z, Key.VISITOR_KEEP)
+                : entry.frozen() || !protectedVisitor(p, entry, dim, entry.access().policy(dim.index()), Key.VISITOR_KEEP)) return;
         e.setKeepInventory(true);
         e.setKeepLevel(true);
         e.getDrops().clear();
@@ -137,8 +165,7 @@ final class CombatListener implements Listener {
         if (!(e.getEntity() instanceof Player player) || e.getFoodLevel() >= player.getFoodLevel()) return;
         var dim = gate.worlds.find(player.getWorld());
         if (dim == null) return;
-        var entry = gate.active(NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()));
-        if (entry != null && !entry.access().policy(dim.index()).rule(Key.HUNGER_LOSS).allows(entry.access(), dim.index())) {
+        if (!gate.ruleAt(dim, NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()), Key.HUNGER_LOSS)) {
             e.setCancelled(true);
         }
     }

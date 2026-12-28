@@ -34,6 +34,9 @@ public interface SkyViews {
     );
 
     void register(Plugin owner, ResourceScope scope, String... names);
+    /** Refresh open lists for this island after extension data changes. */
+    void refresh(UUID islandId);
+
     Registration submission(String id, BiConsumer<Player, Map<String, String>> handler);
     default void open(Player viewer, String name, Map<String, String> arguments) {
         open(viewer, name, arguments, TextParams.EMPTY);

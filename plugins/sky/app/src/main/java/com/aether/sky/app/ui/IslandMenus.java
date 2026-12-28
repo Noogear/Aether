@@ -50,6 +50,7 @@ import java.util.function.Supplier;
 final class IslandMenus implements SkyViews {
     static final Key HUB = Key.key("aethersky:hub");
     private static final Key GROWTH = Key.key("sky_growth:growth");
+    private static final Set<String> NAMED_VIEWS = Set.of("hub", "perms", "advanced", "template-edit");
     private static final Set<String> NO_PROFILE_VIEWS = Set.of(
             "confirm", "confirm-danger", "create-template", "template-edit", "filter", "addhome", "gallery", "invite", "permission-editor");
 
@@ -74,7 +75,11 @@ final class IslandMenus implements SkyViews {
         items = sky.plugin.get(ItemRegistry.class);
     }
 
-    static Key islandTopic(UUID id) {
+    @Override public void refresh(UUID islandId) {
+        refresh.publish(islandTopic(islandId));
+    }
+
+    private static Key islandTopic(UUID id) {
         return Key.key("aethersky", "island_" + id);
     }
 
@@ -155,19 +160,27 @@ final class IslandMenus implements SkyViews {
         String name = request.shortId();
         ViewTemplate template = request.template();
         Map<String, String> args = new HashMap<>(request.args());
-        String branch = "coop".equals(args.get("branch")) ? "coop" : "invite";
-        if ("invite".equals(name) || "filter".equals(name)) args.put("branch", branch);
-        args.put("root", sky.config().commands().player());
-        populateStateArgs(p, name, args);
+        String branch = prepareArgs(p, name, args);
         var island = sky.member(p.getUniqueId());
         var d = island == null ? null : sky.repository().cached(island.id());
-        if ("perms".equals(name) || "advanced".equals(name)) sky.access.require(p, "permissions");
-        if ("invite".equals(name)) sky.access.require(p, branch);
         if (d != null && !NO_PROFILE_VIEWS.contains(name)) profile(p, name, args, d);
+        if (island != null && NAMED_VIEWS.contains(name)) {
+            request = request.withParams(TextParams.ofComponents(Map.of("profile.name", island.displayName())));
+        }
         if (template instanceof DialogTemplate dialog) return openDialog(request, dialog, args, d);
         var view = bind(ContainerView.from(request), args, d == null ? null : d.id());
         attachSources(view, p, name, template.sourceIds(), args, branch, island);
         return view.open(p) != null;
+    }
+
+    private String prepareArgs(Player p, String name, Map<String, String> args) {
+        String branch = "coop".equals(args.get("branch")) ? "coop" : "invite";
+        if ("perms".equals(name) || "advanced".equals(name)) sky.access.require(p, "permissions");
+        if ("invite".equals(name)) sky.access.require(p, branch);
+        if ("invite".equals(name) || "filter".equals(name)) args.put("branch", branch);
+        args.put("root", sky.config().commands().player());
+        populateStateArgs(p, name, args);
+        return branch;
     }
 
     private boolean openDialog(ViewCatalog.OpenRequest request, DialogTemplate dialog, Map<String, String> args, @Nullable IslandData d) {
@@ -210,7 +223,6 @@ final class IslandMenus implements SkyViews {
                 return ViewDataSource.PageResult.EMPTY;
             }
             var entry = Entry.of(null, TextParams.ofComponents(Map.of(
-                    "profile.name", island.displayName(),
                     "profile.description", SafeMiniMessage.deserialize(SafeMiniMessage.SafeProfile.SAFE_USER, description),
                     "profile.bank", line)));
             return new ViewDataSource.PageResult(List.of(entry), 1, 1);
@@ -242,7 +254,7 @@ final class IslandMenus implements SkyViews {
 
     private void profile(Player p, String viewName, Map<String, String> args, IslandData d) {
         boolean owner = d.owner().equals(p.getUniqueId());
-        args.put("name", d.name());
+        if ("profile".equals(viewName) || "rename".equals(viewName)) args.put("name", d.name());
         args.put("description", d.description());
         args.put("welcome", d.meta().getOrDefault("welcome", ""));
         args.put("owner", sky.feedback.displayName(d.owner()));

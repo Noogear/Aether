@@ -62,7 +62,7 @@ final class SkyCommandRouter implements SkyCommandRegistry {
         for (String name : players.primaryKeyPaths()) {
             if (HIDDEN_PLAYER_BRANCHES.contains(name)) continue;
             var arg = Commands.argument("value", StringArgumentType.greedyString());
-            arg.suggests(completions(players, name, sender -> sender instanceof Player p ? p : null));
+            arg.suggests(completions(players, name, sender -> sky.ready() && sender instanceof Player p ? p : null));
             root.then(Commands.literal(name)
                     .executes(ctx -> dispatchPlayer(ctx.getSource(), name, ""))
                     .then(arg.executes(ctx -> dispatchPlayer(ctx.getSource(), name, StringArgumentType.getString(ctx, "value")))));
@@ -82,7 +82,7 @@ final class SkyCommandRouter implements SkyCommandRegistry {
         }));
         for (String name : admins.primaryKeyPaths()) {
             var arg = Commands.argument("value", StringArgumentType.greedyString());
-            arg.suggests(completions(admins, name, Function.identity()));
+            arg.suggests(completions(admins, name, sender -> adminAvailable(name) ? sender : null));
             root.then(Commands.literal(name)
                     .executes(ctx -> dispatchAdmin(ctx.getSource(), name, ""))
                     .then(arg.executes(ctx -> dispatchAdmin(ctx.getSource(), name, StringArgumentType.getString(ctx, "value")))));
@@ -94,7 +94,7 @@ final class SkyCommandRouter implements SkyCommandRegistry {
             AetherRegistry<Branch<T>> registry, String name, Function<CommandSender, T> resolve) {
         return (ctx, builder) -> {
             var sender = resolve.apply(ctx.getSource().getSender());
-            if (!sky.ready() || sender == null) return builder.buildFuture();
+            if (sender == null) return builder.buildFuture();
             var branch = registry.find(name);
             if (branch == null) return builder.buildFuture();
             var values = branch.suggestions().apply(sender, builder.getRemaining());
@@ -108,9 +108,13 @@ final class SkyCommandRouter implements SkyCommandRegistry {
         return 1;
     }
 
+    private boolean adminAvailable(String name) {
+        return sky.ready() || AdminCommands.WORKS_BEFORE_READY.contains(name);
+    }
+
     private int dispatchAdmin(CommandSourceStack source, String branch, String args) {
         CommandSender sender = source.getSender();
-        if (!sky.ready() && !AdminCommands.WORKS_BEFORE_READY.contains(branch)) {
+        if (!adminAvailable(branch)) {
             sender.sendMessage(sky.message("loading"));
             return 0;
         }
@@ -181,6 +185,10 @@ final class SkyCommandRouter implements SkyCommandRegistry {
         return players.register(name, new Branch<>(installingGroup, action, suggestions));
     }
 
+    void islandAdmin(String name, BiConsumer<CommandSender, String> action) {
+        admin(name, action, (sender, input) -> suggestions.admin(sender, name, input));
+    }
+
     @Override public Registration admin(String name, BiConsumer<CommandSender, String> action) {
         return admin(name, action, (sender, input) -> List.of());
     }
@@ -235,9 +243,37 @@ final class SkyCommandRouter implements SkyCommandRegistry {
     }
 
     @Override
+    public <T> void afterAdminLookup(CommandSender sender, CompletableFuture<T> lookup, Consumer<T> action) {
+        var scheduler = sky.plugin.scheduler();
+        var reply = scheduler.replyTo(sender);
+        Consumer<T> authorized = result -> {
+            if (!sky.ready()) throw new SkyProblem("loading");
+            if (sender instanceof Player player && !sky.presence.current(player)) return;
+            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
+            action.accept(result);
+        };
+        // Only online players have the asynchronous permission contract.
+        var task = sender instanceof Player ? lookup.thenAccept(authorized)
+                : lookup.thenAcceptAsync(authorized, scheduler.senderThread(sender));
+        task.exceptionally(error -> {
+            reply.accept(sky.feedback.errorMessage(sender, error));
+            return null;
+        });
+    }
+
+    @Override
     public void confirmAdmin(CommandSender sender, String title, Component detail, Consumer<CommandSender> onConfirm) {
-        if (sender instanceof Player player) confirmations.arm(player, null, true, true, title, detail, onConfirm::accept);
-        else onConfirm.accept(sender);
+        if (!(sender instanceof Player player)) {
+            onConfirm.accept(sender);
+            return;
+        }
+        sky.plugin.scheduler().runOnEntity(player, () -> {
+            try {
+                confirmations.arm(player, null, true, true, title, detail, onConfirm::accept);
+            } catch (RuntimeException error) {
+                sky.feedback.failure(player, error);
+            }
+        }, null);
     }
 
     void danger(Player player, String title, Component detail, Consumer<Player> onConfirm) {

@@ -100,8 +100,15 @@ final class BlockInteractionListener implements Listener {
     }
 
     private boolean outsidePlace(BlockPlaceEvent event, WorldEntry dim, Block block) {
-        return !(event instanceof BlockMultiPlaceEvent)
-                && gate.outside(event.getPlayer(), dim, block.getX(), block.getZ(), Key.PLACE);
+        var player = event.getPlayer();
+        if (!gate.outside(player, dim, block.getX(), block.getZ(), Key.PLACE)) return false;
+        if (event instanceof BlockMultiPlaceEvent multi) {
+            for (var state : multi.getReplacedBlockStates()) {
+                if (state.getWorld() != dim.world()
+                        || !gate.outsideOnly(player, dim, state.getX(), state.getZ(), Key.PLACE)) return false;
+            }
+        }
+        return true;
     }
 
     private boolean multiPlace(BlockMultiPlaceEvent event, WorldEntry dim, IslandPolicy policy, Entry initial, @Nullable CompiledPermissions rights, boolean free) {
@@ -191,10 +198,11 @@ final class BlockInteractionListener implements Listener {
             event.setUseItemInHand(Event.Result.DENY);
             return;
         }
-        var entry = gate.entry(NumberConversions.floor(player.getX()), NumberConversions.floor(player.getZ()));
+        int x = NumberConversions.floor(player.getX()), z = NumberConversions.floor(player.getZ());
+        var entry = gate.entry(x, z);
         var policy = entry == null ? gate.flags.policy(dim.index()) : entry.access().policy(dim.index());
         var pair = policy.classifier().classifyUseItem(event.getItem(), event.getMaterial(), gate.items);
-        if (pair == null) return;
+        if (pair == null || entry == null && gate.outside(player, dim, x, z, pair)) return;
         if (!gate.allow(player, dim, entry, pair, true)) event.setUseItemInHand(Event.Result.DENY);
     }
 

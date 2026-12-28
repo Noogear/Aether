@@ -1,8 +1,13 @@
 package com.aether.engine.world;
 
+import com.aether.core.contract.ThreadContracts.RegionThreadOnly;
+import org.bukkit.Location;
 import org.bukkit.block.structure.StructureRotation;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntitySnapshot;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Hanging;
+import org.bukkit.entity.Painting;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
@@ -52,6 +57,18 @@ public final class TemplateContent {
         private static double invert(double offset, int length) {
             return Math.min(length - offset, Math.nextDown((double) length));
         }
+    }
+
+    /** Paper omits all hanging-specific data in ordinary snapshots, including displayed items. */
+    @RegionThreadOnly
+    public static @Nullable EntitySnapshot captureEntity(Entity entity) {
+        return entity instanceof Hanging ? TemplateNbt.captureHanging(entity) : entity.createSnapshot();
+    }
+
+    /** Paper spawnAt resets a hanging entity's anchor from the supplied position, even after snapshot loading. */
+    @RegionThreadOnly
+    public static Location spawnLocation(Entity entity, Location target) {
+        return entity instanceof Painting ? TemplateNbt.spawnLocation(entity, target) : target;
     }
 
     private final boolean saveAir;

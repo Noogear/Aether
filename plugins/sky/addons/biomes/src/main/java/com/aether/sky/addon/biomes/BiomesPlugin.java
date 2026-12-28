@@ -11,8 +11,9 @@ import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.TextParams;
-import com.aether.engine.ui.view.core.ViewDataSource;
 import com.aether.engine.ui.view.core.ViewDataSource.Entry;
+import com.aether.engine.ui.view.core.ViewDataSource;
+import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
 import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.gameplay.permission.PermissionService;
@@ -45,6 +46,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -109,10 +111,6 @@ public final class BiomesPlugin extends AetherPlugin {
     }
 
     BiomePolicy policy() { return configHandle.get(); }
-
-    private static long safeCost(long rate, long chunks) {
-        return Math.multiplyExact(rate, chunks);
-    }
 
     private List<String> suggest(Player player, String args) {
         int split = args.indexOf(' ');
@@ -189,11 +187,10 @@ public final class BiomesPlugin extends AetherPlugin {
         var source = ViewDataSource.syncSliced((context, offset, limit) -> {
             var current = sky.member(p.getUniqueId());
             if (policy() != cfg || !island.sameIsland(current)) return ViewDataSource.PageResult.EMPTY;
-            long chunks = (long) current.area().sizeChunks() * current.area().sizeChunks();
             List<Entry> page = new ArrayList<>(limit);
             for (int i = offset; i < count && page.size() < limit; i++) {
-                if (i >= header) page.add(button(p, choices.get(i - header), chunks, false));
-                else if (i == 1 && reset) page.add(button(p, normal, chunks, true));
+                if (i >= header) page.add(button(p, choices.get(i - header), cfg, false));
+                else if (i == 1 && reset) page.add(button(p, normal, cfg, true));
                 else page.add(control(p, reset && i > 0 ? i - 1 : i));
             }
             return new ViewDataSource.PageResult(page, count, count);
@@ -210,12 +207,12 @@ public final class BiomesPlugin extends AetherPlugin {
                 () -> sky.commands().run(p, "biome", cmd));
     }
 
-    private Entry button(Player p, BiomeMeta meta, long chunks, boolean reset) {
-        String estimate = chunks > BiomeArea.MAX_CHUNKS ? sky.text(p, "errors.volume")
-                : sky.text(p, "addons.biome-est", sky.formatMoney(safeCost(policy().priceFor(meta.keyStr()), chunks)));
+    private Entry button(Player p, BiomeMeta meta, BiomePolicy cfg, boolean reset) {
+        String estimate = sky.text(p, "addons.biome-est", sky.formatMoney(cfg.priceFor(meta.keyStr())));
         var name = biomeName(meta.key());
         Component title = reset ? MessageBundle.localized(p, sky.message("addons.reset-biome", name)) : name;
-        return sky.views().button(meta.icon(), title, List.of(Component.text(estimate)),
+        return sky.views().button(meta.icon(), title, List.of(Component.text(estimate),
+                Component.text(sky.text(p, "addons.biome-quote-hint"))),
                 click -> sky.commands().run(p, "biome", meta.keyStr()));
     }
 
@@ -247,7 +244,7 @@ public final class BiomesPlugin extends AetherPlugin {
     private void requireUnlocked(Player p, NamespacedKey key) {
         String permission = configHandle.get().permissions().get(key.toString());
         if (permission != null && !permission.isEmpty() && !get(PermissionService.class).hasPermission(p, permission)) {
-            throw new SkyProblem("errors.unlock");
+            throw new SkyProblem("addons.biome-locked");
         }
     }
 
@@ -266,23 +263,35 @@ public final class BiomesPlugin extends AetherPlugin {
     private void confirmBiomeApply(Player p, Island island, World world, NamespacedKey key, String[] parts,
                                    int x, int z, Biome target) {
         BiomeArea region = BiomeArea.select(island.area(), parts, x, z);
-        int chunks = region.chunkCount();
-        var quote = configHandle.get();
-        long cost = safeCost(quote.priceFor(key.toString()), chunks);
-        var currency = sky.currency();
-        Component detail = sky.message("addons.biome-confirm", biomeName(key), chunks, sky.formatMoney(cost, currency));
         var edit = new BiomeChanges.Edit(island, world, key, target, region);
-        UUID actor = p.getUniqueId();
-        sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, viewer -> {
-            Runnable validate = () -> {
-                if (quote != policy() || sessions.onlinePlayer(actor) != viewer || !currency.equals(sky.currency())) {
-                    throw new SkyProblem("errors.stale");
-                }
-                requireUnlocked(viewer, key);
-            };
-            sky.commands().done(viewer, sky.exclusive(island, world.getName(), actor, CHANGE,
-                    () -> changes.apply(edit, viewer, cost, currency, quote.style(), validate)));
-        });
+        long wait = changes.remaining(island.id());
+        if (wait > 0L) throw new SkyProblem("errors.cooldown", wait);
+        get(ViewNavHub.class).openAfter(p, scheduler(), changes.prepare(edit), plan -> confirm(p, plan))
+                .whenComplete((v, error) -> {
+                    if (error != null) sky.commands().done(p, CompletableFuture.failedFuture(error));
+                });
+    }
+
+    private void confirm(Player p, BiomeChanges.Prepared prepared) {
+        var edit = prepared.edit();
+        var island = edit.island();
+        var actor = p.getUniqueId();
+        var quote = policy();
+        var currency = sky.currency();
+        int chunks = prepared.plan().chunkCount();
+        long cost = BiomeChanges.cost(quote.priceFor(edit.key().toString()), chunks);
+        Runnable validate = () -> {
+            if (quote != policy() || sessions.onlinePlayer(actor) != p || !currency.equals(sky.currency())
+                    || !island.equals(sky.member(actor)) || !sky.allowed(island.id(), edit.world(), actor, CHANGE)) {
+                throw new SkyProblem("errors.stale");
+            }
+            requireUnlocked(p, edit.key());
+        };
+        validate.run();
+        Component detail = sky.message("addons.biome-confirm", biomeName(edit.key()), chunks, sky.formatMoney(cost, currency));
+        sky.commands().confirm(p, sky.text(p, "addons.biomes"), detail, viewer -> sky.commands().done(viewer,
+                sky.exclusive(island, edit.world().getName(), actor, CHANGE,
+                        () -> changes.apply(prepared, viewer, cost, currency, quote.style(), validate))));
     }
 
     private final class WandListener implements Listener {

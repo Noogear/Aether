@@ -95,15 +95,32 @@ record Warp(UUID id, UUID island, IslandSpot spot, Listing listing, Access acces
         }
 
         boolean hasPassword() { return !hash.isEmpty(); }
+        boolean unrestricted(long now) { return published && !hasPassword() && !whitelist && !locked(now); }
+    }
+
+    boolean discoverable(SkyService sky, WarpConfig.Directory rules, UUID actor, @Nullable UUID own,
+                         long now, boolean exactOrSaved) {
+        if (sky.island(island) == null || sky.banned(island, actor)) return false;
+        if (island.equals(own)) return true;
+        if (!listed(sky, rules, now)) return false;
+        if (rules.showRestricted() || (!access.hasPassword() && !access.whitelist())) return true;
+        return exactOrSaved && access.open(actor, now) && !sky.locked(island, spot.world());
+    }
+
+    private boolean listed(SkyService sky, WarpConfig.Directory rules, long now) {
+        if (!rules.published() || !access.published() || !rules.active(sky, island, now)) return false;
+        return !rules.hideLocked() || (!access.locked(now) && !sky.locked(island, spot.world()));
     }
 
     boolean publiclyOpen(SkyService sky, long now, WarpConfig.Directory policy) {
-        if (!access.published || !policy.published() || access.hasPassword() || access.whitelist || access.locked(now)) return false;
+        if (!policy.published() || !access.unrestricted(now)) return false;
         return sky.island(island) != null && !sky.locked(island, spot.world()) && policy.active(sky, island, now);
     }
 
     Warp edit(Listing details, Access rights) {
-        return new Warp(id, island, spot, details, rights, promoted, revision + 1, visits, createdAtMs);
+        // Making an advertised warp private relinquishes its slot in the same database update.
+        long until = promoted > 0 && !rights.unrestricted(System.currentTimeMillis()) ? 0L : promoted;
+        return new Warp(id, island, spot, details, rights, until, revision + 1, visits, createdAtMs);
     }
 
     Warp access(Access rights) { return edit(listing, rights); }

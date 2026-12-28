@@ -1,6 +1,7 @@
 package com.aether.sky.app.protection;
 
 import com.aether.sky.app.config.IslandEffects.Cue;
+import com.aether.sky.app.config.IslandWorlds;
 import com.aether.sky.api.SkyService;
 import com.aether.sky.app.config.SkyConfig;
 import java.util.concurrent.atomic.LongAdder;
@@ -27,6 +28,7 @@ import com.aether.sky.app.repository.IslandRepository;
 import com.aether.sky.app.world.WorldDirectory.WorldEntry;
 import com.aether.sky.app.world.WorldDirectory;
 import net.kyori.adventure.text.Component;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.AreaEffectCloud;
@@ -34,6 +36,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Tameable;
+import org.bukkit.util.NumberConversions;
 import org.jspecify.annotations.Nullable;
 
 import java.util.UUID;
@@ -117,10 +120,71 @@ public final class IslandProtection {
     boolean outside(@Nullable Player actor, WorldEntry dim, int x, int z, Key key) {
         if (!sky.ready()) return false;
         if (actor != null && bypass.test(actor)) return true;
-        var settings = config.get().worlds();
-        if (settings.spawn().contains(dim.key(), x, z)) return false;
+        if (!outside(config.get().worlds(), dim.key(), x, z, key)) return false;
+        var policy = flags.policy(dim.index());
+        return !policy.serverDenied(policy.classifier().fixed(key).primary());
+    }
+
+    static boolean outside(IslandWorlds settings, String world, int x, int z, Key key) {
+        if (settings.spawn().contains(world, x, z)) return false;
         var policy = settings.outside();
         return key == Key.INTERACT && policy.interact() || policy.defaults().contains(key);
+    }
+
+    boolean outside(@Nullable Player actor, WorldEntry dim, int x, int z, Match match) {
+        if (!sky.ready()) return false;
+        if (actor != null && bypass.test(actor)) return true;
+        return outsideFlag(dim, x, z, match.primary())
+                && (match.secondary() == null || outsideFlag(dim, x, z, match.secondary()))
+                && (match.rule() == null || outsideFlag(dim, x, z, match.rule()));
+    }
+
+    private boolean outsideFlag(WorldEntry dim, int x, int z, Flag flag) {
+        var key = Key.forFlag(flag.key());
+        return key != null && outside(null, dim, x, z, key);
+    }
+
+    boolean outsideOnly(@Nullable Player actor, WorldEntry dim, int x, int z, Key key) {
+        return entry(x, z) == null && outside(actor, dim, x, z, key);
+    }
+
+    boolean ruleAt(WorldEntry dim, int x, int z, Key key) {
+        var entry = entry(x, z);
+        if (entry == null) return outside(null, dim, x, z, key);
+        return !entry.frozen() && entry.access().policy(dim.index()).rule(key).allows(entry.access(), dim.index());
+    }
+
+    boolean sameOrigin(WorldEntry dim, @Nullable Entry target, @Nullable Location origin, Key action) {
+        if (target != null) return sameIslandOrigin(target, dim.world(), origin);
+        if (origin == null || origin.getWorld() != dim.world()) return false;
+        return outsideOnly(null, dim, origin.getBlockX(), origin.getBlockZ(), action);
+    }
+
+    static boolean sameIslandOrigin(Entry target, World world, @Nullable Location origin) {
+        return origin != null && !target.frozen() && origin.getWorld() == world
+                && target.island().area().contains(origin.getBlockX(), origin.getBlockZ());
+    }
+
+    boolean mayBreak(Entity target, @Nullable Entity source, boolean blast, boolean byEntity) {
+        var dim = worlds.find(target.getWorld());
+        if (dim == null) return true;
+        int x = NumberConversions.floor(target.getX()), z = NumberConversions.floor(target.getZ());
+        var entry = entry(x, z);
+        if (entry != null && entry.frozen()) return false;
+        if (blast && !ruleAt(dim, x, z, Key.EXPLOSION_DAMAGE)) return false;
+        var actor = responsiblePlayer(source);
+        if (!validOrigin(dim, entry, source, actor, blast)) return false;
+        if (actor != null) return allow(actor, dim.world(), x, z, Key.ENTITY_BREAK);
+        if (blast) return true;
+        if (byEntity || source != null) return ruleAt(dim, x, z, Key.MOB_GRIEF);
+        return entry != null || outside(null, dim, x, z, Key.ENTITY_BREAK);
+    }
+
+    private boolean validOrigin(WorldEntry dim, @Nullable Entry entry, @Nullable Entity source,
+                                @Nullable Player actor, boolean blast) {
+        if (source == null || source instanceof Player || !blast && !(source instanceof Projectile)) return true;
+        var action = blast ? Key.EXPLOSION_DAMAGE : actor == null ? Key.MOB_GRIEF : Key.ENTITY_BREAK;
+        return sameOrigin(dim, entry, source.getOrigin(), action);
     }
 
     public boolean allow(Player player, World world, int x, int z, Key action) {
@@ -140,11 +204,15 @@ public final class IslandProtection {
     boolean check(Player player, WorldEntry dim, @Nullable Entry entry, @Nullable CompiledPermissions rights,
                   Match match, boolean notify) {
         if (entry == null || entry.frozen()) return notify && deny(player, entry, null);
-        if (match.exempt() && rights != null) return true;
-        if (match.rule() != null && !entry.access().rule(dim.index(), match.rule().id())) return false;
-        Flag denied = rights == null ? match.primary() : rights.denied(dim.index(), match.primary(), match.secondary());
-        if (denied == null || bypass.test(player)) return true;
+        Flag denied = denied(entry, dim.index(), rights, match);
+        if (denied == null || !denied.rule() && bypass.test(player)) return true;
         return notify && deny(player, entry, denied);
+    }
+
+    static @Nullable Flag denied(Entry entry, int index, @Nullable CompiledPermissions rights, Match match) {
+        if (match.exempt() && rights != null) return null;
+        if (match.rule() != null && !entry.access().rule(index, match.rule().id())) return match.rule();
+        return rights == null ? match.primary() : rights.denied(index, match.primary(), match.secondary());
     }
 
     boolean pvp(Player actor, Entry entry, WorldEntry dim, IslandPolicy policy) {

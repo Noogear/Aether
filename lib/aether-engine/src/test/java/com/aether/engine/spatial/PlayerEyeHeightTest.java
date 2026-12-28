@@ -573,4 +573,27 @@ final class PlayerEyeHeightTest {
             assertThrows(IllegalStateException.class, () -> spatial.trackEyeHeight(player));
         }
     }
+
+    @Test
+    void earlySameWorldRespawnDoesNotConsumeTheNextRespawn() {
+        move(player, world);
+        try (var tracked = spatial.trackEyeHeight(player)) {
+            packets.onPlayerWorldReset(id, player, null, world);
+            packets.onPlayerInput(id, null, (byte) 1, true);
+            remove(world);
+            attach(world);
+            move(player, world);
+            send(2);
+            expect(tracked, current, 2);
+            packets.onPlayerWorldReset(id, player, null, world);
+            move(player, world);
+            remove(world);
+            attach(world);
+            assertFalse(tracked.readPose(pose));
+            packets.onPlayerWorldReset(id, player, null, world);
+            move(player, world);
+            send(3);
+            expect(tracked, current, 3);
+        }
+    }
 }

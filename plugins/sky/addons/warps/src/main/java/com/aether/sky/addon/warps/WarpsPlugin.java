@@ -204,8 +204,9 @@ public final class WarpsPlugin extends AetherPlugin {
         WarpStore s = requireStore();
         Warp w = s.findId(key);
         if (w == null) {
+            var lookup = WarpNames.key(key);
             for (Warp candidate : s.ofIsland(island.id())) {
-                if (candidate.listing().label().equalsIgnoreCase(key)) {
+                if (WarpNames.key(candidate.listing().label()).equals(lookup)) {
                     w = candidate;
                     break;
                 }

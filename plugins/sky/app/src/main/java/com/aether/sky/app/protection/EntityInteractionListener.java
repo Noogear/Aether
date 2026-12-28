@@ -1,6 +1,7 @@
 package com.aether.sky.app.protection;
 
 import com.aether.sky.app.permission.ActionTargetClassifier.Key;
+import com.aether.sky.app.permission.ActionTargetClassifier.Match;
 import com.aether.sky.app.permission.IslandGridDirectory.Entry;
 import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.world.WorldDirectory.WorldEntry;
@@ -32,6 +33,7 @@ import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.entity.EntityPlaceEvent;
 import org.bukkit.event.entity.PlayerLeashEntityEvent;
 import org.bukkit.event.hanging.HangingBreakByEntityEvent;
+import org.bukkit.event.hanging.HangingBreakEvent;
 import org.bukkit.event.hanging.HangingPlaceEvent;
 import org.bukkit.event.player.PlayerArmorStandManipulateEvent;
 import org.bukkit.event.player.PlayerBucketEntityEvent;
@@ -81,15 +83,15 @@ final class EntityInteractionListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-    public void onHangingBreakByEntity(HangingBreakByEntityEvent e) {
-        Player p = IslandProtection.responsiblePlayer(e.getRemover());
-        if (p != null && !allowEntity(p, e.getEntity(), Key.ENTITY_BREAK)) e.setCancelled(true);
+    public void onHangingBreak(HangingBreakEvent e) {
+        var source = e instanceof HangingBreakByEntityEvent by ? direct(by.getDamageSource(), by.getRemover()) : null;
+        boolean blast = e.getCause() == HangingBreakEvent.RemoveCause.EXPLOSION;
+        if (!gate.mayBreak(e.getEntity(), source, blast, e.getCause() == HangingBreakEvent.RemoveCause.ENTITY)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onVehicleDestroy(VehicleDestroyEvent e) {
-        Player p = IslandProtection.responsiblePlayer(e.getAttacker());
-        if (p != null && !allowEntity(p, e.getVehicle(), Key.ENTITY_BREAK)) e.setCancelled(true);
+        if (e.getAttacker() != null && !gate.mayBreak(e.getVehicle(), e.getAttacker(), false, true)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -150,7 +152,7 @@ final class EntityInteractionListener implements Listener {
         Entity target = caught == null ? e.getHook() : caught;
         var sourceWorld = gate.worlds.find(p.getWorld());
         var source = sourceWorld == null ? null : gate.entry(NumberConversions.floor(p.getX()), NumberConversions.floor(p.getZ()));
-        if (sourceWorld != null && !fishAt(p, sourceWorld, source, false, false)) {
+        if (sourceWorld != null && !fishAt(p, p, sourceWorld, source, false, false)) {
             e.setCancelled(true);
             return;
         }
@@ -159,11 +161,16 @@ final class EntityInteractionListener implements Listener {
         int x = NumberConversions.floor(target.getX()), z = NumberConversions.floor(target.getZ());
         boolean same = dim == sourceWorld && source != null && source.island().area().contains(x, z);
         if (same && !(target instanceof Player)) return;
-        if (!fishAt(p, dim, same ? source : gate.entry(x, z), same, target instanceof Player)) e.setCancelled(true);
+        if (!fishAt(p, target, dim, same ? source : gate.entry(x, z), same, target instanceof Player)) e.setCancelled(true);
     }
 
-    private boolean fishAt(Player player, WorldEntry dim, @Nullable Entry entry, boolean checked, boolean combat) {
-        if (entry == null || entry.frozen()) return gate.deny(player, entry, null);
+    private boolean fishAt(Player player, Entity target, WorldEntry dim, @Nullable Entry entry, boolean checked, boolean combat) {
+        if (entry == null) {
+            int x = NumberConversions.floor(target.getX()), z = NumberConversions.floor(target.getZ());
+            return gate.outside(player, dim, x, z, Key.FISH) && (!combat || gate.outside(player, dim, x, z, Key.PVP))
+                    || gate.deny(player, null, null);
+        }
+        if (entry.frozen()) return gate.deny(player, entry, null);
         var policy = entry.access().policy(dim.index());
         if (!checked && !gate.allow(player, dim, entry, policy.classifier().fixed(Key.FISH), true)) return false;
         return !combat || gate.pvp(player, entry, dim, policy);
@@ -171,19 +178,14 @@ final class EntityInteractionListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onEntityBreak(EntityBreakEvent e) {
-        Entity target = e.getEntity();
-        var dim = gate.worlds.find(target.getWorld());
-        if (dim == null) return;
-        var entry = gate.active(NumberConversions.floor(target.getX()), NumberConversions.floor(target.getZ()));
-        if (entry == null || e.getCause() == EntityBreakEvent.RemoveCause.EXPLOSION
-                && !entry.access().policy(dim.index()).rule(Key.EXPLOSION_DAMAGE).allows(entry.access(), dim.index())) {
-            e.setCancelled(true);
-            return;
-        }
-        if (e instanceof EntityBreakByEntityEvent by) {
-            var actor = IslandProtection.responsiblePlayer(by.getRemover());
-            if (actor != null && !allowEntity(actor, target, Key.ENTITY_BREAK)) e.setCancelled(true);
-        }
+        var source = e instanceof EntityBreakByEntityEvent by ? direct(by.getDamageSource(), by.getRemover()) : null;
+        boolean blast = e.getCause() == EntityBreakEvent.RemoveCause.EXPLOSION;
+        if (!gate.mayBreak(e.getEntity(), source, blast, e.getCause() == EntityBreakEvent.RemoveCause.ENTITY)) e.setCancelled(true);
+    }
+
+    private static @Nullable Entity direct(org.bukkit.damage.@Nullable DamageSource damage, @Nullable Entity remover) {
+        var direct = damage == null ? null : damage.getDirectEntity();
+        return direct == null ? remover : direct;
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -193,8 +195,7 @@ final class EntityInteractionListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onVehicleDamage(VehicleDamageEvent e) {
-        Player actor = IslandProtection.responsiblePlayer(e.getAttacker());
-        if (actor != null && !allowEntity(actor, e.getVehicle(), Key.ENTITY_BREAK)) e.setCancelled(true);
+        if (e.getAttacker() != null && !gate.mayBreak(e.getVehicle(), e.getAttacker(), false, true)) e.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -242,20 +243,29 @@ final class EntityInteractionListener implements Listener {
         if (hit == null) return;
         var dim = gate.worlds.find(hit.getWorld());
         if (dim == null) return;
-        var entry = gate.active(hit.getX(), hit.getZ());
-        if (entry == null) {
+        var entry = gate.entry(hit.getX(), hit.getZ());
+        if (!gate.sky.ready() || entry != null && entry.frozen()) {
             e.setCancelled(true);
+            return;
+        }
+        if (entry == null) {
+            var match = gate.flags.policy(dim.index()).classifier().projectile(hit.getType());
+            if (!outsideHit(e.getEntity(), dim, hit, match)) e.setCancelled(true);
             return;
         }
         var match = entry.access().policy(dim.index()).classifier().projectile(hit.getType());
         if (match == null || match.exempt()) return;
         var actor = IslandProtection.responsiblePlayer(e.getEntity());
-        if (actor != null) {
-            if (!gate.allow(actor, dim, entry, match, true)) e.setCancelled(true);
-        } else {
-            var origin = e.getEntity().getOrigin();
-            if (origin == null || origin.getWorld() != hit.getWorld()
-                    || !entry.island().area().contains(origin.getBlockX(), origin.getBlockZ())) e.setCancelled(true);
-        }
+        boolean allowed = actor == null ? gate.sameOrigin(dim, entry, e.getEntity().getOrigin(), Key.PROJECTILE_THROW)
+                : gate.allow(actor, dim, entry, match, true);
+        if (!allowed) e.setCancelled(true);
+    }
+
+    private boolean outsideHit(Entity shot, WorldEntry dim, Block hit, @Nullable Match match) {
+        var actor = IslandProtection.responsiblePlayer(shot);
+        if (actor == null && !gate.sameOrigin(dim, null, shot.getOrigin(), Key.PROJECTILE_THROW)) return false;
+        return match == null || match.exempt()
+                ? gate.outside(actor, dim, hit.getX(), hit.getZ(), Key.PROJECTILE_THROW)
+                : gate.outside(actor, dim, hit.getX(), hit.getZ(), match);
     }
 }

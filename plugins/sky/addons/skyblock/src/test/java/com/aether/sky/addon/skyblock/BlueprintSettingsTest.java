@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -70,5 +72,33 @@ final class BlueprintSettingsTest {
         assertSame(a, second.join());
         assertSame(b, starter.slot(World.Environment.NORMAL).read(loads, () -> fail("Lost cache")).join());
         assertTrue(queue.isEmpty());
+    }
+
+    @Test void staleRefreshAndOwnerLookupCannotRetireAReplacementScene() {
+        var id = UUID.randomUUID();
+        var settings = WelcomeDisplays.Settings.compile(true, 2, List.of("<owner>"));
+        var old = new WelcomeDisplays.Generation(settings);
+        var first = old.reserve(id);
+        assertNotNull(first);
+        assertNull(old.reserve(id));
+        old.close();
+        assertTrue(first.isClosed());
+        var active = new WelcomeDisplays.Generation(settings);
+        var second = active.reserve(id);
+        assertNotNull(second);
+        old.retain(Set.of());
+        old.discard(id, first);
+        assertNull(old.reserve(id));
+        assertFalse(second.isClosed());
+        active.hide(id);
+        var fresh = active.reserve(id);
+        assertTrue(second.isClosed());
+        active.discard(id, second);
+        active.retain(Set.of(id));
+        assertFalse(fresh.isClosed());
+        active.close();
+        assertTrue(fresh.isClosed());
+        var disabled = new WelcomeDisplays.Generation(WelcomeDisplays.Settings.compile(false, 0, List.of()));
+        assertNull(disabled.reserve(id));
     }
 }

@@ -181,6 +181,9 @@ final class PermissionSharingTest {
         assertNotEquals(edited.locked(2), changedRules.locked(2));
         var d = c.copy();
         d.world("sky_end").setRules(EMPTY);
+        var legacy = d.copy();
+        legacy.transferOwner(c.owner(), other, "missing-custom-template");
+        assertEquals("manager", legacy.template(c.owner()));
         d.transferOwner(c.owner(), other, "manager");
         assertEquals("manager", d.template(c.owner()));
         d.members().put(player, new IslandData.Member("manager", EMPTY.with(flags.id("manage"), DENY)));

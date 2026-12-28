@@ -1,13 +1,30 @@
 package com.aether.sky.app.protection;
 
 import com.aether.sky.api.Island;
+import com.aether.sky.app.config.IslandWorlds;
+import com.aether.sky.app.island.IslandData;
+import com.aether.sky.app.permission.ActionTargetClassifier.Key;
+import com.aether.sky.app.permission.IslandAccessSnapshot;
+import com.aether.sky.app.permission.IslandGridDirectory;
+import com.aether.sky.app.permission.PermissionFixture;
+import com.aether.sky.domain.IslandStatus;
+import com.aether.sky.domain.TriStateBitSet;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.event.block.BlockFromToEvent;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -15,6 +32,71 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class WorldProtectionListenerTest {
+
+    @Test void spawnAlwaysProtectsItsInteriorAndOutsideUsesOnlyConfiguredFlags() {
+        var spawn = new IslandWorlds.Spawn(true, "main", -16, -16, 15, 15);
+        var actions = Set.of(Key.FISH, Key.FALL_DAMAGE, Key.HUNGER_LOSS, Key.PLACE, Key.PVP, Key.ELYTRA_GLIDE);
+        var policy = new IslandWorlds(org.bukkit.Difficulty.NORMAL, Map.of(), false, true, id -> false, spawn,
+                new IslandWorlds.Outside(true, false, true, actions));
+        for (var action : actions) {
+            assertFalse(IslandProtection.outside(policy, "main", -16, 15, action));
+            assertTrue(IslandProtection.outside(policy, "main", -17, 15, action));
+            assertTrue(IslandProtection.outside(policy, "other", -16, 15, action));
+        }
+        assertFalse(IslandProtection.outside(policy, "main", 0, 0, Key.INTERACT));
+        assertTrue(IslandProtection.outside(policy, "main", 16, 0, Key.INTERACT));
+        assertFalse(IslandProtection.outside(policy, "main", 16, 0, Key.BREAK));
+        assertEquals(Key.EGG, Key.forFlag("egg"));
+        assertNull(Key.forFlag("unknown"));
+    }
+
+    @Test void blastsRequireALocalSourceAndTheActorsBlockPermissions(@TempDir Path folder) {
+        var flags = PermissionFixture.loaded(folder);
+        var world = world();
+        var area = new Island.Area(0, 0, 32, 3, 15, 80);
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "test", area, "classic", 1);
+        var data = new IslandData(island, IslandStatus.ACTIVE, 0, "test", 0);
+        flags.initialize(data, List.of("sky_islands"));
+        var member = UUID.randomUUID();
+        data.members().put(member, new IslandData.Member("member", TriStateBitSet.EMPTY));
+        var access = new IslandAccessSnapshot(data, flags.requireLive());
+        var entry = new IslandGridDirectory.Entry(island, null, IslandGridDirectory.Phase.ACTIVE, access);
+        assertTrue(IslandProtection.sameIslandOrigin(entry, world, new Location(world, area.minX(), 80, 0)));
+        assertFalse(IslandProtection.sameIslandOrigin(entry, world, new Location(world, area.minX() - 0.01, 80, 0)));
+        assertFalse(IslandProtection.sameIslandOrigin(entry, world, new Location(world(), 0, 80, 0)));
+        assertFalse(IslandProtection.sameIslandOrigin(entry, world, null));
+        var plain = explosiveBlock(world, 0, Material.STONE);
+        var restricted = explosiveBlock(world, 1, Material.SPAWNER);
+        var targets = List.of(plain, restricted, explosiveBlock(world, area.maxX() + 1, Material.STONE));
+        try (var registry = new com.aether.engine.item.BlockRegistry()) {
+            var visitor = new ArrayList<>(targets);
+            WorldProtectionListener.islandExplosion(world, 0, entry, visitor, UUID.randomUUID(), false, registry);
+            assertTrue(visitor.isEmpty());
+            var own = new ArrayList<>(targets);
+            WorldProtectionListener.islandExplosion(world, 0, entry, own, member, false, registry);
+            assertEquals(List.of(plain), own);
+            var admin = new ArrayList<>(targets);
+            WorldProtectionListener.islandExplosion(world, 0, entry, admin, member, true, registry);
+            assertEquals(List.of(plain, restricted), admin);
+        }
+    }
+
+    private static World world() {
+        return (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
+                (p, method, args) -> { throw new AssertionError(method); });
+    }
+
+    private static Block explosiveBlock(World world, int x, Material material) {
+        return (Block) Proxy.newProxyInstance(Block.class.getClassLoader(), new Class<?>[]{Block.class},
+                (p, method, args) -> switch (method.getName()) {
+                    case "getX" -> x;
+                    case "getZ" -> 0;
+                    case "getWorld" -> world;
+                    case "getType" -> material;
+                    case "equals" -> p == args[0];
+                    default -> throw new AssertionError(method);
+                });
+    }
 
     @Test void eggTeleportsHaveBoundaryChecksWithoutFluidRules() {
         assertNull(WorldProtectionListener.flowRule(org.bukkit.Material.DRAGON_EGG));

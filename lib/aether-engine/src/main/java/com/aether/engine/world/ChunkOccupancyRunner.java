@@ -144,13 +144,13 @@ final class ChunkOccupancyRunner {
         LongArrayList unloaded = new LongArrayList();
         partitionInitial(level, request, loaded, unloaded);
         ScanState state = new ScanState(scheduler, disk, world, level, request, biomeHolder, biomeId);
-        return inspectLoadedWaves(state, loaded, 0, true)
+        return inspectLoadedWaves(state, loaded, true)
                 .thenCompose(v -> inspectUnloadedPhase(state, unloaded))
                 .thenCompose(v -> {
                     LongArrayList recheck = state.drainRechecks();
                     return recheck.isEmpty()
                             ? CompletableFuture.completedFuture(null)
-                            : inspectLoadedWaves(state, recheck, 0, false);
+                            : inspectLoadedWaves(state, recheck, false);
                 })
                 .thenApply(v -> state.toResult());
     }
@@ -169,12 +169,9 @@ final class ChunkOccupancyRunner {
     }
 
     private static CompletableFuture<Void> inspectLoadedWaves(
-            ScanState state, LongArrayList keys, int offset, boolean allowDiskFallback
+            ScanState state, LongArrayList keys, boolean allowDiskFallback
     ) {
-        int size = keys.size();
-        if (offset >= size) return CompletableFuture.completedFuture(null);
-        int end = Math.min(size, offset + state.req.chunksPerWave());
-        CompletableFuture<Void> wave = WorldEditEngine.submitWave(offset, end, i -> {
+        return ChunkWaves.run(keys.size(), state.req.chunksPerWave(), state.scheduler::runAsync, i -> {
             long key = keys.getLong(i);
             int cx = PackedPos.chunkX(key), cz = PackedPos.chunkZ(key);
             return state.scheduler.supplyAtChunk(state.world, cx, cz, () -> {
@@ -182,7 +179,6 @@ final class ChunkOccupancyRunner {
                 return (Void) null;
             });
         });
-        return end == size ? wave : wave.thenCompose(v -> inspectLoadedWaves(state, keys, end, allowDiskFallback));
     }
 
     private static void inspectLoadedOnRegion(
@@ -238,7 +234,7 @@ final class ChunkOccupancyRunner {
         if (!fallbacks.isEmpty()) unloaded.addAll(fallbacks);
         if (unloaded.isEmpty()) return CompletableFuture.completedFuture(null);
         return state.disk.supply(() -> probeDiskRegions(state, unloaded))
-                .thenCompose(candidates -> inspectDiskWaves(state, candidates, 0));
+                .thenCompose(candidates -> inspectDiskWaves(state, candidates));
     }
 
     private static DiskCandidates probeDiskRegions(ScanState state, LongArrayList candidates) {
@@ -277,13 +273,9 @@ final class ChunkOccupancyRunner {
         return new DiskCandidates(presentKeys, presentFlags);
     }
 
-    private static CompletableFuture<Void> inspectDiskWaves(ScanState state, DiskCandidates candidates, int offset) {
-        int size = candidates.keys.size();
-        if (offset >= size) return CompletableFuture.completedFuture(null);
-        int end = Math.min(size, offset + state.req.chunksPerWave());
-        CompletableFuture<Void> wave = WorldEditEngine.submitWave(offset, end, i ->
-                inspectDiskChunk(state, candidates.keys.getLong(i), candidates.flags.getByte(i)));
-        return end == size ? wave : wave.thenCompose(v -> inspectDiskWaves(state, candidates, end));
+    private static CompletableFuture<Void> inspectDiskWaves(ScanState state, DiskCandidates candidates) {
+        return ChunkWaves.run(candidates.keys.size(), state.req.chunksPerWave(), state.scheduler::runAsync,
+                i -> inspectDiskChunk(state, candidates.keys.getLong(i), candidates.flags.getByte(i)));
     }
 
     private static CompletableFuture<Void> inspectDiskChunk(ScanState state, long key, byte flag) {

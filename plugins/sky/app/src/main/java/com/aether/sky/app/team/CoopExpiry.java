@@ -149,20 +149,26 @@ public final class CoopExpiry {
             if (revoked.isEmpty()) return CompletableFuture.completedFuture(null);
             IslandData next = data.copy();
             revoked.forEach(next.coops()::remove);
-            return repo.save(data, next, null, Kind.TEAM).thenAccept(saved -> {
-                if (!defaults.get().resolve(saved.meta()).notifyOnExpire()) return;
-                for (var id : revoked) {
-                    sky.notifyPlayer(id, "expired", saved.view().displayName());
-                    sky.notifyPlayer(saved.owner(), "coop-ended", feedback.displayName(id));
-                }
-            });
+            return repo.save(data, next, null, Kind.TEAM).thenAccept(saved -> notifyRevoked(saved, revoked));
         })).whenComplete((removed, error) -> {
             if (error == null) return;
-            if (attempt >= 5) {
-                plugin.getSLF4JLogger().error("Failed to revoke expired coop {} after {} retries", island, attempt, error);
-                return;
-            }
-            plugin.scheduler().runAsyncDelayed(1000L << Math.min(attempt, 4), () -> revoke(island, condition, attempt + 1));
+            if (!sky.ready() || repo != repository.get()) return;
+            if (attempt == 5) plugin.getSLF4JLogger().error("Coop revocation delayed for {}, retrying once a minute", island, error);
+            plugin.scheduler().runAsyncDelayed(retryDelay(attempt), () -> {
+                if (sky.ready() && repository.get() == repo) revoke(island, condition, Math.min(6, attempt + 1));
+            });
         });
+    }
+
+    private void notifyRevoked(IslandData saved, java.util.Set<UUID> revoked) {
+        if (!defaults.get().resolve(saved.meta()).notifyOnExpire()) return;
+        for (var id : revoked) {
+            sky.notifyPlayer(id, "expired", saved.view().displayName());
+            sky.notifyPlayer(saved.owner(), "coop-ended", feedback.displayName(id));
+        }
+    }
+
+    static long retryDelay(int attempt) {
+        return attempt < 5 ? 1000L << attempt : 60_000L;
     }
 }

@@ -154,15 +154,11 @@ public final class GrowthPlugin extends AetherPlugin {
         }
         var parts = args.strip().split(" +");
         if (parts.length < 2 || parts.length > 4) throw new SkyProblem("addons.growth-usage");
-        var executor = scheduler().senderThread(sender);
-        sky.resolvePlayerId(parts[1]).thenAcceptAsync(player -> {
-            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
+        sky.commands().afterAdminLookup(sender, sky.resolvePlayerId(parts[1]), player -> {
             var island = sky.member(player);
             if (island == null) throw new SkyProblem("errors.island");
             if ("info".equalsIgnoreCase(parts[0]) && parts.length < 4) info(sender, island, g, parts);
             else edit(sender, island, g, parts);
-        }, executor).whenComplete((v, ex) -> {
-            if (ex != null) sky.commands().done(sender, CompletableFuture.failedFuture(ex));
         });
     }
 
@@ -170,9 +166,10 @@ public final class GrowthPlugin extends AetherPlugin {
         var tree = g.tree();
         var selected = parts.length == 3 ? tree.find(parts[2]) : null;
         if (parts.length == 3 && selected == null) throw new SkyProblem("errors.invalid");
-        sender.sendMessage(rank(island));
+        var reply = scheduler().replyTo(sender);
+        reply.accept(rank(island));
         for (var node : selected == null ? tree.values() : List.of(selected)) {
-            sender.sendMessage(sky.message("addons.upgrade", node.id(), g.level(island.id(), node.id()), g.effectiveLimit(island, node)));
+            reply.accept(sky.message("addons.upgrade", node.id(), g.level(island.id(), node.id()), g.effectiveLimit(island, node)));
         }
     }
 
@@ -220,7 +217,7 @@ public final class GrowthPlugin extends AetherPlugin {
         if (parts.length > 1 && !previewOnly) throw new SkyProblem("errors.invalid");
         var node = g.tree().find(parts[0]);
         if (node == null) throw new SkyProblem("errors.invalid");
-        if (!canBuy(p, node)) throw new SkyProblem("errors.access");
+        if (!canBuy(p, node)) throw new SkyProblem("addons.upgrade-locked");
         int next = g.level(island.id(), node.id()) + 1;
         long price = node.price(next);
         for (String required : node.requires()) {
@@ -241,7 +238,7 @@ public final class GrowthPlugin extends AetherPlugin {
         var coin = sky.currency();
         String title = sky.text(p, "addons.buy", nodeTitle(p, node), next, sky.formatMoney(price, coin));
         sky.commands().confirm(p, title, Component.text(details(p, g, island, node, next - 1, next)), viewer -> {
-            if (!canBuy(viewer, node)) throw new SkyProblem("errors.access");
+            if (!canBuy(viewer, node)) throw new SkyProblem("addons.upgrade-locked");
             sky.commands().done(viewer, g.purchase(island, actor, node, next, () -> g == growth
                     && sessions.onlinePlayer(actor) == viewer && coin.equals(sky.currency()) && canBuy(viewer, node)));
         });
@@ -289,23 +286,31 @@ public final class GrowthPlugin extends AetherPlugin {
                 : new Visual(NamedTextColor.RED, Material.GOLD_NUGGET);
     }
 
-    private static boolean locked(Player p, Growth g, Island island, UpgradeNode node) {
-        return !canBuy(p, node) || node.requires().stream().anyMatch(r -> g.level(island.id(), r) == 0);
+    private static boolean locked(Growth g, Island island, UpgradeNode node, boolean denied, boolean maxed) {
+        if (maxed) return false;
+        if (denied) return true;
+        for (String required : node.requires()) {
+            if (g.level(island.id(), required) == 0) return true;
+        }
+        return false;
     }
 
     private Entry buildNodeEntry(Player p, Growth g, Island island, UpgradeNode node, long funds) {
         int level = g.level(island.id(), node.id());
         int limit = g.effectiveLimit(island, node);
         boolean maxed = level >= limit;
-        boolean locked = !maxed && locked(p, g, island, node);
-        boolean affordable = !maxed && !locked && funds >= node.price(level + 1);
+        boolean denied = !maxed && !canBuy(p, node);
+        boolean locked = locked(g, island, node, denied, maxed);
+        boolean eligible = !maxed && !locked;
+        boolean affordable = eligible && funds >= node.price(level + 1);
         Visual visual = visualFor(maxed, locked, affordable);
         String title = sky.text(p, "addons.upgrade", nodeTitle(p, node), level, limit);
         String lore = maxed ? sky.text(p, "addons.max") : details(p, g, island, node, level, level + 1);
         var builder = ItemFactory.of(visual.icon()).name(Component.text(title, visual.color()));
         if (node.description() != null) builder.lore(Component.text(node.description(), NamedTextColor.GRAY));
         builder.lore(Component.text(lore));
-        boolean canPreview = "size".equals(node.id()) && !maxed && !locked;
+        if (denied) builder.lore(Component.text(sky.text(p, "addons.upgrade-locked"), NamedTextColor.RED));
+        boolean canPreview = eligible && "size".equals(node.id());
         if (canPreview) builder.lore(Component.text(sky.text(p, "addons.growth-preview"), NamedTextColor.AQUA));
         if (maxed) builder.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
         return Entry.extension(builder.build(), click -> {

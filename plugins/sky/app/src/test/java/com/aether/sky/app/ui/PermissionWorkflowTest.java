@@ -69,6 +69,70 @@ final class PermissionWorkflowTest {
     }
 
     @Test
+    void grantsMustFitTheEditorsEffectiveRightsInTheDestination() {
+        data.members().put(actor, new IslandData.Member("admin", TriStateBitSet.EMPTY));
+        assertFalse(PermissionCommands.editable(data, actor, "manager", null));
+        assertTrue(PermissionCommands.editable(data, actor, "builder", null));
+        for (var key : List.of("spawner", "beacon", "hopper", "upgrade")) {
+            var next = data.copy();
+            PermissionScope.of(flags, data, MAIN_WORLD, "builder").withFlag(flags.requireFlag(key), ALLOW).store(next);
+            assertThrows(SkyProblem.class, () -> flags.checkDelegation(data, next, actor), key);
+            assertDoesNotThrow(() -> flags.checkDelegation(data, next, owner));
+        }
+        data.world(MAIN_WORLD).members().put(actor, TriStateBitSet.EMPTY.with(flags.id("hopper"), ALLOW));
+        var local = data.copy();
+        PermissionScope.of(flags, data, MAIN_WORLD, "builder").withFlag(flags.requireFlag("hopper"), ALLOW).store(local);
+        assertDoesNotThrow(() -> flags.checkDelegation(data, local, actor));
+        var remote = local.copy();
+        PermissionScope.of(flags, local, NETHER_WORLD, "builder")
+                .withLocal(local.requireTemplate("builder").world(MAIN_WORLD), local.requireTemplate("builder").bits()).store(remote);
+        assertThrows(SkyProblem.class, () -> flags.checkDelegation(local, remote, actor));
+        var reduced = data.copy();
+        PermissionScope.of(flags, data, NETHER_WORLD, "builder").withFlag(flags.requireFlag("place"), DENY).store(reduced);
+        assertDoesNotThrow(() -> flags.checkDelegation(data, reduced, actor));
+    }
+
+    @Test
+    void parentChangesCannotUnmaskAnotherWorldOrPersonalOverrides() {
+        data.members().put(actor, new IslandData.Member("manager", TriStateBitSet.EMPTY));
+        data.world(NETHER_WORLD).members().put(actor, TriStateBitSet.EMPTY.with(flags.id("sethome"), DENY));
+        var subject = UUID.randomUUID();
+        data.members().put(subject, new IslandData.Member("builder", TriStateBitSet.EMPTY));
+        data.world(NETHER_WORLD).members().put(subject, TriStateBitSet.EMPTY.with(flags.id("sethome"), ALLOW));
+        var next = data.copy();
+        PermissionScope.of(flags, data, MAIN_WORLD, "builder")
+                .withFlag(flags.requireFlag("manage"), INHERIT).store(next);
+        assertFalse(flags.allowed(data, NETHER_WORLD, subject, "sethome"));
+        assertTrue(flags.allowed(next, NETHER_WORLD, subject, "sethome"));
+        assertThrows(SkyProblem.class, () -> flags.checkDelegation(data, next, actor));
+        data.world(NETHER_WORLD).members().remove(actor);
+        next.world(NETHER_WORLD).members().remove(actor);
+        assertDoesNotThrow(() -> flags.checkDelegation(data, next, actor));
+        var inherit = data.copy();
+        PermissionScope.of(flags, data, MAIN_WORLD, "builder")
+                .withFlag(flags.requireFlag("spawner"), INHERIT).store(inherit);
+        assertThrows(SkyProblem.class, () -> flags.checkDelegation(data, inherit, actor));
+    }
+
+    @Test
+    void grantChecksCoverTemporaryAssignmentsAndLockedVisitorPresets() {
+        data.members().put(actor, new IslandData.Member("manager", TriStateBitSet.EMPTY));
+        var target = UUID.randomUUID();
+        data.members().put(target, new IslandData.Member("member", TriStateBitSet.EMPTY));
+        assertDoesNotThrow(() -> flags.checkAssignment(data, actor, null, "coop"));
+        assertDoesNotThrow(() -> flags.checkAssignment(data, actor, target, "builder"));
+        PermissionScope.of(flags, data, MAIN_WORLD, "builder")
+                .withFlag(flags.requireFlag("spawner"), ALLOW).store(data);
+        assertThrows(SkyProblem.class, () -> flags.checkAssignment(data, actor, target, "builder"));
+        assertThrows(SkyProblem.class, () -> flags.checkAssignment(data, actor, null, "builder"));
+        var next = data.copy();
+        PermissionScope.of(flags, data, NETHER_WORLD, "visitor")
+                .withFlag(flags.requireFlag("spawner"), ALLOW).store(next);
+        assertThrows(SkyProblem.class, () -> flags.checkDelegation(data, next, actor));
+        assertThrows(SkyProblem.class, () -> flags.setLocked(next, actor, NETHER_WORLD, false));
+    }
+
+    @Test
     void warmupCannotTurnAMemberTripIntoAVisitOrChangeTheVisitorDestination() {
         assertTrue(flags.canUseHome(data, "nether", NETHER_WORLD, actor, true, false));
         data.members().remove(actor);

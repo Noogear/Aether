@@ -60,4 +60,11 @@ final class CoopExpiryTest {
         online.clear();
         assertEquals(Set.of(timed, ownerOnly, team), stale().keySet());
     }
+
+    @Test void longMutationsDoNotExhaustRevocationRetries() {
+        assertEquals(1_000, CoopExpiry.retryDelay(0));
+        assertEquals(16_000, CoopExpiry.retryDelay(4));
+        assertEquals(60_000, CoopExpiry.retryDelay(5));
+        assertEquals(60_000, CoopExpiry.retryDelay(Integer.MAX_VALUE));
+    }
 }

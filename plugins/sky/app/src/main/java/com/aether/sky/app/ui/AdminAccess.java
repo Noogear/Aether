@@ -36,19 +36,19 @@ final class AdminAccess {
     }
 
     void install(SkyCommandRouter router) {
-        router.admin("role", this::template);
-        router.admin("coop", this::coop);
-        router.admin("meta", this::meta);
-        router.admin("setting", (s, input) -> {
+        router.islandAdmin("role", this::template);
+        router.islandAdmin("coop", this::coop);
+        router.islandAdmin("meta", this::meta);
+        router.islandAdmin("setting", (s, input) -> {
             String[] a = parts(input, 3, 4);
             admin.target(s, a[0], island -> flag(s, island, "rule", a, 1));
         });
-        router.admin("guest", (s, input) -> {
+        router.islandAdmin("guest", (s, input) -> {
             String[] a = parts(input, 4, 5);
             if (!a[1].equals("set")) throw new SkyProblem("errors.invalid");
             admin.target(s, a[0], island -> flag(s, island, "visitor", a, 2));
         });
-        router.admin("member", (s, input) -> {
+        router.islandAdmin("member", (s, input) -> {
             String[] a = parts(input, 5, 6);
             if (!a[1].equals("set")) throw new SkyProblem("errors.invalid");
             admin.target(s, a[0], island -> playerFlag(s, island, a));

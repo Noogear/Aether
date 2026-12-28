@@ -27,7 +27,7 @@ final class IslandExpansion {
     CompletableFuture<Island> expandSystem(IslandData old, @Nullable UUID actor, int size,
                                             SqlSession.SqlVoidWork tier, Runnable committed) {
         IslandData next = expanded(old, size);
-        return sky.chunks.requireFree(next.area()).thenCompose(v -> sky.repo.save(old, next, actor,
+        return sky.chunks.requireFree(next.area(), old.area().sizeChunks()).thenCompose(v -> sky.repo.save(old, next, actor,
                 SkyEvents.Changed.Kind.RESIZE, tier, committed)).thenApply(IslandData::view);
     }
 
@@ -43,7 +43,7 @@ final class IslandExpansion {
     CompletableFuture<Island> expand(IslandData old, UUID actor, int size, long price,
                                       SqlSession.SqlVoidWork tier, Runnable committed) {
         IslandData next = expanded(old, size);
-        return sky.chunks.requireFree(next.area()).thenCompose(v -> sky.payments.purchase(actor, old.view(), price, null, "upgrade/size", delivered ->
+        return sky.chunks.requireFree(next.area(), old.area().sizeChunks()).thenCompose(v -> sky.payments.purchase(actor, old.view(), price, null, "upgrade/size", delivered ->
                 sky.repo.save(old, next, actor, SkyEvents.Changed.Kind.RESIZE, session -> {
                     tier.execute(session);
                     delivered.execute(session);

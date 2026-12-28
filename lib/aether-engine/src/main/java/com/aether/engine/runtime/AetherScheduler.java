@@ -12,6 +12,7 @@ import net.minecraft.server.level.ServerLevel;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -81,12 +82,12 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
         runAtChunk(world, blockX >> 4, blockZ >> 4, task);
     }
 
-    /** Capture at command entry. Players receive replies directly on the original connection. Other senders require their owner thread. */
+    /** Players and the local console accept direct component replies. Command blocks are not supported. */
     public Consumer<Component> replyTo(CommandSender sender) {
         Consumer<Component> send = message -> {
             if (!scope.isClosed()) sender.sendMessage(message);
         };
-        if (sender instanceof Player) return send;
+        if (sender instanceof Player || sender instanceof ConsoleCommandSender) return send;
         var thread = senderThread(sender);
         return message -> {
             if (!scope.isClosed()) thread.execute(() -> send.accept(message));
@@ -96,12 +97,6 @@ public final class AetherScheduler implements ShardedEventLoopGroup.Scheduler {
     /** Capture the command origin before starting work that must return to its owner. */
     public Executor senderThread(CommandSender sender) {
         if (sender instanceof Entity entity) return task -> runOnEntity(entity, task, null);
-        if (sender instanceof org.bukkit.command.BlockCommandSender command) {
-            var block = command.getBlock();
-            World world = block.getWorld();
-            int cx = block.getX() >> 4, cz = block.getZ() >> 4;
-            return task -> runAtChunk(world, cx, cz, task);
-        }
         return this::runGlobal;
     }
 

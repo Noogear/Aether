@@ -172,4 +172,10 @@ final class IslandMapMarkersTest {
     private static MapMarkerSpec marker(WebMapService backend, Island island) {
         return backend.snapshotAll().iterator().next().markers().get(island.id().toString());
     }
+
+    @Test void poiRejectsNonFiniteCoordinatesBeforePublication() {
+        assertThrows(IllegalArgumentException.class, () -> new SkyService.MapPoi("poi", "world", Double.NaN, 0, 0, "a", ""));
+        assertThrows(IllegalArgumentException.class, () -> new SkyService.MapPoi("poi", "world", 0, Double.NEGATIVE_INFINITY, 0, "a", ""));
+        assertThrows(IllegalArgumentException.class, () -> new SkyService.MapPoi("poi", "world", 0, 0, Double.POSITIVE_INFINITY, "a", ""));
+    }
 }

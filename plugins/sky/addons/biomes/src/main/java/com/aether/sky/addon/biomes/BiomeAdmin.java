@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 record BiomeAdmin(BiomesPlugin plugin, SkyService sky, BiomeChanges changes, Registry<Biome> registry) {
     void execute(CommandSender sender, String args) {
@@ -75,25 +74,23 @@ record BiomeAdmin(BiomesPlugin plugin, SkyService sky, BiomeChanges changes, Reg
 
     private void set(CommandSender sender, String[] parts) {
         if (parts.length < 3 || parts.length > 4) throw new SkyProblem("errors.invalid");
-        var thread = plugin.scheduler().senderThread(sender);
-        sky.resolvePlayerId(parts[1]).thenAcceptAsync(id -> {
-            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
+        sky.commands().afterAdminLookup(sender, sky.resolvePlayerId(parts[1]), id -> {
             var island = sky.member(id);
             if (island == null) throw new SkyProblem("errors.unknown");
             World world = world(parts.length == 4 ? parts[3] : sky.primaryWorld());
             confirm(sender, edit(island, world, parts[2], BiomeArea.island(island.area())), id);
-        }, thread).whenComplete((ignored, error) -> {
-            if (error != null) sky.commands().done(sender, CompletableFuture.failedFuture(error));
         });
     }
 
     private void confirm(CommandSender sender, BiomeChanges.Edit edit, @Nullable UUID target) {
-        String title = sky.text(sender instanceof Player p ? p : null, "addons.biomes");
-        var detail = sky.message("admin-list", edit.island().displayName(), edit.world().getName()).appendNewline()
-                .append(sky.message("addons.biome-confirm", BiomesPlugin.biomeName(edit.key()), edit.region().chunkCount(),
-                        sky.message("menus.free")));
-        sky.commands().confirmAdmin(sender, title, detail, admin -> sky.commands().done(admin,
-                changes.admin(edit, admin instanceof Player p ? p.getUniqueId() : null, target)));
+        sky.commands().afterAdminLookup(sender, changes.prepare(edit), prepared -> {
+            String title = sky.text(sender instanceof Player p ? p : null, "addons.biomes");
+            var detail = sky.message("admin-list", edit.island().displayName(), edit.world().getName()).appendNewline()
+                    .append(sky.message("addons.biome-confirm", BiomesPlugin.biomeName(edit.key()),
+                            prepared.plan().chunkCount(), sky.message("menus.free")));
+            sky.commands().confirmAdmin(sender, title, detail, admin -> sky.commands().done(admin,
+                    changes.admin(prepared, admin instanceof Player p ? p.getUniqueId() : null, target)));
+        });
     }
 
     private World world(String dimension) {

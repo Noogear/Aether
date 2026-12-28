@@ -622,7 +622,7 @@ final class ContainerViewRuntimeTest {
     void viewCatalogCustomPermissionCheckerOverridesViewerPermissionWithoutDoubleChecking() {
         ContainerTemplate tpl = ContainerTemplate.parse(YamlLoader.parseString("""
                 id: vip_vault
-                title: "VIP {arg.tier}"
+                title: "VIP {arg.tier} {profile.name}"
                 options:
                   permission: "vip.vault"
                 layout: ["#########"]
@@ -633,7 +633,8 @@ final class ContainerViewRuntimeTest {
         TestBridge bridge = new TestBridge();
         ViewCatalog catalog = new ViewCatalog("shop");
         catalog.register("vip", tpl, req -> {
-            ContainerView view = ContainerView.from(req);
+            var name = TextParams.ofComponents(Map.of("profile.name", Component.text("Alice")));
+            ContainerView view = ContainerView.from(req.withParams(name));
             return view.openWithBridge(req.viewer(), bridge) != null;
         });
 
@@ -643,7 +644,7 @@ final class ContainerViewRuntimeTest {
             return "vip.vault".equals(perm);
         }));
         assertEquals(1, checks.get());
-        assertEquals("VIP gold", bridge.currentTitle());
+        assertEquals("VIP gold Alice", bridge.currentTitle());
 
         assertFalse(catalog.open(alice, "vip", null, Map.of("tier", "silver"), TextParams.EMPTY, perm -> {
             checks.incrementAndGet();

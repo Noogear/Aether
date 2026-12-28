@@ -18,7 +18,6 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -261,8 +260,9 @@ final class WarpStore implements AutoCloseable {
     }
 
     private void checkUnique(Warp next) {
+        var key = WarpNames.key(next.listing().label());
         for (var other : ofIsland(next.island())) {
-            if (!other.id().equals(next.id()) && other.listing().label().equalsIgnoreCase(next.listing().label())) {
+            if (!other.id().equals(next.id()) && WarpNames.key(other.listing().label()).equals(key)) {
                 throw new SkyProblem("addons.warp-duplicate");
             }
         }
@@ -322,7 +322,7 @@ final class WarpStore implements AutoCloseable {
     private static void metadata(Warp w, int first, SqlParams p) {
         p.setString(first, w.listing().description()).setString(first + 1, w.listing().icon())
                 .setInt(first + 2, w.access().published() ? 1 : 0).setInt(first + 3, w.access().whitelist() ? 1 : 0)
-                .setInt(first + 4, w.access().locked() ? 1 : 0).setString(first + 5, w.listing().label().toLowerCase(Locale.ROOT));
+                .setInt(first + 4, w.access().locked() ? 1 : 0).setString(first + 5, WarpNames.key(w.listing().label()));
     }
 
     private void update(SqlSession s, Warp w) {

@@ -152,6 +152,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     @Override
     public CompletableFuture<TransferResult> creditPrepaid(Island island, VisitorFee fee) {
         return isVipAsync(island.owner()).thenApplyAsync(vip -> {
+            if (!ready || !fee.coin().equals(currency())) throw new SkyProblem("errors.economy");
             var legs = new ArrayList<Leg>(2);
             credit(legs, island, fee.net(), capacity(island, vip), balance(island.id()));
             return fee.payout(legs);
@@ -191,29 +192,21 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
     }
 
     private SkyService.@Nullable TemplateRank counterRank(UUID id, UUID actor, String permission) {
-        var member = sky.authorizedMemberRank(id, actor, permission);
-        if (member != null || !books.coop(id) || !sky.trusted(id, actor) || sky.members(id).contains(actor)) return member;
-        return sky.allowed(id, actor, permission) ? new SkyService.TemplateRank("coop", 0) : null;
-    }
-
-    private BankMember.@Nullable Reservation reserveWithdrawal(UUID id, UUID actor, long amount) {
-        var rank = counterRank(id, actor, "sky_bank:withdraw");
-        if (rank == null) throw new SkyProblem("errors.access");
-        var c = cfg();
-        var limits = c.policy().withdrawals().isEmpty() ? c.daily() : c.policy().withdrawals();
-        return books.reserve(id, actor, amount, c.policy().day(System.currentTimeMillis()),
-                BankConfig.resolveDailyLimit(limits, rank), true);
+        return sky.authorizedRank(id, actor, permission, books.coop(id));
     }
 
     private TransferResult.Committed post(Island island, UUID actor, long amount, Kind kind, List<Leg> legs) {
         UUID tx = UUID.randomUUID();
-        var reservation = kind == Kind.WITHDRAW ? reserveWithdrawal(island.id(), actor, amount) : null;
-        if (kind == Kind.DEPOSIT && counterRank(island.id(), actor, "sky_bank:deposit") == null) {
-            throw new SkyProblem("errors.access");
-        }
+        var coin = legs.getFirst().currency();
+        var permission = kind.counterPermission();
+        var rank = permission == null ? null : counterRank(island.id(), actor, permission);
+        if (permission != null && rank == null) throw new SkyProblem("errors.access");
+        var config = cfg();
+        var reservation = kind == Kind.WITHDRAW ? books.reserve(island.id(), actor, amount,
+                config.policy().day(System.currentTimeMillis()), config.withdrawalLimit(rank), true) : null;
         if (kind == Kind.WITHDRAW && reservation == null) throw new SkyProblem("addons.budget");
         try {
-            if (!books.prepareIntent(tx, island.id(), actor, sky.currency(), kind, amount, reservation)) {
+            if (!books.prepareIntent(tx, island.id(), actor, coin, kind, amount, reservation)) {
                 throw new SkyProblem("errors.charge", EconomyError.IDEMPOTENCY_CONFLICT.message());
             }
         } catch (RuntimeException ex) {
@@ -221,6 +214,8 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
             throw ex;
         }
         try {
+            if (!ready || config != cfg() || !coin.equals(currency())) throw new SkyProblem("errors.stale");
+            if (permission != null && !rank.equals(counterRank(island.id(), actor, permission))) throw new SkyProblem("errors.access");
             return execute(tx, actor, legs, kind.name().toLowerCase(java.util.Locale.ROOT));
         } catch (SkyProblem denied) {
             reject(tx);

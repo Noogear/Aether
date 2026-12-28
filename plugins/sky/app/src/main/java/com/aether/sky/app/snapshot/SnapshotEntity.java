@@ -1,5 +1,6 @@
 package com.aether.sky.app.snapshot;
 
+import com.aether.engine.world.TemplateContent;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.app.storage.IslandSpotCodec;
 import org.bukkit.Bukkit;
@@ -37,7 +38,7 @@ public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
             if (!eligible(entity)) continue;
             var vehicle = entity.getVehicle();
             if (vehicle != null && eligible(vehicle)) continue;
-            var snapshot = entity.createSnapshot();
+            var snapshot = TemplateContent.captureEntity(entity);
             if (snapshot == null) {
                 LOG.warn("Skipping non-serializable entity {} in chunk ({}, {})",
                         entity.getType(), chunk.getX(), chunk.getZ());
@@ -138,7 +139,7 @@ public record SnapshotEntity(IslandSpot spot, EntitySnapshot data) {
                     target.setYaw(entity.getYaw());
                     target.setPitch(entity.getPitch());
                 }
-                if (!entity.spawnAt(target, CreatureSpawnEvent.SpawnReason.CUSTOM)) {
+                if (!entity.spawnAt(TemplateContent.spawnLocation(entity, target), CreatureSpawnEvent.SpawnReason.CUSTOM)) {
                     throw new IllegalStateException("Cancelled snapshot spawn " + entity.getUniqueId());
                 }
             }

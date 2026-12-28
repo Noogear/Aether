@@ -48,11 +48,6 @@ public final class IslandStore {
     }
 
     public void init(SqlSession s) {
-        long now = System.currentTimeMillis();
-        s.update("UPDATE " + t.islands + " SET last_active_at=? WHERE game_mode=? AND last_active_at=0",
-                p -> p.setLong(1, now).setString(2, profile.id()));
-        s.update("UPDATE " + t.islands + " SET deleted_at=? WHERE game_mode=? AND status='SOFT_DELETED' AND deleted_at=0",
-                p -> p.setLong(1, now).setString(2, profile.id()));
         Integer spacing = s.queryOne("SELECT spacing FROM " + t.grid + " WHERE game_mode=?",
                 p -> p.setString(1, profile.id()), row -> row.getInt(1));
         if (spacing == null) {
@@ -106,9 +101,10 @@ public final class IslandStore {
     }
 
     private Island header(SqlRow row) {
-        int limit = row.getInt(9);
-        var area = new Island.Area(row.getInt(4), row.getInt(5), grid.spacing(), row.getInt(6),
-                limit == 0 ? grid.maximum() : Math.min(limit, grid.maximum()), profile.grid().baseY());
+        int size = row.getInt(6);
+        int cap = Math.min(row.getInt(9), grid.maximum());
+        var area = new Island.Area(row.getInt(4), row.getInt(5), grid.spacing(), size,
+                Math.max(size, cap), profile.grid().baseY());
         return new Island(UUID.fromString(row.getString(1)), UUID.fromString(row.getString(2)), row.getString(3),
                 area, row.getString(7), row.getLong(8));
     }
@@ -117,7 +113,7 @@ public final class IslandStore {
         var data = new IslandData(header(row), full ? IslandStatus.valueOf(row.getString(12)) : IslandStatus.ACTIVE,
                 full ? row.getLong(13) : 0, profile.id(), full ? row.getLong(14) : 0);
         data.lastActiveAt(row.getLong(10));
-        if (full) data.describe(Objects.requireNonNullElse(row.getString(16), ""));
+        if (full) data.describe(row.getString(16));
         var templates = row.getBytes(11);
         if (templates == null) throw new IllegalStateException("Missing templates for " + data.id());
         data.setTemplates(source.decode(templates));

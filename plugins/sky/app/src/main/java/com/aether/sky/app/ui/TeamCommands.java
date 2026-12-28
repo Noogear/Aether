@@ -339,7 +339,10 @@ final class TeamCommands {
             }
             case UNBAN -> d.bans().remove(id);
             case UNCOOP -> d.coops().remove(id);
-            case COOP -> CoopGrants.grant(args, actor, id, d, sky.config().limits(), sky.cap(d.view(), "coops", 2), player -> sessions.onlinePlayer(player) != null);
+            case COOP -> {
+                CoopGrants.grant(args, actor, id, d, sky.config().limits(), sky.cap(d.view(), "coops", 2), player -> sessions.onlinePlayer(player) != null);
+                sky.flags.checkAssignment(d, actor, null, d.coops().get(id).template());
+            }
             case EXPEL -> throw new IllegalStateException("EXPEL does not mutate IslandData");
             case TRANSFER -> {
                 if (!d.owner().equals(actor) || !d.members().containsKey(id)) throw new SkyProblem("errors.transfer");
@@ -349,10 +352,11 @@ final class TeamCommands {
         }
     }
 
-    private static void assign(String template, UUID actor, UUID id, IslandData d) {
+    private void assign(String template, UUID actor, UUID id, IslandData d) {
         var member = d.members().get(id);
         if (member == null || !d.templates().containsKey(template)) throw new SkyProblem("errors.template-member");
         PermissionCommands.checkLadder(TemplateHierarchy.checkSuperior(d.priority(actor), d.priority(id), d.templates().get(template).priority()));
+        sky.flags.checkAssignment(d, actor, id, template);
         d.members().put(id, new IslandData.Member(template, member.bits(), member.joinedAt()));
     }
 

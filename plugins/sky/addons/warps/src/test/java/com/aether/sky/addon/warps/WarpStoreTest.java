@@ -1,5 +1,7 @@
 package com.aether.sky.addon.warps;
 
+import com.aether.gameplay.economy.AccountId;
+import com.aether.gameplay.economy.TransferResult.BalanceKey;
 import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.addon.warps.WarpCommands.Mode;
@@ -39,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class WarpStoreTest {
-    private static SharedDatabaseRegistry.Handle handle(DatabasePool pool) {
+    static SharedDatabaseRegistry.Handle handle(DatabasePool pool) {
         return new SharedDatabaseRegistry.Handle() {
             @Override public DatabasePool pool() { return pool; }
             @Override public ResourceScope.Registration registerTable(String t, List<String> d, SqlSession.SqlVoidWork l) { return () -> {}; }
@@ -126,6 +128,13 @@ final class WarpStoreTest {
         }
     }
 
+    private static TransferResult.Committed paid(WarpPayouts.Payment p, UUID tx, boolean replay) {
+        return new TransferResult.Committed(tx, Map.of(), replay, Map.of(
+                new BalanceKey(AccountId.SYSTEM_SINK, p.coin()), -100L,
+                new BalanceKey(AccountId.SYSTEM_TAX, p.coin()), 10L,
+                new BalanceKey(AccountId.island(p.island()), p.coin()), 90L));
+    }
+
     private static EconomyLedgerService receipts(WarpPayouts.Payment pending, AtomicInteger found) {
         return (EconomyLedgerService) Proxy.newProxyInstance(EconomyLedgerService.class.getClassLoader(),
                 new Class<?>[]{EconomyLedgerService.class}, (p, m, args) -> {
@@ -133,7 +142,7 @@ final class WarpStoreTest {
                     UUID tx = (UUID) args[0];
                     if (tx.equals(pending.tx())) return CompletableFuture.completedFuture(null);
                     found.incrementAndGet();
-                    return CompletableFuture.completedFuture(new TransferResult.Committed(tx, Map.of(), true, Map.of()));
+                    return CompletableFuture.completedFuture(paid(pending, tx, true));
                 });
     }
 
@@ -159,7 +168,7 @@ final class WarpStoreTest {
                         assertEquals(payment.tx(), ((IslandBankService.VisitorFee) args[1]).tx());
                         TransferResult result = calls.incrementAndGet() == 1
                                 ? new TransferResult.Rejected(payment.tx(), EconomyError.BALANCE_CAP_EXCEEDED, "full")
-                                : new TransferResult.Committed(payment.tx(), Map.of(), false, Map.of());
+                                : paid(payment, payment.tx(), false);
                         yield CompletableFuture.completedFuture(result);
                     }
                     default -> throw new UnsupportedOperationException(m.getName());
@@ -343,6 +352,19 @@ final class WarpStoreTest {
                 assertTrue(store.sponsors.advertised(System.currentTimeMillis()).isEmpty());
                 store.onChanged(new SkyEvents.Changed(null, bIsland, SkyEvents.Changed.Kind.RESTORE, null));
                 assertEquals(List.of(wb.id()), store.sponsors.advertised(System.currentTimeMillis()));
+                var pending = wb.access(wb.access().password("test"));
+                var renewed = wb.promote(wb.promoted() + 60_000L);
+                store.save(bIsland, renewed).join();
+                assertThrows(SkyProblem.class, () -> store.save(bIsland, pending, work -> {
+                    throw new AssertionError("Stale confirmation must fail before purchase");
+                }));
+                assertEquals(renewed.promoted(), store.require(wb.id()).promoted());
+                assertEquals(List.of(wb.id()), store.sponsors.advertised(System.currentTimeMillis()));
+                store.save(bIsland, renewed.access(pending.access())).join();
+                assertTrue(store.sponsors.advertised(System.currentTimeMillis()).isEmpty());
+                long promoted = pool.read(s -> s.queryOne("SELECT promoted_until FROM sky_warps WHERE id=?",
+                        p -> p.setString(1, wb.id().toString()), r -> r.getLong(1)));
+                assertEquals(0L, promoted);
                 UUID fan = UUID.randomUUID();
                 store.star(fan, wa.id()).join();
                 store.star(fan, wb.id()).join();

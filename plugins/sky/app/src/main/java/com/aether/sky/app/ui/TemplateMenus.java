@@ -51,7 +51,7 @@ final class TemplateMenus {
     }
 
     void templates(Player p, EditContext ctx) {
-        String title = sky.text(p, "menus.template-world", ctx.data().name(), ctx.worldLabel());
+        String title = sky.text(p, "menus.template-world", ctx.data().view().displayName(), ctx.worldLabel());
         list(p, ctx, title, "permissions", d -> {
             var entries = new ArrayList<Supplier<Entry>>();
             if (d.priority(p.getUniqueId()) > 1) {

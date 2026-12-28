@@ -16,7 +16,6 @@ import org.bukkit.entity.Player;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static com.aether.sky.app.ui.AdminCommands.actor;
@@ -24,6 +23,7 @@ import static com.aether.sky.app.ui.AdminCommands.parseInt;
 import static com.aether.sky.app.ui.AdminCommands.requirePlayer;
 
 final class AdminIslands {
+    static final List<String> ROSTER = List.of("setowner", "addmember", "kick", "ban", "unban");
     private final AdminCommands admin;
     private final SkyRuntime sky;
     private final SkyCommandRouter cmd;
@@ -39,21 +39,21 @@ final class AdminIslands {
     }
 
     void install(SkyCommandRouter router) {
-        router.admin("purge", this::purge);
-        router.admin("create", this::create);
-        router.admin("snapshot", this::snapshot, s -> List.of("create", "list", "restore", "delete"));
+        router.islandAdmin("purge", this::purge);
+        router.islandAdmin("create", this::create);
+        router.islandAdmin("snapshot", this::snapshot);
         for (String op : List.of("delete", "reset", "evacuate", "resethomes")) {
-            router.admin(op, (sender, arg) -> destructive(sender, op, arg));
+            router.islandAdmin(op, (sender, arg) -> destructive(sender, op, arg));
         }
         for (String op : List.of("lock", "open", "setname", "setdesc", "setmaxsize")) {
-            router.admin(op, (sender, arg) -> profile(sender, op, arg));
+            router.islandAdmin(op, (sender, arg) -> profile(sender, op, arg));
         }
-        for (String op : List.of("setowner", "addmember", "kick", "ban", "unban")) {
-            router.admin(op, (sender, arg) -> roster(sender, op, arg));
+        for (String op : ROSTER) {
+            router.islandAdmin(op, (sender, arg) -> roster(sender, op, arg));
         }
-        router.admin("home", this::home);
+        router.islandAdmin("home", this::home);
         router.admin("clearspawn", (sender, arg) -> cmd.done(sender, sky.spawn.clear(sky.storage().tables())));
-        router.admin("spawn", this::spawn);
+        router.islandAdmin("spawn", this::spawn);
         router.admin("safeloc", this::safe);
     }
 
@@ -73,7 +73,7 @@ final class AdminIslands {
         } else {
             UUID id = AdminCommands.parseUuid(a[0]);
             var store = sky.repository().store;
-            admin.target(sender, sky.db().readAsync(s -> store.purgeTarget(s, id)), expected ->
+            cmd.afterAdminLookup(sender, sky.db().readAsync(s -> store.purgeTarget(s, id)), expected ->
                     cmd.confirmAdmin(sender, title, sky.message("menus.purge-info", id), user ->
                             admin.reply(user, sky.lifecycle.purge(expected, actor(user)), ignored -> sky.message("admin-purged-island", id))));
         }
@@ -103,7 +103,8 @@ final class AdminIslands {
         if (!option.isEmpty() && !(op.equals("delete") && option.equals("hard")) && !op.equals("reset")) {
             throw new SkyProblem("errors.invalid");
         }
-        admin.target(sender, a[0], island -> admin.confirm(sender, island, op + " " + option, user -> {
+        admin.target(sender, a[0], island -> admin.confirm(sender, island,
+                option.isEmpty() ? op : op + " " + option, user -> {
             var by = actor(user);
             cmd.done(user, switch (op) {
                 case "delete" -> operations.delete(island, option.equals("hard"), by);
@@ -156,25 +157,34 @@ final class AdminIslands {
     private CompletableFuture<Void> member(CommandSender sender, Island island, String op, UUID id) {
         String action = op.equals("setowner") ? "transfer" : op;
         if (island.owner().equals(id)) throw new SkyProblem("errors.owner");
-        return sky.repository().withPlayerLock(id, () -> {
-            var previous = new AtomicBoolean();
-            var kind = action.equals("transfer") ? Kind.TRANSFER : Kind.TEAM;
-            return admin.edit(sender, island, kind, d -> {
-                previous.set(d.members().containsKey(id));
-                if (action.equals("addmember") || action.equals("transfer") && !previous.get()) admit(d, id);
-                if (!action.equals("addmember")) team.change(action, new String[0], d.owner(), id, d);
-            }).thenCompose(d -> {
-                if (!previous.get() && d.members().containsKey(id)) sky.invitations.clearInbox(id);
-                if (!action.equals("addmember")) return team.finishChange(action, id, d, previous.get());
-                sky.notifyPlayer(id, "admin-added", island.displayName());
-                return CompletableFuture.completedFuture(null);
+        var repo = sky.repository();
+        return repo.withPlayerLock(id, () -> {
+            boolean previous = sky.requireMembers(island).contains(id);
+            boolean admit = action.equals("addmember") || action.equals("transfer") && !previous;
+            var check = admit ? sky.db().readAsync(s -> repo.store.hasLockedMembership(s, id))
+                    : CompletableFuture.completedFuture(false);
+            return check.thenCompose(taken -> {
+                if (taken) throw new SkyProblem("errors.already");
+                return changeMember(sender, island, action, id, previous, admit);
             });
         });
     }
 
-    private void admit(IslandData data, UUID target) {
-        if (data.bans().contains(target) || sky.member(target) != null) throw new SkyProblem("errors.already");
-        team.admit(data, target);
+    private CompletableFuture<Void> changeMember(CommandSender sender, Island island, String action, UUID id,
+                                                  boolean previous, boolean admit) {
+        var kind = action.equals("transfer") ? Kind.TRANSFER : Kind.TEAM;
+        return admin.edit(sender, island, kind, d -> {
+            if (admit) {
+                if (d.bans().contains(id) || sky.member(id) != null) throw new SkyProblem("errors.already");
+                team.admit(d, id);
+            }
+            if (!action.equals("addmember")) team.change(action, new String[0], d.owner(), id, d);
+        }).thenCompose(d -> {
+            if (admit) sky.invitations.clearInbox(id);
+            if (!action.equals("addmember")) return team.finishChange(action, id, d, previous);
+            sky.notifyPlayer(id, "admin-added", island.displayName());
+            return CompletableFuture.completedFuture(null);
+        });
     }
 
     private void snapshot(CommandSender sender, String arg) {
@@ -219,9 +229,9 @@ final class AdminIslands {
 
     private void setHome(CommandSender sender, Island island, String name) {
         var player = requirePlayer(sender);
-        var target = IslandSpot.capture(sky, island, player).location(sky);
-        cmd.done(sender, sky.teleports.find(target, SafeTeleportService.Options.COLUMN,
-                (x, y, z) -> Math.floor(y) == target.getBlockY()).thenCompose(point -> {
+        var location = sky.plugin.scheduler().supplyOnEntity(player, () -> IslandSpot.capture(sky, island, player).location(sky));
+        cmd.done(sender, location.thenCompose(target -> sky.teleports.find(target, SafeTeleportService.Options.COLUMN,
+                (x, y, z) -> Math.floor(y) == target.getBlockY())).thenCompose(point -> {
             if (point == null) throw new SkyProblem("errors.home-location");
             return admin.edit(sender, island, Kind.SETTINGS, d -> {
                 if (d.addsMemberHome(name) && d.homeCount() >= sky.cap(island, "homes", 3)) throw new SkyProblem("errors.homes");

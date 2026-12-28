@@ -1,9 +1,12 @@
 package com.aether.engine.world;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.TagParser;
+import org.bukkit.Location;
 import org.bukkit.block.structure.StructureRotation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -179,5 +182,73 @@ final class ChunkTemplateContentTest {
         TemplateNbt.position(tag, -0.75, 80.2, 3.5);
         assertArrayEquals(new int[]{-1, 80, 3}, tag.getIntArray("block_pos").orElseThrow());
         assertEquals(3.5, tag.getListOrEmpty("Pos").getDouble(2).orElseThrow());
+    }
+
+    @Test void evenPaintingKeepsItsAttachmentAcrossRotationAndBothTemplateFormats() throws IOException {
+        var painting = TemplateContent.Actor.fromSnapshot(1, 1, 0.03125, 0, 0, """
+                {id:"minecraft:painting",facing:0b,block_pos:[I;10,70,4],Pos:[11d,71d,4.03125d]}
+                """);
+        var source = ChunkTemplate.builder(4, 3, 4, 0, 0, 0).build()
+                .withContent(new TemplateContent(true, null, List.of(painting)));
+        var file = folder.resolve("painting.schem");
+        for (var turn : StructureRotation.values()) {
+            var rotated = source.rotate(turn, (state, ignored) -> state);
+            var expected = switch (turn) {
+                case NONE -> new int[]{-32, 60, 16};
+                case CLOCKWISE_90 -> new int[]{-29, 60, 16};
+                case CLOCKWISE_180 -> new int[]{-29, 60, 19};
+                case COUNTERCLOCKWISE_90 -> new int[]{-32, 60, 19};
+            };
+            Files.write(file, SpongeTemplate.encode(rotated, 5000));
+            for (var template : List.of(rotated, ChunkTemplateImporters.read(file),
+                    ChunkTemplate.fromLz4Bytes(rotated.toLz4Bytes()))) {
+                var actor = template.content().entities().getFirst();
+                var tag = TemplateNbt.entity(actor.snapshot());
+                TemplateNbt.position(tag, actor.x() - 32, actor.y() + 60, actor.z() + 16);
+                assertArrayEquals(expected, tag.getIntArray("block_pos").orElseThrow());
+                assertFalse(tag.contains("aether:attachment_delta"));
+            }
+        }
+    }
+
+    @Test void floorAndCeilingFramesRotateInOppositeDirectionsWhileWallItemsKeepTheirRoll() throws IOException {
+        for (int face : new int[]{0, 1, 2}) {
+            String snbt = "{id:'minecraft:glow_item_frame',Facing:" + face + "b,ItemRotation:7b}";
+            var rotated = TemplateNbt.entity(TemplateNbt.rotate(snbt, StructureRotation.CLOCKWISE_90));
+            assertEquals(face == 0 ? 5 : face == 1 ? 1 : 7, rotated.getIntOr("ItemRotation", -1));
+            var reverse = TemplateNbt.entity(TemplateNbt.rotate(rotated.toString(), StructureRotation.COUNTERCLOCKWISE_90));
+            assertEquals(7, reverse.getIntOr("ItemRotation", -1));
+            assertEquals(face, reverse.getIntOr("Facing", -1));
+        }
+    }
+
+    @Test void fullCaptureRemovesIdentitiesWithoutLosingHangingData() throws Exception {
+        var data = TagParser.parseCompoundFully("""
+                {id:"minecraft:item_frame",UUID:[I;4,3,2,1],WorldUUIDLeast:5L,WorldUUIDMost:6L,
+                 Pos:[1.5d,71.5d,3.03125d],block_pos:[I;1,71,3],Facing:3b,Item:{id:"minecraft:stone"},
+                 Passengers:[{id:"minecraft:chicken",UUID:[I;4,3,2,1]}]}
+                """);
+        TemplateNbt.clearCapturedIdentity(data);
+        assertFalse(data.toString().contains("UUID"));
+        assertArrayEquals(new int[]{1, 71, 3}, data.getIntArray("block_pos").orElseThrow());
+        assertEquals(1.5, data.getListOrEmpty("Pos").getDouble(0).orElseThrow());
+        assertEquals(3, data.getIntOr("Facing", -1));
+        assertEquals("minecraft:stone", data.getCompoundOrEmpty("Item").getStringOr("id", ""));
+    }
+
+    @Test void paintingSpawnUsesAttachmentInsteadOfCenterAndRejectsFarawayAnchors() {
+        var center = new Location(null, -16, 80, -4.96875, 90, 0);
+        var spawn = TemplateNbt.attachmentLocation(new BlockPos(-17, 79, -5), center);
+        assertEquals(-16.5, spawn.getX());
+        assertEquals(79.5, spawn.getY());
+        assertEquals(-4.5, spawn.getZ());
+        assertEquals(90, spawn.getYaw());
+        assertThrows(IllegalArgumentException.class, () -> TemplateNbt.attachmentLocation(BlockPos.ZERO, center));
+    }
+
+    @Test void attachedDataWithoutAnAnchorDefaultsToTargetBlock() throws IOException {
+        var tag = TemplateNbt.entity("{id:'minecraft:painting',facing:0b}");
+        TemplateNbt.position(tag, -0.5, 65.5, 8.03125);
+        assertArrayEquals(new int[]{-1, 65, 8}, tag.getIntArray("block_pos").orElseThrow());
     }
 }

@@ -1,6 +1,8 @@
 package com.aether.sky.app.protection;
 
 import com.aether.sky.api.Island;
+import com.aether.engine.item.BlockRegistry;
+import com.aether.sky.api.ProtectionRuleRegistry.ActionSlot;
 import com.aether.sky.app.permission.ActionTargetClassifier.Key;
 import com.aether.sky.app.permission.IslandGridDirectory.Entry;
 import com.aether.sky.app.permission.IslandPolicy;
@@ -36,13 +38,13 @@ import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntitySpawnEvent;
-import org.bukkit.event.world.PortalCreateEvent;
 import org.bukkit.event.world.StructureGrowEvent;
 import org.bukkit.util.NumberConversions;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Predicate;
 
 final class WorldProtectionListener implements Listener {
@@ -71,8 +73,7 @@ final class WorldProtectionListener implements Listener {
         int x = from.getX(), z = from.getZ();
         var action = flowRule(from.getType());
         if (action == null) {
-            var origin = gate.active(x, z);
-            if (origin == null || !containsFlow(origin.island().area(), event, x, z)) event.setCancelled(true);
+            if (!eggMove(dim, event, x, z)) event.setCancelled(true);
             return;
         }
         var fluid = enabled(dim, action);
@@ -87,6 +88,13 @@ final class WorldProtectionListener implements Listener {
             return;
         }
         if (entry == null || !fluid.allows(entry.access(), dim.index()) || !containsFlow(entry.island().area(), event, x, z)) event.setCancelled(true);
+    }
+
+    private boolean eggMove(WorldEntry dim, BlockFromToEvent event, int x, int z) {
+        var origin = gate.active(x, z);
+        if (origin != null) return containsFlow(origin.island().area(), event, x, z);
+        var target = event.getToBlock();
+        return outside(dim, x, z, Key.DRAGON_EGG) && outside(dim, target.getX(), target.getZ(), Key.DRAGON_EGG);
     }
 
     static @Nullable Key flowRule(Material source) {
@@ -123,9 +131,9 @@ final class WorldProtectionListener implements Listener {
                 || fire && !rule(entry, dim, Key.FIRE)) e.setCancelled(true);
     }
 
-    private boolean canForm(@Nullable Player actor, @Nullable Entry entry, WorldEntry dim) {
-        if (actor == null) return entry != null && !entry.frozen();
-        if (entry == null) return gate.deny(actor, null, null);
+    private boolean canForm(@Nullable Player actor, @Nullable Entry entry, WorldEntry dim, int x, int z) {
+        if (entry == null) return gate.outside(actor, dim, x, z, Key.PLACE) || actor != null && gate.deny(actor, null, null);
+        if (actor == null) return !entry.frozen();
         var policy = entry.access().policy(dim.index());
         return gate.allow(actor, dim, entry, policy.classifier().fixed(Key.PLACE), true);
     }
@@ -136,9 +144,9 @@ final class WorldProtectionListener implements Listener {
         var dim = gate.worlds.find(block.getWorld());
         if (dim == null) return;
         var actor = IslandProtection.responsiblePlayer(e.getEntity());
-        var entry = gate.entry(block.getX(), block.getZ());
-        if (!canForm(actor, entry, dim) || actor == null && !rule(entry, dim, Key.MOB_GRIEF)
-                || frozenWater(e.getNewState().getType()) && !rule(entry, dim, Key.ICE_SNOW_FORM)) e.setCancelled(true);
+        int x = block.getX(), z = block.getZ();
+        boolean allowed = actor == null ? gate.ruleAt(dim, x, z, Key.MOB_GRIEF) : gate.allow(actor, dim.world(), x, z, Key.PLACE);
+        if (!allowed || frozenWater(e.getNewState().getType()) && !gate.ruleAt(dim, x, z, Key.ICE_SNOW_FORM)) e.setCancelled(true);
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -146,28 +154,28 @@ final class WorldProtectionListener implements Listener {
         Block b = e.getBlock();
         var dim = gate.worlds.find(b.getWorld());
         if (dim == null) return;
-        var entry = gate.entry(b.getX(), b.getZ());
-        if (!canForm(e.getPlayer(), entry, dim)) {
-            e.setCancelled(true);
-            return;
-        }
-        var area = entry.island().area();
-        e.getBlocks().removeIf(state -> !area.contains(state.getX(), state.getZ()));
+        if (!growth(e.getPlayer(), dim, b.getX(), b.getZ(), e.getBlocks())) e.setCancelled(true);
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onStructureGrow(StructureGrowEvent e) {
-        World w = e.getWorld();
-        if (!gate.worlds.managed(w)) return;
+        var dim = gate.worlds.find(e.getWorld());
+        if (dim == null) return;
         Location loc = e.getLocation();
-        int ox = loc.getBlockX(), oz = loc.getBlockZ();
-        var entry = gate.active(ox, oz);
+        if (!growth(e.getPlayer(), dim, loc.getBlockX(), loc.getBlockZ(), e.getBlocks())) e.setCancelled(true);
+    }
+
+    private boolean growth(@Nullable Player actor, WorldEntry dim, int x, int z, List<org.bukkit.block.BlockState> blocks) {
+        var entry = gate.entry(x, z);
+        if (!canForm(actor, entry, dim, x, z)) return false;
         if (entry == null) {
-            e.setCancelled(true);
-            return;
+            blocks.removeIf(state -> state.getWorld() != dim.world()
+                    || !gate.outsideOnly(actor, dim, state.getX(), state.getZ(), Key.PLACE));
+        } else {
+            var area = entry.island().area();
+            blocks.removeIf(state -> state.getWorld() != dim.world() || !area.contains(state.getX(), state.getZ()));
         }
-        var area = entry.island().area();
-        e.getBlocks().removeIf(state -> !area.contains(state.getX(), state.getZ()));
+        return true;
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -186,9 +194,20 @@ final class WorldProtectionListener implements Listener {
         var pistons = enabled(dim, Key.PISTONS);
         if (pistons == null) return false;
         int x = piston.getX(), z = piston.getZ();
-        var entry = gate.active(x, z);
-        if (entry == null || !pistons.allows(entry.access(), dim.index())) return false;
+        var entry = gate.entry(x, z);
+        if (entry == null) return outsidePush(dim, x, z, moved, face);
+        if (entry.frozen() || !pistons.allows(entry.access(), dim.index())) return false;
         return containsPush(entry.island().area(), x, z, moved, face);
+    }
+
+    private boolean outsidePush(WorldEntry dim, int x, int z, List<Block> moved, BlockFace face) {
+        int dx = face.getModX(), dz = face.getModZ();
+        if (!gate.outside(null, dim, x, z, Key.PISTONS) || !outside(dim, x + dx, z + dz, Key.PISTONS)) return false;
+        for (Block block : moved) {
+            if (!outside(dim, block.getX(), block.getZ(), Key.PISTONS)
+                    || !outside(dim, block.getX() + dx, block.getZ() + dz, Key.PISTONS)) return false;
+        }
+        return true;
     }
 
     static boolean containsPush(Island.Area area, int x, int z, List<Block> moved, BlockFace face) {
@@ -213,14 +232,13 @@ final class WorldProtectionListener implements Listener {
     }
 
     private boolean outside(WorldEntry dim, int x, int z, Key action) {
-        return gate.entry(x, z) == null && gate.outside(null, dim, x, z, action);
+        return gate.outsideOnly(null, dim, x, z, action);
     }
 
     private boolean environment(Block block, Key key) {
         var dim = gate.worlds.find(block.getWorld());
         if (dim == null) return true;
-        var entry = gate.active(block.getX(), block.getZ());
-        return entry == null ? outside(dim, block.getX(), block.getZ(), key) : rule(entry, dim, key);
+        return gate.ruleAt(dim, block.getX(), block.getZ(), key);
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -231,54 +249,55 @@ final class WorldProtectionListener implements Listener {
     @EventHandler(ignoreCancelled = true)
     public void onEntityExplode(EntityExplodeEvent e) {
         Location o = e.getLocation();
-        explosion(o.getWorld(), o.getBlockX(), o.getBlockZ(), e.blockList());
+        explosion(o.getWorld(), o.getBlockX(), o.getBlockZ(), e.getEntity(), e.blockList());
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onBlockExplode(BlockExplodeEvent e) {
         Block b = e.getBlock();
-        explosion(b.getWorld(), b.getX(), b.getZ(), e.blockList());
+        explosion(b.getWorld(), b.getX(), b.getZ(), null, e.blockList());
     }
 
-    private void explosion(@Nullable World w, int ox, int oz, List<Block> blocks) {
+    private void explosion(@Nullable World w, int ox, int oz, @Nullable Entity source, List<Block> blocks) {
         var dim = gate.worlds.find(w);
-        if (dim == null) return;
-        var entry = gate.active(ox, oz);
-        if (entry == null && outside(dim, ox, oz, Key.EXPLOSION)) {
-            blocks.removeIf(block -> block.getWorld() != w || !outside(dim, block.getX(), block.getZ(), Key.EXPLOSION));
-            return;
-        }
-        if (entry == null || !rule(entry, dim, Key.EXPLOSION)) {
+        if (dim == null || blocks.isEmpty()) return;
+        var entry = gate.entry(ox, oz);
+        if (source != null && !gate.sameOrigin(dim, entry, source.getOrigin(), Key.EXPLOSION)) {
             blocks.clear();
             return;
         }
-        var area = entry.island().area();
-        // The source rule covers its entire area. Never let a blast cross an island boundary.
-        blocks.removeIf(block -> block.getWorld() != w || !area.contains(block.getX(), block.getZ()));
+        var actor = IslandProtection.responsiblePlayer(source);
+        if (entry == null) {
+            if (gate.outside(null, dim, ox, oz, Key.EXPLOSION)) outsideExplosion(dim, blocks, actor);
+            else blocks.clear();
+            return;
+        }
+        if (entry.frozen() || !rule(entry, dim, Key.EXPLOSION)) {
+            blocks.clear();
+            return;
+        }
+        islandExplosion(dim.world(), dim.index(), entry, blocks, actor == null ? null : actor.getUniqueId(),
+                actor != null && gate.bypass.test(actor), gate.blocks);
     }
 
-    @EventHandler(ignoreCancelled = true)
-    public void onPortalCreate(PortalCreateEvent e) {
-        World w = e.getWorld();
-        if (!gate.worlds.managed(w)) return;
-        if (e.getReason() != PortalCreateEvent.CreateReason.FIRE) {
-            e.setCancelled(true);
-            return;
-        }
-        if (e.getBlocks().isEmpty()) return;
-        var first = e.getBlocks().getFirst();
-        var entry = gate.active(first.getX(), first.getZ());
-        if (entry == null) {
-            e.setCancelled(true);
-            return;
-        }
+    private void outsideExplosion(WorldEntry dim, List<Block> blocks, @Nullable Player actor) {
+        blocks.removeIf(block -> block.getWorld() != dim.world() || !outside(dim, block.getX(), block.getZ(), Key.EXPLOSION)
+                || actor != null && !gate.outside(actor, dim, block.getX(), block.getZ(), Key.BREAK));
+    }
+
+    static void islandExplosion(World world, int index, Entry entry, List<Block> blocks, @Nullable UUID actor,
+                                boolean bypass, BlockRegistry registry) {
         var area = entry.island().area();
-        for (var state : e.getBlocks()) {
-            if (!area.contains(state.getX(), state.getZ())) {
-                e.setCancelled(true);
-                return;
-            }
-        }
+        var classifier = entry.access().policy(index).classifier();
+        var rights = actor == null ? null : entry.access().permissions(actor);
+        boolean free = actor == null || classifier.unrestricted(rights, index, ActionSlot.BREAK);
+        blocks.removeIf(block -> {
+            if (block.getWorld() != world || !area.contains(block.getX(), block.getZ())) return true;
+            if (free) return false;
+            var action = classifier.classifyBreak(block.getType(), classifier.customBreak() ? registry.identify(block) : null);
+            var denied = IslandProtection.denied(entry, index, rights, action);
+            return denied != null && (denied.rule() || !bypass);
+        });
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -307,14 +326,28 @@ final class WorldProtectionListener implements Listener {
         Entity ent = e.getEntity();
         var dim = gate.worlds.find(ent.getWorld());
         if (dim == null || ent instanceof Player || restoring.test(ent)) return;
-        var entry = gate.active(NumberConversions.floor(ent.getX()), NumberConversions.floor(ent.getZ()));
+        int x = NumberConversions.floor(ent.getX()), z = NumberConversions.floor(ent.getZ());
+        var entry = gate.entry(x, z);
         if (entry == null) {
-            if (ent instanceof EnderDragon || !outside(dim, NumberConversions.floor(ent.getX()),
-                    NumberConversions.floor(ent.getZ()), Key.SPAWN)) e.setCancelled(true);
+            if (!outsideSpawn(ent, dim, x, z)) e.setCancelled(true);
             return;
         }
-        if (ent instanceof EnderDragon || (e instanceof CreatureSpawnEvent cs && NATURAL_SPAWNS.contains(cs.getSpawnReason())
+        if (entry.frozen() || ent instanceof EnderDragon || (e instanceof CreatureSpawnEvent cs && NATURAL_SPAWNS.contains(cs.getSpawnReason())
                 && !rule(entry, dim, Key.SPAWN))) e.setCancelled(true);
+    }
+
+    private boolean outsideSpawn(Entity entity, WorldEntry dim, int x, int z) {
+        if (entity instanceof EnderDragon) return false;
+        if (entity instanceof org.bukkit.entity.Projectile shot && shot.getShooter() instanceof Player player) {
+            var key = switch (shot) {
+                case org.bukkit.entity.FishHook ignored -> Key.FISH;
+                case org.bukkit.entity.ThrownExpBottle ignored -> Key.EXP_BOTTLE;
+                case org.bukkit.entity.EnderPearl ignored -> Key.ENDER_PEARL;
+                default -> Key.PROJECTILE_THROW;
+            };
+            return gate.outside(player, dim, x, z, key);
+        }
+        return gate.outside(null, dim, x, z, Key.SPAWN);
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -324,7 +357,11 @@ final class WorldProtectionListener implements Listener {
         if (dim == null) return;
         var entry = gate.entry(block.getX(), block.getZ());
         Player actor = IslandProtection.responsiblePlayer(e.getEntity());
-        if (entry == null || entry.frozen()) {
+        if (entry == null) {
+            if (!outsideChange(actor, e, dim, block)) e.setCancelled(true);
+            return;
+        }
+        if (entry.frozen()) {
             e.setCancelled(true);
             if (actor != null) gate.deny(actor, entry, null);
             return;
@@ -338,6 +375,15 @@ final class WorldProtectionListener implements Listener {
             return;
         }
         if (!canChange(actor, entry, dim, block)) e.setCancelled(true);
+    }
+
+    private boolean outsideChange(@Nullable Player actor, EntityChangeBlockEvent event, WorldEntry dim, Block block) {
+        if (event.getEntity() instanceof FallingBlock falling) {
+            return gate.outside(null, dim, block.getX(), block.getZ(), Key.PLACE)
+                    && (event.getTo() == Material.AIR || gate.sameOrigin(dim, null, falling.getOrigin(), Key.PLACE));
+        }
+        if (actor == null) return gate.outside(null, dim, block.getX(), block.getZ(), Key.MOB_GRIEF);
+        return gate.outside(actor, dim, block.getX(), block.getZ(), Key.BREAK) || gate.deny(actor, null, null);
     }
 
     private boolean canChange(@Nullable Player actor, Entry entry, WorldEntry dim, Block block) {
@@ -380,7 +426,6 @@ final class WorldProtectionListener implements Listener {
         var dim = gate.worlds.find(e.getWorld());
         if (dim == null) return;
         var center = e.getRaid().getLocation();
-        var entry = gate.active(center.getBlockX(), center.getBlockZ());
-        if (entry == null || !rule(entry, dim, Key.RAID_TRIGGER)) e.setCancelled(true);
+        if (!gate.ruleAt(dim, center.getBlockX(), center.getBlockZ(), Key.RAID_TRIGGER)) e.setCancelled(true);
     }
 }

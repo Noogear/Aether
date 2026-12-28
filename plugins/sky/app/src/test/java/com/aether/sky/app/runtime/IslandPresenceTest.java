@@ -64,12 +64,33 @@ final class IslandPresenceTest {
     @Test void spawnExitIsDeliveredOnceAndStaysWithinTheSameWorld() {
         var state = new PlayerPresenceState();
         var world = UUID.randomUUID();
-        state.remember(world, null, 8, 72, 12);
+        state.remember(world, null, 8, 72, 12, false);
         assertFalse(state.leftSpawn(UUID.randomUUID()));
         assertTrue(state.leftSpawn(world));
         assertFalse(state.leftSpawn(world));
-        state.remember(world, UUID.randomUUID(), 8, 72, 12);
+        state.remember(world, UUID.randomUUID(), 8, 72, 12, true);
         assertFalse(state.leftSpawn(world));
+    }
+
+    @Test void airborneMovementKeepsTheLastGroundedReturnPoint() {
+        var state = new PlayerPresenceState();
+        var world = UUID.randomUUID();
+        var island = UUID.randomUUID();
+        var level = (org.bukkit.World) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{org.bukkit.World.class}, (p, method, args) -> {
+                    if (method.getName().equals("getUID")) return world;
+                    throw new AssertionError(method);
+                });
+        var cursor = new org.bukkit.Location(level, 21, 40, 42);
+        state.remember(world, island, 1, 82, 3, false);
+        assertNull(state.previous(cursor, island));
+        state.remember(world, island, 7, 65, 9, true);
+        state.remember(world, island, 12, -80, 14, false);
+        assertNull(state.previous(cursor, UUID.randomUUID()));
+        assertSame(cursor, state.previous(cursor, island));
+        assertEquals(7, cursor.getBlockX());
+        assertEquals(65, cursor.getBlockY());
+        assertEquals(9, cursor.getBlockZ());
     }
 
     @Test void zeroDaysDisablesRetentionAndInvalidSchedulesFailClosed() {

@@ -90,11 +90,10 @@ final class BankBooks implements AutoCloseable {
         // Financial state follows the live ledger even when Sky restores an older set of islands.
         db.pool().migrate("aether_sky_bank", List.of(new SchemaMigration(1, "Island treasury", List.of(
                 "CREATE TABLE " + memberTable + " (island_id VARCHAR(36) NOT NULL,player_id VARCHAR(36) NOT NULL,"
-                        + "period BIGINT NOT NULL,spent BIGINT NOT NULL,net BIGINT NOT NULL,refunds TEXT NOT NULL,"
-                        + "PRIMARY KEY(island_id,player_id))",
+                        + "period BIGINT NOT NULL,spent BIGINT NOT NULL,withdrawn BIGINT NOT NULL DEFAULT 0,"
+                        + "net BIGINT NOT NULL,refunds TEXT NOT NULL,PRIMARY KEY(island_id,player_id))",
                 "CREATE TABLE " + stateTable + " (meta_key VARCHAR(64) PRIMARY KEY, meta_value BIGINT NOT NULL)",
-                postings.schema())), new SchemaMigration(2, "Independent cash allowance", List.of(
-                        "ALTER TABLE " + memberTable + " ADD COLUMN withdrawn BIGINT NOT NULL DEFAULT 0"))));
+                postings.schema()))));
         loadSwitch(PERSONAL, personal);
         loadSwitch("coop/", coop);
         lastSettledDay = readClock("last_settled_day");

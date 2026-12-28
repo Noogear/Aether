@@ -33,6 +33,7 @@ visit-fee:
   max-cost: 9223372036854775807
   deposit-to-island-bank: true
   tax-ppm: 50000
+# Making a warp private, locking it, adding a password or enabling its whitelist ends its ad without a refund.
 sponsor:
   slots: 3
   max-total-hours-per-warp: 168

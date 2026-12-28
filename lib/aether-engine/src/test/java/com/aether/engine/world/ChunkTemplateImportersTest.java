@@ -1,6 +1,7 @@
 package com.aether.engine.world;
 
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.DoubleTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
@@ -98,5 +99,102 @@ class ChunkTemplateImportersTest {
         var v = new ListTag();
         for (int i = 0; i < 3; i++) v.add(IntTag.valueOf(value));
         return v;
+    }
+
+    @Test void worldEditV2UsesAbsoluteEntityCoordinatesAndAnExternalClipboardOrigin() throws IOException {
+        var data = sponge(2, new int[]{9999, 64, -8888}, 10000.25, 64.5, -8886.75);
+        var meta = new CompoundTag();
+        meta.putInt("WEOffsetX", -6);
+        meta.putInt("WEOffsetY", 4);
+        meta.putInt("WEOffsetZ", 7);
+        data.put("Metadata", meta);
+        var loaded = readSponge(data);
+        assertEquals(6, loaded.originX());
+        assertEquals(-4, loaded.originY());
+        assertEquals(-7, loaded.originZ());
+        var actor = loaded.content().entities().getFirst();
+        assertEquals(1.25, actor.x());
+        assertEquals(0.5, actor.y());
+        assertEquals(1.25, actor.z());
+        meta.remove("WEOffsetZ");
+        assertThrows(IOException.class, () -> readSponge(data));
+        meta.remove("WEOffsetX");
+        meta.remove("WEOffsetY");
+        var worldEdit = new CompoundTag();
+        worldEdit.putIntArray("Offset", new int[]{-6, 4, 7});
+        meta.put("WorldEdit", worldEdit);
+        assertEquals(6, readSponge(data).originX());
+    }
+
+    @Test void standardV2AndWorldEditV3UseRelativeOffsetsAndLocalEntityPositions() throws IOException {
+        for (int version : new int[]{2, 3}) {
+            var data = sponge(version, new int[]{-6, 4, 7}, 1.25, 0.5, 1.25);
+            if (version == 3) {
+                var worldEdit = new CompoundTag();
+                worldEdit.putIntArray("Origin", new int[]{10005, 60, -8895});
+                var meta = new CompoundTag();
+                meta.put("WorldEdit", worldEdit);
+                data.put("Metadata", meta);
+            }
+            var loaded = readSponge(data);
+            assertEquals(6, loaded.originX());
+            assertEquals(-4, loaded.originY());
+            assertEquals(-7, loaded.originZ());
+            var actor = loaded.content().entities().getFirst();
+            assertEquals(1.25, actor.x());
+            assertEquals(0.5, actor.y());
+            assertEquals(1.25, actor.z());
+            data.remove("Offset");
+            assertEquals(0, readSponge(data).originX());
+        }
+    }
+
+    @Test void worldEditV3AbsolutePaintingAttachmentIsRelativeToMinimumCorner() throws IOException {
+        var root = sponge(3, new int[]{-6, 4, 7}, 1, 0.5, 0.03125);
+        var worldEdit = new CompoundTag();
+        worldEdit.putIntArray("Origin", new int[]{10005, 60, -8895});
+        var meta = new CompoundTag();
+        meta.put("WorldEdit", worldEdit);
+        root.put("Metadata", meta);
+        var wrapper = root.getListOrEmpty("Entities").getCompoundOrEmpty(0);
+        wrapper.putString("Id", "minecraft:painting");
+        wrapper.getCompoundOrEmpty("Data").putIntArray("block_pos", new int[]{9999, 64, -8888});
+        var actor = readSponge(root).content().entities().getFirst();
+        var entity = TemplateNbt.entity(actor.snapshot());
+        TemplateNbt.position(entity, actor.x() - 16, actor.y() + 77, actor.z() - 32);
+        assertArrayEquals(new int[]{-16, 77, -32}, entity.getIntArray("block_pos").orElseThrow());
+    }
+
+    private ChunkTemplate readSponge(CompoundTag data) throws IOException {
+        var path = directory.resolve("worldedit.schem");
+        NbtIo.writeCompressed(data, path);
+        return ChunkTemplateImporters.read(path);
+    }
+
+    private static CompoundTag sponge(int version, int[] offset, double x, double y, double z) {
+        var root = new CompoundTag();
+        root.putInt("Version", version);
+        root.putShort("Width", (short) 2);
+        root.putShort("Height", (short) 1);
+        root.putShort("Length", (short) 2);
+        root.putIntArray("Offset", offset);
+        var blocks = version == 2 ? root : new CompoundTag();
+        if (version == 3) root.put("Blocks", blocks);
+        var palette = new CompoundTag();
+        palette.putInt("minecraft:stone", 0);
+        blocks.put("Palette", palette);
+        blocks.putByteArray(version == 2 ? "BlockData" : "Data", new byte[4]);
+        var entity = new CompoundTag();
+        entity.putString("Id", "minecraft:pig");
+        var pos = new ListTag();
+        pos.add(DoubleTag.valueOf(x));
+        pos.add(DoubleTag.valueOf(y));
+        pos.add(DoubleTag.valueOf(z));
+        entity.put("Pos", pos);
+        if (version == 3) entity.put("Data", new CompoundTag());
+        var entities = new ListTag();
+        entities.add(entity);
+        root.put("Entities", entities);
+        return root;
     }
 }

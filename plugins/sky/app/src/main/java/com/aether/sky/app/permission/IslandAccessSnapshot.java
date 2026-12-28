@@ -125,6 +125,16 @@ public final class IslandAccessSnapshot {
         return g == visitor || g == BANNED;
     }
 
+    /** Uses one live grant for both rank and rights, including the expiration check. */
+    public @Nullable TemplateRank authorizedRank(UUID actor, String key, boolean includeCoop) {
+        var subject = grant(actor);
+        if (subject == visitor || subject == BANNED || !includeCoop && !members.contains(actor)) return null;
+        var flag = state.flags().get(key);
+        var rights = subject.rights();
+        return flag != null && flag.domain() == FlagDomain.ISLAND && rights != null && rights.denied(0, flag, null) == null
+                ? subject.rank() : null;
+    }
+
     public boolean mayEnter(int index, UUID actor) {
         var g = grant(actor);
         return g != BANNED && (g != visitor || !locked(index));

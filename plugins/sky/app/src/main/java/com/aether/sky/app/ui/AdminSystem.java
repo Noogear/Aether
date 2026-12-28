@@ -51,7 +51,7 @@ final class AdminSystem {
     }
 
     private void database(CommandSender sender, String arg) {
-        if (!sky.storageReady()) throw new SkyProblem("errors.loading");
+        if (!sky.storageReady()) throw new SkyProblem("loading");
         switch (arg) {
             case "status" -> sender.sendMessage(Component.text(storage()));
             case "flush" -> admin.reply(sender, sky.storage().flushAsync(), v -> sky.message("admin-saved"));

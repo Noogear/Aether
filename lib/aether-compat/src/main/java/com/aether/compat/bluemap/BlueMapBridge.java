@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -33,7 +34,9 @@ import java.util.function.Consumer;
 @ThreadSafe
 final class BlueMapBridge implements WebMapService.Backend {
 
-    private record Generation(BlueMapAPI api) {}
+    private sealed interface State permits Status, Generation {}
+    private enum Status implements State { INACTIVE, CLOSED }
+    private record Generation(BlueMapAPI api) implements State {}
 
     private record Attached(String id, MarkerSet set, List<BlueMapMap> maps) {
         void detach() {
@@ -46,9 +49,8 @@ final class BlueMapBridge implements WebMapService.Backend {
     private final Consumer<BlueMapAPI> enableListener = this::handleEnable;
     private final Consumer<BlueMapAPI> disableListener = this::handleDisable;
     private final Map<UUID, Map<String, Attached>> layers = new HashMap<>();
-    private volatile @Nullable Generation requested;
+    private final AtomicReference<State> requested = new AtomicReference<>(Status.INACTIVE);
     private volatile @Nullable Generation ready;
-    private volatile boolean closed;
 
     BlueMapBridge(WebMapService service, Executor executor) {
         this.service = service;
@@ -59,11 +61,11 @@ final class BlueMapBridge implements WebMapService.Backend {
         var bridge = new BlueMapBridge(service, executor);
         var handle = service.installBackend(bridge, false);
         try {
-            if (!bridge.closed) {
+            if (bridge.requested.get() != Status.CLOSED) {
                 BlueMapAPI.onDisable(bridge.disableListener);
                 // onEnable immediately invokes the callback if a provider is already running.
                 BlueMapAPI.onEnable(bridge.enableListener);
-                if (bridge.closed) bridge.unregister();
+                if (bridge.requested.get() == Status.CLOSED) bridge.unregister();
             }
             return handle;
         } catch (RuntimeException | Error failure) {
@@ -73,7 +75,7 @@ final class BlueMapBridge implements WebMapService.Backend {
     }
 
     @Override public boolean isAvailable() {
-        return !closed && ready != null && ready == requested;
+        return ready == requested.get();
     }
 
     @Override
@@ -105,9 +107,7 @@ final class BlueMapBridge implements WebMapService.Backend {
     }
 
     @Override public void close() {
-        if (closed) return;
-        closed = true;
-        requested = null;
+        if (requested.getAndSet(Status.CLOSED) == Status.CLOSED) return;
         unregister();
         detach();
     }
@@ -118,28 +118,34 @@ final class BlueMapBridge implements WebMapService.Backend {
     }
 
     void handleEnable(BlueMapAPI api) {
-        if (closed) return;
         var next = new Generation(api);
-        requested = next;
-        executor.execute(() -> replay(next));
+        if (requested.getAndUpdate(state -> state == Status.CLOSED ? state : next) == Status.CLOSED) return;
+        try {
+            executor.execute(() -> replay(next));
+        } catch (RuntimeException | Error failure) {
+            if (requested.compareAndSet(next, Status.INACTIVE)) detachInactive();
+            throw failure;
+        }
     }
 
     void handleDisable(BlueMapAPI api) {
-        var current = requested;
-        if (current == null || current.api != api) return;
-        requested = null;
-        detach();
+        if (requested.get() instanceof Generation current && current.api == api
+                && requested.compareAndSet(current, Status.INACTIVE)) detachInactive();
+    }
+
+    private synchronized void detachInactive() {
+        if (requested.get() == Status.INACTIVE) detach();
     }
 
     // A mutation before this snapshot is already included. Later mutations serialize behind replay.
     private synchronized void replay(Generation next) {
-        if (closed || requested != next) return;
+        if (requested.get() != next) return;
         detach();
         for (var snap : service.snapshotAll()) {
-            if (closed || requested != next) return;
+            if (requested.get() != next) return;
             attach(next, snap.worldId(), snap.spec(), snap.markers());
         }
-        if (!closed && requested == next) ready = next;
+        if (requested.get() == next) ready = next;
     }
 
     private synchronized void detach() {
@@ -156,9 +162,10 @@ final class BlueMapBridge implements WebMapService.Backend {
         if (world == null || world.getMaps().isEmpty()) return null;
         var set = toMarkerSet(spec);
         for (MapMarkerSpec marker : markers.values()) {
-            if (closed || generation != requested) return null;
+            if (generation != requested.get()) return null;
             set.put(marker.id(), toBlueMapMarker(marker));
         }
+        if (requested.get() != generation) return null;
         var layer = new Attached(spec.id(), set, List.copyOf(world.getMaps()));
         removeMarkerSet(worldId, spec.id());
         layers.computeIfAbsent(worldId, ignored -> new HashMap<>()).put(spec.id(), layer);

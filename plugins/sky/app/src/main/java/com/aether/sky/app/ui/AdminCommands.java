@@ -27,7 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 final class AdminCommands {
-    static final Set<String> WORKS_BEFORE_READY = Set.of("reload", "backup", "restore", "reloadblueprints", "doctor", "dump", "help", "db", "info");
+    static final Set<String> WORKS_BEFORE_READY = Set.of("reload", "backup", "restore", "reloadblueprints", "doctor", "dump", "help", "db", "save", "info");
     final SkyUi ui;
     final SkyRuntime sky;
     private final PlayerVisibilityService visibility;
@@ -42,15 +42,14 @@ final class AdminCommands {
         new AdminIslands(this).install(cmd);
         new AdminAccess(this).install(cmd);
         new AdminSystem(this).install(cmd);
-        cmd.admin("blueprints", (sender, args) -> sky.blueprintEditor.command(requirePlayer(sender), args),
-                sender -> List.of("schem pos1", "schem pos2", "schem origin", "schem show", "schem clearcache",
-                        "schem list", "schem export", "schem import", "schem save", "schem paste", "schem delete", "schem rename"));
+        cmd.admin("blueprints", (sender, args) -> sky.blueprintEditor.command(sender, args),
+                sender -> sky.blueprintEditor.suggestions(sender));
         cmd.admin("reload", (sender, arg) -> reload(sender));
         cmd.admin("setspawn", (sender, arg) -> reply(sender, sky.spawn.set(requirePlayer(sender), sky.storage().tables()),
                 ignored -> sky.message("admin-spawn")));
         cmd.admin("wand", (sender, arg) -> sky.blueprintEditor.wand(requirePlayer(sender)));
         cmd.admin("saveblueprint", (sender, arg) -> sky.blueprintEditor.save(requirePlayer(sender), arg));
-        cmd.admin("import", (sender, arg) -> sky.blueprintEditor.importFile(requirePlayer(sender), arg));
+        cmd.admin("import", (sender, arg) -> sky.blueprintEditor.importFile(sender, arg));
         cmd.admin("reloadblueprints", this::reloadBlueprints);
         cmd.admin("backup", this::backup, sender -> List.of("list"));
         cmd.admin("restore", this::restore, sender -> !sky.storageReady() ? List.of() : sky.storage().archive().suggestions());
@@ -92,15 +91,7 @@ final class AdminCommands {
     }
 
     void target(CommandSender sender, String target, java.util.function.Consumer<Island> action) {
-        target(sender, resolveTarget(sender, target), action);
-    }
-
-    void target(CommandSender sender, CompletableFuture<Island> target, java.util.function.Consumer<Island> action) {
-        var thread = sky.plugin.scheduler().senderThread(sender);
-        target.thenAcceptAsync(island -> {
-            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
-            action.accept(island);
-        }, thread).exceptionally(ex -> sky.feedback.failure(sender, ex));
+        ui.commands.afterAdminLookup(sender, resolveTarget(sender, target), action);
     }
 
     void confirm(CommandSender sender, Island island, String action, java.util.function.Consumer<CommandSender> execute) {

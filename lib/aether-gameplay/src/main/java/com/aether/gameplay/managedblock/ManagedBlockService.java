@@ -7,16 +7,13 @@ import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.spatial.PackedPos;
 import com.aether.engine.runtime.AetherScheduler;
-import com.aether.engine.spatial.SpatialProbe;
 import com.aether.engine.world.chunk.AetherChunk;
 import com.aether.engine.world.chunk.AetherWorld;
 import com.aether.engine.world.chunk.AetherWorldManager;
 import com.aether.engine.world.chunk.ChunkKey;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
@@ -36,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
@@ -166,10 +164,21 @@ public final class ManagedBlockService implements AutoCloseable {
         private final long deadline;
         private final CompletableFuture<Void> end = new CompletableFuture<>();
 
-        private Placement(long nanos) { deadline = nanos == 0 ? 0 : System.nanoTime() + nanos; }
+        private final AtomicReference<@Nullable Runnable> rollback;
+
+        private Placement(long nanos, Runnable restore) {
+            deadline = nanos == 0 ? 0 : System.nanoTime() + nanos;
+            rollback = new AtomicReference<>(restore);
+        }
+
+        /** Restore this batch on its region. Replacements keep their own tokens and lifetime. */
+        public void release() {
+            Runnable restore = rollback.getAndSet(null);
+            if (restore != null) restore.run();
+        }
 
         public long deadlineNanos() { return deadline; }
-        public boolean active() { return !end.isDone() && (deadline == 0 || deadline - System.nanoTime() > 0); }
+        public boolean active() { return rollback.get() != null && !end.isDone() && (deadline == 0 || deadline - System.nanoTime() > 0); }
         public CompletionStage<Void> ended() { return end.minimalCompletionStage(); }
     }
 
@@ -178,17 +187,10 @@ public final class ManagedBlockService implements AutoCloseable {
     public @Nullable Placement placeTemporary(List<Block> blocks, BlockData temporaryData, Duration lifetime) {
         Objects.requireNonNull(temporaryData, "temporaryData");
         long nanos = lifetime.toNanos();
-        if (nanos < 0L || blocks.isEmpty()) throw new IllegalArgumentException("Invalid temporary placement");
-        var first = blocks.getFirst();
-        var world = first.getWorld();
-        int cx = first.getX() >> 4, cz = first.getZ() >> 4;
-        for (var block : blocks) {
-            if (block.getWorld() != world || block.getX() >> 4 != cx || block.getZ() >> 4 != cz) {
-                throw new IllegalArgumentException("Temporary placement crosses chunk boundary");
-            }
-        }
+        if (nanos < 0L) throw new IllegalArgumentException("Invalid temporary placement");
+        long key = TempBlockRules.validateBatchChunkKey(blocks);
+        var world = blocks.getFirst().getWorld();
         ensureListenerRegistered();
-        long key = PackedPos.packChunk(cx, cz);
         var entries = new ArrayList<ManagedBlockBucket.TempEntry>(blocks.size());
         try {
             for (var block : blocks) {
@@ -207,7 +209,7 @@ public final class ManagedBlockService implements AutoCloseable {
     }
 
     private void place(Block block, BlockData temporaryData, long chunkKey, List<ManagedBlockBucket.TempEntry> entries) {
-        if (isUnreplaceable(block)) return;
+        if (TempBlockRules.isUnreplaceable(block)) return;
         UUID worldId = block.getWorld().getUID();
         long packedPos = PackedPos.packBlock(block.getX(), block.getY(), block.getZ());
         if (journal.isPending(worldId, packedPos)) return;
@@ -219,7 +221,7 @@ public final class ManagedBlockService implements AutoCloseable {
             result = bucket.putTemp(packedPos, token, worldId, original);
         } while (result == null);
         entries.add(result.entry());
-        if (result.replaced() != null) cancelExpiry(result.replaced());
+        if (result.replaced() != null) result.replaced().cancelExpiry();
         else {
             tempCounter.incrementAndGet();
             totalTracked.incrementAndGet();
@@ -237,9 +239,7 @@ public final class ManagedBlockService implements AutoCloseable {
 
     /** Replays persisted journal entries from a prior crash, deferring unloaded worlds until load. */
     public int recoverFromDisk() {
-        return journal.recoverFromDisk(
-                this::scheduleBlockRestore, this::ensureListenerRegistered
-        );
+        return journal.recoverFromDisk(this::scheduleBlockRestore, this::ensureListenerRegistered);
     }
 
     int recoverWorld(World world) {
@@ -287,14 +287,15 @@ public final class ManagedBlockService implements AutoCloseable {
     }
 
     private Placement trackPlacement(World world, long key, List<ManagedBlockBucket.TempEntry> entries, long nanos) {
-        var placement = new Placement(nanos);
+        Runnable restore = () -> restoreBatch(world, key, entries);
+        var placement = new Placement(nanos, () -> dispatch.runAtBlock(world,
+                PackedPos.chunkX(key) << 4, PackedPos.chunkZ(key) << 4, restore));
         ResourceScope.Registration release;
         if (nanos == 0) {
             release = () -> {};
         } else {
             long delay = Math.ceilDiv(nanos, TimeUnit.MILLISECONDS.toNanos(1));
-            var handle = dispatch.expireAtChunk(world, PackedPos.chunkX(key), PackedPos.chunkZ(key), delay,
-                    () -> restoreBatch(world, key, entries));
+            var handle = dispatch.expireAtChunk(world, PackedPos.chunkX(key), PackedPos.chunkZ(key), delay, restore);
             var remaining = new AtomicInteger(entries.size());
             release = () -> {
                 if (remaining.decrementAndGet() == 0) handle.close();
@@ -307,7 +308,7 @@ public final class ManagedBlockService implements AutoCloseable {
                 release.close();
                 placement.end.complete(null);
             } : release);
-            if (bucket == null || bucket.currentTemp(entry.packedPos()) != entry) cancelExpiry(entry);
+            if (bucket == null || bucket.currentTemp(entry.packedPos()) != entry) entry.cancelExpiry();
         }
         return placement;
     }
@@ -336,7 +337,7 @@ public final class ManagedBlockService implements AutoCloseable {
         if (bucket.removeTemp(packedPos, entry.token()) == null) return false;
         tempCounter.decrementAndGet();
         totalTracked.decrementAndGet();
-        cancelExpiry(entry);
+        entry.cancelExpiry();
         retireIfBucketEmpty(chunk, bucket);
         journal.scheduleFlush();
         return true;
@@ -355,7 +356,7 @@ public final class ManagedBlockService implements AutoCloseable {
         managedCounter.addAndGet(drained.size() - count);
         tempCounter.addAndGet(-drained.size());
         totalTracked.addAndGet(-count);
-        for (var entry : drained) cancelExpiry(entry);
+        for (var entry : drained) entry.cancelExpiry();
     }
 
     private void restoreAllOnShutdown() {
@@ -422,23 +423,5 @@ public final class ManagedBlockService implements AutoCloseable {
                 return scheduler.runAsyncDelayed(millis, () -> scheduler.runAtChunk(w, cx, cz, restore));
             }
         };
-    }
-
-    private static boolean isUnreplaceable(Block block) {
-        Material type = block.getType();
-        if (type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR) return false;
-        if (Bukkit.getServer() != null && type.getHardness() < 0.0F) return true;
-        switch (type) {
-            case BEDROCK, BARRIER, END_PORTAL_FRAME, END_PORTAL, NETHER_PORTAL, END_GATEWAY -> { return true; }
-            default -> {}
-        }
-        return Bukkit.getServer() != null
-                ? SpatialProbe.hasBlockEntityIfLoaded(block.getWorld(), block.getX(), block.getY(), block.getZ())
-                : block.getState() instanceof TileState;
-    }
-
-    private static void cancelExpiry(ManagedBlockBucket.TempEntry entry) {
-        ResourceScope.Registration reg = entry.expiryTask().getAndSet(null);
-        if (reg != null) reg.close();
     }
 }

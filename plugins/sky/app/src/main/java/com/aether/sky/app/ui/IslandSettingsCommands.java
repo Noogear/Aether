@@ -150,6 +150,11 @@ final class IslandSettingsCommands {
 
     private void lock(Player p, boolean locked) {
         var ctx = PermissionCommands.context(sky, p, "settings");
-        editIsland(p, "settings", Kind.SETTINGS, d -> sky.flags.ensureWorld(d, ctx.worldKey()).setLocked(locked));
+        UUID actor = p.getUniqueId();
+        editIsland(p, "settings", Kind.SETTINGS, d -> {
+            if (!ctx.data().id().equals(d.id())) throw new SkyProblem("errors.stale");
+            PermissionCommands.checkPolicy(sky, d, actor, ctx.policy(), "settings");
+            sky.flags.setLocked(d, actor, ctx.worldKey(), locked);
+        });
     }
 }

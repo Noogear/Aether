@@ -35,7 +35,13 @@ final class ActionTargetClassifier {
         BUCKET, CONTAINER, DROP, PICKUP, ENTITY_PLACE, ENTITY_BREAK, LEASH, BREED, VEHICLE, FISH, PVP,
         BREAK, PLACE, INTERACT, MANAGE, TRADE, WATER_FLOW, LAVA_FLOW, PISTONS, FIRE, EXPLOSION, SPAWN, MOB_GRIEF, EXPLOSION_DAMAGE, VISITOR_SAFE, VISITOR_KEEP,
         LEAF_DECAY, ICE_SNOW_FORM, ICE_SNOW_MELT, HUNGER_LOSS, FALL_DAMAGE, RAID_TRIGGER, DAMAGE_HOSTILE,
-        SCULK_TRIGGER, PROJECTILE_THROW, EXP_BOTTLE, EXPERIENCE_PICKUP, ENDER_PEARL, CHORUS_FRUIT, ELYTRA_GLIDE, SIGN
+        SCULK_TRIGGER, PROJECTILE_THROW, EXP_BOTTLE, EXPERIENCE_PICKUP, ENDER_PEARL, CHORUS_FRUIT, ELYTRA_GLIDE, SIGN,
+        DAMAGE_PASSIVE, PORTAL, EGG, DRAGON_EGG, TRAMPLE, REDSTONE, FARMLAND, BUTTON, DOOR, ENDER_CHEST;
+
+        private static final Map<String, Key> FLAGS = java.util.Arrays.stream(values()).collect(
+                java.util.stream.Collectors.toUnmodifiableMap(key -> key.name().toLowerCase(Locale.ROOT), key -> key));
+
+        public static @Nullable Key forFlag(String flag) { return FLAGS.get(flag); }
     }
 
     record PrefixRule(String prefix, Match permission) {}

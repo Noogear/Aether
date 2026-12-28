@@ -110,6 +110,7 @@ final class PermissionCommands {
             validate(next, actor, ctx.data().version(), sky.flags);
             checkPolicy(sky, next, actor, ctx.policy(), "permissions");
             action.accept(next);
+            sky.flags.checkDelegation(ctx.data(), next, actor);
         });
         if (saved != null) write.thenRun(() -> sky.plugin.scheduler().runOnEntity(p, saved, null));
         cmd.done(p, write);
@@ -131,7 +132,7 @@ final class PermissionCommands {
         String world = world(ctx, parts, 1);
         var scope = PermissionScope.of(sky.flags, ctx.data(), world, parts[0]);
         new PermissionEditor(ui, this, p, ctx, scope)
-                .open(scope, ctx.data().name(), sky.labels.worldLabel(p, world));
+                .open(scope, ctx.data().view().displayName(), sky.labels.worldLabel(p, world));
     }
 
     private void copyWorld(Player p, String args) {
@@ -142,6 +143,7 @@ final class PermissionCommands {
             throw new SkyProblem("errors.world");
         }
         var source = ctx.data().requireTemplate(parts[0]);
+        checkTarget(ctx.data(), p.getUniqueId(), parts[0], null);
         ctx.data().requireTemplate(parts[2]);
         var before = PermissionScope.of(sky.flags, ctx.data(), parts[3], parts[2]);
         var after = before.withLocal(source.world(parts[1]), before.localFor(FlagDomain.ISLAND));
@@ -251,7 +253,6 @@ final class PermissionCommands {
         ui.menus.open(p, "template-edit", Map.of(
                 "template", key,
                 "template_label", sky.labels.templateName(p, ctx.data(), key),
-                "name", ctx.data().name(),
                 "world_label", ctx.worldLabel(),
                 "priority", String.valueOf(template.priority()),
                 "is_custom", String.valueOf(!PermissionTemplate.reserved(key))

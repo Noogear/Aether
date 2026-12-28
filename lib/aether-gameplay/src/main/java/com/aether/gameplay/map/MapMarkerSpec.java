@@ -42,6 +42,9 @@ public sealed interface MapMarkerSpec permits
     ) implements MapMarkerSpec {
         public PoiMarkerSpec {
             validateIdAndLabel(id, label);
+            requireFinite(x);
+            requireFinite(y);
+            requireFinite(z);
         }
     }
 
@@ -57,9 +60,11 @@ public sealed interface MapMarkerSpec permits
     ) implements MapMarkerSpec {
         public ShapeMarkerSpec {
             validateIdAndLabel(id, label);
+            requireFinite(y);
             Objects.requireNonNull(style, "style");
-            xs = validatePolygonAxis(xs, zs);
-            zs = zs.clone();
+            validatePolygon(xs, zs);
+            xs = copyAxis(xs);
+            zs = copyAxis(zs);
         }
 
         public static ShapeMarkerSpec rect(
@@ -116,9 +121,12 @@ public sealed interface MapMarkerSpec permits
     ) implements MapMarkerSpec {
         public ExtrudeMarkerSpec {
             validateIdAndLabel(id, label);
+            requireFinite(minY);
+            requireFinite(maxY);
             Objects.requireNonNull(style, "style");
-            xs = validatePolygonAxis(xs, zs);
-            zs = zs.clone();
+            validatePolygon(xs, zs);
+            xs = copyAxis(xs);
+            zs = copyAxis(zs);
             if (maxY < minY) throw new IllegalArgumentException("maxY (" + maxY + ") < minY (" + minY + ")");
         }
 
@@ -170,12 +178,21 @@ public sealed interface MapMarkerSpec permits
         if (id.isBlank()) throw new IllegalArgumentException("Marker id cannot be blank");
     }
 
-    private static double[] validatePolygonAxis(double[] xs, double[] zs) {
+    private static void validatePolygon(double[] xs, double[] zs) {
         Objects.requireNonNull(xs, "xs");
         Objects.requireNonNull(zs, "zs");
         if (xs.length < 3 || xs.length != zs.length) {
             throw new IllegalArgumentException("Polygon requires >= 3 matching (x,z) vertices");
         }
-        return xs.clone();
+    }
+
+    private static double[] copyAxis(double[] values) {
+        var copy = values.clone();
+        for (double value : copy) requireFinite(value);
+        return copy;
+    }
+
+    private static void requireFinite(double value) {
+        if (!Double.isFinite(value)) throw new IllegalArgumentException("Non-finite marker coordinate");
     }
 }

@@ -98,6 +98,7 @@ limits:
 
 worlds:
   default-world-difficulty: NORMAL
+  # Paper registry names, e.g. {keep_inventory: true, random_tick_speed: 3}
   default-world-game-rules: {}
   # Only permits adjacent, disjoint cells. Stored world spacing and non-overlap are always enforced.
   override-spacing-safety-check: false

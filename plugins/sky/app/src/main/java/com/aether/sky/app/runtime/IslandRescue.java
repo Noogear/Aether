@@ -44,7 +44,7 @@ final class IslandRescue {
         UUID target = falling ? policy.destination(current, ownId) : current == null ? ownId : current;
         Island island = target == null ? null : sky.island(target);
         if (island == null || !sky.repo.directory.active(island.id())) return sky.spawn.teleport(player);
-        return returnHome(player, island);
+        return returnHome(player, island, falling);
     }
 
     private CompletableFuture<Boolean> rebound(Player player, Location pos, @Nullable UUID previous) {
@@ -58,19 +58,20 @@ final class IslandRescue {
         }).thenCompose(ok -> {
             if (ok) return CompletableFuture.completedFuture(true);
             var island = previous == null ? null : sky.island(previous);
-            return island == null ? sky.spawn.teleport(player) : returnHome(player, island);
+            return island == null ? sky.spawn.teleport(player) : returnHome(player, island, false);
         });
     }
 
-    private CompletableFuture<Boolean> returnHome(Player player, Island island) {
-        return sky.spend(player.getUniqueId(), null, sky.payments.preview(sky.config.costs().rescueMinor()), "rescue", () ->
-                sky.repo.load(island.id()).thenCompose(data -> sky.travel.home(player, data, "", false))
-                        .thenApply(IslandRescue::requireReturned))
-                .exceptionallyCompose(error -> {
-                    var safety = sky.spawn.teleport(player);
-                    sky.feedback.failure(player, error);
-                    return safety;
-                });
+    private CompletableFuture<Boolean> returnHome(Player player, Island island, boolean falling) {
+        java.util.function.Supplier<CompletableFuture<Boolean>> home = () -> sky.repo.load(island.id())
+                .thenCompose(data -> sky.travel.home(player, data, "", false)).thenApply(IslandRescue::requireReturned);
+        var trip = falling ? sky.spend(player.getUniqueId(), null, sky.payments.preview(sky.config.costs().rescueMinor()),
+                "rescue", home) : home.get();
+        return trip.exceptionallyCompose(error -> {
+            var safety = sky.spawn.teleport(player);
+            sky.feedback.failure(player, error);
+            return safety;
+        });
     }
 
     private static boolean requireReturned(boolean ok) {

@@ -1,5 +1,6 @@
 package com.aether.sky.app.blueprint;
 
+import org.bukkit.command.CommandSender;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.engine.item.ItemCustomData;
 import com.aether.engine.runtime.AetherPlugin;
@@ -151,31 +152,39 @@ public final class BlueprintEditor {
         }
     }
 
-    public void command(Player player, String args) {
+    public List<String> suggestions(CommandSender sender) {
+        return SchematicCommand.suggestions(sender instanceof Player);
+    }
+
+    public void command(CommandSender sender, String args) {
         var request = SchematicCommand.parse(args);
+        switch (request.action()) {
+            case LIST -> sender.sendMessage(sky.message("schem-list", catalog.options().stream()
+                    .map(Blueprint::id).collect(Collectors.joining(", "))));
+            case IMPORT -> importFile(sender, request.name());
+            case EXPORT -> exportFile(sender, request.name());
+            case CLEARCACHE -> complete(sender, catalog.clearCache(), sky.message("done"));
+            case DELETE -> complete(sender, catalog.delete(request.name()), sky.message("done"));
+            case RENAME -> complete(sender, catalog.rename(request.name(), request.words()[3]), sky.message("done"));
+            default -> {
+                if (!(sender instanceof Player player)) throw new SkyProblem("player-only");
+                selection(player, request);
+            }
+        }
+    }
+
+    private void selection(Player player, SchematicCommand request) {
         switch (request.action()) {
             case POS1, POS2, ORIGIN -> mark(player, request.action(), player.getLocation());
             case SHOW -> {
                 if (request.flag(2, true)) show(player, selected(player));
                 else stop(player);
             }
-            case LIST -> player.sendMessage(sky.message("schem-list", catalog.options().stream()
-                    .map(Blueprint::id).collect(Collectors.joining(", "))));
-            case IMPORT -> importFile(player, request.name());
-            case EXPORT -> exportFile(player, request.name());
             case SAVE -> save(player, request.name(), request.flag(3, false));
-            default -> complete(player, edit(player, request), sky.message("done"));
-        }
-    }
-
-    private CompletableFuture<Void> edit(Player player, SchematicCommand request) {
-        return switch (request.action()) {
-            case CLEARCACHE -> catalog.clearCache();
-            case DELETE -> catalog.delete(request.name());
-            case RENAME -> catalog.rename(request.name(), request.words()[3]);
-            case PASTE -> placement.manual(request.name(), player.getLocation(), player.getName(), request.options());
+            case PASTE -> complete(player, placement.manual(request.name(), player.getLocation(),
+                    player.getName(), request.options()), sky.message("done"));
             default -> throw new SkyProblem("schem-usage");
-        };
+        }
     }
 
     private void mark(Player player, Action action, Location pos) {
@@ -222,24 +231,24 @@ public final class BlueprintEditor {
         complete(player, captured.thenCompose(t -> catalog.save(id, t)), sky.message("saved", id));
     }
 
-    public void importFile(Player player, String name) {
+    public void importFile(CommandSender sender, String name) {
         Path input = catalog.importPath(name);
         String id = name.substring(0, name.indexOf('.'));
         catalog.validateName(id);
         var imported = plugin.get(ChunkTemplateImporters.class).load(input).thenCompose(t -> catalog.save(id, t));
-        complete(player, imported, sky.message("imported", id));
+        complete(sender, imported, sky.message("imported", id));
     }
 
-    private void exportFile(Player player, String id) {
+    private void exportFile(CommandSender sender, String id) {
         catalog.require(id);
         var path = catalog.importPath(id + ".schem");
         var formats = plugin.get(ChunkTemplateImporters.class);
         var export = catalog.template(id, World.Environment.NORMAL).thenCompose(t -> formats.exportSponge(path, t));
-        complete(player, export, sky.message("schem-export", id));
+        complete(sender, export, sky.message("schem-export", id));
     }
 
-    private void complete(Player player, CompletableFuture<Void> operation, Component ok) {
-        var reply = plugin.scheduler().replyTo(player);
-        operation.handle((v, error) -> error == null ? ok : feedback.errorMessage(player, error)).thenAccept(reply);
+    private void complete(CommandSender sender, CompletableFuture<Void> operation, Component ok) {
+        var reply = plugin.scheduler().replyTo(sender);
+        operation.handle((v, error) -> error == null ? ok : feedback.errorMessage(sender, error)).thenAccept(reply);
     }
 }

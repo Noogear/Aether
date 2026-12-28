@@ -51,6 +51,12 @@ public final class ViewCatalog {
             args = Map.copyOf(Objects.requireNonNull(args, "args"));
             Objects.requireNonNull(catalog, "catalog");
         }
+
+        /** Adds render-only values without changing navigation arguments or the permission checker. */
+        public OpenRequest withParams(TextParams values) {
+            return new OpenRequest(viewer, shortId, qualifiedId, layoutId, args, catalog, permissionChecker, template,
+                    TextParams.layered(values, params));
+        }
     }
 
     /** Callback opening a container menu, Paper Dialog, or custom view for {@link OpenRequest}. */

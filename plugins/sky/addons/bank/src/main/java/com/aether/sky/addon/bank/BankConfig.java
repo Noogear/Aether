@@ -55,11 +55,14 @@ record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Lo
                     r.opt("daily-withdrawal", YamlCodec.mapOf(YamlCodec.longRange(0, Long.MAX_VALUE)), Map.of()),
                     r.opt("on-island-delete", YamlCodec.enumOf(Delete.class), Delete.REFUND_OWNER)));
 
+    private static final Map<String, Long> DEFAULT_BUDGETS = Map.of(
+            "owner", Long.MAX_VALUE, "manager", 200_000L, "member", 10_000L, "coop", 1_000L, "default", 0L);
+
     static final YamlCodec<BankConfig> CODEC = YamlCodec.record(
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("capacity", 10_000_000L),
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("vip-bonus", 0L),
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("notify-above", 100_000L),
-            YamlCodec.mapOf(YamlCodec.longRange(0L, Long.MAX_VALUE)).optional("daily", Map.of("default", 0L)),
+            YamlCodec.mapOf(YamlCodec.longRange(0L, Long.MAX_VALUE)).optional("daily", DEFAULT_BUDGETS),
             YamlCodec.intRange(0, 999_999).optional("machine-tax-ppm", 50_000),
             YamlCodec.intRange(0, 999_999).optional("tenant-rent-ppm", 100_000),
             INTEREST_CODEC.optional("interest", new Interest(1_000_000L, 500, 100, true, Long.MAX_VALUE, 24, 0)),
@@ -68,6 +71,10 @@ record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Lo
                     YamlCodec.longRange(0L, Long.MAX_VALUE).optional("per-size-chunk", 0L),
                     Upkeep::new).optional("upkeep", new Upkeep(100L, 0L)),
             POLICY.optional("treasury", Policy.DEFAULT), BankConfig::new);
+
+    long withdrawalLimit(SkyService.TemplateRank rank) {
+        return resolveDailyLimit(policy.withdrawals.isEmpty() ? daily : policy.withdrawals, rank);
+    }
 
     static long resolveDailyLimit(Map<String, Long> budgets, SkyService.TemplateRank rank) {
         Long exact = budgets.get(rank.template());

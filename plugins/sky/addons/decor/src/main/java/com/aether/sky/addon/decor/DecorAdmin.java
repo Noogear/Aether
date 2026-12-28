@@ -46,14 +46,10 @@ record DecorAdmin(DecorPlugin plugin, SkyService sky) {
             case "hologram" -> false;
             default -> throw new SkyProblem("addons.decor-usage");
         };
-        var executor = plugin.scheduler().senderThread(sender);
-        sky.resolvePlayerId(fields[2]).thenAcceptAsync(player -> {
-            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
+        sky.commands().afterAdminLookup(sender, sky.resolvePlayerId(fields[2]), player -> {
             var island = sky.member(player);
             if (island == null) throw new SkyProblem("errors.island");
             perform(sender, island, guide, fields);
-        }, executor).whenComplete((ok, ex) -> {
-            if (ex != null) sky.commands().done(sender, CompletableFuture.failedFuture(ex));
         });
     }
 
@@ -64,19 +60,21 @@ record DecorAdmin(DecorPlugin plugin, SkyService sky) {
             case "list" -> {
                 if (!arg.isEmpty()) throw new SkyProblem("addons.decor-usage");
                 var rows = plugin.snapshot(island, guide);
-                sender.sendMessage(sky.message("addons.decor-count", island.displayName(), rows.size()));
+                var reply = plugin.scheduler().replyTo(sender);
+                reply.accept(sky.message("addons.decor-count", island.displayName(), rows.size()));
                 for (var element : rows) {
                     var spot = element.spot();
                     String location = spot.world() + " " + (int) Math.floor(spot.x()) + " " + (int) Math.floor(spot.y())
                             + " " + (int) Math.floor(spot.z());
-                    sender.sendMessage(sky.message("addons.decor-row", element.id(),
+                    reply.accept(sky.message("addons.decor-row", element.id(),
                             element.action().name(), plugin.display(element), location));
                 }
             }
             case "create" -> {
                 if (!(sender instanceof Player viewer)) throw new SkyProblem("player-only");
-                var created = create(viewer, island, guide, arg);
-                write(sender, island, "create", created.id().toString(), () -> plugin.commit(island, null, created));
+                var capture = plugin.scheduler().supplyOnEntity(viewer, () -> create(viewer, island, guide, arg));
+                sky.commands().afterAdminLookup(sender, capture, created ->
+                        write(sender, island, "create", created.id().toString(), () -> plugin.commit(island, null, created)));
             }
             case "remove" -> {
                 var old = plugin.required(island, arg);

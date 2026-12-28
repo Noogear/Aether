@@ -4,11 +4,13 @@ capacity: 10000000
 vip-bonus: 5000000
 notify-above: 100000
 # Daily routing budget per template name.
+# Co-op access starts disabled. The owner can enable it in the treasury. Each operation still needs its island permission.
 # Unlisted custom templates inherit by priority: >=500 -> manager, 100..499 -> member, otherwise default.
 daily:
   owner: 9223372036854775807
   manager: 200000
   member: 10000
+  coop: 1000
   default: 0
 machine-tax-ppm: 50000
 tenant-rent-ppm: 100000
@@ -18,6 +20,7 @@ treasury:
     owner: 9223372036854775807
     manager: 200000
     member: 10000
+    coop: 1000
     default: 0
   on-island-delete: REFUND_OWNER
 interest:

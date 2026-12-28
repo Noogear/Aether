@@ -57,6 +57,7 @@ final class PlayerSpatialRecord {
     // The monitor orders observation and commit. Only the resulting height crosses into lock-free pose reads.
     private volatile double eyeHeight = Double.NaN;
     private int pendingResets;
+    private volatile boolean earlyReset;
     private int eyeReaders;
     private boolean removed;
     private @Nullable EntityDimensions dimensions;
@@ -96,8 +97,9 @@ final class PlayerSpatialRecord {
     synchronized void onWorldRemove(Player owner, UUID previousWorld) {
         if (player != owner || disconnected || removed) return;
         removed = true;
-        // Dimension changes can send the reset before removal. Respawns send it afterwards.
-        if (pendingResets > 0 || previousWorld.equals(worldId)) pendingResets++;
+        // A same-world respawn can also reset the client before the region removes the player.
+        if (pendingResets > 0 || !earlyReset && previousWorld.equals(worldId)) pendingResets++;
+        earlyReset = false;
         clearEyeHeight();
     }
 
@@ -172,6 +174,8 @@ final class PlayerSpatialRecord {
         poseVersion.setOpaque(base + 1L);
         VarHandle.storeStoreFence();
         double previousY = y;
+        // Only new coordinates finish a profile refresh. Input packets may interleave with world removal.
+        if (Double.isNaN(previousY)) earlyReset = false;
         UUID previousWorld = worldId;
         if (previousWorld != nextWorldId) {
             if (!previousWorld.equals(nextWorldId)) previousY = Double.NaN;
@@ -211,9 +215,11 @@ final class PlayerSpatialRecord {
             if (pendingResets > 0) {
                 pendingResets--;
                 if (pendingResets == 0) publishEyeHeight();
+            } else if (!removed) {
+                earlyReset = true;
             }
+            poseVersion.setRelease(base + 2L);
         }
-        poseVersion.setRelease(base + 2L);
         this.sentChunks.clear();
     }
 
@@ -269,21 +275,11 @@ final class PlayerSpatialRecord {
         return expectedWorld.equals(this.worldId) && sentChunks.containsKey(chunkKey);
     }
 
-    void seedFromOnlinePlayer(Player online) {
-        boolean alreadyLive = poseVersion.getAcquire() != 0L;
-        if (online instanceof CraftPlayer craft) {
-            ServerPlayer sp = craft.getHandle();
-            if (!alreadyLive) {
-                updatePose(sp.level().uuid, sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot(), sp.onGround());
-            }
-            seedFromMoonrise(sp);
-            return;
-        }
-        var loc = online.getLocation();
-        if (!alreadyLive) {
-            updatePose(online.getWorld().getUID(), loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch(), true);
-        }
-        sentChunks.put(PackedPos.packChunk(loc.getBlockX() >> 4, loc.getBlockZ() >> 4), Boolean.TRUE);
+    /** Called on the same channel event loop as movement, input and respawn. */
+    boolean seedPose(UUID world, double x, double y, double z, float yaw, float pitch, boolean ground) {
+        if (disconnected || poseVersion.getPlain() != 0L || !worldId.equals(world)) return false;
+        updatePose(world, x, y, z, yaw, pitch, ground);
+        return true;
     }
 
     void seedFromMoonrise(ServerPlayer sp) {

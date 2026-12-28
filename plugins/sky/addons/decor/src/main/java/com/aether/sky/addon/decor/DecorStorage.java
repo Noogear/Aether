@@ -23,18 +23,12 @@ final class DecorStorage {
     DecorStorage(DatabasePool pool, String table, String islands) {
         this.pool = pool;
         this.table = table;
-        var initial = new SchemaMigration(1, "Island scene elements", List.of(
+        pool.migrate("sky_decor", List.of(new SchemaMigration(1, "Island scene elements", List.of(
                 "CREATE TABLE " + table + "(id VARCHAR(36) PRIMARY KEY,island_id VARCHAR(36) NOT NULL," + IslandSpotColumns.DDL
-                        + ",action_type VARCHAR(16) NOT NULL,label VARCHAR(192) NOT NULL,skin VARCHAR(16) NOT NULL,"
+                        + ",action_type VARCHAR(16) NOT NULL,label VARCHAR(256) NOT NULL,skin VARCHAR(16) NOT NULL,"
                         + "target VARCHAR(64) NOT NULL DEFAULT '',"
                         + "FOREIGN KEY(island_id) REFERENCES " + islands + "(id) ON DELETE CASCADE)",
-                "CREATE INDEX idx_sky_decor_island ON " + table + "(island_id)"));
-        List<String> widen = switch (pool.dialect()) {
-            case SQLITE -> List.of(); // SQLite ignores VARCHAR length.
-            case MARIADB -> List.of("ALTER TABLE " + table + " MODIFY COLUMN label VARCHAR(256) NOT NULL");
-            case POSTGRESQL -> List.of("ALTER TABLE " + table + " ALTER COLUMN label TYPE VARCHAR(256)");
-        };
-        pool.migrate("sky_decor", List.of(initial, new SchemaMigration(2, "Allow full editor labels", widen)));
+                "CREATE INDEX idx_sky_decor_island ON " + table + "(island_id)"))));
     }
 
     void load(SqlSession s, Consumer<Element> sink) {

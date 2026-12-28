@@ -116,39 +116,15 @@ public final class ChunkTemplateImporters {
         int version = root.getIntOr("Version", -1);
         if (version != 2 && version != 3) throw new IOException("Unsupported Sponge version " + version);
         int x = dimension(root, "Width"), y = dimension(root, "Height"), z = dimension(root, "Length");
-        int[] origin = resolveSpongeOrigin(root, x, y, z);
-        var builder = builder(x, y, z, origin[0], origin[1], origin[2]);
+        var coordinates = SpongeCoordinates.read(root, version);
+        var origin = coordinates.origin();
+        var builder = builder(x, y, z, origin.x(), origin.y(), origin.z());
         CompoundTag blocks = version == 3 ? root.getCompound("Blocks").orElseThrow(IOException::new) : root;
         String[] states = palette(blocks.getCompound("Palette").orElseThrow(IOException::new));
         byte[] data = blocks.getByteArray(version == 3 ? "Data" : "BlockData").orElseThrow(IOException::new);
         decode(data, states, x * y * z, (state, i) -> builder.set(i % x, i / (x * z), (i / x) % z, state));
         for (Tag tag : blocks.getListOrEmpty("BlockEntities")) addSpongeEntity(builder, compound(tag));
-        return SpongeTemplate.content(builder.build(), root, version);
-    }
-
-    private static int[] resolveSpongeOrigin(CompoundTag root, int x, int y, int z) throws IOException {
-        if (root.contains("Offset")) {
-            int[] offset = root.getIntArray("Offset").orElseThrow(IOException::new).clone();
-            if (offset.length != 3) throw new IOException("Invalid Sponge Offset");
-            for (int i = 0; i < 3; i++) {
-                if (Math.abs((long) offset[i]) > 30_000_000) throw new IOException("Offset outside world bounds");
-                offset[i] = -offset[i];
-            }
-            return offset;
-        }
-        return metadataOrigin(root.getCompoundOrEmpty("Metadata"), x, y, z);
-    }
-
-    private static int[] metadataOrigin(CompoundTag m, int x, int y, int z) {
-        if (m.contains("WEOffsetX") && m.contains("WEOffsetY") && m.contains("WEOffsetZ")) {
-            int ox = -m.getIntOr("WEOffsetX", 0);
-            int oy = -m.getIntOr("WEOffsetY", 0);
-            int oz = -m.getIntOr("WEOffsetZ", 0);
-            if (ox >= 0 && ox < x && oy >= 0 && oy < y && oz >= 0 && oz < z) {
-                return new int[]{ox, oy, oz};
-            }
-        }
-        return new int[]{x / 2, 0, z / 2};
+        return SpongeTemplate.content(builder.build(), root, version, coordinates);
     }
 
     static String[] palette(CompoundTag palette) throws IOException {

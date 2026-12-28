@@ -1,5 +1,6 @@
 package com.aether.sky.addon.bank;
 
+import com.aether.core.config.YamlLoader;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.exec.BackgroundIoExecutor;
@@ -11,11 +12,13 @@ import com.aether.gameplay.economy.EconomyLedgerService;
 import com.aether.gameplay.economy.EconomyReportService.IslandBalance;
 import com.aether.gameplay.economy.LedgerRoutingPolicy.Decision;
 import com.aether.gameplay.economy.LedgerRoutingPolicy;
+import com.aether.gameplay.economy.LedgerTransfer;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.gameplay.economy.TransferResult;
 import com.aether.gameplay.economy.TxChannel;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandModifierService;
+import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService.TemplateRank;
 import com.aether.sky.api.SkyService;
 import net.kyori.adventure.text.Component;
@@ -29,7 +32,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -199,10 +204,10 @@ final class TreasurySpendableAndCacheTest {
             case "island" -> island;
             case "member" -> args[0].equals(outsider) ? null : island;
             case "allowed" -> allowed.get();
-            case "authorizedMemberRank" -> {
+            case "authorizedRank" -> {
                 assertEquals("sky_bank:spend", args[2]);
                 var rank = args[1].equals(owner) ? new TemplateRank("owner", 1000) : actorRank.get();
-                yield !args[1].equals(outsider) && allowed.get() ? rank : null;
+                yield (!args[1].equals(outsider) || Boolean.TRUE.equals(args[3])) && allowed.get() ? rank : null;
             }
             case "modifiers" -> modifiers;
             default -> throw new AssertionError(method);
@@ -218,6 +223,14 @@ final class TreasurySpendableAndCacheTest {
             assertEquals(0L, bank.spendableAsync(island.id(), actor).join());
             bank.ready = true;
             // Non-member -> 0
+            assertEquals(0L, bank.spendableAsync(island.id(), outsider).join());
+            // The same collaborator's custom high-priority template only applies when the owner opts in.
+            books.coop(island.id(), true).join();
+            assertEquals(200L, bank.spendableAsync(island.id(), outsider).join());
+            allowed.set(false);
+            assertEquals(0L, bank.spendableAsync(island.id(), outsider).join());
+            books.coop(island.id(), false).join();
+            allowed.set(true);
             assertEquals(0L, bank.spendableAsync(island.id(), outsider).join());
             // Missing permission -> 0
             allowed.set(false);
@@ -301,5 +314,79 @@ final class TreasurySpendableAndCacheTest {
         assertTrue(BankStatement.parse(new String[]{"history", "MACHINE"}).query(actor).channels().contains(TxChannel.MINION));
         assertThrows(IllegalStateException.class, () -> BankStatement.parse(new String[]{"history", "abc"}));
         assertThrows(IllegalStateException.class, () -> BankStatement.parse(new String[]{"history", "expense", "0"}));
+    }
+
+    @Test void coopHasSeparatePositiveBudgetsAndOnlyTheViewedIslandOwnerCanSwitchAccess() {
+        var cfg = BankConfig.CODEC.decodeOrThrow(YamlLoader.loadStream(getClass().getResourceAsStream("/config.yml")));
+        var rank = new TemplateRank("coop", 10);
+        assertEquals(1_000L, BankConfig.resolveDailyLimit(cfg.daily(), rank));
+        assertEquals(1_000L, BankConfig.resolveDailyLimit(cfg.policy().withdrawals(), rank));
+        assertEquals(0L, BankConfig.resolveDailyLimit(cfg.daily(), TemplateRank.VISITOR));
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "demo",
+                new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
+        assertTrue(BankViews.controls(island, UUID.randomUUID(), true).values().stream().noneMatch(Boolean::parseBoolean));
+        var disabled = BankViews.controls(island, island.owner(), false);
+        assertEquals("true", disabled.get("bank_owner"));
+        assertEquals("true", disabled.get("bank_enable_coop"));
+        assertEquals("false", disabled.get("bank_disable_coop"));
+        assertEquals("true", BankViews.controls(island, island.owner(), true).get("bank_disable_coop"));
+    }
+
+    @Test void expiringCoopCannotWithdrawAndRepeatedReceiptsConsumeBudgetOnlyOnce(@TempDir Path dir) {
+        var coin = CurrencyId.COINS;
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "demo",
+                new Island.Area(0, 0, 32, 3, 31, 80), "classic", 1);
+        var actor = UUID.randomUUID();
+        var checks = new AtomicInteger();
+        var sky = proxy(SkyService.class, (p, method, args) -> switch (method.getName()) {
+            case "currency" -> coin;
+            case "authorizedRank" -> {
+                assertEquals(island.id(), args[0]);
+                assertEquals(actor, args[1]);
+                assertEquals("sky_bank:withdraw", args[2]);
+                if (!Boolean.TRUE.equals(args[3])) yield null;
+                yield checks.incrementAndGet() == 2 ? null : new TemplateRank("coop", 10);
+            }
+            default -> throw new AssertionError(method);
+        });
+        var paid = new AtomicInteger();
+        var ledger = withdrawalLedger(coin, paid);
+        var cfg = BankConfig.CODEC.decodeOrThrow(YamlLoader.loadStream(getClass().getResourceAsStream("/config.yml")));
+        try (var io = new BackgroundIoExecutor("coop-budget", 2);
+             var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("coop.db"), "bank"), io);
+             var books = new BankBooks(handle(pool), cfg::daily, io)) {
+            var bank = new Treasury(io, sky, ledger, u -> CompletableFuture.completedFuture(false), books, () -> cfg);
+            bank.ready = true;
+            assertThrows(CompletionException.class, () -> bank.transfer(island, actor, 1_000L, false).join());
+            books.coop(island.id(), true).join();
+            var expired = assertThrows(CompletionException.class, () -> bank.transfer(island, actor, 1_000L, false).join());
+            assertEquals("errors.access", assertInstanceOf(SkyProblem.class, expired.getCause()).key());
+            books.flush().join();
+            assertEquals(0, paid.get());
+            var receipt = bank.transfer(island, actor, 1_000L, false).join();
+            bank.confirm(receipt).join();
+            bank.confirm(receipt).join();
+            assertEquals(1_000L, books.snapshot(island.id(), actor).spent());
+            var over = assertThrows(CompletionException.class, () -> bank.transfer(island, actor, 1L, false).join());
+            assertEquals("addons.budget", assertInstanceOf(SkyProblem.class, over.getCause()).key());
+            assertEquals(1, paid.get());
+        }
+    }
+
+    private static EconomyLedgerService withdrawalLedger(CurrencyId coin, AtomicInteger paid) {
+        var currencies = new CurrencyRegistry(List.of(new CurrencySpec(coin, Component.text("coins"), "$", 0,
+                new CurrencySpec.Rules(0, Long.MAX_VALUE, true, true, 0, true))));
+        return proxy(EconomyLedgerService.class, (p, method, args) -> switch (method.getName()) {
+            case "currencies" -> currencies;
+            case "executeAtomic" -> {
+                var entry = (LedgerTransfer) args[0];
+                var deltas = new java.util.HashMap<TransferResult.BalanceKey, Long>();
+                for (var leg : entry.legs()) deltas.put(new TransferResult.BalanceKey(leg.account(), leg.currency()), leg.deltaMinor());
+                paid.incrementAndGet();
+                yield new TransferResult.Committed(entry.txId(), Map.of(), false, deltas);
+            }
+            case "confirm" -> CompletableFuture.completedFuture(null);
+            default -> throw new AssertionError(method);
+        });
     }
 }

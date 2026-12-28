@@ -16,11 +16,9 @@ import net.minecraft.core.Holder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
 import org.bukkit.block.structure.StructureRotation;
-import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBiome;
 import org.bukkit.event.EventHandler;
@@ -39,7 +37,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-import java.util.function.IntFunction;
 
 /**
  * Folia-native, non-blocking, wave-throttled asynchronous world edit, template paste, and island reset engine.
@@ -97,7 +94,7 @@ public final class WorldEditEngine implements AutoCloseable {
     /** Optional entity removal and replacement biome for cleared chunks. */
     public record ClearOptions(boolean clearEntities, @Nullable Biome resetBiome) {}
 
-    /** Biome writes roll back on missing chunks when generation is disabled. */
+    /** Without generation, a region plan excludes missing chunks before committing to an exact selection. */
     public record BiomeFillOptions(boolean generateMissing, boolean notifyViewers, int chunksPerWave) {
         public static final BiomeFillOptions DEFAULT = new BiomeFillOptions(true, true, 8);
 
@@ -253,14 +250,21 @@ public final class WorldEditEngine implements AutoCloseable {
         return runLeasedPipeline(world, level, jobs, clearedTotal, options, false, startNanos, null);
     }
 
-    public CompletableFuture<EditResult> fillBiomes(World world, RegionBox box, Biome biome, BiomeFillOptions options) {
-        if (box.maxY() < world.getMinHeight() || box.minY() >= world.getMaxHeight()) {
-            throw new IllegalArgumentException("Biome selection outside world");
-        }
-        long[] keys = rectangle(box.minX() >> 4, box.minZ() >> 4, box.maxX() >> 4, box.maxZ() >> 4);
-        return fill(world, keys, true, box, biome, options);
+    /** Previews the exact set of columns eligible for this fill, without changing their contents. */
+    public CompletableFuture<BiomeFillPlan> planBiomeFill(World world, RegionBox box, BiomeFillOptions options) {
+        return BiomeFillPlan.prepare(world, box, options, scheduler::runAsync);
     }
 
+    public CompletableFuture<EditResult> fillBiomes(World world, RegionBox box, Biome biome, BiomeFillOptions options) {
+        return planBiomeFill(world, box, options).thenCompose(plan -> fillBiomes(world, plan, biome));
+    }
+
+    /** Commits the quoted selection only. Any missing planned column rolls back the whole edit. */
+    public CompletableFuture<EditResult> fillBiomes(World world, BiomeFillPlan plan, Biome biome) {
+        return fill(world, plan.checkedKeys(world), true, plan.box(), biome, plan.options());
+    }
+
+    /** Explicit chunk keys, unlike a selection box, already designate the required columns. */
     public CompletableFuture<EditResult> fillBiomes(World world, long[] keys, Biome biome, BiomeFillOptions options) {
         return fill(world, keys, false, null, biome, options);
     }
@@ -312,8 +316,8 @@ public final class WorldEditEngine implements AutoCloseable {
         if (width > 1_048_576 / depth) throw new IllegalArgumentException("Edit exceeds 1048576 chunks");
         long[] keys = new long[(int) (width * depth)];
         int idx = 0;
-        for (int cz = minZ; cz <= maxZ; cz++) {
-            for (int cx = minX; cx <= maxX; cx++) keys[idx++] = PackedPos.packChunk(cx, cz);
+        for (int dz = 0; dz < depth; dz++) {
+            for (int dx = 0; dx < width; dx++) keys[idx++] = PackedPos.packChunk(minX + dx, minZ + dz);
         }
         return keys;
     }
@@ -349,18 +353,22 @@ public final class WorldEditEngine implements AutoCloseable {
         ConcurrentLinkedQueue<ChunkPos> touched = new ConcurrentLinkedQueue<>();
         AsyncChunkLease.Reservation lease = leases.reserve(world.getUID(), keys);
         CompletableFuture<EditResult> pipeline = lease.ready()
-                .thenCompose(ignored -> executeWaves(world, level, jobs, 0, options.chunksPerWave(), generateMissing, touched))
+                .thenCompose(ignored -> executeWaves(world, level, jobs, options.chunksPerWave(), generateMissing, touched))
                 .thenCompose(ignored -> {
                     if (undo != null) requireCompleteFill(jobs.size(), touched.size());
                     return finishPipeline(world, level, new ArrayList<>(touched), blocksTotal, options, startNanos);
                 });
         if (undo != null) {
-            pipeline = pipeline.exceptionallyCompose(error ->
-                    executeWaves(world, level, new ArrayList<>(undo), 0, options.chunksPerWave(), true, new ConcurrentLinkedQueue<>())
-                            .handle((ignored, failure) -> {
-                                if (failure != null) error.addSuppressed(failure);
-                                throw new java.util.concurrent.CompletionException(error);
-                            }));
+            pipeline = pipeline.exceptionallyCompose(error -> {
+                var previous = new ArrayList<>(undo);
+                var restored = new ConcurrentLinkedQueue<ChunkPos>();
+                return executeWaves(world, level, previous, options.chunksPerWave(), generateMissing, restored)
+                        .thenRun(() -> requireCompleteFill(previous.size(), restored.size()))
+                        .handle((ignored, failure) -> {
+                            if (failure != null) error.addSuppressed(failure);
+                            throw new java.util.concurrent.CompletionException(error);
+                        });
+            });
         }
         pipeline.whenComplete((ignoredRes, ignoredErr) -> lease.release().run());
         return pipeline.copy();
@@ -371,30 +379,11 @@ public final class WorldEditEngine implements AutoCloseable {
     }
 
     private CompletableFuture<Void> executeWaves(
-            World world, ServerLevel level, List<ChunkWork> jobs, int offset, int waveSize,
+            World world, ServerLevel level, List<ChunkWork> jobs, int waveSize,
             boolean generateMissing, ConcurrentLinkedQueue<ChunkPos> touched
     ) {
-        if (offset >= jobs.size()) return CompletableFuture.completedFuture(null);
-        int end = offset + Math.min(waveSize, jobs.size() - offset);
-        var wave = submitWave(offset, end, i -> scheduleChunkMutation(world, level, jobs.get(i), generateMissing, touched));
-        if (end == jobs.size()) return wave;
-        // An already-loaded region can complete the entire wave inline. Yield before submitting the next one.
-        return wave.thenComposeAsync(ignored -> executeWaves(world, level, jobs, end, waveSize, generateMissing, touched),
-                scheduler::runAsync);
-    }
-
-    static CompletableFuture<Void> submitWave(int offset, int end, IntFunction<CompletableFuture<Void>> submit) {
-        var accepted = new CompletableFuture<?>[end - offset];
-        for (int i = offset; i < end; i++) {
-            try {
-                accepted[i - offset] = submit.apply(i);
-            } catch (RuntimeException | Error failure) {
-                // Already accepted mutations own the lease until the entire submitted prefix settles.
-                accepted[i - offset] = CompletableFuture.failedFuture(failure);
-                return CompletableFuture.allOf(java.util.Arrays.copyOf(accepted, i - offset + 1));
-            }
-        }
-        return CompletableFuture.allOf(accepted);
+        return ChunkWaves.run(jobs.size(), waveSize, scheduler::runAsync,
+                i -> scheduleChunkMutation(world, level, jobs.get(i), generateMissing, touched));
     }
 
     private CompletableFuture<Void> scheduleChunkMutation(
@@ -410,11 +399,10 @@ public final class WorldEditEngine implements AutoCloseable {
         }
         return world.getChunkAtAsync(job.chunkX(), job.chunkZ(), generateMissing).thenCompose(chunk -> {
             if (chunk == null && !generateMissing) return CompletableFuture.completedFuture(null);
-            if (!(chunk instanceof CraftChunk craft)) throw new IllegalStateException("Missing edit chunk");
+            if (chunk == null) throw new IllegalStateException("Missing edit chunk");
             return scheduler.supplyAtChunk(world, job.chunkX(), job.chunkZ(), () -> {
-                if (!(craft.getHandle(ChunkStatus.FULL) instanceof LevelChunk nms)) {
-                    throw new IllegalStateException("Incomplete edit chunk");
-                }
+                LevelChunk nms = ((ChunkSystemLevel) level).moonrise$getFullChunkIfLoaded(job.chunkX(), job.chunkZ());
+                if (nms == null) throw new IllegalStateException("Edit chunk unloaded before mutation");
                 job.mutation().accept(nms);
                 touched.add(nms.getPos());
                 return (Void) null;

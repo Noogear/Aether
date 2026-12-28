@@ -148,7 +148,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
                     if (!previous.grid().equals(next.grid()) || !previous.dimensions().equals(next.dimensions())) {
                         throw new IllegalArgumentException("Island grid and dimension changes require restart");
                     }
-                }).afterCommit(next -> welcomes.refresh()));
+                }).afterCommit(next -> welcomes.reload(next.welcome())));
         loads = new KeyedCoalescer.Loads<>(io(BackgroundIoExecutor.IoDomain.DISK));
         ctx.scope().own(sky.bind(this));
         resets = new ResetStats(get(SessionRegistry.class), sky, ctx.scope());
@@ -157,7 +157,7 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
                 .build(), true));
         ctx.scope().own(sky.commands().admin("resets", this::resetsCommand,
                 get(PlayerVisibilityService.class)::visibleNames));
-        welcomes = new WelcomeDisplays(this, sky, () -> configHandle.get().welcome());
+        welcomes = new WelcomeDisplays(this, sky, configHandle.get().welcome());
         welcomes.install(ctx.scope());
         registerListener(new Mechanics());
     }

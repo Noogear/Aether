@@ -103,50 +103,21 @@ public final class SafeTeleportService {
 
     private record SearchHit(Location location, @Nullable Placement platform) {}
 
-    static final class Warmup {
-        private static final Component[] FRAMES = IntStream.rangeClosed(1, 600)
-                .mapToObj(Warmup::seconds).toArray(Component[]::new);
-
-        static Component frame(int ticks) {
-            int tenths = Math.ceilDiv(ticks, 2);
-            return tenths <= FRAMES.length ? FRAMES[tenths - 1] : seconds(tenths);
-        }
-
-        private static Component seconds(int tenths) {
-            return Component.text((tenths / 10) + "." + (tenths % 10) + "s", NamedTextColor.GOLD);
-        }
-
-        final Location origin;
-        final Options options;
-        final CompletableFuture<Result> ready = new CompletableFuture<>();
-        volatile @Nullable Registration ticker;
-        int left;
-
-        Warmup(Location origin, Options options) {
-            this.origin = origin;
-            this.options = options;
-            left = options.warmupTicks() - firstDelay(options.warmupTicks());
-        }
-
-        boolean moved(Location now) {
-            if (origin.getWorld() != now.getWorld()) return true;
-            if (!options.cancelOnMove()) return false;
-            double dx = now.getX() - origin.getX(), dz = now.getZ() - origin.getZ();
-            return Math.abs(now.getY() - origin.getY()) > 0.2 || (dx * dx + dz * dz) > 0.04;
-        }
-
-        static int firstDelay(int ticks) { return (ticks - 1) % 5 + 1; }
-    }
-
     static final class TeleportState {
         // The owning entity thread starts searches. A late region result cannot replace a newer request.
         private volatile long generation;
+        private volatile boolean detached;
+
+        void detach() {
+            detached = true;
+            cancel(this, FAILED_OFFLINE);
+        }
 
         Search begin(LocationPredicate allowed, BooleanSupplier eligible) {
             return new Search(this, ++generation, allowed, eligible);
         }
 
-        final AtomicReference<@Nullable Warmup> warmup = new AtomicReference<>();
+        final AtomicReference<@Nullable TeleportWarmup> warmup = new AtomicReference<>();
         final AtomicReference<@Nullable Long> landingUntilNanos = new AtomicReference<>();
 
         Long protectFall(Player player) {
@@ -171,8 +142,10 @@ public final class SafeTeleportService {
 
     record Search(TeleportState state, long generation, LocationPredicate allowed,
                   BooleanSupplier eligible) implements LocationPredicate {
+        boolean current() { return !state.detached && generation == state.generation; }
+
         @Override public boolean test(int x, double y, int z) {
-            return generation == state.generation && allowed.test(x, y, z);
+            return current() && allowed.test(x, y, z);
         }
 
         boolean canCommit(Location pos) {
@@ -194,7 +167,7 @@ public final class SafeTeleportService {
         this.hud = Objects.requireNonNull(hud, "hud");
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.stateKey = sessions.keys().register("aether:teleport_state", ignored -> new TeleportState(),
-                state -> cancel(state, FAILED_OFFLINE), false);
+                TeleportState::detach, false);
     }
 
     public Registration registerEvents(Plugin owner) {
@@ -213,7 +186,7 @@ public final class SafeTeleportService {
                         return;
                     }
                 }
-                Warmup wait = state.warmup.get();
+                TeleportWarmup wait = state.warmup.get();
                 if (wait != null && wait.options.cancelOnDamage()) finish(state, wait, FAILED_DAMAGED);
             }
         };
@@ -254,28 +227,40 @@ public final class SafeTeleportService {
         }).thenCompose(result -> result);
     }
 
+    /** Only searches existing terrain. Temporary blocks are owned by an actual teleport. */
     public CompletableFuture<@Nullable Location> find(Location target, Options options, LocationPredicate allowed) {
         Location anchor = target.clone();
         anchor.checkFinite();
-        return findHit(anchor, options, allowed).thenApply(hit -> hit == null ? null : hit.location());
+        return findLocation(anchor, options, allowed);
     }
 
     private CompletableFuture<Result> commitTeleport(
             AetherSession session, Player player, @Nullable SearchHit hit, Options options, Search search
     ) {
         if (hit == null) return CompletableFuture.completedFuture(FAILED_NO_SPOT);
-        return scheduler.<CompletableFuture<Result>>supplyOnEntity(player, () -> {
-            var state = search.state();
-            if (session.onlinePlayer() != player || session.get(stateKey) != state) return CompletableFuture.completedFuture(FAILED_OFFLINE);
-            if (options.falling(player) || !search.canCommit(hit.location())) return CompletableFuture.completedFuture(FAILED_DENIED);
-            if (hit.platform() != null && !hit.platform().active()) return CompletableFuture.completedFuture(FAILED_NO_SPOT);
-            return state.teleport(player, hit.location()).thenApply(ok -> {
-                if (!ok) return FAILED_DENIED;
-                Placement platform = hit.platform();
-                if (session.get(stateKey) == state) showPlatform(session, platform);
-                return new Result.Success(hit.location(), platform != null);
-            });
-        }).thenCompose(result -> result);
+        var result = scheduler.supplyOnEntity(player, () -> teleportIfCurrent(session, player, hit, options, search))
+                .thenCompose(stage -> stage);
+        return result.whenComplete((outcome, failure) -> {
+            Placement platform = hit.platform();
+            if (failure != null || !outcome.succeeded() || session.onlinePlayer() != player) {
+                if (platform != null) platform.release();
+            } else if (session.get(stateKey) == search.state() && search.current()) {
+                showPlatform(session, platform);
+            }
+        });
+    }
+
+    private CompletableFuture<Result> teleportIfCurrent(
+            AetherSession session, Player player, SearchHit hit, Options options, Search search
+    ) {
+        var state = search.state();
+        if (session.onlinePlayer() != player || session.get(stateKey) != state) return CompletableFuture.completedFuture(FAILED_OFFLINE);
+        if (options.falling(player) || !search.canCommit(hit.location())) return CompletableFuture.completedFuture(FAILED_DENIED);
+        if (hit.platform() != null && !hit.platform().active()) return CompletableFuture.completedFuture(FAILED_NO_SPOT);
+        return state.teleport(player, hit.location()).thenApply(ok -> {
+            if (!ok) return FAILED_DENIED;
+            return new Result.Success(hit.location(), hit.platform() != null);
+        });
     }
 
     private void showPlatform(AetherSession session, @Nullable Placement platform) {
@@ -292,18 +277,18 @@ public final class SafeTeleportService {
         cancel(state, FAILED_MOVED);
         if (options.falling(player)) return CompletableFuture.completedFuture(FAILED_DENIED);
         if (ticks == 0) return CompletableFuture.completedFuture(new Result.Success(player.getLocation(), false));
-        Warmup wait = new Warmup(player.getLocation(), options);
+        TeleportWarmup wait = new TeleportWarmup(player.getLocation(), options);
         var display = hud.openActionBar(session, WARMUP_HUD, 80);
         wait.ready.thenRun(display::close);
         state.warmup.set(wait);
         try {
-            display.show(Warmup.frame(ticks), 1000L);
-            wait.ticker = scheduler.runOnEntityRepeating(player, Warmup.firstDelay(ticks), 5, () -> {
+            display.show(TeleportWarmup.frame(ticks), 1000L);
+            wait.ticker = scheduler.runOnEntityRepeating(player, TeleportWarmup.firstDelay(ticks), 5, () -> {
                 if (state.warmup.get() != wait) return;
                 if (wait.moved(player.getLocation())) finish(state, wait, FAILED_MOVED);
                 else if (wait.left == 0) finish(state, wait, new Result.Success(wait.origin, false));
                 else {
-                    display.show(Warmup.frame(wait.left), 1000L);
+                    display.show(TeleportWarmup.frame(wait.left), 1000L);
                     wait.left -= 5;
                 }
             }, () -> finish(state, wait, FAILED_OFFLINE));
@@ -316,21 +301,15 @@ public final class SafeTeleportService {
     }
 
     private static void cancel(TeleportState state, Result reason) {
-        Warmup wait = state.warmup.getAndSet(null);
-        if (wait != null) completeWait(wait, reason);
+        TeleportWarmup wait = state.warmup.getAndSet(null);
+        if (wait != null) wait.complete(reason);
     }
 
-    private static void finish(TeleportState state, Warmup wait, Result result) {
-        if (state.warmup.compareAndSet(wait, null)) completeWait(wait, result);
+    private static void finish(TeleportState state, TeleportWarmup wait, Result result) {
+        if (state.warmup.compareAndSet(wait, null)) wait.complete(result);
     }
 
-    private static void completeWait(Warmup wait, Result result) {
-        if (wait.ticker != null) wait.ticker.close();
-        wait.ready.complete(result);
-    }
-
-    private CompletableFuture<@Nullable SearchHit> findHit(Location anchor, Options options, LocationPredicate allowed) {
-        World world = anchor.getWorld();
+    private CompletableFuture<@Nullable Location> findLocation(Location anchor, Options options, LocationPredicate allowed) {
         int cx = anchor.getBlockX() >> 4, cz = anchor.getBlockZ() >> 4;
         int maxRing = (options.radius() + 15) / 16;
         CompletableFuture<@Nullable Location> result = probeRing(anchor, cx, cz, 0, options, allowed);
@@ -340,15 +319,26 @@ public final class SafeTeleportService {
                     ? CompletableFuture.completedFuture(found)
                     : probeRing(anchor, cx, cz, r, options, allowed));
         }
+        return result;
+    }
+
+    private CompletableFuture<@Nullable SearchHit> findHit(Location anchor, Options options, Search search) {
+        var result = findLocation(anchor, options, search);
         if (options.platform() == null) return result.thenApply(found -> found == null ? null : new SearchHit(found, null));
-        return result.thenCompose(found -> found != null ? CompletableFuture.completedFuture(new SearchHit(found, null))
-                : world.getChunkAtAsync(cx, cz).thenCompose(chunk ->
-                        scheduler.supplyAtChunk(world, cx, cz, () -> platform(anchor, options, allowed))));
+        return result.thenCompose(found -> {
+            if (found != null) return CompletableFuture.completedFuture(new SearchHit(found, null));
+            if (!search.current()) return CompletableFuture.completedFuture(null);
+            World world = anchor.getWorld();
+            int cx = anchor.getBlockX() >> 4, cz = anchor.getBlockZ() >> 4;
+            return world.getChunkAtAsync(cx, cz).thenCompose(chunk ->
+                    scheduler.supplyAtChunk(world, cx, cz, () -> search.current() ? platform(anchor, options, search) : null));
+        });
     }
 
     private CompletableFuture<@Nullable Location> probeRing(
             Location anchor, int centerCx, int centerCz, int ring, Options options, LocationPredicate allowed
     ) {
+        if (allowed instanceof Search search && !search.current()) return CompletableFuture.completedFuture(null);
         if (ring == 0) return probe(anchor, PackedPos.packChunk(centerCx, centerCz), options, allowed);
         ArrayList<CompletableFuture<@Nullable Location>> tasks = new ArrayList<>(ring * 8);
         for (int x = -ring; x <= ring; x++) {
@@ -386,7 +376,7 @@ public final class SafeTeleportService {
             return CompletableFuture.completedFuture(searchChunk(target, cx, cz, options, allowed));
         }
         return world.getChunkAtAsync(cx, cz, false).thenCompose(chunk -> {
-            if (chunk == null) return CompletableFuture.completedFuture(null);
+            if (chunk == null || allowed instanceof Search search && !search.current()) return CompletableFuture.completedFuture(null);
             return scheduler.supplyAtChunk(world, cx, cz, () -> searchChunk(target, cx, cz, options, allowed));
         });
     }

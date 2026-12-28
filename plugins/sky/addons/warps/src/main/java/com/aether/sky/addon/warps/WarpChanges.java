@@ -1,6 +1,7 @@
 package com.aether.sky.addon.warps;
 
 import com.aether.gameplay.common.PasswordHash;
+import com.aether.gameplay.economy.CurrencyId;
 import com.aether.sky.addon.warps.WarpCommands.Mode;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
@@ -125,28 +126,50 @@ record WarpChanges(WarpsPlugin plugin, SkyService sky) {
                 .collect(java.util.stream.Collectors.joining(", "));
     }
 
-    void submit(Player p, Island island, @Nullable Warp old, Warp next) {
-        var cfg = plugin.config();
+    private void requireEditable(Player p, Island island, @Nullable Warp old, Warp next, WarpConfig cfg) {
         if (!cfg.directory().published() && next.access().published() && (old == null || !old.access().published())) {
             throw new SkyProblem("addons.warp-private");
         }
-        String name = next.listing().label();
-        if (name.codePoints().anyMatch(Character::isWhitespace)) throw new SkyProblem("errors.text");
+        if (next.listing().label().codePoints().anyMatch(Character::isWhitespace)) throw new SkyProblem("errors.text");
         if (!sky.allowed(island.id(), next.spot().world(), p.getUniqueId(), MANAGE)) throw new SkyProblem("errors.denied", MANAGE);
+    }
+
+    void submit(Player p, Island island, @Nullable Warp old, Warp next) {
+        var cfg = plugin.config();
+        requireEditable(p, island, old, next, cfg);
         long cost = cfg.fees().cost(old, next);
         var currency = sky.currency();
         String source = old == null ? next.spot().world() : old.spot().world();
         Consumer<Player> commit = viewer -> {
             var actor = viewer.getUniqueId();
-            sky.commands().done(viewer, sky.exclusiveMove(island, source, next.spot().world(), actor, MANAGE, () -> {
+            var write = sky.exclusiveMove(island, source, next.spot().world(), actor, MANAGE, () -> {
                 if (cfg != plugin.config() || !currency.equals(sky.currency())) throw new SkyProblem("addons.stale");
                 String action = old == null ? "warp_create" : "warp_update";
                 return plugin.requireStore().save(island, next, update -> sky.purchase(actor, island, cost, action, update))
-                        .thenRun(() -> plugin.audit(next, actor, action));
-            }));
+                        .thenRun(() -> {
+                            plugin.audit(next, actor, action);
+                            if (old != null && !old.access().allowed().equals(next.access().allowed())) {
+                                sky.views().refresh(island.id());
+                            }
+                        });
+            });
+            sky.commands().done(viewer, write);
         };
-        if (cost == 0) commit.accept(p);
-        else sky.commands().confirm(p, name, sky.message("menus.cost", sky.formatMoney(cost, currency)), commit);
+        confirmEdit(p, old, next, cost, currency, commit);
+    }
+
+    private void confirmEdit(Player p, @Nullable Warp old, Warp next, long cost, CurrencyId currency, Consumer<Player> commit) {
+        boolean endsSponsor = old != null && old.promoted() > System.currentTimeMillis() && next.promoted() == 0;
+        if (cost == 0 && !endsSponsor) {
+            commit.accept(p);
+            return;
+        }
+        Component detail = cost == 0 ? Component.empty() : sky.message("menus.cost", sky.formatMoney(cost, currency));
+        if (endsSponsor) {
+            if (cost > 0) detail = detail.appendNewline();
+            detail = detail.append(sky.message("addons.warp-end-sponsor"));
+        }
+        sky.commands().confirm(p, next.listing().label(), detail, commit);
     }
 
     void delete(Player p, Island island, Warp w) {

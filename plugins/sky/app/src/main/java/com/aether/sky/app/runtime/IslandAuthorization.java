@@ -56,10 +56,9 @@ public final class IslandAuthorization {
         return entry == null || entry.frozen() ? null : entry.access();
     }
 
-    @Nullable TemplateRank authorizedMemberRank(UUID id, UUID player, String permission) {
+    @Nullable TemplateRank authorizedRank(UUID id, UUID player, String permission, boolean includeCoop) {
         var snapshot = active(id);
-        if (snapshot == null || !snapshot.members().contains(player)) return null;
-        return snapshot.allowedIsland(player, permission) ? snapshot.rank(player) : null;
+        return snapshot == null ? null : snapshot.authorizedRank(player, permission, includeCoop);
     }
 
     boolean allowed(UUID id, UUID player, String permission) {

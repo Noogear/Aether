@@ -17,13 +17,14 @@ final class SpongeTemplate {
     private SpongeTemplate() {}
 
     static ChunkTemplate withMojangEntities(ChunkTemplate t, CompoundTag root) throws IOException {
-        List<TemplateContent.Actor> actors = entities(root.getListOrEmpty("entities"), true);
+        List<TemplateContent.Actor> actors = entities(root.getListOrEmpty("entities"), true, SpongeCoordinates.LOCAL);
         return actors.isEmpty() ? t : attach(t, true, null, actors);
     }
 
-    static ChunkTemplate content(ChunkTemplate t, CompoundTag root, int version) throws IOException {
+    static ChunkTemplate content(ChunkTemplate t, CompoundTag root, int version,
+                                 SpongeCoordinates coordinates) throws IOException {
         boolean saveAir = root.getCompoundOrEmpty("Metadata").getBooleanOr("AetherSaveAir", true);
-        var actors = entities(root.getListOrEmpty("Entities"), false);
+        var actors = entities(root.getListOrEmpty("Entities"), false, coordinates);
         if (version == 2 && root.contains("BiomeData")) {
             String[] palette = ChunkTemplateImporters.palette(root.getCompoundOrEmpty("BiomePalette"));
             String[] cells = new String[t.volume()];
@@ -53,7 +54,8 @@ final class SpongeTemplate {
         }
     }
 
-    private static List<TemplateContent.Actor> entities(ListTag list, boolean mojang) throws IOException {
+    private static List<TemplateContent.Actor> entities(ListTag list, boolean mojang,
+                                                         SpongeCoordinates coordinates) throws IOException {
         if (list.isEmpty()) return List.of();
         if (list.size() > 65_536) throw new IOException("Excessive entity count");
         List<TemplateContent.Actor> actors = new ArrayList<>(list.size());
@@ -66,13 +68,27 @@ final class SpongeTemplate {
                 data.remove("Id");
                 data.putString("id", wrapper.getString("Id").orElseThrow(IOException::new));
             }
-            TemplateNbt.stripIdentity(data);
+            var min = coordinates.entityBase();
+            double x = pos.getDouble(0).orElseThrow(IOException::new) - min.x();
+            double y = pos.getDouble(1).orElseThrow(IOException::new) - min.y();
+            double z = pos.getDouble(2).orElseThrow(IOException::new) - min.z();
+            var base = coordinates.attachmentBase();
+            if (mojang) readAttachment(wrapper, data);
+            TemplateNbt.stripIdentity(data, x + base.x(), y + base.y(), z + base.z());
             ListTag rotation = data.getListOrEmpty("Rotation");
-            actors.add(new TemplateContent.Actor(pos.getDouble(0).orElseThrow(IOException::new),
-                    pos.getDouble(1).orElseThrow(IOException::new), pos.getDouble(2).orElseThrow(IOException::new),
-                    rotation.getFloatOr(0, 0), rotation.getFloatOr(1, 0), data.toString()));
+            actors.add(new TemplateContent.Actor(x, y, z, rotation.getFloatOr(0, 0),
+                    rotation.getFloatOr(1, 0), data.toString()));
         }
         return actors;
+    }
+
+    private static void readAttachment(CompoundTag wrapper, CompoundTag data) throws IOException {
+        if (!data.contains("block_pos") || !wrapper.contains("blockPos")) return;
+        var anchor = wrapper.getListOrEmpty("blockPos");
+        if (anchor.size() != 3) throw new IOException("Invalid structure attachment");
+        data.remove("Pos");
+        data.putIntArray("block_pos", new int[]{anchor.getInt(0).orElseThrow(IOException::new),
+                anchor.getInt(1).orElseThrow(IOException::new), anchor.getInt(2).orElseThrow(IOException::new)});
     }
 
     static byte[] encode(ChunkTemplate template, int dataVersion) throws IOException {

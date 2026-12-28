@@ -4,9 +4,6 @@ import com.aether.core.kernel.ResourceScope;
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
-import org.bukkit.World;
-import org.bukkit.block.Block;
-import org.bukkit.command.BlockCommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -55,26 +52,21 @@ final class AetherSchedulerTest {
     }
 
     @Test
-    void nonPlayerRoutesCaptureBlockCoordinatesBeforeTheAsyncOperation() {
+    void localConsoleRepliesRunInlineAndStopWhenTheScopeCloses() {
         var calls = new AtomicInteger();
-        var world = proxy(World.class, FAIL);
-        var block = proxy(Block.class, (p, method, args) -> switch (method.getName()) {
-            case "getWorld" -> world;
-            case "getX", "getZ" -> -17;
-            default -> throw new AssertionError(method);
-        });
-        var sender = proxy(BlockCommandSender.class, (p, method, args) -> {
-            assertEquals("getBlock", method.getName());
+        var sender = proxy(ConsoleCommandSender.class, (p, method, args) -> {
+            assertEquals("sendMessage", method.getName());
+            assertEquals(Component.text("once"), args[0]);
             calls.incrementAndGet();
-            return block;
+            return null;
         });
-        try (var scope = new ResourceScope(e -> { throw new AssertionError(e); })) {
-            var scheduler = new AetherScheduler(proxy(Plugin.class, FAIL), scope);
-            assertNotNull(scheduler.replyTo(sender));
-            assertEquals(1, calls.get());
-            assertNotNull(scheduler.replyTo(proxy(ConsoleCommandSender.class, FAIL)));
-            assertNotNull(scheduler.replyTo(proxy(Entity.class, FAIL)));
-        }
+        var scope = new ResourceScope(e -> { throw new AssertionError(e); });
+        var reply = new AetherScheduler(proxy(Plugin.class, FAIL), scope).replyTo(sender);
+        reply.accept(Component.text("once"));
+        assertEquals(1, calls.get());
+        scope.close();
+        reply.accept(Component.text("late"));
+        assertEquals(1, calls.get());
     }
 
     private static final InvocationHandler FAIL = (p, method, args) -> { throw new AssertionError(method); };

@@ -246,18 +246,25 @@ public final class PlayerSpatialService implements AutoCloseable {
         return session != null ? session.get(spatialKey) : null;
     }
 
+    @RegionThreadOnly
     public void attachOnlinePlayer(Player player) {
-        UUID playerId = player.getUniqueId();
-        UUID worldId = (player instanceof CraftPlayer craft) ? craft.getHandle().level().uuid : player.getWorld().getUID();
-        Connection conn = (player instanceof CraftPlayer craft) ? craft.getHandle().connection.connection : null;
-        PlayerSpatialRecord rec = getOrCreate(playerId, player, conn, worldId);
+        var sp = ((CraftPlayer) player).getHandle();
+        var conn = sp.connection.connection;
+        var channel = conn.channel;
+        if (channel == null || !channel.isActive()) return;
+        UUID id = player.getUniqueId(), world = sp.level().uuid;
+        PlayerSpatialRecord rec = getOrCreate(id, player, conn, world);
         if (rec == null) return;
-        rec.seedFromOnlinePlayer(player);
-        PlayerSpatialSnapshot snap = rec.readSnapshot();
-        if (snap != null) {
-            if (chunkIndex.syncPosition(rec, worldId, snap.x(), snap.z())) scheduleChunkChange(rec);
-            notifyCoarsePosition(playerId, worldId, snap.x(), snap.y(), snap.z());
-        }
+        rec.seedFromMoonrise(sp);
+        double x = sp.getX(), y = sp.getY(), z = sp.getZ();
+        float yaw = sp.getYRot(), pitch = sp.getXRot();
+        boolean ground = sp.onGround();
+        channel.eventLoop().execute(() -> {
+            if (!channel.isActive() || rec.connection != conn || rec.player != player || findRecord(id) != rec) return;
+            if (!rec.seedPose(world, x, y, z, yaw, pitch, ground)) return;
+            if (chunkIndex.syncPosition(rec, world, x, z)) scheduleChunkChange(rec);
+            notifyCoarsePosition(id, world, x, y, z);
+        });
     }
 
     private @Nullable PlayerSpatialRecord getOrCreate(

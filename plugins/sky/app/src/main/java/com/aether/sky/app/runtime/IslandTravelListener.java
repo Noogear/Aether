@@ -80,16 +80,6 @@ final class IslandTravelListener implements Listener {
         World toWorld = e.getTo().getWorld();
         var dim = sky.worldDirectory.find(toWorld);
         if (dim == null) return;
-        var entry = sky.repo.directory.atEntry(e.getTo().getBlockX(), e.getTo().getBlockZ());
-        if (entry == null) {
-            if (!sky.presence.restricted(dim, e.getTo().getBlockX(), e.getTo().getBlockZ()) || sky.presence.bypass(e.getPlayer())) sky.presence.scheduleRefresh(e.getPlayer().getUniqueId(), true);
-            else e.setCancelled(true);
-            return;
-        }
-        if (entry.frozen()) {
-            e.setCancelled(true);
-            return;
-        }
         Player player = e.getPlayer();
         Key permission = switch (e.getCause()) {
             case ENDER_PEARL -> Key.ENDER_PEARL;
@@ -97,6 +87,16 @@ final class IslandTravelListener implements Listener {
             default -> null;
         };
         if (permission != null && !sky.gate.allow(player, toWorld, e.getTo().getBlockX(), e.getTo().getBlockZ(), permission)) {
+            e.setCancelled(true);
+            return;
+        }
+        var entry = sky.repo.directory.atEntry(e.getTo().getBlockX(), e.getTo().getBlockZ());
+        if (entry == null) {
+            if (!sky.presence.restricted(dim, e.getTo().getBlockX(), e.getTo().getBlockZ()) || sky.presence.bypass(e.getPlayer())) sky.presence.scheduleRefresh(e.getPlayer().getUniqueId(), true);
+            else e.setCancelled(true);
+            return;
+        }
+        if (entry.frozen()) {
             e.setCancelled(true);
             return;
         }

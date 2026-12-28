@@ -11,7 +11,7 @@ inputs:
     display:
       label: '${ban-name}'
       initial: ''
-      max-length: 16
+      max-length: 36
 buttons:
   action_0:
     display:

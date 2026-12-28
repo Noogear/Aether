@@ -32,8 +32,10 @@ final class WarpNames {
 
     WarpPages.Order sorted() { return WarpPages.Order.of(sortedName, Name::id); }
 
+    static String key(String label) { return label.toLowerCase(Locale.ROOT); }
+
     void indexLabel(UUID id, String label) {
-        byLowerLabel.compute(label.toLowerCase(Locale.ROOT), (k, set) -> {
+        byLowerLabel.compute(key(label), (k, set) -> {
             var ids = set == null ? ConcurrentHashMap.<UUID>newKeySet() : set;
             ids.add(id);
             return ids;
@@ -41,7 +43,7 @@ final class WarpNames {
     }
 
     void unindexLabel(UUID id, String label) {
-        String key = label.toLowerCase(Locale.ROOT);
+        String key = key(label);
         byLowerLabel.computeIfPresent(key, (k, set) -> {
             set.remove(id);
             return set.isEmpty() ? null : set;
@@ -69,12 +71,13 @@ final class WarpNames {
     }
 
     List<Warp> byLabel(String label) {
-        Set<UUID> ids = byLowerLabel.get(label.toLowerCase(Locale.ROOT));
+        String key = key(label);
+        Set<UUID> ids = byLowerLabel.get(key);
         if (ids == null || ids.isEmpty()) return List.of();
         List<Warp> out = new ArrayList<>(ids.size());
         for (UUID id : ids) {
             Warp w = entries.get(id);
-            if (w != null && w.listing().label().equalsIgnoreCase(label)) out.add(w);
+            if (w != null && key(w.listing().label()).equals(key)) out.add(w);
         }
         return out;
     }

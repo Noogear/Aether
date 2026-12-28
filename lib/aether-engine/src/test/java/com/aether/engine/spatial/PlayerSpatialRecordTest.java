@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PlayerSpatialRecordTest {
@@ -77,5 +79,22 @@ final class PlayerSpatialRecordTest {
         assertTrue(Double.isNaN(record.updatePose(world, 1, -80, 3, 0, 0, false)));
         assertEquals(-80, record.updatePose(UUID.fromString(world.toString()), 2, -82, 4, 0, 0, false));
         assertTrue(Double.isNaN(record.updatePose(UUID.randomUUID(), 0, -70, 0, 0, 0, false)));
+    }
+
+    @Test
+    void queuedInitialPoseNeverOverwritesPacketsOrAReset() {
+        UUID world = UUID.randomUUID();
+        var rec = new PlayerSpatialRecord(UUID.randomUUID(), null, null, world);
+        assertTrue(rec.seedPose(world, 1, 2, 3, 0, 0, true));
+        rec.updatePose(world, 4, 5, 6, 0, 0, true);
+        rec.updateInput(PlayerPose.INPUT_JUMP, true);
+        assertFalse(rec.seedPose(world, 7, 8, 9, 0, 0, true));
+        assertEquals(4, rec.readSnapshot().x());
+        assertEquals(1, rec.readSnapshot().jumpSeq());
+        rec.resetWorld(world);
+        assertFalse(rec.seedPose(world, 7, 8, 9, 0, 0, true));
+        assertNull(rec.readSnapshot());
+        rec.updatePose(world, 10, 5, 6, 0, 0, true);
+        assertEquals(10, rec.readSnapshot().x());
     }
 }

@@ -1,13 +1,16 @@
 package com.aether.sky.addon.warps;
 
 import com.aether.core.config.YamlLoader;
-import com.aether.engine.ui.view.dialog.DialogTemplate;
 import com.aether.engine.ui.view.core.QueryFilterState;
+import com.aether.engine.ui.view.dialog.DialogTemplate;
+import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandSpot;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.api.SkyService;
 import org.bukkit.Material;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -219,5 +222,43 @@ class WarpTest {
         assertEquals(ids.size(), duplicates.count());
         var empty = new WarpPages(WarpPages.Order.ids(ids), List.of(), false, ignored -> false);
         assertTrue(empty.slice(0, 5).isEmpty());
+    }
+
+    @Test void exactLookupIgnoresPrivateNamesAndAllowsAccessibleSavedRestrictedDestinations() {
+        var actor = UUID.randomUUID();
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "A", new Island.Area(0, 0, 32, 3, 31, 80), "base", 1);
+        var sky = (SkyService) Proxy.newProxyInstance(SkyService.class.getClassLoader(), new Class<?>[]{SkyService.class},
+                (p, method, args) -> switch (method.getName()) {
+                    case "island" -> island;
+                    case "banned", "locked" -> false;
+                    default -> throw new AssertionError(method.getName());
+                });
+        var policy = new WarpConfig.Directory(true, 0, true, false, 5, 10, 100, Map.of(), Set.of());
+        var warp = new Warp(UUID.randomUUID(), island.id(), new IslandSpot("island", 0, 0, 0, 0, 0),
+                new Warp.Listing("Cafe", "", 0), Warp.Access.PUBLIC.password("secret"), 0, 1, 0);
+        var hidden = new Warp(UUID.randomUUID(), UUID.randomUUID(), warp.spot(), warp.listing(),
+                Warp.Access.PUBLIC.visible(false), 0, 1, 0);
+        assertFalse(warp.discoverable(sky, policy, actor, null, 1, false));
+        assertTrue(warp.discoverable(sky, policy, actor, null, 1, true));
+        assertEquals(warp, WarpCommands.unique(List.of(hidden, warp), w -> w.discoverable(sky, policy, actor, null, 1, true)));
+        assertThrows(SkyProblem.class, () -> WarpCommands.unique(List.of(hidden, warp), w -> true));
+        var gated = warp.access(warp.access().gate(true));
+        assertFalse(gated.discoverable(sky, policy, actor, null, 1, true));
+        assertTrue(gated.access(gated.access().allow(actor, true)).discoverable(sky, policy, actor, null, 1, true));
+        assertFalse(gated.access(gated.access().allow(actor, true)).discoverable(sky, policy, actor, null, 1, false));
+    }
+
+    @Test void unreadableIconsUseTheDefaultAndRestrictingVisibilityEndsAnAdvertisement() {
+        var rules = WarpConfig.Directory.DEFAULT;
+        assertEquals(Material.ENDER_PEARL, WarpIcons.material("NOT_A_REAL_MATERIAL", rules));
+        assertEquals(Material.ENDER_PEARL, WarpIcons.material("AIR", rules));
+        var warp = new Warp(UUID.randomUUID(), UUID.randomUUID(), new IslandSpot("island", 0, 0, 0, 0, 0),
+                new Warp.Listing("Cafe", "", 0), Warp.Access.PUBLIC, Long.MAX_VALUE, 1, 0);
+        var gate = warp.access();
+        for (var access : List.of(gate.visible(false), gate.lock(true, 0), gate.lock(false, Long.MAX_VALUE),
+                gate.password("password"), gate.gate(true))) {
+            assertEquals(0, warp.access(access).promoted());
+        }
+        assertEquals(Long.MAX_VALUE, warp.access(gate.allow(UUID.randomUUID(), true)).promoted());
     }
 }

@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -85,5 +86,28 @@ final class WebMapServiceTest {
         assertEquals(0, flat.zs()[0]);
         assertEquals(-16, solid.xs()[0]);
         assertEquals(0, solid.zs()[0]);
+    }
+
+    @Test void nonFinitePoiPolygonAndAltitudeInputsAreRejected() {
+        var color = MapColor.ofRgb(0x008800);
+        var style = new MapMarkerSpec.ShapeStyle(color, color, 1, false);
+        for (var invalid : new float[]{Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    new MapMarkerSpec.PoiMarkerSpec("a", "a", null, invalid, 0, 0, null));
+            assertThrows(IllegalArgumentException.class, () ->
+                    new MapMarkerSpec.PoiMarkerSpec("a", "a", null, 0, invalid, 0, null));
+            assertThrows(IllegalArgumentException.class, () ->
+                    new MapMarkerSpec.PoiMarkerSpec("a", "a", null, 0, 0, invalid, null));
+            assertThrows(IllegalArgumentException.class, () ->
+                    MapMarkerSpec.ShapeMarkerSpec.rect("a", "a", null, 0, 1, 2, 3, invalid, style));
+            assertThrows(IllegalArgumentException.class, () ->
+                    MapMarkerSpec.ShapeMarkerSpec.rect("a", "a", null, 0, invalid, 2, 3, 0, style));
+            assertThrows(IllegalArgumentException.class, () ->
+                    MapMarkerSpec.ExtrudeMarkerSpec.rect("a", "a", null, invalid, 1, 2, 3, -1, 1, style));
+            assertThrows(IllegalArgumentException.class, () ->
+                    MapMarkerSpec.ExtrudeMarkerSpec.rect("a", "a", null, 0, 1, 2, 3, invalid, 1, style));
+            assertThrows(IllegalArgumentException.class, () ->
+                    MapMarkerSpec.ExtrudeMarkerSpec.rect("a", "a", null, 0, 1, 2, 3, -1, invalid, style));
+        }
     }
 }

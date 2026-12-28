@@ -79,7 +79,7 @@ record WarpCommands(WarpsPlugin plugin, SkyService sky, WarpPlaza plaza, WarpEdi
 
     private void star(Player p, Warp w) {
         var actor = p.getUniqueId();
-        if (!plugin.requireTravel().visible(actor, w)) throw new SkyProblem("addons.ineligible");
+        if (!plugin.requireTravel().addressable(actor, w)) throw new SkyProblem("addons.ineligible");
         sky.commands().done(p, plugin.requireStore().star(actor, w.id()));
     }
 
@@ -87,17 +87,17 @@ record WarpCommands(WarpsPlugin plugin, SkyService sky, WarpPlaza plaza, WarpEdi
         var store = plugin.requireStore();
         var byId = store.findId(name);
         if (byId != null) return byId;
-        var matches = store.byLabel(name);
-        if (matches.size() == 1) {
-            var candidate = matches.getFirst();
-            var own = sky.member(p.getUniqueId());
-            if (own != null && own.id().equals(candidate.island())) return candidate;
-            if (candidate.access().published() && plugin.config().directory().published()) return candidate;
-            throw new SkyProblem("addons.ineligible");
-        }
+        var actor = p.getUniqueId();
+        var own = sky.member(actor);
+        var rules = plugin.config().directory();
+        long now = System.currentTimeMillis();
+        return unique(store.byLabel(name), w -> w.discoverable(sky, rules, actor, own == null ? null : own.id(), now, true));
+    }
+
+    static Warp unique(List<Warp> matches, java.util.function.Predicate<Warp> eligible) {
         Warp found = null;
         for (var w : matches) {
-            if (!plugin.requireTravel().visible(p.getUniqueId(), w)) continue;
+            if (!eligible.test(w)) continue;
             if (found != null) throw new SkyProblem("addons.warp-owner-required");
             found = w;
         }
@@ -119,21 +119,20 @@ record WarpCommands(WarpsPlugin plugin, SkyService sky, WarpPlaza plaza, WarpEdi
         String[] a = args.strip().split(" +", 3);
         if (a.length != 3 || !ADMIN.contains(a[0].toLowerCase(Locale.ROOT))) throw new SkyProblem("errors.invalid");
         Admin op = Admin.valueOf(a[0].toUpperCase(Locale.ROOT));
-        var thread = plugin.scheduler().senderThread(sender);
-        sky.resolvePlayerId(a[1]).thenApply(this::owner).thenAcceptAsync(island -> {
-            if (!sender.hasPermission("aethersky.admin")) throw new SkyProblem("errors.command");
+        sky.commands().afterAdminLookup(sender, sky.resolvePlayerId(a[1]).thenApply(this::owner), island -> {
             Warp warp = plugin.owned(island, a[2]);
             if (op == Admin.INFO) {
-                sender.sendMessage(inspect(warp));
+                plugin.scheduler().replyTo(sender).accept(inspect(warp));
                 return;
             }
             String action = op.name().toLowerCase(Locale.ROOT);
             String title = sky.commands().adminCommand("warps") + " " + action;
             // Bind confirmation to the exact target and revision, never resolve a reused label after a delay.
-            var detail = Component.text(a[1] + " / " + warp.listing().label()).appendNewline().append(inspect(warp));
+            var detail = sky.message("admin-list", a[1], warp.listing().label()).appendNewline().append(inspect(warp));
+            if (op == Admin.UNPUBLISH && warp.promoted() > System.currentTimeMillis()) {
+                detail = detail.appendNewline().append(sky.message("addons.warp-end-sponsor"));
+            }
             sky.commands().confirmAdmin(sender, title, detail, admin -> moderate(admin, island, warp, op, action));
-        }, thread).whenComplete((v, error) -> {
-            if (error != null) sky.commands().done(sender, CompletableFuture.failedFuture(error));
         });
     }
 
@@ -153,7 +152,8 @@ record WarpCommands(WarpsPlugin plugin, SkyService sky, WarpPlaza plaza, WarpEdi
     private Component inspect(Warp w) {
         var gate = w.access();
         long now = System.currentTimeMillis();
-        return sky.message("addons.warp-inspect", w.id(), w.listing().label(), w.listing().category(), w.spot().world(),
+        return sky.message("addons.warp-inspect", w.id(), w.listing().label(),
+                w.listing().category(sky.text(null, "addons.category")), w.spot().world(),
                 w.visits(), sky.formatMoney(w.listing().price()), plugin.state(gate.published()), plugin.state(gate.locked(now)),
                 plugin.state(gate.whitelist()), plugin.state(gate.hasPassword()), Math.max(0, w.promoted() - now + 999) / 1000,
                 w.listing().description());

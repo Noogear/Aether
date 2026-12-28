@@ -87,7 +87,7 @@ final class SkyProtectionProvider implements ProtectionProvider, RegionQuotaProv
             case BREAK, CUSTOM_BLOCK_BREAK, FURNITURE_BREAK -> Key.BREAK;
             case PLACE, CUSTOM_BLOCK_PLACE, FURNITURE_PLACE, CREATE_SHOP -> Key.PLACE;
             case DAMAGE_PLAYER -> Key.PVP;
-            case DAMAGE_ENTITY -> Key.ENTITY_BREAK;
+            case DAMAGE_ENTITY -> Key.DAMAGE_PASSIVE;
             case OPEN_CONTAINER -> Key.CONTAINER;
             case TRADE_SHOP -> Key.TRADE;
             default -> Key.INTERACT;
@@ -105,9 +105,8 @@ final class SkyProtectionProvider implements ProtectionProvider, RegionQuotaProv
         }
         var pair = resolveFlags(c, online, dim.world(), x, y, z, action);
         if (pair == null) return c.fixed(Key.BREAK).primary();
-        if (pair.exempt() && rights != null) return null;
-        var failure = rights == null ? pair.primary() : rights.denied(dim.index(), pair.primary(), pair.secondary());
-        return failure != null && online != null && gate.bypass.test(online) ? null : failure;
+        var failure = IslandProtection.denied(entry, dim.index(), rights, pair);
+        return failure != null && !failure.rule() && online != null && gate.bypass.test(online) ? null : failure;
     }
 
     private ProtectionVerdict deny(boolean explain, @Nullable Player viewer, UUID player,

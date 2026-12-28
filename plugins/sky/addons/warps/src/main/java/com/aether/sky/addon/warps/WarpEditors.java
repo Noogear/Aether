@@ -63,7 +63,10 @@ final class WarpEditors {
             case EDIT -> editor(p, warp, warp.listing().category());
             case DELETE -> changes.delete(p, island, warp);
             case SPONSOR -> sponsor(p, island, warp, value);
-            case ALLOW -> allowPicker(p, island, warp);
+            case ALLOW -> {
+                if (value.isEmpty()) allowPicker(p, island, warp);
+                else toggleAllowed(p, island, warp, value);
+            }
             default -> changes.update(p, island, warp, mode, value);
         }
     }
@@ -146,6 +149,21 @@ final class WarpEditors {
         sky.views().open(p, "waypoint", args);
     }
 
+    private void toggleAllowed(Player p, Island island, Warp warp, String value) {
+        String[] parts = value.split(" +", 2);
+        if (parts.length != 2) throw new SkyProblem("errors.invalid");
+        warp.checkRevision(parts[0]);
+        UUID player;
+        try {
+            player = UUID.fromString(parts[1]);
+        } catch (IllegalArgumentException invalid) {
+            throw new SkyProblem("errors.invalid");
+        }
+        var gate = warp.access();
+        var next = warp.access(gate.allow(player, !gate.allowed().contains(player)));
+        changes.submit(p, island, warp, next);
+    }
+
     private void allowPicker(Player p, Island island, Warp w) {
         var visible = plugin.get(PlayerVisibilityService.class);
         var source = ViewDataSource.syncSliced((ctx, offset, limit) -> {
@@ -158,7 +176,7 @@ final class WarpEditors {
                         boolean active = latest.access().allowed().contains(id);
                         String state = sky.text(p, active ? "addons.warp-allow-on" : "addons.warp-allow-off");
                         return sky.views().button(active ? Material.LIME_DYE : Material.GRAY_DYE, online.getName(), state,
-                                () -> plugin.open(p, "whitelist " + latest.id() + (active ? " remove " : " add ") + id));
+                                () -> plugin.open(p, "allow " + latest.id() + " " + latest.revision() + " " + id));
                     });
         });
         sky.views().list(p, sky.text(p, "addons.warp-allow-title", w.listing().label()), source, island.id());

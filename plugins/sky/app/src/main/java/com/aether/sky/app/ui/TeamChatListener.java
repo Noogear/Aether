@@ -11,6 +11,7 @@ import com.aether.sky.api.SkyService;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.audience.Audiences;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -29,6 +30,17 @@ final class TeamChatListener implements Listener {
         final UUID id;
         volatile @Nullable UUID channel;
         TeamFlags(AetherSession session) { id = session.playerId(); }
+
+        synchronized boolean clear(UUID selected) {
+            if (channel != selected) return false;
+            channel = null;
+            return true;
+        }
+
+        synchronized boolean toggle(UUID selected) {
+            channel = selected.equals(channel) ? null : selected;
+            return channel != null;
+        }
     }
 
     private final Map<UUID, TeamFlags> spies = new ConcurrentHashMap<>();
@@ -59,30 +71,53 @@ final class TeamChatListener implements Listener {
 
     private void chat(Player player, String text) {
         if (!enabled.getAsBoolean()) throw new SkyProblem("errors.chat");
-        Island island = channel(player.getUniqueId());
+        var session = sessions.findOnline(player);
+        if (session == null) throw new SkyProblem("errors.online");
+        var flags = session.getOrCreate(flagsKey);
+        UUID selected = flags.channel;
+        if (text.isBlank() && selected != null) {
+            if (flags.clear(selected)) player.sendMessage(sky.message("team-chat", sky.message("no")));
+            return;
+        }
+        var explicit = explicitChannel(text);
+        if (explicit != null) {
+            selected = explicit;
+            text = text.substring(37).stripLeading();
+        }
+        Island island = channel(session.playerId(), selected);
         if (island == null) throw new SkyProblem("errors.membership");
         if (text.isBlank()) {
-            TeamFlags flags = sessions.require(player.getUniqueId()).getOrCreate(flagsKey);
-            flags.channel = flags.channel == null ? island.id() : null;
-            player.sendMessage(sky.message("team-chat", sky.message(flags.channel != null ? "yes" : "no")));
-        } else {
-            send(player, island, Component.text(text));
+            player.sendMessage(sky.message("team-chat", sky.message(flags.toggle(island.id()) ? "yes" : "no")));
+        } else if (!send(player, island, Component.text(text))) {
+            throw new SkyProblem("errors.membership");
         }
     }
 
-    private @Nullable Island channel(UUID id) {
+    private static @Nullable UUID explicitChannel(String text) {
+        if (!text.startsWith("@") || text.length() != 37 && text.indexOf(' ') != 37) return null;
+        try {
+            return UUID.fromString(text.substring(1, 37));
+        } catch (IllegalArgumentException invalid) {
+            throw new SkyProblem("errors.invalid");
+        }
+    }
+
+    private @Nullable Island channel(UUID id, @Nullable UUID selected) {
         Island own = sky.member(id);
-        if (own != null || !includeCoop.getAsBoolean()) return own;
-        Island current = sky.currentIsland(id);
+        if (own != null && (selected == null || own.id().equals(selected))) return own;
+        if (!includeCoop.getAsBoolean()) return null;
+        Island current = selected == null ? sky.currentIsland(id) : sky.island(selected);
         return current != null && sky.trusted(current.id(), id) ? current : null;
     }
 
-    private void send(Player player, Island island, Component message) {
-        Component line = sky.message("chat", sky.message("team"), island.displayName(), player.getName()).append(message);
-        var deliver = Audiences.sendingMessage(line);
+    private boolean send(Player player, Island island, Component message) {
         var members = sky.members(island.id());
         boolean coop = includeCoop.getAsBoolean();
-        if (!members.contains(player.getUniqueId()) && !(coop && sky.trusted(island.id(), player.getUniqueId()))) return;
+        if (!members.contains(player.getUniqueId()) && !(coop && sky.trusted(island.id(), player.getUniqueId()))) return false;
+        var label = island.displayName();
+        if (coop) label = label.clickEvent(ClickEvent.suggestCommand(sky.commands().command("chat", "@" + island.id()) + " "));
+        Component line = sky.message("chat", sky.message("team"), label, player.getName()).append(message);
+        var deliver = Audiences.sendingMessage(line);
         for (UUID id : members) {
             var session = sessions.find(id);
             if (session == null || !island.sameIsland(sky.member(id))) continue;
@@ -94,13 +129,15 @@ final class TeamChatListener implements Listener {
             var spy = sky.message("spy-format", island.displayName(), player.getName()).append(message);
             sendToSpies(island.id(), members, coop, Audiences.sendingMessage(spy));
         }
+        return true;
     }
 
     private void sendToCollaborators(Island island, Set<UUID> members, Consumer<? super Player> deliver) {
         for (UUID id : sky.collaborators(island.id())) {
             if (members.contains(id) || !sky.trusted(island.id(), id)) continue;
-            var receiver = sessions.onlinePlayer(id);
-            if (receiver != null) deliver.accept(receiver);
+            var session = sessions.find(id);
+            var receiver = session == null ? null : session.onlinePlayer();
+            if (receiver != null && sessions.find(id) == session) deliver.accept(receiver);
         }
     }
 
@@ -123,15 +160,13 @@ final class TeamChatListener implements Listener {
         TeamFlags f = s.get(flagsKey);
         UUID selected = f == null ? null : f.channel;
         if (selected == null) return;
+        // Never publish the private message that discovered the revoked channel.
         event.setCancelled(true);
-        Island island = channel(s.playerId());
-        if (island == null || !selected.equals(island.id())) {
-            f.channel = null;
-            player.sendMessage(sky.message("team-chat", sky.message("no")));
-            return;
-        }
-        if (enabled.getAsBoolean() && player.hasPermission("aethersky.use")) {
-            send(player, island, event.message());
+        Island island = enabled.getAsBoolean() && player.hasPermission("aethersky.use")
+                ? channel(s.playerId(), selected) : null;
+        if (sessions.findOnline(player) != s || f.channel != selected) return;
+        if ((island == null || !send(player, island, event.message())) && f.clear(selected)) {
+            player.sendMessage(sky.message("team-chat-ended"));
         }
     }
 }

@@ -347,8 +347,8 @@ public final class SkyRuntime implements SkyService {
     }
 
     @Override
-    public @Nullable TemplateRank authorizedMemberRank(UUID id, UUID player, String permission) {
-        return access.authorizedMemberRank(id, player, permission);
+    public @Nullable TemplateRank authorizedRank(UUID id, UUID player, String permission, boolean includeCoop) {
+        return access.authorizedRank(id, player, permission, includeCoop);
     }
 
     @Override

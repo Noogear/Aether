@@ -48,8 +48,7 @@ public final class SkyUi implements SkyRuntime.UserInterface {
 
     @Override
     public void refresh(UUID id) {
-        var bus = runtime.plugin.get(MenuRefreshBus.class);
-        bus.publish(IslandMenus.islandTopic(id));
-        bus.publish(IslandMenus.HUB);
+        menus.refresh(id);
+        runtime.plugin.get(MenuRefreshBus.class).publish(IslandMenus.HUB);
     }
 }

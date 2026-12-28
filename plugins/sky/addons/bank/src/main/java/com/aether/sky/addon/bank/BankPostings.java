@@ -22,7 +22,17 @@ import java.util.function.Function;
 
 /** Records quota and contribution work before a ledger debit. Only a confirmed receipt can apply it. */
 final class BankPostings {
-    enum Kind { DEPOSIT, WITHDRAW, EXPENSE, WEIGHTED }
+    enum Kind {
+        DEPOSIT, WITHDRAW, EXPENSE, WEIGHTED;
+
+        @Nullable String counterPermission() {
+            return switch (this) {
+                case DEPOSIT -> "sky_bank:deposit";
+                case WITHDRAW -> "sky_bank:withdraw";
+                default -> null;
+            };
+        }
+    }
 
     private record Intent(UUID island, UUID actor, CurrencyId coin, Kind kind, long day, long amount, boolean recovered) {
         void verifyRequest(UUID tx, UUID island, UUID actor, CurrencyId coin, Kind kind, long amount) {

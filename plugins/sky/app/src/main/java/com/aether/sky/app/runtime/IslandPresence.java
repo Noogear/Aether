@@ -185,14 +185,19 @@ public final class IslandPresence {
         int bx = NumberConversions.floor(x), bz = NumberConversions.floor(z);
         var entry = repo.directory.atEntry(bx, bz);
         if (entry != null) {
-            if (!entry.frozen()) state.remember(world, entry.id(), x, y, z);
+            if (!entry.frozen() && entry.access().mayEnter(dim.index(), id)) state.sample(spatial, id, dim, entry.id(), x, y, z);
         } else if (sky.config.worlds().spawn().contains(dim.key(), bx, bz)) {
-            state.remember(world, null, x, y, z);
+            state.sample(spatial, id, dim, null, x, y, z);
         } else if (state.leftSpawn(world)) {
-            loops.executeFor(id, () -> {
-                if (sessions.find(id) == session && sky.repo == repo) scheduleRefresh(id, true);
-            });
+            refreshAfterExit(session, repo);
         }
+    }
+
+    private void refreshAfterExit(AetherSession session, IslandRepository repo) {
+        var id = session.playerId();
+        loops.executeFor(id, () -> {
+            if (sessions.find(id) == session && sky.repo == repo) scheduleRefresh(id, true);
+        });
     }
 
     private void onChunkChanged(UUID id, UUID world, int chunkX, int chunkZ) {
@@ -262,12 +267,14 @@ public final class IslandPresence {
             return;
         }
         int x = NumberConversions.floor(player.getX()), z = NumberConversions.floor(player.getZ());
+        // Glide must stop even while the rest of the island data is still loading.
+        PlayerPresenceState.checkGliding(sky, player, x, z);
         var entry = repository.directory.atEntry(x, z);
         var policy = sky.config.teleport().rescue();
         boolean falling = policy.enabled() && player.getY() < policy.threshold(world.voidY());
         boolean outside = entry == null && restricted(world, x, z);
         if (needsRescue(player, falling, outside)) {
-            rescue(player, entry == null ? old : entry.id(), falling);
+            rescue(player, entry == null ? old : entry.id(), falling && !outside);
             return;
         }
         if (entry == null) {
@@ -289,7 +296,7 @@ public final class IslandPresence {
         if (!settings.outside().restrict() || !settings.spawn().contains(world.key(), x, z)) return;
         var session = sessions.findOnline(player);
         if (session != null) {
-            session.getOrCreate(stateKey).remember(world.uid(), null, player.getX(), player.getY(), player.getZ());
+            session.getOrCreate(stateKey).sample(spatial, session.playerId(), world, null, player.getX(), player.getY(), player.getZ());
         }
     }
 

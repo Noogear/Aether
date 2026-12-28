@@ -302,6 +302,29 @@ public final class IslandPermissions {
         wa.applyPreset(chosen.id(), chosen.locked(), chosen.visitors());
     }
 
+    public void checkDelegation(IslandData before, IslandData after, UUID actor) {
+        if (before.owner().equals(actor)) return;
+        var state = requireLive();
+        for (String world : state.dimensions()) {
+            new PermissionDelegation(state, before, actor, world).edits(before, after);
+        }
+    }
+
+    public void checkAssignment(IslandData data, UUID actor, @Nullable UUID member, String template) {
+        if (data.owner().equals(actor)) return;
+        var state = requireLive();
+        for (String world : state.dimensions()) {
+            new PermissionDelegation(state, data, actor, world).assignment(data, member, template);
+        }
+    }
+
+    public void setLocked(IslandData data, UUID actor, String world, boolean locked) {
+        var access = ensureWorld(data, world);
+        if (access.locked() == locked) return;
+        if (!locked && !data.owner().equals(actor)) new PermissionDelegation(requireLive(), data, actor, world).opening(data);
+        access.setLocked(locked);
+    }
+
     public boolean allowedIsland(IslandData data, UUID player, String key) {
         return allowed(data, null, player, key);
     }

@@ -1,19 +1,20 @@
 package com.aether.sky.addon.biomes;
 
 import com.aether.core.config.YamlLoader;
-import org.bukkit.World;
-import java.util.List;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.sky.api.Island;
+import com.aether.sky.api.SkyProblem;
 import net.kyori.adventure.text.TranslatableComponent;
 import org.bukkit.NamespacedKey;
+import org.bukkit.World;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -105,5 +106,14 @@ class BiomeAreaTest {
         assertEquals(List.of("chunk minecraft:plains", "chunk example:salt_flats"),
                 admin.suggest(null, "chunk ", names));
         assertTrue(admin.suggest(null, "reload ", names).isEmpty());
+    }
+
+    @Test void chargesOnlyTheFrozenGeneratedChunksAndRejectsAnEmptyPlanEvenWhenFree() {
+        var bounds = new Island.Area(0, 0, 32, 3, 25, 80);
+        assertEquals(9, BiomeArea.island(bounds).chunkCount());
+        assertEquals(300L, BiomeChanges.cost(100L, 3));
+        assertEquals(0L, BiomeChanges.cost(0L, 3));
+        assertEquals("addons.biome-unexplored", assertThrows(SkyProblem.class, () -> BiomeChanges.cost(0L, 0)).key());
+        assertThrows(SkyProblem.class, () -> BiomeChanges.cost(1, BiomeArea.MAX_CHUNKS + 1));
     }
 }

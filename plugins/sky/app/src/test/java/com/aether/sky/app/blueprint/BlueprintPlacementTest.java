@@ -118,4 +118,12 @@ final class BlueprintPlacementTest {
         assertTrue(BlueprintTokens.requiresName("say <owner>"));
         assertFalse(BlueprintTokens.requiresName("say <island_id>"));
     }
+
+    @Test void consoleSuggestionsOnlyOfferFileOperations() {
+        var console = SchematicCommand.suggestions(false);
+        assertTrue(console.containsAll(java.util.List.of("schem list", "schem delete", "schem rename",
+                "schem export", "schem import", "schem clearcache")));
+        assertEquals(6, console.size());
+        assertTrue(SchematicCommand.suggestions(true).containsAll(console));
+    }
 }

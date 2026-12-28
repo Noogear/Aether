@@ -165,7 +165,9 @@ public final class DecorPlugin extends AetherPlugin {
             throw new SkyProblem("errors.denied", MANAGE);
         }
         if (parts.length > 2 && !old.revision.toString().equals(parts[2])) throw new SkyProblem("addons.stale");
-        if ("move".equals(parts[0])) {
+        if ("edit".equals(parts[0])) {
+            editor(p, old, old.action != Action.TEXT);
+        } else if ("move".equals(parts[0])) {
             IslandSpot destination = IslandSpot.capture(sky, island, p);
             save(p, island, old, new Element(old.id, old.island, destination,
                     old.action, old.label, old.skin, old.target, UUID.randomUUID()));
@@ -331,7 +333,8 @@ public final class DecorPlugin extends AetherPlugin {
         var grp = elements.get(e.island);
         if (dx * dx + dy * dy + dz * dz > 36 || grp == null || grp.get(e.id) != e || sky.island(e.island) == null) return;
         if (p.isSneaking() && sky.allowed(e.island, pos.getWorld(), p.getUniqueId(), MANAGE)) {
-            editor(p, e, e.action != Action.TEXT);
+            // The normal command path loads an evicted island and renders any membership or revision rejection.
+            sky.commands().run(p, "decor", "edit " + e.id + " " + e.revision);
             return;
         }
         switch (e.action) {

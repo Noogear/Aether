@@ -5,6 +5,10 @@ import com.aether.sky.api.Island;
 import org.bukkit.Location;
 import com.aether.engine.runtime.KeyedCoalescer.Refresh;
 import com.aether.engine.spatial.SpatialProbe;
+import com.aether.engine.spatial.PlayerPose;
+import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.sky.app.permission.ActionTargetClassifier;
+import com.aether.sky.app.world.WorldDirectory.WorldEntry;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.engine.world.BorderService;
 import com.aether.sky.app.config.SkyConfig;
@@ -30,12 +34,23 @@ final class PlayerPresenceState {
     private @Nullable UUID lastWorld;
     private @Nullable UUID lastIsland;
     private double x, y, z;
-    private boolean inSpawn;
+    private @Nullable UUID spawnWorld;
+    private @Nullable PlayerPose sampled;
 
-    synchronized void remember(UUID world, @Nullable UUID island, double px, double py, double pz) {
+    // Network observations never touch the world. COLUMN verifies the floor again on the owning region.
+    synchronized void sample(PlayerSpatialService spatial, UUID id, WorldEntry world, @Nullable UUID island,
+                             double px, double py, double pz) {
+        if (sampled == null) sampled = new PlayerPose();
+        boolean grounded = py > world.voidY() && spatial.readPose(id, sampled) && sampled.onGround()
+                && world.uid().equals(sampled.worldId()) && px == sampled.x() && py == sampled.y() && pz == sampled.z();
+        remember(world.uid(), island, px, py, pz, grounded);
+    }
+
+    synchronized void remember(UUID world, @Nullable UUID island, double px, double py, double pz, boolean grounded) {
+        spawnWorld = island == null ? world : null;
+        if (!grounded) return;
         lastWorld = world;
         lastIsland = island;
-        inSpawn = island == null;
         x = px;
         y = py;
         z = pz;
@@ -50,9 +65,15 @@ final class PlayerPresenceState {
     }
 
     synchronized boolean leftSpawn(UUID world) {
-        if (!inSpawn || !world.equals(lastWorld)) return false;
-        inSpawn = false;
+        if (!world.equals(spawnWorld)) return false;
+        spawnWorld = null;
         return true;
+    }
+
+    static void checkGliding(SkyRuntime sky, Player player, int x, int z) {
+        if (player.isGliding() && !sky.gate.allow(player, player.getWorld(), x, z, ActionTargetClassifier.Key.ELYTRA_GLIDE)) {
+            player.setGliding(false);
+        }
     }
 
     boolean flight;

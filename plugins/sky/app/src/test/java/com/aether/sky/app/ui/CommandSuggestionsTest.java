@@ -77,6 +77,16 @@ final class CommandSuggestionsTest {
         var actor = UUID.randomUUID();
         data.members().put(actor, new IslandData.Member("manager", TriStateBitSet.EMPTY));
         var policy = flags.policy(0);
+        assertTrue(CommandSuggestions.adminPlayer("addmember", new String[]{"alex", ""}));
+        assertFalse(CommandSuggestions.adminPlayer("role", new String[]{"alex", "delete", ""}));
+        assertTrue(CommandSuggestions.adminPlayer("role", new String[]{"alex", "assign", ""}));
+        assertEquals(List.of("alex  set"), CommandSuggestions.prefixed("alex  s",
+                CommandSuggestions.adminValues("guest", new String[]{"alex", "s"}, policy, worlds)));
+        assertEquals(List.of("inherit", "allow", "deny"), CommandSuggestions.adminValues("member",
+                new String[]{"alex", "set", "bob", "build", ""}, policy, worlds));
+        assertEquals(worlds, CommandSuggestions.adminValues("role",
+                new String[]{"alex", "set", "builder", "build", "allow", ""}, policy, worlds));
+        assertTrue(AdminCommands.WORKS_BEFORE_READY.containsAll(List.of("restore", "save")));
         var visitor = CommandSuggestions.values("flag", new String[]{"visitor", ""}, actor, data, policy, worlds);
         var available = policy.visible(TargetScope.VISITOR).flags().stream()
                 .filter(f -> policy.editable(TargetScope.VISITOR, f)).map(f -> f.key()).toList();
@@ -88,6 +98,9 @@ final class CommandSuggestionsTest {
         assertFalse(roles.contains("manager"));
         assertFalse(CommandSuggestions.values("deltemplate", new String[]{""}, actor, data, policy, worlds).contains("member"));
         assertTrue(CommandSuggestions.values("expert", new String[]{""}, actor, data, policy, worlds).contains("manager"));
+        var sources = CommandSuggestions.values("copyworld", new String[]{""}, actor, data, policy, worlds);
+        assertFalse(sources.contains("manager"));
+        assertTrue(sources.contains("builder"));
         var context = new PermissionCommands.EditContext(data, worlds.getFirst(), "main", flags.requireLive());
         var parts = new String[]{"visitor", "interact", "allow", worlds.getLast()};
         assertEquals(worlds, CommandSuggestions.values("flag", parts, actor, data, policy, worlds));

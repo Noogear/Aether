@@ -59,9 +59,21 @@ buttons:
       label: '${treasury-btn-share}'
     actions:
       - 'player: {arg.root} bank share'
+  coop:
+    buttons:
+      - condition: '{arg.bank_enable_coop}'
+        display:
+          label: '${treasury-coop-enable}'
+        actions:
+          - 'player: {arg.root} bank coop on'
+      - condition: '{arg.bank_disable_coop}'
+        display:
+          label: '${treasury-coop-disable}'
+        actions:
+          - 'player: {arg.root} bank coop off'
   dividends:
     buttons:
-      - condition: '{arg.is_owner}'
+      - condition: '{arg.bank_owner}'
         display:
           label: '${dividends-title}'
         actions:

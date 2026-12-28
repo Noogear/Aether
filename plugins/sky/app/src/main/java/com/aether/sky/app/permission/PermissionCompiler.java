@@ -80,14 +80,14 @@ final class PermissionCompiler {
         return visitor(key == null ? null : data.world(key), policy);
     }
 
-    private static Inputs visitor(IslandData.@Nullable WorldAccess access, IslandPolicy policy) {
+    static Inputs visitor(IslandData.@Nullable WorldAccess access, IslandPolicy policy) {
         var wp = policy.world();
         boolean locked = access == null ? wp.defaultLocked() : access.locked();
         var bits = access == null ? Objects.requireNonNull(wp.preset(wp.seed().defaultPreset())).visitors() : access.visitors();
         return new Inputs(locked ? Audience.LOCKED : Audience.VISITOR, EMPTY, EMPTY, bits, EMPTY);
     }
 
-    private static Inputs inputs(IslandData data, @Nullable String key, PermissionTemplate template,
+    static Inputs inputs(IslandData data, @Nullable String key, PermissionTemplate template,
                                  @Nullable UUID actor, boolean temporary) {
         var access = key == null ? null : data.world(key);
         var local = actor == null || access == null ? EMPTY : access.members().getOrDefault(actor, EMPTY);

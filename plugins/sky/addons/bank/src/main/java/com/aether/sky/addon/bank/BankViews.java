@@ -12,6 +12,7 @@ import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.EconomyReportService;
 import com.aether.sky.api.Island;
+import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import net.kyori.adventure.text.Component;
@@ -39,17 +40,26 @@ record BankViews(SkyService sky, AetherScheduler scheduler, ViewNavHub navigatio
         var funds = active.balanceAsync(island.id());
         var wallet = active.wallet(actor);
         var vip = active.isVipAsync(island.owner());
-        var net = AetherServiceHub.require(EconomyReportService.class).netSince(AccountId.island(island.id()), sky.currency(),
+        var net = reports().netSince(AccountId.island(island.id()), sky.currency(),
                 System.currentTimeMillis() - 86_400_000L);
         var view = CompletableFuture.allOf(funds, wallet, vip, net).thenApply(ignored -> {
             long capacity = active.capacity(island, vip.resultNow());
             return Map.of("net", sky.formatMoney(net.resultNow()), "progress", progress(funds.resultNow(), capacity),
                     "balance", sky.formatMoney(funds.resultNow()), "capacity", sky.formatMoney(capacity),
-                    "is_owner", String.valueOf(island.owner().equals(actor)), "wallet", sky.formatMoney(wallet.resultNow()));
+                    "wallet", sky.formatMoney(wallet.resultNow()));
         });
         dispatch(player, view, args -> {
-            if (active.canView(island, actor)) sky.views().open(player, "treasury", args);
+            if (!active.canView(island, actor)) return;
+            var values = new java.util.HashMap<>(args);
+            values.putAll(controls(island, actor, active.books.coop(island.id())));
+            sky.views().open(player, "treasury", values);
         });
+    }
+
+    static Map<String, String> controls(Island island, UUID actor, boolean coop) {
+        boolean owner = island.owner().equals(actor);
+        return Map.of("bank_owner", Boolean.toString(owner), "bank_enable_coop", Boolean.toString(owner && !coop),
+                "bank_disable_coop", Boolean.toString(owner && coop));
     }
 
     static String progress(long balance, long capacity) {
@@ -57,10 +67,16 @@ record BankViews(SkyService sky, AetherScheduler scheduler, ViewNavHub navigatio
         return "█".repeat(filled) + "░".repeat(10 - filled);
     }
 
+    private static EconomyReportService reports() {
+        var service = AetherServiceHub.find(EconomyReportService.class);
+        if (service == null) throw new SkyProblem("errors.economy");
+        return service;
+    }
+
     void history(Treasury active, Player p, Island island, BankStatement statement) {
         int page = statement.page();
         String prefix = "history " + statement.filter().name() + " ";
-        var reports = AetherServiceHub.require(EconomyReportService.class);
+        var reports = reports();
         dispatch(p, reports.accountHistory(AccountId.island(island.id()), statement.query(p.getUniqueId()), page, 25), rows -> {
             if (!active.canView(island, p.getUniqueId())) return;
             List<Entry> items = new ArrayList<>();

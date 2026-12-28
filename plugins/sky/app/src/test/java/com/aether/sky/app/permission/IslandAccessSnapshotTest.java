@@ -17,6 +17,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class IslandAccessSnapshotTest {
     @Test
+    void rankAndPermissionComeFromTheSameNonVisitorGrant(@TempDir Path folder) {
+        var flags = PermissionFixture.loaded(folder);
+        var island = new Island(UUID.randomUUID(), UUID.randomUUID(), "demo",
+                new Island.Area(0, 0, 32, 3, 15, 80), "classic", 1);
+        var data = new IslandData(island, IslandStatus.ACTIVE, 0, "test", 0);
+        flags.initialize(data, List.of("sky_islands"));
+        var helper = UUID.randomUUID();
+        var banned = UUID.randomUUID();
+        var expired = UUID.randomUUID();
+        data.coops().put(helper, new IslandData.Coop(Long.MAX_VALUE, false, "manager", null, 0, false, false));
+        data.coops().put(expired, new IslandData.Coop(1, false, "manager", null, 0, false, false));
+        data.bans().add(banned);
+        var view = new IslandAccessSnapshot(data, flags.requireLive());
+        assertEquals("owner", view.authorizedRank(island.owner(), "upgrade", false).template());
+        assertEquals("manager", view.authorizedRank(helper, "upgrade", true).template());
+        assertEquals(data.priority(helper), view.authorizedRank(helper, "upgrade", true).priority());
+        assertNull(view.authorizedRank(helper, "upgrade", false));
+        assertNull(view.authorizedRank(helper, "break", true));
+        assertNull(view.authorizedRank(expired, "upgrade", true));
+        assertNull(view.authorizedRank(banned, "upgrade", true));
+        assertNull(view.authorizedRank(UUID.randomUUID(), "upgrade", true));
+    }
+
+    @Test
     void projectionIsIndependentAndCannotReplaceANewerRevision(@TempDir Path folder) {
         var flags = PermissionFixture.loaded(folder);
         var member = UUID.randomUUID();

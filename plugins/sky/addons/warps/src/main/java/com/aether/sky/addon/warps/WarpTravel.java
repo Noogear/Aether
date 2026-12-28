@@ -105,17 +105,15 @@ final class WarpTravel {
     }
 
     boolean visible(UUID actor, Warp w) {
-        Island own = sky.member(actor);
-        return visible(actor, own == null ? null : own.id(), System.currentTimeMillis(), w);
+        var own = sky.member(actor);
+        return w.discoverable(sky, config.get().directory(), actor, own == null ? null : own.id(),
+                System.currentTimeMillis(), false);
     }
 
-    boolean visible(UUID actor, @Nullable UUID ownIslandId, long now, Warp w) {
-        if (sky.island(w.island()) == null || sky.banned(w.island(), actor)) return false;
-        if (w.island().equals(ownIslandId)) return true;
-        var rules = config.get().directory();
-        if (!rules.published() || !w.access().published() || !rules.active(sky, w.island(), now)) return false;
-        if (rules.hideLocked() && (w.access().locked(now) || sky.locked(w.island(), w.spot().world()))) return false;
-        return rules.showRestricted() || (!w.access().hasPassword() && !w.access().whitelist());
+    boolean addressable(UUID actor, Warp w) {
+        var own = sky.member(actor);
+        return w.discoverable(sky, config.get().directory(), actor, own == null ? null : own.id(),
+                System.currentTimeMillis(), true);
     }
 
     private void requireAccess(UUID actor, boolean member, Warp w) {

@@ -1,6 +1,5 @@
 package com.aether.sky.app.config;
 
-import java.util.function.LongPredicate;
 import com.aether.core.config.YamlCodec;
 import com.aether.sky.api.Island;
 import com.aether.sky.app.permission.ActionTargetClassifier.Key;
@@ -9,19 +8,22 @@ import io.papermc.paper.registry.RegistryKey;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
+import org.bukkit.Bukkit;
 import org.bukkit.Difficulty;
 import org.bukkit.GameRule;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongPredicate;
 
 /** Immutable startup policy for the shared grid and managed dimensions. */
-public record IslandWorlds(Difficulty difficulty, Map<String, String> gameRules, boolean overrideSpacing,
+public record IslandWorlds(Difficulty difficulty, Map<NamespacedKey, Object> gameRules, boolean overrideSpacing,
                            boolean lazy, LongPredicate reserved, Spawn spawn, Outside outside) {
     /** Coordinates are inclusive block positions in a configured dimension. */
     public record Spawn(boolean enabled, String world, int minX, int minZ, int maxX, int maxZ) {
@@ -51,23 +53,58 @@ public record IslandWorlds(Difficulty difficulty, Map<String, String> gameRules,
             YamlCodec.BOOL.optional("enabled", false), YamlCodec.NON_BLANK_STRING.optional("world", "*"),
             YamlCodec.INT.optional("min-x", -32), YamlCodec.INT.optional("min-z", -32),
             YamlCodec.INT.optional("max-x", 31), YamlCodec.INT.optional("max-z", 31), Spawn::new);
-    static final YamlCodec<IslandWorlds> CODEC = YamlCodec.mapping("Expected island world settings", r -> {
+    private static final YamlCodec<Set<Key>> SETTINGS = YamlCodec.mapOf(YamlCodec.BOOL).flatMap((map, node, diag) -> {
         var rules = EnumSet.noneOf(Key.class);
-        r.opt("world-default-settings", YamlCodec.mapOf(YamlCodec.BOOL), Map.<String, Boolean>of())
-                .forEach((name, value) -> {
-                    Key key = Key.valueOf(name.toUpperCase(Locale.ROOT).replace('-', '_'));
-                    if (value) rules.add(key);
+        map.forEach((name, value) -> {
+            var flag = Key.forFlag(name.toLowerCase(Locale.ROOT).replace('-', '_'));
+            if (flag == null) diag.error(node.span(), node.path(), "Unknown off-island setting " + name);
+            else if (value) rules.add(flag);
+        });
+        return Set.copyOf(rules);
+    });
+
+    private static final YamlCodec<Map<NamespacedKey, Object>> GAME_RULES =
+            YamlCodec.mapOf(YamlCodec.NON_BLANK_STRING).flatMap((map, node, diag) -> {
+                var result = new LinkedHashMap<NamespacedKey, Object>();
+                map.forEach((name, raw) -> {
+                    var id = NamespacedKey.fromString(name.strip());
+                    Object value = parseValue(raw.strip());
+                    if (id == null || value == null || !validRule(id, value)) {
+                        diag.error(node.span(), node.path(), "Invalid game rule " + name + "=" + raw);
+                    } else if (result.putIfAbsent(id, value) != null) {
+                        diag.error(node.span(), node.path(), "Duplicate game rule " + id);
+                    }
                 });
+                return Map.copyOf(result);
+            });
+
+    private static @org.jspecify.annotations.Nullable Object parseValue(String value) {
+        if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) return Boolean.valueOf(value);
+        try {
+            return Integer.valueOf(value);
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
+
+    private static boolean validRule(NamespacedKey id, Object value) {
+        if (Bukkit.getServer() == null) return true;
+        var rule = RegistryAccess.registryAccess().getRegistry(RegistryKey.GAME_RULE).get(id);
+        return rule != null && rule.getType().isInstance(value);
+    }
+
+    static final YamlCodec<IslandWorlds> CODEC = YamlCodec.mapping("Expected island world settings", r -> {
+        var rules = r.opt("world-default-settings", SETTINGS, Set.<Key>of());
         var slots = new LongOpenHashSet();
         for (long id : r.opt("reserved-grid-slots", YamlCodec.listOf(YamlCodec.longRange(0, 16_000_000_000_000L)), List.<Long>of())) slots.add(id);
         return new IslandWorlds(r.opt("default-world-difficulty", YamlCodec.enumOf(Difficulty.class), Difficulty.NORMAL),
-                Map.copyOf(r.opt("default-world-game-rules", YamlCodec.mapOf(YamlCodec.NON_BLANK_STRING), Map.of())),
+                r.opt("default-world-game-rules", GAME_RULES, Map.of()),
                 r.opt("override-spacing-safety-check", YamlCodec.BOOL, false),
                 r.opt("lazy-paste-extra-dimensions", YamlCodec.BOOL, true), new Reserved(LongSets.unmodifiable(slots)),
                 r.opt("spawn-region", SPAWN, Spawn.NONE), new Outside(
                         r.opt("allow-off-island-interact", YamlCodec.BOOL, false),
                         r.opt("restrict-player-movement", YamlCodec.BOOL, true),
-                        r.opt("require-bypass-toggle", YamlCodec.BOOL, true), Set.copyOf(rules)));
+                        r.opt("require-bypass-toggle", YamlCodec.BOOL, true), rules));
     });
 
     public void apply(World world) {
@@ -75,16 +112,12 @@ public record IslandWorlds(Difficulty difficulty, Map<String, String> gameRules,
         if (gameRules.isEmpty()) return;
         var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.GAME_RULE);
         gameRules.forEach((key, value) -> {
-            var id = NamespacedKey.fromString(key);
-            var rule = id == null ? null : registry.get(id);
-            if (rule == null || !apply(world, rule, value)) throw new IllegalArgumentException("Invalid game rule " + key + "=" + value);
+            var rule = registry.get(key);
+            if (rule == null || !apply(world, rule, value)) throw new IllegalStateException("Cannot apply game rule " + key);
         });
     }
 
-    private static <T> boolean apply(World world, GameRule<T> rule, String value) {
-        var type = rule.getType();
-        if (type == Integer.class) return world.setGameRule(rule, type.cast(Integer.valueOf(value)));
-        if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) return false;
-        return world.setGameRule(rule, type.cast(Boolean.valueOf(value)));
+    private static <T> boolean apply(World world, GameRule<T> rule, Object value) {
+        return world.setGameRule(rule, rule.getType().cast(value));
     }
 }

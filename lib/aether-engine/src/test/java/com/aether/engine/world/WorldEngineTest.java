@@ -298,7 +298,7 @@ final class WorldEngineTest {
     void failedInlineMutationWaitsForAcceptedPrefixBeforeRollbackAndRelease() {
         var first = new CompletableFuture<Void>();
         var order = new ArrayList<String>();
-        var result = WorldEditEngine.submitWave(5, 8, index -> {
+        var result = ChunkWaves.submitWave(5, 8, index -> {
             order.add("submit" + index);
             if (index == 6) throw new IllegalStateException("inline");
             return first;

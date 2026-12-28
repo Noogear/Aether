@@ -1,6 +1,7 @@
 package com.aether.sky.app.protection;
 
 import com.aether.sky.api.Island.Area;
+import com.aether.sky.app.permission.ActionTargetClassifier.Key;
 import io.papermc.paper.event.entity.EntityConstructEvent;
 import io.papermc.paper.event.world.StructuresLocateEvent;
 import org.bukkit.block.Block;
@@ -16,6 +17,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockDispenseEvent;
 import org.bukkit.event.entity.EntityPortalEvent;
 import org.bukkit.event.world.AsyncStructureSpawnEvent;
+import org.bukkit.event.world.PortalCreateEvent;
 import org.bukkit.util.NumberConversions;
 
 /** Checks physical transfers that must stay inside a single active island. */
@@ -88,6 +90,32 @@ final class BoundaryListener implements Listener {
         var area = entry.island().area();
         for (var block : e.getBlocks()) {
             if (block.getWorld() != world || !area.contains(block.getX(), block.getZ())) {
+                e.setCancelled(true);
+                return;
+            }
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPortalCreate(PortalCreateEvent e) {
+        var dim = gate.worlds.find(e.getWorld());
+        if (dim == null) return;
+        if (e.getReason() != PortalCreateEvent.CreateReason.FIRE) {
+            e.setCancelled(true);
+            return;
+        }
+        if (e.getBlocks().isEmpty()) return;
+        var first = e.getBlocks().getFirst();
+        var entry = gate.entry(first.getX(), first.getZ());
+        var actor = IslandProtection.responsiblePlayer(e.getEntity());
+        if (entry != null && entry.frozen()) {
+            e.setCancelled(true);
+            return;
+        }
+        for (var state : e.getBlocks()) {
+            boolean inside = entry == null ? gate.outsideOnly(actor, dim, state.getX(), state.getZ(), Key.PORTAL)
+                    : entry.island().area().contains(state.getX(), state.getZ());
+            if (!inside || state.getWorld() != dim.world()) {
                 e.setCancelled(true);
                 return;
             }

@@ -71,6 +71,10 @@ final class IslandStoreTest {
             db.writeVoidAsync(tx -> store.commit(tx, old, next, owner, resize, s -> s.execute("INSERT INTO upgrades VALUES(1)"))).join();
             assertEquals(next.view(), db.read(s -> store.load(s, id)).view());
             Integer tiers = db.read(s -> s.queryOne("SELECT COUNT(*) FROM upgrades", SqlSession.ParamBinder.NONE, r -> r.getInt(1)));
+            db.writeTransactionVoid(s -> s.execute("UPDATE " + schema.islands + " SET size_chunks=32,max_size_chunks=32"));
+            var grandfathered = db.read(s -> store.load(s, id)).area();
+            assertEquals(32, grandfathered.sizeChunks());
+            assertEquals(32, grandfathered.maxSizeChunks());
             assertEquals(1, tiers);
         }
     }

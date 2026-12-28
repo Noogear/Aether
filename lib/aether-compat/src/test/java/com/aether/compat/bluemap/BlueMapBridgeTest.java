@@ -84,6 +84,30 @@ final class BlueMapBridgeTest {
         }
     }
 
+    @Test void staleDisableAndPostCloseEnableCannotChangeTheFinalState() {
+        try (var service = new WebMapService()) {
+            var queue = new ArrayList<Runnable>();
+            var bridge = new BlueMapBridge(service, queue::add);
+            var old = new Provider();
+            var active = new Provider();
+            service.installBackend(bridge, false);
+            service.defineMarkerSet(WORLD, MapMarkerSetSpec.of(SET, "Sky"));
+            bridge.handleEnable(old);
+            bridge.handleEnable(active);
+            bridge.handleDisable(old);
+            queue.removeFirst().run();
+            queue.removeFirst().run();
+            assertTrue(service.isAvailable());
+            assertTrue(active.front.containsKey(SET));
+            bridge.close();
+            bridge.handleEnable(active);
+            bridge.handleDisable(active);
+            assertFalse(service.isAvailable());
+            assertTrue(queue.isEmpty());
+            assertTrue(active.front.isEmpty());
+        }
+    }
+
     private static MapMarkerSpec poi(String label) {
         return new MapMarkerSpec.PoiMarkerSpec("spawn", label, "A < B & C", 0, 80, 0, null);
     }

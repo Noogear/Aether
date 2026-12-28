@@ -94,8 +94,8 @@ public interface SkyService {
         }
     }
 
-    /** Returns the effective template only when the same published revision grants the member this permission. */
-    @Nullable TemplateRank authorizedMemberRank(UUID island, UUID player, String permission);
+    /** Returns the authorized member or opted-in collaborator rank from one published revision. */
+    @Nullable TemplateRank authorizedRank(UUID island, UUID player, String permission, boolean includeCoop);
     boolean banned(UUID island, UUID player);
     /** Returns whether visitor access is locked in {@code worldKey} (dimension key, world name, or namespaced key). */
     boolean locked(UUID island, String worldKey);
@@ -133,6 +133,7 @@ public interface SkyService {
     long parseMoney(String input);
     <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor, String reason,
                                    Supplier<CompletableFuture<T>> action);
+    /** The arrival receipt is part of settlement. A free action runs without a debit, journal entry or arrival callback. */
     <T> CompletableFuture<T> spend(UUID payer, @Nullable UUID island, long amountMinor,
                                    @Nullable CurrencyId currency, String reason,
                                    Function<UUID, CompletableFuture<T>> action, SqlSession.SqlVoidWork arrived);
@@ -150,7 +151,13 @@ public interface SkyService {
 
     /** Public point of interest rendered on external web maps without coupling core to addons. */
     @ThreadSafe
-    record MapPoi(String id, String world, double x, double y, double z, String label, String detail) {}
+    record MapPoi(String id, String world, double x, double y, double z, String label, String detail) {
+        public MapPoi {
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+                throw new IllegalArgumentException("Non-finite marker coordinate");
+            }
+        }
+    }
     Component message(String key, Object... args);
     String text(@Nullable Player viewer, String key, Object... args);
     /** Accepts a canonical UUID or a known player name. Unknown names fail with errors.player. */

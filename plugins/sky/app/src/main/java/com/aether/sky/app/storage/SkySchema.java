@@ -112,35 +112,11 @@ public final class SkySchema {
             case SQLITE -> "BLOB";
         };
         db.migrate("aether_sky_templates", List.of(
-                new SchemaMigration(1, "Multi-world island permissions, lifecycle, stats and player state", schemaV1(binary)),
-                new SchemaMigration(2, "Membership and collaboration policy", List.of(
-                        "ALTER TABLE " + members + " ADD COLUMN joined_at BIGINT NOT NULL DEFAULT 0",
-                        "ALTER TABLE " + bans + " ADD COLUMN banned_at BIGINT NOT NULL DEFAULT 0",
-                        "ALTER TABLE " + coops + " ADD COLUMN granted_by VARCHAR(36)",
-                        "ALTER TABLE " + coops + " ADD COLUMN granted_at BIGINT NOT NULL DEFAULT 0",
-                        "ALTER TABLE " + coops + " ADD COLUMN revoke_owner_offline INT NOT NULL DEFAULT 0",
-                        "ALTER TABLE " + coops + " ADD COLUMN revoke_team_offline INT NOT NULL DEFAULT 0"
-                )),
-                new SchemaMigration(3, "Audit subjects and player lookup", List.of(
-                        "ALTER TABLE " + audit + " ADD COLUMN target_uuid VARCHAR(36)",
-                        index(audit, "actor_uuid,created_at DESC"),
-                        index(audit, "target_uuid,created_at DESC")
-                )),
-                new SchemaMigration(4, "Island activity, retention and profile", List.of(
-                        "ALTER TABLE " + islands + " ADD COLUMN last_active_at BIGINT NOT NULL DEFAULT 0",
-                        "ALTER TABLE " + islands + " ADD COLUMN deleted_at BIGINT NOT NULL DEFAULT 0",
-                        "ALTER TABLE " + islands + " ADD COLUMN max_size_chunks INT NOT NULL DEFAULT 0",
-                        "ALTER TABLE " + islands + " ADD COLUMN description TEXT",
-                        "UPDATE " + islands + " SET description=(SELECT meta_value FROM " + meta
-                                + " WHERE island_id=" + islands + ".id AND meta_key='description')",
-                        "DELETE FROM " + meta + " WHERE meta_key='description'",
-                        index(islands, "game_mode,status,last_active_at,id"),
-                        index(islands, "game_mode,status,deleted_at,id")
-                ))
+                new SchemaMigration(1, "Multi-world island permissions, lifecycle, stats and player state", schema(binary))
         ));
     }
 
-    private List<String> schemaV1(String binary) {
+    private List<String> schema(String binary) {
         return List.of(
                 "CREATE TABLE " + permissions + " (kind VARCHAR(20), key_str VARCHAR(128) NOT NULL UNIQUE, parent_key VARCHAR(128) NOT NULL, id INT NOT NULL UNIQUE, PRIMARY KEY(kind,key_str))",
                 "CREATE TABLE " + grid + " (game_mode VARCHAR(64) PRIMARY KEY, next_spiral_index BIGINT NOT NULL, spacing INT NOT NULL)",
@@ -149,9 +125,11 @@ public final class SkySchema {
                 islandTable(binary),
                 child(templates, "templates_blob " + binary + " NOT NULL, PRIMARY KEY(island_id)"),
                 child(members, "player_uuid VARCHAR(36), active_member_lock VARCHAR(36) UNIQUE, template_id VARCHAR(64) NOT NULL, override_bits " + binary
-                        + " NOT NULL, PRIMARY KEY(island_id,player_uuid), CHECK(active_member_lock IS NULL OR active_member_lock=player_uuid)"),
-                child(coops, "player_uuid VARCHAR(36), expires_at BIGINT NOT NULL, until_logout INT NOT NULL, template_id VARCHAR(64) NOT NULL, PRIMARY KEY(island_id,player_uuid)"),
-                child(bans, "player_uuid VARCHAR(36), PRIMARY KEY(island_id,player_uuid)"),
+                        + " NOT NULL, joined_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(island_id,player_uuid), CHECK(active_member_lock IS NULL OR active_member_lock=player_uuid)"),
+                child(coops, "player_uuid VARCHAR(36), expires_at BIGINT NOT NULL, until_logout INT NOT NULL, template_id VARCHAR(64) NOT NULL,"
+                        + " granted_by VARCHAR(36), granted_at BIGINT NOT NULL DEFAULT 0, revoke_owner_offline INT NOT NULL DEFAULT 0,"
+                        + " revoke_team_offline INT NOT NULL DEFAULT 0, PRIMARY KEY(island_id,player_uuid)"),
+                child(bans, "player_uuid VARCHAR(36), banned_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(island_id,player_uuid)"),
                 child(meta, "meta_key VARCHAR(128), meta_value TEXT NOT NULL, PRIMARY KEY(island_id,meta_key)"),
                 child(worldAccess, "world_key VARCHAR(64) NOT NULL, locked INT NOT NULL, preset_id VARCHAR(32) NOT NULL,"
                         + " visitor_bits " + binary + " NOT NULL, rule_bits " + binary + " NOT NULL, PRIMARY KEY(island_id,world_key)"),
@@ -159,7 +137,8 @@ public final class SkySchema {
                         + " NOT NULL, PRIMARY KEY(island_id,world_key,player_uuid)"),
                 playerTable(),
                 "CREATE TABLE " + stats + " (player_uuid VARCHAR(36) NOT NULL, stat_key VARCHAR(64) NOT NULL, stat_value INT NOT NULL, PRIMARY KEY(player_uuid,stat_key))",
-                "CREATE TABLE " + audit + " (id VARCHAR(36) PRIMARY KEY, island_id VARCHAR(36), actor_uuid VARCHAR(36), action VARCHAR(64), detail TEXT, created_at BIGINT NOT NULL)",
+                "CREATE TABLE " + audit + " (id VARCHAR(36) PRIMARY KEY, island_id VARCHAR(36), actor_uuid VARCHAR(36), action VARCHAR(64),"
+                        + " detail TEXT, created_at BIGINT NOT NULL, target_uuid VARCHAR(36))",
                 "CREATE TABLE " + system + " (meta_key VARCHAR(128) PRIMARY KEY, meta_value TEXT NOT NULL)",
                 "CREATE TABLE " + pendingRefunds + " (tx_id VARCHAR(64) PRIMARY KEY, refund_id VARCHAR(36) NOT NULL,"
                         + " actor_uuid VARCHAR(36) NOT NULL, currency_code VARCHAR(64) NOT NULL,"
@@ -167,11 +146,15 @@ public final class SkySchema {
                         + " stage VARCHAR(16) NOT NULL DEFAULT 'REFUND', reason VARCHAR(128))",
                 index(islands, "owner_uuid"),
                 index(islands, "game_mode,status,id"),
+                index(islands, "game_mode,status,last_active_at,id"),
+                index(islands, "game_mode,status,deleted_at,id"),
                 index(coops, "player_uuid"),
                 index(coops, "expires_at"),
                 index(players, "last_name_lower"),
                 index(audit, "created_at"),
                 index(audit, "island_id,created_at DESC"),
+                index(audit, "actor_uuid,created_at DESC"),
+                index(audit, "target_uuid,created_at DESC"),
                 index(recycled, "game_mode,cleaned,drain_lease_until")
         );
     }
@@ -180,8 +163,10 @@ public final class SkySchema {
         return "CREATE TABLE " + islands + " (id VARCHAR(36) PRIMARY KEY, owner_uuid VARCHAR(36) NOT NULL, name VARCHAR(96) NOT NULL,"
                 + " game_mode VARCHAR(64) NOT NULL, grid_x INT NOT NULL, grid_z INT NOT NULL, spiral_index BIGINT NOT NULL,"
                 + " size_chunks INT NOT NULL CHECK(size_chunks>0), status VARCHAR(20) NOT NULL, version BIGINT NOT NULL,"
-                + " blueprint VARCHAR(64) NOT NULL, homes_blob " + binary
-                + ", created_at BIGINT NOT NULL,"
+                + " blueprint VARCHAR(64) NOT NULL, homes_blob " + binary + ", created_at BIGINT NOT NULL,"
+                + " last_active_at BIGINT NOT NULL, deleted_at BIGINT NOT NULL DEFAULT 0,"
+                + " max_size_chunks INT NOT NULL CHECK(max_size_chunks>=size_chunks),"
+                + " description VARCHAR(512) NOT NULL DEFAULT '',"
                 + " UNIQUE(game_mode,grid_x,grid_z), UNIQUE(game_mode,spiral_index))";
     }
 

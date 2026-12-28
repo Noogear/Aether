@@ -94,4 +94,19 @@ final class SkyConfigTest {
         assertFalse(worlds.outside().defaults().contains(Key.PLACE));
         assertThrows(IllegalArgumentException.class, () -> new IslandWorlds.Spawn(true, "*", 1, 0, 0, 0));
     }
+
+    @Test void worldPolicyReportsConfigurationErrorsBeforeApplyingRules() {
+        for (String invalid : java.util.List.of("world-default-settings: {fake-key: true}",
+                "default-world-game-rules: {random_tick_speed: 2147483648}",
+                "default-world-game-rules: {random_tick_speed: abc}",
+                "default-world-game-rules: {keepInventory: true}",
+                "default-world-game-rules: {keep_inventory: true, 'minecraft:keep_inventory': false}")) {
+            assertThrows(com.aether.core.config.ConfigDiagnostics.ValidationException.class,
+                    () -> IslandWorlds.CODEC.decodeOrThrow(YamlLoader.parseString(invalid)));
+        }
+        var config = IslandWorlds.CODEC.decodeOrThrow(YamlLoader.parseString(
+                "default-world-game-rules: {keep_inventory: true, random_tick_speed: 2}"));
+        assertEquals(true, config.gameRules().get(org.bukkit.NamespacedKey.minecraft("keep_inventory")));
+        assertEquals(2, config.gameRules().get(org.bukkit.NamespacedKey.minecraft("random_tick_speed")));
+    }
 }

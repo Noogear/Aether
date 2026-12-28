@@ -439,6 +439,8 @@ final class ManagedBlockServiceTest {
             var outside = stubBlock(world, 16, 64, 0, Material.DIRT, second, false);
             org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                     () -> service.placeTemporary(List.of(center, outside), ice, Duration.ofMillis(500)));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> service.placeTemporary(List.of(center, center), ice, Duration.ofMillis(500)));
             var denied = stubBlock(world, 1, 64, 0, Material.BEDROCK, first, false);
             assertNull(service.placeTemporary(List.of(denied, side), ice, Duration.ofMillis(500)));
             assertEquals("minecraft:dirt", second.get().getAsString());
@@ -451,7 +453,11 @@ final class ManagedBlockServiceTest {
             assertTrue(original.ended().toCompletableFuture().isDone());
             assertFalse(replacement.ended().toCompletableFuture().isDone());
             assertEquals(2, timers.size());
-            timers.removeFirst().run();
+            Runnable oldTimer = timers.getFirst();
+            original.release();
+            original.release();
+            assertEquals(1, timers.size());
+            oldTimer.run();
             assertEquals("minecraft:dirt", second.get().getAsString());
             assertEquals("minecraft:glass", first.get().getAsString());
             assertFalse(replacement.ended().toCompletableFuture().isDone());

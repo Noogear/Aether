@@ -64,8 +64,8 @@ final class SafeTeleportServiceTest {
     void warmupUsesOneFiveTickClockAndFinishesExactlyAtTheRequestedTick() {
         var origin = new Location(null, 0, 0, 0);
         for (int ticks = 1; ticks <= 201; ticks++) {
-            var wait = new SafeTeleportService.Warmup(origin, new SafeTeleportService.Options(0, 0, ticks, null, true, true, 0));
-            int first = SafeTeleportService.Warmup.firstDelay(ticks);
+            var wait = new TeleportWarmup(origin, new SafeTeleportService.Options(0, 0, ticks, null, true, true, 0));
+            int first = TeleportWarmup.firstDelay(ticks);
             assertTrue(first >= 1 && first <= 5);
             assertEquals(0, wait.left % 5);
             assertEquals(ticks, first + wait.left);
@@ -76,9 +76,9 @@ final class SafeTeleportServiceTest {
     void warmupFramesRoundHalfUpAndReuseConfiguredDurations() {
         for (int tick = 1; tick <= 1201; tick++) {
             String text = String.format(java.util.Locale.ROOT, "%.1fs", Math.max(0.1, tick / 20.0));
-            assertEquals(text, ((net.kyori.adventure.text.TextComponent) SafeTeleportService.Warmup.frame(tick)).content());
+            assertEquals(text, ((net.kyori.adventure.text.TextComponent) TeleportWarmup.frame(tick)).content());
         }
-        assertSame(SafeTeleportService.Warmup.frame(1199), SafeTeleportService.Warmup.frame(1200));
+        assertSame(TeleportWarmup.frame(1199), TeleportWarmup.frame(1200));
     }
 
     @Test
@@ -137,7 +137,7 @@ final class SafeTeleportServiceTest {
         var start = new Location(world, 1, 64, 1);
         var target = new Location(world, 2, 64, 1);
         for (boolean cancel : new boolean[]{true, false}) {
-            var wait = new SafeTeleportService.Warmup(start, new SafeTeleportService.Options(0, 0, 10, null, cancel, true, 0));
+            var wait = new TeleportWarmup(start, new SafeTeleportService.Options(0, 0, 10, null, cancel, true, 0));
             assertFalse(wait.moved(start));
             assertEquals(cancel, wait.moved(target));
             assertTrue(wait.moved(new Location(null, 1, 64, 1)));
@@ -157,5 +157,11 @@ final class SafeTeleportServiceTest {
         assertTrue(current.canCommit(point));
         assertEquals(1, checks.get());
         assertFalse(current.canCommit(point));
+        assertTrue(current.test(1, 70, 1));
+        assertTrue(current.current());
+        state.detach();
+        assertFalse(current.current());
+        assertFalse(current.test(1, 70, 1));
+        assertFalse(state.begin((x, y, z) -> true, () -> true).test(1, 70, 1));
     }
 }
