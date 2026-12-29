@@ -1,0 +1,42 @@
+# OneBlock phase 05: Nether (unlocked at mined >= 700)
+id: nether
+enabled: true
+title: "<red>Nether"
+unlock-at: 700
+blocks:
+  - "NETHERRACK:20"
+  - "BLACKSTONE:16"
+  - "BASALT:14"
+  - "SOUL_SOIL:10"
+  - "CRIMSON_NYLIUM:6"
+  - "WARPED_NYLIUM:6"
+  - "NETHER_QUARTZ_ORE:12"
+  - "NETHER_GOLD_ORE:10"
+  - "GLOWSTONE:4"
+  - "ANCIENT_DEBRIS:2"
+container:
+  interval: 45
+  block: BARREL
+  title: "<red>Nether Supply Barrel"
+  rolls: 5
+  bonus-exp: 42
+  drop-block: false
+  loot:
+    - weight: 22
+      item: { material: QUARTZ, amount: 12 }
+    - weight: 20
+      item: { material: BLAZE_ROD, amount: 2 }
+    - weight: 18
+      item: { material: NETHER_WART, amount: 6 }
+    - weight: 16
+      item: { material: MAGMA_CREAM, amount: 4 }
+    - weight: 14
+      item: { material: GOLD_INGOT, amount: 8 }
+    - weight: 10
+      item: { material: NETHERITE_SCRAP, amount: 1 }
+mob:
+  interval: 60
+  types:
+    - "PIGLIN:40"
+    - "ZOMBIFIED_PIGLIN:35"
+    - "MAGMA_CUBE:25"

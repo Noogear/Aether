@@ -7,14 +7,17 @@ import com.aether.core.registry.AssetKey;
 import com.aether.core.registry.RegistryHub;
 import com.aether.core.registry.RegistryKey;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -124,6 +127,51 @@ public final class BlockRegistry implements AutoCloseable {
         CustomBlockProvider p = findProvider(customBlockId, sep);
         if (p == null || !p.isAvailable()) return null;
         return p.resolveBlockData(customBlockId.substring(sep + 1).strip(), Objects.requireNonNull(properties, "properties"));
+    }
+
+    /** Resolves virtual custom block metadata (visual state, hardness, tool policy, break sound). */
+    public CustomBlockProvider.@Nullable VirtualBlockSpec resolveVirtualBlock(
+            String customBlockId, Map<String, String> properties
+    ) {
+        int sep = separator(customBlockId);
+        if (sep < 0) return null;
+        CustomBlockProvider p = findProvider(customBlockId, sep);
+        if (p == null || !p.isAvailable()) return null;
+        return p.resolveVirtualBlock(
+                customBlockId.substring(sep + 1).strip(), Objects.requireNonNull(properties, "properties")
+        );
+    }
+
+    /** Evaluates whether {@code tool} satisfies a registered custom block's tool requirements. */
+    public boolean isCorrectTool(String customBlockId, Map<String, String> properties, ItemStack tool) {
+        int sep = separator(customBlockId);
+        if (sep < 0) return false;
+        CustomBlockProvider p = findProvider(customBlockId, sep);
+        if (p == null || !p.isAvailable()) return false;
+        return p.isCorrectTool(
+                customBlockId.substring(sep + 1).strip(),
+                Objects.requireNonNull(properties, "properties"),
+                Objects.requireNonNull(tool, "tool")
+        );
+    }
+
+    /** Evaluates custom block drops inline without modifying world blocks. */
+    public List<ItemStack> resolveDrops(
+            String customBlockId, Map<String, String> properties,
+            World world, int x, int y, int z, Player player, ItemStack tool
+    ) {
+        int sep = separator(customBlockId);
+        if (sep < 0) return List.of();
+        CustomBlockProvider p = findProvider(customBlockId, sep);
+        if (p == null || !p.isAvailable()) return List.of();
+        return p.resolveDrops(
+                customBlockId.substring(sep + 1).strip(),
+                Objects.requireNonNull(properties, "properties"),
+                Objects.requireNonNull(world, "world"),
+                x, y, z,
+                Objects.requireNonNull(player, "player"),
+                Objects.requireNonNull(tool, "tool")
+        );
     }
 
     public boolean place(

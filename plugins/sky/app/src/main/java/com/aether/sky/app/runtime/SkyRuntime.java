@@ -6,6 +6,7 @@ import com.aether.core.config.YamlSync;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SqlSession;
 import com.aether.core.kernel.ComponentContext;
+import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.runtime.AetherPlugin;
@@ -192,9 +193,14 @@ public final class SkyRuntime implements SkyService {
                 .syncMode(YamlSync.SyncMode.MERGE_MISSING);
         if (customize != null) customize.accept(builder);
         var handle = builder.build();
-        context.registerReloadable(handle);
-        context.scope().own(plugin.container().registerReloadable(handle));
+        registerReloadable(context, handle);
         return handle;
+    }
+
+    @Override
+    public Registration registerReloadable(ComponentContext context, Reloadable reloadable) {
+        context.registerReloadable(reloadable);
+        return context.scope().own(plugin.container().registerReloadable(reloadable));
     }
 
     GameModeProfile mode() { return Objects.requireNonNull(active.get(), () -> text(null, "no-profile-log")); }

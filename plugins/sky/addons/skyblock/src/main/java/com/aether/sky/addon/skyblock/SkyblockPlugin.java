@@ -12,16 +12,14 @@ import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.engine.world.ChunkTemplateImporters.SlotItem;
-import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.GameModeProfile;
+import com.aether.sky.api.GameModeProfileCodecs;
+import com.aether.sky.api.GameModeProfileCodecs.BlueprintFields;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyService;
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
-import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
@@ -38,10 +36,7 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -52,43 +47,16 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             BlockFace.UP, BlockFace.DOWN, BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST
     );
 
-    private record RawDimension(String name, World.Environment environment, String biome) {}
-    private record RawBlueprint(String titleKey, String descriptionKey, String icon, long priceMinor, String currency,
-                                Placement placement) {}
     private record RawChestItem(int slot, String item, int amount) {}
     private record Config(Grid grid, List<Dimension> dimensions, Blueprint blueprint,
                           Starter starter, boolean lavaReclaim, WelcomeDisplays.Settings welcome) {}
 
-    private static final YamlCodec<Grid> GRID_CODEC = YamlCodec.record(
-            YamlCodec.intRange(4, 8192).optional("spacing", 32),
-            YamlCodec.intRange(1, 255).optional("initial", 3),
-            YamlCodec.intRange(1, 255).optional("maximum", 25),
-            YamlCodec.intRange(-2032, 2031).optional("base-y", 80),
-            Grid::new);
-    private static final YamlCodec<Dimension> DIM_CODEC = YamlCodec.record(
-            YamlCodec.NON_BLANK_STRING.required("name"),
-            YamlCodec.enumOf(World.Environment.class).required("environment"),
-            YamlCodec.NON_BLANK_STRING.optional("biome", "plains"),
-            RawDimension::new
-    ).flatMap((rd, node, diag) -> {
-        String raw = rd.biome.toLowerCase(Locale.ROOT);
-        NamespacedKey key = raw.contains(":") ? NamespacedKey.fromString(raw) : NamespacedKey.minecraft(raw);
-        var reg = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
-        Biome biome = key == null ? null : reg.get(key);
-        if (biome == null) {
-            diag.error(node.span(), node.path(), "Unknown biome: " + rd.biome);
-            return null;
-        }
-        return new Dimension(rd.name, rd.environment, biome);
-    });
-    private static final YamlCodec<RawBlueprint> BP_CODEC = YamlCodec.record(
-            YamlCodec.NON_BLANK_STRING.optional("title-key", "addons.classic"),
-            YamlCodec.NON_BLANK_STRING.optional("description-key", "addons.classic-desc"),
-            YamlCodec.NON_BLANK_STRING.optional("icon", "GRASS_BLOCK"),
-            YamlCodec.longRange(0L, Long.MAX_VALUE).optional("price-minor", 0L),
-            YamlCodec.STRING.optional("currency", "coins"),
-            BlueprintSettings.CODEC.optional("placement", BlueprintSettings.DEFAULT),
-            RawBlueprint::new);
+    private static final BlueprintFields DEFAULT_BLUEPRINT = new BlueprintFields(
+            "addons.classic", "addons.classic-desc", "GRASS_BLOCK", 0L, "coins", BlueprintSettings.DEFAULT
+    );
+    private static final YamlCodec<BlueprintFields> BP_CODEC = GameModeProfileCodecs.blueprintFieldsCodec(
+            DEFAULT_BLUEPRINT.titleKey(), DEFAULT_BLUEPRINT.descriptionKey(), BlueprintSettings.DEFAULT
+    );
     private static final YamlCodec<RawChestItem> CHEST_CODEC = YamlCodec.record(
             YamlCodec.intRange(0, 26).required("slot"),
             YamlCodec.NON_BLANK_STRING.required("item"),
@@ -96,9 +64,9 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             RawChestItem::new);
 
     private static final YamlCodec<Config> CONFIG_CODEC = YamlCodec.record(
-            GRID_CODEC.optional("grid", new Grid(32, 3, 25, 80)),
-            YamlCodec.listOf(DIM_CODEC).optional("dimensions", List.of()),
-            BP_CODEC.optional("blueprint", new RawBlueprint("addons.classic", "addons.classic-desc", "GRASS_BLOCK", 0L, "coins", BlueprintSettings.DEFAULT)),
+            GameModeProfileCodecs.GRID_CODEC.optional("grid", GameModeProfileCodecs.DEFAULT_GRID),
+            YamlCodec.listOf(GameModeProfileCodecs.DIMENSION_CODEC).optional("dimensions", List.of()),
+            BP_CODEC.optional("blueprint", DEFAULT_BLUEPRINT),
             YamlCodec.listOf(CHEST_CODEC).optional("starter-chest", List.of()),
             YamlCodec.BOOL.optional("lava-reclaim", true),
             YamlCodec.BOOL.optional("welcome-hologram", true),
@@ -107,18 +75,12 @@ public final class SkyblockPlugin extends AetherPlugin implements GameModeProfil
             SkyblockPlugin::build);
 
     private static Config build(
-            Grid grid, List<Dimension> rawDims, RawBlueprint bp,
+            Grid grid, List<Dimension> rawDims, BlueprintFields bp,
             List<RawChestItem> rawChest, boolean lavaReclaim, boolean welcomeHologram,
             double hologramOffset, List<String> hologramLines
     ) {
         List<Dimension> dims = rawDims.isEmpty() ? defaultDimensions() : List.copyOf(rawDims);
-        Map<World.Environment, Biome> biomes = new LinkedHashMap<>();
-        for (Dimension d : dims) biomes.put(d.environment(), d.biome());
-        String cur = bp.currency().strip();
-        Blueprint blueprint = new Blueprint("classic",
-                new Display(bp.titleKey(), bp.descriptionKey(), bp.icon()), "",
-                new Pricing(bp.priceMinor(), cur.isEmpty() ? null : CurrencyId.of(cur), 0),
-                biomes, bp.placement());
+        Blueprint blueprint = GameModeProfileCodecs.compileBlueprint("classic", bp, dims);
         List<SlotItem> chest = rawChest.isEmpty() ? Starter.DEFAULT_CHEST
                 : rawChest.stream().map(i -> new SlotItem(i.slot, i.item, i.amount)).toList();
         return new Config(grid, dims, blueprint, new Starter(chest), lavaReclaim,

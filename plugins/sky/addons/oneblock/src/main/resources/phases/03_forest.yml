@@ -1,0 +1,41 @@
+# OneBlock phase 03: Forest (unlocked at mined >= 250)
+id: forest
+enabled: true
+title: "<dark_green>Forest"
+unlock-at: 250
+blocks:
+  - "OAK_LOG:20"
+  - "BIRCH_LOG:18"
+  - "SPRUCE_LOG:18"
+  - "DARK_OAK_LOG:14"
+  - "MOSS_BLOCK:10"
+  - "MYCELIUM:6"
+  - "PALE_MOSS_BLOCK:4"
+  - "IRON_ORE:10"
+container:
+  interval: 35
+  block: BARREL
+  title: "<gold>Forest Supply Barrel"
+  rolls: 5
+  bonus-exp: 24
+  drop-block: false
+  loot:
+    - weight: 20
+      item: { material: SPRUCE_SAPLING, amount: 2 }
+    - weight: 20
+      item: { material: BIRCH_SAPLING, amount: 2 }
+    - weight: 18
+      item: { material: APPLE, amount: 4 }
+    - weight: 16
+      item: { material: HONEY_BOTTLE, amount: 2 }
+    - weight: 14
+      item: { material: GOLD_INGOT, amount: 3 }
+    - weight: 12
+      item: { material: GOLDEN_APPLE, amount: 1 }
+mob:
+  interval: 50
+  types:
+    - "WOLF:25"
+    - "RABBIT:25"
+    - "FOX:25"
+    - "BEE:25"

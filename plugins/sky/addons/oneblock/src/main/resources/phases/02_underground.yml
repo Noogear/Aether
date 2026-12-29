@@ -1,0 +1,38 @@
+# OneBlock phase 02: Underground (unlocked at mined >= 100)
+id: underground
+enabled: true
+title: "<gray>Underground"
+unlock-at: 100
+blocks:
+  - "STONE:28"
+  - "COBBLESTONE:18"
+  - "COAL_ORE:18"
+  - "IRON_ORE:14"
+  - "COPPER_ORE:10"
+  - "ANDESITE:6"
+  - "DIORITE:6"
+container:
+  interval: 30
+  block: FURNACE
+  title: "<gold>Miner Supply Furnace"
+  rolls: 3
+  bonus-exp: 18
+  drop-block: false
+  loot:
+    - weight: 24
+      item: { material: COAL, amount: 8 }
+    - weight: 22
+      item: { material: IRON_INGOT, amount: 4 }
+    - weight: 18
+      item: { material: RAW_IRON, amount: 6 }
+    - weight: 18
+      item: { material: COOKED_BEEF, amount: 4 }
+    - weight: 18
+      item: { material: COPPER_INGOT, amount: 6 }
+mob:
+  interval: 55
+  types:
+    - "ZOMBIE:35"
+    - "SKELETON:30"
+    - "SPIDER:20"
+    - "CAVE_SPIDER:15"

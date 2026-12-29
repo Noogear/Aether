@@ -1,18 +1,36 @@
 package com.aether.compat.craftengine;
 
 import com.aether.engine.item.CustomBlockProvider;
+import com.aether.engine.item.CustomBlockProvider.VirtualBlockSpec;
+import com.aether.engine.virtualblock.VirtualBlockTypes;
 import net.kyori.adventure.key.Key;
+import net.kyori.adventure.sound.Sound;
+import net.momirealms.craftengine.bukkit.api.BukkitAdaptor;
 import net.momirealms.craftengine.bukkit.api.CraftEngineBlocks;
+import net.momirealms.craftengine.bukkit.item.BukkitItemManager;
+import net.momirealms.craftengine.bukkit.plugin.user.BukkitServerPlayer;
+import net.momirealms.craftengine.bukkit.util.BlockStateUtils;
+import net.momirealms.craftengine.bukkit.world.BukkitWorld;
 import net.momirealms.craftengine.core.block.BlockDefinition;
 import net.momirealms.craftengine.core.block.ImmutableBlockState;
 import net.momirealms.craftengine.core.block.property.Property;
+import net.momirealms.craftengine.core.block.setting.BlockSettings;
+import net.momirealms.craftengine.core.item.Item;
+import net.momirealms.craftengine.core.plugin.context.ContextHolder;
+import net.momirealms.craftengine.core.plugin.context.parameter.DirectContextParameters;
+import net.momirealms.craftengine.core.sound.SoundData;
+import net.momirealms.craftengine.core.world.WorldPosition;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -40,6 +58,59 @@ final class CraftEngineBlockBridge {
         return state != null ? CraftEngineBlocks.getBukkitBlockData(state) : null;
     }
 
+    static @Nullable VirtualBlockSpec resolveVirtualBlock(Key blockId, Map<String, String> properties) {
+        ImmutableBlockState state = resolveState(blockId, properties);
+        if (state == null || state.isEmpty()) return null;
+        BlockData visual = BlockStateUtils.fromBlockData(state.visualBlockState().minecraftState());
+        BlockData server = CraftEngineBlocks.getBukkitBlockData(state);
+        boolean fullCube = !state.hasConstantBlockEntityRenderer()
+                && VirtualBlockTypes.isFullCubeSolid(visual)
+                && VirtualBlockTypes.isFullCubeSolid(server);
+        BlockSettings settings = state.settings();
+        Sound breakSound = toAdventureSound(settings.sounds().breakSound());
+        return new VirtualBlockSpec(
+                visual, server, fullCube, settings.hardness(),
+                settings.requireCorrectTool(), settings.incorrectToolSpeed(), breakSound
+        );
+    }
+
+    static boolean isCorrectTool(Key blockId, Map<String, String> properties, ItemStack tool) {
+        ImmutableBlockState state = resolveState(blockId, properties);
+        if (state == null || state.isEmpty()) return false;
+        Item wrapped = BukkitItemManager.instance().wrap(tool);
+        return BlockStateUtils.isCorrectTool(state, wrapped);
+    }
+
+    static List<ItemStack> resolveDrops(
+            Key blockId, Map<String, String> properties,
+            World world, int x, int y, int z, Player player, ItemStack tool
+    ) {
+        ImmutableBlockState state = resolveState(blockId, properties);
+        if (state == null || state.isEmpty()) return List.of();
+        BukkitWorld ceWorld = BukkitAdaptor.adapt(world);
+        BukkitServerPlayer cePlayer = BukkitAdaptor.adapt(player);
+        WorldPosition pos = new WorldPosition(ceWorld, x + 0.5D, y + 0.5D, z + 0.5D);
+        Item wrappedTool = BukkitItemManager.instance().wrap(tool);
+        ContextHolder ctx = ContextHolder.builder()
+                .withParameter(DirectContextParameters.CUSTOM_BLOCK_STATE, state)
+                .withParameter(DirectContextParameters.PLAYER, cePlayer)
+                .withParameter(DirectContextParameters.POSITION, pos)
+                .withParameter(DirectContextParameters.WORLD, ceWorld)
+                .withParameter(DirectContextParameters.ITEM_IN_HAND, wrappedTool)
+                .withParameter(DirectContextParameters.MAIN_HAND_ITEM, wrappedTool)
+                .build();
+        List<Item> ceDrops = state.getDrops(ctx, ceWorld, cePlayer);
+        if (ceDrops.isEmpty()) return List.of();
+        List<ItemStack> out = new ArrayList<>(ceDrops.size());
+        for (int i = 0, n = ceDrops.size(); i < n; i++) {
+            Item drop = ceDrops.get(i);
+            if (drop != null && !drop.isEmpty() && drop.platformItem() instanceof ItemStack stack && !stack.isEmpty()) {
+                out.add(stack.clone());
+            }
+        }
+        return out;
+    }
+
     static boolean place(
             Location location, Key blockId, Map<String, String> properties,
             CustomBlockProvider.PlaceOptions options
@@ -64,6 +135,13 @@ final class CraftEngineBlockBridge {
             out.add(ceKey.namespace() + ":" + ceKey.value());
         }
         return Set.copyOf(out);
+    }
+
+    private static @Nullable Sound toAdventureSound(@Nullable SoundData data) {
+        if (data == null || data == SoundData.EMPTY || data.id() == null) return null;
+        String raw = data.id().namespace() + ":" + data.id().value();
+        if (!Key.parseable(raw)) return null;
+        return Sound.sound(Key.key(raw), Sound.Source.BLOCK, data.volume().get(), data.pitch().get());
     }
 
     private static @Nullable ImmutableBlockState resolveState(Key blockId, Map<String, String> properties) {

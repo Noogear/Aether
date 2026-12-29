@@ -1,0 +1,38 @@
+# OneBlock phase 04: Deep Cavern (unlocked at mined >= 450)
+id: depths
+enabled: true
+title: "<dark_aqua>Deep Cavern"
+unlock-at: 450
+blocks:
+  - "DEEPSLATE:22"
+  - "DEEPSLATE_IRON_ORE:18"
+  - "DEEPSLATE_GOLD_ORE:14"
+  - "DEEPSLATE_REDSTONE_ORE:14"
+  - "DEEPSLATE_LAPIS_ORE:12"
+  - "DEEPSLATE_DIAMOND_ORE:9"
+  - "OBSIDIAN:8"
+  - "SCULK_CATALYST:3"
+container:
+  interval: 40
+  block: BLAST_FURNACE
+  title: "<aqua>Deep Cavern Blast Furnace"
+  rolls: 3
+  bonus-exp: 32
+  drop-block: false
+  loot:
+    - weight: 26
+      item: { material: DIAMOND, amount: 2 }
+    - weight: 24
+      item: { material: GOLD_INGOT, amount: 6 }
+    - weight: 20
+      item: { material: IRON_INGOT, amount: 8 }
+    - weight: 16
+      item: { material: OBSIDIAN, amount: 4 }
+    - weight: 14
+      item: { material: EXPERIENCE_BOTTLE, amount: 8 }
+mob:
+  interval: 60
+  types:
+    - "ZOMBIE:35"
+    - "SKELETON:35"
+    - "SLIME:30"

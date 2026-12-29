@@ -1,0 +1,98 @@
+package com.aether.sky.addon.oneblock;
+
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.engine.item.BlockRegistry;
+import com.aether.engine.item.CustomBlockProvider.VirtualBlockSpec;
+import com.aether.engine.virtualblock.VirtualFurnaceKind;
+import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.block.data.Lightable;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.jspecify.annotations.Nullable;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+
+/**
+ * Epoch-aware cache resolving both vanilla {@link BlockData} (including lit furnace variants) and
+ * registered custom blocks (e.g. CraftEngine) via {@link BlockRegistry} without hot-path lookups.
+ */
+@ThreadSafe
+final class OneBlockBlockCache {
+
+    /** Pre-resolved custom block entry bound to its {@link VirtualBlockSpec}. */
+    record ResolvedCustom(BlockEntry entry, VirtualBlockSpec spec) {}
+
+    private final @Nullable BlockRegistry blockRegistry;
+    private final Function<Material, BlockData> vanillaResolver;
+    private final Map<Material, BlockData> vanillaCache = new ConcurrentHashMap<>();
+    private final Map<Material, BlockData> litCache = new ConcurrentHashMap<>();
+    private final Map<BlockEntry, Optional<ResolvedCustom>> customCache = new ConcurrentHashMap<>();
+    private volatile long seenEpoch = -1L;
+
+    OneBlockBlockCache(@Nullable BlockRegistry blockRegistry) {
+        this(blockRegistry, Material::createBlockData);
+    }
+
+    OneBlockBlockCache(@Nullable BlockRegistry blockRegistry, Function<Material, BlockData> vanillaResolver) {
+        this.blockRegistry = blockRegistry;
+        this.vanillaResolver = Objects.requireNonNull(vanillaResolver, "vanillaResolver");
+    }
+
+    long currentEpoch() {
+        return blockRegistry != null ? blockRegistry.epoch() : 0L;
+    }
+
+    BlockData vanillaBlockData(Material material) {
+        return vanillaCache.computeIfAbsent(material, vanillaResolver);
+    }
+
+    @Nullable BlockData litBlockData(Material material) {
+        if (VirtualFurnaceKind.fromMaterial(material) == null) return null;
+        return litCache.computeIfAbsent(material, mat -> {
+            BlockData copy = vanillaResolver.apply(mat);
+            if (copy instanceof Lightable lightable) {
+                lightable.setLit(true);
+            }
+            return copy;
+        });
+    }
+
+    @Nullable ResolvedCustom resolveCustom(BlockEntry entry) {
+        if (!entry.isCustom() || blockRegistry == null) return null;
+        long epoch = blockRegistry.epoch();
+        if (epoch != seenEpoch) {
+            customCache.clear();
+            seenEpoch = epoch;
+        }
+        return customCache.computeIfAbsent(entry, this::loadCustom).orElse(null);
+    }
+
+    boolean isCorrectTool(BlockEntry entry, ItemStack tool) {
+        if (blockRegistry == null || entry.customBlockId() == null) return false;
+        return blockRegistry.isCorrectTool(entry.customBlockId(), entry.customProperties(), tool);
+    }
+
+    List<ItemStack> resolveDrops(
+            BlockEntry entry, World world, int x, int y, int z, Player player, ItemStack tool
+    ) {
+        if (blockRegistry == null || entry.customBlockId() == null) return List.of();
+        return blockRegistry.resolveDrops(
+                entry.customBlockId(), entry.customProperties(), world, x, y, z, player, tool
+        );
+    }
+
+    private Optional<ResolvedCustom> loadCustom(BlockEntry entry) {
+        if (blockRegistry == null || entry.customBlockId() == null) return Optional.empty();
+        VirtualBlockSpec spec = blockRegistry.resolveVirtualBlock(entry.customBlockId(), entry.customProperties());
+        if (spec == null || !spec.fullCubeSolid() || spec.hardness() < 0.0F) return Optional.empty();
+        return Optional.of(new ResolvedCustom(entry, spec));
+    }
+}

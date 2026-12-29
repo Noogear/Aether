@@ -7,6 +7,7 @@ import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.ExternalMountAccess;
 import com.aether.engine.internal.SessionInternalAccess;
+import com.aether.engine.internal.VirtualBlockAccess;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -46,6 +48,8 @@ public final class ProtocolPipeline implements AutoCloseable {
     private final ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes =
             new ConcurrentChainedInt2ObjectHashTable<>();
     private final ExternalMountRegistry externalMounts = new ExternalMountRegistry();
+    private final AtomicReference<@Nullable VirtualBlockAccess> virtualBlocks = new AtomicReference<>();
+    private final VirtualBlockAccess.Binder virtualBlockBinder = this::bindVirtualBlocks;
     private final ChannelGroup installedChannels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     private volatile boolean stopped;
     private boolean channelListenerInstalled;
@@ -58,9 +62,10 @@ public final class ProtocolPipeline implements AutoCloseable {
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.sessionInternal = sessions.requireCapability(SessionInternalAccess.class);
         this.duplexShared = new ProtocolDuplexHandler.Shared(
-                sessionInternal, loops, routes, externalMounts, pipelineOrderWarning
+                sessionInternal, loops, routes, externalMounts, virtualBlocks, pipelineOrderWarning
         );
         sessions.bindCapability(ExternalMountAccess.class, externalMounts);
+        sessions.bindCapability(VirtualBlockAccess.Binder.class, virtualBlockBinder);
         this.sessionListenerReg = sessions.addListener(new PipelineSessionListener());
     }
 
@@ -129,6 +134,13 @@ public final class ProtocolPipeline implements AutoCloseable {
         return pipelineOrderWarning.get();
     }
 
+    /** Binds the engine's internal virtual-block packet hook until the returned registration closes. */
+    Registration bindVirtualBlocks(VirtualBlockAccess access) {
+        Objects.requireNonNull(access, "access");
+        virtualBlocks.set(access);
+        return () -> virtualBlocks.compareAndSet(access, null);
+    }
+
     @HotPath
     public boolean hasInboundHooksFor(Class<?> packetType) {
         return PacketTags.hasInbound(packetType);
@@ -159,7 +171,9 @@ public final class ProtocolPipeline implements AutoCloseable {
     public void close() {
         stopIngress();
         sessions.unbindCapability(ExternalMountAccess.class, externalMounts);
+        sessions.unbindCapability(VirtualBlockAccess.Binder.class, virtualBlockBinder);
         externalMounts.clear();
+        virtualBlocks.set(null);
     }
 
     @HotPath

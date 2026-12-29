@@ -1,5 +1,6 @@
 package com.aether.sky.app.protection;
 
+import com.aether.engine.item.Materials;
 import com.aether.engine.spatial.SpatialProbe;
 import com.aether.sky.app.permission.ActionTargetClassifier.Key;
 import com.aether.sky.app.permission.ActionTargetClassifier.Match;
@@ -226,7 +227,7 @@ final class BlockInteractionListener implements Listener {
             if (player.isSneaking() || plain) return;
         }
         if (type == Material.DRAGON_EGG) return;
-        if (plain && material.isBlock() && !isAir(material)) {
+        if (plain && material.isBlock() && !Materials.isAir(material)) {
             if (!gate.check(player, dim, entry, rights, blockPair, false)) event.setUseInteractedBlock(Event.Result.DENY);
             return;
         }
@@ -250,10 +251,6 @@ final class BlockInteractionListener implements Listener {
     private static boolean isDefaultContainer(boolean plain, Block block) {
         return plain && SpatialProbe.hasBlockEntityIfLoaded(block.getWorld(), block.getX(), block.getY(), block.getZ())
                 && block.getState(false) instanceof InventoryHolder;
-    }
-
-    private static boolean isAir(Material m) {
-        return m == Material.AIR || m == Material.CAVE_AIR || m == Material.VOID_AIR;
     }
 
     private boolean eggTarget(PlayerInteractEvent event, Block block, WorldEntry dim,

@@ -17,6 +17,7 @@ import com.aether.gameplay.protection.ProtectionService;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
@@ -170,6 +171,26 @@ public final class CraftEngineCompatModule implements CompatModule {
         public @Nullable BlockData resolveBlockData(String localId, Map<String, String> properties) {
             if (!Key.parseable(localId)) return null;
             return CraftEngineBlockBridge.resolveBlockData(Key.key(localId), properties);
+        }
+
+        @Override
+        public @Nullable VirtualBlockSpec resolveVirtualBlock(String localId, Map<String, String> properties) {
+            if (!Key.parseable(localId)) return null;
+            return CraftEngineBlockBridge.resolveVirtualBlock(Key.key(localId), properties);
+        }
+
+        @Override
+        public boolean isCorrectTool(String localId, Map<String, String> properties, ItemStack tool) {
+            return Key.parseable(localId) && CraftEngineBlockBridge.isCorrectTool(Key.key(localId), properties, tool);
+        }
+
+        @Override
+        public List<ItemStack> resolveDrops(
+                String localId, Map<String, String> properties,
+                World world, int x, int y, int z, Player player, ItemStack tool
+        ) {
+            if (!Key.parseable(localId)) return List.of();
+            return CraftEngineBlockBridge.resolveDrops(Key.key(localId), properties, world, x, y, z, player, tool);
         }
 
         @Override

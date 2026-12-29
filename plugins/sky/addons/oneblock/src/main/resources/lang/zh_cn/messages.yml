@@ -1,0 +1,12 @@
+oneblock:
+  blueprint-title: "单方块空岛"
+  blueprint-desc: "一人一面独立进度的无限单方块，支持阶段解锁与补给木桶。"
+  actionbar: "<gray>阶段:</gray> <arg:0> <dark_gray>|</dark_gray> <gray>已挖掘:</gray> <aqua><arg:1></aqua>"
+  actionbar-next: "<gray>阶段:</gray> <arg:0> <dark_gray>|</dark_gray> <gray>已挖掘:</gray> <aqua><arg:1></aqua> <dark_gray>(</dark_gray><yellow><arg:2></yellow><dark_gray>)</dark_gray>"
+  phase-up: "<gold>解锁新单方块阶段:</gold> <arg:0> <gray>(已挖 <arg:1> 格)</gray>"
+  container-hint: "<gold>补给容器已出现！右键打开领取，挖掉方块后进入下一格。"
+  no-permission: "<red>你没有权限挖掘该岛屿的单方块。"
+  status: "<gold>单方块进度</gold> <gray>— 阶段:</gray> <arg:0> <gray>| 已挖掘:</gray> <aqua><arg:1></aqua> <gray>| 轮次:</gray> <yellow><arg:2></yellow>"
+  no-island: "<red>请先位于岛屿内再查看或管理单方块进度。"
+  admin-usage: "<gray>用法: /asky admin oneblock <reset|set> <玩家> [挖掘数]"
+  admin-updated: "<green>已将 <arg:0> 在当前岛屿的单方块进度更新为 <arg:1>。"

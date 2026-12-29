@@ -1,0 +1,49 @@
+# AetherSky-OneBlock core settings (supports /asky reload via ConfigHandle)
+# Progression phases live in phases/*.yml; block spread effects live in spread.yml.
+
+# Island grid layout (spacing is locked once the first island is created).
+grid:
+  spacing: 32
+  initial: 3
+  maximum: 25
+  base-y: 80
+
+# Configured OneBlock dimensions.
+dimensions:
+  - name: oneblock_islands
+    environment: NORMAL
+    biome: PLAINS
+  - name: oneblock_nether
+    environment: NETHER
+    biome: NETHER_WASTES
+  - name: oneblock_end
+    environment: THE_END
+    biome: THE_END
+
+# Default OneBlock blueprint metadata and placement.
+blueprint:
+  title-key: oneblock.blueprint-title
+  description-key: oneblock.blueprint-desc
+  icon: GRASS_BLOCK
+  price-minor: 0
+  currency: coins
+  placement:
+    spawn: { offset-x: 0, offset-y: 1, offset-z: 0, yaw: 0, pitch: 0 }
+    detect-bedrock-anchor: true
+    clip-structures-to-island-bounds: false
+    post-paste-commands: []
+    glass-walls: true
+    wand:
+      material: BLAZE_ROD
+      name: "<aqua>OneBlock wand"
+      lore:
+        - "<gray>Left / right click to select corners"
+        - "<gray>Shift + right click to set the origin"
+      components:
+        enchantment_glint_override: true
+
+# Keep spawned physical drops and experience orbs visible and pickable only by the mining player.
+private-drops: true
+
+# Update the mining player's ActionBar every N breaks (0 disables per-break ActionBar updates).
+actionbar-interval: 1

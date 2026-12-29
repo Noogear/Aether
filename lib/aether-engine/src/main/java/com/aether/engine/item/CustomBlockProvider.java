@@ -1,13 +1,17 @@
 package com.aether.engine.item;
 
+import net.kyori.adventure.sound.Sound;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -15,6 +19,25 @@ import java.util.Set;
  * (e.g. {@code craftengine}) registered in {@link BlockRegistry}.
  */
 public interface CustomBlockProvider {
+
+    /**
+     * Pre-resolved metadata for a virtual custom block disguise, enabling direct outbound masking
+     * via {@code visualBlockData} and custom mining physics/drops without world block mutations.
+     */
+    record VirtualBlockSpec(
+            BlockData visualBlockData,
+            BlockData serverBlockData,
+            boolean fullCubeSolid,
+            float hardness,
+            boolean requireCorrectTool,
+            float incorrectToolSpeed,
+            @Nullable Sound breakSound
+    ) {
+        public VirtualBlockSpec {
+            Objects.requireNonNull(visualBlockData, "visualBlockData");
+            Objects.requireNonNull(serverBlockData, "serverBlockData");
+        }
+    }
 
     /** Placement options controlling block update flags, placement sound, and survival checks. */
     record PlaceOptions(int updateFlags, boolean playSound, boolean checkCanSurvive) {
@@ -51,6 +74,26 @@ public interface CustomBlockProvider {
 
     /** Resolves Bukkit {@link BlockData} for provider-local {@code localId} and block properties. */
     default @Nullable BlockData resolveBlockData(String localId, Map<String, String> properties) { return null; }
+
+    /** Resolves client-visual block data, mining settings, and break sound for virtual block disguises. */
+    default @Nullable VirtualBlockSpec resolveVirtualBlock(String localId, Map<String, String> properties) {
+        BlockData data = resolveBlockData(localId, properties);
+        if (data == null) return null;
+        return new VirtualBlockSpec(data, data, true, -1.0F, false, 1.0F, null);
+    }
+
+    /** Tests whether {@code tool} satisfies this custom block's harvest tool requirements. */
+    default boolean isCorrectTool(String localId, Map<String, String> properties, ItemStack tool) {
+        return true;
+    }
+
+    /** Evaluates custom block drops inline on the owning tick thread without modifying world blocks. */
+    default List<ItemStack> resolveDrops(
+            String localId, Map<String, String> properties,
+            World world, int x, int y, int z, Player player, ItemStack tool
+    ) {
+        return List.of();
+    }
 
     /** Places the custom block at {@code location} with optional block state properties and {@code options}. */
     boolean place(Location location, String localId, Map<String, String> properties, PlaceOptions options);

@@ -1,14 +1,20 @@
 package com.aether.sky.api;
 
+import com.aether.core.config.YamlLoader;
 import com.aether.gameplay.economy.CurrencyId;
 import com.aether.gameplay.quest.IslandQuestBridge;
+import com.aether.sky.api.GameModeProfile.Placement;
+import com.aether.sky.api.GameModeProfile.Spawn;
+import org.bukkit.Material;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,5 +58,38 @@ final class SkyApiTest {
                 () -> new SkyEvents.Operation("spend", owner, island, CurrencyId.COINS, -1L, "bad"));
         assertThrows(IllegalArgumentException.class,
                 () -> new IslandQuestBridge.Scope(island.id(), owner, Set.of(owner), -1L));
+    }
+
+    @Test
+    void gameModeProfileCodecsDecodeSharedGridPlacementAndBlueprintSections() {
+        var grid = GameModeProfileCodecs.GRID_CODEC.decodeOrThrow(YamlLoader.parseString("""
+                spacing: 48
+                initial: 4
+                maximum: 20
+                base-y: 72
+                """));
+        assertEquals(new GameModeProfile.Grid(48, 4, 20, 72), grid);
+
+        Spawn defaultSpawn = new Spawn(0, 1, 0, 0, 0);
+        Placement defaultPlacement = GameModeProfileCodecs.defaultPlacement(defaultSpawn, true);
+        var bpCodec = GameModeProfileCodecs.blueprintFieldsCodec("mode.title", "mode.desc", defaultPlacement);
+        var fields = bpCodec.decodeOrThrow(YamlLoader.parseString("""
+                icon: STONE
+                price-minor: 250
+                currency: ""
+                placement:
+                  glass-walls: false
+                  wand: { material: STICK }
+                """));
+        var bp = GameModeProfileCodecs.compileBlueprint("demo", fields, List.of());
+        assertEquals("demo", bp.id());
+        assertEquals("mode.title", bp.display().titleKey());
+        assertEquals("STONE", bp.display().icon());
+        assertEquals(250L, bp.pricing().priceMinor());
+        assertNull(bp.pricing().currency());
+        assertEquals(defaultSpawn, bp.placement().spawn());
+        assertTrue(bp.placement().detectBedrockAnchor());
+        assertFalse(bp.placement().glassWalls());
+        assertEquals(Material.STICK, bp.placement().wand().material());
     }
 }

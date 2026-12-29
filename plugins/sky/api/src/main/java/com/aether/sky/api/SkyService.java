@@ -5,6 +5,7 @@ import com.aether.core.config.YamlCodec;
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.db.SqlSession;
 import com.aether.core.kernel.ComponentContext;
+import com.aether.core.kernel.Reloadable;
 import com.aether.core.kernel.ResourceScope.Registration;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.text.CompiledNamespace;
@@ -142,6 +143,8 @@ public interface SkyService {
             AetherPlugin addon, ComponentContext context, String id, String file, YamlCodec<T> codec,
             @Nullable Consumer<ConfigHandle.Builder<T>> customize
     );
+    /** Registers an addon {@link Reloadable} (such as a directory config pack) in both reload graphs. */
+    Registration registerReloadable(ComponentContext context, Reloadable reloadable);
     void notifyPlayer(UUID player, String key, Object... args);
     void changed(@Nullable Island before, Island island, SkyEvents.Changed.Kind kind, @Nullable UUID actor);
     /** Registers an optional warp POI marker supplier consumed by map integrations. */

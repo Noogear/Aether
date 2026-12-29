@@ -1,11 +1,11 @@
 package com.aether.pets.app.headless;
 
+import com.aether.engine.item.Materials;
 import com.aether.engine.protocol.VirtualInteraction;
 import com.aether.gameplay.cooldown.Cooldown;
 import com.aether.pets.api.PetEvents;
 import com.aether.pets.api.PetInteractionHandler;
 import com.aether.pets.app.action.ActionTriggers;
-import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.config.PetsVisualConfig;
 import com.aether.pets.app.pet.ActivePetImpl;
 import com.aether.pets.app.pet.PetManagerImpl;
@@ -132,7 +132,7 @@ public final class PetInteractionRouter {
             return false;
         }
         ItemStack hand = actor.getInventory().getItemInMainHand();
-        if (EntityCapabilityTable.isAir(hand.getType())) {
+        if (Materials.isAir(hand.getType())) {
             return false;
         }
         boolean hasFallback = (sneaking && interCfg.sneakRightClickMenu() && menus.isEnabled())
@@ -145,7 +145,7 @@ public final class PetInteractionRouter {
             return false;
         }
         ItemStack hand = actor.getInventory().getItemInMainHand();
-        if (EntityCapabilityTable.isAir(hand.getType()) || !feed.matcher().matches(hand)) {
+        if (Materials.isAir(hand.getType()) || !feed.matcher().matches(hand)) {
             return false;
         }
         if (feed.cooldownMs() > 0L

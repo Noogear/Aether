@@ -9,11 +9,8 @@ import net.kyori.adventure.key.Key;
 import org.bukkit.Material;
 import org.jspecify.annotations.Nullable;
 
-import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -47,7 +44,6 @@ public final class YamlItemParser {
     private static final boolean HAS_NATIVE_CODECS =
             YamlItemParser.class.getClassLoader().getResource("com/mojang/serialization/DynamicOps.class") != null;
     private static final YamlCodec<Integer> AMOUNT_CODEC = YamlCodec.intRange(1, 99);
-    private static final Map<String, Material> NORMALIZED_MATERIALS = buildNormalizedMaterials();
 
     private YamlItemParser() {}
 
@@ -145,30 +141,12 @@ public final class YamlItemParser {
             }
             return null;
         }
-        Material mat = matchMaterialAdaptive(raw);
+        Material mat = Materials.matchNormalized(raw);
         if (mat == null || (mat == Material.AIR && !options.allowAir())) {
             diagnostics.error(m, matKey, "Unknown or non-item material '" + raw + "'");
             return null;
         }
         return mat;
-    }
-
-    private static Map<String, Material> buildNormalizedMaterials() {
-        EnumSet<Material> all = EnumSet.allOf(Material.class);
-        Map<String, Material> map = new HashMap<>(all.size() * 2);
-        for (Material mat : all) {
-            if (!mat.isLegacy()) map.putIfAbsent(YamlCodec.normalizeKey(mat.name()), mat);
-        }
-        return Map.copyOf(map);
-    }
-
-    static @Nullable Material matchMaterialAdaptive(String raw) {
-        if (raw.regionMatches(true, 0, "minecraft:", 0, 10)) raw = raw.substring(10);
-        if (raw.indexOf(':') >= 0) return null;
-        String upper = raw.toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
-        Material direct = Material.matchMaterial(upper);
-        if (direct != null) return direct;
-        return NORMALIZED_MATERIALS.get(YamlCodec.normalizeKey(raw));
     }
 
     private static ItemSpec.TextPart parseText(YamlFieldReader r) {

@@ -11,8 +11,13 @@ public enum MenuKind {
     CHEST_4(4, 9),
     CHEST_5(5, 9),
     CHEST_6(6, 9),
+    SHULKER_BOX(3, 9),
     GRID_3X3(3, 3),
     HOPPER(1, 5),
+    FURNACE(1, 3),
+    BLAST_FURNACE(1, 3),
+    SMOKER(1, 3),
+    BREWING_STAND(1, 5),
     CARTOGRAPHY_TABLE(3, 1);
 
     private final int rows;

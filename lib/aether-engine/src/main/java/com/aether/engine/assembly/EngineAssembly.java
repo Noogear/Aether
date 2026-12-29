@@ -27,6 +27,7 @@ import com.aether.engine.ui.view.canvas.CanvasService;
 import com.aether.engine.ui.view.canvas.SpaceFont;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import com.aether.engine.ui.view.core.ViewServices;
+import com.aether.engine.virtualblock.VirtualBlockService;
 import com.aether.engine.world.BorderService;
 import com.aether.engine.world.ChunkOccupancyScanner;
 import com.aether.engine.world.ChunkTemplateImporters;
@@ -62,6 +63,7 @@ public final class EngineAssembly {
     ) {
         SessionRegistry sessions = installSessions(hostPlugin, ctx);
         ProtocolPipeline pipeline = installPipeline(ctx, loops, sessions);
+        ctx.register(VirtualBlockService.class, ctx.scope().own(new VirtualBlockService(hostPlugin, pipeline, sessions)));
         PacketTransport transport = new PacketTransport(loops, pipeline);
         ctx.register(PacketTransport.class, transport);
         PlayerSpatialService spatial = ctx.scope().own(new PlayerSpatialService(pipeline));

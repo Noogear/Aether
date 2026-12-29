@@ -1,6 +1,7 @@
 package com.aether.gameplay.managedblock;
 
 import com.aether.core.spatial.PackedPos;
+import com.aether.engine.item.Materials;
 import com.aether.engine.spatial.SpatialProbe;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -43,7 +44,7 @@ final class TempBlockRules {
 
     static boolean isUnreplaceable(Block block) {
         Material type = block.getType();
-        if (type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR) {
+        if (Materials.isAir(type)) {
             return false;
         }
         if (Bukkit.getServer() != null && type.getHardness() < 0.0F) {

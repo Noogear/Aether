@@ -119,7 +119,7 @@ public final class ItemSpriteResolver implements ItemSpriteLookup {
     ) {
         if (stack.isEmpty()) return null;
         Material type = stack.getType();
-        if (isAir(type)) return null;
+        if (Materials.isAir(type)) return null;
 
         // Tier 1: Custom item provider SPI
         if (items != null) {
@@ -201,9 +201,5 @@ public final class ItemSpriteResolver implements ItemSpriteLookup {
     private static @Nullable Component resolveMaterialComponent(Material type, Map<Material, Component> overrides) {
         Component ov = overrides.get(type);
         return ov != null ? ov : VanillaSpriteTable.resolveComponent(type);
-    }
-
-    private static boolean isAir(Material type) {
-        return type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR;
     }
 }

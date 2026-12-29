@@ -1,0 +1,12 @@
+oneblock:
+  blueprint-title: "OneBlock"
+  blueprint-desc: "A single infinite block with independent per-player phases and treasure barrels."
+  actionbar: "<gray>Phase:</gray> <arg:0> <dark_gray>|</dark_gray> <gray>Mined:</gray> <aqua><arg:1></aqua>"
+  actionbar-next: "<gray>Phase:</gray> <arg:0> <dark_gray>|</dark_gray> <gray>Mined:</gray> <aqua><arg:1></aqua> <dark_gray>(</dark_gray><yellow><arg:2></yellow><dark_gray>)</dark_gray>"
+  phase-up: "<gold>OneBlock phase unlocked:</gold> <arg:0> <gray>(<arg:1> mined)</gray>"
+  container-hint: "<gold>Supply container ready! Right-click to loot or mine it to advance."
+  no-permission: "<red>You do not have permission to mine this island's OneBlock."
+  status: "<gold>OneBlock Progress</gold> <gray>— Phase:</gray> <arg:0> <gray>| Mined:</gray> <aqua><arg:1></aqua> <gray>| Stage:</gray> <yellow><arg:2></yellow>"
+  no-island: "<red>Stand on an island to view or manage OneBlock progress."
+  admin-usage: "<gray>Usage: /asky admin oneblock <reset|set> <player> [minedCount]"
+  admin-updated: "<green>Updated OneBlock progress for <arg:0> on this island to <arg:1>."

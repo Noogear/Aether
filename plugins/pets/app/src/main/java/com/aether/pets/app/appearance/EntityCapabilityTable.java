@@ -1,9 +1,9 @@
 package com.aether.pets.app.appearance;
 
+import com.aether.engine.item.Materials;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.registry.RegistryKey;
 import io.papermc.paper.registry.TypedKey;
-import org.bukkit.Material;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Pose;
 import org.bukkit.inventory.EquipmentSlot;
@@ -144,10 +144,6 @@ public final class EntityCapabilityTable {
         }
     }
 
-    public static boolean isAir(@Nullable Material material) {
-        return material == null || material == Material.AIR || material == Material.CAVE_AIR || material == Material.VOID_AIR;
-    }
-
     /** Resolves a canonical Bukkit {@link EquipmentSlot} from config or command alias tokens. */
     public static @Nullable EquipmentSlot parseEquipmentSlot(@Nullable String rawKey) {
         if (rawKey == null || rawKey.isBlank()) {
@@ -212,7 +208,7 @@ public final class EntityCapabilityTable {
     ) {
         Objects.requireNonNull(entityType, "entityType");
         Objects.requireNonNull(item, "item");
-        if (isAir(item.getType())) {
+        if (Materials.isAir(item.getType())) {
             return Optional.empty();
         }
         int f = flags(entityType);

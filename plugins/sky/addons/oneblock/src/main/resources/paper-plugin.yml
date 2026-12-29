@@ -1,0 +1,20 @@
+name: AetherSky-OneBlock
+version: '${version}'
+bootstrapper: com.aether.sky.addon.oneblock.bootstrap.OneBlockWorlds
+main: com.aether.sky.addon.oneblock.OneBlockPlugin
+api-version: '26.3'
+folia-supported: true
+load: STARTUP
+description: 'Standalone per-player packet-masked OneBlock game mode profile for AetherSky.'
+authors:
+  - Aether
+dependencies:
+  server:
+    AetherLib:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    AetherSky:
+      load: BEFORE
+      required: true
+      join-classpath: true

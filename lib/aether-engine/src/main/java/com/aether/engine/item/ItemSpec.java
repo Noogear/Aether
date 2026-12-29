@@ -414,7 +414,7 @@ public final class ItemSpec {
     /** Resolves a compact material or provider ID once at pack compilation. */
     public static ItemSpec fromToken(String raw) {
         String id = raw.strip();
-        var mat = YamlItemParser.matchMaterialAdaptive(id);
+        var mat = Materials.matchNormalized(id);
         if (mat != null && mat != Material.AIR) {
             return new ItemSpec(mat, null, 1, FLAG_EXPLICIT_BASE | FLAG_EXPLICIT_AMOUNT, TextPart.EMPTY, Map.of(), List.of());
         }

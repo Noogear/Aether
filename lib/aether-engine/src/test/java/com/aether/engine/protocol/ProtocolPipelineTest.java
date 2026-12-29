@@ -12,20 +12,32 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.HashedStack;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
+import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
+import net.minecraft.network.protocol.game.ServerGamePacketListener;
 import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -184,6 +196,86 @@ final class ProtocolPipelineTest {
             assertNull(channel.attr(ContainerClickRing.CHANNEL_KEY).get());
         } finally {
             channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void duplexHandlerRewritesVirtualBlockPacketsAndWrapsInboundActions() {
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        BlockPos anchor = new BlockPos(8, 80, 8);
+        var stone = CraftBlockData.createData(Blocks.STONE.defaultBlockState());
+        java.util.List<Object> inboundSeen = new java.util.ArrayList<>();
+
+        try (var loops = new ShardedEventLoopGroup(TestShardScheduler.INSTANCE, 1, ex -> { throw new AssertionError(ex); });
+             var sessions = SessionRegistry.forStandalone();
+             var pipeline = new ProtocolPipeline(loops, sessions)) {
+            var access = new com.aether.engine.internal.VirtualBlockAccess() {
+                @Override public boolean hasAnchors() { return true; }
+                @Override public @Nullable Packet<ServerGamePacketListener> interceptPlayerAction(
+                        @Nullable UUID w, @Nullable UUID p, ServerboundPlayerActionPacket pkt) {
+                    if (!worldId.equals(w) || !anchor.equals(pkt.getPos())) return null;
+                    return new Packet<>() {
+                        @Override public net.minecraft.network.protocol.PacketType<? extends Packet<ServerGamePacketListener>> type() {
+                            return pkt.type();
+                        }
+                        @Override public void handle(ServerGamePacketListener l) {}
+                    };
+                }
+                @Override public @Nullable Packet<ServerGamePacketListener> interceptUseItemOn(
+                        @Nullable UUID w, @Nullable UUID p, ServerboundUseItemOnPacket pkt) {
+                    return null;
+                }
+                @Override public ClientboundBlockUpdatePacket rewriteBlockUpdate(
+                        @Nullable UUID w, @Nullable UUID p, org.bukkit.entity.@Nullable Player v, ClientboundBlockUpdatePacket pkt) {
+                    return worldId.equals(w) && anchor.equals(pkt.getPos())
+                            ? new ClientboundBlockUpdatePacket(anchor, stone.getState()) : pkt;
+                }
+                @Override public ClientboundSectionBlocksUpdatePacket rewriteSectionUpdate(
+                        @Nullable UUID w, @Nullable UUID p, org.bukkit.entity.@Nullable Player v, ClientboundSectionBlocksUpdatePacket pkt) {
+                    return pkt;
+                }
+                @Override public ClientboundBundlePacket rewriteBundle(
+                        @Nullable UUID w, @Nullable UUID p, org.bukkit.entity.@Nullable Player v, ClientboundBundlePacket bundle) {
+                    return bundle;
+                }
+                @Override public void collectChunkOverlays(
+                        @Nullable UUID w, @Nullable UUID p, org.bukkit.entity.@Nullable Player v,
+                        int cx, int cz, List<ClientboundBlockUpdatePacket> out) {}
+                @Override public void onWorldReset(@Nullable UUID p) {}
+            };
+            try (var ignored = pipeline.bindVirtualBlocks(access)) {
+                var channel = new EmbeddedChannel();
+                channel.pipeline().addLast(HandlerNames.PACKET_HANDLER, new ChannelInboundHandlerAdapter() {
+                    @Override public void channelRead(ChannelHandlerContext ctx, Object msg) { inboundSeen.add(msg); }
+                });
+                channel.pipeline().addBefore(HandlerNames.PACKET_HANDLER, ProtocolPipeline.HANDLER_NAME,
+                        pipeline.createDuplexHandler(playerId, null, worldId));
+                try {
+                    var rawUpdate = new ClientboundBlockUpdatePacket(anchor, Blocks.BEDROCK.defaultBlockState());
+                    channel.writeOutbound(rawUpdate);
+                    var rewritten = assertInstanceOf(ClientboundBlockUpdatePacket.class, channel.readOutbound());
+                    assertEquals(Blocks.STONE.defaultBlockState(), rewritten.getBlockState());
+
+                    var action = new ServerboundPlayerActionPacket(
+                            ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, anchor, Direction.UP, 1
+                    );
+                    channel.writeInbound(action);
+                    assertEquals(1, inboundSeen.size());
+                    assertNotSame(action, inboundSeen.getFirst());
+
+                    var useOther = new ServerboundUseItemOnPacket(
+                            InteractionHand.MAIN_HAND,
+                            new BlockHitResult(Vec3.atCenterOf(anchor), Direction.UP, anchor, false),
+                            2
+                    );
+                    channel.writeInbound(useOther);
+                    assertEquals(2, inboundSeen.size());
+                    assertSame(useOther, inboundSeen.get(1));
+                } finally {
+                    channel.finishAndReleaseAll();
+                }
+            }
         }
     }
 

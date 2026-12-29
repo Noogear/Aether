@@ -6,6 +6,7 @@ import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.internal.ContainerClickRing;
 import com.aether.engine.internal.PlayerPacketObserver;
 import com.aether.engine.internal.SessionInternalAccess;
+import com.aether.engine.internal.VirtualBlockAccess;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
@@ -14,22 +15,27 @@ import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
+import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.CommonPlayerSpawnInfo;
+import net.minecraft.network.protocol.game.ServerGamePacketListener;
 import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -47,11 +53,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * Netty-thread-confined {@link ChannelDuplexHandler} classifying the 17 handled game packets via
- * {@link PacketTags} with zero lock contention and a single channel-bound {@link ContainerClickRing}.
+ * Netty-thread-confined {@link ChannelDuplexHandler} classifying the 21 handled game packets via
+ * {@link PacketTags} with a single channel-bound {@link ContainerClickRing}.
  */
 @NettyThreadSafe
 final class ProtocolDuplexHandler extends ChannelDuplexHandler {
@@ -66,6 +73,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             ShardedEventLoopGroup loops,
             ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes,
             ExternalMountRegistry externalMounts,
+            AtomicReference<@Nullable VirtualBlockAccess> virtualBlocks,
             AtomicBoolean orderWarningFlag
     ) {}
 
@@ -73,11 +81,13 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
     private final ShardedEventLoopGroup loops;
     private final ConcurrentChainedInt2ObjectHashTable<Consumer<VirtualInteraction>> routes;
     private final ExternalMountRegistry externalMounts;
+    private final AtomicReference<@Nullable VirtualBlockAccess> virtualBlocks;
     private final AtomicBoolean orderWarningFlag;
     private final @Nullable Connection connection;
     private final ContainerClickRing clickRing = new ContainerClickRing();
     private final IngressPoseState pose = new IngressPoseState();
     private final List<ClientboundSetPassengersPacket> afterOut = new ArrayList<>(4);
+    private final List<ClientboundBlockUpdatePacket> chunkOverlays = new ArrayList<>(4);
     private volatile @Nullable UUID cachedPlayerId;
     private volatile @Nullable Player cachedPlayer;
     private volatile int entityId;
@@ -88,6 +98,7 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         this.loops = shared.loops();
         this.routes = shared.routes();
         this.externalMounts = shared.externalMounts();
+        this.virtualBlocks = shared.virtualBlocks();
         this.orderWarningFlag = shared.orderWarningFlag();
         this.connection = connection;
     }
@@ -129,6 +140,11 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             super.channelRead(ctx, msg);
             return;
         }
+        if (tag == PacketTags.IN_PLAYER_ACTION || tag == PacketTags.IN_USE_ITEM_ON) {
+            Packet<ServerGamePacketListener> wrapped = interceptVirtualBlockInbound(tag, msg);
+            super.channelRead(ctx, wrapped != null ? wrapped : msg);
+            return;
+        }
         if (handleInbound(tag, msg)) {
             return;
         }
@@ -144,6 +160,8 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         }
         if (tag == PacketTags.OUT_BUNDLE) {
             writeBundle(ctx, (ClientboundBundlePacket) msg, promise);
+        } else if (tag == PacketTags.OUT_BLOCK_UPDATE || tag == PacketTags.OUT_SECTION_BLOCKS_UPDATE) {
+            super.write(ctx, rewriteVirtualBlockOutbound(tag, msg), promise);
         } else if (tag == PacketTags.OUT_SET_PASSENGERS) {
             ClientboundSetPassengersPacket pax = (ClientboundSetPassengersPacket) msg;
             ClientboundSetPassengersPacket out = externalMounts.hasBindings()
@@ -155,6 +173,9 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
             replayAfterAddEntity(ctx, ((ClientboundAddEntityPacket) msg).getId());
         } else {
             super.write(ctx, msg, promise);
+            if (tag == PacketTags.OUT_CHUNK) {
+                replayChunkVirtualBlocks(ctx, (ClientboundLevelChunkWithLightPacket) msg);
+            }
             PlayerPacketObserver obs = sessions.packetObserver();
             observeOutbound(obs, tag, msg);
         }
@@ -242,7 +263,11 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         ClientboundBundlePacket out = bundle;
         if (externalMounts.hasBindings()) {
             afterOut.clear();
-            out = externalMounts.rewriteOutboundBundle(resolvePlayerId(), bundle, afterOut);
+            out = externalMounts.rewriteOutboundBundle(resolvePlayerId(), out, afterOut);
+        }
+        VirtualBlockAccess vb = virtualBlocks.get();
+        if (vb != null && vb.hasAnchors()) {
+            out = vb.rewriteBundle(lastWorldId, resolvePlayerId(), cachedPlayer, out);
         }
         super.write(ctx, out, promise);
         if (!afterOut.isEmpty()) {
@@ -318,8 +343,41 @@ final class ProtocolDuplexHandler extends ChannelDuplexHandler {
         this.lastWorldId = worldId;
         pose.reset();
         UUID playerId = resolvePlayerId();
+        VirtualBlockAccess vb = virtualBlocks.get();
+        if (vb != null) vb.onWorldReset(playerId);
         if (obs != null && playerId != null && worldId != null) {
             obs.onPlayerWorldReset(playerId, cachedPlayer, connection, worldId);
+        }
+    }
+
+    private @Nullable Packet<ServerGamePacketListener> interceptVirtualBlockInbound(int tag, Object msg) {
+        VirtualBlockAccess vb = virtualBlocks.get();
+        if (vb == null || !vb.hasAnchors()) return null;
+        return tag == PacketTags.IN_PLAYER_ACTION
+                ? vb.interceptPlayerAction(lastWorldId, resolvePlayerId(), (ServerboundPlayerActionPacket) msg)
+                : vb.interceptUseItemOn(lastWorldId, resolvePlayerId(), (ServerboundUseItemOnPacket) msg);
+    }
+
+    private Object rewriteVirtualBlockOutbound(int tag, Object msg) {
+        VirtualBlockAccess vb = virtualBlocks.get();
+        if (vb == null || !vb.hasAnchors()) return msg;
+        return tag == PacketTags.OUT_BLOCK_UPDATE
+                ? vb.rewriteBlockUpdate(lastWorldId, resolvePlayerId(), cachedPlayer, (ClientboundBlockUpdatePacket) msg)
+                : vb.rewriteSectionUpdate(lastWorldId, resolvePlayerId(), cachedPlayer, (ClientboundSectionBlocksUpdatePacket) msg);
+    }
+
+    private void replayChunkVirtualBlocks(ChannelHandlerContext ctx, ClientboundLevelChunkWithLightPacket chunk) {
+        VirtualBlockAccess vb = virtualBlocks.get();
+        if (vb == null || !vb.hasAnchors()) return;
+        chunkOverlays.clear();
+        vb.collectChunkOverlays(lastWorldId, resolvePlayerId(), cachedPlayer, chunk.x(), chunk.z(), chunkOverlays);
+        if (chunkOverlays.isEmpty()) return;
+        try {
+            for (int i = 0, n = chunkOverlays.size(); i < n; i++) {
+                ctx.write(chunkOverlays.get(i), ctx.voidPromise());
+            }
+        } finally {
+            chunkOverlays.clear();
         }
     }
 

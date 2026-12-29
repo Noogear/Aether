@@ -1,0 +1,99 @@
+# AetherSky-OneBlock spreading block rules (supports /asky reload via ConfigHandle)
+# Triggers inline on the mining player's region thread when the OneBlock advances to a configured
+# spreading block (or on demand with bone meal). Radius is capped at 4 so all edits remain in-chunk.
+
+enabled: true
+allow-bonemeal: true
+view-radius: 28.0
+
+rules:
+  GRASS_BLOCK:
+    chance: 0.18
+    radius: 2
+    vertical-radius: 1
+    max-blocks: 2
+    require-air-above: true
+    targets: [DIRT, COARSE_DIRT]
+    result: GRASS_BLOCK
+    decor-chance: 0.35
+    decor-blocks: [SHORT_GRASS, DANDELION, POPPY]
+    particle: HAPPY_VILLAGER
+    sound: "minecraft:item.bone_meal.use"
+
+  MYCELIUM:
+    chance: 0.18
+    radius: 2
+    vertical-radius: 1
+    max-blocks: 2
+    require-air-above: true
+    targets: [DIRT, COARSE_DIRT, GRASS_BLOCK]
+    result: MYCELIUM
+    decor-chance: 0.25
+    decor-blocks: [RED_MUSHROOM, BROWN_MUSHROOM]
+    particle: WITCH
+    sound: "minecraft:block.fungus.place"
+
+  MOSS_BLOCK:
+    chance: 0.20
+    radius: 2
+    vertical-radius: 1
+    max-blocks: 3
+    require-air-above: false
+    targets: [DIRT, COARSE_DIRT, STONE, COBBLESTONE, DEEPSLATE, ANDESITE, DIORITE, GRANITE, TUFF]
+    result: MOSS_BLOCK
+    decor-chance: 0.40
+    decor-blocks: [MOSS_CARPET, SHORT_GRASS, AZALEA]
+    particle: COMPOSTER
+    sound: "minecraft:block.moss.place"
+
+  PALE_MOSS_BLOCK:
+    chance: 0.20
+    radius: 2
+    vertical-radius: 1
+    max-blocks: 3
+    require-air-above: false
+    targets: [DIRT, COARSE_DIRT, STONE, COBBLESTONE, DEEPSLATE, ANDESITE, DIORITE, GRANITE, TUFF]
+    result: PALE_MOSS_BLOCK
+    decor-chance: 0.40
+    decor-blocks: [PALE_MOSS_CARPET]
+    particle: PALE_OAK_LEAVES
+    sound: "minecraft:block.moss.place"
+
+  CRIMSON_NYLIUM:
+    chance: 0.20
+    radius: 2
+    vertical-radius: 1
+    max-blocks: 2
+    require-air-above: true
+    targets: [NETHERRACK]
+    result: CRIMSON_NYLIUM
+    decor-chance: 0.30
+    decor-blocks: [CRIMSON_ROOTS, CRIMSON_FUNGUS]
+    particle: CRIMSON_SPORE
+    sound: "minecraft:block.nylium.place"
+
+  WARPED_NYLIUM:
+    chance: 0.20
+    radius: 2
+    vertical-radius: 1
+    max-blocks: 2
+    require-air-above: true
+    targets: [NETHERRACK]
+    result: WARPED_NYLIUM
+    decor-chance: 0.30
+    decor-blocks: [WARPED_ROOTS, WARPED_FUNGUS]
+    particle: WARPED_SPORE
+    sound: "minecraft:block.nylium.place"
+
+  SCULK_CATALYST:
+    chance: 0.25
+    radius: 2
+    vertical-radius: 1
+    max-blocks: 3
+    require-air-above: false
+    targets: [STONE, DEEPSLATE, DIRT, NETHERRACK]
+    result: SCULK
+    decor-chance: 0.0
+    decor-blocks: []
+    particle: SCULK_CHARGE_POP
+    sound: "minecraft:block.sculk.spread"

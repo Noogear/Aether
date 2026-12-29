@@ -38,6 +38,7 @@ include(
     ":plugins:sky:domain",
     ":plugins:sky:app",
     ":plugins:sky:addons:skyblock",
+    ":plugins:sky:addons:oneblock",
     ":plugins:sky:addons:growth",
     ":plugins:sky:addons:bank",
     ":plugins:sky:addons:warps",

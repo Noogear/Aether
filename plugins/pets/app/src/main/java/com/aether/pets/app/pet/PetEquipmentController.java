@@ -5,6 +5,7 @@ import com.aether.pets.app.appearance.PetTemplateLoader;
 import org.bukkit.Bukkit;
 import com.aether.engine.item.ItemMatcher;
 import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.item.Materials;
 import com.aether.pets.api.PetUserData;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
@@ -62,7 +63,7 @@ public final class PetEquipmentController {
         }
         ItemStack cached = decodeCache.get(base64, key -> {
             ItemStack item = ItemStack.deserializeBytes(Base64.getDecoder().decode(key));
-            if (EntityCapabilityTable.isAir(item.getType())) {
+            if (Materials.isAir(item.getType())) {
                 throw new IllegalStateException("Decoded equipment item is air");
             }
             return item;
@@ -94,7 +95,7 @@ public final class PetEquipmentController {
         Map<EquipmentSlot, ItemStack> merged = new EnumMap<>(EquipmentSlot.class);
         for (var entry : template.templateEquipment().entrySet()) {
             ItemStack built = entry.getValue().build(items, null, owner, null);
-            if (!EntityCapabilityTable.isAir(built.getType())) {
+            if (!Materials.isAir(built.getType())) {
                 merged.put(entry.getKey(), built);
             }
         }
@@ -137,7 +138,7 @@ public final class PetEquipmentController {
     public boolean isAllowed(
             ItemStack item, PetsVisualConfig.EquipFilterConfig filter, @Nullable ItemRegistry items
     ) {
-        if (compiled == null || EntityCapabilityTable.isAir(item.getType())) {
+        if (compiled == null || Materials.isAir(item.getType())) {
             return false;
         }
         if (filter.blockNamedItems() && item.isDataOverridden(DataComponentTypes.CUSTOM_NAME)) {
