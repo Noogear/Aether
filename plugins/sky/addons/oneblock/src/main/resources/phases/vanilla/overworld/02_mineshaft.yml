@@ -1,0 +1,47 @@
+# OneBlock baseline vanilla phase 02: Mineshaft (unlocked at mined >= 100)
+id: mineshaft
+enabled: true
+title: "<gray>Mineshaft"
+unlock-at: 100
+entries:
+  - "STONE:24"
+  - "COBBLESTONE:14"
+  - "COAL_ORE:16"
+  - "COPPER_ORE:14"
+  - "IRON_ORE:12"
+  - "OAK_PLANKS:8"
+  - "ANDESITE:4"
+  - "DIORITE:4"
+  - "GRANITE:4"
+milestones:
+  - every: 28
+    type: CONTAINER
+    block: BARREL
+    title: "<gold>Mineshaft Supply Barrel"
+    layout: RANDOM
+    rolls: 4
+    unique-loot: true
+    bonus-exp: 16
+    drop-block: false
+    loot:
+      - weight: 20
+        item: { material: COAL, amount: 6 }
+      - weight: 18
+        item: { material: RAW_IRON, amount: 4 }
+      - weight: 16
+        item: { material: RAW_COPPER, amount: 6 }
+      - weight: 14
+        item: { material: TORCH, amount: 8 }
+      - weight: 12
+        item: { material: RAIL, amount: 8 }
+      - weight: 10
+        item: { material: GLOW_BERRIES, amount: 4 }
+      - weight: 10
+        item: { material: BREAD, amount: 3 }
+  - every: 50
+    type: MOB
+    types:
+      - "ZOMBIE:35"
+      - "SKELETON:30"
+      - "SPIDER:20"
+      - "CAVE_SPIDER:15"

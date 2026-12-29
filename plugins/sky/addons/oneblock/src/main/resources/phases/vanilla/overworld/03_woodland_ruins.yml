@@ -1,0 +1,49 @@
+# OneBlock baseline vanilla phase 03: Woodland Ruins (unlocked at mined >= 240)
+id: woodland_ruins
+enabled: true
+title: "<dark_green>Woodland Ruins"
+unlock-at: 240
+entries:
+  - "BIRCH_LOG:18"
+  - "SPRUCE_LOG:18"
+  - "PODZOL:12"
+  - "COARSE_DIRT:10"
+  - "GRAVEL:12"
+  - "MUD_BRICKS:10"
+  - "BRICKS:8"
+  - "TERRACOTTA:6"
+  - "IRON_ORE:6"
+milestones:
+  - every: 30
+    type: CONTAINER
+    block: BARREL
+    title: "<gold>Woodland Ruins Barrel"
+    layout: RANDOM
+    rolls: 4
+    unique-loot: true
+    bonus-exp: 20
+    drop-block: false
+    loot:
+      - weight: 18
+        item: { material: BIRCH_SAPLING, amount: 2 }
+      - weight: 18
+        item: { material: SPRUCE_SAPLING, amount: 2 }
+      - weight: 16
+        item: { material: SWEET_BERRIES, amount: 4 }
+      - weight: 14
+        item: { material: HONEY_BOTTLE, amount: 2 }
+      - weight: 14
+        item: { material: CLAY_BALL, amount: 8 }
+      - weight: 8
+        item: { material: FRIEND_POTTERY_SHERD, amount: 1 }
+      - weight: 6
+        item: { material: HEART_POTTERY_SHERD, amount: 1 }
+      - weight: 6
+        item: { material: HOST_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+  - every: 50
+    type: MOB
+    types:
+      - "WOLF:25"
+      - "FOX:25"
+      - "RABBIT:25"
+      - "BEE:25"

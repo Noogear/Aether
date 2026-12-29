@@ -1,0 +1,49 @@
+# OneBlock baseline vanilla phase 15: Basalt Bastion (unlocked at mined >= 4250)
+id: basalt_bastion
+enabled: true
+title: "<dark_red>Basalt Bastion"
+unlock-at: 4250
+entries:
+  - "POLISHED_BLACKSTONE_BRICKS:22"
+  - "BLACKSTONE:20"
+  - "BASALT:16"
+  - "MAGMA_BLOCK:10"
+  - "GILDED_BLACKSTONE:8"
+  - "CRYING_OBSIDIAN:8"
+  - "GLOWSTONE:6"
+  - "ANCIENT_DEBRIS:6"
+  - "GOLD_BLOCK:4"
+milestones:
+  - every: 48
+    type: CONTAINER
+    block: BARREL
+    title: "<dark_red>Bastion Treasure Barrel"
+    layout: RANDOM
+    rolls: 5
+    unique-loot: true
+    bonus-exp: 55
+    drop-block: false
+    loot:
+      - weight: 18
+        item: { material: GILDED_BLACKSTONE, amount: 4 }
+      - weight: 16
+        item: { material: CRYING_OBSIDIAN, amount: 4 }
+      - weight: 16
+        item: { material: MAGMA_CREAM, amount: 4 }
+      - weight: 16
+        item: { material: SPECTRAL_ARROW, amount: 8 }
+      - weight: 12
+        item: { material: NETHERITE_SCRAP, amount: 1 }
+      - weight: 8
+        item: { material: LODESTONE, amount: 1 }
+      - weight: 8
+        item: { material: NETHERITE_UPGRADE_SMITHING_TEMPLATE, amount: 1 }
+      - weight: 6
+        item: { material: SNOUT_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+  - every: 60
+    type: MOB
+    types:
+      - "PIGLIN:35"
+      - "MAGMA_CUBE:25"
+      - "ZOMBIFIED_PIGLIN:25"
+      - "PIGLIN_BRUTE:15"

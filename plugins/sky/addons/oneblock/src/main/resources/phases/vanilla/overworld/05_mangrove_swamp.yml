@@ -1,0 +1,47 @@
+# OneBlock baseline vanilla phase 05: Mangrove Swamp (unlocked at mined >= 620)
+id: mangrove_swamp
+enabled: true
+title: "<dark_green>Mangrove Swamp"
+unlock-at: 620
+entries:
+  - "PACKED_MUD:16"
+  - "MUD_BRICKS:14"
+  - "MANGROVE_LOG:18"
+  - "MANGROVE_ROOTS:10"
+  - "MUDDY_MANGROVE_ROOTS:10"
+  - "CLAY:10"
+  - "SPRUCE_PLANKS:8"
+  - "MOSS_BLOCK:8"
+  - "BONE_BLOCK:6"
+milestones:
+  - every: 34
+    type: CONTAINER
+    block: BARREL
+    title: "<dark_green>Swamp Supply Barrel"
+    layout: RANDOM
+    rolls: 4
+    unique-loot: true
+    bonus-exp: 26
+    drop-block: false
+    loot:
+      - weight: 20
+        item: { material: MUD, amount: 6 }
+      - weight: 18
+        item: { material: MANGROVE_PROPAGULE, amount: 2 }
+      - weight: 18
+        item: { material: SLIME_BALL, amount: 4 }
+      - weight: 14
+        item: { material: LILY_PAD, amount: 4 }
+      - weight: 10
+        item: { material: RED_MUSHROOM, amount: 3 }
+      - weight: 10
+        item: { material: BROWN_MUSHROOM, amount: 3 }
+      - weight: 10
+        item: { material: GLASS_BOTTLE, amount: 3 }
+  - every: 52
+    type: MOB
+    types:
+      - "SLIME:35"
+      - "FROG:25"
+      - "BOGGED:25"
+      - "WITCH:15"

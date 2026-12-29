@@ -1,0 +1,352 @@
+package com.aether.sky.addon.oneblock;
+
+import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.execution.ActionArgParsers;
+import com.aether.core.execution.ActionNode;
+import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ActionRuntime;
+import com.aether.core.execution.CompiledText;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.core.execution.ContextKey;
+import com.aether.core.execution.ContextSchema;
+import com.aether.core.execution.ExecutionContext;
+import com.aether.core.registry.AssetKey;
+import com.aether.engine.item.ItemRegistry;
+import com.aether.engine.item.ItemSpec;
+import com.aether.engine.particle.ParticleFx;
+import com.aether.engine.runtime.AetherScheduler;
+import com.aether.engine.text.CompiledPlaceholderTemplate;
+import com.aether.engine.text.CompiledRichText;
+import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.TextParams;
+import com.aether.sky.addon.oneblock.OneBlockConfig.LootEntry;
+import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseConfig;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.EventStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.MobPackEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.MobPool;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.MobStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.ParticleBurstSpec;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.PotionBuff;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.sound.Sound;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.title.Title;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Host adapter bridging {@link ActionProgram}, {@link ConditionExpr}, and OneBlock encounter
+ * payloads (mob packs, event drops, potion buffs, particles, sounds) with {@link AetherScheduler},
+ * {@link ParticleFx}, and {@link PlaceholderService}.
+ */
+@ThreadSafe
+final class OneBlockActionHost {
+
+    private static final Logger LOG = LoggerFactory.getLogger(OneBlockActionHost.class);
+
+    private record ProgressMeta(UUID islandId, String phaseId, long unlockAt, long minedCount, int stage) {}
+
+    private record ActorMeta(
+            @Nullable Player player, UUID playerId, @Nullable String worldName, int x, int y, int z
+    ) {}
+
+    private static final ContextSchema SCHEMA;
+    private static final ContextKey<ActorMeta> ACTOR_KEY;
+    private static final ContextKey<ProgressMeta> PROGRESS_KEY;
+
+    static {
+        ContextSchema.Builder b = ContextSchema.builder();
+        ACTOR_KEY = b.register("player", "oneblock:player", (actor, suffix, qualifier) -> switch (suffix) {
+            case "name" -> actor.player != null ? actor.player.getName() : "";
+            case "uuid" -> actor.playerId.toString();
+            case "world" -> actor.worldName != null ? actor.worldName : "";
+            default -> null;
+        });
+        b.alias("block", ACTOR_KEY, (actor, suffix, qualifier) -> switch (suffix) {
+            case "x" -> String.valueOf(actor.x);
+            case "y" -> String.valueOf(actor.y);
+            case "z" -> String.valueOf(actor.z);
+            case "world" -> actor.worldName != null ? actor.worldName : "";
+            default -> null;
+        });
+        PROGRESS_KEY = b.register("oneblock", "oneblock:progress", (meta, suffix, qualifier) -> switch (suffix) {
+            case "stage" -> String.valueOf(meta.stage);
+            case "mined" -> String.valueOf(meta.minedCount);
+            case "phase" -> meta.phaseId;
+            case "island" -> meta.islandId.toString();
+            default -> null;
+        });
+        b.alias("phase", PROGRESS_KEY, (meta, suffix, qualifier) -> switch (suffix) {
+            case "id" -> meta.phaseId;
+            case "unlock_at" -> String.valueOf(meta.unlockAt);
+            default -> null;
+        });
+        SCHEMA = b.build();
+    }
+
+    private final @Nullable AetherScheduler scheduler;
+    private final @Nullable PlaceholderService placeholders;
+    private final @Nullable ParticleFx particleFx;
+    private final @Nullable ItemRegistry itemRegistry;
+
+    OneBlockActionHost(
+            @Nullable AetherScheduler scheduler,
+            @Nullable PlaceholderService placeholders,
+            @Nullable ParticleFx particleFx,
+            @Nullable ItemRegistry itemRegistry
+    ) {
+        this.scheduler = scheduler;
+        this.placeholders = placeholders;
+        this.particleFx = particleFx;
+        this.itemRegistry = itemRegistry;
+    }
+
+    /** Creates an {@link ExecutionContext} for evaluating {@code when} conditions or running {@link ActionProgram}s. */
+    ExecutionContext createContext(
+            @Nullable Player player, UUID playerId, UUID islandId, PhaseConfig phase,
+            long minedCount, int stage, @Nullable World world, int x, int y, int z
+    ) {
+        ExecutionContext ctx = ExecutionContext.create(SCHEMA);
+        ctx.set(ACTOR_KEY, new ActorMeta(player, playerId, world != null ? world.getName() : null, x, y, z));
+        ctx.set(PROGRESS_KEY, new ProgressMeta(islandId, phase.id(), phase.unlockAt(), minedCount, stage));
+        ctx.withFallbackParams(key -> switch (key) {
+            case "stage" -> String.valueOf(stage);
+            case "mined" -> String.valueOf(minedCount);
+            case "phase" -> phase.id();
+            case "player" -> player != null ? player.getName() : "";
+            default -> null;
+        });
+        if (player != null) {
+            ctx.withPermissions(player::hasPermission);
+        }
+        if (placeholders != null && player != null) {
+            ctx.withPlaceholders(placeholderResolver(placeholders, player));
+        }
+        return ctx;
+    }
+
+    private static ExecutionContext.PlaceholderResolver placeholderResolver(PlaceholderService service, Player viewer) {
+        return new ExecutionContext.PlaceholderResolver() {
+            @Override
+            public @Nullable String resolve(CompiledText.PlaceholderToken token) {
+                var tpl = token.cachedAttachment(CompiledPlaceholderTemplate::compile);
+                return tpl.tokenCount() > 0 ? tpl.token(0).evaluate(service, viewer, viewer) : null;
+            }
+
+            @Override
+            public double resolveNumberOrNaN(CompiledText.PlaceholderToken token) {
+                var tpl = token.cachedAttachment(CompiledPlaceholderTemplate::compile);
+                return tpl.tokenCount() > 0 ? tpl.token(0).resolveNumberOrNaN(service, viewer, viewer) : Double.NaN;
+            }
+        };
+    }
+
+    boolean testCondition(
+            @Nullable ConditionExpr condition, @Nullable Player player, UUID playerId, UUID islandId,
+            PhaseConfig phase, long minedCount, int stage, @Nullable World world, int x, int y, int z
+    ) {
+        if (condition == null) return true;
+        return condition.test(createContext(player, playerId, islandId, phase, minedCount, stage, world, x, y, z));
+    }
+
+    void executeProgram(
+            @Nullable ActionProgram program, Player player, UUID islandId, PhaseConfig phase,
+            long minedCount, int stage, World world, int x, int y, int z
+    ) {
+        if (program == null || program.isEmpty()) return;
+        ExecutionContext ctx = createContext(player, player.getUniqueId(), islandId, phase, minedCount, stage, world, x, y, z);
+        program.execute(ctx, new RuntimeAdapter(player));
+    }
+
+    void spawnMobEntry(
+            MobStageEntry entry, World world, int x, int y, int z, UUID islandId, UUID playerId, int stage
+    ) {
+        spawnMobGroup(entry.pack(), entry.randomPool(), world, x, y, z, islandId, playerId, stage);
+        emitFx(world, x, y, z, entry.particle(), entry.sound());
+    }
+
+    List<ItemStack> executeEventEntry(
+            EventStageEntry entry, Player player, World world, int x, int y, int z, UUID islandId, int stage
+    ) {
+        spawnMobGroup(entry.mobPack(), entry.mobPool(), world, x, y, z, islandId, player.getUniqueId(), stage);
+        applyBuffs(player, entry.effects());
+        emitFx(world, x, y, z, entry.particle(), entry.sound());
+        return buildEventDrops(entry, player, islandId, stage);
+    }
+
+    List<ItemStack> buildExtraDrops(List<LootEntry> drops, Player player) {
+        if (drops.isEmpty()) return List.of();
+        List<ItemStack> built = new ArrayList<>(drops.size());
+        for (LootEntry drop : drops) {
+            ItemStack item = drop.item().build(itemRegistry, null, player, null);
+            if (!item.isEmpty()) built.add(item);
+        }
+        return built;
+    }
+
+    void emitFx(
+            World world, int x, int y, int z,
+            @Nullable ParticleBurstSpec particle, @Nullable Sound sound
+    ) {
+        double cx = x + 0.5D, cy = y + 1.05D, cz = z + 0.5D;
+        if (particle != null && particleFx != null) {
+            particleFx.burstAsync(world, cx, cy, cz, particle.spec(), particle.style());
+        }
+        if (sound != null) {
+            world.playSound(sound, cx, cy, cz);
+        }
+    }
+
+    private List<ItemStack> buildEventDrops(EventStageEntry entry, Player player, UUID islandId, int stage) {
+        if (entry.fixedDrops().isEmpty() && (entry.rolls() <= 0 || entry.loot().isEmpty())) {
+            return List.of();
+        }
+        List<ItemStack> out = new ArrayList<>(entry.fixedDrops().size() + entry.rolls());
+        for (ItemSpec fixed : entry.fixedDrops()) {
+            ItemStack item = fixed.build(itemRegistry, null, player, null);
+            if (!item.isEmpty()) out.add(item);
+        }
+        if (entry.rolls() > 0 && !entry.loot().isEmpty()) {
+            long seed = OneBlockProgress.stageSeed(islandId, player.getUniqueId(), stage, 0x9E3779B97F4A7C15L);
+            boolean[] used = entry.uniqueLoot() ? new boolean[entry.loot().size()] : null;
+            for (int i = 0; i < entry.rolls(); i++) {
+                seed = OneBlockProgress.splitMix64(seed);
+                LootEntry picked = entry.pickLoot(seed, used);
+                if (picked == null) break;
+                ItemStack item = picked.item().build(itemRegistry, null, player, null);
+                if (!item.isEmpty()) out.add(item);
+            }
+        }
+        return out;
+    }
+
+    private static void spawnMobGroup(
+            List<MobPackEntry> pack, MobPool pool, World world,
+            int x, int y, int z, UUID islandId, UUID playerId, int stage
+    ) {
+        Location loc = new Location(world, x + 0.5D, y + 1.05D, z + 0.5D);
+        for (MobPackEntry entry : pack) {
+            if (!entry.type().isSpawnable()) continue;
+            for (int i = 0; i < entry.count(); i++) {
+                world.spawnEntity(loc, entry.type());
+            }
+        }
+        if (pool.enabled()) {
+            long seed = OneBlockProgress.stageSeed(islandId, playerId, stage, 0x2545F4914F6CDD1DL);
+            EntityType picked = pool.pickDeterministic(seed);
+            if (picked != null && picked.isSpawnable()) {
+                world.spawnEntity(loc, picked);
+            }
+        }
+    }
+
+    private static void applyBuffs(Player player, List<PotionBuff> buffs) {
+        if (buffs.isEmpty() || Bukkit.getServer() == null) return;
+        var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.MOB_EFFECT);
+        for (PotionBuff buff : buffs) {
+            PotionEffectType type = registry.get(buff.effectKey());
+            if (type == null) {
+                LOG.warn("Unknown potion effect key '{}' in OneBlock event", buff.effectKey().asString());
+                continue;
+            }
+            player.addPotionEffect(new PotionEffect(
+                    type, buff.durationTicks(), buff.amplifier(), buff.ambient(), buff.particles()
+            ));
+        }
+    }
+
+    private final class RuntimeAdapter implements ActionRuntime {
+        private final Player player;
+
+        RuntimeAdapter(Player player) {
+            this.player = Objects.requireNonNull(player, "player");
+        }
+
+        @Override
+        public void runPlayerCommand(ExecutionContext ctx, CompiledText command) {
+            String resolved = ActionArgParsers.sanitizeCmd(ctx.eval(command));
+            if (resolved.isEmpty() || scheduler == null) return;
+            scheduler.runOnEntity(player, () -> {
+                if (player.isOnline()) player.performCommand(resolved);
+            }, null);
+        }
+
+        @Override
+        public void runConsoleCommand(ExecutionContext ctx, CompiledText command) {
+            String resolved = ActionArgParsers.sanitizeCmd(ctx.eval(command));
+            if (resolved.isEmpty() || scheduler == null) return;
+            scheduler.runGlobal(() -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), resolved));
+        }
+
+        @Override
+        public void sendMessage(ExecutionContext ctx, CompiledText text) {
+            player.sendMessage(renderText(text, ctx));
+        }
+
+        @Override
+        public void sendActionBar(ExecutionContext ctx, CompiledText text) {
+            player.sendActionBar(renderText(text, ctx));
+        }
+
+        @Override
+        public void showTitle(ExecutionContext ctx, ActionNode.Title title) {
+            Title.Times times = Title.Times.times(
+                    Duration.ofMillis(title.fadeInTicks() * 50L),
+                    Duration.ofMillis(title.stayTicks() * 50L),
+                    Duration.ofMillis(title.fadeOutTicks() * 50L)
+            );
+            player.showTitle(Title.title(renderText(title.title(), ctx), renderText(title.subtitle(), ctx), times));
+        }
+
+        @Override
+        public void playSound(ExecutionContext ctx, ActionNode.Sound sound) {
+            AssetKey key = sound.staticKey();
+            if (key == null) {
+                key = ActionArgParsers.parseSoundKeyOrNull(ctx.eval(sound.keyExpr()));
+                if (key == null) return;
+            }
+            float vol = sound.volumeExpr().isStatic() ? sound.staticVolume() : parseFloat(sound.volumeExpr(), ctx);
+            float pitch = sound.pitchExpr().isStatic() ? sound.staticPitch() : parseFloat(sound.pitchExpr(), ctx);
+            player.playSound(Sound.sound(Key.key(key.namespace(), key.path()), Sound.Source.PLAYER, vol, pitch));
+        }
+
+        @Override
+        public void scheduleDelay(ExecutionContext ctx, long ticks, Runnable continuation) {
+            if (scheduler == null) {
+                continuation.run();
+                return;
+            }
+            scheduler.runOnEntityDelayed(player, ticks, () -> {
+                if (player.isOnline()) continuation.run();
+            }, null);
+        }
+
+        private float parseFloat(CompiledText expr, ExecutionContext ctx) {
+            Float parsed = ActionArgParsers.tryParseFloat(ctx.eval(expr));
+            return parsed != null ? parsed : 1.0F;
+        }
+
+        private Component renderText(CompiledText text, ExecutionContext ctx) {
+            TextParams params = ctx::resolveParam;
+            return text.cachedAttachment(CompiledRichText::compile)
+                    .render(placeholders, player, player, params);
+        }
+    }
+}

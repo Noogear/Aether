@@ -1,0 +1,47 @@
+# OneBlock baseline vanilla phase 06: Jungle Temple (unlocked at mined >= 850)
+id: jungle_temple
+enabled: true
+title: "<green>Jungle Temple"
+unlock-at: 850
+entries:
+  - "JUNGLE_LOG:20"
+  - "BAMBOO_BLOCK:14"
+  - "MOSSY_COBBLESTONE:16"
+  - "CHISELED_STONE_BRICKS:10"
+  - "COBBLESTONE:10"
+  - "MELON:8"
+  - "PODZOL:8"
+  - "LAPIS_ORE:7"
+  - "IRON_ORE:7"
+milestones:
+  - every: 36
+    type: CONTAINER
+    block: BARREL
+    title: "<green>Jungle Temple Barrel"
+    layout: RANDOM
+    rolls: 4
+    unique-loot: true
+    bonus-exp: 28
+    drop-block: false
+    loot:
+      - weight: 20
+        item: { material: BAMBOO, amount: 6 }
+      - weight: 18
+        item: { material: JUNGLE_SAPLING, amount: 2 }
+      - weight: 16
+        item: { material: COCOA_BEANS, amount: 4 }
+      - weight: 14
+        item: { material: VINE, amount: 4 }
+      - weight: 14
+        item: { material: GOLD_INGOT, amount: 3 }
+      - weight: 12
+        item: { material: ARROW, amount: 8 }
+      - weight: 6
+        item: { material: WILD_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+  - every: 55
+    type: MOB
+    types:
+      - "PANDA:30"
+      - "PARROT:30"
+      - "OCELOT:20"
+      - "SPIDER:20"

@@ -11,10 +11,12 @@ import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.virtualblock.VirtualFurnace;
 import com.aether.engine.virtualblock.VirtualFurnaceKind;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
+import com.aether.sky.addon.oneblock.OneBlockConfig.ContainerSpec;
 import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseConfig;
 import com.aether.sky.addon.oneblock.OneBlockContainerVault.ContainerHandle;
 import com.aether.sky.addon.oneblock.OneBlockContainerVault.DrainResult;
 import com.aether.sky.addon.oneblock.OneBlockProgress.StageView;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.ContainerStageEntry;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -125,19 +127,20 @@ final class OneBlockPersistenceAndVaultTest {
         PhaseConfig phase = parseSinglePhase("plains", """
                 title: "<green>Plains"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "GRASS_BLOCK:10"
                   - "DIRT:10"
-                container:
-                  interval: 5
-                  block: BARREL
-                  rolls: 3
-                  bonus-exp: 10
-                  loot:
-                    - weight: 50
-                      item: { material: APPLE, amount: 2 }
-                    - weight: 50
-                      item: { material: BREAD, amount: 3 }
+                milestones:
+                  - every: 5
+                    type: CONTAINER
+                    block: BARREL
+                    rolls: 3
+                    bonus-exp: 10
+                    loot:
+                      - weight: 50
+                        item: { material: APPLE, amount: 2 }
+                      - weight: 50
+                        item: { material: BREAD, amount: 3 }
                 """);
         AtomicInteger serializeCalls = new AtomicInteger();
         var vault = new OneBlockContainerVault(
@@ -189,21 +192,22 @@ final class OneBlockPersistenceAndVaultTest {
         PhaseConfig phase = parseSinglePhase("underground", """
                 title: "<gray>Underground"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "STONE:50"
                   - "FURNACE:50"
-                container:
-                  interval: 10
-                  block: FURNACE
-                  rolls: 3
-                  bonus-exp: 15
-                  loot:
-                    - weight: 40
-                      item: { material: COAL, amount: 4 }
-                    - weight: 30
-                      item: { material: IRON_INGOT, amount: 2 }
-                    - weight: 30
-                      item: { material: RAW_IRON, amount: 3 }
+                milestones:
+                  - every: 10
+                    type: CONTAINER
+                    block: FURNACE
+                    rolls: 3
+                    bonus-exp: 15
+                    loot:
+                      - weight: 40
+                        item: { material: COAL, amount: 4 }
+                      - weight: 30
+                        item: { material: IRON_INGOT, amount: 2 }
+                      - weight: 30
+                        item: { material: RAW_IRON, amount: 3 }
                 """);
         AtomicInteger createdHandles = new AtomicInteger();
         AtomicInteger serializeCalls = new AtomicInteger();
@@ -239,9 +243,10 @@ final class OneBlockPersistenceAndVaultTest {
         assertFalse(live1.isFurnaceLit());
         assertEquals(11, live1.stage());
 
-        // 2. Untouched regular FURNACE from blocks pool: breaking allocates ZERO containers.
-        StageView regularFurnace = new StageView(1, 0L, 3, 3L, phase, BlockEntry.vanilla(Material.FURNACE),
-                null, null, null, MenuKind.FURNACE, VirtualFurnaceKind.FURNACE, null, null, false, Component.text("Furnace"));
+        // 2. Untouched regular FURNACE from entries pool: breaking allocates ZERO containers.
+        StageView regularFurnace = new StageView(1, 0L, 3, 3L, phase, phase.entryAt(1), null,
+                BlockEntry.vanilla(Material.FURNACE), null, null, null,
+                MenuKind.FURNACE, VirtualFurnaceKind.FURNACE, null, null, null, Component.text("Furnace"));
         OneBlockLiveProgress live2 = new OneBlockLiveProgress(UUID.randomUUID(), UUID.randomUUID());
         live2.setProgress(3L, 3);
         int beforeHandles = createdHandles.get();
@@ -283,10 +288,11 @@ final class OneBlockPersistenceAndVaultTest {
     }
 
     private static StageView milestoneView(PhaseConfig phase, int stage, long mined) {
-        var spec = phase.container();
+        ContainerStageEntry entry = (ContainerStageEntry) phase.replaceMilestones()[0].pool().getFirst();
+        ContainerSpec spec = entry.container();
         BlockData stubData = null;
-        return new StageView(1, 0L, stage, mined, phase, BlockEntry.vanilla(spec.block()), null, stubData,
-                null, spec.menuKind(), spec.furnaceKind(), null, null, true, spec.titleComponent());
+        return new StageView(1, 0L, stage, mined, phase, entry, null, BlockEntry.vanilla(spec.block()), null, stubData,
+                null, spec.menuKind(), spec.furnaceKind(), null, null, spec, spec.titleComponent());
     }
 
     private static int countNonEmpty(@Nullable ItemStack[] items) {

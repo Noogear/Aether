@@ -1,11 +1,18 @@
 package com.aether.sky.addon.oneblock;
 
+import com.aether.core.execution.ActionProgram;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.Materials;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.virtualblock.VirtualBlockTypes;
 import com.aether.engine.virtualblock.VirtualFurnaceKind;
-import com.aether.engine.virtualblock.VirtualWorkstationKind;
+import com.aether.sky.addon.oneblock.OneBlockContainerLayout.CenterSpacing;
+import com.aether.sky.addon.oneblock.OneBlockContainerLayout.FixedItem;
+import com.aether.sky.addon.oneblock.OneBlockContainerLayout.LayoutMode;
+import com.aether.sky.addon.oneblock.OneBlockContainerLayout.PatternSpec;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.BlockStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.MilestoneSpec;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
 import com.aether.sky.api.GameModeProfile.Blueprint;
 import com.aether.sky.api.GameModeProfile.Dimension;
 import com.aether.sky.api.GameModeProfile.Grid;
@@ -14,7 +21,6 @@ import com.aether.sky.api.GameModeProfile.Spawn;
 import com.aether.sky.api.GameModeProfileCodecs;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
-import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -24,8 +30,8 @@ import java.util.Objects;
 import java.util.function.Predicate;
 
 /**
- * Pure immutable OneBlock configuration model with precompiled per-phase arrays. Full-cube block
- * geometry and vanilla container/workstation protocol classification delegate to {@link VirtualBlockTypes}.
+ * Pure immutable OneBlock configuration model with precompiled per-phase unified entry arrays,
+ * flexible multi-layout container specs, and priority-ordered milestones.
  */
 final class OneBlockConfig {
 
@@ -68,31 +74,39 @@ final class OneBlockConfig {
         }
     }
 
+    /** Multi-layout container specification supporting random, centered, pattern, and sequential fills. */
     record ContainerSpec(
-            int interval, Material block, MenuKind menuKind, String title, Component titleComponent,
-            int rolls, int bonusExp, boolean dropBlock,
-            List<LootEntry> loot, double[] cumulativeWeights, double totalWeight
+            Material block,
+            MenuKind menuKind,
+            String title,
+            Component titleComponent,
+            LayoutMode layout,
+            CenterSpacing spacing,
+            @Nullable PatternSpec pattern,
+            List<FixedItem> fixed,
+            List<LootEntry> loot,
+            double[] cumulativeWeights,
+            double totalWeight,
+            int rolls,
+            boolean uniqueLoot,
+            int bonusExp,
+            boolean dropBlock,
+            @Nullable ActionProgram onOpen
     ) {
-        static final ContainerSpec DISABLED = new ContainerSpec(
-                0, Material.BARREL, MenuKind.CHEST_3, DEFAULT_CONTAINER_TITLE, Component.text("Supply Barrel"),
-                0, 0, false, List.of(), new double[0], 0.0D
-        );
-
         ContainerSpec {
             Objects.requireNonNull(block, "block");
             Objects.requireNonNull(menuKind, "menuKind");
             Objects.requireNonNull(title, "title");
             Objects.requireNonNull(titleComponent, "titleComponent");
+            Objects.requireNonNull(layout, "layout");
+            Objects.requireNonNull(spacing, "spacing");
+            fixed = List.copyOf(fixed);
             loot = List.copyOf(loot);
             cumulativeWeights = cumulativeWeights.clone();
-            if (interval < 0 || rolls < 0 || rolls > menuKind.size() || bonusExp < 0
+            if (rolls < 0 || rolls > menuKind.size() || bonusExp < 0
                     || loot.size() != cumulativeWeights.length) {
-                throw new IllegalArgumentException("Invalid container milestone settings");
+                throw new IllegalArgumentException("Invalid container settings");
             }
-        }
-
-        boolean enabled() {
-            return interval > 0 && rolls > 0 && !loot.isEmpty() && totalWeight > 0.0D;
         }
 
         @Nullable VirtualFurnaceKind furnaceKind() {
@@ -108,73 +122,54 @@ final class OneBlockConfig {
         }
     }
 
-    record MobSpawnSpec(int interval, List<EntityType> types, double[] cumulativeWeights, double totalWeight) {
-        static final MobSpawnSpec DISABLED = new MobSpawnSpec(0, List.of(), new double[0], 0.0D);
-
-        MobSpawnSpec {
-            types = List.copyOf(types);
-            cumulativeWeights = cumulativeWeights.clone();
-            if (interval < 0 || types.size() != cumulativeWeights.length) {
-                throw new IllegalArgumentException("Invalid mob spawn settings");
-            }
-        }
-
-        boolean enabled() {
-            return interval > 0 && !types.isEmpty() && totalWeight > 0.0D;
-        }
-
-        @Nullable EntityType pickDeterministic(long seed) {
-            if (!enabled()) return null;
-            double target = OneBlockProgress.toUnitDouble(seed) * totalWeight;
-            for (int i = 0; i < cumulativeWeights.length; i++) {
-                if (target <= cumulativeWeights[i]) return types.get(i);
-            }
-            return types.getLast();
-        }
-    }
-
+    /** Immutable precompiled phase with unified entry pool, camouflage block fallback, and milestones. */
     record PhaseConfig(
-            String id, String title, Component titleComponent, long unlockAt,
-            BlockEntry[] blockEntries, double[] blockWeights, double[] cumulativeWeights, double totalWeight,
-            @Nullable MenuKind[] blockMenuKinds, @Nullable VirtualWorkstationKind[] blockWorkstations,
-            @Nullable Component[] blockTitles,
-            ContainerSpec container, MobSpawnSpec mob
+            String id,
+            String title,
+            Component titleComponent,
+            long unlockAt,
+            StageEntry[] entries,
+            double[] entryWeights,
+            double[] cumulativeWeights,
+            double totalWeight,
+            BlockStageEntry[] fallbackBlocks,
+            double[] fallbackCumulative,
+            double fallbackTotal,
+            MilestoneSpec[] replaceMilestones,
+            MilestoneSpec[] overlayMilestones,
+            boolean hasConditionalEntries
     ) {
         PhaseConfig {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(title, "title");
             Objects.requireNonNull(titleComponent, "titleComponent");
-            blockEntries = blockEntries.clone();
-            blockWeights = blockWeights.clone();
+            entries = entries.clone();
+            entryWeights = entryWeights.clone();
             cumulativeWeights = cumulativeWeights.clone();
-            blockMenuKinds = blockMenuKinds.clone();
-            blockWorkstations = blockWorkstations.clone();
-            blockTitles = blockTitles.clone();
-            Objects.requireNonNull(container, "container");
-            Objects.requireNonNull(mob, "mob");
-            int n = blockEntries.length;
-            if (unlockAt < 0L || n == 0 || blockWeights.length != n || cumulativeWeights.length != n
-                    || blockMenuKinds.length != n || blockWorkstations.length != n
-                    || blockTitles.length != n || !(totalWeight > 0.0D)) {
+            fallbackBlocks = fallbackBlocks.clone();
+            fallbackCumulative = fallbackCumulative.clone();
+            replaceMilestones = replaceMilestones.clone();
+            overlayMilestones = overlayMilestones.clone();
+            int n = entries.length;
+            if (unlockAt < 0L || n == 0 || entryWeights.length != n || cumulativeWeights.length != n
+                    || !(totalWeight > 0.0D) || fallbackBlocks.length != fallbackCumulative.length) {
                 throw new IllegalArgumentException("Invalid phase config: " + id);
             }
         }
 
-        int blockCount() { return blockEntries.length; }
-        BlockEntry entryAt(int idx) { return blockEntries[idx]; }
-        @Nullable Material blockAt(int idx) { return blockEntries[idx].vanillaMaterial(); }
-        double weightAt(int idx) { return blockWeights[idx]; }
+        int entryCount() { return entries.length; }
+        StageEntry entryAt(int idx) { return entries[idx]; }
+        double weightAt(int idx) { return entryWeights[idx]; }
         double cumulativeAt(int idx) { return cumulativeWeights[idx]; }
-        @Nullable MenuKind menuKindAt(int idx) { return blockMenuKinds[idx]; }
-        @Nullable VirtualWorkstationKind workstationKindAt(int idx) { return blockWorkstations[idx]; }
-        @Nullable Component containerTitleAt(int idx) { return blockTitles[idx]; }
 
-        boolean isContainerStage(int stage) {
-            return container.enabled() && stage > 0 && (stage % container.interval() == 0);
-        }
-
-        boolean isMobStage(int stage) {
-            return mob.enabled() && stage > 0 && (stage % mob.interval() == 0);
+        @Nullable BlockStageEntry pickFallbackBlock(long seed) {
+            if (fallbackBlocks.length == 0) return null;
+            if (fallbackBlocks.length == 1) return fallbackBlocks[0];
+            double target = OneBlockProgress.toUnitDouble(seed) * fallbackTotal;
+            for (int i = 0; i < fallbackCumulative.length; i++) {
+                if (target <= fallbackCumulative[i]) return fallbackBlocks[i];
+            }
+            return fallbackBlocks[fallbackBlocks.length - 1];
         }
     }
 

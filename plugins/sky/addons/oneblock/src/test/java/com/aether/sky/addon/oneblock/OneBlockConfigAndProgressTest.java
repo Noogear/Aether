@@ -9,8 +9,15 @@ import com.aether.engine.virtualblock.VirtualFurnaceKind;
 import com.aether.engine.virtualblock.VirtualWorkstationKind;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
+import com.aether.sky.addon.oneblock.OneBlockConfig.ContainerSpec;
 import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseCatalog;
 import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseConfig;
+import com.aether.sky.addon.oneblock.OneBlockContainerLayout.LayoutMode;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.BlockStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.ContainerStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.MilestoneSpec;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.MobStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -40,8 +47,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Verifies per-phase {@code phases/*.yml} directory pack seeding, hot reload, atomic rollback,
- * solid-cube validation, starter templates, and deterministic stage selection.
+ * Verifies per-phase recursive {@code phases/**&#47;*.yml} directory pack seeding, multi-folder
+ * hierarchy hot reload, atomic rollback, solid-cube validation, starter templates, and
+ * deterministic stage selection.
  */
 final class OneBlockConfigAndProgressTest {
 
@@ -59,69 +67,140 @@ final class OneBlockConfigAndProgressTest {
         }
 
         PhaseCatalog cfg = pack.get();
-        assertEquals(6, cfg.phases().size());
+        assertEquals(16, cfg.phases().size());
         assertEquals("plains", cfg.phases().getFirst().id());
         assertEquals(0L, cfg.phases().getFirst().unlockAt());
-        assertEquals(100.0D, cfg.phases().getFirst().totalWeight(), 1e-6);
-        assertEquals(100.0D, cfg.phaseForMined(250L).totalWeight(), 1e-6);
-        assertEquals(100.0D, cfg.phaseForMined(450L).totalWeight(), 1e-6);
-        assertEquals(100.0D, cfg.phaseForMined(700L).totalWeight(), 1e-6);
-        assertEquals(Material.BARREL, cfg.phases().getFirst().container().block());
-        assertEquals(MenuKind.CHEST_3, cfg.phases().getFirst().container().menuKind());
-        assertEquals(Material.FURNACE, cfg.phaseForMined(100L).container().block());
-        assertEquals(MenuKind.FURNACE, cfg.phaseForMined(100L).container().menuKind());
-        assertEquals(VirtualFurnaceKind.FURNACE, cfg.phaseForMined(100L).container().furnaceKind());
-        assertEquals(Material.BLAST_FURNACE, cfg.phaseForMined(450L).container().block());
-        assertEquals(MenuKind.BLAST_FURNACE, cfg.phaseForMined(450L).container().menuKind());
-        assertEquals(VirtualFurnaceKind.BLAST_FURNACE, cfg.phaseForMined(450L).container().furnaceKind());
-        assertEquals(Material.SHULKER_BOX, cfg.phaseForMined(5_000L).container().block());
-        assertEquals(MenuKind.SHULKER_BOX, cfg.phaseForMined(5_000L).container().menuKind());
-        assertNull(cfg.phaseForMined(5_000L).container().furnaceKind());
-        PhaseConfig plains = cfg.phases().getFirst();
-        assertEquals(Material.CRAFTING_TABLE, plains.blockAt(plains.blockCount() - 1));
-        assertEquals(VirtualWorkstationKind.CRAFTING_TABLE, plains.workstationKindAt(plains.blockCount() - 1));
-        assertNotNull(plains.containerTitleAt(plains.blockCount() - 1));
-        assertEquals("end", cfg.phaseForMined(5_000L).id());
+        assertEquals("end_city", cfg.phases().getLast().id());
+        assertEquals(4900L, cfg.phases().getLast().unlockAt());
+        assertEquals("end_city", cfg.phaseForMined(5_000L).id());
         assertNull(cfg.nextPhase(cfg.phases().getLast()));
 
-        // Adding a custom phase file without explicit id derives id from filename and reloads cleanly.
-        Path customFile = phasesDir.resolve("07_desert.yml");
-        Files.writeString(customFile, """
-                title: "<yellow>Desert"
-                unlock-at: 2000
-                blocks:
-                  - "SANDSTONE:60"
-                  - "TERRACOTTA:40"
+        long prevUnlock = -1L;
+        for (PhaseConfig phase : cfg.phases()) {
+            assertTrue(phase.unlockAt() > prevUnlock, "Phases must be strictly ordered by unlock-at: " + phase.id());
+            prevUnlock = phase.unlockAt();
+            assertEquals(100.0D, phase.totalWeight(), 1e-6, "Entry weights must sum to 100 in " + phase.id());
+            assertTrue(phase.replaceMilestones().length >= 1, "Baseline phase needs container milestone: " + phase.id());
+            assertTrue(phase.overlayMilestones().length >= 1, "Baseline phase needs mob milestone: " + phase.id());
+            for (MilestoneSpec ms : phase.replaceMilestones()) {
+                for (StageEntry entry : ms.pool()) {
+                    assertTrue(entry instanceof ContainerStageEntry, "Replace milestone must be container in " + phase.id());
+                    ContainerSpec cs = ((ContainerStageEntry) entry).container();
+                    assertEquals(Material.BARREL, cs.block(), "Baseline phases must use BARREL only: " + phase.id());
+                    assertEquals(MenuKind.CHEST_3, cs.menuKind());
+                    assertNull(cs.furnaceKind());
+                    if (!cs.loot().isEmpty()) {
+                        assertEquals(100.0D, cs.totalWeight(), 1e-6, "Loot weights must sum to 100 in " + phase.id());
+                    }
+                }
+            }
+            for (MilestoneSpec ms : phase.overlayMilestones()) {
+                for (StageEntry entry : ms.pool()) {
+                    assertTrue(entry instanceof MobStageEntry, "Overlay milestone must be mob in " + phase.id());
+                    assertEquals(100.0D, ((MobStageEntry) entry).randomPool().totalWeight(), 1e-6);
+                }
+            }
+            for (int i = 0; i < phase.entryCount(); i++) {
+                assertTrue(phase.entryAt(i) instanceof BlockStageEntry, "Baseline pool must be blocks in " + phase.id());
+                BlockStageEntry b = (BlockStageEntry) phase.entryAt(i);
+                assertNull(b.menuKind(), "Baseline pool must not spawn container blocks in " + phase.id());
+                assertNull(b.workstationKind(), "Baseline pool must not spawn workstations in " + phase.id());
+            }
+        }
+        // Plains stage 25 hits high-priority CENTERED starter barrel; stage 50 hits periodic RANDOM supply barrel.
+        PhaseConfig plains = cfg.phases().getFirst();
+        StageEntry stage25 = OneBlockProgress.selectPrimaryEntry(UUID.randomUUID(), UUID.randomUUID(), 25, plains, c -> true);
+        assertTrue(stage25 instanceof ContainerStageEntry);
+        ContainerSpec starterSpec = ((ContainerStageEntry) stage25).container();
+        assertEquals(LayoutMode.CENTERED, starterSpec.layout());
+        assertEquals(4, starterSpec.fixed().size());
+        StageEntry stage50 = OneBlockProgress.selectPrimaryEntry(UUID.randomUUID(), UUID.randomUUID(), 50, plains, c -> true);
+        assertTrue(stage50 instanceof ContainerStageEntry);
+        assertEquals(LayoutMode.RANDOM, ((ContainerStageEntry) stage50).container().layout());
+
+        // Adding deeply nested .yml / .yaml phases without explicit id derives relative path ids cleanly.
+        Path nestedYml = phasesDir.resolve("custom/events/winter/17_frost_spire.yml");
+        Files.createDirectories(nestedYml.getParent());
+        Files.writeString(nestedYml, """
+                title: "<aqua>Frost Spire"
+                unlock-at: 6000
+                entries:
+                  - "SNOW_BLOCK:60"
+                  - "PACKED_ICE:40"
                 """, StandardCharsets.UTF_8);
+        Path nestedYaml = phasesDir.resolve("custom/astral/18_void_edge.yaml");
+        Files.createDirectories(nestedYaml.getParent());
+        Files.writeString(nestedYaml, """
+                title: "<light_purple>Void Edge"
+                unlock-at: 7500
+                entries:
+                  - "END_STONE:100"
+                """, StandardCharsets.UTF_8);
+        // Hidden directories at any depth must be skipped.
+        Path hiddenFile = phasesDir.resolve("custom/.drafts/ignored.yml");
+        Files.createDirectories(hiddenFile.getParent());
+        Files.writeString(hiddenFile, """
+                id: should_not_load
+                title: "<red>Ignored"
+                unlock-at: 8000
+                entries:
+                  - "STONE:100"
+                """, StandardCharsets.UTF_8);
+
         var preparedAdd = pack.prepareReload();
         preparedAdd.commit();
         preparedAdd.afterCommit();
-        assertEquals(7, pack.get().phases().size());
-        assertEquals("07_desert", pack.get().phaseForMined(2500L).id());
+        assertEquals(18, pack.get().phases().size());
+        assertEquals("custom/events/winter/17_frost_spire", pack.get().phaseForMined(6500L).id());
+        assertEquals("custom/astral/18_void_edge", pack.get().phaseForMined(9000L).id());
 
-        // Setting enabled: false skips the file on reload without deleting it.
-        Files.writeString(customFile, """
+        // Setting enabled: false skips nested files on reload without deleting them.
+        Files.writeString(nestedYml, """
                 enabled: false
-                title: "<yellow>Desert"
-                unlock-at: 2000
-                blocks:
-                  - "SANDSTONE:100"
+                title: "<aqua>Frost Spire"
+                unlock-at: 6000
+                entries:
+                  - "SNOW_BLOCK:100"
                 """, StandardCharsets.UTF_8);
+        Files.delete(nestedYaml);
         var preparedDisable = pack.prepareReload();
         preparedDisable.commit();
-        assertEquals(6, pack.get().phases().size());
+        assertEquals(16, pack.get().phases().size());
 
-        // Duplicate phase id aborts commit atomically and preserves previous valid catalog.
-        Files.writeString(customFile, """
+        // Cross-folder duplicate phase id aborts commit atomically with path diagnostics.
+        Files.writeString(nestedYml, """
                 id: plains
                 title: "<red>Duplicate"
-                unlock-at: 2000
-                blocks:
+                unlock-at: 6000
+                entries:
                   - "SANDSTONE:100"
                 """, StandardCharsets.UTF_8);
         var preparedDup = pack.prepareReload();
-        assertThrows(RuntimeException.class, preparedDup::commit);
-        assertEquals(6, pack.get().phases().size());
+        RuntimeException dupEx = assertThrows(RuntimeException.class, preparedDup::commit);
+        assertTrue(dupEx.getMessage().contains("vanilla/overworld/01_plains"), dupEx.getMessage());
+        assertTrue(dupEx.getMessage().contains("custom/events/winter/17_frost_spire"), dupEx.getMessage());
+        assertEquals(16, pack.get().phases().size());
+
+        // Pre-existing YAML inside a nested folder suppresses default pack re-seeding under CREATE_ONLY.
+        Path customOnlyDir = dir.resolve("custom-only-phases");
+        Path customStart = customOnlyDir.resolve("rpg/tier1/01_start.yml");
+        Files.createDirectories(customStart.getParent());
+        Files.writeString(customStart, """
+                id: rpg_start
+                title: "<gold>RPG Start"
+                unlock-at: 0
+                entries:
+                  - "STONE:100"
+                """, StandardCharsets.UTF_8);
+        OneBlockPhasePack customOnlyPack = OneBlockPhasePack.open(
+                customOnlyDir,
+                res -> OneBlockConfigAndProgressTest.class.getResourceAsStream("/" + res),
+                null,
+                null
+        );
+        assertEquals(1, customOnlyPack.get().phases().size());
+        assertEquals("rpg_start", customOnlyPack.get().phases().getFirst().id());
+        assertFalse(Files.exists(customOnlyDir.resolve("vanilla")), "Nested custom pack must not re-seed defaults");
 
         String rawConfig;
         try (InputStream in = Objects.requireNonNull(
@@ -131,7 +210,7 @@ final class OneBlockConfigAndProgressTest {
         var cfgSection = YamlLoader.parseString(rawConfig);
         assertTrue(cfgSection.contains("private-drops"));
         assertTrue(cfgSection.contains("grid"));
-        assertFalse(cfgSection.contains("phases"), "phases must live in phases/*.yml, not config.yml");
+        assertFalse(cfgSection.contains("phases"), "phases must live in phases/**/*.yml, not config.yml");
     }
 
     @Test
@@ -139,7 +218,7 @@ final class OneBlockConfigAndProgressTest {
         PhaseConfig phase = decodeSinglePhase("mixed", """
                 title: "<gray>Mixed"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "STONE:30"
                   - "FURNACE:10"
                   - "SMOKER:10"
@@ -150,44 +229,44 @@ final class OneBlockConfigAndProgressTest {
                   - "SMITHING_TABLE:5"
                   - "CARTOGRAPHY_TABLE:5"
                 """);
-        assertNull(phase.menuKindAt(0));
-        assertNull(phase.workstationKindAt(0));
-        assertEquals(MenuKind.FURNACE, phase.menuKindAt(1));
-        assertEquals(VirtualFurnaceKind.FURNACE, VirtualFurnaceKind.fromMenuKind(phase.menuKindAt(1)));
-        assertEquals(MenuKind.SMOKER, phase.menuKindAt(2));
-        assertEquals(VirtualFurnaceKind.SMOKER, VirtualFurnaceKind.fromMenuKind(phase.menuKindAt(2)));
-        assertEquals(MenuKind.GRID_3X3, phase.menuKindAt(3));
-        assertEquals(MenuKind.SHULKER_BOX, phase.menuKindAt(4));
-        assertEquals(VirtualWorkstationKind.CRAFTING_TABLE, phase.workstationKindAt(5));
-        assertEquals(VirtualWorkstationKind.LOOM, phase.workstationKindAt(6));
-        assertEquals(VirtualWorkstationKind.SMITHING_TABLE, phase.workstationKindAt(7));
-        assertEquals(VirtualWorkstationKind.CARTOGRAPHY_TABLE, phase.workstationKindAt(8));
+        assertNull(((BlockStageEntry) phase.entryAt(0)).menuKind());
+        assertNull(((BlockStageEntry) phase.entryAt(0)).workstationKind());
+        assertEquals(MenuKind.FURNACE, ((BlockStageEntry) phase.entryAt(1)).menuKind());
+        assertEquals(VirtualFurnaceKind.FURNACE, VirtualFurnaceKind.fromMenuKind(((BlockStageEntry) phase.entryAt(1)).menuKind()));
+        assertEquals(MenuKind.SMOKER, ((BlockStageEntry) phase.entryAt(2)).menuKind());
+        assertEquals(VirtualFurnaceKind.SMOKER, VirtualFurnaceKind.fromMenuKind(((BlockStageEntry) phase.entryAt(2)).menuKind()));
+        assertEquals(MenuKind.GRID_3X3, ((BlockStageEntry) phase.entryAt(3)).menuKind());
+        assertEquals(MenuKind.SHULKER_BOX, ((BlockStageEntry) phase.entryAt(4)).menuKind());
+        assertEquals(VirtualWorkstationKind.CRAFTING_TABLE, ((BlockStageEntry) phase.entryAt(5)).workstationKind());
+        assertEquals(VirtualWorkstationKind.LOOM, ((BlockStageEntry) phase.entryAt(6)).workstationKind());
+        assertEquals(VirtualWorkstationKind.SMITHING_TABLE, ((BlockStageEntry) phase.entryAt(7)).workstationKind());
+        assertEquals(VirtualWorkstationKind.CARTOGRAPHY_TABLE, ((BlockStageEntry) phase.entryAt(8)).workstationKind());
 
         ConfigDiagnostics badDiag = new ConfigDiagnostics();
         assertNull(OneBlockConfigCodec.decodePhaseFile("bad_furnace", YamlLoader.parseString("""
                 title: "<red>Bad"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "STONE:10"
-                container:
-                  interval: 10
-                  block: FURNACE
-                  rolls: 4
-                  loot:
-                    - weight: 1
-                      item: { material: COAL, amount: 1 }
+                milestones:
+                  - every: 10
+                    type: CONTAINER
+                    block: FURNACE
+                    rolls: 4
+                    loot:
+                      - weight: 1
+                        item: { material: COAL, amount: 1 }
                 """), badDiag));
         assertTrue(badDiag.hasErrors());
     }
 
     @Test
     void rejectsNonFullCubeBlocksAndMissingZeroPhase() {
-        // Universal unbreakable/anchor exclusions work even in headless paper-api-only tests.
         ConfigDiagnostics diagBedrock = new ConfigDiagnostics();
         assertNull(OneBlockConfigCodec.decodePhaseFile("bedrock_pool", YamlLoader.parseString("""
                 title: "<red>Bedrock"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "BEDROCK:10"
                 """), diagBedrock));
         assertTrue(diagBedrock.hasErrors());
@@ -196,47 +275,47 @@ final class OneBlockConfigAndProgressTest {
         assertNull(OneBlockConfigCodec.decodePhaseFile("barrier_pool", YamlLoader.parseString("""
                 title: "<red>Barrier"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "BARRIER:10"
                 """), diagBarrier));
         assertTrue(diagBarrier.hasErrors());
 
-        // Codec fail-fast validation rejects any block rejected by the engine geometry predicate.
         java.util.function.Predicate<Material> rejectNonCube =
                 m -> m != Material.CHEST && m != Material.ENDER_CHEST && m != Material.OAK_SLAB;
         ConfigDiagnostics diag1 = new ConfigDiagnostics();
         assertNull(OneBlockConfigCodec.decodePhaseFile("broken", YamlLoader.parseString("""
                 title: "<red>Broken"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "CHEST:10"
-                """), diag1, rejectNonCube));
+                """), Map.of(), diag1, rejectNonCube));
         assertTrue(diag1.hasErrors());
 
         ConfigDiagnostics diag2 = new ConfigDiagnostics();
         assertNull(OneBlockConfigCodec.decodePhaseFile("broken_container", YamlLoader.parseString("""
                 title: "<red>Broken"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "STONE:10"
-                container:
-                  interval: 10
-                  block: ENDER_CHEST
-                  rolls: 1
-                  loot:
-                    - weight: 1
-                      item: { material: APPLE, amount: 1 }
-                """), diag2, rejectNonCube));
+                milestones:
+                  - every: 10
+                    type: CONTAINER
+                    block: ENDER_CHEST
+                    rolls: 1
+                    loot:
+                      - weight: 1
+                        item: { material: APPLE, amount: 1 }
+                """), Map.of(), diag2, rejectNonCube));
         assertTrue(diag2.hasErrors());
 
         PhaseConfig late = decodeSinglePhase("late", """
                 title: "<gray>Late"
                 unlock-at: 50
-                blocks:
+                entries:
                   - "STONE:10"
                 """);
         ConfigDiagnostics diag3 = new ConfigDiagnostics();
-        assertNull(OneBlockPhasePack.compilePhaseCatalog(List.of(late), "phases/", diag3));
+        assertNull(OneBlockPhasePack.compilePhaseCatalog(Map.of("late", late), "phases/", diag3));
         assertTrue(diag3.hasErrors());
     }
 
@@ -245,7 +324,7 @@ final class OneBlockConfigAndProgressTest {
         PhaseConfig phase = decodeSinglePhase("custom_ores", """
                 title: "<aqua>Custom Ores"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "STONE:50"
                   - "ce:default:ruby_ore:30"
                   - id: "craftengine:default:magic_log"
@@ -253,11 +332,14 @@ final class OneBlockConfigAndProgressTest {
                     properties:
                       axis: "y"
                 """);
-        assertEquals(3, phase.blockCount());
-        assertFalse(phase.entryAt(0).isCustom());
-        assertTrue(phase.entryAt(1).isCustom());
-        assertEquals("ce:default:ruby_ore", phase.entryAt(1).customBlockId());
-        assertEquals("y", phase.entryAt(2).customProperties().get("axis"));
+        assertEquals(3, phase.entryCount());
+        BlockEntry e0 = ((BlockStageEntry) phase.entryAt(0)).block();
+        BlockEntry e1 = ((BlockStageEntry) phase.entryAt(1)).block();
+        BlockEntry e2 = ((BlockStageEntry) phase.entryAt(2)).block();
+        assertFalse(e0.isCustom());
+        assertTrue(e1.isCustom());
+        assertEquals("ce:default:ruby_ore", e1.customBlockId());
+        assertEquals("y", e2.customProperties().get("axis"));
 
         BlockData fakeVisual = (BlockData) java.lang.reflect.Proxy.newProxyInstance(
                 BlockData.class.getClassLoader(), new Class<?>[]{BlockData.class}, (p, m, a) -> null
@@ -286,19 +368,17 @@ final class OneBlockConfigAndProgressTest {
             }, "test");
 
             OneBlockBlockCache cache = new OneBlockBlockCache(registry, m -> fakeVisual);
-            var resolved1 = cache.resolveCustom(phase.entryAt(1));
-            var resolved2 = cache.resolveCustom(phase.entryAt(1));
+            var resolved1 = cache.resolveCustom(e1);
+            var resolved2 = cache.resolveCustom(e1);
             assertNotNull(resolved1);
             assertEquals(resolved1, resolved2);
             assertEquals(1, resolveCalls.get(), "Custom block lookup must be cached within same epoch");
 
-            // Non-full-cube and unbreakable custom blocks must be rejected cleanly.
             assertNull(cache.resolveCustom(BlockEntry.custom("ce:default:chair", Map.of())));
             assertNull(cache.resolveCustom(BlockEntry.custom("ce:default:unbreakable", Map.of())));
 
-            // CraftEngine reload bumps epoch -> cache transparently invalidates and re-resolves.
             registry.bumpEpoch();
-            assertNotNull(cache.resolveCustom(phase.entryAt(1)));
+            assertNotNull(cache.resolveCustom(e1));
             assertEquals(4, resolveCalls.get(), "Epoch bump must invalidate custom block cache");
         }
     }
@@ -324,18 +404,19 @@ final class OneBlockConfigAndProgressTest {
         PhaseConfig phase = decodeSinglePhase("plains", """
                 title: "<green>Plains"
                 unlock-at: 0
-                blocks:
+                entries:
                   - "GRASS_BLOCK:40"
                   - "DIRT:30"
                   - "OAK_LOG:20"
                   - "CLAY:10"
-                container:
-                  interval: 10
-                  block: BARREL
-                  rolls: 2
-                  loot:
-                    - weight: 1
-                      item: { material: BREAD, amount: 2 }
+                milestones:
+                  - every: 10
+                    type: CONTAINER
+                    block: BARREL
+                    rolls: 2
+                    loot:
+                      - weight: 1
+                        item: { material: BREAD, amount: 2 }
                 """);
 
         UUID island1 = UUID.fromString("11111111-1111-1111-1111-111111111111");

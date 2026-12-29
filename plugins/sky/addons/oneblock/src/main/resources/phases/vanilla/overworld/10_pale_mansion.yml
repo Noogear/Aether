@@ -1,0 +1,48 @@
+# OneBlock baseline vanilla phase 10: Pale Mansion (unlocked at mined >= 2100)
+id: pale_mansion
+enabled: true
+title: "<gray>Pale Mansion"
+unlock-at: 2100
+entries:
+  - "PALE_OAK_LOG:18"
+  - "DARK_OAK_LOG:16"
+  - "PALE_MOSS_BLOCK:14"
+  - "BIRCH_PLANKS:14"
+  - "DARK_OAK_PLANKS:12"
+  - "COBBLESTONE:12"
+  - "GRAY_WOOL:8"
+  - "CREAKING_HEART:6"
+milestones:
+  - every: 40
+    type: CONTAINER
+    block: BARREL
+    title: "<gray>Mansion Supply Barrel"
+    layout: RANDOM
+    rolls: 5
+    unique-loot: true
+    bonus-exp: 38
+    drop-block: false
+    loot:
+      - weight: 20
+        item: { material: RESIN_CLUMP, amount: 6 }
+      - weight: 18
+        item: { material: PALE_OAK_SAPLING, amount: 2 }
+      - weight: 16
+        item: { material: DARK_OAK_SAPLING, amount: 2 }
+      - weight: 14
+        item: { material: OPEN_EYEBLOSSOM, amount: 2 }
+      - weight: 12
+        item: { material: BOOK, amount: 3 }
+      - weight: 12
+        item: { material: EXPERIENCE_BOTTLE, amount: 6 }
+      - weight: 5
+        item: { material: VEX_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+      - weight: 3
+        item: { material: TOTEM_OF_UNDYING, amount: 1 }
+  - every: 60
+    type: MOB
+    types:
+      - "VINDICATOR:30"
+      - "PILLAGER:30"
+      - "CREAKING:25"
+      - "ALLAY:15"

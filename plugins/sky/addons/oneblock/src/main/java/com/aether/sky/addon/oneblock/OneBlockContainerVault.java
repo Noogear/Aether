@@ -166,7 +166,9 @@ final class OneBlockContainerVault {
                 inv.loadFromBytes(saved);
             }
         } else if (view.isLootMilestone()) {
-            populateDeterministicLoot(inv, live, view.phase().container(), viewer);
+            ContainerSpec spec = Objects.requireNonNull(view.milestoneContainer(), "milestoneContainer");
+            long seed = OneBlockProgress.stageSeed(live.islandId(), live.playerId(), live.stage(), 0x517CC1B727220A95L);
+            OneBlockContainerLayout.populate(inv, spec, seed, viewer, itemBuilder);
             live.markContainerInitialized(live.stage(), true);
             if (store != null) store.markDirty(live);
         } else {
@@ -264,33 +266,6 @@ final class OneBlockContainerVault {
             }
         }
         return remaining == null ? List.of() : remaining;
-    }
-
-    private void populateDeterministicLoot(
-            ContainerHandle inv, OneBlockLiveProgress live, ContainerSpec spec, @Nullable Player viewer
-    ) {
-        int slotCount = inv.size();
-        int rolls = Math.min(spec.rolls(), slotCount);
-        long seed = OneBlockProgress.stageSeed(live.islandId(), live.playerId(), live.stage(), 0x517CC1B727220A95L);
-        for (int i = 0; i < rolls; i++) {
-            seed = OneBlockProgress.splitMix64(seed);
-            ItemSpec itemSpec = spec.pickLoot(seed).item();
-            ItemStack built = itemBuilder.apply(itemSpec, viewer);
-            if (built.isEmpty()) continue;
-            seed = OneBlockProgress.splitMix64(seed);
-            int slot = findFreeSlot(inv, Math.floorMod(Long.hashCode(seed), slotCount), slotCount);
-            if (slot >= 0) inv.setItem(slot, built);
-            else inv.insertAmount(built, built.getAmount());
-        }
-    }
-
-    private static int findFreeSlot(ContainerHandle inv, int start, int slotCount) {
-        for (int offset = 0; offset < slotCount; offset++) {
-            int slot = (start + offset) % slotCount;
-            ItemStack current = inv.getItem(slot);
-            if (current == null || current.isEmpty()) return slot;
-        }
-        return -1;
     }
 
     static boolean isEmpty(ContainerHandle inv) {

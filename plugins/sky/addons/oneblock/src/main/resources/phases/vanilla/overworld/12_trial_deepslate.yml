@@ -1,0 +1,52 @@
+# OneBlock baseline vanilla phase 12: Trial Deepslate (unlocked at mined >= 2750)
+id: trial_deepslate
+enabled: true
+title: "<dark_aqua>Trial Deepslate"
+unlock-at: 2750
+entries:
+  - "TUFF_BRICKS:16"
+  - "DEEPSLATE:14"
+  - "DEEPSLATE_REDSTONE_ORE:10"
+  - "TUFF:8"
+  - "POLISHED_TUFF:8"
+  - "WAXED_COPPER_BLOCK:8"
+  - "WAXED_OXIDIZED_COPPER:8"
+  - "DEEPSLATE_LAPIS_ORE:8"
+  - "DEEPSLATE_DIAMOND_ORE:8"
+  - "CHISELED_TUFF_BRICKS:6"
+  - "WAXED_OXIDIZED_CUT_COPPER:6"
+milestones:
+  - every: 42
+    type: CONTAINER
+    block: BARREL
+    title: "<dark_aqua>Trial Vault Barrel"
+    layout: RANDOM
+    rolls: 5
+    unique-loot: true
+    bonus-exp: 42
+    drop-block: false
+    loot:
+      - weight: 22
+        item: { material: WIND_CHARGE, amount: 8 }
+      - weight: 16
+        item: { material: DIAMOND, amount: 2 }
+      - weight: 16
+        item: { material: EMERALD, amount: 4 }
+      - weight: 14
+        item: { material: TRIAL_KEY, amount: 1 }
+      - weight: 10
+        item: { material: BOLT_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+      - weight: 10
+        item: { material: FLOW_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+      - weight: 8
+        item: { material: OMINOUS_TRIAL_KEY, amount: 1 }
+      - weight: 4
+        item: { material: HEAVY_CORE, amount: 1 }
+  - every: 60
+    type: MOB
+    types:
+      - "BREEZE:30"
+      - "BOGGED:20"
+      - "STRAY:20"
+      - "HUSK:15"
+      - "CAVE_SPIDER:15"

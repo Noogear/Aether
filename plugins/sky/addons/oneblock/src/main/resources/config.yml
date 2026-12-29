@@ -1,5 +1,6 @@
 # AetherSky-OneBlock core settings (supports /asky reload via ConfigHandle)
-# Progression phases live in phases/*.yml; block spread effects live in spread.yml.
+# Progression phases live recursively in phases/**/*.yml (supports nested folders);
+# block spread effects live in spread.yml.
 
 # Island grid layout (spacing is locked once the first island is created).
 grid:

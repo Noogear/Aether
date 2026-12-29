@@ -13,6 +13,7 @@ import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.MessageBundle;
+import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.virtualblock.VirtualBlockService;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.gameplay.player.PlayerVisibilityService;
@@ -78,14 +79,7 @@ public final class OneBlockPlugin extends AetherPlugin implements GameModeProfil
         sky.worldPermission(OneBlockEngine.PERM_MINE, "break");
         var scope = ctx.scope();
         scope.own(sky.bind(this));
-
-        BlockRegistry blocks = get(BlockRegistry.class);
-        var blockCache = new OneBlockBlockCache(blocks);
-        var vault = new OneBlockContainerVault(get(ItemRegistry.class));
-        var spreader = new OneBlockSpreader(get(ParticleFx.class), blocks);
-        var sources = new OneBlockEngine.ConfigSources(settingsHandle::get, phasePack, spreadHandle::get);
-        engine = new OneBlockEngine(sky, get(VirtualBlockService.class), blockCache, vault, spreader, messages,
-                sources, () -> progressStore);
+        engine = assembleEngine();
         registerListener(new IslandLifecycleAdapter());
         scope.own(sky.onReady(engine::syncAllIslands));
         scope.onClose(engine::detachAll);
@@ -97,6 +91,21 @@ public final class OneBlockPlugin extends AetherPlugin implements GameModeProfil
         }));
         registerPlaceholders(ctx);
         registerCommands(ctx);
+    }
+
+    private OneBlockEngine assembleEngine() {
+        BlockRegistry blocks = get(BlockRegistry.class);
+        ItemRegistry items = get(ItemRegistry.class);
+        ParticleFx particles = get(ParticleFx.class);
+        var collaborators = new OneBlockEngine.Collaborators(
+                new OneBlockBlockCache(blocks),
+                new OneBlockContainerVault(items),
+                new OneBlockSpreader(particles, blocks),
+                new OneBlockActionHost(scheduler(), get(PlaceholderService.class), particles, items)
+        );
+        var sources = new OneBlockEngine.ConfigSources(settingsHandle::get, phasePack, spreadHandle::get);
+        return new OneBlockEngine(sky, get(VirtualBlockService.class), collaborators,
+                messages, sources, () -> progressStore);
     }
 
     private void notifyEngineReload() {
