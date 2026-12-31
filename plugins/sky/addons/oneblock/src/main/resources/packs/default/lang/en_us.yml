@@ -1,0 +1,6 @@
+# Pack-local MiniMessage labels referenced as default:key.
+hit_lucky: "<gold>Lucky block"
+hit_greedy: "<gold>New barrel"
+hit_keys: "<gold>Realm key"
+hit_tickets: "<gold>Trial ticket"
+chime: "<gold>Starlight"

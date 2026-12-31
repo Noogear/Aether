@@ -1,0 +1,62 @@
+# 第 5 份阶段示例 · 红树林沼泽
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+id: mangrove_swamp
+enabled: true
+title: "<dark_green>红树林沼泽"
+unlock-at: 620
+entries:
+  - { kind: block, block: PACKED_MUD, weight: 16 }
+  - { kind: block, block: MUD_BRICKS, weight: 14 }
+  - { kind: block, block: MANGROVE_LOG, weight: 18 }
+  - { kind: block, block: MANGROVE_ROOTS, weight: 10 }
+  - { kind: block, block: MUDDY_MANGROVE_ROOTS, weight: 10 }
+  - { kind: block, block: CLAY, weight: 10 }
+  - { kind: block, block: SPRUCE_PLANKS, weight: 8 }
+  - { kind: block, block: MOSS_BLOCK, weight: 8 }
+  - { kind: block, block: BONE_BLOCK, weight: 6 }
+milestones:
+  - every: 34
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<dark_green>红树林沼泽补给桶"
+        layout: random
+        rolls: 4
+        unique-loot: true
+        bonus-exp: 26
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 20
+            item: { material: MUD, amount: 6 }
+          - kind: item
+            weight: 18
+            item: { material: MANGROVE_PROPAGULE, amount: 2 }
+          - kind: item
+            weight: 18
+            item: { material: SLIME_BALL, amount: 4 }
+          - kind: item
+            weight: 14
+            item: { material: LILY_PAD, amount: 4 }
+          - kind: item
+            weight: 10
+            item: { material: RED_MUSHROOM, amount: 3 }
+          - kind: item
+            weight: 10
+            item: { material: BROWN_MUSHROOM, amount: 3 }
+          - kind: item
+            weight: 10
+            item: { material: GLASS_BOTTLE, amount: 3 }
+  - every: 52
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: SLIME, weight: 35 }
+          - { entity: FROG, weight: 25 }
+          - { entity: BOGGED, weight: 25 }
+          - { entity: WITCH, weight: 15 }

@@ -6,8 +6,8 @@ import com.aether.engine.item.CustomBlockProvider;
 import com.aether.engine.item.Materials;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
+import com.aether.sky.addon.oneblock.OneBlockRanges.SoundSpec;
 import com.aether.sky.addon.oneblock.OneBlockSpreadConfig.SpreadRule;
-import net.kyori.adventure.sound.Sound;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -190,21 +190,23 @@ final class OneBlockSpreader {
         double sy = anchorY + 1.06D;
         double sz = anchorZ + 0.5D;
         ParticleFx fx = this.particleFx;
-        if (fx != null) {
+        var burst = rule.particle();
+        if (fx != null && burst != null) {
             UUID worldId = world.getUID();
-            var spec = rule.particleSpec();
-            fx.ringAsync(worldId, sx, sy, sz, 0.72D, 12, spec, null);
+            var spec = burst.resolvedSpec();
+            int perBlock = burst.style().count();
+            fx.ringAsync(worldId, sx, sy, sz, 0.72D, Math.max(6, perBlock * 2), spec, null);
             for (int i = 0; i < count; i++) {
                 double tx = outX[i] + 0.5D;
                 double ty = outY[i] + 1.06D;
                 double tz = outZ[i] + 0.5D;
-                fx.lineAsync(worldId, sx, sy, sz, tx, ty, tz, 6, spec, null);
-                fx.cloudBurstAsync(worldId, tx, ty + 0.06D, tz, 0.35F, 6, 0.04F, spec, null);
+                fx.lineAsync(worldId, sx, sy, sz, tx, ty, tz, perBlock, spec, null);
+                fx.burstAsync(worldId, tx, ty + 0.06D, tz, spec, burst.style(), null);
             }
         }
-        Sound sound = rule.sound();
+        SoundSpec sound = rule.sound();
         if (sound != null) {
-            world.playSound(sound, sx, sy, sz);
+            world.playSound(sound.resolve(ThreadLocalRandom.current().nextLong()), sx, sy, sz);
         }
     }
 

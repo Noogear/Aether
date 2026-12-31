@@ -1,0 +1,40 @@
+# 事件特效。稀有事件音效和粒子，独立于生物预警。
+# 可在 presets/<预设>.yml 的 mounts.effects 设置 enabled、active-when、with。
+# count 表示每次稀有事件的粒子数量。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。检查默认事件反馈编译结果，观察反馈开关、粒子数、声音存在。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: effects
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+params:
+  count:
+    type: int
+    min: 1
+    max: 100
+    default: 6
+instances:
+  service_display:
+    use: ob:display
+    local: display
+    with:
+      particle:
+        type: happy_villager
+        count:
+          ref: param.count
+      sound:
+        type: minecraft:entity.experience_orb.pickup
+        volume: 0.45
+        pitch: 1.4
+
+# 未配置 bindings 和 inputs 的独立挂载自带以下试验对象。正式接线后不再装入。
+# 可在挂载行写 standalone: false 禁用。所有额外对象也通过同一个实例编译器校验。
+standalone:
+  instances:
+    chime:
+      use: ob:random
+      with:
+        chance: 1
+        when: cycle.lifetime_breaks % 20 == 0
+        notice: default:chime

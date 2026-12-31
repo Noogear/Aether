@@ -1,0 +1,86 @@
+# 独立渔港，所有实例共享通用宿主能力。
+id: dock
+params:
+  # 份数固定为 1，存入和取出共用同一汇率。调整前先清点已存货物。
+  rate: {type: int, min: 1, max: 10000, default: 4}
+resources:
+  pearl: {scope: player, name: pearl}
+instances:
+  menu:
+    use: ob:menu
+    local: menu
+  hud:
+    use: ob:hud
+    local: hud
+    with:
+      progress:
+        duration-ms: 1400
+        priority: 20
+  # 公共货箱按岛屿保存，只有下方的交易配方可以读写。
+  cargo:
+    use: ob:currency
+    local: cargo
+    with:
+      name: 公共货箱
+      scope: island
+  load:
+    use: ob:recipe
+    local: load
+    with:
+      name: 寄存
+      cost:
+        - asset: pearl
+          amount: {ref: param.rate}
+      grants:
+        - kind: asset
+          target: cargo
+          op: add
+          value: 1
+  unload:
+    use: ob:recipe
+    local: unload
+    with:
+      name: 提货
+      cost:
+        - asset: cargo
+          amount: 1
+      grants:
+        - kind: asset
+          target: pearl
+          op: add
+          value: {ref: param.rate}
+  payout:
+    use: ob:button
+    local: payout
+    with:
+      order: 2
+      name: 收缎带
+      action: claim
+      when: cycle.due > 0
+  sail:
+    use: ob:button
+    local: sail
+    with:
+      order: 3
+      name: 下一航次
+      action: rebirth
+  deposit:
+    use: ob:button
+    local: deposit
+    with:
+      order: 4
+      name: 寄存一份珍珠
+      entry: load 1
+  redeem:
+    use: ob:button
+    local: redeem
+    with:
+      order: 5
+      name: 从岛仓提货
+      entry: unload 1
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  load: {to: load.buy, access: island-member}
+  unload: {to: unload.buy, access: island-member}

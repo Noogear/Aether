@@ -1,0 +1,8 @@
+# 独立阶段。首阶段解锁点必须为零，entries 为显式方块对象列表。
+id: quay
+title: "渔港"
+unlock-at: 0
+entries:
+  - { kind: block, block: OAK_LOG, weight: 65 }
+  - { kind: block, block: DIRT, weight: 25 }
+  - { kind: block, block: COBBLESTONE, weight: 10 }

@@ -1,0 +1,36 @@
+# 罗盘。偏向指定群系的罗盘。
+# 可在 presets/<预设>.yml 的 mounts.compass 设置 enabled、active-when、with。
+# unlock_rank 表示开启罗盘的最低转生等级。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R4 先选 2 再选 1，观察两次成功与否、最终编号。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: compass
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+params:
+  unlock_rank:
+    type: int
+    min: 0
+    max: 10000
+    default: 4
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_compass:
+    use: ob:button
+    with:
+      order: 60
+      name: 设置罗盘
+      action: compass
+      inputs: 1
+  surface:
+    # 将路线规则装到指定世界。关闭时保留默认路线和阶段池。
+    use: ob:route
+    with:
+      target: overworld
+      compass:
+        # 每隔几个阶段使用一次已选择的罗盘方向，与开局选项数独立。
+        spacing: 3
+        when: cycle.rank >= param.unlock_rank

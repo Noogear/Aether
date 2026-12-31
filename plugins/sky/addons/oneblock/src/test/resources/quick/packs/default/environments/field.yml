@@ -1,0 +1,55 @@
+# 独立游玩环境。只在没有声明 ob:cycle 时参与装配。轨道供普通玩法使用，无业务模板依赖。
+# 起始两段分别包含第 25、159 块物资容器。更换阶段时要同步调整依赖这些容器的补给配置。
+# 以下资源同样支持由预设绑定。替代供给是完成一幕后主动领取的固定数量，不受瞬时条件影响。
+id: field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+resources:
+  coins: {name: 金币, scope: player}
+  souls: {name: 灵魂, scope: player}
+  relics: {name: 遗物, scope: player}
+  stones: {name: 星石, scope: player}
+  earth: {name: 大地碎片, scope: player}
+  inferno: {name: 炼狱碎片, scope: player}
+  stardust: {name: 星尘, scope: player}
+  ember: {name: 余烬, scope: player}
+  focus: {name: 聚焦, scope: player}
+  extra_pay: {name: 本幕奖金, scope: run, kind: counter}
+instances:
+  cycle:
+    use: ob:cycle
+    with: {cap: 12, req-progress: 460, acts: 5, step-lock: opening}
+  surface:
+    use: ob:overworld
+    with:
+      quota: 'cycle.rank < 2 ? 384 : 180'
+      phases: [default:plains, default:mineshaft, default:woodland_ruins, default:arid_mesa]
+      candidates: [default:woodland_ruins, default:arid_mesa, default:mangrove_swamp, default:jungle_temple, default:ocean_monument, default:alpine_glacier, default:lush_geode]
+      random-span: 64
+      opening:
+        - {kind: phase, target: "default:plains", blocks: 75}
+        - {kind: phase, target: "default:mineshaft", blocks: 84}
+        - {kind: pick, target: 1, blocks: 50}
+        - {kind: pick, target: 2, blocks: 50}
+        - {kind: pick, target: 3, blocks: 45}
+        - {kind: phase, target: "default:nether_fortress", blocks: 80}
+  beyond:
+    use: ob:end
+    with: {sealed: true, phases: [default:end_city]}
+  # 只给预设明确绑定的公共账户发奖。单挂玩法自行供应本地资源，防止界面出现另一套同名余额。
+  # shared.资源名 在装配时求值。没有绑定时该奖励不会执行。
+  settlement:
+    use: ob:passive
+    with:
+      triggers:
+        - on: claim
+          grants:
+            - {kind: asset, target: coins, op: add, when: "shared.coins", value: "12000 * cycle.due + asset.extra_pay"}
+            - {kind: asset, target: souls, op: add, when: "shared.souls", value: "16 * cycle.due"}
+            - {kind: asset, target: stones, op: add, when: "shared.stones", value: "12 * cycle.due"}
+            - {kind: asset, target: relics, op: add, when: "shared.relics", value: "5 * cycle.due"}
+            - {kind: asset, target: earth, op: add, when: "shared.earth", value: "4 * cycle.due"}
+            - {kind: asset, target: inferno, op: add, when: "shared.inferno", value: "4 * cycle.due"}
+            - {kind: asset, target: stardust, op: add, when: "shared.stardust", value: "4 * cycle.due"}
+            - {kind: asset, target: ember, op: add, when: "shared.ember", value: "4 * cycle.due"}
+            - {kind: asset, target: focus, op: add, when: "shared.focus", value: "3 * cycle.due"}
+            - {kind: asset, target: extra_pay, op: set, when: "shared.extra_pay", value: 0}

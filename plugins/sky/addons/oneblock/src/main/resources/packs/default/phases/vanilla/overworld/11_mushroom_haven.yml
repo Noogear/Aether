@@ -1,0 +1,52 @@
+# 第 11 份阶段示例 · 蘑菇岛
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+id: mushroom_haven
+enabled: true
+title: "<light_purple>蘑菇岛"
+unlock-at: 2450
+entries:
+  - { kind: block, block: MYCELIUM, weight: 24 }
+  - { kind: block, block: RED_MUSHROOM_BLOCK, weight: 18 }
+  - { kind: block, block: BROWN_MUSHROOM_BLOCK, weight: 18 }
+  - { kind: block, block: DIRT, weight: 12 }
+  - { kind: block, block: CLAY, weight: 10 }
+  - { kind: block, block: COARSE_DIRT, weight: 8 }
+  - { kind: block, block: STONE, weight: 6 }
+  - { kind: block, block: MUSHROOM_STEM, weight: 4 }
+milestones:
+  - every: 35
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<light_purple>蘑菇岛补给桶"
+        layout: random
+        rolls: 5
+        unique-loot: true
+        bonus-exp: 35
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 24
+            item: { material: RED_MUSHROOM, amount: 6 }
+          - kind: item
+            weight: 24
+            item: { material: BROWN_MUSHROOM, amount: 6 }
+          - kind: item
+            weight: 18
+            item: { material: MUSHROOM_STEW, amount: 1 }
+          - kind: item
+            weight: 18
+            item: { material: MYCELIUM, amount: 4 }
+          - kind: item
+            weight: 16
+            item: { material: EXPERIENCE_BOTTLE, amount: 6 }
+  - every: 45
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: MOOSHROOM, weight: 100 }

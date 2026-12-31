@@ -1,0 +1,54 @@
+# 潮汐码头独立试玩。实际生效参数在 packs/harbor/presets/tide.yml。
+preset: harbor:tide
+# 网格和维度在启动时绑定，编辑后须重启。已建岛世界不要调整间距或中心高度。
+# spacing 是网格间隔，initial 和 maximum 是初始和最大边长，单位均为区块。
+# base-y 是锚点的方块高度。
+grid:
+  spacing: 32
+  initial: 3
+  maximum: 25
+  base-y: 80
+
+# 三个世界的名称、环境和初始群系。NORMAL、NETHER、THE_END 环境各保留一个。
+# 不要直接重命名已有存档的世界，示例启动引导使用下面的三个默认世界。
+dimensions:
+  - name: oneblock_islands
+    environment: NORMAL
+    biome: PLAINS
+  - name: oneblock_nether
+    environment: NETHER
+    biome: NETHER_WASTES
+  - name: oneblock_end
+    environment: THE_END
+    biome: THE_END
+
+# 岛屿蓝图。标题与描述引用 messages.yml，价格使用 currency 对应的最小单位。
+# spawn 相对于锚点定位，yaw/pitch 控制面朝方向。detect-bedrock-anchor 用基岩定位。
+# clip-structures-to-island-bounds 限制模板边界。post-paste-commands 是粘贴完成后的命令。
+# glass-walls 控制玻璃围墙，wand 为模板编辑工具，仅用于管理操作。
+blueprint:
+  title-key: oneblock.blueprint-title
+  description-key: oneblock.blueprint-desc
+  icon: GRASS_BLOCK
+  price-minor: 0
+  currency: coins
+  placement:
+    spawn: { offset-x: 0, offset-y: 1, offset-z: 0, yaw: 0, pitch: 0 }
+    detect-bedrock-anchor: true
+    clip-structures-to-island-bounds: false
+    post-paste-commands: []
+    glass-walls: true
+    wand:
+      material: BLAZE_ROD
+      name: "<aqua>单方块模板工具"
+      lore:
+        - "<gray>左右键选取两个角点"
+        - "<gray>潜行右键设置原点"
+      components:
+        enchantment_glint_override: true
+
+# true 表示掉落和经验只对当前挖掘者可见且可拾取。
+private-drops: true
+
+# 每实挖多少块更新进度栏。0 停止周期显示。本包仅启用常规进度条。
+actionbar-interval: 1

@@ -1,0 +1,68 @@
+# 第 12 份阶段示例 · 深板岩试炼
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+id: trial_deepslate
+enabled: true
+title: "<dark_aqua>深板岩试炼"
+unlock-at: 2750
+entries:
+  - { kind: block, block: TUFF_BRICKS, weight: 16 }
+  - { kind: block, block: DEEPSLATE, weight: 14 }
+  - { kind: block, block: DEEPSLATE_REDSTONE_ORE, weight: 10, tags: [ore] }
+  - { kind: block, block: TUFF, weight: 8 }
+  - { kind: block, block: POLISHED_TUFF, weight: 8 }
+  - { kind: block, block: WAXED_COPPER_BLOCK, weight: 8 }
+  - { kind: block, block: WAXED_OXIDIZED_COPPER, weight: 8 }
+  - { kind: block, block: DEEPSLATE_LAPIS_ORE, weight: 8, tags: [ore] }
+  - { kind: block, block: DEEPSLATE_DIAMOND_ORE, weight: 8, tags: [ore] }
+  - { kind: block, block: CHISELED_TUFF_BRICKS, weight: 6 }
+  - { kind: block, block: WAXED_OXIDIZED_CUT_COPPER, weight: 6 }
+milestones:
+  - every: 42
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<dark_aqua>深板岩试炼补给桶"
+        layout: random
+        rolls: 5
+        unique-loot: true
+        bonus-exp: 42
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 22
+            item: { material: WIND_CHARGE, amount: 8 }
+          - kind: item
+            weight: 16
+            item: { material: DIAMOND, amount: 2 }
+          - kind: item
+            weight: 16
+            item: { material: EMERALD, amount: 4 }
+          - kind: item
+            weight: 14
+            item: { material: TRIAL_KEY, amount: 1 }
+          - kind: item
+            weight: 10
+            item: { material: BOLT_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+          - kind: item
+            weight: 10
+            item: { material: FLOW_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+          - kind: item
+            weight: 8
+            item: { material: OMINOUS_TRIAL_KEY, amount: 1 }
+          - kind: item
+            weight: 4
+            item: { material: HEAVY_CORE, amount: 1 }
+  - every: 60
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: BREEZE, weight: 30 }
+          - { entity: BOGGED, weight: 20 }
+          - { entity: STRAY, weight: 20 }
+          - { entity: HUSK, weight: 15 }
+          - { entity: CAVE_SPIDER, weight: 15 }

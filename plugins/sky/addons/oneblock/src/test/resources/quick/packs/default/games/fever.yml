@@ -1,0 +1,53 @@
+# 狂潮。按实挖次数触发免费狂潮。
+# 可在 presets/<预设>.yml 的 mounts.fever 设置 enabled、active-when、with。
+# duration 表示一次狂潮持续的实挖数。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R1 累计实挖从 199 到 200，观察狂潮剩余块数、爆发。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: fever
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 对外只开放下列具名端口，右侧是本地能力的类型与 local 标识。
+outputs:
+  rush: state.fever
+params:
+  duration:
+    type: int
+    min: 1
+    max: 10000
+    default: 20
+instances:
+  event_first_rush:
+    use: ob:random
+    local: first_rush
+    with:
+      scope: run
+      when: cycle.rank == 0 && world.overworld && world.overworld.progress >= 180 && world.overworld.progress <= 260
+      cap: 1
+      chance: 1 / max(1, 261 - world.overworld.progress)
+      grants:
+        - kind: state
+          target: fever
+          value: 15
+  state_fever:
+    use: ob:gauge
+    local: fever
+    with:
+      name: 狂潮
+      when: cycle.rank >= 1
+      threshold: 65
+      duration:
+        ref: param.duration
+      lifetime: true
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 1.6
+        - channel: stat.progress_step
+          op: multiply
+          value: 1.22
+        - channel: stat.yield
+          op: add
+          value: 0.45

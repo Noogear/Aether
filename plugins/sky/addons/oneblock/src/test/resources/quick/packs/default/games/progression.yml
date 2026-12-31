@@ -1,0 +1,191 @@
+# 轮回。轮回主开关。关闭后暂停轮回，其余能力仍可响应实挖。
+# 可在 presets/<预设>.yml 的 mounts.progression 设置 enabled、active-when、with。
+# first_acts 表示首轮幕数。幕数只决定切幕时点，轮回总进度单独配置。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R0 实挖 1600 次，申请带家乡的转生，观察进度、待领幕、就绪、转生成功、新等级。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: progression
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+resources:
+  coins: {name: 金币, scope: player}
+  souls: {name: 灵魂, scope: player}
+  relics: {name: 遗物, scope: player}
+  stones: {name: 星石, scope: player}
+  earth: {name: 大地碎片, scope: player}
+  inferno: {name: 炼狱碎片, scope: player}
+  stardust: {name: 星尘, scope: player}
+  ember: {name: 余烬, scope: player}
+  focus: {name: 聚焦, scope: player}
+  extra_pay: {name: 本幕奖金, scope: run, kind: counter}
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  fragments: active
+  minerals: active
+  parts: active
+  trials: active
+params:
+  first_acts:
+    type: int
+    min: 1
+    max: 128
+    default: 5
+instances:
+  state_payout:
+    use: ob:passive
+    local: payout
+    with:
+      # on 决定结算时点。同次触发的各项奖励读取同一个入场快照。
+      triggers:
+        - on: rebirth
+          grants:
+            - kind: asset
+              target: souls
+              op: add
+              value: floor(math.prestige * min(2, cycle.progress / cycle.req_progress)^0.65 * (1 + 0.07 * min(8, cycle.clears)) * stat.rebirth_souls)
+        - on: claim
+          grants:
+            - kind: asset
+              target: coins
+              op: add
+              value: floor(cycle.due * (14000 + 580 * cycle.rank) * stat.act_yield) + asset.extra_pay
+            - kind: asset
+              target: extra_pay
+              op: set
+              value: 0
+            - kind: asset
+              target: relics
+              op: add
+              when: cycle.rank >= 3
+              value: 'cycle.due * 8 * (input.trials || input.parts ? 1 : 2)'
+            - kind: asset
+              target: stones
+              op: add
+              when: cycle.rank >= 5 && input.minerals
+              value: floor(cycle.due * 90 * stat.act_yield)
+            - kind: asset
+              target: earth
+              op: add
+              when: cycle.rank >= 7 && input.fragments
+              value: cycle.due * 6
+            - kind: asset
+              target: inferno
+              op: add
+              when: cycle.rank >= 7 && input.fragments
+              value: cycle.due * 6
+            - kind: asset
+              target: stardust
+              op: add
+              when: cycle.rank >= 7 && input.fragments && !input.parts
+              value: cycle.due * 6
+            - kind: asset
+              target: ember
+              op: add
+              when: cycle.rank >= 7 && input.fragments && !input.parts
+              value: cycle.due * 6
+            - kind: asset
+              target: focus
+              op: add
+              when: cycle.rank >= 7 && input.fragments && !input.parts
+              value: cycle.due
+  state_fresh:
+    use: ob:passive
+    local: fresh
+    with:
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 'cycle.rank == 1 ? 1.15 : 1'
+      triggers:
+        - on: before-mine
+          when: cycle.rank == 0 && world.overworld && world.overworld.progress >= 70 && world.overworld.progress % 45 == 0
+          grants:
+            - kind: state
+              target: breeze
+              value: 21
+  state_breeze:
+    use: ob:timed
+    local: breeze
+    with:
+      timer: blocks
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 1.18
+  world_rebirth:
+    use: ob:cycle
+    local: rebirth
+    with:
+      # 是否在本轮第一次实挖时也触发 act-start。重连和热重载不会重复抽取。
+      first-act: false
+      # 首轮基础步长锁。opening 只锁主世界开局段，round 锁整轮，none 整轮允许加速。
+      step-lock: opening
+      cap: 10000
+      req-progress: 'cycle.rank == 0 ? 460 : round(620 + math.growth)'
+      acts: 'cycle.rank == 0 ? param.first_acts : (cycle.rank <= 3 ? 6 : (cycle.rank <= 6 ? 7 : 8))'
+      when: '1'
+  world_surface:
+    use: ob:overworld
+    local: surface
+    with:
+      quota: 'cycle.rank == 0 ? 384 : (cycle.rank == 1 ? 450 : max(1, round(cycle.req_progress * 0.4)))'
+      phases:
+        - default:plains
+        - default:mineshaft
+        - default:woodland_ruins
+        - default:arid_mesa
+        - default:mangrove_swamp
+        - default:jungle_temple
+        - default:ocean_monument
+        - default:alpine_glacier
+        - default:lush_geode
+        - default:pale_mansion
+        - default:mushroom_haven
+        - default:trial_deepslate
+        - default:ancient_sculk
+        - default:nether_fortress
+      candidates:
+        - default:woodland_ruins
+        - default:arid_mesa
+        - default:mangrove_swamp
+        - default:jungle_temple
+        - default:ocean_monument
+        - default:alpine_glacier
+        - default:lush_geode
+      random-span: 25
+      opening:
+        - kind: phase
+          target: default:plains
+          blocks: 75
+        - kind: phase
+          target: default:mineshaft
+          blocks: 84
+        - kind: pick
+          target: 1
+          blocks: 50
+        - kind: pick
+          target: 2
+          blocks: 50
+        - kind: pick
+          target: 3
+          blocks: 45
+        - kind: phase
+          target: default:nether_fortress
+          blocks: 80
+  world_beyond:
+    use: ob:end
+    local: beyond
+    with:
+      sealed: true
+      phases:
+        - default:end_city
+# 表格下标从 0 开始。公式在装载时绑定，改动时须同步校验各档上限。
+math:
+  constants:
+    linear: 120
+  formulas:
+    growth: math.linear * (cycle.rank - 1) + 10 * max(0, cycle.rank - 1)^1.5
+    prestige: 'cycle.rank == 0 ? 28 : 22 + 8 * cycle.rank^0.85'

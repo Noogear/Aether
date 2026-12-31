@@ -1,0 +1,60 @@
+# 第 9 份阶段示例 · 繁茂晶洞
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+id: lush_geode
+enabled: true
+title: "<light_purple>繁茂晶洞"
+unlock-at: 1750
+entries:
+  - { kind: block, block: MOSS_BLOCK, weight: 14 }
+  - { kind: block, block: DRIPSTONE_BLOCK, weight: 14 }
+  - { kind: block, block: CLAY, weight: 12 }
+  - { kind: block, block: ROOTED_DIRT, weight: 10 }
+  - { kind: block, block: CALCITE, weight: 10 }
+  - { kind: block, block: SMOOTH_BASALT, weight: 10 }
+  - { kind: block, block: AMETHYST_BLOCK, weight: 10 }
+  - { kind: block, block: COPPER_ORE, weight: 8, tags: [ore] }
+  - { kind: block, block: DEEPSLATE_COPPER_ORE, weight: 6, tags: [ore] }
+  - { kind: block, block: GOLD_ORE, weight: 6, tags: [ore] }
+milestones:
+  - every: 40
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<light_purple>繁茂晶洞补给桶"
+        layout: random
+        rolls: 5
+        unique-loot: true
+        bonus-exp: 36
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 20
+            item: { material: POINTED_DRIPSTONE, amount: 4 }
+          - kind: item
+            weight: 18
+            item: { material: GLOW_BERRIES, amount: 6 }
+          - kind: item
+            weight: 18
+            item: { material: AMETHYST_SHARD, amount: 6 }
+          - kind: item
+            weight: 16
+            item: { material: AZALEA, amount: 2 }
+          - kind: item
+            weight: 14
+            item: { material: SPORE_BLOSSOM, amount: 1 }
+          - kind: item
+            weight: 14
+            item: { material: AXOLOTL_BUCKET, amount: 1 }
+  - every: 58
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: DROWNED, weight: 35 }
+          - { entity: SLIME, weight: 25 }
+          - { entity: SKELETON, weight: 20 }
+          - { entity: SPIDER, weight: 20 }

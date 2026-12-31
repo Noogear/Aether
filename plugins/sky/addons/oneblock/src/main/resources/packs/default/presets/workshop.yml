@@ -1,0 +1,85 @@
+# 在 config.yml 选择 default:workshop，执行 /asky reload。
+# /is ob board 列出空间。例 /is ob board juice 进入注魔试验，/is ob catalog 列出可调用入口。
+# 每个空间只挂一个模板。空间按名称排序，初次进入选择第一个。玩家在主世界、携带物已结算且没有挑战时可切换。
+# board 是独立进度名。这里省略 storage，使用本预设的专属存档，切换不会改变原生岛屿上已有的方块。
+# standalone 装入模板的独立试验内容。例如协战、注魔与触媒各有本地试炼场，保底有自己的抽取事件。
+# enabled 为 false 时暂停该实例。删除整行可移除整个空间，optional 也允许直接删除 games 下对应文件。
+# 请在测试服使用。提现需要实际的经济服务，已经发送的外部付款不会因切换空间而撤销。
+id: workshop
+mounts:
+  # 轮回
+  progression: {use: "default:progression", board: progression, enabled: true, optional: true, standalone: true}
+  # 下界配额
+  nether: {use: "default:nether", board: nether, enabled: true, optional: true, standalone: true}
+  # 开局选路
+  routes: {use: "default:routes", board: routes, enabled: true, optional: true, standalone: true}
+  # 补给与备用物资
+  supplies: {use: "default:supplies", board: supplies, enabled: true, optional: true, standalone: true}
+  # 初遇星纹
+  star: {use: "default:star", board: star, enabled: true, optional: true, standalone: true}
+  # 星魂天赋
+  talent: {use: "default:talent", board: talent, enabled: true, optional: true, standalone: true}
+  # 药剂
+  buff: {use: "default:buff", board: buff, enabled: true, optional: true, standalone: true}
+  # 轮内祝福
+  boon: {use: "default:boon", board: boon, enabled: true, optional: true, standalone: true}
+  # 罗盘
+  compass: {use: "default:compass", board: compass, enabled: true, optional: true, standalone: true}
+  # 跨幕共振
+  resonance: {use: "default:resonance", board: resonance, enabled: true, optional: true, standalone: true}
+  # 随机词缀
+  affix: {use: "default:affix", board: affix, enabled: true, optional: true, standalone: true}
+  # 闪光幕
+  shiny: {use: "default:shiny", board: shiny, enabled: true, optional: true, standalone: true}
+  # 生态融合
+  fusion: {use: "default:fusion", board: fusion, enabled: true, optional: true, standalone: true}
+  # 热度
+  heat: {use: "default:heat", board: heat, enabled: true, optional: true, standalone: true}
+  # 狂潮
+  fever: {use: "default:fever", board: fever, enabled: true, optional: true, standalone: true}
+  # 套装
+  gear: {use: "default:gear", board: gear, enabled: true, optional: true, standalone: true}
+  # 事件保底
+  pity: {use: "default:pity", board: pity, enabled: true, optional: true, standalone: true}
+  # 纪念记录
+  milestone: {use: "default:milestone", board: milestone, enabled: true, optional: true, standalone: true}
+  # 幸运方块
+  lucky: {use: "default:lucky", board: lucky, enabled: true, optional: true, standalone: true}
+  # 贪心桶
+  greedy: {use: "default:greedy", board: greedy, enabled: true, optional: true, standalone: true}
+  # 过载
+  overclock: {use: "default:overclock", board: overclock, enabled: true, optional: true, standalone: true}
+  # 核心强化
+  core: {use: "default:core", board: core, enabled: true, optional: true, standalone: true}
+  # 末地门
+  portal: {use: "default:portal", board: portal, enabled: true, optional: true, standalone: true}
+  # 秘境
+  realms: {use: "default:realms", board: realms, enabled: true, optional: true, standalone: true}
+  # 副本
+  dungeons: {use: "default:dungeons", board: dungeons, enabled: true, optional: true, standalone: true}
+  # 协战
+  assist: {use: "default:assist", board: assist, enabled: true, optional: true, standalone: true}
+  # 秘境注魔
+  juice: {use: "default:juice", board: juice, enabled: true, optional: true, standalone: true}
+  # 副本触媒
+  catalyst: {use: "default:catalyst", board: catalyst, enabled: true, optional: true, standalone: true}
+  # 收藏与熔炼
+  collections: {use: "default:collections", board: collections, enabled: true, optional: true, standalone: true}
+  # 抽成与奖池
+  jackpot: {use: "default:jackpot", board: jackpot, enabled: true, optional: true, standalone: true}
+  # 市场
+  market: {use: "default:market", board: market, enabled: true, optional: true, standalone: true}
+  # 提现
+  withdraw: {use: "default:withdraw", board: withdraw, enabled: true, optional: true, standalone: true}
+  # 进度显示
+  hud: {use: "default:hud", board: hud, enabled: true, optional: true, standalone: true}
+  # 生物预警
+  alerts: {use: "default:alerts", board: alerts, enabled: true, optional: true, standalone: true}
+  # 私人预览
+  preview: {use: "default:preview", board: preview, enabled: true, optional: true, standalone: true}
+  # 图形菜单
+  menu: {use: "default:menu", board: menu, enabled: true, optional: true, standalone: true}
+  # 事件特效
+  effects: {use: "default:effects", board: effects, enabled: true, optional: true, standalone: true}
+  # 水晶支线
+  crystal: {use: "default:crystal", board: crystal, enabled: true, optional: true, standalone: true}

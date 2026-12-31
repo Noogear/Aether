@@ -39,6 +39,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -55,24 +56,23 @@ final class OneBlockConfigAndProgressTest {
 
     @Test
     void shippedPhaseDirectoryPackSeedsLoadsReloadsAndRollsBackAtomically(@TempDir Path dir) throws Exception {
-        Path phasesDir = dir.resolve("phases");
-        OneBlockPhasePack pack = OneBlockPhasePack.open(
-                phasesDir,
-                res -> OneBlockConfigAndProgressTest.class.getResourceAsStream("/" + res),
-                null,
-                null
-        );
-        for (String file : OneBlockPhasePack.DEFAULT_FILES) {
+        Path phasesDir = dir.resolve("packs/default/phases");
+        var pack = new OneBlockPackLoader(dir, n -> getClass().getResourceAsStream("/" + n), null,
+                () -> "default:full_challenge", () -> {});
+        assertTrue(Files.isRegularFile(dir.resolve("packs/default/pack.yml")));
+        assertTrue(Files.isRegularFile(dir.resolve("packs/default/spread.yml")));
+        assertEquals(7, pack.get().spread.ruleCount());
+        for (String file : OneBlockPackLoader.defaults("phases", n -> getClass().getResourceAsStream("/" + n))) {
             assertTrue(Files.isRegularFile(phasesDir.resolve(file)), "Expected default phase file: " + file);
         }
 
-        PhaseCatalog cfg = pack.get();
+        PhaseCatalog cfg = pack.get().phases;
         assertEquals(16, cfg.phases().size());
-        assertEquals("plains", cfg.phases().getFirst().id());
+        assertEquals("default:plains", cfg.phases().getFirst().id());
         assertEquals(0L, cfg.phases().getFirst().unlockAt());
-        assertEquals("end_city", cfg.phases().getLast().id());
+        assertEquals("default:end_city", cfg.phases().getLast().id());
         assertEquals(4900L, cfg.phases().getLast().unlockAt());
-        assertEquals("end_city", cfg.phaseForMined(5_000L).id());
+        assertEquals("default:end_city", cfg.phaseForMined(5_000L).id());
         assertNull(cfg.nextPhase(cfg.phases().getLast()));
 
         long prevUnlock = -1L;
@@ -118,23 +118,25 @@ final class OneBlockConfigAndProgressTest {
         assertTrue(stage50 instanceof ContainerStageEntry);
         assertEquals(LayoutMode.RANDOM, ((ContainerStageEntry) stage50).container().layout());
 
-        // Adding deeply nested .yml / .yaml phases without explicit id derives relative path ids cleanly.
+        // Adding deeply nested .yml / .yaml phases with stable identifiers independent of paths.
         Path nestedYml = phasesDir.resolve("custom/events/winter/17_frost_spire.yml");
         Files.createDirectories(nestedYml.getParent());
         Files.writeString(nestedYml, """
+                id: frost
                 title: "<aqua>Frost Spire"
                 unlock-at: 6000
                 entries:
-                  - "SNOW_BLOCK:60"
-                  - "PACKED_ICE:40"
+                  - { kind: block, block: SNOW_BLOCK, weight: 60 }
+                  - { kind: block, block: PACKED_ICE, weight: 40 }
                 """, StandardCharsets.UTF_8);
         Path nestedYaml = phasesDir.resolve("custom/astral/18_void_edge.yaml");
         Files.createDirectories(nestedYaml.getParent());
         Files.writeString(nestedYaml, """
+                id: void_edge
                 title: "<light_purple>Void Edge"
                 unlock-at: 7500
                 entries:
-                  - "END_STONE:100"
+                  - { kind: block, block: END_STONE, weight: 100 }
                 """, StandardCharsets.UTF_8);
         // Hidden directories at any depth must be skipped.
         Path hiddenFile = phasesDir.resolve("custom/.drafts/ignored.yml");
@@ -144,42 +146,43 @@ final class OneBlockConfigAndProgressTest {
                 title: "<red>Ignored"
                 unlock-at: 8000
                 entries:
-                  - "STONE:100"
+                  - { kind: block, block: STONE, weight: 100 }
                 """, StandardCharsets.UTF_8);
 
         var preparedAdd = pack.prepareReload();
         preparedAdd.commit();
         preparedAdd.afterCommit();
-        assertEquals(18, pack.get().phases().size());
-        assertEquals("custom/events/winter/17_frost_spire", pack.get().phaseForMined(6500L).id());
-        assertEquals("custom/astral/18_void_edge", pack.get().phaseForMined(9000L).id());
+        assertEquals(18, pack.get().phases.phases().size());
+        assertEquals("default:frost", pack.get().phases.phaseForMined(6500L).id());
+        assertEquals("default:void_edge", pack.get().phases.phaseForMined(9000L).id());
 
         // Setting enabled: false skips nested files on reload without deleting them.
         Files.writeString(nestedYml, """
                 enabled: false
+                id: frost
                 title: "<aqua>Frost Spire"
                 unlock-at: 6000
                 entries:
-                  - "SNOW_BLOCK:100"
+                  - { kind: block, block: SNOW_BLOCK, weight: 100 }
                 """, StandardCharsets.UTF_8);
         Files.delete(nestedYaml);
         var preparedDisable = pack.prepareReload();
         preparedDisable.commit();
-        assertEquals(16, pack.get().phases().size());
+        preparedDisable.afterCommit();
+        assertEquals(16, pack.get().phases.phases().size());
 
-        // Cross-folder duplicate phase id aborts commit atomically with path diagnostics.
+        // Cross-folder duplicate phase id aborts prepare atomically with path diagnostics.
         Files.writeString(nestedYml, """
                 id: plains
                 title: "<red>Duplicate"
                 unlock-at: 6000
                 entries:
-                  - "SANDSTONE:100"
+                  - { kind: block, block: SANDSTONE, weight: 100 }
                 """, StandardCharsets.UTF_8);
-        var preparedDup = pack.prepareReload();
-        RuntimeException dupEx = assertThrows(RuntimeException.class, preparedDup::commit);
+        RuntimeException dupEx = assertThrows(RuntimeException.class, pack::prepareReload);
         assertTrue(dupEx.getMessage().contains("vanilla/overworld/01_plains"), dupEx.getMessage());
         assertTrue(dupEx.getMessage().contains("custom/events/winter/17_frost_spire"), dupEx.getMessage());
-        assertEquals(16, pack.get().phases().size());
+        assertEquals(16, pack.get().phases.phases().size());
 
         // Pre-existing YAML inside a nested folder suppresses default pack re-seeding under CREATE_ONLY.
         Path customOnlyDir = dir.resolve("custom-only-phases");
@@ -190,17 +193,78 @@ final class OneBlockConfigAndProgressTest {
                 title: "<gold>RPG Start"
                 unlock-at: 0
                 entries:
-                  - "STONE:100"
+                  - { kind: block, block: STONE, weight: 100 }
                 """, StandardCharsets.UTF_8);
-        OneBlockPhasePack customOnlyPack = OneBlockPhasePack.open(
-                customOnlyDir,
-                res -> OneBlockConfigAndProgressTest.class.getResourceAsStream("/" + res),
-                null,
-                null
-        );
-        assertEquals(1, customOnlyPack.get().phases().size());
-        assertEquals("rpg_start", customOnlyPack.get().phases().getFirst().id());
+        var customOnlyPack = OneBlockPhasePack.compileValidated(
+                OneBlockPackLoader.read(customOnlyDir, "phases", null));
+        assertEquals(1, customOnlyPack.phases().size());
+        assertEquals("rpg_start", customOnlyPack.phases().getFirst().id());
         assertFalse(Files.exists(customOnlyDir.resolve("vanilla")), "Nested custom pack must not re-seed defaults");
+
+        // Multi-pack drop-in & disable via packs/<id>/pack.yml
+        Files.deleteIfExists(nestedYml);
+        Path addonDir = dir.resolve("packs/winter_addon");
+        Files.createDirectories(addonDir.resolve("phases"));
+        Files.writeString(addonDir.resolve("pack.yml"), """
+                enabled: true
+                namespace: winter_addon
+                name: "Winter Expansion"
+                version: "1.0.0"
+                priority: 10
+                """, StandardCharsets.UTF_8);
+        Files.writeString(addonDir.resolve("phases/frost.yml"), """
+                id: winter_frost
+                title: "<aqua>Winter Frost"
+                unlock-at: 9000
+                entries:
+                  - { kind: block, block: SNOW_BLOCK, weight: 100 }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(addonDir.resolve("spread.yml"), """
+                rules:
+                  SNOW_BLOCK:
+                    chance: 0.25
+                    radius: 2
+                    vertical-radius: 1
+                    max-blocks: 2
+                    targets: [DIRT]
+                    result: SNOW_BLOCK
+                    particle: { type: snowflake }
+                """, StandardCharsets.UTF_8);
+        var addonReload = pack.prepareReload();
+        addonReload.commit();
+        addonReload.afterCommit();
+        assertEquals(16, pack.get().phases.phases().size());
+        assertEquals(7, pack.get().spread.ruleCount());
+        var mainManifest = dir.resolve("packs/default/pack.yml");
+        String manifest = Files.readString(mainManifest);
+        Files.writeString(mainManifest, manifest.replace("requires: []", "requires: [winter_addon]"));
+        var depend = pack.prepareReload();
+        depend.commit();
+        depend.afterCommit();
+        assertEquals(17, pack.get().phases.phases().size());
+        assertEquals(8, pack.get().spread.ruleCount());
+        assertNotNull(pack.get().spread.ruleFor(Material.SNOW_BLOCK));
+
+        // Disabling pack.yml cleanly removes its phases & spread rules on reload.
+        Files.writeString(addonDir.resolve("pack.yml"), """
+                enabled: false
+                namespace: winter_addon
+                """, StandardCharsets.UTF_8);
+        assertThrows(RuntimeException.class, pack::prepareReload);
+        Files.writeString(mainManifest, manifest);
+        var disableAddon = pack.prepareReload();
+        disableAddon.commit();
+        disableAddon.afterCommit();
+        assertEquals(16, pack.get().phases.phases().size());
+        assertEquals(7, pack.get().spread.ruleCount());
+
+        // Unknown key in pack.yml aborts reload atomically.
+        Files.writeString(addonDir.resolve("pack.yml"), """
+                enabled: true
+                bogus: 1
+                """, StandardCharsets.UTF_8);
+        assertThrows(RuntimeException.class, pack::prepareReload);
+        assertEquals(16, pack.get().phases.phases().size());
 
         String rawConfig;
         try (InputStream in = Objects.requireNonNull(
@@ -211,6 +275,23 @@ final class OneBlockConfigAndProgressTest {
         assertTrue(cfgSection.contains("private-drops"));
         assertTrue(cfgSection.contains("grid"));
         assertFalse(cfgSection.contains("phases"), "phases must live in phases/**/*.yml, not config.yml");
+        ConfigDiagnostics validCfgDiag = new ConfigDiagnostics();
+        OneBlockConfigCodec.validateSettingsKeys(cfgSection.asNode(), validCfgDiag);
+        assertFalse(validCfgDiag.hasErrors(), () -> "Shipped config.yml has unknown keys: " + validCfgDiag.formatReport());
+        ConfigDiagnostics badCfgDiag = new ConfigDiagnostics();
+        assertNull(OneBlockConfigCodec.SETTINGS_CODEC.decode(YamlLoader.parseString("""
+                preset: full_challenge
+                unknown-root-key: true
+                """), badCfgDiag));
+        assertTrue(badCfgDiag.hasErrors(), "config.yml must reject unknown root keys");
+        ConfigDiagnostics badGridDiag = new ConfigDiagnostics();
+        assertNull(OneBlockConfigCodec.SETTINGS_CODEC.decode(YamlLoader.parseString("""
+                preset: full_challenge
+                grid:
+                  spacing: 32
+                  bogus: 1
+                """), badGridDiag));
+        assertTrue(badGridDiag.hasErrors(), "config.yml must reject unknown nested grid keys");
     }
 
     @Test
@@ -219,15 +300,15 @@ final class OneBlockConfigAndProgressTest {
                 title: "<gray>Mixed"
                 unlock-at: 0
                 entries:
-                  - "STONE:30"
-                  - "FURNACE:10"
-                  - "SMOKER:10"
-                  - "DISPENSER:10"
-                  - "RED_SHULKER_BOX:10"
-                  - "CRAFTING_TABLE:10"
-                  - "LOOM:10"
-                  - "SMITHING_TABLE:5"
-                  - "CARTOGRAPHY_TABLE:5"
+                  - { kind: block, block: STONE, weight: 30 }
+                  - { kind: block, block: FURNACE, weight: 10 }
+                  - { kind: block, block: SMOKER, weight: 10 }
+                  - { kind: block, block: DISPENSER, weight: 10 }
+                  - { kind: block, block: RED_SHULKER_BOX, weight: 10 }
+                  - { kind: block, block: CRAFTING_TABLE, weight: 10 }
+                  - { kind: block, block: LOOM, weight: 10 }
+                  - { kind: block, block: SMITHING_TABLE, weight: 5 }
+                  - { kind: block, block: CARTOGRAPHY_TABLE, weight: 5 }
                 """);
         assertNull(((BlockStageEntry) phase.entryAt(0)).menuKind());
         assertNull(((BlockStageEntry) phase.entryAt(0)).workstationKind());
@@ -247,15 +328,17 @@ final class OneBlockConfigAndProgressTest {
                 title: "<red>Bad"
                 unlock-at: 0
                 entries:
-                  - "STONE:10"
+                  - { kind: block, block: STONE, weight: 10 }
                 milestones:
                   - every: 10
-                    type: CONTAINER
-                    block: FURNACE
-                    rolls: 4
-                    loot:
-                      - weight: 1
-                        item: { material: COAL, amount: 1 }
+                    pool:
+                      - kind: container
+                        block: FURNACE
+                        rolls: 4
+                        loot:
+                          - kind: item
+                            weight: 1
+                            item: { material: COAL, amount: 1 }
                 """), badDiag));
         assertTrue(badDiag.hasErrors());
     }
@@ -267,7 +350,7 @@ final class OneBlockConfigAndProgressTest {
                 title: "<red>Bedrock"
                 unlock-at: 0
                 entries:
-                  - "BEDROCK:10"
+                  - { kind: block, block: BEDROCK, weight: 10 }
                 """), diagBedrock));
         assertTrue(diagBedrock.hasErrors());
 
@@ -276,7 +359,7 @@ final class OneBlockConfigAndProgressTest {
                 title: "<red>Barrier"
                 unlock-at: 0
                 entries:
-                  - "BARRIER:10"
+                  - { kind: block, block: BARRIER, weight: 10 }
                 """), diagBarrier));
         assertTrue(diagBarrier.hasErrors());
 
@@ -287,8 +370,8 @@ final class OneBlockConfigAndProgressTest {
                 title: "<red>Broken"
                 unlock-at: 0
                 entries:
-                  - "CHEST:10"
-                """), Map.of(), diag1, rejectNonCube));
+                  - { kind: block, block: CHEST, weight: 10 }
+                """), diag1, rejectNonCube));
         assertTrue(diag1.hasErrors());
 
         ConfigDiagnostics diag2 = new ConfigDiagnostics();
@@ -296,23 +379,25 @@ final class OneBlockConfigAndProgressTest {
                 title: "<red>Broken"
                 unlock-at: 0
                 entries:
-                  - "STONE:10"
+                  - { kind: block, block: STONE, weight: 10 }
                 milestones:
                   - every: 10
-                    type: CONTAINER
-                    block: ENDER_CHEST
-                    rolls: 1
-                    loot:
-                      - weight: 1
-                        item: { material: APPLE, amount: 1 }
-                """), Map.of(), diag2, rejectNonCube));
+                    pool:
+                      - kind: container
+                        block: ENDER_CHEST
+                        rolls: 1
+                        loot:
+                          - kind: item
+                            weight: 1
+                            item: { material: APPLE, amount: 1 }
+                """), diag2, rejectNonCube));
         assertTrue(diag2.hasErrors());
 
         PhaseConfig late = decodeSinglePhase("late", """
                 title: "<gray>Late"
                 unlock-at: 50
                 entries:
-                  - "STONE:10"
+                  - { kind: block, block: STONE, weight: 10 }
                 """);
         ConfigDiagnostics diag3 = new ConfigDiagnostics();
         assertNull(OneBlockPhasePack.compilePhaseCatalog(Map.of("late", late), "phases/", diag3));
@@ -325,9 +410,10 @@ final class OneBlockConfigAndProgressTest {
                 title: "<aqua>Custom Ores"
                 unlock-at: 0
                 entries:
-                  - "STONE:50"
-                  - "ce:default:ruby_ore:30"
-                  - id: "craftengine:default:magic_log"
+                  - { kind: block, block: STONE, weight: 50 }
+                  - { kind: block, block: "ce:default:ruby_ore", weight: 30 }
+                  - kind: block
+                    block: "craftengine:default:magic_log"
                     weight: 20
                     properties:
                       axis: "y"
@@ -405,18 +491,20 @@ final class OneBlockConfigAndProgressTest {
                 title: "<green>Plains"
                 unlock-at: 0
                 entries:
-                  - "GRASS_BLOCK:40"
-                  - "DIRT:30"
-                  - "OAK_LOG:20"
-                  - "CLAY:10"
+                  - { kind: block, block: GRASS_BLOCK, weight: 40 }
+                  - { kind: block, block: DIRT, weight: 30 }
+                  - { kind: block, block: OAK_LOG, weight: 20 }
+                  - { kind: block, block: CLAY, weight: 10 }
                 milestones:
                   - every: 10
-                    type: CONTAINER
-                    block: BARREL
-                    rolls: 2
-                    loot:
-                      - weight: 1
-                        item: { material: BREAD, amount: 2 }
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        rolls: 2
+                        loot:
+                          - kind: item
+                            weight: 1
+                            item: { material: BREAD, amount: 2 }
                 """);
 
         UUID island1 = UUID.fromString("11111111-1111-1111-1111-111111111111");
@@ -457,5 +545,34 @@ final class OneBlockConfigAndProgressTest {
         );
         assertFalse(diag.hasErrors(), () -> diag.formatReport());
         return phase;
+    }
+
+    @Test
+    void milestoneChildrenAreFilteredBeforeReplacementAndOverlaySelection() {
+        var phase = decodeSinglePhase("conditional", """
+                title: Conditional
+                unlock-at: 0
+                entries: [{kind: block, block: STONE, weight: 1}]
+                milestones:
+                  - every: 2
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        when: "math({stage} > 50)"
+                        rolls: 1
+                        loot: [{kind: item, weight: 1, item: {material: BREAD, amount: 1}}]
+                  - every: 2
+                    pool:
+                      - kind: mob
+                        when: "math({stage} > 50)"
+                        mob-pool: [{entity: COW, weight: 1}]
+                """);
+        var id = UUID.randomUUID();
+        assertTrue(phase.hasConditions());
+        var base = OneBlockProgress.selectPrimaryEntry(id, id, 2, phase, condition -> condition == null);
+        assertInstanceOf(BlockStageEntry.class, base);
+        assertNull(OneBlockProgress.selectOverlayEntry(id, id, 2, phase, base, condition -> condition == null));
+        assertInstanceOf(ContainerStageEntry.class, OneBlockProgress.selectPrimaryEntry(id, id, 2, phase, ignored -> true));
+        assertInstanceOf(MobStageEntry.class, OneBlockProgress.selectOverlayEntry(id, id, 2, phase, base, ignored -> true));
     }
 }

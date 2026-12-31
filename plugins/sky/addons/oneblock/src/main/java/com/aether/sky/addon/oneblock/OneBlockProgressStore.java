@@ -2,18 +2,19 @@ package com.aether.sky.addon.oneblock;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.core.db.DatabasePool;
-import com.aether.core.db.SchemaMigration;
-import com.aether.core.db.SqlDialect;
-import com.aether.core.db.SqlParams;
 import com.aether.core.db.SqlSession;
 import com.aether.core.db.WriteBehindBatcher;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.core.kernel.ResourceScope;
+import com.aether.engine.runtime.KeyedCoalescer;
 import com.aether.engine.session.AetherSession;
 import com.aether.engine.session.SessionKey;
 import com.aether.engine.session.SessionListener;
 import com.aether.engine.session.SessionRegistry;
-import com.aether.sky.addon.oneblock.OneBlockProgress.ProgressRecord;
+import com.aether.sky.addon.oneblock.OneBlockDecisions.Action;
+import com.aether.sky.addon.oneblock.OneBlockDecisions.Choice;
+import com.aether.sky.addon.oneblock.OneBlockGame.Role;
+import com.aether.sky.addon.oneblock.OneBlockGame.Stat;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -27,247 +28,332 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
-/**
- * Per-(islandId, playerId) progress store backed by {@link SessionKey} in-memory caches, keyed
- * dirty-flag coalescing, lazy container serialization, and single-statement dialect batch UPSERTs.
- */
+/** Session-local aggregate. One ordered writer drains ordinary changes before any durable decision. */
 @ThreadSafe
 final class OneBlockProgressStore implements AutoCloseable {
-
     private static final Logger LOG = LoggerFactory.getLogger(OneBlockProgressStore.class);
-    private static final int BATCH_MAX = 64;
-    private static final int BATCH_TRIGGER = 16;
+    private final DatabasePool pool;
+    private final SessionRegistry sessions;
+    private final Supplier<OneBlockPack> rules;
+    private final SessionKey<SessionCache> sessionKey;
+    private final WriteBehindBatcher<OneBlockRun> batcher;
+    private final KeyedCoalescer.Ordered<UUID> order = new KeyedCoalescer.Ordered<>();
+    private final ResourceScope.Registration listener;
+    private final AtomicLong totalSqlBatches = new AtomicLong();
+    private final AtomicLong totalSqlRows = new AtomicLong();
+    final OneBlockLedger ledger;
+    private final OneBlockContract contracts = new OneBlockContract();
 
-    static final class SessionCache {
-        private final UUID playerId;
-        private final Map<UUID, OneBlockLiveProgress> byIsland = new ConcurrentHashMap<>();
+    private record Stored(byte[] state, byte[] anchors, @Nullable OneBlockPack pinned) {}
 
-        SessionCache(UUID playerId) {
-            this.playerId = playerId;
-        }
+    private final class Journey {
+        private final OneBlockGame.Account account = new OneBlockGame.Account();
+        private final Map<UUID, OneBlockRun> byIsland = new ConcurrentHashMap<>();
+        private final Map<UUID, Stored> pending = new ConcurrentHashMap<>();
 
-        OneBlockLiveProgress getOrCreate(UUID islandId) {
-            return byIsland.computeIfAbsent(islandId, id -> new OneBlockLiveProgress(id, playerId));
-        }
-
-        @Nullable OneBlockLiveProgress find(UUID islandId) {
-            return byIsland.get(islandId);
-        }
-
-        void forgetIsland(UUID islandId) {
-            OneBlockLiveProgress removed = byIsland.remove(islandId);
-            if (removed != null) removed.freezeContainer();
-        }
-
-        void syncAndFreezeAll(@Nullable OneBlockProgressStore store) {
-            for (OneBlockLiveProgress live : byIsland.values()) {
-                live.syncContainerBlobIfDirty();
-                live.freezeContainer();
-                if (store != null && live.mutatedLocally()) {
-                    store.markDirty(live);
+        OneBlockRun create(UUID id, UUID player, OneBlockPack plan) {
+            OneBlockRun current = byIsland.get(id);
+            if (current != null) return current;
+            return byIsland.computeIfAbsent(id, key -> {
+                var row = pending.get(key);
+                var pinned = row == null || row.pinned == null ? plan : row.pinned;
+                if (!plan.storage.equals(pinned.storage)) throw new IllegalStateException("OneBlock contract board mismatch");
+                var run = new OneBlockRun(new OneBlockGame(key, player, pinned, account));
+                if (row != null) {
+                    run.load(row.state, row.anchors);
+                    pending.remove(key);
                 }
+                return run;
+            });
+        }
+
+        void forget(UUID island) {
+            pending.remove(island);
+            OneBlockRun run = byIsland.remove(island);
+            if (run != null) {
+                run.retired = true;
+                run.leave();
             }
+        }
+
+        void close() {
+            for (OneBlockRun run : byIsland.values()) run.leave();
             byIsland.clear();
+            pending.clear();
         }
     }
 
-    private final DatabasePool pool;
-    private final String table;
-    private final String upsertSql;
-    private final SessionRegistry sessions;
-    private final SessionKey<SessionCache> sessionKey;
-    private final WriteBehindBatcher<OneBlockLiveProgress> batcher;
-    private final Map<UUID, AtomicLong> islandResetEpochs = new ConcurrentHashMap<>();
-    private final ResourceScope.Registration sessionListenerReg;
-    private final AtomicLong totalSqlBatches = new AtomicLong();
-    private final AtomicLong totalSqlRows = new AtomicLong();
+    private final class SessionCache {
+        private final UUID player;
+        private final Map<String, Journey> boards = new ConcurrentHashMap<>();
+        private volatile String selected = "";
+        private volatile boolean ready;
+        private @Nullable CompletableFuture<Void> loading;
 
-    OneBlockProgressStore(
-            DatabasePool pool, String table, String islandsTable,
-            BackgroundIoExecutor dbIo, SessionRegistry sessions
-    ) {
-        this.pool = Objects.requireNonNull(pool, "pool");
-        this.table = Objects.requireNonNull(table, "table");
-        this.upsertSql = buildUpsertSql(pool.dialect(), table);
-        this.sessions = Objects.requireNonNull(sessions, "sessions");
-        migrate(pool, table, islandsTable);
-        this.sessionKey = sessions.keys().register(
-                "oneblock:player_progress",
-                session -> new SessionCache(session.playerId()),
-                cache -> cache.syncAndFreezeAll(null),
-                false
-        );
-        this.batcher = new WriteBehindBatcher<>(
-                dbIo, BATCH_MAX, BATCH_TRIGGER,
-                this::flushBatch,
-                err -> LOG.error("Failed to persist OneBlock progress batch", err)
-        );
-        this.sessionListenerReg = sessions.addListener(new SessionListener() {
-            @Override
-            public void onJoin(AetherSession session, Player player) {
-                preloadSessionAsync(session);
+        SessionCache(UUID player) { this.player = player; }
+
+        Journey journey(String space) {
+            return boards.computeIfAbsent(space, ignored -> new Journey());
+        }
+
+        OneBlockPack active() {
+            var root = rules.get();
+            return root.boards.getOrDefault(selected, root);
+        }
+
+        void close() {
+            ready = false;
+            for (var journey : boards.values()) journey.close();
+            boards.clear();
+        }
+    }
+
+    OneBlockProgressStore(DatabasePool pool, UnaryOperator<String> names, Supplier<OneBlockPack> rules,
+                          BackgroundIoExecutor dbIo, SessionRegistry sessions, Consumer<AetherSession> loaded) {
+        this.pool = pool;
+        this.rules = rules;
+        this.sessions = sessions;
+        ledger = new OneBlockLedger(pool, names);
+        sessionKey = sessions.keys().register("oneblock:journey", s -> new SessionCache(s.playerId()), SessionCache::close, false);
+        batcher = new WriteBehindBatcher<>(dbIo, 64, 16, this::flushBatch,
+                err -> LOG.error("Failed to persist OneBlock progress", err));
+        listener = sessions.addListener(new SessionListener() {
+            @Override public void onJoin(AetherSession session, Player player) {
+                preloadSessionAsync(session).thenRun(() -> loaded.accept(session));
             }
-
-            @Override
-            public void onQuit(AetherSession session) {
+            @Override public void onQuit(AetherSession session) {
                 SessionCache cache = session.get(sessionKey);
-                if (cache != null) {
-                    cache.syncAndFreezeAll(OneBlockProgressStore.this);
-                    batcher.flushIfPending();
-                }
+                if (cache != null) cache.close();
+                batcher.flushIfPending();
             }
         });
         for (AetherSession online : sessions.onlineSnapshot()) {
-            preloadSessionAsync(online);
+            preloadSessionAsync(online).thenRun(() -> loaded.accept(online));
         }
     }
 
-    private static String buildUpsertSql(SqlDialect dialect, String table) {
-        if (dialect == SqlDialect.MARIADB) {
-            return "INSERT INTO " + table
-                    + "(island_id,player_id,mined_count,stage,container_stage,container_blob) VALUES(?,?,?,?,?,?)"
-                    + " ON DUPLICATE KEY UPDATE mined_count=VALUES(mined_count),stage=VALUES(stage),"
-                    + "container_stage=VALUES(container_stage),container_blob=VALUES(container_blob)";
+    private CompletableFuture<Integer> barrier() {
+        return batcher.pendingEstimate() == 0 ? CompletableFuture.completedFuture(0) : batcher.flushAsync();
+    }
+
+    CompletableFuture<Void> preloadSessionAsync(AetherSession session) {
+        SessionCache cache = session.getOrCreate(sessionKey);
+        synchronized (cache) {
+            if (cache.loading != null) return cache.loading;
+            cache.loading = order.submit(session.playerId(), () -> barrier().thenCompose(count ->
+                    pool.<Void>readAsync(sql -> {
+                        load(sql, cache);
+                        cache.ready = sessions.find(session.playerId()) == session && session.get(sessionKey) == cache;
+                        return null;
+                    }))).whenComplete((ignored, error) -> {
+                        if (error != null) LOG.error("Failed to load OneBlock profile for {}", session.playerId(), error);
+                    });
+            return cache.loading;
         }
-        return "INSERT INTO " + table
-                + "(island_id,player_id,mined_count,stage,container_stage,container_blob) VALUES(?,?,?,?,?,?)"
-                + " ON CONFLICT(island_id,player_id) DO UPDATE SET mined_count=excluded.mined_count,"
-                + "stage=excluded.stage,container_stage=excluded.container_stage,"
-                + "container_blob=excluded.container_blob";
     }
 
-    private static void migrate(DatabasePool pool, String table, String islandsTable) {
-        pool.migrate("sky_oneblock", List.of(new SchemaMigration(1, "Per-player OneBlock progress", List.of(
-                "CREATE TABLE " + table + "("
-                        + "island_id VARCHAR(36) NOT NULL,"
-                        + "player_id VARCHAR(36) NOT NULL,"
-                        + "mined_count BIGINT NOT NULL DEFAULT 0,"
-                        + "stage INT NOT NULL DEFAULT 0,"
-                        + "container_stage INT NOT NULL DEFAULT -1,"
-                        + "container_blob BLOB,"
-                        + "PRIMARY KEY(island_id, player_id),"
-                        + "FOREIGN KEY(island_id) REFERENCES " + islandsTable + "(id) ON DELETE CASCADE)",
-                "CREATE INDEX idx_sky_oneblock_player ON " + table + "(player_id)"))));
+    private void load(SqlSession sql, SessionCache cache) {
+        String id = cache.player.toString();
+        var root = rules.get();
+        var plans = new java.util.HashMap<String, OneBlockPack>();
+        for (var plan : root.boards.values()) plans.put(plan.storage, plan);
+        sql.forEachRow("SELECT board_id,profile FROM " + ledger.players + " WHERE player_id=?",
+                q -> q.setString(1, id), row -> OneBlockGame.restore(cache.journey(row.getString(1)).account,
+                        Objects.requireNonNull(row.getBytes(2))));
+        sql.forEachRow("SELECT board_id,island_id,run_data,anchors,contract FROM " + ledger.runs + " WHERE player_id=?",
+                q -> q.setString(1, id), row -> {
+                    String space = row.getString(1);
+                    var journey = cache.boards.get(space);
+                    if (journey == null) throw new IllegalStateException("Run without OneBlock account");
+                    var island = UUID.fromString(row.getString(2));
+                    var plan = plans.get(space);
+                    byte[] contract = row.getBytes(5);
+                    var pinned = contract == null ? null : contracts.resolve(contract, plan == null ? root : plan);
+                    journey.pending.put(island, new Stored(Objects.requireNonNull(row.getBytes(3)),
+                            Objects.requireNonNull(row.getBytes(4)), pinned));
+                    if (plan != null) journey.create(island, cache.player, plan);
+                });
     }
 
-    OneBlockLiveProgress getOrCreateLive(UUID islandId, UUID playerId) {
+    private @Nullable SessionCache cache(UUID playerId) {
         AetherSession session = sessions.find(playerId);
-        if (session == null) return new OneBlockLiveProgress(islandId, playerId);
-        return session.getOrCreate(sessionKey).getOrCreate(islandId);
+        SessionCache cache = session == null ? null : session.get(sessionKey);
+        return cache != null && cache.ready ? cache : null;
     }
 
-    @Nullable OneBlockLiveProgress findLive(UUID islandId, UUID playerId) {
-        AetherSession session = sessions.find(playerId);
-        if (session == null) return null;
-        SessionCache cache = session.get(sessionKey);
-        return cache == null ? null : cache.find(islandId);
+    OneBlockPack rules(UUID player) {
+        var cache = cache(player);
+        return cache == null ? rules.get() : cache.active();
     }
 
-    /** Coalesces repeated mutations for the same {@code (islandId, playerId)} into one queued flush. */
+    boolean select(UUID player, String board) {
+        var session = cache(player);
+        var root = rules.get();
+        if (session == null || !root.boards.containsKey(board)) return false;
+        var active = session.journey(session.active().storage);
+        synchronized (active.account) {
+            if (active.account.busy) return false;
+            for (var run : active.byIsland.values()) {
+                if (run.game.expedition != null || run.hasCargo()) return false;
+            }
+            for (var run : active.byIsland.values()) {
+                run.leave();
+                run.assisting = false;
+                if (run.game.stopFuel()) markDirty(run.anchor(Role.OVERWORLD));
+            }
+            session.selected = board;
+            return true;
+        }
+    }
+
+    @Nullable OneBlockRun find(UUID island, UUID player) {
+        var cache = cache(player);
+        if (cache == null) return null;
+        var journey = cache.boards.get(cache.active().storage);
+        return journey == null ? null : journey.byIsland.get(island);
+    }
+
+    @Nullable OneBlockRun acquire(UUID island, UUID player) {
+        var cache = cache(player);
+        if (cache == null) return null;
+        var plan = cache.active();
+        var journey = cache.journey(plan.storage);
+        if (journey.account.busy) return null;
+        OneBlockRun run = journey.create(island, player, plan);
+        if (!run.game.account.state.bound(run.game.rules.symbols.player)) {
+            synchronized (run.game.account) { run.game.account.state.bind(run.game.rules.symbols.player); }
+        }
+        if (run.game.get(Stat.CYCLE) != run.game.rank()) {
+            journey.forget(island);
+            run = journey.create(island, player, plan);
+        }
+        boolean open = ledger.gate(island, plan).open();
+        if (run.game.gateOpen != open) {
+            run.game.gate(open);
+            run.refreshAnchors();
+        }
+        if (run.align(plan)) markDirty(run.anchor(Role.OVERWORLD));
+        return run;
+    }
+
+    OneBlockPack rules() { return rules.get(); }
+
     void markDirty(OneBlockLiveProgress live) {
-        live.stampMutationEpoch(currentEpoch(live.islandId()));
-        if (live.claimDirtyEnqueue()) {
-            batcher.enqueue(live);
+        OneBlockRun run = live.run;
+        if (run.retired) return;
+        if (run.queued.compareAndSet(false, true)) {
+            try {
+                batcher.enqueue(run);
+            } catch (RuntimeException failure) {
+                run.queued.set(false);
+                throw failure;
+            }
+        }
+        if (run.urgent) {
+            run.urgent = false;
+            batcher.flushIfPending();
         }
     }
 
-    void flushPendingNonBlocking() {
-        batcher.flushIfPending();
-    }
-
+    void flushPendingNonBlocking() { batcher.flushIfPending(); }
     long totalSqlBatches() { return totalSqlBatches.get(); }
     long totalSqlRows() { return totalSqlRows.get(); }
 
     void resetIslandInTransaction(SqlSession sql, UUID islandId) {
-        bumpEpoch(islandId);
-        sql.update("DELETE FROM " + table + " WHERE island_id=?", q -> q.setString(1, islandId.toString()));
+        ledger.reset(sql, islandId);
     }
 
     void evictIslandFromSessions(UUID islandId) {
+        ledger.forget(islandId);
         for (AetherSession session : sessions.onlineSnapshot()) {
             SessionCache cache = session.get(sessionKey);
-            if (cache != null) cache.forgetIsland(islandId);
+            if (cache != null) for (var journey : cache.boards.values()) journey.forget(islandId);
         }
     }
 
-    CompletableFuture<Void> setProgressAdmin(UUID islandId, UUID playerId, long minedCount) {
-        long clamped = Math.max(0L, minedCount);
-        int nextStage = (int) Math.min(Integer.MAX_VALUE, clamped);
-        AetherSession session = sessions.find(playerId);
-        ProgressRecord updated;
-        if (session != null) {
-            OneBlockLiveProgress live = session.getOrCreate(sessionKey).getOrCreate(islandId);
-            live.freezeContainer();
-            updated = live.setProgress(clamped, nextStage);
-        } else {
-            updated = new ProgressRecord(islandId, playerId, clamped, nextStage, -1, null);
+    CompletableFuture<Void> setProgressAdmin(UUID island, UUID player, long mined) {
+        if (mined < 0 || mined > Integer.MAX_VALUE - 1 || rules(player).tracks.enabled) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Raw progress edits require the vanilla preset"));
         }
-        return pool.writeVoidAsync(sql -> sql.batch(upsertSql, List.of(updated), OneBlockProgressStore::bindUpsert));
+        return order.submit(player, () -> barrier().thenCompose(count -> pool.writeVoidAsync(sql -> {
+            SessionCache cache = cache(player);
+            if (cache == null) {
+                cache = new SessionCache(player);
+                load(sql, cache);
+            }
+            var plan = cache.active();
+            if (plan.tracks.enabled) throw new IllegalStateException("Cannot override a cycle");
+            OneBlockRun run = cache.journey(plan.storage).create(island, player, plan);
+            OneBlockRun.Snapshot snap;
+            synchronized (run.game.account) {
+                if (run.hasCargo()) throw new IllegalStateException("Cannot replace a non-empty container");
+                run.freeze();
+                run.anchor(Role.OVERWORLD).setProgress(mined, (int) mined);
+                snap = run.snapshot(run.game);
+            }
+            ledger.save(sql, List.of(snap));
+        })));
     }
 
-    CompletableFuture<Void> preloadSessionAsync(AetherSession session) {
-        UUID playerId = session.playerId();
-        return pool.readAsync(sql -> {
-            SessionCache cache = session.getOrCreate(sessionKey);
-            sql.forEachRow(
-                    "SELECT island_id,mined_count,stage,container_stage,container_blob FROM " + table
-                            + " WHERE player_id=?",
-                    q -> q.setString(1, playerId.toString()),
-                    row -> {
-                        UUID islandId = UUID.fromString(row.getString(1));
-                        ProgressRecord loaded = new ProgressRecord(
-                                islandId, playerId, row.getLong(2), row.getInt(3), row.getInt(4), row.getBytes(5)
-                        );
-                        cache.getOrCreate(islandId).applyLoadedIfUntouched(loaded);
-                    }
-            );
-            return (Void) null;
-        }).exceptionally(error -> {
-            LOG.warn("Failed to preload OneBlock progress for {}", playerId, error);
-            return null;
+    CompletableFuture<List<OneBlockLedger.Listing>> listings(long after, UUID viewer) {
+        var current = rules(viewer);
+        return listings(after, viewer, current.on(OneBlockServices.Kind.MARKET));
+    }
+
+    CompletableFuture<List<OneBlockLedger.Listing>> listings(long after, UUID viewer, boolean open) {
+        var current = rules(viewer);
+        UUID seller = open ? null : viewer;
+        return pool.readAsync(sql -> ledger.listings(sql, after, current, seller));
+    }
+
+    CompletableFuture<Boolean> decide(OneBlockRun run, Choice choice) {
+        OneBlockGame game = run.game;
+        if (run.retired || game.account.busy || !run.accepts(rules(run.game.player), choice.action()) || find(game.island, game.player) != run) {
+            return CompletableFuture.completedFuture(false);
+        }
+        if (choice.action() == Action.REBIRTH && run.hasCargo()) return CompletableFuture.completedFuture(false);
+        synchronized (game.account) {
+            if (game.account.busy) return CompletableFuture.completedFuture(false);
+            game.account.busy = true;
+        }
+        return order.submit(game.player, () -> barrier().thenCompose(count -> settle(run, choice)))
+                .whenComplete((ok, error) -> game.account.busy = false);
+    }
+
+    private CompletableFuture<Boolean> settle(OneBlockRun run, Choice choice) {
+        if (run.retired || !run.accepts(rules(run.game.player), choice.action())) return CompletableFuture.completedFuture(false);
+        OneBlockGame draft = run.game.copy();
+        return pool.writeAsync(sql -> ledger.apply(sql, run, draft, choice)).thenApply(receipt -> {
+            if (receipt.accepted()) {
+                run.publish(draft);
+                if (receipt.gate() != null && !run.retired) ledger.publish(draft.island, draft.rules, receipt.gate());
+            }
+            return receipt.accepted();
         });
     }
 
-    private void flushBatch(List<OneBlockLiveProgress> batch) {
-        List<ProgressRecord> records = new ArrayList<>(batch.size());
-        for (int i = 0, n = batch.size(); i < n; i++) {
-            OneBlockLiveProgress live = batch.get(i);
-            live.releaseDirtyEnqueue();
-            if (live.mutationEpoch() < currentEpoch(live.islandId())) continue;
-            live.syncContainerBlobIfDirty();
-            records.add(live.snapshotDirect());
+    private void flushBatch(List<OneBlockRun> batch) {
+        List<OneBlockRun.Snapshot> rows = new ArrayList<>(batch.size());
+        for (OneBlockRun run : batch) {
+            run.queued.set(false);
+            rows.add(run.snapshot(run.game));
         }
-        if (records.isEmpty()) return;
-        pool.writeTransactionVoid(sql -> sql.batch(upsertSql, records, OneBlockProgressStore::bindUpsert));
+        if (rows.isEmpty()) return;
+        pool.writeTransactionVoid(sql -> ledger.save(sql, rows));
         totalSqlBatches.incrementAndGet();
-        totalSqlRows.addAndGet(records.size());
-    }
-
-    private static void bindUpsert(SqlParams q, ProgressRecord rec) {
-        q.setString(1, rec.islandId().toString())
-                .setString(2, rec.playerId().toString())
-                .setLong(3, rec.minedCount())
-                .setInt(4, rec.stage())
-                .setInt(5, rec.containerStage())
-                .setBytes(6, rec.containerBlob());
-    }
-
-    private long currentEpoch(UUID islandId) {
-        AtomicLong counter = islandResetEpochs.get(islandId);
-        return counter == null ? 0L : counter.get();
-    }
-
-    private void bumpEpoch(UUID islandId) {
-        islandResetEpochs.computeIfAbsent(islandId, ignored -> new AtomicLong()).incrementAndGet();
+        totalSqlRows.addAndGet(rows.size());
     }
 
     @Override
     public void close() {
-        sessionListenerReg.close();
+        listener.close();
         for (AetherSession online : sessions.onlineSnapshot()) {
             SessionCache cache = online.get(sessionKey);
-            if (cache != null) cache.syncAndFreezeAll(this);
+            if (cache != null) cache.close();
         }
         try {
             batcher.close();

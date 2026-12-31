@@ -1,0 +1,85 @@
+# 补给与备用物资。额外滴水石、沙砾及备用桶。首桶物资由阶段文件控制。
+# 可在 presets/<预设>.yml 的 mounts.supplies 设置 enabled、active-when、with。
+# first_drip 表示首次滴水石掉落的主世界进度点。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R0 主世界实挖到 520，观察三份滴水石、沙砾的已选礼包编号。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: supplies
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+params:
+  first_drip:
+    type: int
+    min: 1
+    max: 1300
+    default: 130
+instances:
+  event_lava:
+    use: ob:reserve
+    local: lava
+    with:
+      range:
+        min: 25
+        max: 374
+      material: LAVA_BUCKET
+  event_drip_0:
+    use: ob:once
+    local: drip_0
+    with:
+      world: overworld
+      rank: 0
+      range:
+        min:
+          ref: param.first_drip
+        max:
+          ref: param.first_drip
+      loot:
+        - weight: 1
+          items:
+            - material: POINTED_DRIPSTONE
+              amount: 2
+  event_drip_1:
+    use: ob:once
+    local: drip_1
+    with:
+      world: overworld
+      rank: 0
+      range:
+        min: 220
+        max: 220
+      loot:
+        - weight: 1
+          items:
+            - material: POINTED_DRIPSTONE
+              amount: 4
+  event_drip_2:
+    use: ob:once
+    local: drip_2
+    with:
+      world: overworld
+      rank: 0
+      range:
+        min: 520
+        max: 520
+      loot:
+        - weight: 1
+          items:
+            - material: POINTED_DRIPSTONE
+              amount: 2
+  event_gravel:
+    use: ob:once
+    local: gravel
+    with:
+      world: overworld
+      rank: 0
+      range:
+        min: 220
+        max: 220
+      loot:
+        - weight: 1
+          items:
+            - material: GRAVEL
+              amount: 8

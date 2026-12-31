@@ -1,0 +1,9 @@
+# 本包自行提供资产、轮回、玩法和阶段，不需要 default 包。
+enabled: true
+namespace: harbor
+name: "渔港独立包"
+version: "1.0.0"
+# 声明两个可绑定资源。珍珠由鱼钩和码头共用，缎带只在当前轮有效。
+assets:
+  pearl: {kind: currency, scope: player, name: 珍珠}
+  ribbon: {kind: currency, scope: run, name: 缎带}

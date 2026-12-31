@@ -3,18 +3,18 @@ package com.aether.sky.addon.oneblock;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
-import com.aether.core.config.YamlInheritance;
 import com.aether.core.config.YamlNode;
-import com.aether.core.config.YamlSection;
 import com.aether.core.execution.ActionParser;
 import com.aether.core.execution.ActionProgram;
 import com.aether.core.execution.ConditionExpr;
+import com.aether.engine.item.ItemSpec;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.virtualblock.VirtualBlockTypes;
 import com.aether.engine.virtualblock.VirtualWorkstationKind;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
-import com.aether.sky.addon.oneblock.OneBlockConfig.LootEntry;
-import com.aether.sky.addon.oneblock.OneBlockEncounterCodec.FxPair;
+import com.aether.sky.addon.oneblock.OneBlockFxCodec.Fx;
+import com.aether.sky.addon.oneblock.OneBlockRanges.IntRange;
+import com.aether.sky.addon.oneblock.OneBlockRanges.SoundSpec;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.BlockStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.EntryKind;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.EventStageEntry;
@@ -22,125 +22,144 @@ import com.aether.sky.addon.oneblock.OneBlockStageModel.MilestoneSpec;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.MobStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.ParticleBurstSpec;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
-import net.kyori.adventure.sound.Sound;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.VanillaOverwrite;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Dispatcher YAML compiler for unified {@link StageEntry} records, {@link MilestoneSpec}
- * schedules, and {@code use:} cross-file template overrides via {@link YamlInheritance}.
+ * Dispatcher YAML compiler for explicit {@link StageEntry} records and {@link MilestoneSpec}
+ * schedules (zero template inheritance, strict unknown-key rejection, per-entry enabled/debug).
  */
 final class OneBlockEntryCodec {
 
-    record WeightedToken(String id, double weight, Map<String, String> properties) {}
-
     record CommonHooks(
+            boolean enabled,
+            boolean debug,
+            List<String> tags,
             @Nullable ConditionExpr condition,
             @Nullable ActionProgram onAppear,
-            @Nullable ActionProgram onBreak
+            @Nullable ActionProgram onBreak,
+            @Nullable ActionProgram onOpen
     ) {}
 
-    private static final ActionParser ACTIONS = ActionParser.core();
+    static final ActionParser ACTIONS = ActionParser.core();
+    static final YamlCodec<IntRange> EXP_RANGE = OneBlockRanges.intRange(0, 10_000);
     private static final int[] EMPTY_STAGES = new int[0];
     private static final YamlCodec<Map<String, String>> STRING_MAP = YamlCodec.mapOf(YamlCodec.STRING);
-    private static final YamlCodec<EntryKind> KIND_CODEC = YamlCodec.enumOf(EntryKind.class);
+    private static final YamlCodec<EntryKind> KIND_CODEC = OneBlockFxCodec.lowerEnum(EntryKind.class);
+    private static final YamlCodec<VanillaOverwrite> OVERWRITE_CODEC = OneBlockFxCodec.lowerEnum(VanillaOverwrite.class);
+    private static final Set<String> MILESTONE_KEYS = Set.of(
+            "enabled", "debug", "at", "every", "offset", "range", "priority", "when", "overlay", "pool"
+    );
+    private static final Set<String> RANGE_KEYS = Set.of("min", "max");
+    private static final Set<String> HOOK_KEYS = Set.of("appear", "break");
+    private static final Set<String> CONTAINER_HOOK_KEYS = Set.of("appear", "break", "open");
+    private static final Set<String> BLOCK_KEYS = Set.of(
+            "kind", "enabled", "debug", "weight", "tags", "when", "hooks", "particle", "sound",
+            "block", "properties", "fixed", "overwrite", "bonus-exp"
+    );
 
     private OneBlockEntryCodec() {}
 
     static @Nullable StageEntry decodeEntry(
-            YamlNode node, Map<String, YamlSection> templates, ConfigDiagnostics diag, Predicate<Material> validator
+            YamlNode node, ConfigDiagnostics diag, Predicate<Material> validator
     ) {
-        if (node instanceof YamlNode.Scalar scalar) {
-            WeightedToken tok = parseScalarToken(scalar.asString(), node, diag);
-            return tok == null ? null : buildSimpleBlockEntry(tok, node, diag, validator);
-        }
-        if (!(node instanceof YamlNode.Mapping rawMap)) {
-            diag.error(node.span(), node.path(), "Stage entry must be 'BLOCK:weight' scalar or mapping");
+        if (!(node instanceof YamlNode.Mapping map)) {
+            diag.error(node.span(), node.path(), "Stage entry must be a mapping with 'kind'");
             return null;
         }
-        YamlNode.Mapping map = resolveTemplateUse(rawMap, templates, diag, 0);
-        if (map == null) return null;
         YamlFieldReader r = map.reader(diag);
-        EntryKind kind = r.opt("type", KIND_CODEC, EntryKind.BLOCK);
+        EntryKind kind = r.req("kind", KIND_CODEC);
+        if (kind == null) return null;
         double weight = r.opt("weight", YamlCodec.doubleRange(0.0001D, 1_000_000.0D), 1.0D);
-        CommonHooks hooks = decodeHooks(r);
-        return switch (kind) {
+        CommonHooks hooks = decodeHooks(map, r, diag, kind == EntryKind.CONTAINER);
+        StageEntry decoded = switch (kind) {
             case BLOCK -> decodeBlockEntry(map, r, weight, hooks, diag, validator);
-            case CONTAINER -> OneBlockContainerCodec.decodeContainerEntry(map, r, weight, hooks, diag, validator, ACTIONS);
+            case CONTAINER -> OneBlockContainerCodec.decodeContainerEntry(map, r, weight, hooks, diag, validator);
             case MOB -> OneBlockEncounterCodec.decodeMobEntry(map, r, weight, hooks, diag, validator);
             case EVENT -> OneBlockEncounterCodec.decodeEventEntry(map, r, weight, hooks, diag, validator);
         };
+        return hooks.enabled() ? decoded : null;
     }
 
     static @Nullable MilestoneSpec decodeMilestone(
-            YamlNode node, Map<String, YamlSection> templates, ConfigDiagnostics diag, Predicate<Material> validator
+            YamlNode node, ConfigDiagnostics diag, Predicate<Material> validator
     ) {
         if (!(node instanceof YamlNode.Mapping map)) {
             diag.error(node.span(), node.path(), "Milestone must be a mapping");
             return null;
         }
+        OneBlockFxCodec.rejectUnknownKeys(map, MILESTONE_KEYS, diag);
         YamlFieldReader r = map.reader(diag);
+        boolean enabled = r.opt("enabled", YamlCodec.BOOL, true);
+        boolean debug = r.opt("debug", YamlCodec.BOOL, false);
         int[] exactStages = decodeStageList(map.entries().get("at"), diag);
         int every = r.opt("every", YamlCodec.intRange(0, 1_000_000), 0);
-        if (exactStages.length == 0 && every <= 0) {
-            diag.error(map.span(), map.path(), "Milestone requires 'at' stage list or positive 'every' interval");
-            return null;
-        }
+        checkSchedule(map, r, diag, exactStages, every);
         int offset = r.opt("offset", YamlCodec.intRange(0, 1_000_000), 0);
-        int from = r.opt("from", YamlCodec.intRange(0, Integer.MAX_VALUE), 0);
-        int to = r.opt("to", YamlCodec.intRange(0, Integer.MAX_VALUE), 0);
+        int[] range = decodeRange(map.entries().get("range"), diag);
         int defaultPriority = exactStages.length > 0 && every == 0 ? 100 : 10;
         int priority = r.opt("priority", YamlCodec.INT, defaultPriority);
-        ConditionExpr cond = r.has("when")
-                ? r.optNullable("when", ACTIONS.conditionCodec())
-                : r.optNullable("condition", ACTIONS.conditionCodec());
-        List<StageEntry> pool = decodeMilestonePool(map, templates, diag, validator);
-        if (pool == null || pool.isEmpty()) return null;
-        boolean overlay = r.opt("overlay", YamlCodec.BOOL, isAllCamouflaged(pool));
-        return buildMilestone(exactStages, every, offset, from, to, priority, overlay, pool, cond);
+        ConditionExpr cond = r.optNullable("when", ACTIONS.conditionCodec());
+        List<StageEntry> pool = decodeMilestonePool(map, enabled, diag, validator);
+        boolean overlay = r.opt("overlay", YamlCodec.BOOL, pool != null && isAllCamouflaged(pool));
+        if (!enabled || pool == null || pool.isEmpty()) return null;
+        return buildMilestone(exactStages, every, offset, range[0], range[1], priority, overlay, pool, cond, debug);
     }
 
-    static @Nullable WeightedToken decodeWeightedToken(YamlNode node, ConfigDiagnostics diag) {
-        if (node instanceof YamlNode.Scalar scalar) return parseScalarToken(scalar.asString(), node, diag);
-        if (node instanceof YamlNode.Mapping mapping) {
-            YamlFieldReader r = mapping.reader(diag);
-            String id = r.optNullable("id", YamlCodec.NON_BLANK_STRING);
-            Double weight = r.optNullable("weight", YamlCodec.DOUBLE);
-            double w = weight == null ? 1.0D : weight;
-            if (id == null || !(w > 0.0D && Double.isFinite(w))) {
-                diag.error(node.span(), node.path(), "Weighted entry requires non-blank 'id' and positive 'weight'");
-                return null;
-            }
-            return new WeightedToken(id.strip(), w, Map.of());
+    private static void checkSchedule(YamlNode.Mapping map, YamlFieldReader r, ConfigDiagnostics diag, int[] exactStages, int every) {
+        if (exactStages.length == 0 && every <= 0) {
+            diag.error(map.span(), map.path(), "Milestone requires 'at' stage list or positive 'every' interval");
         }
-        diag.error(node.span(), node.path(), "Expected 'ID:weight' scalar or {id, weight} mapping");
-        return null;
+        if (every == 0 && (r.has("offset") || r.has("range"))) {
+            diag.error(map.span(), map.path(), "仅周期里程碑可指定 offset 或 range");
+        }
+    }
+
+    private static int[] decodeRange(@Nullable YamlNode node, ConfigDiagnostics diag) {
+        if (node == null) return new int[]{0, 0};
+        if (!(node instanceof YamlNode.Mapping map)) {
+            diag.error(node.span(), node.path(), "Milestone 'range' must be a mapping with 'min'/'max'");
+            return new int[]{0, 0};
+        }
+        OneBlockFxCodec.rejectUnknownKeys(map, RANGE_KEYS, diag);
+        YamlFieldReader r = map.reader(diag);
+        int min = r.opt("min", YamlCodec.intRange(0, Integer.MAX_VALUE), 0);
+        int max = r.opt("max", YamlCodec.intRange(0, Integer.MAX_VALUE), 0);
+        if (max > 0 && max < min) {
+            diag.error(map.span(), map.path(), "Milestone range 'max' (" + max + ") must be >= 'min' (" + min + ")");
+        }
+        return new int[]{min, max};
     }
 
     private static @Nullable List<StageEntry> decodeMilestonePool(
-            YamlNode.Mapping map, Map<String, YamlSection> templates, ConfigDiagnostics diag, Predicate<Material> validator
+            YamlNode.Mapping map, boolean milestoneEnabled, ConfigDiagnostics diag, Predicate<Material> validator
     ) {
         YamlNode poolNode = map.entries().get("pool");
-        if (poolNode != null) {
-            if (!(poolNode instanceof YamlNode.Seq seq) || seq.isEmpty()) {
-                diag.error(poolNode.span(), poolNode.path(), "Milestone 'pool' must be a non-empty list");
-                return null;
-            }
-            List<StageEntry> out = new ArrayList<>(seq.size());
-            for (YamlNode item : seq.elements()) {
-                StageEntry entry = decodeEntry(item, templates, diag, validator);
-                if (entry != null) out.add(entry);
-            }
-            return out;
+        if (!(poolNode instanceof YamlNode.Seq seq) || seq.isEmpty()) {
+            diag.error(poolNode != null ? poolNode.span() : map.span(),
+                    poolNode != null ? poolNode.path() : map.path() + ".pool",
+                    "Milestone requires a non-empty 'pool' list");
+            return null;
         }
-        StageEntry single = decodeEntry(map, templates, diag, validator);
-        return single == null ? null : List.of(single);
+        List<StageEntry> out = new ArrayList<>(seq.size());
+        for (YamlNode item : seq.elements()) {
+            StageEntry entry = decodeEntry(item, diag, validator);
+            if (entry != null) out.add(entry);
+        }
+        if (milestoneEnabled && out.isEmpty()) {
+            diag.error(poolNode.span(), poolNode.path(), "Milestone 'pool' requires at least one enabled entry");
+            return null;
+        }
+        return out;
     }
 
     private static int[] decodeStageList(@Nullable YamlNode node, ConfigDiagnostics diag) {
@@ -155,12 +174,12 @@ final class OneBlockEntryCodec {
             Integer parsed = YamlCodec.intRange(1, Integer.MAX_VALUE).decode(item, diag);
             if (parsed != null) out[count++] = parsed;
         }
-        return count == out.length ? out : java.util.Arrays.copyOf(out, count);
+        return count == out.length ? out : Arrays.copyOf(out, count);
     }
 
     private static MilestoneSpec buildMilestone(
             int[] exact, int every, int offset, int from, int to, int priority,
-            boolean overlay, List<StageEntry> pool, @Nullable ConditionExpr cond
+            boolean overlay, List<StageEntry> pool, @Nullable ConditionExpr cond, boolean debug
     ) {
         double[] cum = new double[pool.size()];
         double total = 0.0D;
@@ -168,7 +187,7 @@ final class OneBlockEntryCodec {
             total += pool.get(i).weight();
             cum[i] = total;
         }
-        return new MilestoneSpec(exact, every, offset, from, to, priority, overlay, pool, cum, total, cond);
+        return new MilestoneSpec(exact, every, offset, from, to, priority, overlay, pool, cum, total, cond, debug);
     }
 
     private static boolean isAllCamouflaged(List<StageEntry> pool) {
@@ -180,65 +199,30 @@ final class OneBlockEntryCodec {
         return true;
     }
 
-    private static YamlNode.@Nullable Mapping resolveTemplateUse(
-            YamlNode.Mapping rawMap, Map<String, YamlSection> templates, ConfigDiagnostics diag, int depth
-    ) {
-        YamlNode useNode = rawMap.entries().get("use");
-        if (useNode == null) return rawMap;
-        if (depth > 8) {
-            diag.error(rawMap.span(), rawMap.path(), "Cyclic or overly deep template 'use:' reference");
-            return null;
-        }
-        if (!(useNode instanceof YamlNode.Scalar scalar) || scalar.asString().isBlank()) {
-            diag.error(useNode.span(), useNode.path(), "'use' must be a non-blank template ID");
-            return null;
-        }
-        String tplId = scalar.asString().strip();
-        YamlSection tpl = templates.get(tplId);
-        if (tpl == null) {
-            diag.error(useNode.span(), useNode.path(), "Unknown OneBlock template '" + tplId + "'");
-            return null;
-        }
-        YamlNode.Mapping baseMap = resolveTemplateUse(tpl.asNode(), templates, diag, depth + 1);
-        if (baseMap == null) return null;
-        return YamlInheritance.deepMerge(baseMap.section(), rawMap.section()).asNode();
-    }
-
-    private static @Nullable BlockStageEntry buildSimpleBlockEntry(
-            WeightedToken tok, YamlNode node, ConfigDiagnostics diag, Predicate<Material> validator
-    ) {
-        BlockEntry entry = OneBlockConfig.parseBlockEntry(tok.id, tok.properties, validator);
-        if (entry == null) {
-            diag.error(node.span(), node.path(), "OneBlock pool requires full-cube solid or custom block: " + tok.id);
-            return null;
-        }
-        return makeBlockStageEntry(entry, tok.weight, List.of(), false, 0, null, null, new CommonHooks(null, null, null));
-    }
-
     private static @Nullable BlockStageEntry decodeBlockEntry(
             YamlNode.Mapping map, YamlFieldReader r, double weight, CommonHooks hooks,
             ConfigDiagnostics diag, Predicate<Material> validator
     ) {
-        String id = r.has("block")
-                ? r.req("block", YamlCodec.NON_BLANK_STRING)
-                : r.req("id", YamlCodec.NON_BLANK_STRING);
+        OneBlockFxCodec.rejectUnknownKeys(map, BLOCK_KEYS, diag);
+        String id = r.req("block", YamlCodec.NON_BLANK_STRING);
         Map<String, String> props = r.opt("properties", STRING_MAP, Map.of());
-        List<LootEntry> extraDrops = r.opt("drops", OneBlockContainerCodec.LOOT_LIST, List.of());
-        boolean replaceDrops = r.opt("replace-drops", YamlCodec.BOOL, false);
-        int bonusExp = r.opt("bonus-exp", YamlCodec.intRange(0, 10_000), 0);
-        FxPair fx = OneBlockEncounterCodec.decodeFx(r, map, diag);
+        List<ItemSpec> fixedDrops = OneBlockContainerCodec.decodeSimpleFixedList(map.entries().get("fixed"), diag);
+        VanillaOverwrite overwrite = r.opt("overwrite", OVERWRITE_CODEC, VanillaOverwrite.NONE);
+        IntRange bonusExp = r.opt("bonus-exp", EXP_RANGE, IntRange.ZERO);
+        Fx fx = OneBlockFxCodec.parseFx(map, diag, 24.0D, 12, 0.4F, 0.05F, 0.9F, 1.0F);
         if (id == null) return null;
         BlockEntry block = OneBlockConfig.parseBlockEntry(id, props, validator);
         if (block == null) {
             diag.error(map.span(), map.path(), "OneBlock pool requires full-cube solid or custom block: " + id);
             return null;
         }
-        return makeBlockStageEntry(block, weight, extraDrops, replaceDrops, bonusExp, fx.particle(), fx.sound(), hooks);
+        if (!block.isCustom() && r.has("properties")) diag.error(map.span(), map.path(), "原版方块不支持 properties");
+        return makeBlockStageEntry(block, weight, fixedDrops, overwrite, bonusExp, fx.particle(), fx.sound(), hooks);
     }
 
     private static BlockStageEntry makeBlockStageEntry(
-            BlockEntry block, double weight, List<LootEntry> extraDrops, boolean replaceDrops, int bonusExp,
-            @Nullable ParticleBurstSpec particle, @Nullable Sound sound, CommonHooks hooks
+            BlockEntry block, double weight, List<ItemSpec> fixedDrops, VanillaOverwrite overwrite, IntRange bonusExp,
+            @Nullable ParticleBurstSpec particle, @Nullable SoundSpec sound, CommonHooks hooks
     ) {
         MenuKind kind = null;
         VirtualWorkstationKind station = null;
@@ -249,40 +233,28 @@ final class OneBlockEntryCodec {
             station = VirtualBlockTypes.workstationKind(mat);
             title = (kind != null || station != null) ? VirtualBlockTypes.defaultBlockTitle(mat) : null;
         }
-        return new BlockStageEntry(block, weight, kind, station, title, extraDrops, replaceDrops, bonusExp,
-                particle, sound, hooks.condition(), hooks.onAppear(), hooks.onBreak());
+        return new BlockStageEntry(block, weight, kind, station, title, fixedDrops, overwrite, bonusExp,
+                particle, sound, hooks.tags(), hooks.condition(), hooks.onAppear(), hooks.onBreak(), hooks.debug());
     }
 
-    private static CommonHooks decodeHooks(YamlFieldReader r) {
-        ConditionExpr cond = r.has("when")
-                ? r.optNullable("when", ACTIONS.conditionCodec())
-                : r.optNullable("condition", ACTIONS.conditionCodec());
-        ActionProgram onAppear = r.optNullable("on-appear", ACTIONS.programCodec());
-        ActionProgram onBreak = r.optNullable("on-break", ACTIONS.programCodec());
-        return new CommonHooks(cond, onAppear, onBreak);
-    }
-
-    private static @Nullable WeightedToken parseScalarToken(String raw, YamlNode node, ConfigDiagnostics diag) {
-        String stripped = raw.strip();
-        if (stripped.isEmpty()) {
-            diag.error(node.span(), node.path(), "Weighted entry must not be blank");
-            return null;
+    private static CommonHooks decodeHooks(
+            YamlNode.Mapping map, YamlFieldReader r, ConfigDiagnostics diag, boolean allowOpen
+    ) {
+        boolean enabled = r.opt("enabled", YamlCodec.BOOL, true);
+        boolean debug = r.opt("debug", YamlCodec.BOOL, false);
+        List<String> tags = r.opt("tags", YamlCodec.listOf(YamlCodec.NON_BLANK_STRING), List.of());
+        ConditionExpr cond = r.optNullable("when", ACTIONS.conditionCodec());
+        YamlNode hooksNode = map.entries().get("hooks");
+        if (hooksNode == null) return new CommonHooks(enabled, debug, tags, cond, null, null, null);
+        if (!(hooksNode instanceof YamlNode.Mapping hm)) {
+            diag.error(hooksNode.span(), hooksNode.path(), "'hooks' must be a mapping");
+            return new CommonHooks(enabled, debug, tags, cond, null, null, null);
         }
-        int colon = stripped.lastIndexOf(':');
-        String id = stripped;
-        double weight = 1.0D;
-        if (colon > 0 && colon < stripped.length() - 1) {
-            try {
-                weight = Double.parseDouble(stripped.substring(colon + 1).strip());
-                id = stripped.substring(0, colon).strip();
-            } catch (NumberFormatException ignored) {
-                weight = 1.0D;
-            }
-        }
-        if (id.isEmpty() || !(weight > 0.0D && Double.isFinite(weight))) {
-            diag.error(node.span(), node.path(), "Invalid weighted entry: " + raw);
-            return null;
-        }
-        return new WeightedToken(id, weight, Map.of());
+        OneBlockFxCodec.rejectUnknownKeys(hm, allowOpen ? CONTAINER_HOOK_KEYS : HOOK_KEYS, diag);
+        YamlFieldReader hr = hm.reader(diag);
+        ActionProgram appear = hr.optNullable("appear", ACTIONS.programCodec());
+        ActionProgram onBreak = hr.optNullable("break", ACTIONS.programCodec());
+        ActionProgram onOpen = allowOpen ? hr.optNullable("open", ACTIONS.programCodec()) : null;
+        return new CommonHooks(enabled, debug, tags, cond, appear, onBreak, onOpen);
     }
 }

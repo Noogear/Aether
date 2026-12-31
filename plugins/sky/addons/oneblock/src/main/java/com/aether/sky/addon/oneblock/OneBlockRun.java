@@ -1,0 +1,178 @@
+package com.aether.sky.addon.oneblock;
+
+import com.aether.sky.addon.oneblock.OneBlockGame.Role;
+import com.aether.sky.addon.oneblock.OneBlockGame.Stat;
+import com.aether.sky.addon.oneblock.OneBlockProgress.ProgressRecord;
+
+import java.nio.ByteBuffer;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Three independent container lifetimes share one run and one per-session account. */
+final class OneBlockRun {
+    record Snapshot(
+            OneBlockRun source, String storage, boolean retired, UUID player, UUID island,
+            byte[] profile, byte[] state, byte[] anchors, boolean inFlight
+    ) {}
+
+    final OneBlockGame game;
+    final AtomicBoolean queued = new AtomicBoolean();
+    private final OneBlockLiveProgress[] anchors;
+    volatile boolean retired;
+    volatile boolean assisting;
+    volatile @org.jspecify.annotations.Nullable Runnable removeGuardian;
+
+    void leave() {
+        clearGuardian();
+        freeze();
+    }
+
+    void clearGuardian() {
+        Runnable remove = removeGuardian;
+        if (remove != null) remove.run();
+        removeGuardian = null;
+        guardian = null;
+        helpers = null;
+    }
+    volatile org.bukkit.entity.@org.jspecify.annotations.Nullable Entity guardian;
+    org.bukkit.entity.Entity @org.jspecify.annotations.Nullable [] helpers;
+
+    boolean owns(org.bukkit.entity.Entity mob) {
+        if (guardian == mob) return true;
+        var group = helpers;
+        if (group != null) for (var helper : group) if (helper == mob) return true;
+        return false;
+    }
+
+    private final UUID[] party = new UUID[3];
+
+    boolean admit(UUID player) {
+        if (!game.on(OneBlockServices.Kind.ASSIST)) return false;
+        for (int i = 0; i < game.rules.services.helpers; i++) {
+            if (party[i] == null) party[i] = player;
+            if (player.equals(party[i])) return true;
+        }
+        return false;
+    }
+    volatile boolean urgent;
+
+    OneBlockRun(OneBlockGame game) {
+        this.game = game;
+        anchors = new OneBlockLiveProgress[]{
+                new OneBlockLiveProgress(this, Role.OVERWORLD),
+                new OneBlockLiveProgress(this, Role.NETHER),
+                new OneBlockLiveProgress(this, Role.END)
+        };
+    }
+
+    OneBlockLiveProgress anchor(Role role) { return anchors[role.ordinal()]; }
+
+    // Already paid encounters and materialized containers finish under their original revision.
+    boolean accepts(OneBlockPack next, OneBlockDecisions.Action action) {
+        if (game.rules == next) return true;
+        return switch (action) {
+            case ABANDON, WAVE, PAID, CANCEL, COLLECT -> true;
+            default -> false;
+        };
+    }
+
+    boolean mineable(OneBlockPack next, Role role) {
+        return game.mineable(role) && (game.rules == next || game.inRealm(role) || anchor(role).containerStage() >= 0);
+    }
+
+    boolean align(OneBlockPack next) {
+        if (game.rules == next) return false;
+        synchronized (game.account) {
+            if (game.account.busy || game.rules == next) return false;
+            boolean stopped = game.stopFuel();
+            if (game.expedition != null) return stopped;
+            for (OneBlockLiveProgress live : anchors) {
+                if (live.containerStage() >= 0 && game.mineable(live.role)) return stopped;
+            }
+            game.adopt(next);
+            refreshAnchors();
+        }
+        return true;
+    }
+
+    void refreshAnchors() {
+        for (var live : anchors) live.refreshIndex();
+    }
+
+    void freeze() {
+        for (OneBlockLiveProgress live : anchors) {
+            live.syncContainerBlobIfDirty();
+            live.freezeContainer();
+        }
+    }
+
+    boolean hasCargo() {
+        for (OneBlockLiveProgress live : anchors) {
+            live.syncContainerBlobIfDirty();
+            byte[] content = live.containerBlob();
+            if (content != null && content.length > 0) return true;
+        }
+        return false;
+    }
+
+    void publish(OneBlockGame next) {
+        boolean finished;
+        synchronized (game.account) {
+            boolean rebirth = game.rank() != next.rank();
+            finished = game.get(Stat.BOSS) > 0 && next.get(Stat.BOSS) == 0;
+            if (finished) java.util.Arrays.fill(party, null);
+            game.publish(next);
+            for (OneBlockLiveProgress live : anchors) {
+                if (rebirth) live.setProgress(0, 0);
+                else live.refreshIndex();
+            }
+        }
+        if (finished) clearGuardian();
+    }
+
+    Snapshot snapshot(OneBlockGame next) {
+        for (OneBlockLiveProgress live : anchors) live.syncContainerBlobIfDirty();
+        synchronized (game.account) {
+            boolean reset = next.rank() != game.rank();
+            ProgressRecord[] snapshot = new ProgressRecord[anchors.length];
+            int length = 0;
+            for (int i = 0; i < anchors.length; i++) {
+                snapshot[i] = anchors[i].snapshotDirect();
+                byte[] blob = snapshot[i].containerBlob();
+                length += 20 + (reset || blob == null ? 0 : blob.length);
+            }
+            ByteBuffer data = ByteBuffer.allocate(length);
+            for (ProgressRecord record : snapshot) {
+                byte[] blob = reset ? null : record.containerBlob();
+                data.putLong(reset ? 0 : record.minedCount()).putInt(reset ? 0 : record.stage());
+                data.putInt(reset ? -1 : record.containerStage()).putInt(blob == null ? -1 : blob.length);
+                if (blob != null) data.put(blob);
+            }
+            return new Snapshot(this, next.rules.storage, retired, game.player, game.island,
+                    next.playerBytes(), next.runBytes(), data.array(), next.expedition != null);
+        }
+    }
+
+    void load(byte[] state, byte[] bytes) {
+        game.restoreRun(state);
+        game.adopt(game.rules);
+        if (game.get(Stat.CYCLE) != game.rank()) {
+            game.resetCycle();
+            return;
+        }
+        ByteBuffer data = ByteBuffer.wrap(bytes);
+        for (OneBlockLiveProgress live : anchors) {
+            long mined = data.getLong();
+            int stage = data.getInt();
+            int container = data.getInt();
+            int length = data.getInt();
+            if (length > data.remaining() || length < -1 || container < -1 || container > stage) {
+                throw new IllegalStateException("Invalid OneBlock anchor");
+            }
+            byte[] blob = length == -1 ? null : new byte[length];
+            if (blob != null) data.get(blob);
+            live.applyLoadedIfUntouched(new ProgressRecord(game.island, game.player, mined, stage, container, blob));
+        }
+        if (data.hasRemaining()) throw new IllegalStateException("Trailing OneBlock anchor data");
+    }
+}

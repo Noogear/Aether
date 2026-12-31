@@ -1,0 +1,45 @@
+# 玩法二。同一套累计器和入账组件改接通关事件。独立开关不影响码头的挖掘工资。
+id: voyage
+params:
+  ticket: {type: currency, scope: player}
+  price: {type: int, min: 1, max: 10000}
+  goal: {type: int, min: 1, max: 10000}
+  clears_per_flag: {type: int, min: 1, max: 10000}
+  prize: {type: currency, scope: player}
+
+instances:
+  dive:
+    use: "ob:realm"                    # 引擎提供的持久挑战能力。服务端负责扣票、防重和恢复。
+    with:
+      name: 潜水
+      cost:
+        - {asset: {ref: param.ticket}, amount: {ref: param.price}}
+      phases: world     # 从当前世界轨道继承阶段池
+      world: overworld
+      blocks: {ref: param.goal}
+  victories:
+    use: "kit:meter"                   # 和码头复用相同定义，余数完全独立
+    with: {every: {ref: param.clears_per_flag}}
+  honor:
+    use: "kit:credit"                  # 省略 per_batch，使用组件默认值 1
+    with: {currency: {ref: param.prize}}
+
+entries:
+  start:
+    to: dive.enter
+    access: island-member
+
+links:
+  record_clear:
+    from: dive.cleared                 # 只接当前实例的通关凭据
+    to: victories.feed
+    args: {units: 1}
+  award_flag:
+    from: victories.reached
+    to: honor.grant
+    args: {batches: "event.batches"}
+
+# 公开达标事件，继承 batches 字段。其他玩法不需要知道内部累计器叫什么。
+ports:
+  outputs:
+    milestone: {from: victories.reached}

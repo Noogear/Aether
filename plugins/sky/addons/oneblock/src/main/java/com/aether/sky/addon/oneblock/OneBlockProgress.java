@@ -1,16 +1,13 @@
 package com.aether.sky.addon.oneblock;
 
 import com.aether.core.execution.ConditionExpr;
-import com.aether.engine.text.MessageBundle;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.virtualblock.VirtualFurnaceKind;
 import com.aether.engine.virtualblock.VirtualWorkstationKind;
 import com.aether.sky.addon.oneblock.OneBlockBlockCache.ResolvedCustom;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
 import com.aether.sky.addon.oneblock.OneBlockConfig.ContainerSpec;
-import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseCatalog;
 import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseConfig;
-import com.aether.sky.addon.oneblock.OneBlockConfig.Settings;
 import com.aether.sky.addon.oneblock.OneBlockSpreadConfig.SpreadRule;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.BlockStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.ContainerStageEntry;
@@ -21,7 +18,6 @@ import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.block.data.BlockData;
-import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -92,10 +88,20 @@ final class OneBlockProgress {
     static StageEntry selectPrimaryEntry(
             UUID islandId, UUID playerId, int stage, PhaseConfig phase, Predicate<@Nullable ConditionExpr> condTest
     ) {
+        return selectPrimaryEntry(islandId, playerId, stage, phase, condTest, null);
+    }
+
+    static StageEntry selectPrimaryEntry(UUID islandId, UUID playerId, int stage, PhaseConfig phase,
+            Predicate<@Nullable ConditionExpr> condTest, @Nullable OneBlockLiveProgress live) {
         for (MilestoneSpec ms : phase.replaceMilestones()) {
             if (ms.matchesStage(stage) && condTest.test(ms.condition())) {
-                return ms.pickDeterministic(stageSeed(islandId, playerId, stage, MILESTONE_SALT));
+                var item = ms.pickDeterministic(stageSeed(islandId, playerId, stage, MILESTONE_SALT), condTest);
+                if (item != null) return item;
             }
+        }
+        if (live != null && !live.vanilla()) {
+            int weighted = live.weights.pick(live.run.game, phase, stageSeed(islandId, playerId, stage, 0L), condTest);
+            if (weighted >= 0) return phase.entryAt(weighted);
         }
         int idx = phase.hasConditionalEntries()
                 ? selectConditionalPoolIndex(islandId, playerId, stage, phase, condTest)
@@ -111,7 +117,8 @@ final class OneBlockProgress {
         if (primary instanceof ContainerStageEntry) return null;
         for (MilestoneSpec ms : phase.overlayMilestones()) {
             if (ms.matchesStage(stage) && condTest.test(ms.condition())) {
-                return ms.pickDeterministic(stageSeed(islandId, playerId, stage, OVERLAY_SALT));
+                var item = ms.pickDeterministic(stageSeed(islandId, playerId, stage, OVERLAY_SALT), condTest);
+                if (item != null) return item;
             }
         }
         return null;
@@ -160,22 +167,7 @@ final class OneBlockProgress {
     private static int selectConditionalPoolIndex(
             UUID islandId, UUID playerId, int stage, PhaseConfig phase, Predicate<@Nullable ConditionExpr> condTest
     ) {
-        int n = phase.entryCount();
-        double eligible = 0.0D;
-        for (int i = 0; i < n; i++) {
-            if (condTest.test(phase.entryAt(i).condition())) eligible += phase.weightAt(i);
-        }
-        if (eligible <= 0.0D) return pickIndex(phase, stageSeed(islandId, playerId, stage, 0L));
-        double target = toUnitDouble(stageSeed(islandId, playerId, stage, 0L)) * eligible;
-        double acc = 0.0D;
-        int fallback = 0;
-        for (int i = 0; i < n; i++) {
-            if (!condTest.test(phase.entryAt(i).condition())) continue;
-            fallback = i;
-            acc += phase.weightAt(i);
-            if (target <= acc) return i;
-        }
-        return fallback;
+        return OneBlockWeights.Window.pickConditional(phase, null, null, stageSeed(islandId, playerId, stage, 0L), condTest);
     }
 
     private static boolean hasReplaceMilestone(PhaseConfig phase, int stage) {
@@ -230,30 +222,4 @@ final class OneBlockProgress {
         return fallback;
     }
 
-    static void notifyProgress(
-            MessageBundle messages, PhaseCatalog catalog, Settings settings,
-            Player player, PhaseConfig beforePhase, StageView after
-    ) {
-        PhaseConfig afterPhase = after.phase();
-        long minedCount = after.minedCount();
-        boolean phasedUp = beforePhase != afterPhase;
-        if (phasedUp) {
-            player.sendMessage(messages.render("oneblock.phase-up", afterPhase.titleComponent(), minedCount));
-        }
-        if (after.isLootMilestone()) {
-            messages.send(player, "oneblock.container-hint");
-        }
-        int interval = settings.actionBarInterval();
-        if (phasedUp || (interval > 0 && (minedCount % interval == 0))) {
-            PhaseConfig next = catalog.nextPhase(afterPhase);
-            if (next != null) {
-                long remaining = Math.max(0L, next.unlockAt() - minedCount);
-                player.sendActionBar(messages.render("oneblock.actionbar-next",
-                        afterPhase.titleComponent(), minedCount, remaining));
-            } else {
-                player.sendActionBar(messages.render("oneblock.actionbar",
-                        afterPhase.titleComponent(), minedCount));
-            }
-        }
-    }
 }

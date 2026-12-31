@@ -7,6 +7,8 @@ import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
 import com.aether.sky.addon.oneblock.OneBlockSpreadConfig.SpreadConfig;
 import com.aether.sky.addon.oneblock.OneBlockSpreadConfig.SpreadRule;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.kyori.adventure.sound.Sound;
+import org.bukkit.Color;
 import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.junit.jupiter.api.Test;
@@ -33,7 +35,7 @@ final class OneBlockSpreadTest {
     void shippedSpreadConfigDecodesAllSevenSpreadingBlockRules() throws Exception {
         String raw;
         try (InputStream in = Objects.requireNonNull(
-                OneBlockSpreadTest.class.getResourceAsStream("/spread.yml"), "spread.yml")) {
+                OneBlockSpreadTest.class.getResourceAsStream("/packs/default/spread.yml"), "spread.yml")) {
             raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         ConfigDiagnostics diag = new ConfigDiagnostics();
@@ -80,11 +82,74 @@ final class OneBlockSpreadTest {
                     radius: 2
                     targets: [DIRT]
                     result: GRASS_BLOCK
-                    particle: DUST
+                    particle: { type: dust }
                 """;
         ConfigDiagnostics diag2 = new ConfigDiagnostics();
         assertNull(OneBlockSpreadConfig.CODEC.decode(YamlLoader.parseString(badParticle), diag2));
-        assertTrue(diag2.hasErrors());
+        assertTrue(diag2.hasErrors(), "dust particle without data must be rejected");
+
+        String dustWithData = """
+                rules:
+                  GRASS_BLOCK:
+                    radius: 2
+                    targets: [DIRT]
+                    result: GRASS_BLOCK
+                    particle:
+                      type: dust
+                      data: { color: "#ffaa00", size: 1.5 }
+                    sound:
+                      type: "minecraft:item.bone_meal.use"
+                      volume: { min: 0.6, max: 0.9 }
+                      pitch: { min: 0.9, max: 1.2 }
+                """;
+        ConfigDiagnostics diagDust = new ConfigDiagnostics();
+        SpreadConfig dustCfg = Objects.requireNonNull(OneBlockSpreadConfig.CODEC.decode(YamlLoader.parseString(dustWithData), diagDust));
+        assertFalse(diagDust.hasErrors(), () -> diagDust.formatReport());
+        SpreadRule dustRule = Objects.requireNonNull(dustCfg.ruleFor(Material.GRASS_BLOCK));
+        var dustOpts = (Particle.DustOptions) Objects.requireNonNull(dustRule.particle().spec().data());
+        assertEquals(Color.fromRGB(0xFFAA00), dustOpts.getColor());
+        assertEquals(1.5F, dustOpts.getSize(), 1e-6F);
+        assertNull(Objects.requireNonNull(dustRule.sound()).cached());
+        Sound sampledSound = dustRule.sound().resolve(42L);
+        assertTrue(sampledSound.volume() >= 0.6F && sampledSound.volume() <= 0.9F);
+        assertTrue(sampledSound.pitch() >= 0.9F && sampledSound.pitch() <= 1.2F);
+
+        ConfigDiagnostics mergeDiag = new ConfigDiagnostics();
+        OneBlockSpreadConfig.merge(java.util.List.of(dustCfg, dustCfg), mergeDiag);
+        assertTrue(mergeDiag.hasErrors(), "Merging duplicate spread rules across packs must fail");
+
+        String legacyScalarAndFx = """
+                rules:
+                  GRASS_BLOCK:
+                    radius: 2
+                    targets: [DIRT]
+                    result: GRASS_BLOCK
+                    particle: HAPPY_VILLAGER
+                """;
+        ConfigDiagnostics diag3 = new ConfigDiagnostics();
+        assertNull(OneBlockSpreadConfig.CODEC.decode(YamlLoader.parseString(legacyScalarAndFx), diag3));
+        assertTrue(diag3.hasErrors(), "spread.yml must reject scalar particle shorthand");
+
+        String oldFxWrapper = """
+                rules:
+                  GRASS_BLOCK:
+                    radius: 2
+                    targets: [DIRT]
+                    result: GRASS_BLOCK
+                    fx:
+                      particle: { type: happy_villager }
+                """;
+        ConfigDiagnostics diagFx = new ConfigDiagnostics();
+        assertNull(OneBlockSpreadConfig.CODEC.decode(YamlLoader.parseString(oldFxWrapper), diagFx));
+        assertTrue(diagFx.hasErrors(), "spread.yml must reject removed fx wrapper");
+
+        String unknownRoot = """
+                enabled: true
+                bogus: 1
+                """;
+        ConfigDiagnostics diag4 = new ConfigDiagnostics();
+        assertNull(OneBlockSpreadConfig.CODEC.decode(YamlLoader.parseString(unknownRoot), diag4));
+        assertTrue(diag4.hasErrors(), "spread.yml must reject unknown root keys");
     }
 
     @Test
@@ -101,11 +166,27 @@ final class OneBlockSpreadTest {
                     result: GRASS_BLOCK
                     decor-chance: 1.0
                     decor-blocks: [SHORT_GRASS]
-                    particle: HAPPY_VILLAGER
+                    particle:
+                      type: happy_villager
+                      count: 10
+                      offset: { x: 0.5, y: 0.6, z: 0.5 }
+                      speed: 0.08
+                    sound:
+                      type: "minecraft:item.bone_meal.use"
+                      source: player
+                      volume: 0.75
+                      pitch: 1.2
                 """;
         ConfigDiagnostics diag = new ConfigDiagnostics();
         SpreadConfig cfg = Objects.requireNonNull(OneBlockSpreadConfig.CODEC.decode(YamlLoader.parseString(yaml), diag));
         SpreadRule rule = Objects.requireNonNull(cfg.ruleFor(Material.GRASS_BLOCK));
+        assertNotNull(rule.particle());
+        assertEquals(10, rule.particle().style().count());
+        assertEquals(0.5F, rule.particle().style().spreadX(), 1e-6F);
+        assertEquals(0.6F, rule.particle().style().spreadY(), 1e-6F);
+        assertEquals(0.08F, rule.particle().style().speed(), 1e-6F);
+        assertNotNull(rule.sound());
+        assertEquals(Sound.Source.PLAYER, rule.sound().source());
 
         MapGrid grid = new MapGrid();
         // Anchor at chunk center (8, 80, 8) is bedrock and must never be overwritten.
@@ -157,7 +238,7 @@ final class OneBlockSpreadTest {
                     require-air-above: true
                     targets: [DIRT]
                     result: "ce:default:magic_grass"
-                    particle: HAPPY_VILLAGER
+                    particle: { type: happy_villager }
                 """;
         ConfigDiagnostics diag = new ConfigDiagnostics();
         SpreadConfig cfg = Objects.requireNonNull(OneBlockSpreadConfig.CODEC.decode(YamlLoader.parseString(yaml), diag));

@@ -1,15 +1,31 @@
-# AetherSky-OneBlock core settings (supports /asky reload via ConfigHandle)
-# Progression phases live recursively in phases/**/*.yml (supports nested folders);
-# block spread effects live in spread.yml.
+# AetherSky 单方块 · 可试玩配置
+# 安装需要 AetherLib 和 AetherSky。一个 Sky 实例只能绑定一个游戏模式。
+# 主命令 /is oneblock，图形菜单 /is oneblock menu，管理重载 /asky reload。
+# 未主动打开菜单时不会推送原版配方或建造教学。
+#
+# packs/<目录>/pack.yml 管理包的启停、命名空间、对外导出和直接依赖。
+# features 为可复用输入输出组件，games 装配实例与连线，presets 决定挂载、参数和生效条件。
+# phases 存放阶段池。spread.yml 单独控制方块扩散。删除默认包后只要保留 packs 目录，就不会补写官方玩法。
+# default:full_challenge 启用 37 个玩法。default:skyblock_loop 适合精简轮回。
+# default:vanilla 仅使用阶段池。default:crystal_demo 额外展示组件连线及水晶成长支线。
+# default:workshop 按空间单独体验 38 个模板。/is ob board 查看列表，/is ob board crystal 切换到水晶。
+# default:duet 演示双水晶、双狂潮、双药剂和定向传参。新预设默认隔离，显式 storage 相同时共用同名空间存档。
+# 切换运行空间只切换规则和进度，岛上实际方块仍属于原岛。离线重登后回到预设首个空间。
+# /is ob catalog 查看可用项目。使用 /is ob use <挂载> <入口> [数量] 调用自定义入口。
+# 修改后执行 /asky reload。所有预设通过校验才发布。不要随意改动已持久化的 ID、资产归属或交易编号。
+preset: default:full_challenge
 
-# Island grid layout (spacing is locked once the first island is created).
+# 网格和维度在启动时绑定，编辑后须重启。已建岛世界不要调整间距或中心高度。
+# spacing 是网格间隔，initial 和 maximum 是初始和最大边长，单位均为区块。
+# base-y 是锚点的方块高度。
 grid:
   spacing: 32
   initial: 3
   maximum: 25
   base-y: 80
 
-# Configured OneBlock dimensions.
+# 三个世界的名称、环境和初始群系。NORMAL、NETHER、THE_END 环境各保留一个。
+# 不要直接重命名已有存档的世界，示例启动引导使用下面的三个默认世界。
 dimensions:
   - name: oneblock_islands
     environment: NORMAL
@@ -21,7 +37,10 @@ dimensions:
     environment: THE_END
     biome: THE_END
 
-# Default OneBlock blueprint metadata and placement.
+# 岛屿蓝图。标题与描述引用 messages.yml，价格使用 currency 对应的最小单位。
+# spawn 相对于锚点定位，yaw/pitch 控制面朝方向。detect-bedrock-anchor 用基岩定位。
+# clip-structures-to-island-bounds 限制模板边界。post-paste-commands 是粘贴完成后的命令。
+# glass-walls 控制玻璃围墙，wand 为模板编辑工具，仅用于管理操作。
 blueprint:
   title-key: oneblock.blueprint-title
   description-key: oneblock.blueprint-desc
@@ -36,15 +55,15 @@ blueprint:
     glass-walls: true
     wand:
       material: BLAZE_ROD
-      name: "<aqua>OneBlock wand"
+      name: "<aqua>单方块模板工具"
       lore:
-        - "<gray>Left / right click to select corners"
-        - "<gray>Shift + right click to set the origin"
+        - "<gray>左右键选取两个角点"
+        - "<gray>潜行右键设置原点"
       components:
         enchantment_glint_override: true
 
-# Keep spawned physical drops and experience orbs visible and pickable only by the mining player.
+# true 表示掉落和经验只对当前挖掘者可见且可拾取。
 private-drops: true
 
-# Update the mining player's ActionBar every N breaks (0 disables per-break ActionBar updates).
-actionbar-interval: 1
+# 每实挖多少块更新进度栏。0 停止周期显示。事件预警在 packs/default/games/alerts.yml 中独立设置。
+actionbar-interval: 10

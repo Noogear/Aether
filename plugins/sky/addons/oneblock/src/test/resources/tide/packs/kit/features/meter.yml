@@ -1,0 +1,30 @@
+# 可复用的累计器。它只知道计量单位，不知道输入来自挖方块还是通关。
+id: meter
+params:
+  every: {type: int, min: 1, max: 10000, bind: run}  # 每累计多少单位产生一批
+
+# 每个挂载点、每个实例、每名玩家各自保存。当前岛上的一轮结束时清零。
+state:
+  remainder: {type: int, scope: run, initial: 0}
+
+outputs:
+  reached:
+    delivery: required                    # 满足阈值后，必须有一个有效的接收者
+    fields:
+      batches: {type: int, min: 1, max: 64}
+
+inputs:
+  feed:
+    args:
+      units: {type: int, min: 1, max: 64} # 这一次事件贡献的单位
+    calc:
+      total: "self.remainder + arg.units"
+      batches: "floor(calc.total / param.every)"
+    grants:
+      - {kind: state, op: set, target: remainder, value: "calc.total % param.every"}
+    emit:
+      - port: reached
+        when: "calc.batches > 0"
+        fields: {batches: "calc.batches"}
+# 例如原余数为 3，阈值为 4，本次传入 6，则发 2 批、留 1。
+# 改阈值时要处理历史余数。此方案默认按轮锁定阈值，新值从下一轮起生效。

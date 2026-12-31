@@ -1,0 +1,25 @@
+# 在 config.yml 选择 default:duet，执行 /asky reload。省略 storage，默认与生涯和单挂试验分别存档。
+# 同一空间内重复挂载。每个名字有独立的等级、计时、库存和命令。删除某行后可保留它的可选连线。
+id: duet
+mounts:
+  # 每次实挖分别发 2 和 5 颗水晶。挖一块后，/is ob use red prism 可购买红色棱镜，蓝色余额保持 2。
+  blue: {use: "default:crystal", optional: true, with: {yield_each: 2}}
+  red: {use: "default:crystal", optional: true, with: {yield_each: 5}}
+  # 各自计时。可在任一行加 enabled: false 暂停单个实例。只有 amber 接受下面的天赋延时。
+  amber: {use: "default:fever", optional: true, with: {duration: 25}}
+  azure: {use: "default:fever", optional: true, with: {duration: 60}}
+  talent: {use: "default:talent", optional: true}
+  # 两种药剂共用一个金币余额。二转以后使用 /is ob use short buy 1 或 /is ob use long buy 1。
+  short: {use: "default:buff", optional: true, with: {duration: 60}}
+  long: {use: "default:buff", optional: true, with: {duration: 300}}
+bindings:
+  # ? 表示允许缺少整个生产方。若生产方存在，端口名称和类型仍须正确。
+  talent:
+    inputs: {rush: "?amber.rush"}
+  # 只让基础环境结算一次金币。两个消费者均取消本地补给，只读写这里显式绑定的同一账户。
+  environment:
+    assets: {coins: "default:coins"}
+  short:
+    assets: {coins: "default:coins"}
+  long:
+    assets: {coins: "default:coins"}

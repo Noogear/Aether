@@ -1,0 +1,92 @@
+# 第 1 份阶段示例 · 平原
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+# 首桶需固定包含岩浆，修改序号须同时调整 games/supplies.yml 中 instances.event_lava.with.range.min。
+id: plains
+enabled: true
+title: "<green>平原"
+unlock-at: 0
+entries:
+  - { kind: block, block: GRASS_BLOCK, weight: 28 }
+  - { kind: block, block: DIRT, weight: 22 }
+  - { kind: block, block: OAK_LOG, weight: 20 }
+  - { kind: block, block: CLAY, weight: 10 }
+  - { kind: block, block: HAY_BLOCK, weight: 8 }
+  - { kind: block, block: PUMPKIN, weight: 6 }
+  - { kind: block, block: MELON, weight: 6 }
+milestones:
+  - at: [25]
+    priority: 100
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<gold>平原开荒桶"
+        layout: centered
+        spacing: spread
+        bonus-exp: 16
+        drop-block: false
+        fixed:
+          - item: { material: ICE, amount: 2 }
+          - item: { material: LAVA_BUCKET, amount: 1 }
+          - item: { material: OAK_SAPLING, amount: 2 }
+          - item: { material: BREAD, amount: 4 }
+  - every: 25
+    priority: 10
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<gold>平原补给桶"
+        layout: random
+        rolls: 4
+        unique-loot: true
+        bonus-exp: 12
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 4
+            item: { material: SUGAR_CANE, amount: 3 }
+          - kind: item
+            weight: 4
+            item: { material: CARROT, amount: 3 }
+          - kind: item
+            weight: 10
+            item: { material: OAK_SAPLING, amount: 2 }
+          - kind: item
+            weight: 14
+            item: { material: BREAD, amount: 3 }
+          - kind: item
+            weight: 14
+            item: { material: BONE_MEAL, amount: 6 }
+          - kind: item
+            weight: 12
+            item: { material: WHEAT_SEEDS, amount: 4 }
+          - kind: item
+            weight: 10
+            item: { material: POTATO, amount: 3 }
+          - kind: item
+            weight: 10
+            item: { material: TORCH, amount: 8 }
+          - kind: item
+            weight: 8
+            item: { material: APPLE, amount: 2 }
+          - kind: item
+            weight: 6
+            item: { material: ICE, amount: 2 }
+          - kind: item
+            weight: 5
+            item: { material: LAVA_BUCKET, amount: 1 }
+          - kind: item
+            weight: 3
+            item: { material: BUNDLE, amount: 1 }
+  - every: 40
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: COW, weight: 30 }
+          - { entity: SHEEP, weight: 30 }
+          - { entity: PIG, weight: 25 }
+          - { entity: CHICKEN, weight: 15 }

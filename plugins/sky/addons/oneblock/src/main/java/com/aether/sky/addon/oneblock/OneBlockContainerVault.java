@@ -1,6 +1,7 @@
 package com.aether.sky.addon.oneblock;
 
 import com.aether.core.contract.ThreadContracts.TickThreadOnly;
+import com.aether.core.execution.ConditionExpr;
 import com.aether.engine.item.ItemRegistry;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.ui.inventory.SharedVirtualInventory;
@@ -22,6 +23,7 @@ import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 
 /**
  * Dual-mode container coordinator supporting full-cube storage blocks (barrels, shulker boxes,
@@ -153,6 +155,13 @@ final class OneBlockContainerVault {
     ContainerHandle getOrMaterialize(
             OneBlockLiveProgress live, StageView view, @Nullable Player viewer, @Nullable OneBlockProgressStore store
     ) {
+        return getOrMaterialize(live, view, viewer, store, c -> true);
+    }
+
+    ContainerHandle getOrMaterialize(
+            OneBlockLiveProgress live, StageView view, @Nullable Player viewer,
+            @Nullable OneBlockProgressStore store, Predicate<ConditionExpr> condTester
+    ) {
         MenuKind kind = Objects.requireNonNull(view.containerMenuKind(), "containerMenuKind");
         ContainerHandle existing = live.activeContainer();
         if (existing != null && !existing.isFrozen()
@@ -167,21 +176,26 @@ final class OneBlockContainerVault {
             }
         } else if (view.isLootMilestone()) {
             ContainerSpec spec = Objects.requireNonNull(view.milestoneContainer(), "milestoneContainer");
-            long seed = OneBlockProgress.stageSeed(live.islandId(), live.playerId(), live.stage(), 0x517CC1B727220A95L);
-            OneBlockContainerLayout.populate(inv, spec, seed, viewer, itemBuilder);
+            long seed = OneBlockProgress.stageSeed(live.sequence(), live.playerId(), live.stage(), 0x517CC1B727220A95L);
+            OneBlockContainerLayout.populate(inv, spec, seed, viewer, itemBuilder, condTester);
+            OneBlockSupplies.inspect(live, inv);
             live.markContainerInitialized(live.stage(), true);
-            if (store != null) store.markDirty(live);
         } else {
             live.markContainerInitialized(live.stage(), false);
         }
+        track(live, inv, store);
+        live.attachContainer(inv);
+        if (store != null && view.isLootMilestone()) store.markDirty(live);
+        return inv;
+    }
+
+    private static void track(OneBlockLiveProgress live, ContainerHandle inv, @Nullable OneBlockProgressStore store) {
         inv.onChange(changed -> {
             if (!changed.isFrozen()) {
                 live.markContainerBlobDirty();
                 if (store != null) store.markDirty(live);
             }
         });
-        live.attachContainer(inv);
-        return inv;
     }
 
     /** Opens the native storage or smelting menu inline on the viewer's tick thread without advancing on close. */
@@ -189,10 +203,10 @@ final class OneBlockContainerVault {
     void openMenu(
             Player player, World world, int x, int y, int z,
             StageView view, OneBlockLiveProgress live, @Nullable OneBlockProgressStore store,
-            Consumer<Boolean> onLitChanged
+            Predicate<ConditionExpr> condTester, Consumer<Boolean> onLitChanged
     ) {
         MenuKind kind = Objects.requireNonNull(view.containerMenuKind(), "containerMenuKind");
-        ContainerHandle inv = getOrMaterialize(live, view, player, store);
+        ContainerHandle inv = getOrMaterialize(live, view, player, store, condTester);
         Component title = view.containerTitle() != null ? view.containerTitle() : Component.empty();
         VirtualFurnace furnace = inv.nativeFurnace();
         if (furnace != null) {
@@ -236,6 +250,14 @@ final class OneBlockContainerVault {
             @Nullable Player player, @Nullable World world, int x, int y, int z,
             OneBlockLiveProgress live, StageView view, @Nullable OneBlockProgressStore store
     ) {
+        return drainOnBreak(player, world, x, y, z, live, view, store, c -> true);
+    }
+
+    DrainResult drainOnBreak(
+            @Nullable Player player, @Nullable World world, int x, int y, int z,
+            OneBlockLiveProgress live, StageView view, @Nullable OneBlockProgressStore store,
+            Predicate<ConditionExpr> condTester
+    ) {
         boolean hasPersistedItems = live.containerStage() == live.stage()
                 && live.containerBlob() != null && live.containerBlob().length > 0;
         boolean needsMaterialize = view.isLootMilestone() || live.activeContainer() != null || hasPersistedItems;
@@ -244,7 +266,7 @@ final class OneBlockContainerVault {
             if (store != null) store.markDirty(live);
             return DrainResult.EMPTY;
         }
-        getOrMaterialize(live, view, player, store);
+        getOrMaterialize(live, view, player, store, condTester);
         ContainerHandle claimed = live.claimAnyContainer();
         if (claimed == null) {
             live.advanceStage();

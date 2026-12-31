@@ -1,0 +1,287 @@
+# 收藏与熔炼。四系碎片、心愿定轨与收藏锻造。关闭后暂停碎片与强化石熔炼。
+# 可在 presets/<预设>.yml 的 mounts.collections 设置 enabled、active-when、with。
+# forge_cost 表示四类藏品统一的基础制作费。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R7 材料充足，依次许愿和制作熔火之心，观察许愿、制作、成品数、花费。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: collections
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+# per-claim 是独立账户每领取一幕的补给量，共用资产时由预设提供产出，不能重复领取。
+resources:
+  wish: {kind: counter, name: 许愿, scope: player}
+  crown: {kind: currency, name: 大地之冠, scope: player}
+  heart: {kind: currency, name: 熔火之心, scope: player}
+  orbit: {kind: currency, name: 虚空星轨, scope: player}
+  sunrise: {kind: currency, name: 黎明余烬, scope: player}
+  coins: {name: 金币, scope: player, per-claim: 12000}
+  stones: {name: 星石, scope: player}
+  portal_frame_bound: {name: 绑定门框, scope: player}
+  earth: {name: 大地碎片, scope: player, per-claim: 4}
+  inferno: {name: 炼狱碎片, scope: player, per-claim: 4}
+  stardust: {name: 星尘, scope: player, per-claim: 4}
+  ember: {name: 余烬, scope: player, per-claim: 4}
+  focus: {name: 聚焦, scope: player, per-claim: 3}
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  level: upgrade
+  gate: active
+params:
+  forge_cost:
+    type: int
+    min: 1
+    max: 100000000
+    default: 30000
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_act_upgrade_wish_crown:
+    use: ob:button
+    with:
+      order: 360
+      name: 许愿·大地之冠
+      entry: wish_crown 1
+  button_act_upgrade_forge_crown:
+    use: ob:button
+    with:
+      order: 370
+      name: 制作·大地之冠
+      entry: forge_crown 1
+  button_act_upgrade_wish_heart:
+    use: ob:button
+    with:
+      order: 380
+      name: 许愿·熔火之心
+      entry: wish_heart 1
+  button_act_upgrade_forge_heart:
+    use: ob:button
+    with:
+      order: 390
+      name: 制作·熔火之心
+      entry: forge_heart 1
+  button_act_upgrade_wish_orbit:
+    use: ob:button
+    with:
+      order: 400
+      name: 许愿·虚空星轨
+      entry: wish_orbit 1
+  button_act_upgrade_forge_orbit:
+    use: ob:button
+    with:
+      order: 410
+      name: 制作·虚空星轨
+      entry: forge_orbit 1
+  button_act_upgrade_wish_sunrise:
+    use: ob:button
+    with:
+      order: 420
+      name: 许愿·黎明余烬
+      entry: wish_sunrise 1
+  button_act_upgrade_forge_sunrise:
+    use: ob:button
+    with:
+      order: 430
+      name: 制作·黎明余烬
+      entry: forge_sunrise 1
+  button_act_upgrade_melt:
+    use: ob:button
+    with:
+      order: 440
+      name: 熔炼
+      entry: melt
+      inputs: 1
+  button_act_upgrade_distill:
+    use: ob:button
+    with:
+      order: 450
+      name: 精炼
+      entry: distill
+      inputs: 1
+  upgrade_melt:
+    use: ob:recipe
+    local: melt
+    requires: gate
+    with:
+      name: 熔炼
+      when: gate.open
+      cap: 10000
+      # cost 中每种货币必须足额，ctx.level 表示购买数量、档位或当前等级。
+      cost:
+        - asset: portal_frame_bound
+          amount: ctx.level
+      grants:
+        - kind: asset
+          target: stardust
+          op: add
+          value: 2 * ctx.level
+  upgrade_distill:
+    use: ob:recipe
+    local: distill
+    requires: level
+    with:
+      name: 精炼
+      when: input.level >= 20
+      cap: 10000
+      cost:
+        - asset: stones
+          amount: ctx.level
+      grants:
+        - kind: asset
+          target: stardust
+          op: add
+          value: 3 * ctx.level
+  upgrade_wish_crown:
+    use: ob:recipe
+    local: wish_crown
+    with:
+      name: 许愿·大地之冠
+      when: cycle.rank >= 7
+      grants:
+        - kind: asset
+          target: wish
+          op: set
+          value: 1
+  upgrade_forge_crown:
+    use: ob:recipe
+    local: forge_crown
+    with:
+      name: 制作·大地之冠
+      when: cycle.rank >= 7 && asset.wish == 1 && asset.crown == 0
+      cost:
+        - asset: coins
+          amount: {ref: param.forge_cost}
+        - asset: focus
+          amount: 6
+        - asset: earth
+          amount: 12
+        - asset: inferno
+          amount: 12
+        - asset: stardust
+          amount: 12
+        - asset: ember
+          amount: 12
+      grants:
+        - kind: asset
+          target: crown
+          op: add
+          value: 1
+  upgrade_wish_heart:
+    use: ob:recipe
+    local: wish_heart
+    with:
+      name: 许愿·熔火之心
+      when: cycle.rank >= 7
+      grants:
+        - kind: asset
+          target: wish
+          op: set
+          value: 2
+  upgrade_forge_heart:
+    use: ob:recipe
+    local: forge_heart
+    with:
+      name: 制作·熔火之心
+      when: cycle.rank >= 7 && asset.wish == 2 && asset.heart == 0
+      cost:
+        - asset: coins
+          amount: {ref: param.forge_cost}
+        - asset: focus
+          amount: 6
+        - asset: earth
+          amount: 12
+        - asset: inferno
+          amount: 12
+        - asset: stardust
+          amount: 12
+        - asset: ember
+          amount: 12
+      grants:
+        - kind: asset
+          target: heart
+          op: add
+          value: 1
+  upgrade_wish_orbit:
+    use: ob:recipe
+    local: wish_orbit
+    with:
+      name: 许愿·虚空星轨
+      when: cycle.rank >= 7
+      grants:
+        - kind: asset
+          target: wish
+          op: set
+          value: 3
+  upgrade_forge_orbit:
+    use: ob:recipe
+    local: forge_orbit
+    with:
+      name: 制作·虚空星轨
+      when: cycle.rank >= 7 && asset.wish == 3 && asset.orbit == 0
+      cost:
+        - asset: coins
+          amount: {ref: param.forge_cost}
+        - asset: focus
+          amount: 6
+        - asset: earth
+          amount: 12
+        - asset: inferno
+          amount: 12
+        - asset: stardust
+          amount: 12
+        - asset: ember
+          amount: 12
+      grants:
+        - kind: asset
+          target: orbit
+          op: add
+          value: 1
+  upgrade_wish_sunrise:
+    use: ob:recipe
+    local: wish_sunrise
+    with:
+      name: 许愿·黎明余烬
+      when: cycle.rank >= 7
+      grants:
+        - kind: asset
+          target: wish
+          op: set
+          value: 4
+  upgrade_forge_sunrise:
+    use: ob:recipe
+    local: forge_sunrise
+    with:
+      name: 制作·黎明余烬
+      when: cycle.rank >= 7 && asset.wish == 4 && asset.sunrise == 0
+      cost:
+        - asset: coins
+          amount: {ref: param.forge_cost}
+        - asset: focus
+          amount: 6
+        - asset: earth
+          amount: 12
+        - asset: inferno
+          amount: 12
+        - asset: stardust
+          amount: 12
+        - asset: ember
+          amount: 12
+      grants:
+        - kind: asset
+          target: sunrise
+          op: add
+          value: 1
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  melt: {to: upgrade_melt.buy, access: island-member}
+  distill: {to: upgrade_distill.buy, access: island-member}
+  wish_crown: {to: upgrade_wish_crown.buy, access: island-member}
+  forge_crown: {to: upgrade_forge_crown.buy, access: island-member}
+  wish_heart: {to: upgrade_wish_heart.buy, access: island-member}
+  forge_heart: {to: upgrade_forge_heart.buy, access: island-member}
+  wish_orbit: {to: upgrade_wish_orbit.buy, access: island-member}
+  forge_orbit: {to: upgrade_forge_orbit.buy, access: island-member}
+  wish_sunrise: {to: upgrade_wish_sunrise.buy, access: island-member}
+  forge_sunrise: {to: upgrade_forge_sunrise.buy, access: island-member}

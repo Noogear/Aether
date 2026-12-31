@@ -1,0 +1,38 @@
+# 包名决定引用前缀，禁止使用保留名称 ob。目录名只用于组织文件。
+# requires 列出直接依赖的内容包，跨包引用需对方在 exports 显式授权。
+# enabled 控制整个包。停用前要将 config.yml 指向其他已启用的预设。
+namespace: default
+enabled: true
+name: Aether 单方块
+version: "1.0.0"
+requires: []
+exports:
+  # 玩法由各自文件的 export 声明授权。下列通用组件与基础环境可由直接依赖包使用。
+  features: [meter, credit, exchange, stamp, sprint]
+  environments: [field]
+  # 允许直接依赖本包的预设绑定下列公共资源。未列出的资产保留在定义包内。
+  assets: [extra_pay, coins, souls, relics, stones, portal_frame_bound, portal_frame_tradable, key, nether_key, end_key, ticket, citadel, final_ticket, final_component, earth, inferno, stardust, ember, focus]
+
+# 这里声明可供预设选择的账户。单独删除游戏文件不会改变已持有的余额或挂单。
+# 标准预设通过 bindings 共享这些账户。每个独立运行空间有自己的钱包、市场和商品编号。
+# wallet 为结算币。只有永久个人货币可上架，商品编号仅用于玩家输入。
+assets:
+  extra_pay: {kind: counter, scope: run, name: 本幕奖金}
+  coins: {kind: currency, wallet: true, name: 金币, scope: player}
+  souls: {kind: currency, name: 灵魂, scope: player}
+  relics: {kind: currency, name: 遗物, scope: player}
+  stones: {kind: currency, name: 星石, scope: player}
+  portal_frame_bound: {kind: currency, name: 绑定门框, scope: player}
+  portal_frame_tradable: {kind: currency, name: 可交易门框, scope: player, market: {product: 1, min: 1, max: 1000000000}}
+  key: {kind: currency, name: 主界钥匙, scope: player}
+  nether_key: {kind: currency, name: 下界钥匙, scope: player}
+  end_key: {kind: currency, name: 末地钥匙, scope: player, market: {product: 2, min: 1, max: 1000000000}}
+  ticket: {kind: currency, name: 普通票, scope: player, market: {product: 3, min: 1, max: 1000000000}}
+  citadel: {kind: currency, name: 要塞票, scope: player, market: {product: 4, min: 1, max: 1000000000}}
+  final_ticket: {kind: currency, name: 终局票, scope: player, market: {product: 5, min: 1, max: 1000000000}}
+  final_component: {kind: currency, name: 终局部件, scope: player}
+  earth: {kind: currency, name: 大地碎片, scope: player}
+  inferno: {kind: currency, name: 炼狱碎片, scope: player}
+  stardust: {kind: currency, name: 星尘, scope: player}
+  ember: {kind: currency, name: 余烬, scope: player}
+  focus: {kind: currency, name: 聚焦, scope: player}

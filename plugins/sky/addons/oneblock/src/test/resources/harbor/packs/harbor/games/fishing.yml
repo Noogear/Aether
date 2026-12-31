@@ -1,0 +1,54 @@
+# 独立渔港，所有实例共享通用宿主能力。
+id: fishing
+params:
+  # 每次实挖给几颗珍珠。鱼钩只改变进度，不会放大本项。
+  income: {type: int, min: 1, max: 1000, default: 2}
+resources:
+  pearl: {scope: player, name: pearl}
+  ribbon: {scope: run, name: ribbon}
+instances:
+  better:
+    use: ob:button
+    with: {name: 升级鱼钩, order: 1, entry: hook}
+  catch_fish:
+    use: ob:passive
+    local: catch_fish
+    with:
+      triggers:
+        - on: before-mine
+          grants:
+            - kind: asset
+              target: pearl
+              op: add
+              value: {ref: param.income}
+        - on: claim
+          grants:
+            - kind: asset
+              target: ribbon
+              op: add
+              value: cycle.due
+        - on: rebirth
+          grants:
+            - kind: asset
+              target: pearl
+              op: add
+              value: 7
+  # 每级额外推进 1 点。转生保留，最高三级。
+  hook:
+    use: ob:level
+    local: hook
+    with:
+      name: 鱼钩
+      cap: 3
+      cost:
+        - asset: pearl
+          amount: 4
+      modifiers:
+        - channel: stat.progress_step
+          op: add
+          value: ctx.level
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  hook: {to: hook.buy, access: island-member}

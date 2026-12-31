@@ -1,0 +1,258 @@
+# 水晶支线。自定义水晶支线。每次实挖入账，可购买升级、挑战和增益。
+# 可在 presets/<预设>.yml 的 mounts.crystal 设置 enabled、active-when、with。
+# yield_each 表示每块发放的水晶数量。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。挖掘后升级棱镜，观察水晶余额和等级。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: crystal
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+resources:
+  crystal: {kind: currency, name: 水晶, scope: player}
+  coins: {name: 金币, scope: player}
+  relics: {name: 遗物, scope: player}
+params:
+  # 此处把挑战、计量和限时属性组合起来。每清掉三座晶堡，从下一次实挖开始提速。
+  clears: {type: int, min: 1, max: 10000, default: 3}
+  speed_blocks: {type: int, min: 1, max: 10000, default: 20}
+  speed: {type: number, min: 1, max: 4, default: 1.15}
+  yield_each: {type: int, min: 1, max: 10000, default: 1}
+# bank 只公开当前挂载的水晶，其他挂载不能直接访问内部状态。
+outputs: {bank: asset.crystal}
+instances:
+  upgrade_prism:
+    use: ob:level
+    local: prism
+    with:
+      name: 棱镜
+      cap: 5
+      # cost 中每种货币必须足额，ctx.level 表示购买数量、档位或当前等级。
+      cost:
+        - asset: crystal
+          amount: 5 + ctx.level * 5
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.tag_weight
+          target: ore
+          op: ratio
+          value: ctx.level * 0.1
+      # on 决定结算时点。同次触发的各项奖励读取同一个入场快照。
+      triggers:
+        - on: act-complete
+          grants:
+            - kind: asset
+              target: crystal
+              op: add
+              value: 2 * ctx.level
+  state_crystal_boost:
+    use: ob:timed
+    local: crystal_boost
+    with:
+      name: 结晶增幅
+      cost:
+        - asset: crystal
+          amount: 8
+      duration: 12
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 1.2
+  state_polish:
+    use: ob:per-block
+    local: polish
+    with:
+      name: 抛光
+      # 只接受本矿区的闪耀与晶矿通关窗口，其他挂载不会改变抛光报价。
+      burst-when: state.flash || (world.overworld && challenge.crystal_mine)
+      cap: 2
+      cost:
+        - asset: crystal
+          amount: ctx.level * 2
+      modifiers:
+        - channel: stat.progress_step
+          op: add
+          value: ctx.level * 0.25
+  state_flash:
+    use: ob:gauge
+    local: flash
+    with:
+      name: 闪耀
+      threshold: 16
+      duration: 4
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 1.1
+  event_geode:
+    use: ob:random
+    local: geode
+    with:
+      name: 晶洞
+      chance: 0.02
+      cap: 4
+      pity:
+        cap: 40
+        chance: min(0.5, 0.02 + ctx.pity * 0.001)
+      gamble:
+        cost:
+          - asset: crystal
+            amount: 2
+        chance: 0.4
+        grants:
+          - kind: asset
+            target: crystal
+            op: add
+            value: 12
+        on-claim:
+          - kind: asset
+            target: crystal
+            op: add
+            value: ctx.level * 3
+  challenge_crystal_mine:
+    use: ob:realm
+    local: crystal_mine
+    with:
+      name: 晶矿
+      world: overworld
+      cost:
+        - asset: crystal
+          amount: 10
+      phases:
+        - default:mineshaft
+      blocks: 24
+      boost:
+        when: cycle.rank >= 1
+        cost:
+          - asset: crystal
+            amount: 4
+      grants:
+        - kind: progress
+          value: 'ctx.boosted ? 30 : 18'
+        - kind: asset
+          target: coins
+          op: add
+          value: 'ctx.boosted ? 800 : 500'
+  challenge_crystal_keep:
+    use: ob:dungeon
+    local: crystal_keep
+    with:
+      name: 晶堡
+      world: end
+      fallback-world: overworld
+      when: cycle.rank >= 4
+      cost:
+        - asset: crystal
+          amount: 120
+      boost:
+        when: cycle.rank >= 5
+        cost:
+          - asset: crystal
+            amount: 40
+      waves:
+        - entity: ZOMBIE
+          adds: 1
+          hp: min(100, 20 + cycle.rank)
+        - entity: PILLAGER
+          adds: 0
+          hp: min(240, 35 + cycle.rank * 2)
+      grants:
+        - kind: progress
+          value: 60
+        - kind: asset
+          target: relics
+          op: add
+          value: 'ctx.boosted ? 3 : 2'
+  button_prism:
+    use: ob:button
+    local: prism
+    with:
+      order: 11
+      name: 升级棱镜
+      entry: prism
+  button_shine:
+    use: ob:button
+    local: shine
+    with:
+      order: 12
+      name: 结晶增幅
+      entry: crystal_boost 1
+  button_polish:
+    use: ob:button
+    local: polish
+    with:
+      order: 13
+      name: 抛光·档位和预算
+      entry: polish
+      inputs: 2
+  button_geode:
+    use: ob:button
+    local: geode
+    with:
+      order: 14
+      name: 晶洞加注
+      entry: geode
+  button_mine:
+    use: ob:button
+    local: mine
+    with:
+      order: 15
+      name: 水晶矿
+      entry: crystal_mine 0
+  button_keep:
+    use: ob:button
+    local: keep
+    with:
+      order: 16
+      name: 水晶堡
+      entry: crystal_keep 0
+  button_burst:
+    use: ob:button
+    with: {order: 17, name: 爆发抛光·档位和预算, entry: burst, inputs: 2}
+  button_mine_plus:
+    use: ob:button
+    with: {order: 18, name: 注魔·晶矿, entry: crystal_mine 1}
+  button_keep_plus:
+    use: ob:button
+    with: {order: 19, name: 触媒·晶堡, entry: crystal_keep 1}
+  victories:
+    use: default:meter
+    with: {every: {ref: param.clears}}
+  sprint:
+    use: default:sprint
+    with: {blocks: {ref: param.speed_blocks}, multiplier: {ref: param.speed}}
+  income:
+    use: default:credit
+    with:
+      currency: crystal
+      per_batch:
+        ref: param.yield_each
+# 从事件输出连接到指定输入。args 仅接收该事件公开的字段。
+links:
+  count_keep:
+    from: challenge_crystal_keep.cleared
+    to: victories.feed
+    args: {units: 1}
+  reward_speed:
+    from: victories.reached
+    to: sprint.begin
+  use_speed:
+    from: ob:after-mine
+    to: sprint.consume
+  mining:
+    from: ob:after-mine
+    to: income.grant
+    args:
+      batches: event.units
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  prism: {to: upgrade_prism.buy, access: island-member}
+  crystal_boost: {to: state_crystal_boost.buy, access: island-member}
+  polish: {to: state_polish.set, access: island-member}
+  burst: {to: state_polish.burst, access: island-member}
+  geode: {to: event_geode.gamble, access: island-member}
+  crystal_mine: {to: challenge_crystal_mine.enter, access: island-member}
+  crystal_keep: {to: challenge_crystal_keep.enter, access: island-member}

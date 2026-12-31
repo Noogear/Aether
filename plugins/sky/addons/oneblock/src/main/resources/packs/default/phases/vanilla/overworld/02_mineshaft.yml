@@ -1,0 +1,73 @@
+# 第 2 份阶段示例 · 废弃矿井
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+# 备用桶须在 games/supplies.yml 的 instances.event_lava.with.range.max 减去首段长度的序号出现，并给补发岩浆预留一个空位。
+id: mineshaft
+enabled: true
+title: "<gray>废弃矿井"
+unlock-at: 100
+entries:
+  - { kind: block, block: STONE, weight: 18 }
+  - { kind: block, block: GRAVEL, weight: 6 }
+  - { kind: block, block: COBBLESTONE, weight: 14 }
+  - { kind: block, block: COAL_ORE, weight: 16, tags: [ore] }
+  - { kind: block, block: COPPER_ORE, weight: 14, tags: [ore] }
+  - { kind: block, block: IRON_ORE, weight: 12, tags: [ore] }
+  - { kind: block, block: OAK_PLANKS, weight: 8 }
+  - { kind: block, block: ANDESITE, weight: 4 }
+  - { kind: block, block: DIORITE, weight: 4 }
+  - { kind: block, block: GRANITE, weight: 4 }
+milestones:
+  - every: 28
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<gold>废弃矿井补给桶"
+        layout: random
+        rolls: 4
+        unique-loot: true
+        bonus-exp: 16
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 4
+            item: { material: POINTED_DRIPSTONE, amount: 2 }
+          - kind: item
+            weight: 3
+            item: { material: LAVA_BUCKET, amount: 1 }
+          - kind: item
+            weight: 3
+            item: { material: NAME_TAG, amount: 1 }
+          - kind: item
+            weight: 10
+            item: { material: COAL, amount: 6 }
+          - kind: item
+            weight: 18
+            item: { material: RAW_IRON, amount: 4 }
+          - kind: item
+            weight: 16
+            item: { material: RAW_COPPER, amount: 6 }
+          - kind: item
+            weight: 14
+            item: { material: TORCH, amount: 8 }
+          - kind: item
+            weight: 12
+            item: { material: RAIL, amount: 8 }
+          - kind: item
+            weight: 10
+            item: { material: GLOW_BERRIES, amount: 4 }
+          - kind: item
+            weight: 10
+            item: { material: BREAD, amount: 3 }
+  - every: 50
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: ZOMBIE, weight: 35 }
+          - { entity: SKELETON, weight: 30 }
+          - { entity: SPIDER, weight: 20 }
+          - { entity: CAVE_SPIDER, weight: 15 }

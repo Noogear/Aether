@@ -1,16 +1,17 @@
 package com.aether.sky.addon.oneblock;
 
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.SourceSpan;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlNode;
 import com.aether.engine.item.Materials;
 import com.aether.engine.particle.ParticleFx.ParticleSpec;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
-import net.kyori.adventure.key.Key;
-import net.kyori.adventure.sound.Sound;
+import com.aether.sky.addon.oneblock.OneBlockFxCodec.Fx;
+import com.aether.sky.addon.oneblock.OneBlockRanges.SoundSpec;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.ParticleBurstSpec;
 import org.bukkit.Material;
-import org.bukkit.Particle;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
@@ -18,7 +19,6 @@ import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -26,11 +26,17 @@ import java.util.Set;
 /**
  * Configuration model and YAML codec for {@code spread.yml}, compiling vanilla and custom block
  * spreading rules with O(1) {@link EnumSet} target masks, same-chunk radius limits, and cached
- * {@link ParticleSpec}.
+ * {@link ParticleBurstSpec}/{@link SoundSpec}.
  */
 final class OneBlockSpreadConfig {
 
     static final int MAX_SAME_CHUNK_RADIUS = 4;
+
+    private static final Set<String> ROOT_KEYS = Set.of("enabled", "allow-bonemeal", "view-radius", "rules");
+    private static final Set<String> RULE_KEYS = Set.of(
+            "chance", "radius", "vertical-radius", "max-blocks", "require-air-above",
+            "targets", "result", "decor-chance", "decor-blocks", "particle", "sound"
+    );
 
     private record RawRule(
             double chance,
@@ -42,8 +48,7 @@ final class OneBlockSpreadConfig {
             String result,
             double decorChance,
             List<String> decorBlocks,
-            String particle,
-            @Nullable String sound
+            Fx fx
     ) {}
 
     private record RawSpread(
@@ -65,19 +70,23 @@ final class OneBlockSpreadConfig {
             BlockEntry result,
             double decorChance,
             Material[] decorBlocks,
-            ParticleSpec particleSpec,
-            @Nullable Sound sound
+            @Nullable ParticleBurstSpec particle,
+            @Nullable SoundSpec sound
     ) {
         SpreadRule {
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(targets, "targets");
             Objects.requireNonNull(result, "result");
             decorBlocks = decorBlocks.clone();
-            Objects.requireNonNull(particleSpec, "particleSpec");
             if (radius < 1 || radius > MAX_SAME_CHUNK_RADIUS || verticalRadius < 0 || verticalRadius > 2
-                    || maxBlocks < 1 || chance < 0.0D || chance > 1.0D || decorChance < 0.0D || decorChance > 1.0D) {
+                    || maxBlocks < 1
+                    || chance < 0.0D || chance > 1.0D || decorChance < 0.0D || decorChance > 1.0D) {
                 throw new IllegalArgumentException("Invalid spread rule for " + source);
             }
+        }
+
+        @Nullable ParticleSpec particleSpec() {
+            return particle != null ? particle.spec() : null;
         }
     }
 
@@ -87,9 +96,9 @@ final class OneBlockSpreadConfig {
             boolean allowBonemeal,
             double viewRadius,
             Map<Material, SpreadRule> vanillaRules,
-            Map<String, SpreadRule> customRules
+            Map<String, SpreadRule> customRules, SourceSpan source
     ) {
-        static final SpreadConfig DISABLED = new SpreadConfig(false, false, 28.0D, Map.of(), Map.of());
+        static final SpreadConfig DISABLED = new SpreadConfig(false, false, 28.0D, Map.of(), Map.of(), SourceSpan.UNKNOWN);
 
         SpreadConfig {
             Objects.requireNonNull(vanillaRules, "vanillaRules");
@@ -115,7 +124,6 @@ final class OneBlockSpreadConfig {
     private static final YamlCodec<Integer> VERT_RADIUS_CODEC = YamlCodec.intRange(0, 2);
     private static final YamlCodec<Integer> MAX_BLOCKS_CODEC = YamlCodec.intRange(1, 8);
     private static final YamlCodec<List<String>> STRING_LIST = YamlCodec.listOf(YamlCodec.NON_BLANK_STRING);
-
     private static final YamlCodec<RawRule> RAW_RULE_CODEC = OneBlockSpreadConfig::decodeRawRule;
 
     static final YamlCodec<SpreadConfig> CODEC = YamlCodec.record(
@@ -128,12 +136,42 @@ final class OneBlockSpreadConfig {
 
     private OneBlockSpreadConfig() {}
 
+    /** Merges enabled pack {@code spread.yml} configs deterministically, rejecting duplicate rule sources. */
+    static SpreadConfig merge(List<SpreadConfig> parts, ConfigDiagnostics diag) {
+        if (parts.isEmpty()) return SpreadConfig.DISABLED;
+        if (parts.size() == 1) return parts.getFirst();
+        boolean enabled = false;
+        boolean allowBonemeal = false;
+        double viewRadius = 0;
+        EnumMap<Material, SpreadRule> vanilla = new EnumMap<>(Material.class);
+        Map<String, SpreadRule> custom = new HashMap<>();
+        for (SpreadConfig part : parts) {
+            if (!part.enabled()) continue;
+            enabled = true;
+            allowBonemeal |= part.allowBonemeal();
+            viewRadius = Math.max(viewRadius, part.viewRadius());
+            for (var e : part.vanillaRules().entrySet()) {
+                if (vanilla.putIfAbsent(e.getKey(), e.getValue()) != null) {
+                    diag.error(part.source(), "spread.rules." + e.getKey(), "Duplicate spread rule for " + e.getKey());
+                }
+            }
+            for (var e : part.customRules().entrySet()) {
+                if (custom.putIfAbsent(e.getKey(), e.getValue()) != null) {
+                    diag.error(part.source(), "spread.rules." + e.getKey(), "Duplicate spread rule for " + e.getKey());
+                }
+            }
+        }
+        return enabled ? new SpreadConfig(true, allowBonemeal, viewRadius,
+                Collections.unmodifiableMap(vanilla), Collections.unmodifiableMap(custom), parts.getFirst().source()) : SpreadConfig.DISABLED;
+    }
+
     private static @Nullable RawRule decodeRawRule(YamlNode node, ConfigDiagnostics diag) {
         if (!(node instanceof YamlNode.Mapping mapping)) {
             diag.error(node.span(), node.path(), "Spread rule must be a YAML mapping");
             return null;
         }
         int errBefore = diag.errors().size();
+        OneBlockFxCodec.rejectUnknownKeys(mapping, RULE_KEYS, diag);
         YamlFieldReader r = mapping.reader(diag);
         double chance = r.opt("chance", UNIT_PROB, 0.18D);
         int radius = r.opt("radius", RADIUS_CODEC, 2);
@@ -144,14 +182,14 @@ final class OneBlockSpreadConfig {
         String result = r.req("result", YamlCodec.NON_BLANK_STRING);
         double decorChance = r.opt("decor-chance", UNIT_PROB, 0.0D);
         List<String> decor = r.opt("decor-blocks", STRING_LIST, List.of());
-        String particle = r.opt("particle", YamlCodec.NON_BLANK_STRING, "HAPPY_VILLAGER");
-        String sound = r.optNullable("sound", YamlCodec.NON_BLANK_STRING);
+        Fx fx = OneBlockFxCodec.parseFx(mapping, diag, 28.0D, 6, 0.35F, 0.04F, 0.85F, 1.05F);
         if (diag.errors().size() > errBefore || targets == null || result == null) return null;
         return new RawRule(chance, radius, vRadius, maxBlocks, airAbove, targets, result,
-                decorChance, decor, particle, sound);
+                decorChance, decor, fx);
     }
 
     private static @Nullable SpreadConfig compile(RawSpread raw, YamlNode node, ConfigDiagnostics diag) {
+        if (node instanceof YamlNode.Mapping mapping) OneBlockFxCodec.rejectUnknownKeys(mapping, ROOT_KEYS, diag);
         if (diag.hasErrors()) return null;
         EnumMap<Material, SpreadRule> vanilla = new EnumMap<>(Material.class);
         Map<String, SpreadRule> custom = new HashMap<>();
@@ -163,11 +201,12 @@ final class OneBlockSpreadConfig {
             }
             SpreadRule rule = compileRule(source, entry.getValue(), raw.viewRadius, node, diag);
             if (rule == null) return null;
-            if (source.isCustom()) custom.put(source.customBlockId(), rule);
-            else vanilla.put(source.vanillaMaterial(), rule);
+            var prior = source.isCustom() ? custom.putIfAbsent(source.customBlockId(), rule)
+                    : vanilla.putIfAbsent(source.vanillaMaterial(), rule);
+            if (prior != null) diag.error(node.span(), node.path(), "重复扩散源 " + entry.getKey());
         }
         return new SpreadConfig(raw.enabled, raw.allowBonemeal, raw.viewRadius,
-                Collections.unmodifiableMap(vanilla), Collections.unmodifiableMap(custom));
+                Collections.unmodifiableMap(vanilla), Collections.unmodifiableMap(custom), node.span());
     }
 
     private static @Nullable SpreadRule compileRule(
@@ -182,14 +221,14 @@ final class OneBlockSpreadConfig {
         if (targets == null) return null;
         Material[] decor = parseDecor(raw.decorBlocks, node, diag);
         if (decor == null) return null;
-        Particle particle = parseParticle(raw.particle, node, diag);
-        if (particle == null) return null;
-        Sound sound = parseSound(raw.sound, node, diag);
-        if (raw.sound != null && sound == null) return null;
-        ParticleSpec spec = new ParticleSpec(particle, null, viewRadius);
+        ParticleBurstSpec burst = raw.fx.particle() != null
+                ? new ParticleBurstSpec(
+                        new ParticleSpec(raw.fx.particle().spec().particle(), raw.fx.particle().spec().data(), viewRadius),
+                        raw.fx.particle().style(), raw.fx.particle().deferredMaterial())
+                : null;
         return new SpreadRule(
                 source, raw.chance, raw.radius, raw.verticalRadius, raw.maxBlocks, raw.requireAirAbove,
-                Collections.unmodifiableSet(targets), result, raw.decorChance, decor, spec, sound
+                Collections.unmodifiableSet(targets), result, raw.decorChance, decor, burst, raw.fx.sound()
         );
     }
 
@@ -203,7 +242,7 @@ final class OneBlockSpreadConfig {
         EnumSet<Material> set = EnumSet.noneOf(Material.class);
         for (String token : tokens) {
             Material mat = Materials.match(token);
-            if (mat == null) {
+            if (mat == null || Materials.isAir(mat) || org.bukkit.Bukkit.getServer() != null && !mat.isBlock()) {
                 diag.error(node.span(), node.path(), "Unknown spread target material: " + token);
                 return null;
             }
@@ -216,39 +255,12 @@ final class OneBlockSpreadConfig {
         Material[] arr = new Material[tokens.size()];
         for (int i = 0; i < tokens.size(); i++) {
             Material mat = Materials.match(tokens.get(i));
-            if (mat == null) {
+            if (mat == null || Materials.isAir(mat) || org.bukkit.Bukkit.getServer() != null && !mat.isBlock()) {
                 diag.error(node.span(), node.path(), "Unknown spread decor material: " + tokens.get(i));
                 return null;
             }
             arr[i] = mat;
         }
         return arr;
-    }
-
-    private static @Nullable Particle parseParticle(String token, YamlNode node, ConfigDiagnostics diag) {
-        String clean = token.strip().toUpperCase(Locale.ROOT);
-        if (clean.startsWith("MINECRAFT:")) clean = clean.substring("MINECRAFT:".length());
-        try {
-            Particle particle = Particle.valueOf(clean);
-            if (particle.getDataType() != Void.class) {
-                diag.error(node.span(), node.path(), "Spread particle requires no extra data: " + token);
-                return null;
-            }
-            return particle;
-        } catch (IllegalArgumentException ignored) {
-            diag.error(node.span(), node.path(), "Unknown spread particle: " + token);
-            return null;
-        }
-    }
-
-    private static @Nullable Sound parseSound(@Nullable String token, YamlNode node, ConfigDiagnostics diag) {
-        if (token == null || token.isBlank()) return null;
-        String clean = token.strip().toLowerCase(Locale.ROOT);
-        if (!clean.contains(":")) clean = "minecraft:" + clean;
-        if (!Key.parseable(clean)) {
-            diag.error(node.span(), node.path(), "Invalid Adventure sound key: " + token);
-            return null;
-        }
-        return Sound.sound(Key.key(clean), Sound.Source.BLOCK, 0.85F, 1.05F);
     }
 }

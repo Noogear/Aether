@@ -1,0 +1,60 @@
+# 纪念记录。纪念记录与完成整轮委托的奖励。
+# 可在 presets/<预设>.yml 的 mounts.milestone 设置 enabled、active-when、with。
+# souls 表示达到纪念条件后发放的灵魂。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R9 领完最后一幕，观察获得灵魂、纪念记录。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: milestone
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+resources:
+  record_visit: {kind: counter, name: 访问记录, scope: player}
+  record: {kind: counter, name: 纪念记录, scope: player}
+  souls: {name: 灵魂, scope: player}
+params:
+  souls:
+    type: int
+    min: 1
+    max: 1000
+    default: 2
+instances:
+  # 首次访问的记录会在当轮领取时兑换一份额外灵魂，永久标志防止重复兑换。
+  visit_paid:
+    use: ob:counter
+    local: visit_paid
+    with: {scope: player}
+  state_souvenir:
+    use: ob:passive
+    local: souvenir
+    with:
+      # on 决定结算时点。同次触发的各项奖励读取同一个入场快照。
+      triggers:
+        - on: claim
+          when: asset.record_visit > 0 && !asset.visit_paid
+          grants:
+            - {kind: asset, target: souls, op: add, value: 1}
+            - {kind: asset, target: visit_paid, op: set, value: 1}
+        - on: claim
+          when: cycle.rank >= 9 && cycle.claimed == cycle.acts && asset.record < cycle.rank
+          grants:
+            - kind: asset
+              target: souls
+              op: add
+              value:
+                ref: param.souls
+            - kind: asset
+              target: record
+              op: set
+              value: cycle.rank
+  arrival:
+    use: default:stamp
+    with: {counter: record_visit}
+# 从事件输出连接到指定输入。args 仅接收该事件公开的字段。
+links:
+  first_visit:
+    from: ob:visit
+    to: arrival.mark
+    args:
+      marks: 1

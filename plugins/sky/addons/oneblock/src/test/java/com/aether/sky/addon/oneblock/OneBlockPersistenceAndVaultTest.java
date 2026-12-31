@@ -47,6 +47,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class OneBlockPersistenceAndVaultTest {
 
+    static OneBlockLiveProgress anchor(UUID island, UUID player) {
+        return new OneBlockRun(new OneBlockGame(island, player, OneBlockExamples.FULL,
+                new OneBlockGame.Account())).anchor(OneBlockGame.Role.OVERWORLD);
+    }
+
     @Test
     void coalescesBurstBreaksIntoSingleSqlBatchRowAndIsolatesIslandResets(@TempDir Path dir) throws Exception {
         UUID island1 = UUID.randomUUID();
@@ -71,10 +76,12 @@ final class OneBlockPersistenceAndVaultTest {
 
             long sqlRows;
             long sqlBatches;
-            try (var store = new OneBlockProgressStore(pool, "sky_oneblock_progress", "sky_islands", io, sessions1)) {
-                OneBlockLiveProgress a1 = store.getOrCreateLive(island1, playerA);
-                OneBlockLiveProgress b1 = store.getOrCreateLive(island1, playerB);
-                OneBlockLiveProgress a2 = store.getOrCreateLive(island2, playerA);
+            try (var store = new OneBlockProgressStore(pool, name -> name, () -> OneBlockExamples.FULL, io, sessions1, ignored -> {})) {
+                store.preloadSessionAsync(sessions1.find(playerA)).get(5, TimeUnit.SECONDS);
+                store.preloadSessionAsync(sessions1.find(playerB)).get(5, TimeUnit.SECONDS);
+                OneBlockLiveProgress a1 = store.acquire(island1, playerA).anchor(OneBlockGame.Role.OVERWORLD);
+                OneBlockLiveProgress b1 = store.acquire(island1, playerB).anchor(OneBlockGame.Role.OVERWORLD);
+                OneBlockLiveProgress a2 = store.acquire(island2, playerA).anchor(OneBlockGame.Role.OVERWORLD);
 
                 // 50 rapid breaks for playerA on island1 must coalesce into 1 single dirty queue entry.
                 for (int i = 0; i < 50; i++) {
@@ -98,15 +105,15 @@ final class OneBlockPersistenceAndVaultTest {
             assertEquals(3L, sqlRows, "52 mutations across 3 keys must coalesce to exactly 3 SQL rows");
 
             try (var sessions2 = SessionRegistry.forStandalone();
-                 var reloaded = new OneBlockProgressStore(pool, "sky_oneblock_progress", "sky_islands", io, sessions2)) {
+                 var reloaded = new OneBlockProgressStore(pool, name -> name, () -> OneBlockExamples.FULL, io, sessions2, ignored -> {})) {
                 var sA = sessions2.attachSynthetic(playerA, worldId);
                 var sB = sessions2.attachSynthetic(playerB, worldId);
                 reloaded.preloadSessionAsync(sA).get(5, TimeUnit.SECONDS);
                 reloaded.preloadSessionAsync(sB).get(5, TimeUnit.SECONDS);
 
-                OneBlockLiveProgress a1 = reloaded.getOrCreateLive(island1, playerA);
-                OneBlockLiveProgress b1 = reloaded.getOrCreateLive(island1, playerB);
-                OneBlockLiveProgress a2 = reloaded.getOrCreateLive(island2, playerA);
+                OneBlockLiveProgress a1 = reloaded.acquire(island1, playerA).anchor(OneBlockGame.Role.OVERWORLD);
+                OneBlockLiveProgress b1 = reloaded.acquire(island1, playerB).anchor(OneBlockGame.Role.OVERWORLD);
+                OneBlockLiveProgress a2 = reloaded.acquire(island2, playerA).anchor(OneBlockGame.Role.OVERWORLD);
                 assertEquals(50L, a1.minedCount());
                 assertEquals(50, a1.stage());
                 assertEquals(50, a1.containerStage());
@@ -116,8 +123,8 @@ final class OneBlockPersistenceAndVaultTest {
 
                 pool.writeTransactionVoid(sql -> reloaded.resetIslandInTransaction(sql, island1));
                 reloaded.evictIslandFromSessions(island1);
-                assertEquals(0L, reloaded.getOrCreateLive(island1, playerA).minedCount());
-                assertEquals(42L, reloaded.getOrCreateLive(island2, playerA).minedCount());
+                assertEquals(0L, reloaded.acquire(island1, playerA).anchor(OneBlockGame.Role.OVERWORLD).minedCount());
+                assertEquals(42L, reloaded.acquire(island2, playerA).anchor(OneBlockGame.Role.OVERWORLD).minedCount());
             }
         }
     }
@@ -128,19 +135,22 @@ final class OneBlockPersistenceAndVaultTest {
                 title: "<green>Plains"
                 unlock-at: 0
                 entries:
-                  - "GRASS_BLOCK:10"
-                  - "DIRT:10"
+                  - { kind: block, block: GRASS_BLOCK, weight: 10 }
+                  - { kind: block, block: DIRT, weight: 10 }
                 milestones:
                   - every: 5
-                    type: CONTAINER
-                    block: BARREL
-                    rolls: 3
-                    bonus-exp: 10
-                    loot:
-                      - weight: 50
-                        item: { material: APPLE, amount: 2 }
-                      - weight: 50
-                        item: { material: BREAD, amount: 3 }
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        rolls: 3
+                        bonus-exp: 10
+                        loot:
+                          - kind: item
+                            weight: 50
+                            item: { material: APPLE, amount: 2 }
+                          - kind: item
+                            weight: 50
+                            item: { material: BREAD, amount: 3 }
                 """);
         AtomicInteger serializeCalls = new AtomicInteger();
         var vault = new OneBlockContainerVault(
@@ -149,7 +159,7 @@ final class OneBlockPersistenceAndVaultTest {
         );
         StageView barrelView = milestoneView(phase, 5, 5L);
 
-        OneBlockLiveProgress live = new OneBlockLiveProgress(UUID.randomUUID(), UUID.randomUUID());
+        OneBlockLiveProgress live = anchor(UUID.randomUUID(), UUID.randomUUID());
         live.setProgress(5L, 5);
         ContainerHandle handle = vault.getOrMaterialize(live, barrelView, null, null);
         assertEquals(27, handle.size());
@@ -172,7 +182,7 @@ final class OneBlockPersistenceAndVaultTest {
         assertFalse(handle.isFrozen());
 
         // Simulate disconnect/relog: fresh LiveProgress loaded with containerStage=5 and EMPTY_BLOB stays empty.
-        OneBlockLiveProgress relogged = new OneBlockLiveProgress(live.islandId(), live.playerId());
+        OneBlockLiveProgress relogged = anchor(live.islandId(), live.playerId());
         relogged.applyLoadedIfUntouched(live.snapshotDirect());
         ContainerHandle reopened = vault.getOrMaterialize(relogged, barrelView, null, null);
         assertEquals(0, countNonEmpty(reopened.snapshotAll()), "Emptied container must stay empty after relog");
@@ -193,21 +203,25 @@ final class OneBlockPersistenceAndVaultTest {
                 title: "<gray>Underground"
                 unlock-at: 0
                 entries:
-                  - "STONE:50"
-                  - "FURNACE:50"
+                  - { kind: block, block: STONE, weight: 50 }
+                  - { kind: block, block: FURNACE, weight: 50 }
                 milestones:
                   - every: 10
-                    type: CONTAINER
-                    block: FURNACE
-                    rolls: 3
-                    bonus-exp: 15
-                    loot:
-                      - weight: 40
-                        item: { material: COAL, amount: 4 }
-                      - weight: 30
-                        item: { material: IRON_INGOT, amount: 2 }
-                      - weight: 30
-                        item: { material: RAW_IRON, amount: 3 }
+                    pool:
+                      - kind: container
+                        block: FURNACE
+                        rolls: 3
+                        bonus-exp: 15
+                        loot:
+                          - kind: item
+                            weight: 40
+                            item: { material: COAL, amount: 4 }
+                          - kind: item
+                            weight: 30
+                            item: { material: IRON_INGOT, amount: 2 }
+                          - kind: item
+                            weight: 30
+                            item: { material: RAW_IRON, amount: 3 }
                 """);
         AtomicInteger createdHandles = new AtomicInteger();
         AtomicInteger serializeCalls = new AtomicInteger();
@@ -221,7 +235,7 @@ final class OneBlockPersistenceAndVaultTest {
 
         // 1. Furnace milestone (3 slots): partial take -> close serializes once -> break drops remaining 2 + smelting XP.
         StageView furnaceMilestone = milestoneView(phase, 10, 10L);
-        OneBlockLiveProgress live1 = new OneBlockLiveProgress(UUID.randomUUID(), UUID.randomUUID());
+        OneBlockLiveProgress live1 = anchor(UUID.randomUUID(), UUID.randomUUID());
         live1.setProgress(10L, 10);
         FakeContainerHandle furnace = (FakeContainerHandle) vault.getOrMaterialize(live1, furnaceMilestone, null, null);
         assertEquals(3, furnace.size());
@@ -247,7 +261,7 @@ final class OneBlockPersistenceAndVaultTest {
         StageView regularFurnace = new StageView(1, 0L, 3, 3L, phase, phase.entryAt(1), null,
                 BlockEntry.vanilla(Material.FURNACE), null, null, null,
                 MenuKind.FURNACE, VirtualFurnaceKind.FURNACE, null, null, null, Component.text("Furnace"));
-        OneBlockLiveProgress live2 = new OneBlockLiveProgress(UUID.randomUUID(), UUID.randomUUID());
+        OneBlockLiveProgress live2 = anchor(UUID.randomUUID(), UUID.randomUUID());
         live2.setProgress(3L, 3);
         int beforeHandles = createdHandles.get();
         DrainResult untouchedDrain = vault.drainOnBreak(null, null, 8, 80, 8, live2, regularFurnace, null);
@@ -257,7 +271,7 @@ final class OneBlockPersistenceAndVaultTest {
         assertEquals(4, live2.stage());
 
         // 3. Regular FURNACE where player stored fuel and it stays lit even when slots empty: persists non-empty blob.
-        OneBlockLiveProgress live3 = new OneBlockLiveProgress(UUID.randomUUID(), UUID.randomUUID());
+        OneBlockLiveProgress live3 = anchor(UUID.randomUUID(), UUID.randomUUID());
         live3.setProgress(3L, 3);
         FakeContainerHandle regularHandle = (FakeContainerHandle) vault.getOrMaterialize(live3, regularFurnace, null, null);
         assertEquals(3, regularHandle.size());

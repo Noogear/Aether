@@ -1,0 +1,55 @@
+# 星魂天赋。星魂天赋升级及被动效果。关闭不会删除已购买的等级。
+# 可在 presets/<预设>.yml 的 mounts.talent 设置 enabled、active-when、with。
+# first_price 表示天赋第一级消耗的灵魂数。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R0 持有 12 灵魂买首级天赋，观察成功、等级、剩余灵魂、收益倍率。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: talent
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+# per-claim 是独立账户每领取一幕的补给量，共用资产时由预设提供产出，不能重复领取。
+resources:
+  souls: {name: 灵魂, scope: player, per-claim: 16}
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  rush: state
+params:
+  first_price:
+    type: int
+    min: 1
+    max: 10000
+    default: 12
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_act_upgrade_talent:
+    use: ob:button
+    with:
+      order: 70
+      name: 提升天赋
+      entry: raise
+  upgrade_talent:
+    use: ob:level
+    local: talent
+    with:
+      name: 天赋
+      cap: 'cycle.rank >= 10 ? 24 : 16'
+      # cost 中每种货币必须足额，ctx.level 表示购买数量、档位或当前等级。
+      cost:
+        - asset: souls
+          amount: 'ctx.level == 0 ? param.first_price : 16 + (ctx.level - 1) * 10'
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.yield
+          op: add
+          value: ctx.level * 0.04
+        - channel: stat.gauge_duration
+          target: input.rush
+          op: add
+          value: min(32, ctx.level * 2)
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  raise: {to: upgrade_talent.buy, access: island-member}

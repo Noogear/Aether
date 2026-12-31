@@ -1,0 +1,12 @@
+# 自建渔港。开启 fishing 接受挖掘奖励，dock 提供岛仓和服务。
+id: tide
+mounts:
+  coast: {use: "harbor:coast"}
+  # 每实挖一次获得两颗珍珠。需要限于主世界时，可把 active-when 改为 "world.overworld"。
+  fishing: {use: "harbor:fishing", enabled: true, active-when: "1", with: {income: 2}}
+  # 码头可以单独停用。要只关闭寄存，请关闭 games/dock.yml 的 load 实例。
+  dock: {use: "harbor:dock", enabled: true, active-when: "1", with: {rate: 4}}
+
+bindings:
+  dock: {assets: {pearl: "harbor:pearl"}}
+  fishing: {assets: {pearl: "harbor:pearl", ribbon: "harbor:ribbon"}}

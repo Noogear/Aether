@@ -1,0 +1,57 @@
+# 图形菜单。开放图形主菜单。关闭后命令继续可用。
+# 可在 presets/<预设>.yml 的 mounts.menu 设置 enabled、active-when、with。
+# order 表示项目列表按钮的排序值，越小越靠前。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。查看菜单命令和首个按钮绑定，观察菜单入口、use 入口、首按钮命令。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: menu
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+params:
+  order:
+    type: int
+    min: 0
+    max: 100000
+    default: 10
+instances:
+  button_act:
+    use: ob:button
+    local: act
+    with:
+      order:
+        ref: param.order
+      name: 查看项目
+      action: catalog
+  button_claim:
+    use: ob:button
+    local: claim
+    with:
+      order: 20
+      name: 领取幕奖励
+      action: claim
+  button_rebirth:
+    use: ob:button
+    local: rebirth
+    with:
+      order: 50
+      name: 转生（首转选家乡）
+      action: rebirth
+      inputs: 1
+  button_books:
+    use: ob:button
+    local: books
+    with:
+      order: 520
+      name: 账本
+      action: books
+  button_help:
+    use: ob:button
+    local: help
+    with:
+      order: 530
+      name: 命令
+      action: help
+  service_menu:
+    use: ob:menu
+    local: menu

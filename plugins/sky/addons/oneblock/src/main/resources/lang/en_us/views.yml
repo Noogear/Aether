@@ -1,0 +1,8 @@
+# Dialog labels. Keep {arg.<name>} placeholders; catalog labels come from the active content pack.
+ob-title: "OneBlock · {arg.ob_page}"
+ob-summary: "R{arg.ob_rank} Progress {arg.ob_gained}/{arg.ob_total} Due {arg.ob_due} {arg.ob_balance}"
+ob-item: "Amount, level or ID"
+ob-price: "Budget or price"
+ob-previous: "Previous"
+ob-next: "Next"
+ob-exit: "Close"

@@ -1,0 +1,9 @@
+# 运行环境同样是一个玩法。轮回和海岸轨道可独立配置，阶段引用本包 quay。
+id: coast
+instances:
+  season:
+    use: ob:cycle
+    with: {cap: 100, req-progress: 48, acts: 2}
+  coast:
+    use: ob:overworld
+    with: {quota: 48, phases: ["harbor:quay"]}

@@ -1,0 +1,60 @@
+# 玩法一。实挖积累 → 个人奖励。存货、取货是由玩家主动触发的两笔独立交易。
+id: dock
+params:
+  interval: {type: int, min: 1, max: 10000}
+  pay_per_batch: {type: int, min: 1, max: 10000}
+  token: {type: currency, scope: player}
+  stock: {type: currency, scope: island}
+  exchange_rate: {type: int, min: 1, max: 10000}
+
+instances:
+  digs:
+    use: "kit:meter"
+    with: {every: {ref: param.interval}}
+  wages:
+    use: "kit:credit"
+    with: {currency: {ref: param.token}, per_batch: {ref: param.pay_per_batch}}
+  deposit:
+    enabled: true                      # 只关存货时，旧货箱仍可取出
+    use: "kit:exchange"
+    with:
+      pay: {ref: param.token}
+      receive: {ref: param.stock}
+      price: {ref: param.exchange_rate}
+      yield_each: 1
+  redeem:
+    use: "kit:exchange"
+    with:
+      pay: {ref: param.stock}
+      receive: {ref: param.token}
+      price: 1
+      yield_each: {ref: param.exchange_rate}
+
+# from 是原因，to 是接收本次输入的组件，args 在每次调用时求值。
+links:
+  count_dig:
+    from: "ob:after-mine"              # 每次实挖一次，不受进度倍率影响
+    to: digs.feed
+    args: {units: 1}
+  issue_wages:
+    from: digs.reached
+    to: wages.grant
+    args: {batches: "event.batches"}
+
+# 入口只暴露 quantity。岛屿和玩家身份只能由服务端提供。
+entries:
+  store:
+    to: deposit.buy
+    access: island-member
+    fields: {quantity: {type: int, min: 1, max: 16}}
+    args: {quantity: "request.quantity"}
+  take:
+    to: redeem.buy
+    access: island-member
+    fields: {quantity: {type: int, min: 1, max: 16}}
+    args: {quantity: "request.quantity"}
+
+# 只有服主能在预设里连接这个输入。端口沿用 grant 的 batches 签名，不生成玩家命令。
+ports:
+  inputs:
+    bonus: {to: wages.grant}

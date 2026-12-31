@@ -1,0 +1,14 @@
+# 单纯入账，币种由装配者指定。只能指向个人资产，不在实挖路径触碰岛仓。
+id: credit
+params:
+  currency: {type: currency, scope: player}
+  per_batch: {type: int, min: 1, max: 10000, default: 1}
+inputs:
+  grant:
+    args:
+      batches: {type: int, min: 1, max: 64}
+    grants:
+      - kind: asset
+        op: add
+        target: {ref: param.currency}
+        value: "param.per_batch * arg.batches"

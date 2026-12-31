@@ -1,0 +1,30 @@
+# 私人预览。允许私人预览，不改变随机进度。
+# 可在 presets/<预设>.yml 的 mounts.preview 设置 enabled、active-when、with。
+# preview 表示每次查询展示的后续方块数。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。查看命令表和编译值，观察预览入口、预览条数。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: preview
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+params:
+  preview:
+    type: int
+    min: 1
+    max: 32
+    default: 3
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_preview:
+    use: ob:button
+    with:
+      order: 30
+      name: 预览方块
+      action: preview
+  service_preview:
+    use: ob:preview
+    local: preview
+    with:
+      preview:
+        ref: param.preview

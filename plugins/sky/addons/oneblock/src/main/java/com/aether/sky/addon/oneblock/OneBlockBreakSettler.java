@@ -8,20 +8,32 @@ import com.aether.sky.addon.oneblock.OneBlockStageModel.ContainerStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.EventStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.MobStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.VanillaOverwrite;
 import com.aether.sky.api.Island;
 import net.kyori.adventure.sound.Sound;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Pure reward and encounter settler invoked on regular OneBlock breaks to combine custom block
- * drops, entry extra drops, mob spawns, scripted event effects, overlay milestones, and actions.
+ * drops, explicit vanilla overwrite rules, mob spawns, scripted event effects, overlays, and hooks.
  */
 final class OneBlockBreakSettler {
+
+    static void trace(Player player, StageView before) {
+        if (before.primaryEntry().debug()) {
+            LOG.info("[OneBlock Debug] settle primary={} phase={} stage={} player={}",
+                    before.primaryEntry().kind(), before.phase().id(), before.stage(), player.getName());
+        }
+    }
+
+    static final Logger LOG = LoggerFactory.getLogger(OneBlockBreakSettler.class);
 
     record BreakRewards(List<ItemStack> drops, boolean includeVanillaDrops, int bonusExp, boolean includeVanillaExp) {}
 
@@ -62,25 +74,39 @@ final class OneBlockBreakSettler {
             BreakContext ctx, Island island, StageView before, OneBlockActionHost actions, RewardAccumulator acc
     ) {
         Player player = ctx.player();
-        switch (before.primaryEntry()) {
+        long seed = OneBlockProgress.stageSeed(island.id(), player.getUniqueId(), before.stage(), 0xA24BAED4963EE407L);
+        StageEntry primary = before.primaryEntry();
+        trace(player, before);
+        switch (primary) {
             case BlockStageEntry b -> {
-                if (b.replaceDrops()) acc.suppressVanilla();
-                acc.addDrops(actions.buildExtraDrops(b.extraDrops(), player));
-                acc.bonusExp += b.bonusExp();
-                actions.emitFx(ctx.world(), ctx.x(), ctx.y(), ctx.z(), b.particle(), b.sound());
+                applyOverwrite(b.overwrite(), acc);
+                acc.addDrops(actions.buildExtraDrops(b.fixedDrops(), player));
+                acc.bonusExp += b.bonusExp().sample(seed);
+                actions.emitFx(ctx.world(), ctx.x(), ctx.y(), ctx.z(), b.particle(), b.sound(), seed);
             }
             case MobStageEntry m -> {
                 if (m.display() != null) acc.suppressVanilla();
                 actions.spawnMobEntry(m, ctx.world(), ctx.x(), ctx.y(), ctx.z(), island.id(), player.getUniqueId(), before.stage());
-                acc.bonusExp += m.bonusExp();
+                acc.bonusExp += m.bonusExp().sample(seed);
             }
             case EventStageEntry ev -> {
                 if (ev.display() != null) acc.suppressVanilla();
-                acc.addDrops(actions.executeEventEntry(
-                        ev, player, ctx.world(), ctx.x(), ctx.y(), ctx.z(), island.id(), before.stage()));
-                acc.bonusExp += ev.bonusExp();
+                var out = actions.executeEventEntry(
+                        ev, player, ctx.world(), ctx.x(), ctx.y(), ctx.z(), island.id(), before.phase(),
+                        before.minedCount(), before.stage());
+                acc.addDrops(out.drops());
+                acc.bonusExp += ev.bonusExp().sample(seed) + out.lootExp();
             }
             case ContainerStageEntry ignored -> {}
+        }
+    }
+
+    private static void applyOverwrite(VanillaOverwrite overwrite, RewardAccumulator acc) {
+        switch (overwrite) {
+            case NONE -> {}
+            case ITEMS -> acc.includeVanillaDrops = false;
+            case EXP -> acc.includeVanillaExp = false;
+            case ALL -> acc.suppressVanilla();
         }
     }
 
@@ -90,13 +116,20 @@ final class OneBlockBreakSettler {
         StageEntry overlay = before.overlayEntry();
         if (overlay == null) return;
         Player player = ctx.player();
+        long seed = OneBlockProgress.stageSeed(island.id(), player.getUniqueId(), before.stage(), 0x9FB21C651E98DF25L);
+        if (overlay.debug()) {
+            LOG.info("[OneBlock Debug] settle overlay={} phase={} stage={} player={}",
+                    overlay.kind(), before.phase().id(), before.stage(), player.getName());
+        }
         if (overlay instanceof MobStageEntry om) {
             actions.spawnMobEntry(om, ctx.world(), ctx.x(), ctx.y(), ctx.z(), island.id(), player.getUniqueId(), before.stage());
-            acc.bonusExp += om.bonusExp();
+            acc.bonusExp += om.bonusExp().sample(seed);
         } else if (overlay instanceof EventStageEntry oev) {
-            acc.addDrops(actions.executeEventEntry(
-                    oev, player, ctx.world(), ctx.x(), ctx.y(), ctx.z(), island.id(), before.stage()));
-            acc.bonusExp += oev.bonusExp();
+            var out = actions.executeEventEntry(
+                    oev, player, ctx.world(), ctx.x(), ctx.y(), ctx.z(), island.id(), before.phase(),
+                    before.minedCount(), before.stage());
+            acc.addDrops(out.drops());
+            acc.bonusExp += oev.bonusExp().sample(seed) + out.lootExp();
         }
         actions.executeProgram(overlay.onBreak(), player, island.id(), before.phase(),
                 before.minedCount(), before.stage(), ctx.world(), ctx.x(), ctx.y(), ctx.z());

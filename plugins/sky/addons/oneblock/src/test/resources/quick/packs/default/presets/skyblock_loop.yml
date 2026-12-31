@@ -1,0 +1,140 @@
+# 在 config.yml 写 preset: default:skyblock_loop 选择这套玩法。改动后执行 /asky reload。
+# 每行左边是稳定挂载名，use 是玩法定义。enabled 默认 true，active-when 默认 "1"。
+# with 中有 default 的参数可省略。optional 仅表示可以移除整份定义，写错字段仍会拒绝发布。示例条件为 "cycle.rank >= 2 && world.overworld"。
+# 完整预设显式列出调参项。精简预设只保留差异，世界与轮回由普通玩法实例提供。
+id: skyblock_loop
+# 同一系列预设有意沿用同一生涯存档。自行创建的预设省略此项时按预设名隔离。
+storage: career
+mounts:
+  progression: {use: "default:progression", optional: true}
+  nether: {use: "default:nether", optional: true}
+  routes: {use: "default:routes", optional: true}
+  supplies: {use: "default:supplies", optional: true}
+  star: {use: "default:star", optional: true}
+  talent: {use: "default:talent", optional: true}
+  buff: {use: "default:buff", optional: true}
+  boon: {use: "default:boon", optional: true}
+  compass: {use: "default:compass", optional: true}
+  resonance: {use: "default:resonance", optional: true}
+  affix: {use: "default:affix", optional: true}
+  shiny: {use: "default:shiny", optional: true}
+  fusion: {use: "default:fusion", optional: true}
+  heat: {use: "default:heat", optional: true}
+  fever: {use: "default:fever", optional: true}
+  gear: {use: "default:gear", with: {max_tier: 2}, optional: true}
+  pity: {use: "default:pity", optional: true}
+  milestone: {use: "default:milestone", optional: true}
+  lucky: {use: "default:lucky", enabled: false, optional: true}
+  greedy: {use: "default:greedy", enabled: false, optional: true}
+  overclock: {use: "default:overclock", enabled: false, optional: true}
+  core: {use: "default:core", enabled: false, optional: true}
+  portal: {use: "default:portal", enabled: false, optional: true}
+  realms: {use: "default:realms", enabled: false, optional: true}
+  dungeons: {use: "default:dungeons", enabled: false, optional: true}
+  assist: {use: "default:assist", enabled: false, optional: true}
+  juice: {use: "default:juice", enabled: false, optional: true}
+  catalyst: {use: "default:catalyst", enabled: false, optional: true}
+  collections: {use: "default:collections", enabled: false, optional: true}
+  jackpot: {use: "default:jackpot", enabled: false, optional: true}
+  market: {use: "default:market", enabled: false, optional: true}
+  withdraw: {use: "default:withdraw", enabled: false, optional: true}
+  hud: {use: "default:hud", optional: true}
+  alerts: {use: "default:alerts", optional: true}
+  preview: {use: "default:preview", optional: true}
+  menu: {use: "default:menu", optional: true}
+  effects: {use: "default:effects", optional: true}
+
+# 组合表只作用于同名挂载。复制 mounts 项并改名时，新实例从私有状态和私有资源开始。
+# board 指定运行空间。一个空间共享实际方块、入口和轮回，独占能力可放入其他空间。
+# assets 把左边的本地资源绑定到右边的包级账户。删除映射后恢复私有身份。
+# inputs 将输入接到“挂载名.输出名”。? 表示允许整份来源被移除。已安装来源缺少输出仍报错。
+# 普通开关只需写挂载名。input 读取当前激活状态，bound 只检查装配，二者不可混用来降价。
+bindings:
+  environment:
+    assets: {coins: "default:coins", souls: "default:souls", relics: "default:relics", stones: "default:stones", earth: "default:earth", inferno: "default:inferno", stardust: "default:stardust", ember: "default:ember", focus: "default:focus", extra_pay: "default:extra_pay"}
+  progression:
+    board: main
+    assets: {coins: "default:coins", souls: "default:souls", relics: "default:relics", stones: "default:stones", earth: "default:earth", inferno: "default:inferno", stardust: "default:stardust", ember: "default:ember", focus: "default:focus", extra_pay: "default:extra_pay"}
+    inputs: {fragments: "?collections", minerals: "?core", parts: "?dungeons", trials: "?realms"}
+  nether:
+    board: main
+  routes:
+    board: main
+  supplies:
+    board: main
+  talent:
+    assets: {souls: "default:souls"}
+    inputs: {rush: "?fever.rush"}
+  buff:
+    assets: {coins: "default:coins"}
+  compass:
+    board: main
+  resonance:
+    inputs: {power: "?gear.power"}
+  affix:
+    assets: {extra_pay: "default:extra_pay"}
+    inputs: {rush: "?fever.rush"}
+  shiny:
+    assets: {extra_pay: "default:extra_pay"}
+  fusion:
+    board: main
+  gear:
+    assets: {coins: "default:coins", relics: "default:relics", final_component: "default:final_component"}
+    inputs: {discount: "?overclock.discount", parts: "?dungeons"}
+  pity:
+    board: main
+    inputs: {lucky: "?lucky.lucky", greedy: "?greedy.greedy", shiny: "?shiny.shiny", keys: "?realms.keys", tickets: "?dungeons.tickets"}
+  milestone:
+    assets: {souls: "default:souls"}
+  lucky:
+    assets: {coins: "default:coins"}
+  greedy:
+    assets: {coins: "default:coins", relics: "default:relics", stones: "default:stones"}
+    inputs: {minerals: "?core"}
+  overclock:
+    inputs: {rush: "?fever.rush", shine: "?shiny.shine", grove: "?realms.grove", fissure: "?realms.fissure", vault: "?realms.vault"}
+    assets: {coins: "default:coins"}
+  core:
+    assets: {coins: "default:coins", stones: "default:stones"}
+  portal:
+    board: main
+    assets: {portal_frame_bound: "default:portal_frame_bound", portal_frame_tradable: "default:portal_frame_tradable"}
+    inputs: {rift: "?realms.rift"}
+  realms:
+    assets: {coins: "default:coins", relics: "default:relics", stones: "default:stones", key: "default:key", nether_key: "default:nether_key", end_key: "default:end_key", earth: "default:earth", inferno: "default:inferno", ember: "default:ember"}
+    inputs: {power: "?gear.power", fragments: "?collections", minerals: "?core"}
+  dungeons:
+    assets: {coins: "default:coins", relics: "default:relics", stones: "default:stones", ticket: "default:ticket", citadel: "default:citadel", final_ticket: "default:final_ticket", final_component: "default:final_component", stardust: "default:stardust", ember: "default:ember", focus: "default:focus"}
+    inputs: {fragments: "?collections", minerals: "?core"}
+  assist:
+    board: main
+  juice:
+    board: main
+    assets: {coins: "default:coins"}
+    inputs: {grove: "?realms.grove", fissure: "?realms.fissure", vault: "?realms.vault"}
+  catalyst:
+    board: main
+    assets: {coins: "default:coins"}
+    inputs: {ruin: "?dungeons.ruin", fort: "?dungeons.fort", throne: "?dungeons.throne"}
+  collections:
+    assets: {coins: "default:coins", stones: "default:stones", portal_frame_bound: "default:portal_frame_bound", earth: "default:earth", inferno: "default:inferno", stardust: "default:stardust", ember: "default:ember", focus: "default:focus"}
+    inputs: {level: "?core.level", gate: "?portal"}
+  jackpot:
+    board: main
+    assets: {coins: "default:coins"}
+  market:
+    board: main
+    assets: {coins: "default:coins", ticket: "default:ticket"}
+  withdraw:
+    board: main
+    assets: {coins: "default:coins"}
+  hud:
+    board: main
+  alerts:
+    board: main
+  preview:
+    board: main
+  menu:
+    board: main
+  effects:
+    board: main

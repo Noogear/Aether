@@ -1,0 +1,231 @@
+# 秘境。新秘境与钥匙。已扣款的挑战可按原规则完成。
+# 可在 presets/<预设>.yml 的 mounts.realms 设置 enabled、active-when、with。
+# blocks 表示秘境入场后要求完成的有效实挖次数。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R4 消耗主界钥匙入场，挖完林地秘境，观察入场、所需块数、金币花费、通关数。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: realms
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+resources:
+  coins: {name: 金币, scope: player}
+  relics: {name: 遗物, scope: player}
+  stones: {name: 星石, scope: player}
+  key: {name: 主界钥匙, scope: player}
+  nether_key: {name: 下界钥匙, scope: player}
+  end_key: {name: 末地钥匙, scope: player}
+  earth: {name: 大地碎片, scope: player}
+  inferno: {name: 炼狱碎片, scope: player}
+  ember: {name: 余烬, scope: player}
+# 对外只开放下列具名端口，右侧是本地能力的类型与 local 标识。
+outputs:
+  keys: event.keys
+  grove: challenge.grove
+  fissure: challenge.fissure
+  vault: challenge.vault
+  rift: challenge.fissure
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  power: upgrade
+  fragments: active
+  minerals: active
+params:
+  blocks:
+    type: int
+    min: 1
+    max: 100000
+    default: 96
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_act_challenge_grove_0:
+    use: ob:button
+    with:
+      order: 240
+      name: 普通·林地秘境
+      entry: grove 0
+  button_act_challenge_grove_1:
+    use: ob:button
+    with:
+      order: 250
+      name: 注魔·林地秘境
+      entry: grove 1
+  button_act_challenge_fissure_0:
+    use: ob:button
+    with:
+      order: 260
+      name: 普通·下界裂隙
+      entry: fissure 0
+  button_act_challenge_fissure_1:
+    use: ob:button
+    with:
+      order: 270
+      name: 注魔·下界裂隙
+      entry: fissure 1
+  button_act_challenge_vault_0:
+    use: ob:button
+    with:
+      order: 280
+      name: 普通·虚空秘境
+      entry: vault 0
+  button_act_challenge_vault_1:
+    use: ob:button
+    with:
+      order: 290
+      name: 注魔·虚空秘境
+      entry: vault 1
+  event_keys:
+    use: ob:random
+    local: keys
+    with:
+      notice: default:hit_keys
+      when: cycle.rank >= 4 && !world.end
+      chance: 0.0008
+      grants:
+        - kind: asset
+          target: end_key
+          op: add
+          value: 1
+          when: ctx.roll < 0.22
+        - kind: asset
+          target: key
+          op: add
+          value: 1
+          when: world.overworld && ctx.roll >= 0.22
+        - kind: asset
+          target: nether_key
+          op: add
+          value: 1
+          when: world.nether && ctx.roll >= 0.22
+  challenge_grove:
+    use: ob:realm
+    local: grove
+    with:
+      name: 林地秘境
+      world: overworld
+      when: cycle.rank >= 4
+      # cost 中每种货币必须足额，ctx.level 表示购买数量、档位或当前等级。
+      cost:
+        - asset: key
+          amount: 1
+      phases:
+        - default:lush_geode
+        - default:mushroom_haven
+        - default:ancient_sculk
+      blocks:
+        ref: param.blocks
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 'ctx.boosted || world.end ? 1.3 : 1'
+      grants:
+        - kind: progress
+          value: '(ctx.boosted ? 640 : 440) + (input.power >= 2 ? 200 : 0)'
+        - kind: asset
+          target: coins
+          op: add
+          value: 'ctx.boosted ? 7800 : 5000'
+        - kind: asset
+          target: relics
+          op: add
+          value: 'ctx.boosted ? 8 : 6'
+        - kind: asset
+          target: stones
+          op: add
+          value: 'ctx.boosted ? 36 : 24'
+          when: input.minerals && cycle.rank >= 5
+        - kind: asset
+          target: earth
+          op: add
+          value: 'ctx.boosted ? 13 : 8'
+          when: input.fragments && cycle.rank >= 7 && world.overworld
+  challenge_fissure:
+    use: ob:realm
+    local: fissure
+    with:
+      name: 下界裂隙
+      world: nether
+      when: cycle.rank >= 4
+      cost:
+        - asset: nether_key
+          amount: 1
+      phases:
+        - default:nether_fortress
+        - default:basalt_bastion
+        - default:end_city
+      blocks:
+        ref: param.blocks
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 'ctx.boosted || world.end ? 1.3 : 1'
+      grants:
+        - kind: progress
+          value: '(ctx.boosted ? 640 : 440) + (input.power >= 2 ? 200 : 0)'
+        - kind: asset
+          target: coins
+          op: add
+          value: 'ctx.boosted ? 7800 : 5000'
+        - kind: asset
+          target: relics
+          op: add
+          value: 'ctx.boosted ? 8 : 6'
+        - kind: asset
+          target: stones
+          op: add
+          value: 'ctx.boosted ? 36 : 24'
+          when: input.minerals && cycle.rank >= 5
+        - kind: asset
+          target: inferno
+          op: add
+          value: 'ctx.boosted ? 13 : 8'
+          when: input.fragments && cycle.rank >= 7 && world.nether
+  challenge_vault:
+    use: ob:realm
+    local: vault
+    with:
+      name: 虚空秘境
+      world: end
+      when: cycle.rank >= 4
+      cost:
+        - asset: end_key
+          amount: 1
+      phases:
+        - default:end_city
+        - default:ancient_sculk
+      blocks:
+        ref: param.blocks
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 'ctx.boosted || world.end ? 1.3 : 1'
+      grants:
+        - kind: progress
+          value: '(ctx.boosted ? 640 : 440) + (input.power >= 2 ? 200 : 0)'
+        - kind: asset
+          target: coins
+          op: add
+          value: 'ctx.boosted ? 7800 : 5000'
+        - kind: asset
+          target: relics
+          op: add
+          value: 'ctx.boosted ? 8 : 6'
+        - kind: asset
+          target: stones
+          op: add
+          value: 'ctx.boosted ? 36 : 24'
+          when: input.minerals && cycle.rank >= 5
+        - kind: asset
+          target: ember
+          op: add
+          value: 'ctx.boosted ? 13 : 8'
+          when: input.fragments && cycle.rank >= 7 && world.end
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  grove: {to: challenge_grove.enter, access: island-member}
+  fissure: {to: challenge_fissure.enter, access: island-member}
+  vault: {to: challenge_vault.enter, access: island-member}

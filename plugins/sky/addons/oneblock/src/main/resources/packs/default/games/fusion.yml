@@ -1,0 +1,30 @@
+# 生态融合。高转生阶段交错生成两种生态。
+# 可在 presets/<预设>.yml 的 mounts.fusion 设置 enabled、active-when、with。
+# offset 表示交错阶段相对于当前阶段的偏移。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R8 同一首段对照实挖序号 0 与 1，观察偶数段落、奇数段落。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: fusion
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+params:
+  offset:
+    type: int
+    min: 1
+    max: 1024
+    default: 5
+instances:
+  surface:
+    # 将路线规则装到指定世界。关闭时保留默认路线和阶段池。
+    use: ob:route
+    with:
+      target: overworld
+      fusion:
+        # 交错生成周期，2 表示每两块中最后一块使用偏移池。
+        period: 2
+        when: cycle.rank >= 8
+        offset:
+          ref: param.offset

@@ -330,4 +330,43 @@ final class YamlCodecTest {
         assertFalse(openDiag.hasErrors());
         assertFalse(openDiag.hasWarnings());
     }
+
+    @Test
+    void derivedSectionsKeepTypesSourceAndLiteralTextInSnapshots() {
+        var raw = YamlLoader.parseString("rows: [{id: alpha, value: {ref: param.limit}, enabled: {ref: param.on}}]");
+        var bound = raw.bindScalars("ref", Map.of("param.limit", 16, "param.on", true), s -> s.replace("alpha", "beta"));
+        var item = bound.sectionList("rows").getFirst();
+        assertEquals(16, item.rawValue("value"));
+        assertEquals(true, item.rawValue("enabled"));
+        assertEquals("beta", item.string("id", ""));
+        assertEquals("alpha", raw.sectionList("rows").getFirst().string("id", ""));
+        assertEquals(raw.sourceName(), item.sourceName());
+        assertEquals(bound.rawMap(), YamlLoader.parseString(YamlSync.snapshot(bound)).rawMap());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> raw.bindScalars("ref", Map.of(), s -> s));
+    }
+
+    @Test
+    void derivedDataOwnsNestedValuesAndRejectsMalformedReferences() {
+        var list = new java.util.ArrayList<>(List.of(2));
+        var section = YamlSection.EMPTY.withEntries(Map.of("outer", Map.of("items", list)));
+        list.add(3);
+        assertEquals(List.of(2), section.rawValue("outer.items"));
+        var alternate = YamlLoader.parseString("field: {from: alpha}");
+        assertEquals(4, alternate.bindScalars("from", Map.of("alpha", 4), v -> v).intValue("field", 0));
+        for (String bad : List.of("{ref: 4}", "{ref: alpha, x: 4}", "{ref: missing}")) {
+            var root = YamlLoader.parseString("outer: {items: [" + bad + "]}");
+            var failure = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> root.bindScalars("ref", Map.of("alpha", 4), v -> v));
+            assertTrue(failure.getMessage().contains("outer.items[0]"));
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class, () -> section.withEntries(null));
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class, () -> section.withValue(null, 1));
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class, () -> section.withValue("outer", null));
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class, () -> YamlSync.snapshot(null));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> section.withValue("outer", new Object()));
+        var mutable = new java.util.ArrayList<>(List.of("a"));
+        var copied = section.withValue("outer", mutable);
+        mutable.add("b");
+        assertEquals(List.of("a"), copied.rawValue("outer"));
+    }
 }

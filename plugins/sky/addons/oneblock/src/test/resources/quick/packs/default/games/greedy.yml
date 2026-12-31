@@ -1,0 +1,79 @@
+# 贪心桶。贪心桶、主动加注与基础收工奖励。关闭不影响已存桶的收工。
+# 可在 presets/<预设>.yml 的 mounts.greedy 设置 enabled、active-when、with。
+# stake 表示每次贪心桶主动加注的金币成本。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R6 已存 1 桶，先加注再收工，观察加注、花费、领取、剩余桶。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: greedy
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+# per-claim 是独立账户每领取一幕的补给量，共用资产时由预设提供产出，不能重复领取。
+resources:
+  coins: {name: 金币, scope: player, per-claim: 12000}
+  relics: {name: 遗物, scope: player}
+  stones: {name: 星石, scope: player}
+# 对外只开放下列具名端口，右侧是本地能力的类型与 local 标识。
+outputs:
+  greedy: event.greedy
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  minerals: active
+params:
+  stake:
+    type: int
+    min: 1
+    max: 10000000
+    default: 500
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_act_event_greedy:
+    use: ob:button
+    with:
+      order: 170
+      name: 贪心桶加注
+      entry: bet
+  event_greedy:
+    use: ob:random
+    local: greedy
+    with:
+      notice: default:hit_greedy
+      name: 贪心桶
+      when: cycle.rank >= 6 && !world.end && cycle.act < cycle.acts
+      chance: 0.02
+      gamble:
+        # cost 中每种货币必须足额，ctx.level 表示购买数量、档位或当前等级。
+        cost:
+          - asset: coins
+            amount: {ref: param.stake}
+        chance: 0.55
+        grants:
+          - kind: asset
+            target: coins
+            op: add
+            value: 2400
+          - kind: asset
+            target: stones
+            op: add
+            value: 8
+            when: input.minerals
+        on-claim:
+          - kind: asset
+            target: coins
+            op: add
+            value: 600 * ctx.level
+          - kind: asset
+            target: relics
+            op: add
+            value: ctx.level
+          - kind: asset
+            target: stones
+            op: add
+            value: 3 * ctx.level
+            when: input.minerals
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  bet: {to: event_greedy.gamble, access: island-member}

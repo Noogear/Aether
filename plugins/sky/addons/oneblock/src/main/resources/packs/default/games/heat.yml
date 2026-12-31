@@ -1,0 +1,48 @@
+# 热度。玩家自选难度与额外收益。
+# 可在 presets/<预设>.yml 的 mounts.heat 设置 enabled、active-when、with。
+# initial_cap 表示解锁初期可选的最高热度。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R8 开局尝试 3 档，再挖 1 块尝试 1 档，观察首次选择、热度、挖后改档成功。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: heat
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+params:
+  initial_cap:
+    type: int
+    min: 1
+    max: 64
+    default: 5
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_act_state_heat:
+    use: ob:button
+    with:
+      order: 140
+      name: 热度档位
+      entry: set
+      inputs: 1
+  state_heat:
+    use: ob:per-run
+    local: heat
+    with:
+      name: 热度
+      when: cycle.rank >= 8
+      cap: 'cycle.rank >= 9 ? 10 : param.initial_cap'
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 1 / (1 + 0.07 * ctx.level)
+        - channel: stat.act_yield
+          op: add
+          value: ctx.level * 0.1
+        - channel: stat.rebirth_souls
+          op: ratio
+          value: ctx.level * 0.14
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  set: {to: state_heat.set, access: island-member}

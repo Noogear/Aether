@@ -1,0 +1,66 @@
+# 第 4 份阶段示例 · 干旱恶地
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+id: arid_mesa
+enabled: true
+title: "<gold>干旱恶地"
+unlock-at: 420
+entries:
+  - { kind: block, block: SAND, weight: 18 }
+  - { kind: block, block: SANDSTONE, weight: 16 }
+  - { kind: block, block: CUT_SANDSTONE, weight: 10 }
+  - { kind: block, block: RED_SAND, weight: 12 }
+  - { kind: block, block: TERRACOTTA, weight: 12 }
+  - { kind: block, block: ORANGE_TERRACOTTA, weight: 10 }
+  - { kind: block, block: YELLOW_TERRACOTTA, weight: 8 }
+  - { kind: block, block: ACACIA_LOG, weight: 8 }
+  - { kind: block, block: GOLD_ORE, weight: 6, tags: [ore] }
+milestones:
+  - every: 32
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<gold>干旱恶地补给桶"
+        layout: random
+        rolls: 4
+        unique-loot: true
+        bonus-exp: 24
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 18
+            item: { material: CACTUS, amount: 3 }
+          - kind: item
+            weight: 16
+            item: { material: ACACIA_SAPLING, amount: 2 }
+          - kind: item
+            weight: 16
+            item: { material: GUNPOWDER, amount: 4 }
+          - kind: item
+            weight: 14
+            item: { material: GOLD_INGOT, amount: 3 }
+          - kind: item
+            weight: 12
+            item: { material: DEAD_BUSH, amount: 2 }
+          - kind: item
+            weight: 10
+            item: { material: TNT, amount: 1 }
+          - kind: item
+            weight: 7
+            item: { material: ARCHER_POTTERY_SHERD, amount: 1 }
+          - kind: item
+            weight: 7
+            item: { material: MINER_POTTERY_SHERD, amount: 1 }
+  - every: 52
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: HUSK, weight: 30 }
+          - { entity: PARCHED, weight: 25 }
+          - { entity: RABBIT, weight: 20 }
+          - { entity: ARMADILLO, weight: 15 }
+          - { entity: CAMEL, weight: 10 }

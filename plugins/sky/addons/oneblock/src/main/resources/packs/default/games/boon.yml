@@ -1,0 +1,116 @@
+# 轮内祝福。当轮三选一祝福，转生后重新选择。
+# 可在 presets/<预设>.yml 的 mounts.boon 设置 enabled、active-when、with。
+# unlock_rank 表示三种祝福共同的最低转生等级。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R3 依次选力量和迅捷，观察选力量、选迅捷、祝福编号。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: boon
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 本地资产默认独立。给多个挂载配置同一 assets 映射才会共用该计数。
+resources:
+  blessing: {kind: counter, name: 祝福, scope: run}
+params:
+  unlock_rank:
+    type: int
+    min: 0
+    max: 10000
+    default: 3
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_act_upgrade_force:
+    use: ob:button
+    with:
+      order: 110
+      name: 力量祝福
+      entry: force 1
+  button_act_upgrade_fortune:
+    use: ob:button
+    with:
+      order: 120
+      name: 幸运祝福
+      entry: fortune 1
+  button_act_upgrade_haste:
+    use: ob:button
+    with:
+      order: 130
+      name: 迅捷祝福
+      entry: haste 1
+  state_force:
+    use: ob:timed
+    local: force
+    with:
+      timer: run
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.progress_step
+          op: multiply
+          value: 1.1
+  state_fortune:
+    use: ob:timed
+    local: fortune
+    with:
+      timer: run
+      modifiers:
+        - channel: stat.yield
+          op: multiply
+          value: 1.2
+  state_haste:
+    use: ob:timed
+    local: haste
+    with:
+      timer: run
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 1.12
+  upgrade_force:
+    use: ob:recipe
+    local: force
+    with:
+      name: 力量祝福
+      when: cycle.rank >= param.unlock_rank && asset.blessing == 0
+      grants:
+        - kind: asset
+          target: blessing
+          op: set
+          value: 1
+        - kind: state
+          target: force
+          value: 1
+  upgrade_fortune:
+    use: ob:recipe
+    local: fortune
+    with:
+      name: 幸运祝福
+      when: cycle.rank >= param.unlock_rank && asset.blessing == 0
+      grants:
+        - kind: asset
+          target: blessing
+          op: set
+          value: 2
+        - kind: state
+          target: fortune
+          value: 1
+  upgrade_haste:
+    use: ob:recipe
+    local: haste
+    with:
+      name: 迅捷祝福
+      when: cycle.rank >= param.unlock_rank && asset.blessing == 0
+      grants:
+        - kind: asset
+          target: blessing
+          op: set
+          value: 3
+        - kind: state
+          target: haste
+          value: 1
+
+# 只有在这里公开的输入可从命令和菜单调用。调用者必须是所在岛屿的成员。
+# 用法为 /is ob use <挂载名> <入口名>，购买配方附数量，挑战附 0 或 1，按块模式附档位和预算。
+entries:
+  force: {to: upgrade_force.buy, access: island-member}
+  fortune: {to: upgrade_fortune.buy, access: island-member}
+  haste: {to: upgrade_haste.buy, access: island-member}

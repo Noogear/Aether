@@ -1,0 +1,37 @@
+# 基础世界与轮回是这套玩法的运行环境。第一轮门槛 48，无下界或末地要求。
+id: tide
+
+# 左侧键是稳定的挂载 ID，移动文件不改变进度归属。
+mounts:
+  coast: {use: "harbor:coast"}
+  pier:
+    use: "harbor:dock"
+    enabled: true
+    active-when: "world.overworld"
+    with:
+      interval: 4                     # 每 4 次真实挖掘计一批
+      pay_per_batch: 2
+      token: "harbor:pearl"
+      stock: "harbor:cargo"
+      exchange_rate: 4                # 正反兑换共用同一个比率
+  sailing:
+    use: "harbor:voyage"
+    enabled: true
+    active-when: "world.overworld && world.overworld.progress >= 8"
+    with:
+      ticket: "harbor:pearl"
+      price: 2
+      goal: 3                         # 入场后还需实挖的块数
+      clears_per_flag: 2
+      prize: "harbor:flag"
+# 两个挂载都没有主动教程。玩家通过主动操作、同伴交流或自行尝试发现入口。
+
+# 可选的跨玩法拼装。只把 enabled 改成 true 即可给每批航海旗追加一批码头工资。
+# 即使码头暂停，航行自己的发旗承诺仍有效。
+links:
+  sailors_bonus:
+    enabled: false
+    delivery: optional
+    from: sailing.milestone
+    to: pier.bonus
+    args: {batches: "event.batches"}

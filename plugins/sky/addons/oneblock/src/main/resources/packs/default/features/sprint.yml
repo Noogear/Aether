@@ -1,0 +1,23 @@
+# 可复用的限时属性。begin 刷新剩余次数，consume 在真实挖掘后扣一次。
+# modifiers 只查询属性，不消费次数。消费与刷新同一事件发生时，刷新写入最后生效。
+id: sprint
+params:
+  blocks: {type: int, min: 1, max: 10000, default: 20}
+  multiplier: {type: number, min: 1, max: 4, default: 1.15}
+state:
+  left: {type: int, scope: run, initial: 0}
+inputs:
+  begin:
+    phase: award                   # 发放新权益
+    grants:
+      - {kind: state, op: set, target: left, value: "param.blocks"}
+  consume:
+    phase: consume                 # 扣减刚刚用过的次数
+    when: "self.left > 0"
+    grants:
+      - {kind: state, op: set, target: left, value: "self.left - 1"}
+modifiers:
+  - channel: stat.mining_speed
+    op: multiply
+    when: "self.left > 0"
+    value: "param.multiplier"

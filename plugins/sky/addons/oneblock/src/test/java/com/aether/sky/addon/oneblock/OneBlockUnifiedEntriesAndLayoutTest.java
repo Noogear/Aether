@@ -13,9 +13,14 @@ import com.aether.sky.addon.oneblock.OneBlockContainerVault.DrainResult;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.BlockStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.ContainerStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.EventStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.LootKind;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.MobStageEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.VanillaOverwrite;
+import net.kyori.adventure.sound.Sound;
+import org.bukkit.Color;
 import org.bukkit.Material;
+import org.bukkit.Particle;
 import org.bukkit.World;
 import org.bukkit.entity.EntityType;
 import org.bukkit.inventory.ItemStack;
@@ -79,45 +84,58 @@ final class OneBlockUnifiedEntriesAndLayoutTest {
                 title: "<gold>Layouts"
                 unlock-at: 0
                 entries:
-                  - "STONE:100"
+                  - { kind: block, block: STONE, weight: 100 }
                 milestones:
                   - at: [10]
-                    type: CONTAINER
-                    block: BARREL
-                    layout: PATTERN
-                    unique-loot: true
-                    pattern:
-                      - "........."
-                      - "..A.B.A.."
-                      - "....C...."
-                    symbols:
-                      A: { item: { material: OAK_SAPLING, amount: 2 } }
-                      B: { item: { material: LAVA_BUCKET, amount: 1 } }
-                      C: { from-loot: true }
-                    loot:
-                      - { weight: 50, item: { material: DIAMOND, amount: 1 } }
-                      - { weight: 50, item: { material: EMERALD, amount: 1 } }
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        layout: pattern
+                        unique-loot: true
+                        pattern:
+                          - "........."
+                          - "..A.B.A.."
+                          - "....C...."
+                        symbols:
+                          A: { kind: item, item: { material: OAK_SAPLING, amount: 2 } }
+                          B: { kind: item, item: { material: LAVA_BUCKET, amount: 1 } }
+                          C: { kind: loot }
+                        loot:
+                          - { kind: item, weight: 50, item: { material: DIAMOND, amount: 1 } }
+                          - { kind: item, weight: 50, item: { material: EMERALD, amount: 1 } }
                   - at: [20]
-                    type: CONTAINER
-                    block: BARREL
-                    layout: CENTERED
-                    fixed:
-                      - item: { material: ICE, amount: 2 }
-                      - item: { material: LAVA_BUCKET, amount: 1 }
-                      - item: { material: BREAD, amount: 3 }
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        layout: centered
+                        fixed:
+                          - item: { material: ICE, amount: 2 }
+                          - item: { material: LAVA_BUCKET, amount: 1 }
+                          - item: { material: BREAD, amount: 3 }
                   - at: [30]
-                    type: CONTAINER
-                    block: BARREL
-                    layout: SEQUENTIAL
-                    rolls: 3
-                    unique-loot: true
-                    fixed:
-                      - slot: 26
-                        item: { material: GOLDEN_APPLE, amount: 1 }
-                    loot:
-                      - { weight: 34, item: { material: APPLE, amount: 1 } }
-                      - { weight: 33, item: { material: BREAD, amount: 1 } }
-                      - { weight: 33, item: { material: CARROT, amount: 1 } }
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        layout: sequential
+                        rolls: 3
+                        unique-loot: true
+                        fixed:
+                          - slot: 26
+                            item: { material: GOLDEN_APPLE, amount: 1 }
+                        loot:
+                          - { kind: item, weight: 34, item: { material: APPLE, amount: 1 } }
+                          - { kind: item, weight: 33, item: { material: BREAD, amount: 1 } }
+                          - { kind: item, weight: 33, item: { material: CARROT, amount: 1 } }
+                  - at: [40]
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        layout: sequential
+                        rolls: { min: 2, max: 3 }
+                        loot:
+                          - { kind: item, weight: 50, when: "math({stage} >= 40)", item: { material: APPLE, amount: 1 }, amount: { min: 2, max: 4 } }
+                          - { kind: item, weight: 50, when: "math({stage} >= 999)", item: { material: NETHERITE_INGOT, amount: 1 } }
+                          - { kind: empty, weight: 1, enabled: false }
                 """);
 
         // 1. PATTERN layout places A at 11 & 15, B at 13, C (loot) at 22.
@@ -146,38 +164,27 @@ final class OneBlockUnifiedEntriesAndLayoutTest {
         assertEquals(Material.GOLDEN_APPLE, seqInv.typeAt(26));
         Set<Material> drawn = Set.of(seqInv.typeAt(0), seqInv.typeAt(1), seqInv.typeAt(2));
         assertEquals(Set.of(Material.APPLE, Material.BREAD, Material.CARROT), drawn);
+
+        // 4. Conditional loot + amount range + rolls range + disabled empty entry skipped.
+        ContainerSpec condSpec = ((ContainerStageEntry) phase.replaceMilestones()[3].pool().getFirst()).container();
+        assertEquals(2, condSpec.loot().size(), "Disabled empty loot must be excluded");
+        assertTrue(condSpec.hasConditionalLoot());
+        OneBlockActionHost condHost = new OneBlockActionHost(null, null, null, null);
+        UUID islandId = UUID.randomUUID(), playerId = UUID.randomUUID();
+        ArrayHandle condInv = new ArrayHandle(27);
+        OneBlockContainerLayout.populate(condInv, condSpec, 77L, null, (s, p) -> new StubStack(s.material(), s.amount()),
+                c -> condHost.testCondition(c, null, playerId, islandId, phase, 40L, 40, null, 0, 80, 0));
+        assertTrue(condInv.nonEmptyCount() >= 2 && condInv.nonEmptyCount() <= 3);
+        for (int i = 0; i < condInv.nonEmptyCount(); i++) {
+            assertEquals(Material.APPLE, condInv.typeAt(i));
+            int amt = Objects.requireNonNull(condInv.getItem(i)).getAmount();
+            assertTrue(amt >= 2 && amt <= 4, "Sampled amount out of range: " + amt);
+        }
     }
 
     @Test
-    void unifiedEntriesCrossFileTemplatesPriorityMilestonesAndConditionsWork(@TempDir Path dir) throws Exception {
+    void unifiedEntriesRangesOverwriteParticleDataPotionIconAndEnabledDebugWork(@TempDir Path dir) throws Exception {
         Path phasesDir = dir.resolve("phases");
-        Path tplFile = phasesDir.resolve("templates/shared_rewards.yml");
-        Files.createDirectories(tplFile.getParent());
-        Files.writeString(tplFile, """
-                templates:
-                  common_barrel:
-                    type: CONTAINER
-                    block: BARREL
-                    title: "<gold>Common Barrel"
-                    layout: CENTERED
-                    rolls: 2
-                    loot:
-                      - { weight: 50, item: { material: APPLE, amount: 2 } }
-                      - { weight: 50, item: { material: BREAD, amount: 2 } }
-                  lucky_event:
-                    type: EVENT
-                    display: GOLD_BLOCK
-                    bonus-exp: 35
-                    particle: HAPPY_VILLAGER
-                    sound: "minecraft:block.amethyst_block.chime"
-                    drops:
-                      - { material: DIAMOND, amount: 1 }
-                    effects:
-                      - { type: HASTE, duration: 400, amplifier: 1 }
-                    on-break:
-                      - "message: '<gold>Lucky break at stage {stage}!'"
-                """, StandardCharsets.UTF_8);
-
         Path phaseFile = phasesDir.resolve("custom/01_rich.yml");
         Files.createDirectories(phaseFile.getParent());
         Files.writeString(phaseFile, """
@@ -185,70 +192,150 @@ final class OneBlockUnifiedEntriesAndLayoutTest {
                 title: "<gold>Rich"
                 unlock-at: 0
                 entries:
-                  - "STONE:60"
-                  - type: BLOCK
+                  - { kind: block, block: STONE, weight: 60 }
+                  - { kind: block, block: COBBLESTONE, weight: 10, enabled: false }
+                  - kind: block
                     block: IRON_ORE
                     weight: 20
-                    bonus-exp: 5
-                    drops:
-                      - { weight: 1, item: { material: IRON_NUGGET, amount: 2 } }
-                  - use: "lucky_event"
+                    overwrite: items
+                    debug: true
+                    bonus-exp: { min: 4, max: 8 }
+                    particle:
+                      type: block
+                      count: 10
+                      data: { block: GOLD_BLOCK }
+                    fixed:
+                      - item: { material: IRON_NUGGET, amount: 2 }
+                  - kind: event
                     weight: 10
+                    display: GOLD_BLOCK
                     when: "math({stage} >= 50)"
-                  - type: MOB
+                    bonus-exp: { min: 30, max: 40 }
+                    rolls: { min: 1, max: 2 }
+                    particle:
+                      type: dust_color_transition
+                      count: 16
+                      data: { from-color: "#ffaa00", to-color: "#00ffff", size: 1.4 }
+                    sound:
+                      type: "minecraft:block.amethyst_block.chime"
+                      source: player
+                      pitch: { min: 0.9, max: 1.2 }
+                    fixed:
+                      - item: { material: DIAMOND, amount: 1 }
+                    loot:
+                      - { kind: exp, weight: 50, value: { min: 10, max: 20 } }
+                      - { kind: empty, weight: 50 }
+                    potions:
+                      - { type: haste, duration-ticks: 400, amplifier: 1, particles: true, icon: false }
+                    hooks:
+                      break:
+                        - "message: '<gold>Lucky break at stage {stage}!'"
+                  - kind: mob
                     weight: 10
-                    pack:
-                      - { type: ZOMBIE, count: 2 }
-                    types:
-                      - "SKELETON:100"
+                    mobs:
+                      - { entity: ZOMBIE, count: { min: 1, max: 3 } }
+                    mob-pool:
+                      - { entity: SKELETON, weight: 100 }
                 milestones:
                   - every: 25
                     priority: 10
-                    use: "common_barrel"
-                    title: "<aqua>Overridden Barrel"
-                    rolls: 3
+                    debug: true
+                    range: { min: 1, max: 500 }
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        title: "<aqua>Overridden Barrel"
+                        layout: centered
+                        rolls: 3
+                        particle: { type: item, count: 8, offset: { x: 0.3, y: 0.5, z: 0.3 }, speed: 0.06, data: { material: DIAMOND } }
+                        sound: { type: "minecraft:block.barrel.open", source: block, volume: 0.8, pitch: 1.1 }
+                        hooks:
+                          open:
+                            - "message: '<gold>Opened barrel!'"
+                        loot:
+                          - { kind: item, weight: 50, item: { material: APPLE, amount: 2 } }
+                          - { kind: item, weight: 50, item: { material: BREAD, amount: 2 } }
                   - every: 100
                     priority: 20
-                    use: "common_barrel"
-                    title: "<light_purple>Rare Century Barrel"
-                    rolls: 5
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        title: "<light_purple>Rare Century Barrel"
+                        layout: centered
+                        rolls: 5
+                        loot:
+                          - { kind: item, weight: 50, item: { material: APPLE, amount: 2 } }
+                          - { kind: item, weight: 50, item: { material: BREAD, amount: 2 } }
                   - every: 20
-                    type: MOB
-                    types: ["COW:100"]
+                    pool:
+                      - kind: mob
+                        mob-pool:
+                          - { entity: COW, weight: 100 }
+                  - every: 15
+                    enabled: false
+                    pool:
+                      - kind: mob
+                        mob-pool:
+                          - { entity: PIG, weight: 100 }
                 """, StandardCharsets.UTF_8);
 
-        OneBlockPhasePack pack = OneBlockPhasePack.open(phasesDir, res -> null, null, null);
-        assertEquals(1, pack.get().phases().size(), "Template-only file must not produce a phase");
-        PhaseConfig phase = pack.get().phases().getFirst();
+        var pack = OneBlockPhasePack.compileValidated(OneBlockPackLoader.read(phasesDir, "phases", null));
+        assertEquals(1, pack.phases().size());
+        PhaseConfig phase = pack.phases().getFirst();
         assertEquals("rich", phase.id());
-        assertEquals(4, phase.entryCount());
+        assertEquals(4, phase.entryCount(), "Disabled COBBLESTONE entry must be excluded");
         assertTrue(phase.hasConditionalEntries());
 
         // Verify BLOCK, EVENT, MOB entries decoded with expected fields.
         BlockStageEntry ore = (BlockStageEntry) phase.entryAt(1);
         assertEquals(Material.IRON_ORE, ore.block().vanillaMaterial());
-        assertEquals(1, ore.extraDrops().size());
+        assertEquals(VanillaOverwrite.ITEMS, ore.overwrite());
+        assertTrue(ore.debug());
+        assertEquals(4, ore.bonusExp().min());
+        assertEquals(8, ore.bonusExp().max());
+        assertEquals(Material.GOLD_BLOCK, Objects.requireNonNull(ore.particle()).deferredMaterial());
+        assertEquals(1, ore.fixedDrops().size());
+
         EventStageEntry lucky = (EventStageEntry) phase.entryAt(2);
         assertEquals(Material.GOLD_BLOCK, lucky.display().vanillaMaterial());
-        assertEquals(35, lucky.bonusExp());
+        assertEquals(30, lucky.bonusExp().min());
+        assertEquals(40, lucky.bonusExp().max());
         assertEquals(1, lucky.effects().size());
+        assertFalse(lucky.effects().getFirst().icon());
+        assertEquals(LootKind.EXP, lucky.loot().getFirst().kind());
+        assertEquals(LootKind.EMPTY, lucky.loot().get(1).kind());
+        var transition = (Particle.DustTransition) Objects.requireNonNull(Objects.requireNonNull(lucky.particle()).spec().data());
+        assertEquals(Color.fromRGB(0xFFAA00), transition.getColor());
+        assertEquals(Color.fromRGB(0x00FFFF), transition.getToColor());
+        assertNotNull(lucky.sound());
+        assertEquals(Sound.Source.PLAYER, lucky.sound().source());
         assertNotNull(lucky.onBreak());
+
         MobStageEntry ambush = (MobStageEntry) phase.entryAt(3);
         assertNull(ambush.display());
-        assertEquals(2, ambush.pack().getFirst().count());
+        assertEquals(1, ambush.pack().getFirst().count().min());
+        assertEquals(3, ambush.pack().getFirst().count().max());
         assertEquals(EntityType.ZOMBIE, ambush.pack().getFirst().type());
 
         // Verify priority override: stage 25 -> Overridden Barrel; stage 100 -> Rare Century Barrel.
         UUID island = UUID.randomUUID(), player = UUID.randomUUID();
         ContainerStageEntry at25 = (ContainerStageEntry) OneBlockProgress.selectPrimaryEntry(island, player, 25, phase, c -> true);
         assertEquals("<aqua>Overridden Barrel", at25.container().title());
-        assertEquals(3, at25.container().rolls());
+        assertEquals(3, at25.container().rolls().max());
         assertEquals(LayoutMode.CENTERED, at25.container().layout());
+        assertNotNull(at25.container().onOpen());
+        assertEquals(Material.DIAMOND, Objects.requireNonNull(at25.container().particle()).deferredMaterial());
+        assertEquals(0.5F, at25.container().particle().style().spreadY(), 1e-6F);
+        assertEquals(0.06F, at25.container().particle().style().speed(), 1e-6F);
+        assertNotNull(at25.container().sound());
+        assertEquals(Sound.Source.BLOCK, at25.container().sound().source());
         ContainerStageEntry at100 = (ContainerStageEntry) OneBlockProgress.selectPrimaryEntry(island, player, 100, phase, c -> true);
         assertEquals("<light_purple>Rare Century Barrel", at100.container().title());
-        assertEquals(5, at100.container().rolls());
+        assertEquals(5, at100.container().rolls().max());
 
-        // Verify overlay mob milestone attaches on non-container stage 20, skipped on container stage 100.
+        // Verify overlay mob milestone attaches on stage 20, skipped on stage 15 (disabled) & 100 (container).
+        StageEntry primary15 = OneBlockProgress.selectPrimaryEntry(island, player, 15, phase, c -> true);
+        assertNull(OneBlockProgress.selectOverlayEntry(island, player, 15, phase, primary15, c -> true));
         StageEntry primary20 = OneBlockProgress.selectPrimaryEntry(island, player, 20, phase, c -> true);
         assertNotNull(OneBlockProgress.selectOverlayEntry(island, player, 20, phase, primary20, c -> true));
         assertNull(OneBlockProgress.selectOverlayEntry(island, player, 100, phase, at100, c -> true));
@@ -257,6 +344,176 @@ final class OneBlockUnifiedEntriesAndLayoutTest {
         OneBlockActionHost host = new OneBlockActionHost(null, null, null, null);
         assertFalse(host.testCondition(lucky.condition(), null, player, island, phase, 10L, 10, null, 0, 80, 0));
         assertTrue(host.testCondition(lucky.condition(), null, player, island, phase, 60L, 60, null, 0, 80, 0));
+    }
+
+    @Test
+    void rejectsLegacyShorthandsAliasesAndUnknownPhaseKeys() {
+        String[] invalid = {
+                // Scalar block shorthand
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: ["STONE:10"]
+                """,
+                // Legacy type instead of kind
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ type: BLOCK, block: STONE, weight: 10 }]
+                """,
+                // Uppercase kind
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: BLOCK, block: STONE, weight: 10 }]
+                """,
+                // Legacy id alias on block entry
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, id: STONE, weight: 10 }]
+                """,
+                // Legacy drops key on block entry
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, drops: [{ weight: 1, item: { material: COAL, amount: 1 } }] }]
+                """,
+                // Legacy use instead of extends list
+                """
+                title: "Bad"
+                unlock-at: 0
+                templates: { t: { kind: block, block: STONE } }
+                entries: [{ use: t, weight: 10 }]
+                """,
+                // Scalar extends instead of list
+                """
+                title: "Bad"
+                unlock-at: 0
+                templates: { t: { kind: block, block: STONE } }
+                entries: [{ extends: t, weight: 10 }]
+                """,
+                // Legacy condition and on-break aliases
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, condition: "math({stage} > 1)" }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, on-break: ["message: 'hi'"] }]
+                """,
+                // Inline milestone without pool + legacy from/to
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }]
+                milestones: [{ every: 10, kind: container, block: BARREL }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }]
+                milestones: [{ every: 10, from: 1, to: 50, pool: [{ kind: container, block: BARREL }] }]
+                """,
+                // Scalar mob / legacy pack / types
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }, { kind: mob, types: ["COW:10"] }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }, { kind: mob, mob-pool: ["COW:10"] }]
+                """,
+                // Legacy effects / particles on event
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }, { kind: event, effects: [{ type: HASTE, duration: 100 }] }]
+                """,
+                // Legacy from-loot on pattern symbol
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }]
+                milestones:
+                  - at: [5]
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        layout: pattern
+                        pattern: [".........", "....A....", "........."]
+                        symbols: { A: { from-loot: true } }
+                        loot: [{ weight: 1, item: { material: APPLE, amount: 1 } }]
+                """,
+                // Removed templates / extends / replace-drops / container exp loot / invalid particle data
+                """
+                title: "Bad"
+                unlock-at: 0
+                templates: { t: { kind: block, block: STONE } }
+                entries: [{ kind: block, block: STONE, weight: 10 }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, extends: [t] }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, replace-drops: true }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }]
+                milestones:
+                  - at: [5]
+                    pool:
+                      - kind: container
+                        block: BARREL
+                        loot: [{ kind: exp, weight: 1, value: 10 }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, particle: { type: happy_villager, data: { color: "#ff0000" } } }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, particle: { type: dust } }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, hooks: { open: ["message: 'no'"] } }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, fx: { particle: { type: happy_villager } } }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10, sound: { type: "minecraft:block.barrel.open", source: BLOCK } }]
+                """,
+                """
+                title: "Bad"
+                unlock-at: 0
+                entries: [{ kind: block, block: STONE, weight: 10 }, { kind: event, potions: [{ type: haste, show-particles: true }] }]
+                """
+        };
+        for (int i = 0; i < invalid.length; i++) {
+            ConfigDiagnostics diag = new ConfigDiagnostics();
+            PhaseConfig parsed = OneBlockConfigCodec.decodePhaseFile("bad_" + i, YamlLoader.parseString(invalid[i]), diag);
+            assertNull(parsed, "Expected invalid phase #" + i + " to be rejected");
+            assertTrue(diag.hasErrors(), "Expected diagnostics for invalid phase #" + i);
+        }
     }
 
     private static void assertMirrorSymmetric(int rows, int cols, int[] slots, int expectedLen) {

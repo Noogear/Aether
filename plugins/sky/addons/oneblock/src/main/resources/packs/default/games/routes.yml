@@ -1,0 +1,40 @@
+# 开局选路。开局候选路线。关闭时使用默认顺序，首转无须指定群系。
+# 可在 presets/<预设>.yml 的 mounts.routes 设置 enabled、active-when、with。
+# offers 表示开局候选数，不能少于已配置的三个选路片段。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R0 在进度 399、400、401 尝试选 2，另在 400 尝试选 4，观察三次选 2、选 4。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: routes
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+params:
+  offers:
+    type: int
+    min: 3
+    max: 7
+    default: 3
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_path:
+    use: ob:button
+    with:
+      order: 40
+      name: 选路线
+      action: path
+      inputs: 1
+  surface:
+    # 将路线规则装到指定世界。关闭时保留默认路线和阶段池。
+    use: ob:route
+    with:
+      target: overworld
+      choice:
+        # 允许晚选的实挖数，最迟止于首个候选段结束前。默认只在原交界点可选。
+        grace: 0
+        when: 1
+      home:
+        when: cycle.rank == 0
+      offers:
+        ref: param.offers

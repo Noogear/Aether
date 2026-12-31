@@ -1,0 +1,9 @@
+# 示例玩法包。只依赖 kit，不依赖 default、官方钱包、市场或经济插件。
+namespace: harbor
+enabled: true
+requires: [kit]
+# 这些资产在本包内共享，组件通过已校验的参数取得引用。
+assets:
+  pearl: {kind: currency, scope: player, name: 珍珠}
+  cargo: {kind: currency, scope: island, name: 公共货箱}
+  flag:  {kind: currency, scope: player, name: 航海旗}

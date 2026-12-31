@@ -10,15 +10,21 @@ import com.aether.engine.virtualblock.VirtualWorkstationKind;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
 import com.aether.sky.addon.oneblock.OneBlockConfig.ContainerSpec;
 import com.aether.sky.addon.oneblock.OneBlockConfig.LootEntry;
+import com.aether.sky.addon.oneblock.OneBlockRanges.IntRange;
+import com.aether.sky.addon.oneblock.OneBlockRanges.SoundSpec;
 import net.kyori.adventure.key.Key;
-import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.EntityType;
+import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * Unified immutable stage entry and milestone scheduling model supporting blocks, containers,
@@ -29,11 +35,18 @@ final class OneBlockStageModel {
 
     enum EntryKind { BLOCK, CONTAINER, MOB, EVENT }
 
+    enum VanillaOverwrite { NONE, ITEMS, EXP, ALL }
+
+    enum LootKind { ITEM, EMPTY, EXP }
+
     /** Fixed mob spawn entry inside a pack/squad encounter. */
-    record MobPackEntry(EntityType type, int count) {
+    record MobPackEntry(EntityType type, IntRange count) {
         MobPackEntry {
             Objects.requireNonNull(type, "type");
-            if (count < 1 || count > 32) throw new IllegalArgumentException("Mob count must be 1..32: " + count);
+            Objects.requireNonNull(count, "count");
+            if (count.min() < 1 || count.max() > 32) {
+                throw new IllegalArgumentException("Mob count must be 1..32: " + count);
+            }
         }
     }
 
@@ -64,7 +77,7 @@ final class OneBlockStageModel {
     }
 
     /** Headless-safe potion buff payload resolved lazily against Paper's MOB_EFFECT registry. */
-    record PotionBuff(Key effectKey, int durationTicks, int amplifier, boolean ambient, boolean particles) {
+    record PotionBuff(Key effectKey, int durationTicks, int amplifier, boolean ambient, boolean particles, boolean icon) {
         PotionBuff {
             Objects.requireNonNull(effectKey, "effectKey");
             if (durationTicks < 1 || amplifier < 0) {
@@ -73,11 +86,27 @@ final class OneBlockStageModel {
         }
     }
 
-    /** Bundled platform {@link ParticleFx} burst specification. */
-    record ParticleBurstSpec(ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style) {
+    /** Bundled platform {@link ParticleFx} burst specification with headless-safe material data support. */
+    record ParticleBurstSpec(
+            ParticleFx.ParticleSpec spec,
+            ParticleFx.BurstStyle style,
+            @Nullable Material deferredMaterial
+    ) {
         ParticleBurstSpec {
             Objects.requireNonNull(spec, "spec");
             Objects.requireNonNull(style, "style");
+        }
+
+        ParticleBurstSpec(ParticleFx.ParticleSpec spec, ParticleFx.BurstStyle style) {
+            this(spec, style, null);
+        }
+
+        ParticleFx.ParticleSpec resolvedSpec() {
+            if (spec.data() != null || deferredMaterial == null || Bukkit.getServer() == null) return spec;
+            Class<?> dataType = spec.particle().getDataType();
+            Object data = dataType == BlockData.class ? deferredMaterial.createBlockData()
+                    : (dataType == ItemStack.class ? ItemStack.of(deferredMaterial) : null);
+            return data == null ? spec : new ParticleFx.ParticleSpec(spec.particle(), data, spec.viewRadius(), spec.priority());
         }
     }
 
@@ -85,31 +114,38 @@ final class OneBlockStageModel {
     sealed interface StageEntry permits BlockStageEntry, ContainerStageEntry, MobStageEntry, EventStageEntry {
         EntryKind kind();
         double weight();
+        List<String> tags();
         @Nullable ConditionExpr condition();
         @Nullable ActionProgram onAppear();
         @Nullable ActionProgram onBreak();
+        boolean debug();
     }
 
-    /** Natural or custom block entry with optional extra/replaced drops, XP, FX, and action hooks. */
+    /** Natural or custom block entry with optional fixed drops, explicit vanilla overwrite, XP, FX, tags, and hooks. */
     record BlockStageEntry(
             BlockEntry block,
             double weight,
             @Nullable MenuKind menuKind,
             @Nullable VirtualWorkstationKind workstationKind,
             @Nullable Component blockTitle,
-            List<LootEntry> extraDrops,
-            boolean replaceDrops,
-            int bonusExp,
+            List<ItemSpec> fixedDrops,
+            VanillaOverwrite overwrite,
+            IntRange bonusExp,
             @Nullable ParticleBurstSpec particle,
-            @Nullable Sound sound,
+            @Nullable SoundSpec sound,
+            List<String> tags,
             @Nullable ConditionExpr condition,
             @Nullable ActionProgram onAppear,
-            @Nullable ActionProgram onBreak
+            @Nullable ActionProgram onBreak,
+            boolean debug
     ) implements StageEntry {
         BlockStageEntry {
             Objects.requireNonNull(block, "block");
-            extraDrops = List.copyOf(extraDrops);
-            if (!(weight > 0.0D && Double.isFinite(weight)) || bonusExp < 0) {
+            Objects.requireNonNull(overwrite, "overwrite");
+            Objects.requireNonNull(bonusExp, "bonusExp");
+            fixedDrops = List.copyOf(fixedDrops);
+            tags = tags.isEmpty() ? List.of() : List.copyOf(tags);
+            if (!(weight > 0.0D && Double.isFinite(weight)) || bonusExp.min() < 0) {
                 throw new IllegalArgumentException("Invalid BlockStageEntry weight or bonusExp");
             }
         }
@@ -121,12 +157,15 @@ final class OneBlockStageModel {
     record ContainerStageEntry(
             double weight,
             ContainerSpec container,
+            List<String> tags,
             @Nullable ConditionExpr condition,
             @Nullable ActionProgram onAppear,
-            @Nullable ActionProgram onBreak
+            @Nullable ActionProgram onBreak,
+            boolean debug
     ) implements StageEntry {
         ContainerStageEntry {
             Objects.requireNonNull(container, "container");
+            tags = tags.isEmpty() ? List.of() : List.copyOf(tags);
             if (!(weight > 0.0D && Double.isFinite(weight))) {
                 throw new IllegalArgumentException("Invalid ContainerStageEntry weight: " + weight);
             }
@@ -141,17 +180,21 @@ final class OneBlockStageModel {
             @Nullable BlockEntry display,
             List<MobPackEntry> pack,
             MobPool randomPool,
-            int bonusExp,
+            IntRange bonusExp,
             @Nullable ParticleBurstSpec particle,
-            @Nullable Sound sound,
+            @Nullable SoundSpec sound,
+            List<String> tags,
             @Nullable ConditionExpr condition,
             @Nullable ActionProgram onAppear,
-            @Nullable ActionProgram onBreak
+            @Nullable ActionProgram onBreak,
+            boolean debug
     ) implements StageEntry {
         MobStageEntry {
             pack = List.copyOf(pack);
             Objects.requireNonNull(randomPool, "randomPool");
-            if (!(weight > 0.0D && Double.isFinite(weight)) || bonusExp < 0) {
+            Objects.requireNonNull(bonusExp, "bonusExp");
+            tags = tags.isEmpty() ? List.of() : List.copyOf(tags);
+            if (!(weight > 0.0D && Double.isFinite(weight)) || bonusExp.min() < 0) {
                 throw new IllegalArgumentException("Invalid MobStageEntry weight or bonusExp");
             }
             if (pack.isEmpty() && !randomPool.enabled()) {
@@ -162,7 +205,7 @@ final class OneBlockStageModel {
         @Override public EntryKind kind() { return EntryKind.MOB; }
     }
 
-    /** Scriptable reward/encounter entry with typed drops, loot, mobs, buffs, FX, and actions. */
+    /** Scriptable reward/encounter entry with typed drops, conditional loot, mobs, buffs, FX, tags, and hooks. */
     record EventStageEntry(
             double weight,
             @Nullable BlockEntry display,
@@ -170,26 +213,32 @@ final class OneBlockStageModel {
             List<LootEntry> loot,
             double[] lootCumulative,
             double lootTotal,
-            int rolls,
+            boolean hasConditionalLoot,
+            IntRange rolls,
             boolean uniqueLoot,
             List<MobPackEntry> mobPack,
             MobPool mobPool,
             List<PotionBuff> effects,
-            int bonusExp,
+            IntRange bonusExp,
             @Nullable ParticleBurstSpec particle,
-            @Nullable Sound sound,
+            @Nullable SoundSpec sound,
+            List<String> tags,
             @Nullable ConditionExpr condition,
             @Nullable ActionProgram onAppear,
-            @Nullable ActionProgram onBreak
+            @Nullable ActionProgram onBreak,
+            boolean debug
     ) implements StageEntry {
         EventStageEntry {
             fixedDrops = List.copyOf(fixedDrops);
             loot = List.copyOf(loot);
             lootCumulative = lootCumulative.clone();
+            Objects.requireNonNull(rolls, "rolls");
+            Objects.requireNonNull(bonusExp, "bonusExp");
             mobPack = List.copyOf(mobPack);
             Objects.requireNonNull(mobPool, "mobPool");
             effects = List.copyOf(effects);
-            if (!(weight > 0.0D && Double.isFinite(weight)) || rolls < 0 || bonusExp < 0
+            tags = tags.isEmpty() ? List.of() : List.copyOf(tags);
+            if (!(weight > 0.0D && Double.isFinite(weight)) || rolls.min() < 0 || bonusExp.min() < 0
                     || loot.size() != lootCumulative.length) {
                 throw new IllegalArgumentException("Invalid EventStageEntry configuration");
             }
@@ -197,34 +246,8 @@ final class OneBlockStageModel {
 
         @Override public EntryKind kind() { return EntryKind.EVENT; }
 
-        @Nullable LootEntry pickLoot(long seed, boolean @Nullable [] used) {
-            if (loot.isEmpty() || lootTotal <= 0.0D) return null;
-            if (used == null) return pickUnrestricted(seed);
-            double eligible = 0.0D;
-            for (int i = 0, n = loot.size(); i < n; i++) {
-                if (!used[i]) eligible += loot.get(i).weight();
-            }
-            if (eligible <= 0.0D) return pickUnrestricted(seed);
-            double target = OneBlockProgress.toUnitDouble(seed) * eligible;
-            double acc = 0.0D;
-            int chosen = -1;
-            for (int i = 0, n = loot.size(); i < n; i++) {
-                if (used[i]) continue;
-                chosen = i;
-                acc += loot.get(i).weight();
-                if (target <= acc) break;
-            }
-            if (chosen < 0) return null;
-            used[chosen] = true;
-            return loot.get(chosen);
-        }
-
-        private LootEntry pickUnrestricted(long seed) {
-            double target = OneBlockProgress.toUnitDouble(seed) * lootTotal;
-            for (int i = 0; i < lootCumulative.length; i++) {
-                if (target <= lootCumulative[i]) return loot.get(i);
-            }
-            return loot.getLast();
+        @Nullable LootEntry pickLoot(long seed, boolean @Nullable [] used, Predicate<ConditionExpr> condTester) {
+            return OneBlockConfig.drawLoot(loot, lootCumulative, lootTotal, seed, used, hasConditionalLoot, condTester);
         }
     }
 
@@ -240,7 +263,8 @@ final class OneBlockStageModel {
             List<StageEntry> pool,
             double[] cumulativeWeights,
             double totalWeight,
-            @Nullable ConditionExpr condition
+            @Nullable ConditionExpr condition,
+            boolean debug
     ) {
         MilestoneSpec {
             exactStages = exactStages.clone();
@@ -265,13 +289,36 @@ final class OneBlockStageModel {
             return shifted > 0 && (shifted % interval == 0);
         }
 
-        StageEntry pickDeterministic(long seed) {
-            if (pool.size() == 1) return pool.getFirst();
-            double target = OneBlockProgress.toUnitDouble(seed) * totalWeight;
-            for (int i = 0; i < cumulativeWeights.length; i++) {
-                if (target <= cumulativeWeights[i]) return pool.get(i);
+        @Nullable StageEntry pickDeterministic(long seed, java.util.function.Predicate<@Nullable ConditionExpr> test) {
+            var result = draw(seed, test);
+            if (debug && result != null) OneBlockBreakSettler.LOG.info(
+                    "[OneBlock Debug] milestone priority={} overlay={} selected={}", priority, overlay, result.kind());
+            return result;
+        }
+
+        private @Nullable StageEntry draw(long seed, java.util.function.Predicate<@Nullable ConditionExpr> test) {
+            if (pool.size() == 1) return test.test(pool.getFirst().condition()) ? pool.getFirst() : null;
+            double weight = 0;
+            long bits = 0;
+            boolean[] large = pool.size() <= Long.SIZE ? null : new boolean[pool.size()];
+            for (int i = 0; i < pool.size(); i++) {
+                var entry = pool.get(i);
+                if (!test.test(entry.condition())) continue;
+                if (large == null) bits |= 1L << i;
+                else large[i] = true;
+                weight += entry.weight();
             }
-            return pool.getLast();
+            if (weight == 0) return null;
+            double ticket = OneBlockProgress.toUnitDouble(seed) * weight;
+            StageEntry last = null;
+            for (int i = 0; i < pool.size(); i++) {
+                var entry = pool.get(i);
+                if (large == null ? (bits & (1L << i)) == 0 : !large[i]) continue;
+                last = entry;
+                ticket -= entry.weight();
+                if (ticket <= 0) break;
+            }
+            return last;
         }
     }
 

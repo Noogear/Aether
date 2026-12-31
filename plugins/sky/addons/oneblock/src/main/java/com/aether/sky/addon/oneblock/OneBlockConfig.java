@@ -1,6 +1,7 @@
 package com.aether.sky.addon.oneblock;
 
 import com.aether.core.execution.ActionProgram;
+import com.aether.core.execution.ConditionExpr;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.item.Materials;
 import com.aether.engine.ui.menu.MenuKind;
@@ -10,8 +11,12 @@ import com.aether.sky.addon.oneblock.OneBlockContainerLayout.CenterSpacing;
 import com.aether.sky.addon.oneblock.OneBlockContainerLayout.FixedItem;
 import com.aether.sky.addon.oneblock.OneBlockContainerLayout.LayoutMode;
 import com.aether.sky.addon.oneblock.OneBlockContainerLayout.PatternSpec;
+import com.aether.sky.addon.oneblock.OneBlockRanges.IntRange;
+import com.aether.sky.addon.oneblock.OneBlockRanges.SoundSpec;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.BlockStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.LootKind;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.MilestoneSpec;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.ParticleBurstSpec;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
 import com.aether.sky.api.GameModeProfile.Blueprint;
 import com.aether.sky.api.GameModeProfile.Dimension;
@@ -31,7 +36,7 @@ import java.util.function.Predicate;
 
 /**
  * Pure immutable OneBlock configuration model with precompiled per-phase unified entry arrays,
- * flexible multi-layout container specs, and priority-ordered milestones.
+ * flexible multi-layout container specs, conditional loot pools, and priority-ordered milestones.
  */
 final class OneBlockConfig {
 
@@ -65,12 +70,36 @@ final class OneBlockConfig {
         }
     }
 
-    record LootEntry(double weight, ItemSpec item) {
+    /** Explicit weighted loot entry supporting {@code item}, {@code empty}, and {@code exp} with optional condition and amount range. */
+    record LootEntry(
+            LootKind kind,
+            double weight,
+            @Nullable ItemSpec item,
+            @Nullable IntRange amount,
+            @Nullable IntRange exp,
+            @Nullable ConditionExpr condition,
+            boolean debug
+    ) {
         LootEntry {
-            Objects.requireNonNull(item, "item");
+            Objects.requireNonNull(kind, "kind");
             if (!(weight > 0.0D && Double.isFinite(weight))) {
                 throw new IllegalArgumentException("Loot weight must be positive and finite: " + weight);
             }
+            if (kind == LootKind.ITEM && item == null) throw new IllegalArgumentException("Item loot requires item");
+            if (kind == LootKind.EXP && (exp == null || exp.min() < 1)) {
+                throw new IllegalArgumentException("Exp loot requires positive exp range");
+            }
+        }
+
+        @Nullable ItemSpec resolveItem(long seed) {
+            if (kind != LootKind.ITEM || item == null) return null;
+            if (amount == null) return item;
+            int sampled = amount.sample(seed);
+            if (sampled == item.amount()) return item;
+            return new ItemSpec(
+                    item.material(), item.customItemId(), sampled,
+                    item.explicitBase(), true, item.text(), item.rawComponents(), item.removeComponents()
+            );
         }
     }
 
@@ -87,11 +116,14 @@ final class OneBlockConfig {
             List<LootEntry> loot,
             double[] cumulativeWeights,
             double totalWeight,
-            int rolls,
+            boolean hasConditionalLoot,
+            IntRange rolls,
             boolean uniqueLoot,
-            int bonusExp,
+            IntRange bonusExp,
             boolean dropBlock,
-            @Nullable ActionProgram onOpen
+            @Nullable ActionProgram onOpen,
+            @Nullable ParticleBurstSpec particle,
+            @Nullable SoundSpec sound
     ) {
         ContainerSpec {
             Objects.requireNonNull(block, "block");
@@ -100,10 +132,12 @@ final class OneBlockConfig {
             Objects.requireNonNull(titleComponent, "titleComponent");
             Objects.requireNonNull(layout, "layout");
             Objects.requireNonNull(spacing, "spacing");
+            Objects.requireNonNull(rolls, "rolls");
+            Objects.requireNonNull(bonusExp, "bonusExp");
             fixed = List.copyOf(fixed);
             loot = List.copyOf(loot);
             cumulativeWeights = cumulativeWeights.clone();
-            if (rolls < 0 || rolls > menuKind.size() || bonusExp < 0
+            if (rolls.min() < 0 || rolls.max() > menuKind.size() || bonusExp.min() < 0
                     || loot.size() != cumulativeWeights.length) {
                 throw new IllegalArgumentException("Invalid container settings");
             }
@@ -113,12 +147,8 @@ final class OneBlockConfig {
             return VirtualFurnaceKind.fromMenuKind(menuKind);
         }
 
-        LootEntry pickLoot(long seed) {
-            double target = OneBlockProgress.toUnitDouble(seed) * totalWeight;
-            for (int i = 0; i < cumulativeWeights.length; i++) {
-                if (target <= cumulativeWeights[i]) return loot.get(i);
-            }
-            return loot.getLast();
+        @Nullable LootEntry pickLoot(long seed, boolean @Nullable [] used, Predicate<ConditionExpr> condTester) {
+            return OneBlockConfig.drawLoot(loot, cumulativeWeights, totalWeight, seed, used, hasConditionalLoot, condTester);
         }
     }
 
@@ -137,7 +167,7 @@ final class OneBlockConfig {
             double fallbackTotal,
             MilestoneSpec[] replaceMilestones,
             MilestoneSpec[] overlayMilestones,
-            boolean hasConditionalEntries
+            boolean hasConditionalEntries, boolean hasConditions
     ) {
         PhaseConfig {
             Objects.requireNonNull(id, "id");
@@ -181,6 +211,11 @@ final class OneBlockConfig {
             }
         }
 
+        int index(String name) {
+            for (int i = 0; i < phases.size(); i++) if (phases.get(i).id().equals(name)) return i;
+            throw new IllegalArgumentException("未知阶段 " + name);
+        }
+
         PhaseConfig phaseForMined(long minedCount) {
             PhaseConfig active = phases.getFirst();
             for (int i = 1, n = phases.size(); i < n; i++) {
@@ -204,7 +239,8 @@ final class OneBlockConfig {
             List<Dimension> dimensions,
             Blueprint blueprint,
             boolean privateDrops,
-            int actionBarInterval
+            int actionBarInterval,
+            String preset
     ) {
         Settings {
             Objects.requireNonNull(grid, "grid");
@@ -217,6 +253,57 @@ final class OneBlockConfig {
     }
 
     private OneBlockConfig() {}
+
+    static @Nullable LootEntry drawLoot(
+            List<LootEntry> loot, double[] cumulative, double total, long seed,
+            boolean @Nullable [] used, boolean hasCond, Predicate<ConditionExpr> test
+    ) {
+        if (loot.isEmpty() || total <= 0) return null;
+        double roll = OneBlockProgress.toUnitDouble(seed);
+        int index;
+        if (used == null && !hasCond) {
+            index = 0;
+            while (index < cumulative.length - 1 && roll * total > cumulative[index]) index++;
+        } else {
+            index = filteredLoot(loot, roll, used, test);
+            if (index < 0) return null;
+        }
+        var picked = loot.get(index);
+        if (picked.debug()) OneBlockBreakSettler.LOG.info("[OneBlock Debug] loot index={} kind={}", index, picked.kind());
+        return picked;
+    }
+
+    private static int filteredLoot(List<LootEntry> loot, double roll, boolean @Nullable [] used, Predicate<ConditionExpr> test) {
+        boolean[] large = loot.size() <= Long.SIZE ? null : new boolean[loot.size()];
+        long bits = 0;
+        double available = 0, all = 0;
+        for (int i = 0; i < loot.size(); i++) {
+            var item = loot.get(i);
+            if (item.condition() != null && !test.test(item.condition())) continue;
+            if (large == null) bits |= 1L << i;
+            else large[i] = true;
+            all += item.weight();
+            if (used == null || !used[i]) available += item.weight();
+        }
+        if (available <= 0) {
+            used = null;
+            available = all;
+        }
+        return selectLoot(loot, roll * available, used, large, bits);
+    }
+
+    private static int selectLoot(List<LootEntry> loot, double ticket, boolean @Nullable [] used, boolean @Nullable [] large, long bits) {
+        int chosen = -1;
+        for (int i = 0; i < loot.size(); i++) {
+            if (used != null && used[i]) continue;
+            if (large == null ? (bits & (1L << i)) == 0 : !large[i]) continue;
+            chosen = i;
+            ticket -= loot.get(i).weight();
+            if (ticket <= 0) break;
+        }
+        if (used != null && chosen >= 0) used[chosen] = true;
+        return chosen;
+    }
 
     static @Nullable BlockEntry parseBlockEntry(String token, Map<String, String> properties) {
         return parseBlockEntry(token, properties, VirtualBlockTypes::isMineableFullCube);

@@ -1,0 +1,67 @@
+# 市场。市场新上架和购买。关闭后 market 只列出自己的在售商品，仍能撤单和收款。
+# 可在 presets/<预设>.yml 的 mounts.market 设置 enabled、active-when、with。
+# cap 表示挂牌单价上限。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。SQLite 以 500 上架 1 张普通票，异岛购买再收款，观察上架、买入、收款、卖家余额。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: market
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 独立运行时从每幕结算取得本地金币。接入正式经济时务必绑定有稳定来源的结算币。
+# 同一个运行空间只能有一种结算币，多个服务可以显式绑定同一账户。
+resources:
+  coins: {name: 金币, scope: player, wallet: true, per-claim: 1200}
+  # 独立市场以每幕一张交易券作为商品。正式预设可绑定其他带市场编号的资产。
+  ticket: {name: 交易券, scope: player, per-claim: 1, market: {product: 3, min: 1, max: 1000000000}}
+params:
+  cap:
+    type: int
+    min: 1
+    max: 1000000000
+    default: 1000000000
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_market:
+    use: ob:button
+    with:
+      order: 460
+      name: 市场
+      action: market
+  button_sell:
+    use: ob:button
+    with:
+      order: 470
+      name: 出售·商品编号和价格
+      action: sell
+      inputs: 2
+  button_buy:
+    use: ob:button
+    with:
+      order: 480
+      name: 购买·挂单号和价格
+      action: buy
+      inputs: 2
+  button_cancel:
+    use: ob:button
+    with:
+      order: 490
+      name: 撤单·挂单号
+      action: cancel
+      inputs: 1
+  button_collect:
+    use: ob:button
+    with:
+      order: 500
+      name: 收款
+      action: collect
+  service_market:
+    use: ob:market
+    local: market
+    with:
+      cap:
+        ref: param.cap
+      page: 8
+      batch: 64

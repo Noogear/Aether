@@ -1,0 +1,8 @@
+# 对话框文字。保留 {arg.参数名}，项目名由本服内容包提供。
+ob-title: "单方块 · {arg.ob_page}"
+ob-summary: "R{arg.ob_rank}　进度 {arg.ob_gained}/{arg.ob_total}　待领 {arg.ob_due}　{arg.ob_balance}"
+ob-item: "数量、档位或编号"
+ob-price: "预算或价格"
+ob-previous: "上一页"
+ob-next: "下一页"
+ob-exit: "关闭"

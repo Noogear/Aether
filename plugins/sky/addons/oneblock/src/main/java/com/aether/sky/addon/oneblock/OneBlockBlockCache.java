@@ -2,6 +2,16 @@ package com.aether.sky.addon.oneblock;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
 import com.aether.engine.item.BlockRegistry;
+import com.aether.engine.ui.menu.MenuKind;
+import com.aether.engine.virtualblock.VirtualWorkstationKind;
+import com.aether.sky.addon.oneblock.OneBlockConfig.ContainerSpec;
+import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseConfig;
+import com.aether.sky.addon.oneblock.OneBlockProgress.StageView;
+import com.aether.sky.addon.oneblock.OneBlockSpreadConfig.SpreadConfig;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.BlockStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.ContainerStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.StageEntry;
+import net.kyori.adventure.text.Component;
 import com.aether.engine.item.CustomBlockProvider.VirtualBlockSpec;
 import com.aether.engine.virtualblock.VirtualFurnaceKind;
 import com.aether.sky.addon.oneblock.OneBlockConfig.BlockEntry;
@@ -94,5 +104,29 @@ final class OneBlockBlockCache {
         VirtualBlockSpec spec = blockRegistry.resolveVirtualBlock(entry.customBlockId(), entry.customProperties());
         if (spec == null || !spec.fullCubeSolid() || spec.hardness() < 0.0F) return Optional.empty();
         return Optional.of(new ResolvedCustom(entry, spec));
+    }
+
+    StageView view(int gen, long epoch, int stage, long minedCount, PhaseConfig phase, StageEntry primary,
+                   @Nullable StageEntry overlay, BlockEntry visual, SpreadConfig spread) {
+        if (primary instanceof ContainerStageEntry c) {
+            ContainerSpec spec = c.container();
+            return new StageView(gen, epoch, stage, minedCount, phase, primary, null, visual, null,
+                    vanillaBlockData(spec.block()), litBlockData(spec.block()),
+                    spec.menuKind(), spec.furnaceKind(), null, spread.ruleFor(visual), spec, spec.titleComponent());
+        }
+        if (visual.isCustom()) {
+            ResolvedCustom resolved = resolveCustom(visual);
+            BlockData data = resolved != null
+                    ? resolved.spec().visualBlockData() : vanillaBlockData(Material.STONE);
+            return new StageView(gen, epoch, stage, minedCount, phase, primary, overlay, visual, resolved,
+                    data, null, null, null, null, spread.ruleFor(visual), null, null);
+        }
+        Material mat = Objects.requireNonNull(visual.vanillaMaterial(), "vanillaMaterial");
+        MenuKind kind = primary instanceof BlockStageEntry b ? b.menuKind() : null;
+        VirtualWorkstationKind station = primary instanceof BlockStageEntry b ? b.workstationKind() : null;
+        Component title = primary instanceof BlockStageEntry b ? b.blockTitle() : null;
+        return new StageView(gen, epoch, stage, minedCount, phase, primary, overlay, visual, null,
+                vanillaBlockData(mat), litBlockData(mat),
+                kind, VirtualFurnaceKind.fromMenuKind(kind), station, spread.ruleFor(visual), null, title);
     }
 }

@@ -21,7 +21,9 @@ import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.text.TextParams;
 import com.aether.sky.addon.oneblock.OneBlockConfig.LootEntry;
 import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseConfig;
+import com.aether.sky.addon.oneblock.OneBlockRanges.SoundSpec;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.EventStageEntry;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.LootKind;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.MobPackEntry;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.MobPool;
 import com.aether.sky.addon.oneblock.OneBlockStageModel.MobStageEntry;
@@ -158,12 +160,27 @@ final class OneBlockActionHost {
         };
     }
 
+    java.util.function.Predicate<@Nullable ConditionExpr> conditions(
+            @Nullable Player player, UUID playerId, UUID islandId, PhaseConfig phase,
+            long minedCount, int stage, @Nullable World world, int x, int y, int z
+    ) {
+        var ctx = createContext(player, playerId, islandId, phase, minedCount, stage, world, x, y, z);
+        return c -> c == null || c.test(ctx);
+    }
+
     boolean testCondition(
             @Nullable ConditionExpr condition, @Nullable Player player, UUID playerId, UUID islandId,
             PhaseConfig phase, long minedCount, int stage, @Nullable World world, int x, int y, int z
     ) {
         if (condition == null) return true;
         return condition.test(createContext(player, playerId, islandId, phase, minedCount, stage, world, x, y, z));
+    }
+
+    java.util.function.Predicate<ConditionExpr> conditionTester(
+            Player player, UUID islandId, OneBlockProgress.StageView view, World world, int x, int y, int z
+    ) {
+        return conditions(player, player.getUniqueId(), islandId,
+                view.phase(), view.minedCount(), view.stage(), world, x, y, z);
     }
 
     void executeProgram(
@@ -175,84 +192,155 @@ final class OneBlockActionHost {
         program.execute(ctx, new RuntimeAdapter(player));
     }
 
+    record EventOutcome(List<ItemStack> drops, int lootExp) {
+        static final EventOutcome EMPTY = new EventOutcome(List.of(), 0);
+    }
+
     void spawnMobEntry(
             MobStageEntry entry, World world, int x, int y, int z, UUID islandId, UUID playerId, int stage
     ) {
-        spawnMobGroup(entry.pack(), entry.randomPool(), world, x, y, z, islandId, playerId, stage);
-        emitFx(world, x, y, z, entry.particle(), entry.sound());
+        long seed = OneBlockProgress.stageSeed(islandId, playerId, stage, 0x2545F4914F6CDD1DL);
+        spawnMobGroup(entry.pack(), entry.randomPool(), world, x, y, z, playerId, seed);
+        emitFx(world, x, y, z, entry.particle(), entry.sound(), seed);
     }
 
-    List<ItemStack> executeEventEntry(
-            EventStageEntry entry, Player player, World world, int x, int y, int z, UUID islandId, int stage
+    EventOutcome executeEventEntry(
+            EventStageEntry entry, Player player, World world, int x, int y, int z,
+            UUID islandId, PhaseConfig phase, long minedCount, int stage
     ) {
-        spawnMobGroup(entry.mobPack(), entry.mobPool(), world, x, y, z, islandId, player.getUniqueId(), stage);
+        long seed = OneBlockProgress.stageSeed(islandId, player.getUniqueId(), stage, 0x9E3779B97F4A7C15L);
+        spawnMobGroup(entry.mobPack(), entry.mobPool(), world, x, y, z, player.getUniqueId(), seed);
         applyBuffs(player, entry.effects());
-        emitFx(world, x, y, z, entry.particle(), entry.sound());
-        return buildEventDrops(entry, player, islandId, stage);
+        emitFx(world, x, y, z, entry.particle(), entry.sound(), seed);
+        return buildEventDrops(entry, player, world, x, y, z, islandId, phase, minedCount, stage, seed);
     }
 
-    List<ItemStack> buildExtraDrops(List<LootEntry> drops, Player player) {
+    List<ItemStack> buildExtraDrops(List<ItemSpec> drops, Player player) {
         if (drops.isEmpty()) return List.of();
         List<ItemStack> built = new ArrayList<>(drops.size());
-        for (LootEntry drop : drops) {
-            ItemStack item = drop.item().build(itemRegistry, null, player, null);
-            if (!item.isEmpty()) built.add(item);
-        }
+        appendFixed(built, drops, player);
         return built;
+    }
+
+    void miningEffects(com.aether.engine.virtualblock.VirtualBlockProvider.BreakContext ctx, OneBlockGame game,
+                       OneBlockProgress.StageView before) {
+        for (int i = 0; i < game.programs.size(); i++) {
+            executeProgram(game.programs.get(i), ctx.player(), game.island, before.phase(), before.minedCount(),
+                    before.stage(), ctx.world(), ctx.x(), ctx.y(), ctx.z());
+        }
+        game.programs.clear();
+        if (game.on(OneBlockServices.Kind.DISPLAY) && (game.notice != null || game.noticeFx != null)) {
+            long seed = OneBlockProgress.stageSeed(game.island, ctx.player().getUniqueId(), before.stage(), 0x517CC1B727220A95L);
+            rewardFx(ctx.player(), ctx.world(), ctx.x(), ctx.y(), ctx.z(), game.rules, game.noticeFx, seed);
+        }
+    }
+
+    void flushPrograms(Player player, com.aether.sky.api.Island island, OneBlockLiveProgress live,
+                       PhaseConfig phase, World world) {
+        var programs = live.run.game.programs;
+        if (programs.isEmpty()) return;
+        var area = island.area();
+        for (int i = 0; i < programs.size(); i++) {
+            executeProgram(programs.get(i), player, island.id(), phase, live.minedCount(), live.stage(),
+                    world, area.anchorX(), area.baseY(), area.anchorZ());
+        }
+        programs.clear();
+    }
+
+    private void rewardFx(
+            Player player, World world, int x, int y, int z,
+            OneBlockPack rules, OneBlockFxCodec.@Nullable Fx override, long seed
+    ) {
+        if (!rules.on(OneBlockServices.Kind.DISPLAY)) return;
+        ParticleBurstSpec burst = override != null && override.particle() != null ? override.particle() : rules.burst;
+        SoundSpec soundSpec = override != null && override.sound() != null ? override.sound() : rules.sound;
+        if (soundSpec != null) player.playSound(soundSpec.resolve(seed));
+        if (particleFx != null && burst != null) {
+            particleFx.burstAsync(world.getUID(), x + .5, y + 1.1, z + .5, burst.resolvedSpec(), burst.style(),
+                    viewer -> viewer == player);
+        }
     }
 
     void emitFx(
             World world, int x, int y, int z,
-            @Nullable ParticleBurstSpec particle, @Nullable Sound sound
+            @Nullable ParticleBurstSpec particle, @Nullable SoundSpec sound, long seed
     ) {
         double cx = x + 0.5D, cy = y + 1.05D, cz = z + 0.5D;
         if (particle != null && particleFx != null) {
-            particleFx.burstAsync(world, cx, cy, cz, particle.spec(), particle.style());
+            particleFx.burstAsync(world, cx, cy, cz, particle.resolvedSpec(), particle.style());
         }
         if (sound != null) {
-            world.playSound(sound, cx, cy, cz);
+            world.playSound(sound.resolve(seed), cx, cy, cz);
         }
     }
 
-    private List<ItemStack> buildEventDrops(EventStageEntry entry, Player player, UUID islandId, int stage) {
-        if (entry.fixedDrops().isEmpty() && (entry.rolls() <= 0 || entry.loot().isEmpty())) {
-            return List.of();
-        }
-        List<ItemStack> out = new ArrayList<>(entry.fixedDrops().size() + entry.rolls());
-        for (ItemSpec fixed : entry.fixedDrops()) {
+    void appendFixed(List<ItemStack> out, List<ItemSpec> items, Player player) {
+        for (ItemSpec fixed : items) {
             ItemStack item = fixed.build(itemRegistry, null, player, null);
             if (!item.isEmpty()) out.add(item);
         }
-        if (entry.rolls() > 0 && !entry.loot().isEmpty()) {
-            long seed = OneBlockProgress.stageSeed(islandId, player.getUniqueId(), stage, 0x9E3779B97F4A7C15L);
+    }
+
+    private EventOutcome buildEventDrops(
+            EventStageEntry entry, Player player, World world, int x, int y, int z,
+            UUID islandId, PhaseConfig phase, long minedCount, int stage, long seed
+    ) {
+        int rolls = entry.rolls().sample(seed);
+        if (entry.fixedDrops().isEmpty() && (rolls <= 0 || entry.loot().isEmpty())) {
+            return EventOutcome.EMPTY;
+        }
+        List<ItemStack> out = new ArrayList<>(entry.fixedDrops().size() + rolls);
+        appendFixed(out, entry.fixedDrops(), player);
+        int lootExp = 0;
+        if (rolls > 0 && !entry.loot().isEmpty()) {
             boolean[] used = entry.uniqueLoot() ? new boolean[entry.loot().size()] : null;
-            for (int i = 0; i < entry.rolls(); i++) {
+            ExecutionContext condCtx = entry.hasConditionalLoot()
+                    ? createContext(player, player.getUniqueId(), islandId, phase, minedCount, stage, world, x, y, z)
+                    : null;
+            for (int i = 0; i < rolls; i++) {
                 seed = OneBlockProgress.splitMix64(seed);
-                LootEntry picked = entry.pickLoot(seed, used);
+                LootEntry picked = entry.pickLoot(seed, used, c -> condCtx == null || c.test(condCtx));
                 if (picked == null) break;
-                ItemStack item = picked.item().build(itemRegistry, null, player, null);
+                seed = OneBlockProgress.splitMix64(seed);
+                lootExp += applyLootEntry(picked, seed, player, out);
+            }
+        }
+        return new EventOutcome(out, lootExp);
+    }
+
+    private int applyLootEntry(LootEntry picked, long seed, Player player, List<ItemStack> out) {
+        if (picked.kind() == LootKind.EXP && picked.exp() != null) {
+            return picked.exp().sample(seed);
+        }
+        if (picked.kind() == LootKind.ITEM) {
+            ItemSpec resolved = picked.resolveItem(seed);
+            if (resolved != null) {
+                ItemStack item = resolved.build(itemRegistry, null, player, null);
                 if (!item.isEmpty()) out.add(item);
             }
         }
-        return out;
+        return 0;
     }
 
     private static void spawnMobGroup(
             List<MobPackEntry> pack, MobPool pool, World world,
-            int x, int y, int z, UUID islandId, UUID playerId, int stage
+            int x, int y, int z, UUID playerId, long seed
     ) {
-        Location loc = new Location(world, x + 0.5D, y + 1.05D, z + 0.5D);
+        Location loc = OneBlockEncounters.safe(world, x, y, z);
+        if (loc == null) return;
         for (MobPackEntry entry : pack) {
             if (!entry.type().isSpawnable()) continue;
-            for (int i = 0; i < entry.count(); i++) {
-                world.spawnEntity(loc, entry.type());
+            seed = OneBlockProgress.splitMix64(seed);
+            int count = entry.count().sample(seed);
+            for (int i = 0; i < count; i++) {
+                OneBlockEncounters.spawn(world, loc, entry.type(), playerId);
             }
         }
         if (pool.enabled()) {
-            long seed = OneBlockProgress.stageSeed(islandId, playerId, stage, 0x2545F4914F6CDD1DL);
+            seed = OneBlockProgress.splitMix64(seed);
             EntityType picked = pool.pickDeterministic(seed);
             if (picked != null && picked.isSpawnable()) {
-                world.spawnEntity(loc, picked);
+                OneBlockEncounters.spawn(world, loc, picked, playerId);
             }
         }
     }
@@ -267,7 +355,7 @@ final class OneBlockActionHost {
                 continue;
             }
             player.addPotionEffect(new PotionEffect(
-                    type, buff.durationTicks(), buff.amplifier(), buff.ambient(), buff.particles()
+                    type, buff.durationTicks(), buff.amplifier(), buff.ambient(), buff.particles(), buff.icon()
             ));
         }
     }

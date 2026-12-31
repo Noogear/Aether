@@ -1,0 +1,6 @@
+# 通过 default:键名 引用，按玩家语言选择。支持 MiniMessage，不依赖全局消息文件。
+hit_lucky: "<gold>幸运方块"
+hit_greedy: "<gold>贪心桶已入账"
+hit_keys: "<gold>获得秘境钥匙"
+hit_tickets: "<gold>获得试炼票"
+chime: "<gold>星光"

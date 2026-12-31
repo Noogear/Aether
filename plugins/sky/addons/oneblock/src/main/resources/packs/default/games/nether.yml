@@ -1,0 +1,32 @@
+# 下界配额。下界必经进度。关闭时主世界可独自满足转生，门框改由主世界必经段末尾发放。
+# 可在 presets/<预设>.yml 的 mounts.nether 设置 enabled、active-when、with。
+# quota_ratio 表示下界必经进度占比，保留主世界配额。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R3 查配额和可见性，观察下界配额、可见、总目标。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: nether
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+params:
+  quota_ratio:
+    type: number
+    min: 0
+    max: 0.59
+    default: 0.35
+instances:
+  world_depths:
+    use: ob:nether
+    local: depths
+    with:
+      when: cycle.rank >= 2
+      quota: max(1, round(cycle.req_progress * param.quota_ratio))
+      phases:
+        - default:nether_fortress
+        - default:basalt_bastion
+        - default:end_city
+      final-share: 0.2
+      early-span: 128
+      random-span: 64

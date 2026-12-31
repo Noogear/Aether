@@ -1,0 +1,11 @@
+# 访客凭证仅由宿主确认首次到达时产生，不能从玩家命令伪造。
+# 组件只修改计数器。把 mark 接到其他可信事件即可复用，每次入账量由上游提供。
+id: stamp
+params:
+  counter: {type: counter}   # 挂载时指定接收计数的资产标识，可为不同活动分开记账。
+inputs:
+  mark:
+    args:
+      marks: {type: int, min: 1, max: 1}
+    grants:
+      - {kind: asset, op: add, target: {ref: param.counter}, value: arg.marks}

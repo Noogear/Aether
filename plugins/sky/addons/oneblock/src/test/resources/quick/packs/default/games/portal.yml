@@ -1,0 +1,101 @@
+# 末地门。自建末地门和碎片。关闭后末地挑战移到主世界，已开门的岛仍可通行。
+# 可在 presets/<预设>.yml 的 mounts.portal 设置 enabled、active-when、with。
+# frames 表示岛屿开门所需门框总量。保底产出须可覆盖此数量。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。SQLite 两次转生后捐 48，不足或超额则试 40 并开门，观察实际捐入、开门成功、遗迹副本维度。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: portal
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+resources:
+  portal_frame_bound: {name: 绑定门框, scope: player}
+  portal_frame_tradable: {name: 可交易门框, scope: player}
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  rift: challenge
+params:
+  frames:
+    type: int
+    min: 1
+    max: 1000
+    default: 12
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_contribute:
+    use: ob:button
+    with:
+      order: 180
+      name: 捐献碎片
+      action: contribute
+      inputs: 1
+  button_frame:
+    use: ob:button
+    with:
+      order: 190
+      name: 架设门框
+      action: frame
+  button_unframe:
+    use: ob:button
+    with:
+      order: 200
+      name: 收回空框
+      action: unframe
+  event_fragments:
+    use: ob:guarantee
+    local: fragments
+    with:
+      world: nether
+      fallback-world: overworld
+      when: cycle.rank >= 3
+      split:
+        bound: portal_frame_bound
+        liquid: portal_frame_tradable
+        chance: 0.18
+      funds-gate: true
+      lifetime-floor: lookup(math.floor_by_rank, cycle.rank)
+      run-cap: lookup(math.cap_by_rank, cycle.rank)
+      chance: min(0.055, 0.0092 * math.ratio)
+      finish: max(0, round(2.9 * math.ratio) + floor((ctx.roll - 0.5) * 3))
+      realm-bonus: 'world.nether && input.rift && phase_is(default:end_city) ? round(1.85 * math.ratio * (0.7 + ctx.roll * 0.6)) : 0'
+  service_gate:
+    use: ob:gate
+    local: gate
+    with:
+      island-rank: 2
+      required:
+        ref: param.frames
+      accepted:
+        - portal_frame_bound
+        - portal_frame_tradable
+      offset:
+        x: 4
+        z: 4
+# 表格下标从 0 开始。公式在装载时绑定，改动时须同步校验各档上限。
+math:
+  tables:
+    floor_by_rank:
+      - 0
+      - 0
+      - 0
+      - 3
+      - 6
+      - 9
+      - 12
+    cap_by_rank:
+      - 0
+      - 0
+      - 0
+      - 4
+      - 5
+      - 6
+      - 7
+      - 8
+      - 9
+      - 10
+  formulas:
+    distance: min(6, max(0, cycle.rank - 3))
+    ratio: 1 + 0.48 * math.distance + 0.07 * math.distance ^ 2

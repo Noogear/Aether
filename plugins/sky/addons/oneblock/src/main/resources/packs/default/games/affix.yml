@@ -1,0 +1,108 @@
+# 随机词缀。每幕随机词缀，独立于闪光幕。
+# 可在 presets/<预设>.yml 的 mounts.affix 设置 enabled、active-when、with。
+# chance 表示新幕获得词缀的概率。1 表示必出。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R2 推进至首幕完成，观察新幕词缀命中数。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: affix
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 资源默认归这个挂载。预设在 bindings.<挂载>.assets 中逐项绑定共享账户。
+resources:
+  extra_pay: {name: 本幕奖金, scope: run, kind: counter}
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  rush: state
+params:
+  chance:
+    type: number
+    min: 0
+    max: 1
+    default: 1.0
+instances:
+  event_temper:
+    use: ob:random
+    local: temper
+    with:
+      on: act-start
+      when: cycle.rank >= 2
+      chance:
+        ref: param.chance
+      grants:
+        - kind: state
+          target: quick
+          value: 1
+          when: floor(ctx.roll * 6) == 0
+        - kind: state
+          target: strong
+          value: 1
+          when: floor(ctx.roll * 6) == 1
+        - kind: state
+          target: rich
+          value: 1
+          when: floor(ctx.roll * 6) == 2
+        - kind: state
+          target: lively
+          value: 1
+          when: floor(ctx.roll * 6) == 3
+        - kind: state
+          target: salary
+          value: 1
+          when: floor(ctx.roll * 6) == 4
+        - kind: state
+          target: input.rush
+          value: 100
+          when: floor(ctx.roll * 6) == 5
+  state_quick:
+    use: ob:timed
+    local: quick
+    with:
+      timer: act
+      # 属性加成在所属状态有效时参与计算，when 可进一步限定维度或等级。
+      modifiers:
+        - channel: stat.mining_speed
+          op: multiply
+          value: 1.12
+  state_strong:
+    use: ob:timed
+    local: strong
+    with:
+      timer: act
+      modifiers:
+        - channel: stat.progress_step
+          op: multiply
+          value: 1.1
+  state_rich:
+    use: ob:timed
+    local: rich
+    with:
+      timer: act
+      modifiers:
+        - channel: stat.yield
+          op: add
+          value: 0.25
+  state_lively:
+    use: ob:timed
+    local: lively
+    with:
+      timer: act
+      # on 决定结算时点。同次触发的各项奖励读取同一个入场快照。
+      triggers:
+        - on: before-mine
+          chance: 0.2
+          grants:
+            - kind: extra-pity
+              value: 1
+  state_salary:
+    use: ob:timed
+    local: salary
+    with:
+      timer: act
+      triggers:
+        - on: act-complete
+          grants:
+            - kind: asset
+              target: extra_pay
+              op: add
+              value: 400 * cycle.rank

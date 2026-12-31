@@ -296,6 +296,17 @@ public final class YamlSync {
         }
     }
 
+    /** Serializes resolved YAML data for a durable configuration snapshot without editing its source. */
+    public static String snapshot(YamlSection section) {
+        Objects.requireNonNull(section, "section");
+        var options = new DumperOptions();
+        options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+        options.setSplitLines(false);
+        var loader = YamlLoader.newHardenedLoaderOptions();
+        var yaml = new Yaml(new SafeConstructor(loader), new Representer(options), options, loader);
+        return yaml.dump(section.withEntries(section.rawMap()).rawMap());
+    }
+
     private static Yaml newCommentAwareYaml() {
         LoaderOptions loader = YamlLoader.newHardenedLoaderOptions();
         loader.setProcessComments(true);

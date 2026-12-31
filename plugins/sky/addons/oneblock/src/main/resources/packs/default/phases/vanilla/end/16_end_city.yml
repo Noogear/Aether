@@ -1,0 +1,68 @@
+# 第 16 份阶段示例 · 末地城
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+id: end_city
+enabled: true
+title: "<light_purple>末地城"
+unlock-at: 4900
+entries:
+  - { kind: block, block: END_STONE, weight: 22 }
+  - { kind: block, block: END_STONE_BRICKS, weight: 14 }
+  - { kind: block, block: PURPUR_BLOCK, weight: 14 }
+  - { kind: block, block: PURPUR_PILLAR, weight: 10 }
+  - { kind: block, block: OBSIDIAN, weight: 11 }
+  - { kind: block, block: STONE_BRICKS, weight: 8 }
+  - { kind: block, block: DEEPSLATE_DIAMOND_ORE, weight: 8, tags: [ore] }
+  - { kind: block, block: DEEPSLATE_EMERALD_ORE, weight: 5, tags: [ore] }
+  - { kind: block, block: ANCIENT_DEBRIS, weight: 5, tags: [ore] }
+  - { kind: block, block: MAGENTA_STAINED_GLASS, weight: 3 }
+milestones:
+  - every: 50
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<light_purple>末地城补给桶"
+        layout: random
+        rolls: 6
+        unique-loot: true
+        bonus-exp: 60
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 18
+            item: { material: ENDER_PEARL, amount: 4 }
+          - kind: item
+            weight: 16
+            item: { material: SHULKER_SHELL, amount: 2 }
+          - kind: item
+            weight: 14
+            item: { material: CHORUS_FRUIT, amount: 8 }
+          - kind: item
+            weight: 12
+            item: { material: CHORUS_FLOWER, amount: 2 }
+          - kind: item
+            weight: 10
+            item: { material: BOOK, amount: 4 }
+          - kind: item
+            weight: 10
+            item: { material: DIAMOND, amount: 3 }
+          - kind: item
+            weight: 8
+            item: { material: NETHERITE_SCRAP, amount: 2 }
+          - kind: item
+            weight: 6
+            item: { material: EYE_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+          - kind: item
+            weight: 6
+            item: { material: SPIRE_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+  - every: 65
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: ENDERMAN, weight: 55 }
+          - { entity: SHULKER, weight: 25 }
+          - { entity: ENDERMITE, weight: 20 }

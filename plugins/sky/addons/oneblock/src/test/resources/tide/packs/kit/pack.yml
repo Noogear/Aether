@@ -1,0 +1,5 @@
+# 纯组件库。被其他包引用时提供定义，本身不会订阅挖掘事件或创建玩家进度。
+namespace: kit
+enabled: true
+exports:
+  features: [meter, credit, exchange]

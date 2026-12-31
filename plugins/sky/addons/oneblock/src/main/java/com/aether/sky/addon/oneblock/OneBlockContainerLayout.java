@@ -1,12 +1,14 @@
 package com.aether.sky.addon.oneblock;
 
 import com.aether.core.contract.ThreadContracts.ThreadSafe;
+import com.aether.core.execution.ConditionExpr;
 import com.aether.engine.item.ItemSpec;
 import com.aether.engine.ui.menu.MenuKind;
 import com.aether.engine.ui.menu.MenuLayout;
 import com.aether.sky.addon.oneblock.OneBlockConfig.ContainerSpec;
 import com.aether.sky.addon.oneblock.OneBlockConfig.LootEntry;
 import com.aether.sky.addon.oneblock.OneBlockContainerVault.ContainerHandle;
+import com.aether.sky.addon.oneblock.OneBlockStageModel.LootKind;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 
 /**
  * Pure primitive-{@code int[]} container slot placement engine supporting random scatter,
@@ -68,12 +71,25 @@ final class OneBlockContainerLayout {
             @Nullable Player viewer,
             BiFunction<ItemSpec, @Nullable Player, ItemStack> itemBuilder
     ) {
+        populate(inv, spec, baseSeed, viewer, itemBuilder, c -> true);
+    }
+
+    static void populate(
+            ContainerHandle inv,
+            ContainerSpec spec,
+            long baseSeed,
+            @Nullable Player viewer,
+            BiFunction<ItemSpec, @Nullable Player, ItemStack> itemBuilder,
+            Predicate<ConditionExpr> condTester
+    ) {
         if (spec.layout() == LayoutMode.PATTERN && spec.pattern() != null) {
-            populatePattern(inv, spec, baseSeed, viewer, itemBuilder);
+            populatePattern(inv, spec, baseSeed, viewer, itemBuilder, condTester);
             return;
         }
         int slotCount = inv.size();
-        List<ItemStack> autoItems = new ArrayList<>(spec.fixed().size() + spec.rolls());
+        long seed = OneBlockProgress.splitMix64(baseSeed);
+        int rolls = Math.min(spec.rolls().sample(seed), slotCount);
+        List<ItemStack> autoItems = new ArrayList<>(spec.fixed().size() + rolls);
         for (FixedItem fixed : spec.fixed()) {
             ItemStack built = itemBuilder.apply(fixed.item(), viewer);
             if (built.isEmpty()) continue;
@@ -83,13 +99,14 @@ final class OneBlockContainerLayout {
                 autoItems.add(built);
             }
         }
-        long seed = drawLootItems(spec, baseSeed, viewer, itemBuilder, autoItems, Math.min(spec.rolls(), slotCount));
+        seed = drawLootItems(spec, seed, viewer, itemBuilder, condTester, autoItems, rolls);
         placeAutoItems(inv, spec, autoItems, seed);
     }
 
     private static void populatePattern(
             ContainerHandle inv, ContainerSpec spec, long seed,
-            @Nullable Player viewer, BiFunction<ItemSpec, @Nullable Player, ItemStack> itemBuilder
+            @Nullable Player viewer, BiFunction<ItemSpec, @Nullable Player, ItemStack> itemBuilder,
+            Predicate<ConditionExpr> condTester
     ) {
         PatternSpec pattern = Objects.requireNonNull(spec.pattern(), "pattern");
         MenuLayout grid = pattern.layout();
@@ -103,9 +120,11 @@ final class OneBlockContainerLayout {
                 itemSpec = fixed.item();
             } else {
                 seed = OneBlockProgress.splitMix64(seed);
-                LootEntry picked = pickLootEntry(spec, seed, usedLoot);
-                if (picked == null) continue;
-                itemSpec = picked.item();
+                LootEntry picked = spec.pickLoot(seed, usedLoot, condTester);
+                if (picked == null || picked.kind() != LootKind.ITEM) continue;
+                seed = OneBlockProgress.splitMix64(seed);
+                itemSpec = picked.resolveItem(seed);
+                if (itemSpec == null) continue;
             }
             ItemStack built = itemBuilder.apply(itemSpec, viewer);
             if (!built.isEmpty()) inv.setItem(slot, built);
@@ -115,41 +134,22 @@ final class OneBlockContainerLayout {
     private static long drawLootItems(
             ContainerSpec spec, long seed, @Nullable Player viewer,
             BiFunction<ItemSpec, @Nullable Player, ItemStack> itemBuilder,
-            List<ItemStack> out, int rolls
+            Predicate<ConditionExpr> condTester, List<ItemStack> out, int rolls
     ) {
         if (rolls <= 0 || spec.loot().isEmpty()) return seed;
         boolean[] used = spec.uniqueLoot() ? new boolean[spec.loot().size()] : null;
         for (int i = 0; i < rolls; i++) {
             seed = OneBlockProgress.splitMix64(seed);
-            LootEntry picked = pickLootEntry(spec, seed, used);
+            LootEntry picked = spec.pickLoot(seed, used, condTester);
             if (picked == null) break;
-            ItemStack built = itemBuilder.apply(picked.item(), viewer);
+            if (picked.kind() != LootKind.ITEM) continue;
+            seed = OneBlockProgress.splitMix64(seed);
+            ItemSpec resolved = picked.resolveItem(seed);
+            if (resolved == null) continue;
+            ItemStack built = itemBuilder.apply(resolved, viewer);
             if (!built.isEmpty()) out.add(built);
         }
         return seed;
-    }
-
-    private static @Nullable LootEntry pickLootEntry(ContainerSpec spec, long seed, boolean @Nullable [] used) {
-        List<LootEntry> loot = spec.loot();
-        if (loot.isEmpty()) return null;
-        if (used == null) return spec.pickLoot(seed);
-        double eligible = 0.0D;
-        for (int i = 0, n = loot.size(); i < n; i++) {
-            if (!used[i]) eligible += loot.get(i).weight();
-        }
-        if (eligible <= 0.0D) return spec.pickLoot(seed);
-        double target = OneBlockProgress.toUnitDouble(seed) * eligible;
-        double acc = 0.0D;
-        int chosen = -1;
-        for (int i = 0, n = loot.size(); i < n; i++) {
-            if (used[i]) continue;
-            chosen = i;
-            acc += loot.get(i).weight();
-            if (target <= acc) break;
-        }
-        if (chosen < 0) return null;
-        used[chosen] = true;
-        return loot.get(chosen);
     }
 
     private static void placeAutoItems(

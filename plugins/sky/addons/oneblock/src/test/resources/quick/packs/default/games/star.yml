@@ -1,0 +1,41 @@
+# 初遇星纹。每玩家一次的初遇星纹奖励，关闭后不再触发。
+# 可在 presets/<预设>.yml 的 mounts.star 设置 enabled、active-when、with。
+# earliest 表示星纹最早出现的进度，终点由 range.max 指定。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R0 主世界实挖到 125，观察星纹礼包编号，0 表示尚未命中。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: star
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+params:
+  earliest:
+    type: int
+    min: 1
+    max: 125
+    default: 85
+instances:
+  event_star:
+    use: ob:once
+    local: star
+    with:
+      world: overworld
+      rank: 0
+      range:
+        min:
+          ref: param.earliest
+        max: 125
+      loot:
+        - weight: 1
+          items:
+            - material: DIAMOND_PICKAXE
+              enchantments:
+                efficiency: 4
+        - weight: 1
+          items:
+            - material: ENCHANTED_BOOK
+              components:
+                minecraft:stored_enchantments:
+                  minecraft:efficiency: 3
+            - material: DIAMOND
+              amount: 5
+            - material: IRON_INGOT
+              amount: 16

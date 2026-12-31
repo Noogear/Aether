@@ -1,0 +1,8 @@
+# 最小可挖阶段，按现有阶段条目语义编写。ID 在装载后为 harbor:quay。
+id: quay
+title: "潮汐码头"
+unlock-at: 0
+entries:
+  - {kind: block, block: OAK_LOG, weight: 6}
+  - {kind: block, block: DIRT, weight: 3}
+  - {kind: block, block: COBBLESTONE, weight: 1}

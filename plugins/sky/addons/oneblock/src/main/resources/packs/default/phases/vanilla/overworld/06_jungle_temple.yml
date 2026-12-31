@@ -1,0 +1,62 @@
+# 第 6 份阶段示例 · 丛林神殿
+# id 是稳定引用名。删除或停用前，需同步清理 games/progression.yml 和 realms.yml 中的引用。
+# unlock-at 只控制 VANILLA 的累计实挖门槛。轮回预设以 games/progression.yml 的顺序和长度为准。
+# entries 与 milestones[].pool 均使用显式对象（kind: block | container | mob | event），weight 为相对权重。
+# milestones 中 at 是精确序号，every 是周期，priority 越大越优先。R0 六段分别从 1 计数。
+# kind: container 替换该格为物资桶，fixed 必给，loot 按 weight 抽 rolls 次，unique-loot 控制不重复。
+# bonus-exp 控制经验，drop-block 控制桶本身掉落，kind: mob 按 mob-pool 的相对权重生成生物。
+id: jungle_temple
+enabled: true
+title: "<green>丛林神殿"
+unlock-at: 850
+entries:
+  - { kind: block, block: JUNGLE_LOG, weight: 20 }
+  - { kind: block, block: BAMBOO_BLOCK, weight: 14 }
+  - { kind: block, block: MOSSY_COBBLESTONE, weight: 16 }
+  - { kind: block, block: CHISELED_STONE_BRICKS, weight: 10 }
+  - { kind: block, block: COBBLESTONE, weight: 10 }
+  - { kind: block, block: MELON, weight: 8 }
+  - { kind: block, block: PODZOL, weight: 8 }
+  - { kind: block, block: LAPIS_ORE, weight: 7, tags: [ore] }
+  - { kind: block, block: IRON_ORE, weight: 7, tags: [ore] }
+milestones:
+  - every: 36
+    pool:
+      - kind: container
+        block: BARREL
+        title: "<green>丛林神殿补给桶"
+        layout: random
+        rolls: 4
+        unique-loot: true
+        bonus-exp: 28
+        drop-block: false
+        loot:
+          - kind: item
+            weight: 20
+            item: { material: BAMBOO, amount: 6 }
+          - kind: item
+            weight: 18
+            item: { material: JUNGLE_SAPLING, amount: 2 }
+          - kind: item
+            weight: 16
+            item: { material: COCOA_BEANS, amount: 4 }
+          - kind: item
+            weight: 14
+            item: { material: VINE, amount: 4 }
+          - kind: item
+            weight: 14
+            item: { material: GOLD_INGOT, amount: 3 }
+          - kind: item
+            weight: 12
+            item: { material: ARROW, amount: 8 }
+          - kind: item
+            weight: 6
+            item: { material: WILD_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1 }
+  - every: 55
+    pool:
+      - kind: mob
+        mob-pool:
+          - { entity: PANDA, weight: 30 }
+          - { entity: PARROT, weight: 30 }
+          - { entity: OCELOT, weight: 20 }
+          - { entity: SPIDER, weight: 20 }

@@ -1,0 +1,60 @@
+# 协战。允许最多三位同岛玩家协战。
+# 可在 presets/<预设>.yml 的 mounts.assist 设置 enabled、active-when、with。
+# helpers 表示同岛最多参与人数，不含挑战者。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。对 4 个不同协战者执行名额准入，观察接纳人数、配置距离。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: assist
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+params:
+  helpers:
+    type: int
+    min: 0
+    max: 3
+    default: 3
+instances:
+  # 菜单按钮随本玩法一起挂载。entry 按当前挂载名解析，action 用于宿主命令。
+  button_assist:
+    use: ob:button
+    with:
+      order: 220
+      name: 切换协战
+      action: assist
+  service_assist:
+    use: ob:assist
+    local: assist
+    with:
+      helpers:
+        ref: param.helpers
+      range: 6
+
+# 未配置 bindings 和 inputs 的独立挂载自带以下试验对象。正式接线后不再装入。
+# 可在挂载行写 standalone: false 禁用。所有额外对象也通过同一个实例编译器校验。
+# 命令 /is ob use <挂载名> trial 0 挑战主世界试炼。
+standalone:
+  instances:
+    pass:
+      use: ob:currency
+      with: {name: 练习券, scope: player}
+    issuer:
+      use: ob:passive
+      with:
+        triggers:
+          - on: claim
+            grants: [{kind: asset, target: pass, op: add, value: cycle.due}]
+    arena:
+      use: ob:dungeon
+      with:
+        name: 试炼场
+        # 每领取一幕可获得一张练习券，入场扣一张。
+        cost: [{asset: pass, amount: 1}]
+        world: overworld
+        waves: [{entity: HUSK, hp: 20, adds: 0}]
+        grants:
+          - {kind: progress, value: 8}
+  entries:
+    trial: {to: arena.enter, access: island-member}

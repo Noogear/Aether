@@ -1,0 +1,79 @@
+# 事件保底。事件的软硬保底。关闭后仅按基础概率抽取。
+# 可在 presets/<预设>.yml 的 mounts.pity 设置 enabled、active-when、with。
+# lucky_cap 表示幸运事件硬保底次数。关停后暂停累计。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R3 两个独立玩家状态，幸运保底分别从 219 和 0 起挖一次，观察高计数命中、剩余保底、进度、零计数命中。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: pity
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 接收端口由预设接线。未连接数值按 0 计算，未连接目标不安装对应效果。
+inputs:
+  lucky: event
+  greedy: event
+  shiny: event
+  keys: event
+  tickets: event
+params:
+  lucky_cap:
+    type: int
+    min: 1
+    max: 10000
+    default: 220
+instances:
+  lucky:
+    # cap 是硬保底，chance 按累计未命中次数计算软保底概率。
+    use: ob:pity-curve
+    requires: lucky
+    with:
+      target: input.lucky
+      cap:
+        ref: param.lucky_cap
+      chance: 'ctx.pity < 150 ? 0.0032 : min(1, 0.0032 + 0.014 * max(0, ctx.pity - 150 + 1)^1.05)'
+  greedy:
+    use: ob:pity-curve
+    requires: greedy
+    with:
+      target: input.greedy
+      cap: 520
+      chance: 'ctx.pity < 360 ? 0.0014 : min(1, 0.0014 + 0.0065 * max(0, ctx.pity - 360 + 1)^1.05)'
+  keys:
+    use: ob:pity-curve
+    requires: keys
+    with:
+      target: input.keys
+      cap: 880
+      chance: 'ctx.pity < 620 ? 0.0008 : min(1, 0.0008 + 0.0045 * max(0, ctx.pity - 620 + 1)^1.05)'
+  tickets:
+    use: ob:pity-curve
+    requires: tickets
+    with:
+      target: input.tickets
+      cap: 2600
+      chance: 'ctx.pity < 1800 ? 0.0004 : min(1, 0.0004 + 0.002 * max(0, ctx.pity - 1800 + 1)^1.05)'
+  shiny:
+    use: ob:pity-curve
+    requires: shiny
+    with:
+      target: input.shiny
+      cap: 11
+      chance: 'ctx.pity < 7 ? 0.06 : min(1, 0.06 + 0.18 * max(0, ctx.pity - 7 + 1)^1.1)'
+  service_pity:
+    use: ob:pity
+    local: pity
+
+# 未配置 bindings 和 inputs 的独立挂载自带以下试验对象。正式接线后不再装入。
+# 可在挂载行写 standalone: false 禁用。所有额外对象也通过同一个实例编译器校验。
+# 基础命中率为零。达到保底时额外推进八点，修改 lucky_cap 可直观看到不同间隔。
+standalone:
+  targets: {lucky: event.sample}
+  instances:
+    sample:
+      use: ob:random
+      with:
+        chance: 0
+        grants:
+          - {kind: progress, value: 8}

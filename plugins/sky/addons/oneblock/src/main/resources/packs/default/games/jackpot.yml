@@ -1,0 +1,31 @@
+# 抽成与奖池。抽成与累进奖池。关闭后暂停抽取和发奖，不清空奖池。
+# 可在 presets/<预设>.yml 的 mounts.jackpot 设置 enabled、active-when、with。
+# tax 表示入账时转入奖池的比例，使用 0 到 1 的小数比例。省略时用 default，超出 min 到 max 拒绝整次重载。
+# 试玩检查。R10 计入 1000 金币收入，观察到账、待归集税额。
+# use 指向宿主能力或已导出的组件。local 只在本挂载内有效。挂载名与 local 共同决定存档，复制时只需更改挂载名。
+id: jackpot
+# export 允许声明依赖的内容包挂载本模板，内部符号仍然私有。
+export: true
+# 独占世界、服务或挂件槽位。预设可用 board 明确放到另一套独立进度中。
+exclusive: true
+# 缺少周期时使用下面的基础环境。它只提供通用轨道，不需要安装任何其他玩法。
+environment: default:field
+# 独立运行时从每幕结算取得本地金币。接入正式经济时务必绑定有稳定来源的结算币。
+# 同一个运行空间只能有一种结算币，多个服务可以显式绑定同一账户。
+resources:
+  coins: {name: 金币, scope: player, wallet: true, per-claim: 1200}
+params:
+  tax:
+    type: number
+    min: 0
+    max: 1
+    default: 0.04
+instances:
+  service_pool:
+    use: ob:pool
+    local: pool
+    with:
+      when: cycle.rank >= 10
+      tax:
+        ref: param.tax
+      chance: 0.04

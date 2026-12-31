@@ -52,12 +52,78 @@ public final class YamlSection {
 
     /** Replaces a known scalar in an immutable section while preserving source spans. */
     public YamlSection withValue(String key, Object value) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(value, "value");
         int dot = key.indexOf('.');
         String field = dot < 0 ? key : key.substring(0, dot);
         if (!raw.containsKey(field)) throw new IllegalArgumentException("Missing configuration key " + fullPathTrusted(key));
         var next = new LinkedHashMap<>(raw);
-        next.put(field, dot < 0 ? value : section(field).withValue(key.substring(dot + 1), value).rawMap());
+        Object copied = dot < 0 ? copy(value, fullPath(field), null, 0) : section(field).withValue(key.substring(dot + 1), value).rawMap();
+        next.put(field, copied);
         return new YamlSection(next, sourceName, pathPrefix, packedSpans, interpolated);
+    }
+
+    /** Copies the supplied YAML data recursively, retaining the source and diagnostic prefix. */
+    public YamlSection withEntries(Map<String, ?> entries) {
+        return derive(Objects.requireNonNull(entries), null);
+    }
+
+    /** Replaces single-key scalar references and rewrites leaf text once, retaining diagnostic paths. */
+    public YamlSection bindScalars(String refKey, Map<String, ?> bindings, java.util.function.UnaryOperator<String> text) {
+        if (Objects.requireNonNull(refKey).isBlank()) throw new IllegalArgumentException("Empty scalar reference key");
+        return derive(raw, new Expansion(refKey, Objects.requireNonNull(bindings), Objects.requireNonNull(text)));
+    }
+
+    private record Expansion(String key, Map<String, ?> values, java.util.function.UnaryOperator<String> text) {}
+
+    private YamlSection derive(Map<String, ?> entries, @Nullable Expansion expansion) {
+        var result = new LinkedHashMap<String, Object>();
+        entries.forEach((key, value) -> result.put(Objects.requireNonNull(key),
+                copy(value, fullPath(key), expansion, 0)));
+        return new YamlSection(result, sourceName, pathPrefix, packedSpans, interpolated);
+    }
+
+    private Object copy(Object value, String path, @Nullable Expansion expansion, int depth) {
+        if (depth > 32) throw invalid(path, "mapping depth exceeds 32");
+        Objects.requireNonNull(value, path);
+        if (value instanceof List<?> list) {
+            var out = new java.util.ArrayList<>(list.size());
+            for (int i = 0; i < list.size(); i++) out.add(copy(list.get(i), path + "[" + i + "]", expansion, depth + 1));
+            return List.copyOf(out);
+        }
+        if (value instanceof Map<?, ?> map) return copyMap(map, path, expansion, depth);
+        if (!isScalar(value)) throw invalid(path, "unsupported YAML scalar " + value.getClass().getName());
+        return expansion != null && value instanceof String s ? Objects.requireNonNull(expansion.text.apply(s), path) : value;
+    }
+
+    private Object copyMap(Map<?, ?> map, String path, @Nullable Expansion expansion, int depth) {
+        if (expansion != null && map.containsKey(expansion.key)) return reference(map, path, expansion);
+        var out = new LinkedHashMap<String, Object>();
+        for (var entry : map.entrySet()) {
+            if (!(entry.getKey() instanceof String key)) throw invalid(path, "expected a string key");
+            out.put(key, copy(entry.getValue(), path + "." + key, expansion, depth + 1));
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    private Object reference(Map<?, ?> map, String path, Expansion expansion) {
+        if (map.size() != 1 || !(map.get(expansion.key) instanceof String key) || key.isBlank()) {
+            throw invalid(path, "expected only " + expansion.key + " with a string reference");
+        }
+        var resolved = expansion.values.get(key);
+        if (!isScalar(resolved)) throw invalid(path, "undefined scalar reference " + key);
+        return resolved;
+    }
+
+    private IllegalArgumentException invalid(String path, String problem) {
+        return new IllegalArgumentException(spanForFullPath(path).format() + " " + path + " " + problem);
+    }
+
+    private static boolean isScalar(@Nullable Object value) {
+        return value instanceof String || value instanceof Boolean || value instanceof Integer || value instanceof Long
+                || value instanceof java.math.BigInteger || value instanceof Double d && Double.isFinite(d)
+                || value instanceof Float f && Float.isFinite(f) || value instanceof Short || value instanceof Byte
+                || value instanceof java.math.BigDecimal;
     }
 
     public boolean isEmpty() { return raw.isEmpty(); }

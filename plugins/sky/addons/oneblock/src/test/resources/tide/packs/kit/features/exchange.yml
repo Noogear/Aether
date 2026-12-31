@@ -1,0 +1,16 @@
+# 通用兑换。装配时确定两端资产及单价，玩家只可输入份数。
+# 扣款、入账在同一笔事务内完成。付款资产和收款资产必须不同。
+id: exchange
+params:
+  pay: {type: currency, scope: any}
+  receive: {type: currency, scope: any}
+  price: {type: int, min: 1, max: 10000}
+  yield_each: {type: int, min: 1, max: 10000}
+inputs:
+  buy:
+    args:
+      quantity: {type: int, min: 1, max: 16}
+    cost:
+      - {asset: {ref: param.pay}, amount: "param.price * arg.quantity"}
+    grants:
+      - {kind: asset, op: add, target: {ref: param.receive}, value: "param.yield_each * arg.quantity"}

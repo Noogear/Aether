@@ -1,0 +1,215 @@
+# 此处是所有玩法共用的分页界面。按钮内容、排序和可见条件请在 pack 中的 buttons 域修改。
+# 动态参数由服务端提供。保留输入 ID、页码和命令前缀。
+id: ob_catalog
+mode: dialog
+title: '${ob-title}'
+can-close-with-escape: true
+pause: false
+after-action: close
+columns: 2
+body:
+  summary:
+    type: plain_message
+    display:
+      contents: ['${ob-summary}']
+      width: 320
+inputs:
+  item:
+    type: text
+    display:
+      label: '${ob-item}'
+      initial: "1"
+      max-length: 19
+  price:
+    type: text
+    display:
+      label: '${ob-price}'
+      initial: "100"
+      max-length: 19
+buttons:
+  action0:
+    buttons:
+      - condition: '{arg.ob_show0_0}'
+        display:
+          label: '{arg.ob_title0}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd0}'
+      - condition: '{arg.ob_show0_1}'
+        display:
+          label: '{arg.ob_title0}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd0} {input.item}'
+      - condition: '{arg.ob_show0_2}'
+        display:
+          label: '{arg.ob_title0}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd0} {input.item} {input.price}'
+  action1:
+    buttons:
+      - condition: '{arg.ob_show1_0}'
+        display:
+          label: '{arg.ob_title1}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd1}'
+      - condition: '{arg.ob_show1_1}'
+        display:
+          label: '{arg.ob_title1}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd1} {input.item}'
+      - condition: '{arg.ob_show1_2}'
+        display:
+          label: '{arg.ob_title1}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd1} {input.item} {input.price}'
+  action2:
+    buttons:
+      - condition: '{arg.ob_show2_0}'
+        display:
+          label: '{arg.ob_title2}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd2}'
+      - condition: '{arg.ob_show2_1}'
+        display:
+          label: '{arg.ob_title2}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd2} {input.item}'
+      - condition: '{arg.ob_show2_2}'
+        display:
+          label: '{arg.ob_title2}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd2} {input.item} {input.price}'
+  action3:
+    buttons:
+      - condition: '{arg.ob_show3_0}'
+        display:
+          label: '{arg.ob_title3}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd3}'
+      - condition: '{arg.ob_show3_1}'
+        display:
+          label: '{arg.ob_title3}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd3} {input.item}'
+      - condition: '{arg.ob_show3_2}'
+        display:
+          label: '{arg.ob_title3}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd3} {input.item} {input.price}'
+  action4:
+    buttons:
+      - condition: '{arg.ob_show4_0}'
+        display:
+          label: '{arg.ob_title4}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd4}'
+      - condition: '{arg.ob_show4_1}'
+        display:
+          label: '{arg.ob_title4}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd4} {input.item}'
+      - condition: '{arg.ob_show4_2}'
+        display:
+          label: '{arg.ob_title4}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd4} {input.item} {input.price}'
+  action5:
+    buttons:
+      - condition: '{arg.ob_show5_0}'
+        display:
+          label: '{arg.ob_title5}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd5}'
+      - condition: '{arg.ob_show5_1}'
+        display:
+          label: '{arg.ob_title5}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd5} {input.item}'
+      - condition: '{arg.ob_show5_2}'
+        display:
+          label: '{arg.ob_title5}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd5} {input.item} {input.price}'
+  action6:
+    buttons:
+      - condition: '{arg.ob_show6_0}'
+        display:
+          label: '{arg.ob_title6}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd6}'
+      - condition: '{arg.ob_show6_1}'
+        display:
+          label: '{arg.ob_title6}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd6} {input.item}'
+      - condition: '{arg.ob_show6_2}'
+        display:
+          label: '{arg.ob_title6}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd6} {input.item} {input.price}'
+  action7:
+    buttons:
+      - condition: '{arg.ob_show7_0}'
+        display:
+          label: '{arg.ob_title7}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd7}'
+      - condition: '{arg.ob_show7_1}'
+        display:
+          label: '{arg.ob_title7}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd7} {input.item}'
+      - condition: '{arg.ob_show7_2}'
+        display:
+          label: '{arg.ob_title7}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd7} {input.item} {input.price}'
+  action8:
+    buttons:
+      - condition: '{arg.ob_show8_0}'
+        display:
+          label: '{arg.ob_title8}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd8}'
+      - condition: '{arg.ob_show8_1}'
+        display:
+          label: '{arg.ob_title8}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd8} {input.item}'
+      - condition: '{arg.ob_show8_2}'
+        display:
+          label: '{arg.ob_title8}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd8} {input.item} {input.price}'
+  action9:
+    buttons:
+      - condition: '{arg.ob_show9_0}'
+        display:
+          label: '{arg.ob_title9}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd9}'
+      - condition: '{arg.ob_show9_1}'
+        display:
+          label: '{arg.ob_title9}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd9} {input.item}'
+      - condition: '{arg.ob_show9_2}'
+        display:
+          label: '{arg.ob_title9}'
+        actions:
+          - 'player: {arg.root} oneblock {arg.ob_cmd9} {input.item} {input.price}'
+  previous:
+    buttons:
+      - display:
+          label: '${ob-previous}'
+        actions:
+          - 'player: {arg.root} oneblock menu {arg.ob_previous}'
+  next:
+    buttons:
+      - display:
+          label: '${ob-next}'
+        actions:
+          - 'player: {arg.root} oneblock menu {arg.ob_next}'
+exit-action:
+  display:
+    label: '${ob-exit}'
+  actions: ['back']

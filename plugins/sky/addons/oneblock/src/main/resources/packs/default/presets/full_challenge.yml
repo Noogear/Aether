@@ -1,0 +1,177 @@
+# 在 config.yml 写 preset: default:full_challenge 选择这套玩法。改动后执行 /asky reload。
+# 每行左边是稳定挂载名，use 是玩法定义。enabled 默认 true，active-when 默认 "1"。
+# with 中有 default 的参数可省略。optional 仅表示可以移除整份定义，写错字段仍会拒绝发布。示例条件为 "cycle.rank >= 2 && world.overworld"。
+# 完整预设显式列出调参项。精简预设只保留差异，世界与轮回由普通玩法实例提供。
+id: full_challenge
+# 同一系列预设有意沿用同一生涯存档。自行创建的预设省略此项时按预设名隔离。
+storage: career
+mounts:
+  # 轮回主开关。关闭时暂停轮回，其他能力仍可响应实挖。 首轮幕数。幕数只决定切幕时点，轮回总进度单独配置。
+  progression: {use: "default:progression", enabled: true, active-when: "1", with: {first_acts: 5}, optional: true}
+  # 下界必经进度。关闭时主世界可独自满足转生，门框改由主世界必经段末尾发放。 下界必经进度占比，保留主世界配额。
+  nether: {use: "default:nether", enabled: true, active-when: "1", with: {quota_ratio: 0.35}, optional: true}
+  # 开局候选路线。关闭时使用默认顺序，首转无须指定群系。 开局候选数，不能少于已配置的三个选路片段。
+  routes: {use: "default:routes", enabled: true, active-when: "1", with: {offers: 3}, optional: true}
+  # 额外滴水石、沙砾及备用桶。首桶物资由阶段文件控制。 首次滴水石掉落的主世界进度点。
+  supplies: {use: "default:supplies", enabled: true, active-when: "1", with: {first_drip: 130}, optional: true}
+  # 每玩家一次的初遇星纹奖励，关闭后不再触发。 星纹最早出现的进度，终点由 range.max 指定。
+  star: {use: "default:star", enabled: true, active-when: "1", with: {earliest: 210}, optional: true}
+  # 星魂天赋升级及被动效果。关闭不会删除已购买的等级。 天赋第一级消耗的灵魂数。
+  talent: {use: "default:talent", enabled: true, active-when: "1", with: {first_price: 12}, optional: true}
+  # 按实挖次数计费的增益包。 每份增益持续的有效挖掘次数。
+  buff: {use: "default:buff", enabled: true, active-when: "1", with: {duration: 500}, optional: true}
+  # 当轮三选一祝福，转生后重新选择。 三种祝福共同的最低转生等级。
+  boon: {use: "default:boon", enabled: true, active-when: "1", with: {unlock_rank: 3}, optional: true}
+  # 偏向指定群系的罗盘。 开启罗盘的最低转生等级。
+  compass: {use: "default:compass", enabled: true, active-when: "1", with: {unlock_rank: 4}, optional: true}
+  # 跨幕共振带来的局内追赶。 每层共振对进度步长的加值。
+  resonance: {use: "default:resonance", enabled: true, active-when: "1", with: {step_bonus: 0.05}, optional: true}
+  # 每幕随机词缀，独立于闪光幕。 新幕获得词缀的概率。1 表示必出。
+  affix: {use: "default:affix", enabled: true, active-when: "1", with: {chance: 1.0}, optional: true}
+  # 闪光幕及其奖励、过载窗口。 闪光幕基础产出加成。
+  shiny: {use: "default:shiny", enabled: true, active-when: "1", with: {yield_bonus: 0.5}, optional: true}
+  # 高转生阶段交错生成两种生态。 交错阶段相对于当前阶段的偏移。
+  fusion: {use: "default:fusion", enabled: true, active-when: "1", with: {offset: 5}, optional: true}
+  # 玩家自选难度与额外收益。 解锁初期可选的最高热度。
+  heat: {use: "default:heat", enabled: true, active-when: "1", with: {initial_cap: 5}, optional: true}
+  # 按实挖次数触发免费狂潮。 一次狂潮持续的实挖数。
+  fever: {use: "default:fever", enabled: true, active-when: "1", with: {duration: 52}, optional: true}
+  # 套装制作及其属性。关闭后不能制作，已有等级保留。 首套制作的金币成本。
+  gear: {use: "default:gear", enabled: true, active-when: "1", with: {first_price: 12000, max_tier: 4}, optional: true}
+  # 事件的软硬保底。关闭后仅按基础概率抽取。 幸运事件硬保底次数。关停后暂停累计。
+  pity: {use: "default:pity", enabled: true, active-when: "1", with: {lucky_cap: 220}, optional: true}
+  # 纪念记录与完成整轮委托的奖励。 达到纪念条件后发放的灵魂。
+  milestone: {use: "default:milestone", enabled: true, active-when: "1", with: {souls: 2}, optional: true}
+  # 幸运方块。在当轮所有幕结束后暂停。 非暴击幸运事件额外推进的进度。
+  lucky: {use: "default:lucky", enabled: true, active-when: "1", with: {progress: 32}, optional: true}
+  # 贪心桶、主动加注与基础收工奖励。关闭不影响已存桶的收工。 每次贪心桶主动加注的金币成本。
+  greedy: {use: "default:greedy", enabled: true, active-when: "1", with: {stake: 500}, optional: true}
+  # 过载消耗与倍率。重载或重新登录时取消两档授权和预算。只按已挖块数收费。 一档每块基础费用，折扣和等级倍率另计。
+  overclock: {use: "default:overclock", enabled: true, active-when: "1", with: {tier_one: 11}, optional: true}
+  # 共振核心、强化与满级熔炼。 每单位强化石附加的金币费用。
+  core: {use: "default:core", enabled: true, active-when: "1", with: {unit_cost: 240}, optional: true}
+  # 自建末地门和碎片。关闭后末地挑战移到主世界，已开门的岛仍可通行。 岛屿开门所需门框总量。保底产出须可覆盖此数量。
+  portal: {use: "default:portal", enabled: true, active-when: "1", with: {frames: 48}, optional: true}
+  # 新秘境与钥匙。已扣款的挑战可按原规则完成。 秘境入场后要求完成的有效实挖次数。
+  realms: {use: "default:realms", enabled: true, active-when: "1", with: {blocks: 96}, optional: true}
+  # 新副本及门票。已开始的战斗仍可续战或放弃。关闭后终局材料由幕奖励补齐。 三个副本通关的额外进度。
+  dungeons: {use: "default:dungeons", enabled: true, active-when: "1", with: {progress: 520}, optional: true}
+  # 允许最多三位同岛玩家协战。 同岛最多参与人数，不含挑战者。
+  assist: {use: "default:assist", enabled: true, active-when: "1", with: {helpers: 3}, optional: true}
+  # 钥匙注魔。关闭后仍可发起普通秘境。 普通秘境注魔附加基础金币。
+  juice: {use: "default:juice", enabled: true, active-when: "1", with: {base_cost: 2400}, optional: true}
+  # 副本触媒。关闭后仍可发起普通副本。 副本触媒附加基础金币。
+  catalyst: {use: "default:catalyst", enabled: true, active-when: "1", with: {base_cost: 16000}, optional: true}
+  # 四系碎片、心愿定轨与收藏锻造。关闭后暂停碎片与强化石熔炼。 四类藏品统一的基础制作费。
+  collections: {use: "default:collections", enabled: true, active-when: "1", with: {forge_cost: 120000}, optional: true}
+  # 抽成与累进奖池。关闭后暂停抽取和发奖，不清空奖池。 入账时转入奖池的比例，使用 0 到 1 的小数比例。
+  jackpot: {use: "default:jackpot", enabled: true, active-when: "1", with: {tax: 0.04}, optional: true}
+  # 市场新上架和购买。关闭后 market 只列出自己的在售商品，仍能撤单和收款。 挂牌单价上限。
+  market: {use: "default:market", enabled: true, active-when: "1", with: {cap: 1000000000}, optional: true}
+  # 向经济插件转出。关闭后已扣款的待确认交易仍能重试。 单笔提现金额上限。
+  withdraw: {use: "default:withdraw", enabled: true, active-when: "1", with: {cap: 100000000}, optional: true}
+  # 阶段播报和进度条。关闭后仍可主动查看状态。 进度提示停留的毫秒数。
+  hud: {use: "default:hud", enabled: true, active-when: "1", with: {duration_ms: 1500}, optional: true}
+  # 生物预警。 提前预警的方块数。
+  alerts: {use: "default:alerts", enabled: true, active-when: "1", with: {warning: 3}, optional: true}
+  # 允许私人预览，不改变随机进度。 每次查询展示的后续方块数。
+  preview: {use: "default:preview", enabled: true, active-when: "1", with: {preview: 3}, optional: true}
+  # 开放图形主菜单。关闭后命令继续可用。 项目列表按钮的排序值，越小越靠前。
+  menu: {use: "default:menu", enabled: true, active-when: "1", with: {order: 10}, optional: true}
+  # 稀有事件音效和粒子，独立于生物预警。 每次稀有事件的粒子数量。
+  effects: {use: "default:effects", enabled: true, active-when: "1", with: {count: 6}, optional: true}
+
+# 组合表只作用于同名挂载。复制 mounts 项并改名时，新实例从私有状态和私有资源开始。
+# board 指定运行空间。一个空间共享实际方块、入口和轮回，独占能力可放入其他空间。
+# assets 把左边的本地资源绑定到右边的包级账户。删除映射后恢复私有身份。
+# inputs 将输入接到“挂载名.输出名”。? 表示允许整份来源被移除。已安装来源缺少输出仍报错。
+# 普通开关只需写挂载名。input 读取当前激活状态，bound 只检查装配，二者不可混用来降价。
+bindings:
+  environment:
+    assets: {coins: "default:coins", souls: "default:souls", relics: "default:relics", stones: "default:stones", earth: "default:earth", inferno: "default:inferno", stardust: "default:stardust", ember: "default:ember", focus: "default:focus", extra_pay: "default:extra_pay"}
+  progression:
+    board: main
+    assets: {coins: "default:coins", souls: "default:souls", relics: "default:relics", stones: "default:stones", earth: "default:earth", inferno: "default:inferno", stardust: "default:stardust", ember: "default:ember", focus: "default:focus", extra_pay: "default:extra_pay"}
+    inputs: {fragments: "?collections", minerals: "?core", parts: "?dungeons", trials: "?realms"}
+  nether:
+    board: main
+  routes:
+    board: main
+  supplies:
+    board: main
+  talent:
+    assets: {souls: "default:souls"}
+    inputs: {rush: "?fever.rush"}
+  buff:
+    assets: {coins: "default:coins"}
+  compass:
+    board: main
+  resonance:
+    inputs: {power: "?gear.power"}
+  affix:
+    assets: {extra_pay: "default:extra_pay"}
+    inputs: {rush: "?fever.rush"}
+  shiny:
+    assets: {extra_pay: "default:extra_pay"}
+  fusion:
+    board: main
+  gear:
+    assets: {coins: "default:coins", relics: "default:relics", final_component: "default:final_component"}
+    inputs: {discount: "?overclock.discount", parts: "?dungeons"}
+  pity:
+    board: main
+    inputs: {lucky: "?lucky.lucky", greedy: "?greedy.greedy", shiny: "?shiny.shiny", keys: "?realms.keys", tickets: "?dungeons.tickets"}
+  milestone:
+    assets: {souls: "default:souls"}
+  lucky:
+    assets: {coins: "default:coins"}
+  greedy:
+    assets: {coins: "default:coins", relics: "default:relics", stones: "default:stones"}
+    inputs: {minerals: "?core"}
+  overclock:
+    inputs: {rush: "?fever.rush", shine: "?shiny.shine", grove: "?realms.grove", fissure: "?realms.fissure", vault: "?realms.vault"}
+    assets: {coins: "default:coins"}
+  core:
+    assets: {coins: "default:coins", stones: "default:stones"}
+  portal:
+    board: main
+    assets: {portal_frame_bound: "default:portal_frame_bound", portal_frame_tradable: "default:portal_frame_tradable"}
+    inputs: {rift: "?realms.rift"}
+  realms:
+    assets: {coins: "default:coins", relics: "default:relics", stones: "default:stones", key: "default:key", nether_key: "default:nether_key", end_key: "default:end_key", earth: "default:earth", inferno: "default:inferno", ember: "default:ember"}
+    inputs: {power: "?gear.power", fragments: "?collections", minerals: "?core"}
+  dungeons:
+    assets: {coins: "default:coins", relics: "default:relics", stones: "default:stones", ticket: "default:ticket", citadel: "default:citadel", final_ticket: "default:final_ticket", final_component: "default:final_component", stardust: "default:stardust", ember: "default:ember", focus: "default:focus"}
+    inputs: {fragments: "?collections", minerals: "?core"}
+  assist:
+    board: main
+  juice:
+    board: main
+    assets: {coins: "default:coins"}
+    inputs: {grove: "?realms.grove", fissure: "?realms.fissure", vault: "?realms.vault"}
+  catalyst:
+    board: main
+    assets: {coins: "default:coins"}
+    inputs: {ruin: "?dungeons.ruin", fort: "?dungeons.fort", throne: "?dungeons.throne"}
+  collections:
+    assets: {coins: "default:coins", stones: "default:stones", portal_frame_bound: "default:portal_frame_bound", earth: "default:earth", inferno: "default:inferno", stardust: "default:stardust", ember: "default:ember", focus: "default:focus"}
+    inputs: {level: "?core.level", gate: "?portal"}
+  jackpot:
+    board: main
+    assets: {coins: "default:coins"}
+  market:
+    board: main
+    assets: {coins: "default:coins", ticket: "default:ticket"}
+  withdraw:
+    board: main
+    assets: {coins: "default:coins"}
+  hud:
+    board: main
+  alerts:
+    board: main
+  preview:
+    board: main
+  menu:
+    board: main
+  effects:
+    board: main
