@@ -1,7 +1,8 @@
 package com.aether.engine.ui.menu;
 
-import com.aether.engine.session.SessionRegistry;
 import com.aether.engine.internal.ContainerClickRing;
+import com.aether.engine.session.SessionRegistry;
+import com.aether.engine.ui.menu.MenuLayout.CenterSpacing;
 import com.aether.engine.ui.view.core.ViewDataSource.PrevSnapshot;
 import com.aether.engine.ui.view.core.ViewNavHub;
 import net.kyori.adventure.text.Component;
@@ -11,6 +12,7 @@ import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -25,6 +27,70 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class MenuCoreTest {
+
+    @Test
+    void centeredSlotsStayDistinctAndWithinEveryMenu() {
+        for (var kind : MenuKind.values()) {
+            for (var spacing : CenterSpacing.values()) {
+                for (int n = 0; n <= kind.size() + 1; n++) {
+                    var slots = MenuLayout.centeredSlots(kind, n, spacing);
+                    assertEquals(Math.min(n, kind.size()), slots.length);
+                    int last = -1;
+                    for (int slot : slots) {
+                        assertTrue(slot > last && slot < kind.size());
+                        last = slot;
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void centeredSlotsMaintainExactHorizontalAndVerticalSymmetry() {
+        // 3x9 BARREL with SPREAD spacing
+        assertArrayEquals(new int[]{13}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 1, CenterSpacing.SPREAD));
+        assertArrayEquals(new int[]{12, 14}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 2, CenterSpacing.SPREAD));
+        assertArrayEquals(new int[]{11, 13, 15}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 3, CenterSpacing.SPREAD));
+        assertArrayEquals(new int[]{10, 12, 14, 16}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 4, CenterSpacing.SPREAD));
+        assertArrayEquals(new int[]{9, 11, 13, 15, 17}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 5, CenterSpacing.SPREAD));
+        assertArrayEquals(new int[]{2, 4, 6, 20, 22, 24}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 6, CenterSpacing.SPREAD));
+        assertArrayEquals(new int[]{3, 5, 11, 13, 15, 21, 23}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 7, CenterSpacing.SPREAD));
+
+        // 3x9 BARREL with COMPACT spacing
+        assertArrayEquals(new int[]{12, 13, 14}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 3, CenterSpacing.COMPACT));
+        assertArrayEquals(new int[]{11, 12, 14, 15}, MenuLayout.centeredSlots(MenuKind.CHEST_3, 4, CenterSpacing.COMPACT));
+
+        // Full mirror symmetry invariant across every count 1..27 on 3x9 and 2,4,6 on 6x9
+        for (int n = 1; n <= 27; n++) {
+            assertMirrorSymmetric(3, 9, MenuLayout.centeredSlots(MenuKind.CHEST_3, n, CenterSpacing.SPREAD), n);
+            assertMirrorSymmetric(3, 9, MenuLayout.centeredSlots(MenuKind.CHEST_3, n, CenterSpacing.COMPACT), n);
+        }
+        // 6x9 CHEST_6 multi-row symmetry: 6 items spread into symmetric rows [1, 4] x cols [2, 4, 6]
+        int[] chest6Six = MenuLayout.centeredSlots(MenuKind.CHEST_6, 6, CenterSpacing.SPREAD);
+        assertArrayEquals(new int[]{11, 13, 15, 38, 40, 42}, chest6Six);
+        assertMirrorSymmetric(6, 9, chest6Six, 6);
+        assertArrayEquals(new int[]{4}, MenuLayout.centeredSlots(MenuKind.GRID_3X3, 1, CenterSpacing.SPREAD));
+        assertArrayEquals(new int[]{3, 5}, MenuLayout.centeredSlots(MenuKind.GRID_3X3, 2, CenterSpacing.SPREAD));
+    }
+
+    private static void assertMirrorSymmetric(int rows, int cols, int[] slots, int expectedLen) {
+        assertEquals(expectedLen, slots.length);
+        boolean[] seen = new boolean[rows * cols];
+        for (int s : slots) {
+            assertTrue(s >= 0 && s < rows * cols, "Slot out of bounds: " + s);
+            assertFalse(seen[s], "Duplicate slot: " + s);
+            seen[s] = true;
+        }
+        int maxSlot = rows * cols - 1;
+        for (int s : slots) {
+            int r = s / cols;
+            int c = s % cols;
+            assertTrue(seen[r * cols + (cols - 1 - c)],
+                    "Horizontal asymmetry for count=" + expectedLen + " slots=" + Arrays.toString(slots));
+            assertTrue(seen[maxSlot - s],
+                    "Central symmetry mismatch for count=" + expectedLen + " slots=" + Arrays.toString(slots));
+        }
+    }
 
     @Test
     void menuLayoutCompilesGridSymbolsAndRejectsMalformedRows() {

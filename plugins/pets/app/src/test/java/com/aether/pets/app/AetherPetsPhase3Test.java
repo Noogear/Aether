@@ -1,38 +1,40 @@
 package com.aether.pets.app;
 
-import net.kyori.adventure.text.TranslatableComponent;
-import net.kyori.adventure.text.Component;
-import com.aether.pets.app.action.ActionCoordinator;
-import com.aether.engine.spatial.BoundedAStar3D;
-import com.aether.engine.spatial.FlightSpace;
-import com.aether.engine.spatial.SpringMover;
-import com.aether.pets.app.appearance.PetAppearanceCompiler;
-import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
-import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
-import org.jspecify.annotations.Nullable;
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.SourceSpan;
 import com.aether.core.config.WeightedPool;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
 import com.aether.engine.scene.SceneHandle;
+import com.aether.engine.spatial.BoundedAStar3D;
+import com.aether.engine.spatial.FlightSpace;
 import com.aether.engine.spatial.PlayerSpatialService;
+import com.aether.engine.spatial.SpringMover;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
+import com.aether.pets.app.action.ActionCoordinator;
 import com.aether.pets.app.action.ActionDslCompiler;
 import com.aether.pets.app.action.ActionHost;
 import com.aether.pets.app.action.ActionMotion;
+import com.aether.pets.app.action.ActionOp;
 import com.aether.pets.app.action.ActionStateMachine;
 import com.aether.pets.app.action.ActionTriggers;
 import com.aether.pets.app.action.OwnerGestureDetector;
+import com.aether.pets.app.appearance.PetAppearanceCompiler;
+import com.aether.pets.app.appearance.PetTemplateLoader.AppearanceKind;
+import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
 import com.aether.pets.app.appearance.PetTemplateLoader;
 import com.aether.pets.app.config.PetsRuntimeConfig;
 import com.aether.pets.app.config.PetsVisualConfig;
 import com.aether.pets.app.navigation.PetNavigator;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TranslatableComponent;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.ItemDisplay;
 import org.joml.Vector3f;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
@@ -43,11 +45,28 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AetherPetsPhase3Test {
+    @Test
+    void emptyFoodListUsesBundledFoodAndStatusEventsRetainSpeciesLimits() {
+        var fromJar = ActionTriggers.CODEC.decodeOrThrow(YamlLoader.loadResource(getClass(), "/actions/triggers.yml"));
+        var empty = ActionTriggers.CODEC.decodeOrThrow(YamlLoader.parseString("interaction: {feed: {items: []}}"));
+        assertNotNull(fromJar.interaction().feed().matcher());
+        assertEquals(fromJar.interaction().feed().matcher(), empty.interaction().feed().matcher());
+        var diag = new ConfigDiagnostics();
+        var op = assertInstanceOf(ActionOp.StatusOp.class, ActionOp.compileLine("ink", "status SQUID_INK", "test",
+                SourceSpan.UNKNOWN, ActionTriggers.GlobalSettings.DEFAULT, diag));
+        assertFalse(diag.hasErrors());
+        assertTrue(op.supports(EntityType.GLOW_SQUID));
+        assertTrue(op.supports(EntityType.SQUID));
+        assertFalse(op.supports(EntityType.WOLF));
+        assertEquals(19, op.event().eventId());
+    }
+
 
     private static ActionDslCompiler.ActionCatalog loadBundledActions() {
         ConfigDiagnostics diag = new ConfigDiagnostics();

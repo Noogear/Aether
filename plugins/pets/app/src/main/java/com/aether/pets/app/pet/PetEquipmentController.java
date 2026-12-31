@@ -71,10 +71,6 @@ public final class PetEquipmentController {
         return cached.clone();
     }
 
-    public static @Nullable EquipmentSlot parseSlot(@Nullable String rawKey) {
-        return EntityCapabilityTable.parseEquipmentSlot(rawKey);
-    }
-
     /** Compiles equipment allow/deny tokens and unequip triggers into composable {@link ItemMatcher}s. */
     public static CompiledEquipFilter compileFilter(
             PetsVisualConfig.EquipFilterConfig filter, @Nullable ItemRegistry items
@@ -120,7 +116,7 @@ public final class PetEquipmentController {
                 displayOverride = item;
                 continue;
             }
-            EquipmentSlot slot = parseSlot(entry.getKey());
+            EquipmentSlot slot = EntityCapabilityTable.parseEquipmentSlot(entry.getKey());
             if (slot != null) {
                 merged.put(slot, item);
             }

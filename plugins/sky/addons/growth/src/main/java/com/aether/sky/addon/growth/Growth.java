@@ -1,5 +1,6 @@
 package com.aether.sky.addon.growth;
 
+import com.aether.sky.addon.growth.UpgradeNode.Benefit;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.db.SchemaMigration;
 import com.aether.core.db.SharedDatabaseRegistry;
@@ -28,7 +29,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,7 +37,6 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandModifierService.Provider {
-    private static final Set<String> MODIFIER_ONLY = Set.of("bank_capacity_minor", "machine_boost");
     private static final Comparator<Rank> RANK_ORDER =
             Comparator.comparingLong(Rank::level).reversed().thenComparing(Rank::island);
 
@@ -132,7 +131,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
         UUID id = island.id();
         String key = node.id();
         if (tree().find(key) != node || level(id, key) != next - 1 || !authorized.getAsBoolean()) throw new SkyProblem("errors.stale");
-        int size = "size".equals(key) ? targetSize(island, node, next) : island.area().sizeChunks();
+        int size = node.benefit() == Benefit.SIZE ? targetSize(island, node, next) : island.area().sizeChunks();
         SqlSession.SqlVoidWork write = session -> {
             if (tree().find(key) != node || level(id, key) != next - 1 || !authorized.getAsBoolean()) throw new SkyProblem("errors.stale");
             for (String required : node.requires()) {
@@ -176,7 +175,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     }
 
     int effectiveLimit(Island island, UpgradeNode node) {
-        if (!"size".equals(node.id())) return node.limit();
+        if (node.benefit() != Benefit.SIZE) return node.limit();
         long room = (long) island.area().maxSizeChunks() - sizeBase(node);
         return Math.clamp(room / node.step(), 0, node.limit());
     }
@@ -232,7 +231,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
             if (next != 0) throw new SkyProblem("errors.invalid");
         } else {
             validateChange(island.id(), node, next);
-            if ("size".equals(node.id()) && next > previous) return targetSize(island, node, next);
+            if (node.benefit() == Benefit.SIZE && next > previous) return targetSize(island, node, next);
         }
         return island.area().sizeChunks();
     }
@@ -259,7 +258,7 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     SkyService.@Nullable ResetChange reset(Island island) {
         if (configSupplier.get().resetKeepsUpgrades()) return null;
         UUID id = island.id();
-        return new SkyService.ResetChange(s -> clear(s, id), () -> removeIsland(id), level(id, "size") > 0);
+        return new SkyService.ResetChange(s -> clear(s, id), () -> removeIsland(id), level(id, Benefit.SIZE.key) > 0);
     }
 
     void change(SkyEvents.Changed event) {
@@ -328,27 +327,27 @@ final class Growth implements IslandGrowthService, RegionQuotaProvider, IslandMo
     public int quotaCap(RegionIdentity region, String key) {
         if (!"island".equals(region.scope())) return -1;
         var node = configSupplier.get().nodes().find(key);
-        if (node == null || MODIFIER_ONLY.contains(node.id())) return -1;
-        if ("size".equals(node.id())) {
+        if (node == null || !node.benefit().quota) return -1;
+        if (node.benefit() == Benefit.SIZE) {
             Island island = sky.island(UUID.fromString(region.regionId()));
             return island == null ? -1 : island.area().sizeChunks();
         }
         var snap = levelsByIdStr.get(region.regionId());
         int tier = snap == null ? 0 : node.activeTier(snap.getInt(node.id()));
-        if ("island_fly".equals(node.id())) return tier > 0 ? 1 : 0;
+        if (node.benefit() == Benefit.FLIGHT) return tier > 0 ? 1 : 0;
         return Math.toIntExact(node.base() + node.step() * tier);
     }
 
     @Override
     public long bonus(UUID island, String key) {
-        if (!"bank_capacity_minor".equals(key)) return 0L;
+        if (!Benefit.BANK.key.equals(key)) return 0L;
         var node = configSupplier.get().bankCapacityNode();
         return node != null ? node.step() * node.activeTier(level(island, key)) : 0L;
     }
 
     @Override
     public double factor(UUID island, String key) {
-        if (!"machine_boost".equals(key)) return 1.0;
+        if (!Benefit.BOOST.key.equals(key)) return 1.0;
         var node = configSupplier.get().machineBoostNode();
         return node != null ? 1.0 + node.step() * node.activeTier(level(island, key)) / 100.0 : 1.0;
     }

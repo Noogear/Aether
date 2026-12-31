@@ -46,20 +46,20 @@ final class PermissionCommands {
     }
 
     void install() {
-        cmd.player("preset", this::preset);
-        cmd.player("flag", this::flag);
+        cmd.permission("preset", this::preset);
+        cmd.permission("flag", this::flag);
         cmd.player("newtemplate", this::newTemplate);
-        cmd.player("renametemplate", this::renameTemplate);
-        cmd.player("templateprio", this::templatePriority);
-        cmd.player("deltemplate", this::deleteTemplate);
-        cmd.player("templateedit", this::templateEdit);
-        cmd.player("access", (p, args) -> {
+        cmd.permission("renametemplate", this::renameTemplate);
+        cmd.permission("templateprio", this::templatePriority);
+        cmd.permission("deltemplate", this::deleteTemplate);
+        cmd.internal("templateedit", this::templateEdit);
+        cmd.permission("access", (p, args) -> {
             var parts = args.split(" +", 2);
             if (!"visitors".equals(parts[0])) throw new SkyProblem("errors.invalid");
             expert(p, parts.length == 1 ? "visitor" : "visitor " + parts[1]);
-        }, p -> java.util.List.of("visitors"));
-        cmd.player("expert", this::expert);
-        cmd.player("copyworld", this::copyWorld);
+        });
+        cmd.permission("expert", this::expert);
+        cmd.permission("copyworld", this::copyWorld);
     }
 
     static EditContext context(SkyRuntime sky, Player p, String permission) {

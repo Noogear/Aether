@@ -1,10 +1,12 @@
 package com.aether.sky.addon.biomes;
 
 import com.aether.core.config.YamlLoader;
+import com.aether.core.config.YamlSection;
 import com.aether.gameplay.cooldown.CooldownStore;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyProblem;
 import net.kyori.adventure.text.TranslatableComponent;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,29 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BiomeAreaTest {
+    @Test
+    void categoryFiltersPreserveIconPriorityAndCustomBiomeMatching() {
+        var key = new NamespacedKey("custom", "frozen_river");
+        var biome = new BiomeMeta(key, key.toString(), key.value(), BiomeMeta.icon(key.value()));
+        assertTrue(biome.matchesCategory("snow"));
+        assertTrue(biome.matchesCategory("ocean"));
+        assertTrue(biome.matchesCategory("river"));
+        assertFalse(biome.matchesCategory("forest"));
+        assertEquals(Material.SNOW_BLOCK, biome.icon());
+        assertEquals(Material.CHERRY_SAPLING, BiomeMeta.icon("cherry_grove"));
+        assertEquals(Material.GRASS_BLOCK, BiomeMeta.icon("forest"));
+    }
+
+    @Test
+    void explicitDimensionFiltersReplaceOnlyTheSpecifiedDimension() {
+        var defaults = BiomePolicy.CODEC.decodeOrThrow(YamlLoader.loadResource(getClass(), "/config.yml"));
+        var partial = BiomePolicy.CODEC.decodeOrThrow(YamlLoader.parseString("dimensions: {nether: []}"));
+        assertEquals(defaults.filters(), BiomePolicy.CODEC.decodeOrThrow(YamlSection.EMPTY).filters());
+        assertTrue(defaults.filters().containsValue(World.Environment.NETHER));
+        assertFalse(partial.filters().containsValue(World.Environment.NETHER));
+        assertTrue(partial.filters().containsValue(World.Environment.THE_END));
+    }
+
     @Test void negativeChunksAndReversedSelection() {
         var area = new Island.Area(0, 0, 32, 3, 25, 80);
         assertEquals(9, BiomeArea.select(area, "id island".split(" "), 0, 0).chunkCount());

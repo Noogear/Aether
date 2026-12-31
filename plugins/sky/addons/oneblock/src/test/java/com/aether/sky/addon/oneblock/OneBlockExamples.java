@@ -1,7 +1,12 @@
 package com.aether.sky.addon.oneblock;
 
+import com.aether.core.config.ContentPacks;
 import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlSection;
+import com.aether.sky.addon.oneblock.pack.OneBlockCatalog;
+import com.aether.sky.addon.oneblock.rules.OneBlockPack;
+import com.aether.sky.addon.oneblock.stage.OneBlockConfig;
+import com.aether.sky.addon.oneblock.stage.OneBlockPhasePack;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -10,14 +15,14 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
-final class OneBlockExamples {
+public final class OneBlockExamples {
     private OneBlockExamples() {}
-    static final OneBlockConfig.PhaseCatalog PHASES = phases();
-    static final OneBlockPack FULL = rules("full_challenge");
-    static final OneBlockPack LOOP = rules("skyblock_loop");
-    static final OneBlockPack VANILLA = rules("vanilla");
+    public static final OneBlockConfig.PhaseCatalog PHASES = phases();
+    public static final OneBlockPack FULL = rules("full_challenge");
+    public static final OneBlockPack LOOP = rules("skyblock_loop");
+    public static final OneBlockPack VANILLA = rules("vanilla");
 
-    static OneBlockPack forPreset(String preset) {
+    public static OneBlockPack forPreset(String preset) {
         return switch (preset) {
             case "full_challenge" -> FULL;
             case "skyblock_loop" -> LOOP;
@@ -26,7 +31,7 @@ final class OneBlockExamples {
         };
     }
 
-    static String text(String path) {
+    public static String text(String path) {
         try (var stream = Objects.requireNonNull(OneBlockExamples.class.getResourceAsStream("/" + path), path)) {
             return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException error) {
@@ -34,9 +39,9 @@ final class OneBlockExamples {
         }
     }
 
-    static Map<String, YamlSection> files() {
+    public static Map<String, YamlSection> files() {
         Map<String, YamlSection> rules = new HashMap<>();
-        for (String key : OneBlockPackLoader.defaults("content", n -> OneBlockExamples.class.getResourceAsStream("/" + n))) {
+        for (String key : ContentPacks.index("packs/default/content.index", n -> OneBlockExamples.class.getResourceAsStream("/" + n))) {
             rules.put(key, YamlLoader.parseString(text("packs/default/" + key)));
         }
         return rules;
@@ -44,7 +49,7 @@ final class OneBlockExamples {
 
     private static OneBlockPack rules(String mode) { return rules(mode, files()); }
 
-    static OneBlockPack rules(String mode, Map<String, YamlSection> files) {
+    public static OneBlockPack rules(String mode, Map<String, YamlSection> files) {
         var catalog = new OneBlockCatalog();
         catalog.add("default", "pack", YamlLoader.parseString(text("packs/default/pack.yml")));
         files.forEach((name, row) -> {
@@ -55,8 +60,17 @@ final class OneBlockExamples {
         return new OneBlockPack(id, PHASES, catalog.assemble(id));
     }
 
-    static void extend(Map<String, YamlSection> files, YamlSection fragment) {
-        var game = files.get("games/progression.yml");
+    public static String gamePath(String id) {
+        String suffix = "/" + id + ".yml";
+        for (String key : ContentPacks.index("packs/default/content.index", n -> OneBlockExamples.class.getResourceAsStream("/" + n))) {
+            if (key.startsWith("games/") && key.endsWith(suffix)) return key;
+        }
+        throw new IllegalArgumentException("Unknown bundled game: " + id);
+    }
+
+    public static void extend(Map<String, YamlSection> files, YamlSection fragment) {
+        String path = gamePath("progression");
+        var game = files.get(path);
         var fields = new java.util.LinkedHashMap<>(game.section("instances").rawMap());
         fields.putAll(fragment.section("instances").rawMap());
         var next = game.withValue("instances", fields);
@@ -65,12 +79,12 @@ final class OneBlockExamples {
             math.put("tables", fragment.section("math.tables").rawMap());
             next = next.withValue("math", math);
         }
-        files.put("games/progression.yml", next);
+        files.put(path, next);
     }
 
     private static OneBlockConfig.PhaseCatalog phases() {
         Map<String, YamlSection> files = new HashMap<>();
-        for (String path : OneBlockPackLoader.defaults("phases", n -> OneBlockExamples.class.getResourceAsStream("/" + n))) {
+        for (String path : ContentPacks.index("packs/default/phases.index", n -> OneBlockExamples.class.getResourceAsStream("/" + n))) {
             files.put(path, OneBlockCatalog.phase("default", path, YamlLoader.parseString(text("packs/default/phases/" + path))));
         }
         return OneBlockPhasePack.compileValidated(files);

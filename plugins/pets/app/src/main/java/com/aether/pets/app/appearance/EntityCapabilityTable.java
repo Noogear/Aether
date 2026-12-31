@@ -12,6 +12,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -49,21 +50,22 @@ public final class EntityCapabilityTable {
     private static final Profile DEFAULT_QUADRUPED = new Profile(Archetype.QUADRUPED, FLAG_LIVING);
     private static final Profile NON_LIVING = new Profile(Archetype.STATIC_SHELL, 0);
     private static final Map<EntityType, Profile> PROFILES = buildProfiles();
-    private static final Map<String, EquipmentSlot> EQUIPMENT_SLOTS = Map.ofEntries(
-            Map.entry("head", EquipmentSlot.HEAD),
-            Map.entry("helmet", EquipmentSlot.HEAD),
-            Map.entry("chest", EquipmentSlot.CHEST),
-            Map.entry("chestplate", EquipmentSlot.CHEST),
-            Map.entry("legs", EquipmentSlot.LEGS),
-            Map.entry("leggings", EquipmentSlot.LEGS),
-            Map.entry("feet", EquipmentSlot.FEET),
-            Map.entry("boots", EquipmentSlot.FEET),
-            Map.entry("hand", EquipmentSlot.HAND),
-            Map.entry("mainhand", EquipmentSlot.HAND),
-            Map.entry("offhand", EquipmentSlot.OFF_HAND),
-            Map.entry("body", EquipmentSlot.BODY),
-            Map.entry("saddle", EquipmentSlot.SADDLE)
-    );
+    private record SlotName(EquipmentSlot slot, String preferred) {}
+    private static final List<SlotName> SLOTS = List.of(
+            new SlotName(EquipmentSlot.HAND, "main-hand"), new SlotName(EquipmentSlot.OFF_HAND, "off-hand"),
+            new SlotName(EquipmentSlot.HEAD, "helmet"), new SlotName(EquipmentSlot.CHEST, "chestplate"),
+            new SlotName(EquipmentSlot.LEGS, "leggings"), new SlotName(EquipmentSlot.FEET, "boots"),
+            new SlotName(EquipmentSlot.BODY, "body"), new SlotName(EquipmentSlot.SADDLE, "saddle"));
+    /** Command spellings accepted by the same index as template and action parsing. */
+    public static final List<String> SLOT_NAMES = SLOTS.stream().map(SlotName::preferred).toList();
+    private static final Map<String, EquipmentSlot> EQUIPMENT_SLOTS = SLOTS.stream()
+            .flatMap(s -> java.util.stream.Stream.of(s.preferred, s.slot.name()).map(EntityCapabilityTable::slotKey)
+                    .distinct().map(key -> Map.entry(key, s.slot)))
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+
+    private static String slotKey(String raw) {
+        return raw.trim().toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
+    }
 
     private EntityCapabilityTable() {}
 
@@ -149,8 +151,7 @@ public final class EntityCapabilityTable {
         if (rawKey == null || rawKey.isBlank()) {
             return null;
         }
-        String norm = rawKey.trim().toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
-        return EQUIPMENT_SLOTS.get(norm);
+        return EQUIPMENT_SLOTS.get(slotKey(rawKey));
     }
 
     public static Profile profile(EntityType type) {

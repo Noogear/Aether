@@ -1,5 +1,6 @@
 package com.aether.sky.addon.growth;
 
+import com.aether.sky.addon.growth.UpgradeNode.Benefit;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
@@ -142,7 +143,7 @@ public final class GrowthPlugin extends AetherPlugin {
         var g = growth;
         if (g == null) return List.of();
         if (!input.contains(" ")) return g.tree().values().stream().filter(n -> canBuy(p, n)).map(UpgradeNode::id).toList();
-        var size = g.tree().find("size");
+        var size = g.tree().find(Benefit.SIZE.key);
         return size != null && canBuy(p, size) ? List.of("size preview") : List.of();
     }
 
@@ -213,7 +214,7 @@ public final class GrowthPlugin extends AetherPlugin {
             return;
         }
         String[] parts = args.strip().split(" +");
-        boolean previewOnly = parts.length == 2 && "size".equals(parts[0]) && "preview".equalsIgnoreCase(parts[1]);
+        boolean previewOnly = parts.length == 2 && Benefit.SIZE.key.equals(parts[0]) && "preview".equalsIgnoreCase(parts[1]);
         if (parts.length > 1 && !previewOnly) throw new SkyProblem("errors.invalid");
         var node = g.tree().find(parts[0]);
         if (node == null) throw new SkyProblem("errors.invalid");
@@ -310,7 +311,7 @@ public final class GrowthPlugin extends AetherPlugin {
         if (node.description() != null) builder.lore(Component.text(node.description(), NamedTextColor.GRAY));
         builder.lore(Component.text(lore));
         if (denied) builder.lore(Component.text(sky.text(p, "addons.upgrade-locked"), NamedTextColor.RED));
-        boolean canPreview = eligible && "size".equals(node.id());
+        boolean canPreview = eligible && node.benefit() == Benefit.SIZE;
         if (canPreview) builder.lore(Component.text(sky.text(p, "addons.growth-preview"), NamedTextColor.AQUA));
         if (maxed) builder.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
         return Entry.extension(builder.build(), click -> {
@@ -320,14 +321,9 @@ public final class GrowthPlugin extends AetherPlugin {
     }
 
     private String details(Player p, Growth g, Island island, UpgradeNode node, int current, int next) {
-        long curVal = "size".equals(node.id()) ? island.area().sizeChunks() : node.base() + node.step() * current;
-        long nextVal = "size".equals(node.id()) ? g.targetSize(island, node, next) : curVal + node.step();
-        String key = switch (node.id()) {
-            case "island_fly" -> "addons.unlock";
-            case "machine_boost" -> "addons.percent";
-            case "size" -> "addons.chunks";
-            default -> "addons.step";
-        };
+        long curVal = node.benefit() == Benefit.SIZE ? island.area().sizeChunks() : node.base() + node.step() * current;
+        long nextVal = node.benefit() == Benefit.SIZE ? g.targetSize(island, node, next) : curVal + node.step();
+        String key = node.benefit().unit;
         String text = sky.text(p, "addons.tier", node.points(), sky.formatMoney(node.price(next)),
                 sky.message(key, nextVal - curVal), sky.message("addons.growth-value", curVal, nextVal));
         for (String id : node.requires()) {

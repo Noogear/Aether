@@ -163,10 +163,13 @@ final class AetherPetsPhase2Test {
         assertEquals(0.5F, PetNametagController.computeScale(0.1D, PetsVisualConfig.NametagScale.DEFAULT), 1e-4F);
         assertEquals(1.25F, PetNametagController.computeScale(1.0D, PetsVisualConfig.NametagScale.DEFAULT), 1e-4F);
 
-        assertEquals(EquipmentSlot.HEAD, PetEquipmentController.parseSlot("helmet"));
-        assertEquals(EquipmentSlot.HAND, PetEquipmentController.parseSlot("main-hand"));
-        assertEquals(EquipmentSlot.OFF_HAND, PetEquipmentController.parseSlot("offhand"));
-        assertEquals(EquipmentSlot.SADDLE, PetEquipmentController.parseSlot("saddle"));
+        for (String token : EntityCapabilityTable.SLOT_NAMES) {
+            assertNotNull(EntityCapabilityTable.parseEquipmentSlot(token), token);
+        }
+        assertEquals(EquipmentSlot.HEAD, EntityCapabilityTable.parseEquipmentSlot("helmet"));
+        assertEquals(EquipmentSlot.HAND, EntityCapabilityTable.parseEquipmentSlot("main-hand"));
+        assertEquals(EquipmentSlot.OFF_HAND, EntityCapabilityTable.parseEquipmentSlot("offhand"));
+        assertEquals(EquipmentSlot.SADDLE, EntityCapabilityTable.parseEquipmentSlot("saddle"));
     }
 
     @Test

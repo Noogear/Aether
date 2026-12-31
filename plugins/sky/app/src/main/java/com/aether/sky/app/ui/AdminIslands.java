@@ -1,6 +1,5 @@
 package com.aether.sky.app.ui;
 
-import com.aether.sky.app.runtime.IslandRetention;
 import com.aether.engine.session.SessionRegistry;
 import com.aether.gameplay.teleport.SafeTeleportService;
 import com.aether.sky.api.Island;
@@ -9,7 +8,9 @@ import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.runtime.IslandAdministration;
+import com.aether.sky.app.runtime.IslandRetention;
 import com.aether.sky.app.runtime.SkyRuntime;
+import com.aether.sky.app.ui.AdminBranch.Verb;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
@@ -23,7 +24,6 @@ import static com.aether.sky.app.ui.AdminCommands.parseInt;
 import static com.aether.sky.app.ui.AdminCommands.requirePlayer;
 
 final class AdminIslands {
-    static final List<String> ROSTER = List.of("setowner", "addmember", "kick", "ban", "unban");
     private final AdminCommands admin;
     private final SkyRuntime sky;
     private final SkyCommandRouter cmd;
@@ -39,27 +39,27 @@ final class AdminIslands {
     }
 
     void install(SkyCommandRouter router) {
-        router.islandAdmin("purge", this::purge);
-        router.islandAdmin("create", this::create);
-        router.islandAdmin("snapshot", this::snapshot);
-        for (String op : List.of("delete", "reset", "evacuate", "resethomes")) {
+        router.islandAdmin(AdminBranch.PURGE, this::purge);
+        router.islandAdmin(AdminBranch.CREATE, this::create);
+        router.islandAdmin(AdminBranch.SNAPSHOT, this::snapshot);
+        for (var op : List.of(AdminBranch.DELETE, AdminBranch.RESET, AdminBranch.EVACUATE, AdminBranch.RESETHOMES)) {
             router.islandAdmin(op, (sender, arg) -> destructive(sender, op, arg));
         }
-        for (String op : List.of("lock", "open", "setname", "setdesc", "setmaxsize")) {
+        for (var op : List.of(AdminBranch.LOCK, AdminBranch.OPEN, AdminBranch.SETNAME, AdminBranch.SETDESC, AdminBranch.SETMAXSIZE)) {
             router.islandAdmin(op, (sender, arg) -> profile(sender, op, arg));
         }
-        for (String op : ROSTER) {
-            router.islandAdmin(op, (sender, arg) -> roster(sender, op, arg));
+        for (var op : AdminBranch.ROSTER) {
+            router.islandAdmin(op, (sender, arg) -> roster(sender, op.id, arg));
         }
-        router.islandAdmin("home", this::home);
+        router.islandAdmin(AdminBranch.HOME, this::home);
         router.admin("clearspawn", (sender, arg) -> cmd.done(sender, sky.spawn.clear(sky.storage().tables())));
-        router.islandAdmin("spawn", this::spawn);
+        router.islandAdmin(AdminBranch.SPAWN, this::spawn);
         router.admin("safeloc", this::safe);
     }
 
     private void purge(CommandSender sender, String arg) {
         String[] a = parts(arg, 1, 3);
-        if (a[0].equalsIgnoreCase("protect")) {
+        if (a[0].equalsIgnoreCase(Verb.PROTECT.id)) {
             protect(sender, a, actor(sender));
             return;
         }
@@ -97,43 +97,43 @@ final class AdminIslands {
         cmd.done(sender, sky.resolvePlayerId(a[0]).thenCompose(owner -> operations.create(owner, id, op)));
     }
 
-    private void destructive(CommandSender sender, String op, String arg) {
+    private void destructive(CommandSender sender, AdminBranch op, String arg) {
         String[] a = parts(arg, 1, 2);
         String option = a.length == 1 ? "" : a[1];
-        if (!option.isEmpty() && !(op.equals("delete") && option.equals("hard")) && !op.equals("reset")) {
+        if (!option.isEmpty() && !(op == AdminBranch.DELETE && option.equals(Verb.HARD.id)) && op != AdminBranch.RESET) {
             throw new SkyProblem("errors.invalid");
         }
         admin.target(sender, a[0], island -> admin.confirm(sender, island,
-                option.isEmpty() ? op : op + " " + option, user -> {
+                option.isEmpty() ? op.id : op.id + " " + option, user -> {
             var by = actor(user);
             cmd.done(user, switch (op) {
-                case "delete" -> operations.delete(island, option.equals("hard"), by);
-                case "reset" -> operations.reset(island, option, by);
-                case "evacuate" -> operations.evacuate(island, by);
-                case "resethomes" -> admin.edit(user, island, Kind.SETTINGS, d ->
+                case DELETE -> operations.delete(island, option.equals(Verb.HARD.id), by);
+                case RESET -> operations.reset(island, option, by);
+                case EVACUATE -> operations.evacuate(island, by);
+                case RESETHOMES -> admin.edit(user, island, Kind.SETTINGS, d ->
                         d.resetHomes(IslandSpot.at(sky.placement.spawn(island, sky.worldDirectory.byName(sky.primaryWorld())))));
                 default -> throw new SkyProblem("errors.invalid");
             });
         }));
     }
 
-    private void profile(CommandSender sender, String op, String arg) {
+    private void profile(CommandSender sender, AdminBranch op, String arg) {
         String[] a = arg.split(" +", 2);
         if (a[0].isBlank()) throw new SkyProblem("errors.invalid");
         String value = a.length == 2 ? a[1] : "";
         Consumer<IslandData> edit = switch (op) {
-            case "setname" -> d -> d.rename(IslandSettingsCommands.checkedName(value));
-            case "setdesc" -> d -> d.describe(IslandSettingsCommands.checked(value, 100));
-            case "setmaxsize" -> d -> maximum(d, sky.repository().store.grid.checkedSize(parseInt(value)));
-            case "lock", "open" -> d -> {
-                boolean locked = op.equals("lock");
+            case SETNAME -> d -> d.rename(IslandSettingsCommands.checkedName(value));
+            case SETDESC -> d -> d.describe(IslandSettingsCommands.checked(value, 100));
+            case SETMAXSIZE -> d -> maximum(d, sky.repository().store.grid.checkedSize(parseInt(value)));
+            case LOCK, OPEN -> d -> {
+                boolean locked = op == AdminBranch.LOCK;
                 if (value.isEmpty()) {
                     for (String world : sky.worldDirectory.keys()) sky.flags.ensureWorld(d, world).setLocked(locked);
                 } else sky.flags.ensureWorld(d, sky.worldDirectory.requireCanonicalKey(value)).setLocked(locked);
             };
             default -> throw new SkyProblem("errors.invalid");
         };
-        Kind kind = op.equals("setname") ? Kind.RENAME : Kind.SETTINGS;
+        Kind kind = op == AdminBranch.SETNAME ? Kind.RENAME : Kind.SETTINGS;
         admin.target(sender, a[0], island -> cmd.done(sender, admin.edit(sender, island, kind, edit)));
     }
 
@@ -191,15 +191,15 @@ final class AdminIslands {
         String[] a = parts(arg, 2, 3);
         String name = a.length == 3 ? a[2] : "";
         admin.target(sender, a[1], island -> {
-            switch (a[0]) {
-                case "create" -> admin.reply(sender, operations.snapshot(island, name, actor(sender)),
+            switch (AdminBranch.SNAPSHOT.require(a[0])) {
+                case CREATE -> admin.reply(sender, operations.snapshot(island, name, actor(sender)),
                         label -> sky.message("admin-snapshot-label", label));
-                case "list" -> admin.reply(sender, sky.snapshots.listMeta(island.id()), items ->
+                case LIST -> admin.reply(sender, sky.snapshots.listMeta(island.id()), items ->
                         sky.message("admin-list", island.displayName(), String.join(", ", items.stream().map(m -> m.id()).toList())));
-                case "restore", "delete" -> {
+                case RESTORE, DELETE -> {
                     if (name.isBlank()) throw new SkyProblem("errors.invalid");
                     admin.confirm(sender, island, "snapshot " + a[0] + " " + name, user ->
-                            cmd.done(user, a[0].equals("restore") ? operations.restore(island, name, actor(user))
+                            cmd.done(user, a[0].equals(Verb.RESTORE.id) ? operations.restore(island, name, actor(user))
                                     : operations.remove(island, name, actor(user))));
                 }
                 default -> throw new SkyProblem("errors.invalid");
@@ -210,19 +210,20 @@ final class AdminIslands {
     private void home(CommandSender sender, String arg) {
         String[] a = parts(arg, 2, 3);
         admin.target(sender, a[0], island -> {
-            if (a[1].equals("list")) {
+            Verb verb = AdminBranch.HOME.require(a[1]);
+            if (verb == Verb.LIST) {
                 admin.reply(sender, sky.repository().load(island.id()), d -> sky.message("admin-list", island.displayName(),
                         String.join(", ", d.homes().keySet())));
                 return;
             }
             String name = HomeCommands.homeName(a.length == 3 ? a[2] : "main");
-            if (a[1].equals("delete")) {
+            if (verb == Verb.DELETE) {
                 admin.confirm(sender, island, "home delete " + name, user ->
                         cmd.done(user, admin.edit(user, island, Kind.SETTINGS, d -> {
                             if (name.equals("main") || name.equals(d.defaultHome(true))) throw new SkyProblem("errors.primary");
                             if (d.homes().remove(name) == null) throw new SkyProblem("errors.home");
                         })));
-            } else if (a[1].equals("set")) setHome(sender, island, name);
+            } else if (verb == Verb.SET) setHome(sender, island, name);
             else throw new SkyProblem("errors.invalid");
         });
     }

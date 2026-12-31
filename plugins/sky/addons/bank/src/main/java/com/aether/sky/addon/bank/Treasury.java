@@ -1,5 +1,6 @@
 package com.aether.sky.addon.bank;
 
+import com.aether.sky.api.IslandGrowthService;
 import com.aether.core.exec.BackgroundIoExecutor;
 import com.aether.gameplay.economy.AccountId;
 import com.aether.gameplay.economy.CurrencyId;
@@ -124,7 +125,7 @@ final class Treasury implements IslandBankService, LedgerRoutingPolicy {
         BankConfig c = cfg();
         long base = c.capacity();
         if (vip) base = Math.addExact(base, c.vipBonus());
-        long limit = sky.modifiers().total(island.id(), "bank_capacity_minor", base);
+        long limit = sky.modifiers().total(island.id(), IslandGrowthService.BANK_CAPACITY, base);
         return Math.min(ledger.currencies().require(sky.currency()).rules().maxBalanceMinor(), limit);
     }
 

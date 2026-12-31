@@ -1,6 +1,7 @@
 package com.aether.sky.addon.decor;
 
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlLoader;
 import com.aether.engine.scene.SceneSpec;
 import com.aether.engine.text.CompiledRichText;
 import com.aether.engine.text.SafeMiniMessage;
@@ -16,9 +17,8 @@ import java.util.Set;
 /** Compiles display metadata once per config revision and labels once per live scene. */
 record HologramStyle(SceneSpec.DisplayTransform transform, SceneSpec.TextStyle text,
                      String separator, int refreshTicks, Set<String> allowed) {
-    private static final List<String> PUBLIC = List.of("player_name", "aethersky_island_name",
-            "aethersky_island_owner", "aethersky_island_members", "aethersky_island_online_members",
-            "aethersky_island_visitors_count", "aethersky_island_size", "aethersky_growth_level");
+    private static final List<String> PUBLIC = YamlCodec.STRING_LIST.decodeOrThrow(
+            YamlLoader.loadResource(HologramStyle.class, "/config.yml"), "hologram.allowed-placeholders");
     static final HologramStyle DEFAULT = new HologramStyle(SceneSpec.DisplayTransform.DEFAULT_CENTER,
             SceneSpec.TextStyle.DEFAULT, "\\n", 40, Set.copyOf(PUBLIC));
     private static final YamlCodec<String> ARGB = YamlCodec.STRING.validate(

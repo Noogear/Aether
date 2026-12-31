@@ -1,6 +1,8 @@
 package com.aether.sky.addon.biomes;
 
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlLoader;
+import com.aether.core.config.YamlSection;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
@@ -16,22 +18,24 @@ import java.util.stream.Collectors;
 /** One immutable, canonical policy for menus, completions, administrator operations and paid edits. */
 record BiomePolicy(Set<String> blacklist, Object2LongMap<String> prices, Map<String, String> permissions,
                    Map<String, World.Environment> filters, BiomeChanges.Style style) {
-    private static final List<String> NETHER = List.of("nether_wastes", "soul_sand_valley", "crimson_forest",
-            "warped_forest", "basalt_deltas");
-    private static final List<String> END = List.of("the_end", "small_end_islands", "end_midlands", "end_highlands", "end_barrens");
     private record DimFilters(List<String> nether, List<String> end, List<String> normal) {}
 
-    private static final YamlCodec<DimFilters> DIM_CODEC = YamlCodec.record(
-            YamlCodec.STRING_LIST.optional("nether", NETHER),
-            YamlCodec.STRING_LIST.optional("end", END),
-            YamlCodec.STRING_LIST.optional("normal", List.of()),
-            DimFilters::new);
+    private static YamlCodec<DimFilters> dimensionCodec() {
+        var defaults = YamlLoader.loadResource(BiomePolicy.class, "/config.yml").section("dimensions");
+        return YamlCodec.record(
+                YamlCodec.STRING_LIST.optionalFrom("nether", defaults),
+                YamlCodec.STRING_LIST.optionalFrom("end", defaults),
+                YamlCodec.STRING_LIST.optionalFrom("normal", defaults),
+                DimFilters::new);
+    }
+
+    private static final YamlCodec<DimFilters> DIM_CODEC = dimensionCodec();
     static final YamlCodec<BiomePolicy> CODEC = YamlCodec.record(
             YamlCodec.longRange(0L, 1_000_000_000_000L).optional("cost-per-chunk", 100L),
             YamlCodec.STRING_LIST.optional("blacklist", List.of("minecraft:the_void")),
             YamlCodec.mapOf(YamlCodec.longRange(0L, 1_000_000_000_000L)).optional("prices", Map.of()),
             YamlCodec.mapOf(YamlCodec.STRING).optional("permissions", Map.of()),
-            DIM_CODEC.optional("dimensions", new DimFilters(NETHER, END, List.of())),
+            DIM_CODEC.optional("dimensions", DIM_CODEC.decodeOrThrow(YamlSection.EMPTY)),
             YamlCodec.intRange(0, 86400).optional("cooldown-seconds", 60),
             YamlCodec.STRING.optional("change-sound", "minecraft:block.amethyst_block.chime"),
             YamlCodec.STRING.optional("change-particle", "HAPPY_VILLAGER"),

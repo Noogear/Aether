@@ -13,11 +13,14 @@ import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
 import org.yaml.snakeyaml.representer.Representer;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -35,6 +38,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
 
 /**
  * Non-destructive, comment-preserving YAML default synchronizer built directly on SnakeYAML 2.2's
@@ -305,6 +311,37 @@ public final class YamlSync {
         var loader = YamlLoader.newHardenedLoaderOptions();
         var yaml = new Yaml(new SafeConstructor(loader), new Representer(options), options, loader);
         return yaml.dump(section.withEntries(section.rawMap()).rawMap());
+    }
+
+    /** Compresses a UTF-8 snapshot as a single zlib stream, bounding the uncompressed size. */
+    public static byte[] compressedSnapshot(YamlSection section, int maxBytes) {
+        if (maxBytes < 1) throw new IllegalArgumentException("Invalid snapshot limit");
+        byte[] yaml = snapshot(section).getBytes(StandardCharsets.UTF_8);
+        if (yaml.length > maxBytes) throw new IllegalArgumentException("YAML snapshot exceeds " + maxBytes + " bytes");
+        var buffer = new ByteArrayOutputStream();
+        try (var stream = new DeflaterOutputStream(buffer)) {
+            stream.write(yaml);
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+        return buffer.toByteArray();
+    }
+
+    /** Decodes exactly one bounded zlib stream after an optional caller-owned prefix. */
+    public static YamlSection restoreSnapshot(byte[] data, int offset, int maxBytes) {
+        Objects.checkFromToIndex(offset, data.length, data.length);
+        if (maxBytes < 1) throw new IllegalArgumentException("Invalid snapshot limit");
+        var input = new ByteArrayInputStream(data, offset, data.length - offset);
+        try (var inflater = new Inflater(); var stream = new InflaterInputStream(input, inflater)) {
+            byte[] yaml = stream.readNBytes(maxBytes);
+            if (stream.read() != -1) throw new IllegalStateException("YAML snapshot exceeds " + maxBytes + " bytes");
+            if (!inflater.finished() || inflater.getRemaining() != 0 || input.available() != 0) {
+                throw new IllegalStateException("Malformed YAML snapshot");
+            }
+            return YamlLoader.parseString(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(yaml)).toString());
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Invalid compressed YAML snapshot", ex);
+        }
     }
 
     private static Yaml newCommentAwareYaml() {

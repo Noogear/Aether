@@ -3,7 +3,9 @@ package com.aether.core.config;
 import com.aether.core.registry.AetherRegistry;
 import org.jspecify.annotations.Nullable;
 
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiFunction;
@@ -54,6 +56,16 @@ public interface YamlCodec<T> {
     YamlCodec<Long> LONG = YamlCodecOps::decodeLong;
     YamlCodec<Float> FLOAT = YamlCodecOps::decodeFloat;
     YamlCodec<Double> DOUBLE = YamlCodecOps::decodeDouble;
+    /** RGB integer encoded as exactly six hex digits following {@code #} or {@code 0x}. */
+    YamlCodec<Integer> HEX_RGB = NON_BLANK_STRING.flatMap((raw, node, diag) -> {
+        String value = raw.strip();
+        int offset = value.startsWith("#") ? 1 : (value.regionMatches(true, 0, "0x", 0, 2) ? 2 : 0);
+        if (offset > 0 && value.length() == offset + 6 && value.chars().skip(offset).allMatch(HexFormat::isHexDigit)) {
+            return HexFormat.fromHexDigits(value, offset, value.length());
+        }
+        diag.error(node.span(), node.path(), "Expected #RRGGBB or 0xRRGGBB: " + raw);
+        return null;
+    });
     YamlCodec<List<String>> STRING_LIST = listOf(STRING);
 
     /** Canonicalizes a schema key, enum token, or type ID by stripping {@code '-'}, {@code '_'}, and whitespace and lowercasing ASCII. */
@@ -82,6 +94,26 @@ public interface YamlCodec<T> {
     /** Decodes {@code section} and throws {@link ConfigDiagnostics.ValidationException} on any error. */
     default T decodeOrThrow(YamlSection section) {
         return decodeOrThrow(Objects.requireNonNull(section, "section").asNode());
+    }
+
+    /** Reads a required path in a resource with the same validation as a standalone value. */
+    default T decodeOrThrow(YamlSection section, String path) {
+        var node = section.node(path);
+        if (node == null) throw new IllegalArgumentException("Missing field " + section.fullPath(path));
+        return decodeOrThrow(node);
+    }
+
+    /** Rejects unknown or differently spelled keys in this record and its nested records. */
+    default YamlCodec<T> strictRecords() {
+        return (node, diag) -> {
+            boolean outer = diag.exactRecordKeys;
+            diag.exactRecordKeys = true;
+            try {
+                return decode(node, diag);
+            } finally {
+                diag.exactRecordKeys = outer;
+            }
+        };
     }
 
     default <R> YamlCodec<R> map(Function<T, R> mapper) {
@@ -118,6 +150,11 @@ public interface YamlCodec<T> {
     default Field<T> optional(String key, T defaultValue) {
         return new Field<>(key, this, false, Objects.requireNonNull(defaultValue, "defaultValue"));
     }
+    /** Reads the fallback from the bundled configuration once, with the field's own codec. */
+    default Field<T> optionalFrom(String key, YamlSection defaults) {
+        return optional(key, decodeOrThrow(defaults, key));
+    }
+
     default Field<@Nullable T> optionalNullable(String key) { return new Field<>(key, this, false, null); }
 
     static YamlCodec<Integer> intRange(int min, int max) {
@@ -134,6 +171,47 @@ public interface YamlCodec<T> {
 
     static YamlCodec<Float> floatRange(float min, float max) {
         return FLOAT.validate(v -> v >= min && v <= max, "Expected number in [" + min + ", " + max + "]");
+    }
+
+    /** Decodes a single value or an ordered pair, using the same bounds for all endpoints. */
+    static <N extends Comparable<N>, R> YamlCodec<R> range(YamlCodec<N> scalar, BiFunction<N, N, R> factory) {
+        return (node, diag) -> {
+            if (node instanceof YamlNode.Scalar) {
+                N value = scalar.decode(node, diag);
+                return value == null ? null : factory.apply(value, value);
+            }
+            if (!(node instanceof YamlNode.Mapping map)) {
+                diag.error(node.span(), node.path(), "Expected a scalar or { min, max } mapping");
+                return null;
+            }
+            var reader = map.reader(diag);
+            N min = reader.req("min", scalar);
+            N max = reader.req("max", scalar);
+            reader.rejectUnknownKeys();
+            if (min == null || max == null) return null;
+            if (min.compareTo(max) > 0) {
+                diag.error(map.spanOf("max"), map.fullPath("max"), "'max' (" + max + ") must be >= 'min' (" + min + ")");
+                return null;
+            }
+            return factory.apply(min, max);
+        };
+    }
+
+    /** Matches lowercase enum names exactly, retaining underscores. */
+    static <E extends Enum<E>> YamlCodec<E> lowerEnum(Class<E> type) {
+        return NON_BLANK_STRING.flatMap((raw, node, diag) -> {
+            String name = raw.strip();
+            if (!name.equals(name.toLowerCase(Locale.ROOT))) {
+                diag.error(node.span(), node.path(), "Expected lowercase " + type.getSimpleName() + ": " + raw);
+                return null;
+            }
+            try {
+                return Enum.valueOf(type, name.toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ex) {
+                diag.error(node.span(), node.path(), "Unknown " + type.getSimpleName() + ": " + raw);
+                return null;
+            }
+        });
     }
 
     static <E extends Enum<E>> YamlCodec<E> enumOf(Class<E> enumType) {

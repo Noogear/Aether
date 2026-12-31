@@ -1,5 +1,6 @@
 package com.aether.sky.addon.growth;
 
+import com.aether.sky.api.IslandGrowthService;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.math.CompiledFormula;
 import com.aether.core.math.FormulaEngine;
@@ -14,8 +15,31 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
-record UpgradeNode(String id, int base, long step, int limit, int points, CompiledFormula cost,
+record UpgradeNode(String id, Benefit benefit, int base, long step, int limit, int points, CompiledFormula cost,
                    long[] prices, List<String> requires, @Nullable String title, @Nullable String description, String permission) {
+    enum Benefit {
+        SIZE(IslandGrowthService.SIZE, "addons.chunks", true),
+        FLIGHT(IslandGrowthService.FLIGHT, "addons.unlock", true),
+        BANK(IslandGrowthService.BANK_CAPACITY, "addons.step", false),
+        BOOST(IslandGrowthService.MACHINE_BOOST, "addons.percent", false),
+        QUOTA("", "addons.step", true);
+
+        final String key;
+        final String unit;
+        final boolean quota;
+
+        Benefit(String key, String unit, boolean quota) {
+            this.key = key;
+            this.unit = unit;
+            this.quota = quota;
+        }
+
+        static Benefit of(String id) {
+            for (var benefit : values()) if (benefit.key.equals(id)) return benefit;
+            return QUOTA;
+        }
+    }
+
     private static final AtomicLong CONFIG_EPOCH = new AtomicLong();
 
     record Config(boolean resetKeepsUpgrades, AetherRegistry<UpgradeNode> nodes,
@@ -46,7 +70,7 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
         try {
             var tree = buildTree(raw.nodes);
             return new Config(raw.resetKeepsUpgrades, tree,
-                    tree.find("bank_capacity_minor"), tree.find("machine_boost"), CONFIG_EPOCH.incrementAndGet());
+                    tree.find(Benefit.BANK.key), tree.find(Benefit.BOOST.key), CONFIG_EPOCH.incrementAndGet());
         } catch (IllegalArgumentException | ArithmeticException ex) {
             diag.error(node.span(), node.path(), String.valueOf(ex.getMessage()));
             return null;
@@ -73,7 +97,8 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
         String title = r.title.isBlank() ? null : r.title;
         String desc = r.description.isBlank() ? null : r.description;
         long total = Math.addExact(r.base, Math.multiplyExact(r.step, r.limit));
-        if (!"bank_capacity_minor".equals(id)) Math.toIntExact(total);
+        var benefit = Benefit.of(id);
+        if (benefit != Benefit.BANK) Math.toIntExact(total);
         long[] prices = new long[r.limit + 1];
         for (int i = 1; i <= r.limit; i++) {
             double amount = r.cost.evaluate(i);
@@ -83,7 +108,7 @@ record UpgradeNode(String id, int base, long step, int limit, int points, Compil
             prices[i] = (long) Math.ceil(amount);
         }
         var requires = r.requires.stream().map(parent -> AssetKey.parse(parent).shortKey()).distinct().toList();
-        return new UpgradeNode(id, r.base, r.step, r.limit, r.points, r.cost, prices, requires, title, desc, r.permission.strip());
+        return new UpgradeNode(id, benefit, r.base, r.step, r.limit, r.points, r.cost, prices, requires, title, desc, r.permission.strip());
     }
 
     private void validate(AetherRegistry<UpgradeNode> tree, Set<String> path, Set<String> checked) {

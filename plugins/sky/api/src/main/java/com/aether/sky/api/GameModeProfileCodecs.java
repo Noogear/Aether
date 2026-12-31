@@ -40,7 +40,8 @@ public final class GameModeProfileCodecs {
     /** Standard blueprint selection wand item shared across AetherSky game-mode profiles. */
     public static final ItemSpec DEFAULT_WAND = ItemSpec.fromToken("BLAZE_ROD");
 
-    private record RawDimension(String name, World.Environment environment, String biome) {}
+    /** Parsed world declaration before the server's biome registry is available. */
+    public record DimensionFields(String name, World.Environment environment, String biome) {}
 
     /** Decoded blueprint metadata before binding to a profile ID and dimension biome map. */
     @ThreadSafe
@@ -70,13 +71,16 @@ public final class GameModeProfileCodecs {
             Grid::new
     );
 
-    /** Codec for {@link Dimension} resolving {@link Biome} keys against Paper's biome registry. */
-    public static final YamlCodec<Dimension> DIMENSION_CODEC = YamlCodec.record(
+    /** The single schema for world declarations, also usable before binding biome keys. */
+    public static final YamlCodec<DimensionFields> DIMENSION_FIELDS = YamlCodec.record(
             YamlCodec.NON_BLANK_STRING.required("name"),
             YamlCodec.enumOf(World.Environment.class).required("environment"),
             YamlCodec.NON_BLANK_STRING.optional("biome", "plains"),
-            RawDimension::new
-    ).flatMap(GameModeProfileCodecs::resolveDimension);
+            DimensionFields::new
+    );
+
+    /** Binds a parsed dimension against the active biome registry. */
+    public static final YamlCodec<Dimension> DIMENSION_CODEC = DIMENSION_FIELDS.flatMap(GameModeProfileCodecs::resolveDimension);
 
     private GameModeProfileCodecs() {}
 
@@ -156,7 +160,8 @@ public final class GameModeProfileCodecs {
         );
     }
 
-    private static @Nullable Dimension resolveDimension(RawDimension rd, YamlNode node, ConfigDiagnostics diag) {
+    /** Resolves an already validated world declaration, preserving the location of its original node. */
+    private static @Nullable Dimension resolveDimension(DimensionFields rd, YamlNode node, ConfigDiagnostics diag) {
         String raw = rd.biome.toLowerCase(Locale.ROOT);
         NamespacedKey key = raw.contains(":") ? NamespacedKey.fromString(raw) : NamespacedKey.minecraft(raw);
         var reg = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);

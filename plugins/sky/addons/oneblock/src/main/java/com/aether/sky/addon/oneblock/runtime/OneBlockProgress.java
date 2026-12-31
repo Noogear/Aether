@@ -1,0 +1,213 @@
+package com.aether.sky.addon.oneblock.runtime;
+
+import com.aether.core.config.WeightedPool;
+import com.aether.core.execution.ConditionExpr;
+import com.aether.core.math.SeedMath;
+import com.aether.engine.ui.menu.MenuKind;
+import com.aether.engine.virtualblock.VirtualFurnaceKind;
+import com.aether.engine.virtualblock.VirtualWorkstationKind;
+import com.aether.sky.addon.oneblock.rules.OneBlockWeights;
+import com.aether.sky.addon.oneblock.runtime.OneBlockBlockCache.ResolvedCustom;
+import com.aether.sky.addon.oneblock.stage.OneBlockConfig.BlockEntry;
+import com.aether.sky.addon.oneblock.stage.OneBlockConfig.ContainerSpec;
+import com.aether.sky.addon.oneblock.stage.OneBlockConfig.PhaseConfig;
+import com.aether.sky.addon.oneblock.stage.OneBlockSpreadConfig.SpreadRule;
+import com.aether.sky.addon.oneblock.stage.OneBlockStageModel.BlockStageEntry;
+import com.aether.sky.addon.oneblock.stage.OneBlockStageModel.ContainerStageEntry;
+import com.aether.sky.addon.oneblock.stage.OneBlockStageModel.EventStageEntry;
+import com.aether.sky.addon.oneblock.stage.OneBlockStageModel.MilestoneSpec;
+import com.aether.sky.addon.oneblock.stage.OneBlockStageModel.MobStageEntry;
+import com.aether.sky.addon.oneblock.stage.OneBlockStageModel.StageEntry;
+import com.aether.sky.addon.oneblock.storage.OneBlockLiveProgress;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Material;
+import org.bukkit.block.data.BlockData;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.Predicate;
+
+/**
+ * Deterministic per-(island, player) progress records, precompiled {@link StageView} hot-path
+ * cache snapshot, and O(1) SplitMix64 unified entry &amp; milestone selection with anti-repeat.
+ */
+public final class OneBlockProgress {
+
+    private static final long GOLDEN_GAMMA = 0x9E3779B97F4A7C15L;
+    private static final long MIX_1 = 0xBF58476D1CE4E5B9L;
+    private static final long MILESTONE_SALT = 0x517CC1B727220A95L;
+    private static final long OVERLAY_SALT = 0x2545F4914F6CDD1DL;
+    private static final long FALLBACK_SALT = 0x6C8E9CF570932BD5L;
+    private static final Predicate<@Nullable ConditionExpr> ALWAYS_TRUE = ignored -> true;
+
+    /** Internal OneBlock record {@code ProgressRecord}. */
+    public record ProgressRecord(
+            UUID islandId,
+            UUID playerId,
+            long minedCount,
+            int stage,
+            int containerStage,
+            byte @Nullable [] containerBlob
+    ) {
+        public ProgressRecord {
+            Objects.requireNonNull(islandId, "islandId");
+            Objects.requireNonNull(playerId, "playerId");
+            if (minedCount < 0L || stage < 0) {
+                throw new IllegalArgumentException("minedCount and stage must be >= 0");
+            }
+            containerBlob = containerBlob == null ? null : containerBlob.clone();
+        }
+    }
+
+    /** Precompiled immutable snapshot cached on {@link OneBlockLiveProgress} for direct hot-path reads. */
+    public record StageView(
+            int configGen,
+            long blockEpoch,
+            int stage,
+            long minedCount,
+            PhaseConfig phase,
+            StageEntry primaryEntry,
+            @Nullable StageEntry overlayEntry,
+            BlockEntry visualBlockEntry,
+            @Nullable ResolvedCustom customBlock,
+            BlockData blockData,
+            @Nullable BlockData litBlockData,
+            @Nullable MenuKind containerMenuKind,
+            @Nullable VirtualFurnaceKind furnaceKind,
+            @Nullable VirtualWorkstationKind workstationKind,
+            @Nullable SpreadRule spreadRule,
+            @Nullable ContainerSpec milestoneContainer,
+            @Nullable Component containerTitle
+    ) {
+        public boolean isLootMilestone() {
+            return milestoneContainer != null;
+        }
+    }
+
+    private OneBlockProgress() {}
+
+    /** Selects the primary {@link StageEntry} for {@code stage}: highest-priority replace milestone or pool entry. */
+    public static StageEntry selectPrimaryEntry(
+            UUID islandId, UUID playerId, int stage, PhaseConfig phase, Predicate<@Nullable ConditionExpr> condTest
+    ) {
+        return selectPrimaryEntry(islandId, playerId, stage, phase, condTest, null);
+    }
+
+    public static StageEntry selectPrimaryEntry(UUID islandId, UUID playerId, int stage, PhaseConfig phase,
+            Predicate<@Nullable ConditionExpr> condTest, @Nullable OneBlockLiveProgress live) {
+        for (MilestoneSpec ms : phase.replaceMilestones()) {
+            if (ms.matchesStage(stage) && condTest.test(ms.condition())) {
+                var item = ms.pickDeterministic(stageSeed(islandId, playerId, stage, MILESTONE_SALT), condTest);
+                if (item != null) return item;
+            }
+        }
+        if (live != null && !live.vanilla()) {
+            int weighted = live.weights.pick(live.run.game, phase, stageSeed(islandId, playerId, stage, 0L), condTest);
+            if (weighted >= 0) return phase.entryAt(weighted);
+        }
+        int idx = phase.hasConditionalEntries()
+                ? selectConditionalPoolIndex(islandId, playerId, stage, phase, condTest)
+                : selectUnconditionalPoolIndex(islandId, playerId, stage, phase);
+        return phase.entryAt(idx);
+    }
+
+    /** Selects the highest-priority overlay milestone (e.g. camouflaged mob/event) for non-container stages. */
+    public static @Nullable StageEntry selectOverlayEntry(
+            UUID islandId, UUID playerId, int stage, PhaseConfig phase,
+            StageEntry primary, Predicate<@Nullable ConditionExpr> condTest
+    ) {
+        if (primary instanceof ContainerStageEntry) return null;
+        for (MilestoneSpec ms : phase.overlayMilestones()) {
+            if (ms.matchesStage(stage) && condTest.test(ms.condition())) {
+                var item = ms.pickDeterministic(stageSeed(islandId, playerId, stage, OVERLAY_SALT), condTest);
+                if (item != null) return item;
+            }
+        }
+        return null;
+    }
+
+    /** Resolves the concrete 1x1x1 full-cube display block for {@code primary} (camouflaging when needed). */
+    public static BlockEntry resolveVisualBlock(
+            UUID islandId, UUID playerId, int stage, PhaseConfig phase, StageEntry primary
+    ) {
+        return switch (primary) {
+            case BlockStageEntry b -> b.block();
+            case ContainerStageEntry c -> BlockEntry.vanilla(c.container().block());
+            case MobStageEntry m -> m.display() != null ? m.display() : fallbackVisual(islandId, playerId, stage, phase);
+            case EventStageEntry ev -> ev.display() != null ? ev.display() : fallbackVisual(islandId, playerId, stage, phase);
+        };
+    }
+
+    /** Convenience deterministic vanilla material resolver for unit tests without live conditions. */
+    public static @Nullable Material selectMaterial(UUID islandId, UUID playerId, int stage, PhaseConfig phase) {
+        StageEntry primary = selectPrimaryEntry(islandId, playerId, stage, phase, ALWAYS_TRUE);
+        return resolveVisualBlock(islandId, playerId, stage, phase, primary).vanillaMaterial();
+    }
+
+    private static BlockEntry fallbackVisual(UUID islandId, UUID playerId, int stage, PhaseConfig phase) {
+        BlockStageEntry fb = phase.pickFallbackBlock(stageSeed(islandId, playerId, stage, FALLBACK_SALT));
+        return fb != null ? fb.block() : BlockEntry.vanilla(Material.STONE);
+    }
+
+    private static int selectUnconditionalPoolIndex(UUID islandId, UUID playerId, int stage, PhaseConfig phase) {
+        int poolSize = phase.entryCount();
+        if (poolSize == 1) return 0;
+        if (poolSize == 2) {
+            int offset = (int) (stageSeed(islandId, playerId, 0, 7L) & 1L);
+            return (offset + stage) & 1;
+        }
+        if ((stage & 1) == 0) {
+            return pickIndex(phase, stageSeed(islandId, playerId, stage, 0L));
+        }
+        int left = hasReplaceMilestone(phase, stage - 1)
+                ? -1 : pickIndex(phase, stageSeed(islandId, playerId, stage - 1, 0L));
+        int right = hasReplaceMilestone(phase, stage + 1)
+                ? -1 : pickIndex(phase, stageSeed(islandId, playerId, stage + 1, 0L));
+        return pickIndexExcluding(phase, stageSeed(islandId, playerId, stage, 1L), left, right);
+    }
+
+    private static int selectConditionalPoolIndex(
+            UUID islandId, UUID playerId, int stage, PhaseConfig phase, Predicate<@Nullable ConditionExpr> condTest
+    ) {
+        return OneBlockWeights.Window.pickConditional(phase, null, null, stageSeed(islandId, playerId, stage, 0L), condTest);
+    }
+
+    private static boolean hasReplaceMilestone(PhaseConfig phase, int stage) {
+        for (MilestoneSpec ms : phase.replaceMilestones()) {
+            if (ms.matchesStage(stage)) return true;
+        }
+        return false;
+    }
+
+    public static long stageSeed(UUID islandId, UUID playerId, int stage, long salt) {
+        long h = islandId.getMostSignificantBits() ^ Long.rotateLeft(islandId.getLeastSignificantBits(), 17);
+        h = SeedMath.mix(h ^ playerId.getMostSignificantBits());
+        h = SeedMath.mix(h ^ playerId.getLeastSignificantBits());
+        h = SeedMath.mix(h ^ (stage * GOLDEN_GAMMA));
+        return SeedMath.mix(h ^ (salt * MIX_1));
+    }
+
+    private static int pickIndex(PhaseConfig phase, long seed) {
+        double target = SeedMath.unit(seed) * phase.totalWeight();
+        return WeightedPool.index(phase.cumulativeWeights(), target);
+    }
+
+    private static int pickIndexExcluding(PhaseConfig phase, long seed, int first, int second) {
+        int n = phase.entryCount();
+        double eligible = phase.totalWeight();
+        if (first >= 0) eligible -= phase.weightAt(first);
+        if (second >= 0 && second != first) eligible -= phase.weightAt(second);
+        double target = SeedMath.unit(seed) * eligible;
+        double acc = 0.0D;
+        int fallback = 0;
+        for (int i = 0; i < n; i++) {
+            if (i == first || i == second) continue;
+            fallback = i;
+            acc += phase.weightAt(i);
+            if (target <= acc) return i;
+        }
+        return fallback;
+    }
+
+}

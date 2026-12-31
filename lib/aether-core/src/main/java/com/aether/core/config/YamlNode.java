@@ -167,6 +167,15 @@ public sealed interface YamlNode permits YamlNode.Scalar, YamlNode.Seq, YamlNode
             return raw != null ? fromValue(section, key, raw) : null;
         }
 
+        /** Reports every key outside an exact, case-sensitive schema as an error. */
+        void rejectUnknownKeys(Set<String> allowed, ConfigDiagnostics diagnostics) {
+            for (String key : keys()) {
+                if (!allowed.contains(key)) {
+                    diagnostics.error(spanOf(key), fullPath(key), "Unknown key '" + key + "'");
+                }
+            }
+        }
+
         /** Resolves a direct child adaptively (ignoring {@code '-'}, {@code '_'}, whitespace, and ASCII case). */
         public @Nullable YamlNode childAdaptive(String key) {
             String rawKey = YamlKeyOps.findRawKey(section, Objects.requireNonNull(key, "key"));

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 /**
  * Immutable weighted random identifier pool decoded from scalar strings, {@code "id:weight"} lists,
@@ -230,12 +231,76 @@ public final class WeightedPool {
         if (n == 1) {
             return ids[0];
         }
-        double target = rng.nextDouble() * total;
-        for (int i = 0; i < n; i++) {
-            if (target <= cumulative[i]) {
-                return ids[i];
-            }
+        return ids[index(cumulative, rng.nextDouble() * total)];
+    }
+
+    /** First cumulative weight at or above the ticket, for positive weights in original order. */
+    @ZeroAlloc
+    public static int index(double[] cumulative, double ticket) {
+        int low = 0;
+        int high = cumulative.length - 1;
+        if (high < 0) return -1;
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (ticket <= cumulative[mid]) high = mid;
+            else low = mid + 1;
         }
-        return ids[n - 1];
+        return low;
+    }
+
+    /** A prevalidated positive weight and an eligibility check for the current draw. */
+    public interface Entry<C> {
+        double weight();
+        boolean eligible(Predicate<C> test);
+    }
+
+    /**
+     * Checks each entry once. Returns -1 for no eligible entries. A caller-owned used mask
+     * prefers unused entries until exhausted, then allows repeats without resetting the mask.
+     */
+    public static <C> int filteredIndex(
+            List<? extends Entry<C>> entries, double roll, boolean @Nullable [] used, Predicate<C> test
+    ) {
+        int n = entries.size();
+        validateDraw(n, roll, used);
+        long bits = 0;
+        long[] large = n <= Long.SIZE ? null : new long[Math.ceilDiv(n, Long.SIZE)];
+        double available = 0, all = 0;
+        for (int i = 0; i < n; i++) {
+            var entry = entries.get(i);
+            if (!entry.eligible(test)) continue;
+            if (large == null) bits |= 1L << i;
+            else large[i >>> 6] |= 1L << i;
+            all += entry.weight();
+            if (used == null || !used[i]) available += entry.weight();
+        }
+        if (all == 0) return -1;
+        if (!Double.isFinite(all)) throw new IllegalArgumentException("Non-finite pool weight");
+        if (available == 0) {
+            used = null;
+            available = all;
+        }
+        return select(entries, roll * available, used, large, bits);
+    }
+
+    private static void validateDraw(int size, double roll, boolean @Nullable [] used) {
+        if (!(roll >= 0 && roll < 1)) throw new IllegalArgumentException("Roll must be in [0, 1)");
+        if (used != null && used.length != size) throw new IllegalArgumentException("Invalid used mask length");
+    }
+
+    private static int select(
+            List<? extends Entry<?>> entries, double ticket, boolean @Nullable [] used, long @Nullable [] large, long bits
+    ) {
+        int chosen = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            if (used != null && used[i]) continue;
+            long word = large == null ? bits : large[i >>> 6];
+            if ((word & (1L << i)) == 0) continue;
+            chosen = i;
+            ticket -= entries.get(i).weight();
+            if (ticket <= 0) break;
+        }
+        if (used != null && chosen >= 0) used[chosen] = true;
+        return chosen;
     }
 }

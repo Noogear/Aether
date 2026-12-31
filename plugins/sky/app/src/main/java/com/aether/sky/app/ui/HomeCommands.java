@@ -38,8 +38,8 @@ final class HomeCommands {
         cmd.player("delhome", this::deleteHome, this::homes);
         cmd.player("mainhome", this::mainHome, this::homes);
         cmd.player("renamehome", this::renameHome, this::homes);
-        cmd.player("addhome", (p, key) -> saveHome(p, key, true, false));
-        cmd.player("homeedit", (p, arg) -> {
+        cmd.internal("addhome", (p, key) -> saveHome(p, key, true, false));
+        cmd.internal("homeedit", (p, arg) -> {
             String homeLabel = "main".equals(arg) ? sky.text(p, "main-home") : arg;
             ui.menus.open(p, "homeedit", Map.of("home", arg, "home_label", homeLabel));
         });

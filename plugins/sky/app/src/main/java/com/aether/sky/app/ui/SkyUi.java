@@ -33,13 +33,13 @@ public final class SkyUi implements SkyRuntime.UserInterface {
 
     @Override
     public void install(ResourceScope scope) {
-        commands.group("team", () -> team.install(commands));
-        commands.group("island", () -> {
+        commands.group(SkyCommandRouter.Group.TEAM, () -> team.install(commands));
+        commands.group(SkyCommandRouter.Group.ISLAND, () -> {
             settings.install();
             homes.install();
             new IslandCommands(this).install(scope);
         });
-        commands.group("access", new PermissionCommands(this)::install);
+        commands.group(SkyCommandRouter.Group.ACCESS, new PermissionCommands(this)::install);
         adminCommands.install(commands);
         commands.install();
         menus.install(scope);

@@ -36,11 +36,11 @@ final class AdminSystem {
     }
 
     void install(SkyCommandRouter cmd) {
-        cmd.admin("help", (s, arg) -> page(s, sky.config().commands().admin(), cmd.adminCommands().stream().sorted().toList(), arg));
-        cmd.admin("save", (s, arg) -> database(s, "flush"));
-        cmd.admin("db", this::database, s -> List.of("status", "flush"));
-        cmd.admin("doctor", (s, arg) -> admin.reply(s, doctor(), Component::text));
-        cmd.admin("dump", (s, arg) -> admin.reply(s, doctor().thenApplyAsync(this::dump,
+        cmd.earlyAdmin("help", (s, arg) -> page(s, sky.config().commands().admin(), cmd.adminCommands().stream().sorted().toList(), arg));
+        cmd.earlyAdmin("save", (s, arg) -> database(s, "flush"));
+        cmd.earlyAdmin("db", this::database, s -> List.of("status", "flush"));
+        cmd.earlyAdmin("doctor", (s, arg) -> admin.reply(s, doctor(), Component::text));
+        cmd.earlyAdmin("dump", (s, arg) -> admin.reply(s, doctor().thenApplyAsync(this::dump,
                 sky.plugin.io(BackgroundIoExecutor.IoDomain.DISK)), file -> sky.message("admin-dump", file)));
         cmd.admin("inspect", this::inspect);
         cmd.admin("perks", this::perks, s -> List.of("fly"));

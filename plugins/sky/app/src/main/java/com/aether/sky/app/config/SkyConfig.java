@@ -149,14 +149,20 @@ public record SkyConfig(
     /** Defaults applied to new grants. Individual islands may override each option. */
     public record CoopPolicy(boolean ownerOffline, boolean teamOffline, boolean notifyOnExpire) {
         static final CoopPolicy DEFAULT = new CoopPolicy(false, false, true);
+        private static final String OWNER = "owner";
+        private static final String TEAM = "team";
+        private static final String NOTIFY = "notify";
+        public static final List<String> OPTIONS = List.of(OWNER, TEAM, NOTIFY);
+
+        public static String metadataKey(String option) { return "coop." + option; }
 
         public CoopPolicy resolve(java.util.Map<String, String> meta) {
-            return new CoopPolicy(value(meta, "owner", ownerOffline), value(meta, "team", teamOffline),
-                    value(meta, "notify", notifyOnExpire));
+            return new CoopPolicy(value(meta, OWNER, ownerOffline), value(meta, TEAM, teamOffline),
+                    value(meta, NOTIFY, notifyOnExpire));
         }
 
         private static boolean value(java.util.Map<String, String> meta, String key, boolean fallback) {
-            String setting = meta.get("coop." + key);
+            String setting = meta.get(metadataKey(key));
             return setting == null ? fallback : Boolean.parseBoolean(setting);
         }
     }

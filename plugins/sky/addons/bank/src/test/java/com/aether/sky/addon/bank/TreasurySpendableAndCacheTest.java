@@ -21,6 +21,8 @@ import com.aether.sky.api.IslandModifierService;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService.TemplateRank;
 import com.aether.sky.api.SkyService;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -56,17 +58,17 @@ final class TreasurySpendableAndCacheTest {
             UUID island = UUID.randomUUID();
             List<UUID> players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
             var walletOnly = UUID.randomUUID();
-            try (var seed = new BankBooks(db, () -> Map.of("default", 1_000L), io)) {
+            try (var seed = new BankBooks(db, () -> Object2LongMaps.singleton("default", 1_000L), io)) {
                 for (int i = 0; i < players.size(); i++) {
                     long dep = (i + 1) * 100L;
                     seed.mutate(island, players.get(i), m -> m.recordDeposit(dep));
                 }
             }
-            try (var prefs = new BankBooks(db, () -> Map.of("default", 1_000L), io)) {
+            try (var prefs = new BankBooks(db, () -> Object2LongMaps.singleton("default", 1_000L), io)) {
                 prefs.personal(walletOnly, true).join();
                 prefs.personal(walletOnly, true).join();
             }
-            try (var books = new BankBooks(db, () -> Map.of("default", 1_000L), io, 2)) {
+            try (var books = new BankBooks(db, () -> Object2LongMaps.singleton("default", 1_000L), io, 2)) {
                 assertTrue(books.personal(walletOnly));
                 // Lazy startup must not scan sky_bank_members into heap.
                 assertEquals(0, books.pinnedCount());
@@ -105,7 +107,7 @@ final class TreasurySpendableAndCacheTest {
                 assertEquals(0L, books.coldCount());
             }
             // PURGE cold eviction never deletes database rows.
-            try (var reopened = new BankBooks(db, () -> Map.of("default", 1_000L), io)) {
+            try (var reopened = new BankBooks(db, () -> Object2LongMaps.singleton("default", 1_000L), io)) {
                 assertEquals(250L, reopened.snapshot(island, players.get(1)).contribution());
                 assertEquals(375L, reopened.snapshot(island, players.get(2)).contribution());
                 assertEquals(400L, reopened.snapshot(island, players.get(3)).contribution());
@@ -120,11 +122,11 @@ final class TreasurySpendableAndCacheTest {
             var db = handle(pool);
             UUID island = UUID.randomUUID();
             UUID m1 = UUID.randomUUID(), m2 = UUID.randomUUID(), m3 = UUID.randomUUID();
-            try (var seed = new BankBooks(db, () -> Map.of("default", 10_000L), io)) {
+            try (var seed = new BankBooks(db, () -> Object2LongMaps.singleton("default", 10_000L), io)) {
                 seed.mutate(island, m1, m -> m.recordDeposit(100L));
                 seed.mutate(island, m2, m -> m.recordDeposit(200L));
             }
-            try (var books = new BankBooks(db, () -> Map.of("default", 10_000L), io, 2)) {
+            try (var books = new BankBooks(db, () -> Object2LongMaps.singleton("default", 10_000L), io, 2)) {
                 // Dirty m1 in memory (150) while DB still holds 100; m2 is cold in DB (200); m3 absent (0).
                 books.mutate(island, m1, m -> m.recordDeposit(50L));
                 var totals = books.loadContributionsAsync(island, Set.of(m1, m2, m3)).join();
@@ -161,7 +163,7 @@ final class TreasurySpendableAndCacheTest {
                 assertEquals(320L, books.snapshot(island, m1).spent());
                 assertEquals(25L, books.snapshot(island, m3).contribution());
             }
-            try (var reopened = new BankBooks(db, () -> Map.of("default", 10_000L), io)) {
+            try (var reopened = new BankBooks(db, () -> Object2LongMaps.singleton("default", 10_000L), io)) {
                 assertEquals(320L, reopened.snapshot(island, m1).spent());
                 assertEquals(150L, reopened.snapshot(island, m1).contribution());
                 assertEquals(25L, reopened.snapshot(island, m3).contribution());
@@ -212,7 +214,7 @@ final class TreasurySpendableAndCacheTest {
             case "modifiers" -> modifiers;
             default -> throw new AssertionError(method);
         });
-        var budgets = Map.of("owner", Long.MAX_VALUE, "manager", 200L, "member", 50L, "default", 0L);
+        var budgets = new Object2LongOpenHashMap<>(Map.of("owner", Long.MAX_VALUE, "manager", 200L, "member", 50L, "default", 0L));
         var config = new BankConfig(10_000L, 0L, 0L, budgets, 0, 0, new BankConfig.Interest(0, 0, 0, false, 0, 24, 0), new BankConfig.Upkeep(0, 0), BankConfig.Policy.DEFAULT);
         try (var io = new BackgroundIoExecutor("spendable", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("spend.db"), "bank"), io);

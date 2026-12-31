@@ -1,10 +1,13 @@
 package com.aether.gameplay.teleport;
 
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,16 +22,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class SafeTeleportServiceTest {
     @Test
     void unsafeFloorClassifierRejectsPermeableHazardsAndAcceptsSolidShapes() {
-        assertTrue(SafeFloorProbe.isUnsafeFloorName("OAK_FENCE"));
-        assertTrue(SafeFloorProbe.isUnsafeFloorName("COBBLESTONE_WALL"));
-        assertTrue(SafeFloorProbe.isUnsafeFloorName("GLASS_PANE"));
-        assertTrue(SafeFloorProbe.isUnsafeFloorName("WHITE_CARPET"));
-        assertTrue(SafeFloorProbe.isUnsafeFloorName("IRON_BARS"));
-        assertTrue(SafeFloorProbe.isUnsafeFloorName("SCAFFOLDING"));
-        assertFalse(SafeFloorProbe.isUnsafeFloorName("STONE_SLAB"));
-        assertFalse(SafeFloorProbe.isUnsafeFloorName("OAK_STAIRS"));
-        assertFalse(SafeFloorProbe.isUnsafeFloorName("GLASS"));
-        assertFalse(SafeFloorProbe.isUnsafeFloorName("STONE"));
+        var group = EnumSet.of(Material.OAK_FENCE, Material.COBBLESTONE_WALL, Material.GLASS_PANE, Material.WHITE_CARPET,
+                Material.IRON_CHAIN, Material.COPPER_CHAIN, Material.WAXED_OXIDIZED_COPPER_CHAIN,
+                Material.IRON_BARS, Material.COPPER_BARS, Material.WAXED_OXIDIZED_COPPER_BARS);
+        var probe = new SafeFloorProbe(List.of(group));
+        for (Material material : group) assertTrue(Double.isNaN(probe.standableTopY(material, 64, 1)), material.name());
+        group.clear();
+        assertTrue(Double.isNaN(probe.standableTopY(Material.IRON_CHAIN, 64, 1)));
+        assertTrue(Double.isNaN(probe.standableTopY(Material.SCAFFOLDING, 64, 1)));
+        assertEquals(64.5, probe.standableTopY(Material.STONE_SLAB, 64, 0.5));
+        for (var solid : List.of(Material.OAK_STAIRS, Material.GLASS, Material.STONE)) {
+            assertEquals(65, probe.standableTopY(solid, 64, 1));
+        }
     }
 
     @Test
@@ -116,9 +121,10 @@ final class SafeTeleportServiceTest {
     }
 
     @Test void hazardousBlocksCannotBeFloorsOrClearance() {
+        var probe = new SafeFloorProbe(List.of());
         for (var block : java.util.List.of(org.bukkit.Material.TNT, org.bukkit.Material.SCULK_SHRIEKER)) {
-            assertTrue(Double.isNaN(SafeFloorProbe.CLASSIFIER.standableTopY(block, 64, 1)));
-            assertFalse(SafeFloorProbe.CLASSIFIER.isClear(block, true));
+            assertTrue(Double.isNaN(probe.standableTopY(block, 64, 1)));
+            assertFalse(probe.isClear(block, true));
         }
     }
 

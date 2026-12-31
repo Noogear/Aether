@@ -65,5 +65,5 @@ blueprint:
 # true 表示掉落和经验只对当前挖掘者可见且可拾取。
 private-drops: true
 
-# 每实挖多少块更新进度栏。0 停止周期显示。事件预警在 packs/default/games/alerts.yml 中独立设置。
+# 每实挖多少块更新进度栏。0 停止周期显示。事件预警在 packs/default/games/ui/alerts.yml 中独立设置。
 actionbar-interval: 10

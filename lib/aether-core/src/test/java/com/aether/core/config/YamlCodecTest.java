@@ -12,9 +12,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class YamlCodecTest {
+    @Test
+    void bundledDefaultsMustBePresentAndPassTheSameFieldValidation() {
+        var number = YamlCodec.intRange(1, 4);
+        var limits = YamlLoader.parseString("slots: 3\nrows: -1");
+        assertEquals(3, number.optionalFrom("slots", limits).defaultValue());
+        assertThrows(IllegalArgumentException.class, () -> number.optionalFrom("rows", limits));
+        assertThrows(IllegalArgumentException.class, () -> number.optionalFrom("missing", limits));
+    }
+
 
     private enum Mode { FAST_TRACK, BALANCED, SAFE }
 
@@ -94,6 +104,36 @@ final class YamlCodecTest {
                 """), errDiag));
         assertEquals(3, errDiag.errorCount());
         assertTrue(errDiag.entries().stream().anyMatch(i -> i.message().contains("FAST_TRACK")));
+    }
+
+    @Test
+    void strictRecordKeysReachBothAlternativesAndStayLocalToTheDecode() {
+        var pair = YamlCodec.record(YamlCodec.INT.required("base-y"), YamlCodec.INT.optional("amount", 1), Integer::sum);
+        var fields = YamlLoader.parseString("rows: [{base_y: 4}]");
+        var other = YamlCodec.record(YamlCodec.INT.required("x"), YamlCodec.INT.required("z"), Integer::sum);
+        for (var choice : List.of(YamlCodec.either(pair, other), YamlCodec.either(other, pair))) {
+            var diag = new ConfigDiagnostics();
+            var rows = YamlCodec.listOf(choice);
+            assertEquals(List.of(), rows.strictRecords().decode(fields.node("rows"), diag));
+            assertEquals(1, diag.errorCount());
+            assertEquals("rows[0].base_y", diag.entries().getFirst().path());
+            assertEquals(List.of(5), rows.decode(fields.node("rows"), diag));
+            assertEquals(1, diag.errorCount());
+        }
+    }
+
+    @Test
+    void exactReaderValidatesDelegatedFieldsAndRejectsCaseChanges() {
+        var diag = new ConfigDiagnostics();
+        var fields = YamlLoader.parseString("name: demo\nrequires: []\nextra: true\nBase-Y: 3").asNode().reader(diag);
+        assertEquals("demo", fields.req("name", YamlCodec.STRING));
+        assertNotNull(fields.node("requires"));
+        fields.allowAll(List.of("extra"));
+        fields.opt("base-y", YamlCodec.INT, 0);
+        fields.rejectUnknownKeys();
+        assertEquals(1, diag.errorCount());
+        assertEquals("Base-Y", diag.entries().getFirst().path());
+        assertThrows(IllegalStateException.class, fields::rejectUnknownKeys);
     }
 
     @Test

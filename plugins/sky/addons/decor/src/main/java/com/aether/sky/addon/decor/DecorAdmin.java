@@ -19,7 +19,12 @@ import java.util.function.Supplier;
 
 /** Operator commands use the same action, location, quota and revision rules as the editor. */
 record DecorAdmin(DecorPlugin plugin, SkyService sky) {
-    private static final List<String> OPERATIONS = List.of("list", "create", "remove", "clear");
+    private enum Operation {
+        LIST, CREATE, REMOVE, CLEAR;
+        final String id = name().toLowerCase(Locale.ROOT);
+    }
+
+    private static final List<String> OPERATIONS = java.util.Arrays.stream(Operation.values()).map(o -> o.id).toList();
 
     List<String> suggest(CommandSender sender, String input) {
         var parts = input.split(" +", -1);
@@ -31,7 +36,7 @@ record DecorAdmin(DecorPlugin plugin, SkyService sky) {
         if (parts.length == 3 && OPERATIONS.contains(parts[1].toLowerCase(Locale.ROOT))) {
             return plugin.get(PlayerVisibilityService.class).visibleNames(sender).stream().map(prefix::concat).toList();
         }
-        if (parts.length == 4 && guide && "create".equalsIgnoreCase(parts[1])) {
+        if (parts.length == 4 && guide && Operation.CREATE.id.equalsIgnoreCase(parts[1])) {
             return plugin.config().allowedActions().stream().filter(action -> action != Action.TEXT)
                     .map(action -> prefix + action.name().toLowerCase(Locale.ROOT)).sorted().toList();
         }
@@ -46,18 +51,23 @@ record DecorAdmin(DecorPlugin plugin, SkyService sky) {
             case "hologram" -> false;
             default -> throw new SkyProblem("addons.decor-usage");
         };
+        Operation operation;
+        try {
+            operation = Operation.valueOf(fields[1].toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            throw new SkyProblem("addons.decor-usage");
+        }
         sky.commands().afterAdminLookup(sender, sky.resolvePlayerId(fields[2]), player -> {
             var island = sky.member(player);
             if (island == null) throw new SkyProblem("errors.island");
-            perform(sender, island, guide, fields);
+            perform(sender, island, guide, operation, fields);
         });
     }
 
-    private void perform(CommandSender sender, Island island, boolean guide, String[] fields) {
-        String action = fields[1].toLowerCase(Locale.ROOT);
+    private void perform(CommandSender sender, Island island, boolean guide, Operation action, String[] fields) {
         String arg = fields.length == 4 ? fields[3] : "";
         switch (action) {
-            case "list" -> {
+            case LIST -> {
                 if (!arg.isEmpty()) throw new SkyProblem("addons.decor-usage");
                 var rows = plugin.snapshot(island, guide);
                 var reply = plugin.scheduler().replyTo(sender);
@@ -70,24 +80,23 @@ record DecorAdmin(DecorPlugin plugin, SkyService sky) {
                             element.action().name(), plugin.display(element), location));
                 }
             }
-            case "create" -> {
+            case CREATE -> {
                 if (!(sender instanceof Player viewer)) throw new SkyProblem("player-only");
                 var capture = plugin.scheduler().supplyOnEntity(viewer, () -> create(viewer, island, guide, arg));
                 sky.commands().afterAdminLookup(sender, capture, created ->
-                        write(sender, island, "create", created.id().toString(), () -> plugin.commit(island, null, created)));
+                        write(sender, island, action.id, created.id().toString(), () -> plugin.commit(island, null, created)));
             }
-            case "remove" -> {
+            case REMOVE -> {
                 var old = plugin.required(island, arg);
                 if ((old.action() == Action.TEXT) == guide) throw new SkyProblem("addons.stale");
-                confirm(sender, island, action, old.id().toString(), () -> plugin.commit(island, old, null));
+                confirm(sender, island, action.id, old.id().toString(), () -> plugin.commit(island, old, null));
             }
-            case "clear" -> {
+            case CLEAR -> {
                 if (!arg.isEmpty()) throw new SkyProblem("addons.decor-usage");
                 var rows = plugin.snapshot(island, guide);
                 if (rows.isEmpty()) throw new SkyProblem("addons.stale");
-                confirm(sender, island, action, fields[0] + " " + rows.size(), () -> plugin.clear(island, guide, rows));
+                confirm(sender, island, action.id, fields[0] + " " + rows.size(), () -> plugin.clear(island, guide, rows));
             }
-            default -> throw new SkyProblem("addons.decor-usage");
         }
     }
 

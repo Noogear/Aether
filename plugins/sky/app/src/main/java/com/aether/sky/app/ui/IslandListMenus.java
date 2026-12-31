@@ -43,7 +43,6 @@ final class IslandListMenus {
     private static final List<Material> GALLERY_ICONS = List.of(
             Material.GRASS_BLOCK, Material.OAK_SAPLING, Material.CHERRY_SAPLING, Material.MOSS_BLOCK, Material.SANDSTONE
     );
-    private static final Set<String> PICK_TARGET_BRANCHES = Set.of("kick", "transfer", "assign", "uncoop", "unban");
 
     private final SkyUi ui;
     private final SkyRuntime sky;
@@ -154,8 +153,9 @@ final class IslandListMenus {
         return Entry.extension(head, click);
     }
 
-    void pick(Player p, String branch, IslandData data) {
-        if (PICK_TARGET_BRANCHES.contains(branch)) {
+    void pick(Player p, TeamCommands.Action action, IslandData data) {
+        String branch = action.id;
+        if (action.picksExisting()) {
             UUID islandId = data.id();
             menus.liveSlicedList(p, sky.text(p, "actions." + branch), (ctx, offset, limit) -> {
                 var latest = sky.repository().cached(islandId);
@@ -163,12 +163,12 @@ final class IslandListMenus {
                         || !sky.flags.allowedIsland(latest, p.getUniqueId(), TeamCommands.requiredFlag(branch))) {
                     return ViewDataSource.PageResult.EMPTY;
                 }
-                Set<UUID> ids = "uncoop".equals(branch) ? latest.coops().keySet()
-                        : "unban".equals(branch) ? latest.bans() : latest.members().keySet();
+                Set<UUID> ids = action == TeamCommands.Action.UNCOOP ? latest.coops().keySet()
+                        : action == TeamCommands.Action.UNBAN ? latest.bans() : latest.members().keySet();
                 List<UUID> filtered = new ArrayList<>(ids.size());
                 int priority = latest.priority(p.getUniqueId());
                 for (UUID id : ids) {
-                    if ("uncoop".equals(branch) && !latest.coop(id)) continue;
+                    if (action == TeamCommands.Action.UNCOOP && !latest.coop(id)) continue;
                     if (latest.priority(id) < priority) filtered.add(id);
                 }
                 return ViewDataSource.mapPage(filtered, offset, limit, id ->

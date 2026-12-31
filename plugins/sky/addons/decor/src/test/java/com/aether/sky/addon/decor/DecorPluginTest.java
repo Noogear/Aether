@@ -28,6 +28,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DecorPluginTest {
     @Test
+    void explicitEmptyPlaceholderListDisablesBundledPublicFields() {
+        var bundled = YamlLoader.loadResource(getClass(), "/config.yml").section("hologram");
+        assertEquals(HologramStyle.CODEC.decodeOrThrow(bundled).allowed(), HologramStyle.DEFAULT.allowed());
+        var empty = HologramStyle.CODEC.decodeOrThrow(YamlLoader.parseString("allowed-placeholders: []"));
+        assertTrue(empty.allowed().isEmpty());
+        assertNull(empty.dynamic("%player_name%"));
+    }
+
+    @Test
     void onlyGuidesCanUseAnEmptyDefaultLabel() {
         var cfg = new DecorPlugin.Config(32, 0, 8, false, Set.of(DecorPlugin.Action.values()), HologramStyle.DEFAULT);
         DecorPlugin.validateFields(cfg, DecorPlugin.Action.INTRO, "", "", "");

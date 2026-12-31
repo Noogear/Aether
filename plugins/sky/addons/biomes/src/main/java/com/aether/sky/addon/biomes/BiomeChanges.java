@@ -1,12 +1,13 @@
 package com.aether.sky.addon.biomes;
 
-import com.aether.engine.world.BiomeFillPlan;
-import com.aether.engine.runtime.KeyedCoalescer;
-import com.aether.gameplay.economy.CurrencyId;
+import com.aether.engine.fx.YamlFxCodec;
 import com.aether.engine.particle.ParticleFx;
+import com.aether.engine.runtime.KeyedCoalescer;
+import com.aether.engine.world.BiomeFillPlan;
 import com.aether.engine.world.ChunkRegionScanner.RegionBox;
 import com.aether.engine.world.WorldEditEngine;
 import com.aether.gameplay.cooldown.Cooldown;
+import com.aether.gameplay.economy.CurrencyId;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents;
 import com.aether.sky.api.SkyProblem;
@@ -14,13 +15,11 @@ import com.aether.sky.api.SkyService;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import org.bukkit.NamespacedKey;
-import org.bukkit.Particle;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
-import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
@@ -43,11 +42,7 @@ final class BiomeChanges {
 
     record Style(int seconds, @Nullable Sound sound, ParticleFx.@Nullable ParticleSpec particle) {
         static Style of(int seconds, String sound, String particle) {
-            Sound tone = sound.isBlank() ? null : Sound.sound(Key.key(sound), Sound.Source.PLAYER, 0.6f, 1.2f);
-            if (particle.isBlank()) return new Style(seconds, tone, null);
-            Particle type = Particle.valueOf(particle.toUpperCase(Locale.ROOT));
-            if (type.getDataType() != Void.class) throw new IllegalArgumentException("Biome particles cannot require data");
-            return new Style(seconds, tone, new ParticleFx.ParticleSpec(type, null, 16));
+            return new Style(seconds, YamlFxCodec.playerSound(sound, 0.6f, 1.2f), YamlFxCodec.simpleParticle(particle, 16));
         }
     }
 

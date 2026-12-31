@@ -1,12 +1,11 @@
 package com.aether.sky.app.config;
 
 import com.aether.core.config.YamlCodec;
+import com.aether.engine.fx.YamlFxCodec;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.runtime.AetherPlugin;
 import com.aether.engine.session.SessionRegistry;
-import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
-import org.bukkit.Particle;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
@@ -22,10 +21,7 @@ public final class IslandEffects {
 
     private record Effect(@Nullable Sound sound, ParticleFx.@Nullable ParticleSpec particle, ParticleFx.BurstStyle style) {
         static Effect of(String sound, float volume, float pitch, String particle, int count, float radius, float speed) {
-            Sound tone = sound.isBlank() ? null : Sound.sound(Key.key(sound), Sound.Source.PLAYER, volume, pitch);
-            Particle type = particle.isBlank() ? null : Particle.valueOf(particle.toUpperCase(Locale.ROOT));
-            if (type != null && type.getDataType() != Void.class) throw new IllegalArgumentException("Particle requires data " + particle);
-            return new Effect(tone, type == null ? null : new ParticleFx.ParticleSpec(type, null, 16),
+            return new Effect(YamlFxCodec.playerSound(sound, volume, pitch), YamlFxCodec.simpleParticle(particle, 16),
                     new ParticleFx.BurstStyle(count, radius, radius, radius, speed));
         }
     }

@@ -1,36 +1,26 @@
 package com.aether.sky.app.ui;
 
-import java.util.Map;
-import org.bukkit.command.CommandSender;
 import com.aether.gameplay.player.PlayerVisibilityService;
+import com.aether.sky.app.config.SkyConfig.CoopPolicy;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.island.PermissionTemplate;
 import com.aether.sky.app.permission.IslandPolicy;
 import com.aether.sky.app.policy.PermissionPolicyConfig.TargetScope;
 import com.aether.sky.app.runtime.SkyRuntime;
+import com.aether.sky.domain.TriStateBitSet.Value;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 record CommandSuggestions(SkyRuntime sky) {
-    private static final Map<String, List<String>> ADMIN_FIRST = Map.of(
-            "purge", List.of("protect"), "snapshot", List.of("create", "list", "restore", "delete"));
-    private static final Map<String, List<String>> ADMIN_ACTIONS = Map.of(
-            "delete", List.of("hard"), "home", List.of("list", "set", "delete"),
-            "role", List.of("list", "create", "delete", "assign", "set"),
-            "meta", List.of("list", "get", "set", "remove"), "coop", List.of("list", "add", "remove"),
-            "guest", List.of("set"), "member", List.of("set"));
-    private static final Map<String, List<String>> ADMIN_PLAYER_ACTIONS = Map.of(
-            "role", List.of("assign"), "coop", List.of("add", "remove"), "member", List.of("set"));
-    private static final Set<String> PERMISSIONS = Set.of("flag", "expert", "copyworld", "deltemplate",
-            "renametemplate", "templateprio", "templateedit", "preset", "access");
-    private static final List<String> STATES = List.of("inherit", "allow", "deny");
+    private static final List<String> STATES = java.util.Arrays.stream(Value.values())
+            .map(v -> v.name().toLowerCase(java.util.Locale.ROOT)).toList();
 
     static List<String> help(String input, List<String> categories, int pageSize, ToIntFunction<String> count) {
         int space = input.indexOf(' ');
@@ -45,17 +35,15 @@ record CommandSuggestions(SkyRuntime sky) {
         return values;
     }
 
-    List<String> forBranch(Player p, String name, String input, Function<Player, List<String>> fallback) {
-        boolean assignment = "coop".equals(name) || "assign".equals(name);
-        if (!assignment && !PERMISSIONS.contains(name)) return fallback.apply(p);
+    List<String> permission(Player p, String name, String input, @Nullable Function<Player, List<String>> candidates) {
         String[] parts = input.split(" +", -1);
-        if (assignment && parts.length == 1) {
-            var names = new ArrayList<>(fallback.apply(p));
+        if (candidates != null && parts.length == 1) {
+            var names = new ArrayList<>(candidates.apply(p));
             if ("coop".equals(name)) names.add("policy");
             return names;
         }
         UUID actor = p.getUniqueId();
-        var data = editableIsland(actor, assignment ? name : "permissions");
+        var data = editableIsland(actor, candidates != null ? name : "permissions");
         if (data == null) return List.of();
         String world = sky.worldDirectory.canonicalKey(p.getWorld());
         var state = sky.flags.requireLive();
@@ -70,37 +58,34 @@ record CommandSuggestions(SkyRuntime sky) {
         return prefix.isEmpty() ? values : values.stream().map(prefix::concat).toList();
     }
 
-    List<String> admin(CommandSender sender, String branch, String input) {
+    List<String> admin(CommandSender sender, AdminBranch branch, String input) {
         String[] a = input.split(" +", -1);
         int pos = a.length - 1;
-        if (adminPlayer(branch, a)) {
+        if (branch.playerArgument(a)) {
             return prefixed(input, sky.plugin.get(PlayerVisibilityService.class).visibleNames(sender));
         }
-        if (pos == 1 && ("create".equals(branch) || "reset".equals(branch))) {
+        if (pos == 1 && (branch == AdminBranch.CREATE || branch == AdminBranch.RESET)) {
             return prefixed(input, sky.blueprints.options().stream().map(b -> b.id()).toList());
         }
         var state = sky.flags.requireLive();
         return prefixed(input, adminValues(branch, a, state.policy(sky.primaryWorld()), state.dimensions()));
     }
 
-    static boolean adminPlayer(String branch, String[] a) {
-        if (a.length == 1) return !ADMIN_FIRST.containsKey(branch);
-        if (a.length == 2) return AdminIslands.ROSTER.contains(branch) || "snapshot".equals(branch)
-                || "purge".equals(branch) && "protect".equals(a[0]);
-        return a.length == 3 && ADMIN_PLAYER_ACTIONS.getOrDefault(branch, List.of()).contains(a[1]);
-    }
-
-    static List<String> adminValues(String branch, String[] a, IslandPolicy policy, List<String> worlds) {
+    static List<String> adminValues(AdminBranch branch, String[] a, IslandPolicy policy, List<String> worlds) {
         int pos = a.length - 1;
-        if (pos == 0) return ADMIN_FIRST.getOrDefault(branch, List.of());
-        if ("setting".equals(branch)) return adminFlags(policy, TargetScope.RULE, pos - 1, worlds);
-        if (pos == 1) return "open".equals(branch) || "lock".equals(branch) ? worlds : ADMIN_ACTIONS.getOrDefault(branch, List.of());
-        if ("purge".equals(branch) && pos == 2 && "protect".equals(a[0])) return List.of("on", "off");
-        if (!"set".equals(a[1])) return List.of();
+        if (pos == 0) return branch.playerArgument(a) ? List.of() : branch.actions;
+        if (branch == AdminBranch.SETTING) return adminFlags(policy, TargetScope.RULE, pos - 1, worlds);
+        if (pos == 1) return switch (branch) {
+            case OPEN, LOCK -> worlds;
+            case SNAPSHOT, PURGE -> List.of();
+            default -> branch.actions;
+        };
+        if (branch == AdminBranch.PURGE && pos == 2 && AdminBranch.Verb.PROTECT.id.equals(a[0])) return List.of("on", "off");
+        if (!AdminBranch.Verb.SET.id.equals(a[1])) return List.of();
         return switch (branch) {
-            case "role" -> adminFlags(policy, TargetScope.TEMPLATE, pos - 3, worlds);
-            case "member" -> adminFlags(policy, TargetScope.MEMBER, pos - 3, worlds);
-            case "guest" -> adminFlags(policy, TargetScope.VISITOR, pos - 2, worlds);
+            case ROLE -> adminFlags(policy, TargetScope.TEMPLATE, pos - 3, worlds);
+            case MEMBER -> adminFlags(policy, TargetScope.MEMBER, pos - 3, worlds);
+            case GUEST -> adminFlags(policy, TargetScope.VISITOR, pos - 2, worlds);
             default -> List.of();
         };
     }
@@ -151,8 +136,8 @@ record CommandSuggestions(SkyRuntime sky) {
     static List<String> coopOptions(String[] parts) {
         if (parts[0].equals("policy")) {
             return switch (parts.length) {
-                case 2 -> List.of("owner", "team", "notify");
-                case 3 -> List.of("on", "off", "default");
+                case 2 -> CoopPolicy.OPTIONS;
+                case 3 -> CoopGrants.Setting.NAMES;
                 default -> List.of();
             };
         }

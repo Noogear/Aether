@@ -107,6 +107,10 @@ final class AetherPetsPhase1Test {
 
     @Test
     void sqlitePlayerDataStoreRoundTripsPreferencesModeAndScopedEquipment(@TempDir Path tempDir) throws Exception {
+        for (PetMode mode : PetMode.values()) {
+            assertEquals(mode, PetMode.parse(mode.id()));
+            assertEquals(mode, PetMode.parse(mode.name()));
+        }
         assertEquals(PetMode.COMFORT_HOVER, PetMode.parse("hover"));
         assertEquals(PetMode.SHOULDER_FOLLOW, PetMode.parse("shoulder"));
         assertEquals(PetMode.HEAD_MOUNT, PetMode.parse("head-mount"));

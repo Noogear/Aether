@@ -11,24 +11,37 @@ import java.util.Map;
 
 /** Immutable registry metadata shared by tab completion, categories and paged selection. */
 record BiomeMeta(NamespacedKey key, String keyStr, String value, Material icon) {
-    static final List<String> CATEGORIES = List.of("all", "forest", "desert", "snow", "ocean", "nether", "end");
-    private static final Map<String, List<String>> CATEGORY_KEYWORDS = Map.of(
-            "forest", List.of("forest", "taiga", "jungle", "grove", "cherry", "woods", "birch"),
-            "desert", List.of("desert", "badlands", "savanna", "mesa"),
-            "snow", List.of("snow", "ice", "frozen", "glacier", "peaks"),
-            "ocean", List.of("ocean", "river", "beach", "swamp", "mangrove"),
-            "nether", List.of("nether", "crimson", "warped", "soul_sand", "basalt"),
-            "end", List.of("end")
-    );
-    private record IconRule(Material material, List<String> keywords) {}
-    private static final List<IconRule> BIOME_ICONS = List.of(
-            new IconRule(Material.SAND, CATEGORY_KEYWORDS.get("desert")),
-            new IconRule(Material.SNOW_BLOCK, CATEGORY_KEYWORDS.get("snow")),
-            new IconRule(Material.CHERRY_SAPLING, List.of("cherry")),
-            new IconRule(Material.WATER_BUCKET, CATEGORY_KEYWORDS.get("ocean")),
-            new IconRule(Material.NETHERRACK, CATEGORY_KEYWORDS.get("nether")),
-            new IconRule(Material.END_STONE, CATEGORY_KEYWORDS.get("end"))
-    );
+    private enum Category {
+        ALL(Material.GRASS_BLOCK),
+        FOREST(Material.CHERRY_SAPLING, "taiga", "jungle", "grove", "cherry", "woods", "birch"),
+        DESERT(Material.SAND, "badlands", "savanna", "mesa"),
+        SNOW(Material.SNOW_BLOCK, "ice", "frozen", "glacier", "peaks"),
+        OCEAN(Material.WATER_BUCKET, "river", "beach", "swamp", "mangrove"),
+        NETHER(Material.NETHERRACK, "crimson", "warped", "soul_sand", "basalt"),
+        END(Material.END_STONE);
+
+        final String id = name().toLowerCase(java.util.Locale.ROOT);
+        final Material icon;
+        final String[] keywords;
+
+        Category(Material icon, String... keywords) {
+            this.icon = icon;
+            this.keywords = keywords;
+        }
+
+        boolean matches(String value) {
+            if (this == ALL || value.contains(id)) return true;
+            for (String key : keywords) if (value.contains(key)) return true;
+            return false;
+        }
+    }
+
+    private static final Map<String, Category> INDEX = java.util.Arrays.stream(Category.values())
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(c -> c.id, c -> c));
+    static final List<String> CATEGORIES = java.util.Arrays.stream(Category.values()).map(c -> c.id).toList();
+    // Icon precedence differs from menu order. Only cherry groves use a sapling.
+    private static final List<Category> ICON_ORDER = List.of(Category.DESERT, Category.SNOW, Category.FOREST,
+            Category.OCEAN, Category.NETHER, Category.END);
 
     static List<BiomeMeta> catalog(Registry<Biome> registry) {
         List<BiomeMeta> built = new ArrayList<>();
@@ -42,20 +55,14 @@ record BiomeMeta(NamespacedKey key, String keyStr, String value, Material icon) 
 
     boolean matchesCategory(String filter) {
         if (filter.isEmpty()) return true;
-        List<String> keywords = CATEGORY_KEYWORDS.get(filter);
-        if (keywords == null) return value.contains(filter);
-        for (String kw : keywords) {
-            if (value.contains(kw)) return true;
-        }
-        return false;
+        var category = INDEX.get(filter);
+        return category == null ? value.contains(filter) : category.matches(value);
     }
 
     static Material icon(String name) {
-        for (IconRule rule : BIOME_ICONS) {
-            for (String kw : rule.keywords) {
-                if (name.contains(kw)) return rule.material;
-            }
+        for (var rule : ICON_ORDER) {
+            if (rule == Category.FOREST ? name.contains("cherry") : rule.matches(name)) return rule.icon;
         }
-        return Material.GRASS_BLOCK;
+        return Category.ALL.icon;
     }
 }

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiFunction;
 
 /**
  * Package-private recursive-descent parser compiling infix math and boolean expressions
@@ -33,26 +34,32 @@ final class FormulaParser {
     private final String src;
     private final int length;
     private final @Nullable Object2IntMap<String> fixedVars;
+    private final @Nullable BiFunction<String, FormulaNode, FormulaNode> lookup;
     private int pos;
     private int parseDepth;
 
-    private FormulaParser(String src, @Nullable Object2IntMap<String> fixedVars) {
+    private FormulaParser(String src, @Nullable Object2IntMap<String> fixedVars,
+                          @Nullable BiFunction<String, FormulaNode, FormulaNode> lookup) {
+        this.lookup = lookup;
         this.src = src;
         this.length = src.length();
         this.fixedVars = fixedVars;
     }
 
     static FormulaNode parse(String expression, @Nullable Object2IntMap<String> fixedVars) {
-        FormulaParser parser = new FormulaParser(expression, fixedVars);
-        parser.skipSpaces();
-        if (parser.pos >= parser.length) {
-            throw parser.error("Expression cannot be empty");
-        }
-        FormulaNode root = parser.parseTernary();
-        parser.skipSpaces();
-        if (parser.pos < parser.length) {
-            throw parser.error("Unexpected token '" + parser.src.charAt(parser.pos) + "'");
-        }
+        return new FormulaParser(expression, fixedVars, null).parseRoot();
+    }
+
+    static FormulaNode parseRule(String expression, BiFunction<String, FormulaNode, FormulaNode> lookup) {
+        return new FormulaParser(expression, null, lookup).parseRoot();
+    }
+
+    private FormulaNode parseRoot() {
+        skipSpaces();
+        if (pos >= length) throw error("Expression cannot be empty");
+        FormulaNode root = parseTernary();
+        skipSpaces();
+        if (pos < length) throw error("Unexpected token '" + src.charAt(pos) + "'");
         return root;
     }
 
@@ -185,7 +192,7 @@ final class FormulaParser {
         if (ch == '(') {
             return parseGrouped();
         }
-        if (ch == '{') {
+        if (ch == '{' && lookup == null) {
             return parseBraceVar();
         }
         if (isDigitOrDot(ch)) {
@@ -284,12 +291,20 @@ final class FormulaParser {
         return next;
     }
 
+    private String parseIdentifier() {
+        int start = pos;
+        while (pos < length && isIdentPart(src.charAt(pos))) pos++;
+        while (lookup != null && pos < length && src.charAt(pos) == '.') {
+            pos++;
+            if (pos == length || !isIdentStart(src.charAt(pos))) throw error("Expected a name after '.'");
+            while (pos < length && isIdentPart(src.charAt(pos))) pos++;
+        }
+        return src.substring(start, pos);
+    }
+
     private FormulaNode parseIdentifierOrCall() {
         int start = pos;
-        while (pos < length && isIdentPart(src.charAt(pos))) {
-            pos++;
-        }
-        String ident = src.substring(start, pos);
+        String ident = parseIdentifier();
         if (match('(')) {
             return parseFunctionCall(ident, start);
         }
@@ -315,7 +330,14 @@ final class FormulaParser {
             }
             return new Ternary(args.get(0), args.get(1), args.get(2));
         }
+        if (lookup != null && name.equals("lookup")) {
+            if (args.size() != 2 || !(args.getFirst() instanceof Var table)) {
+                throw error("Expected lookup(table, index)");
+            }
+            return lookup.apply(table.name(), args.get(1));
+        }
         FormulaFn fn = FormulaFn.lookup(lower);
+        if (lookup != null && fn == FormulaFn.RAND) throw error("Non-deterministic function " + name);
         if (fn == null) {
             throw new IllegalArgumentException("Unknown function '" + name + "' at index " + nameStart);
         }

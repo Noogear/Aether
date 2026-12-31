@@ -37,12 +37,16 @@ final class CommandSuggestionsTest {
 
     @Test void adminSuggestionsFollowTheActiveRegistrationIncludingOutOfOrderClose() {
         var registry = AetherRegistry.<SkyCommandRouter.Branch<CommandSender>>create("sky_admin_test");
-        var first = new SkyCommandRouter.Branch<CommandSender>("addons", (_, _) -> {}, (_, input) -> List.of(input + "a"));
-        var second = new SkyCommandRouter.Branch<CommandSender>("addons", (_, _) -> {}, (_, input) -> List.of(input + "b"));
+        var first = new SkyCommandRouter.Branch<CommandSender>(SkyCommandRouter.Group.ADDONS,
+                SkyCommandRouter.Access.BEFORE_READY, (_, _) -> {}, (_, input) -> List.of(input + "a"));
+        var second = new SkyCommandRouter.Branch<CommandSender>(SkyCommandRouter.Group.ADDONS,
+                SkyCommandRouter.Access.NORMAL, (_, _) -> {}, (_, input) -> List.of(input + "b"));
         try (var initial = registry.register("biomes", first)) {
             try (var active = registry.register("biomes", second)) {
+                assertFalse(registry.require("biomes").available(false));
                 assertEquals(List.of("set b"), registry.require("biomes").suggestions().apply(null, "set "));
             }
+            assertTrue(registry.require("biomes").available(false));
             assertEquals(List.of("set a"), registry.require("biomes").suggestions().apply(null, "set "));
             try (var active = registry.register("biomes", second)) {
                 initial.close();
@@ -77,16 +81,19 @@ final class CommandSuggestionsTest {
         var actor = UUID.randomUUID();
         data.members().put(actor, new IslandData.Member("manager", TriStateBitSet.EMPTY));
         var policy = flags.policy(0);
-        assertTrue(CommandSuggestions.adminPlayer("addmember", new String[]{"alex", ""}));
-        assertFalse(CommandSuggestions.adminPlayer("role", new String[]{"alex", "delete", ""}));
-        assertTrue(CommandSuggestions.adminPlayer("role", new String[]{"alex", "assign", ""}));
+        for (var branch : AdminBranch.values()) {
+            for (var word : branch.actions) assertEquals(word, branch.require(word).id);
+            assertThrows(SkyProblem.class, () -> branch.require("unknown"));
+        }
+        assertTrue(AdminBranch.ADDMEMBER.playerArgument(new String[]{"alex", ""}));
+        assertFalse(AdminBranch.ROLE.playerArgument(new String[]{"alex", "delete", ""}));
+        assertTrue(AdminBranch.ROLE.playerArgument(new String[]{"alex", "assign", ""}));
         assertEquals(List.of("alex  set"), CommandSuggestions.prefixed("alex  s",
-                CommandSuggestions.adminValues("guest", new String[]{"alex", "s"}, policy, worlds)));
-        assertEquals(List.of("inherit", "allow", "deny"), CommandSuggestions.adminValues("member",
+                CommandSuggestions.adminValues(AdminBranch.GUEST, new String[]{"alex", "s"}, policy, worlds)));
+        assertEquals(List.of("inherit", "allow", "deny"), CommandSuggestions.adminValues(AdminBranch.MEMBER,
                 new String[]{"alex", "set", "bob", "build", ""}, policy, worlds));
-        assertEquals(worlds, CommandSuggestions.adminValues("role",
+        assertEquals(worlds, CommandSuggestions.adminValues(AdminBranch.ROLE,
                 new String[]{"alex", "set", "builder", "build", "allow", ""}, policy, worlds));
-        assertTrue(AdminCommands.WORKS_BEFORE_READY.containsAll(List.of("restore", "save")));
         var visitor = CommandSuggestions.values("flag", new String[]{"visitor", ""}, actor, data, policy, worlds);
         var available = policy.visible(TargetScope.VISITOR).flags().stream()
                 .filter(f -> policy.editable(TargetScope.VISITOR, f)).map(f -> f.key()).toList();

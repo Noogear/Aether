@@ -6,6 +6,7 @@ import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
+import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
@@ -210,7 +211,7 @@ public final class PetAdminCommands {
     }
 
     private int adminEquipClear(CommandSender sender, String targetName, @Nullable String rawSlot, boolean silent) {
-        EquipmentSlot slot = rawSlot == null ? null : support.parseSlot(rawSlot);
+        EquipmentSlot slot = rawSlot == null ? null : EntityCapabilityTable.parseEquipmentSlot(rawSlot);
         if (rawSlot != null && slot == null) {
             support.feedback(sender, silent).send("pet.equip-unsupported");
             return 0;

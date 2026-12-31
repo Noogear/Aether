@@ -193,13 +193,13 @@ final class YamlCodecOps {
     static <T> @Nullable T decodeEither(
             YamlCodec<T> first, YamlCodec<T> second, YamlNode node, ConfigDiagnostics diag
     ) {
-        ConfigDiagnostics firstDiag = new ConfigDiagnostics();
+        ConfigDiagnostics firstDiag = diag.fork();
         T firstVal = first.decode(node, firstDiag);
         if (!firstDiag.hasErrors() && firstVal != null) {
             diag.merge(firstDiag);
             return firstVal;
         }
-        ConfigDiagnostics secondDiag = new ConfigDiagnostics();
+        ConfigDiagnostics secondDiag = diag.fork();
         T secondVal = second.decode(node, secondDiag);
         if (!secondDiag.hasErrors() && secondVal != null) {
             diag.merge(secondDiag);
@@ -276,7 +276,14 @@ final class YamlCodecOps {
             Set<String> declaredKeys,
             Set<String> declaredNorm,
             Function<@Nullable Object[], R> ctor
-    ) {}
+    ) {
+        Map<String, String> index(YamlNode.Mapping mapping, ConfigDiagnostics diag) {
+            var index = mapping.indexAdaptiveKeys(diag);
+            if (diag.exactRecordKeys) mapping.rejectUnknownKeys(declaredKeys, diag);
+            else YamlKeyOps.warnUnknownKeys(mapping.section(), index, declaredKeys, declaredNorm, diag);
+            return index;
+        }
+    }
 
     static <R> YamlCodec<R> recordCodec(List<YamlCodec.Field<?>> fields, Function<@Nullable Object[], R> ctor) {
         int count = fields.size();
@@ -300,8 +307,7 @@ final class YamlCodecOps {
             return null;
         }
         int errorsBefore = diag.errorCount();
-        Map<String, String> keyIndex = YamlKeyOps.indexKeys(mapping.section(), diag);
-        YamlKeyOps.warnUnknownKeys(mapping.section(), keyIndex, schema.declaredKeys(), schema.declaredNorm(), diag);
+        var keyIndex = schema.index(mapping, diag);
         List<YamlCodec.Field<?>> fields = schema.fields();
         String[] normalizedKeys = schema.normalizedKeys();
         @Nullable Object[] values = new Object[fields.size()];
@@ -324,6 +330,7 @@ final class YamlCodecOps {
             if (decoded == null) failed = true;
             else values[i] = decoded;
         }
-        return failed ? null : schema.ctor().apply(values);
+        if (failed || diag.exactRecordKeys && diag.errorCount() > errorsBefore) return null;
+        return schema.ctor().apply(values);
     }
 }

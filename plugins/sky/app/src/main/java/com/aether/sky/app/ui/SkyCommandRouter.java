@@ -28,9 +28,21 @@ import java.util.function.Function;
 
 final class SkyCommandRouter implements SkyCommandRegistry {
     final CommandConfirmations confirmations;
-    private static final Set<String> HIDDEN_PLAYER_BRANCHES = Set.of("homeedit", "addhome", "templateedit");
-    record Branch<T extends CommandSender>(String group, BiConsumer<T, String> action, BiFunction<T, String, List<String>> suggestions) {}
-    private String installingGroup = "addons";
+    enum Group {
+        ISLAND, TEAM, ACCESS, ADDONS;
+        final String id = name().toLowerCase(java.util.Locale.ROOT);
+        static final List<String> NAMES = java.util.Arrays.stream(values()).map(g -> g.id).toList();
+    }
+
+    enum Access { NORMAL, INTERNAL, BEFORE_READY }
+
+    record Branch<T extends CommandSender>(Group group, Access access, BiConsumer<T, String> action,
+                                           BiFunction<T, String, List<String>> suggestions) {
+        boolean visible() { return access != Access.INTERNAL; }
+        boolean available(boolean ready) { return ready || access == Access.BEFORE_READY; }
+    }
+
+    private Group installingGroup = Group.ADDONS;
     private final AetherRegistry<Branch<Player>> players = AetherRegistry.create("sky_player_cmds");
     private final AetherRegistry<Branch<CommandSender>> admins = AetherRegistry.create("sky_admin_cmds");
     private final CommandSuggestions suggestions;
@@ -60,9 +72,9 @@ final class SkyCommandRouter implements SkyCommandRegistry {
             return 1;
         });
         for (String name : players.primaryKeyPaths()) {
-            if (HIDDEN_PLAYER_BRANCHES.contains(name)) continue;
+            if (!players.require(name).visible()) continue;
             var arg = Commands.argument("value", StringArgumentType.greedyString());
-            arg.suggests(completions(players, name, sender -> sky.ready() && sender instanceof Player p ? p : null));
+            arg.suggests(completions(players, name, sender -> sender instanceof Player p ? p : null));
             root.then(Commands.literal(name)
                     .executes(ctx -> dispatchPlayer(ctx.getSource(), name, ""))
                     .then(arg.executes(ctx -> dispatchPlayer(ctx.getSource(), name, StringArgumentType.getString(ctx, "value")))));
@@ -82,7 +94,7 @@ final class SkyCommandRouter implements SkyCommandRegistry {
         }));
         for (String name : admins.primaryKeyPaths()) {
             var arg = Commands.argument("value", StringArgumentType.greedyString());
-            arg.suggests(completions(admins, name, sender -> adminAvailable(name) ? sender : null));
+            arg.suggests(completions(admins, name, Function.identity()));
             root.then(Commands.literal(name)
                     .executes(ctx -> dispatchAdmin(ctx.getSource(), name, ""))
                     .then(arg.executes(ctx -> dispatchAdmin(ctx.getSource(), name, StringArgumentType.getString(ctx, "value")))));
@@ -96,7 +108,7 @@ final class SkyCommandRouter implements SkyCommandRegistry {
             var sender = resolve.apply(ctx.getSource().getSender());
             if (sender == null) return builder.buildFuture();
             var branch = registry.find(name);
-            if (branch == null) return builder.buildFuture();
+            if (branch == null || !branch.visible() || !branch.available(sky.ready())) return builder.buildFuture();
             var values = branch.suggestions().apply(sender, builder.getRemaining());
             return AetherBrigadier.suggestStrings(() -> values).getSuggestions(ctx, builder);
         };
@@ -108,18 +120,15 @@ final class SkyCommandRouter implements SkyCommandRegistry {
         return 1;
     }
 
-    private boolean adminAvailable(String name) {
-        return sky.ready() || AdminCommands.WORKS_BEFORE_READY.contains(name);
-    }
-
     private int dispatchAdmin(CommandSourceStack source, String branch, String args) {
         CommandSender sender = source.getSender();
-        if (!adminAvailable(branch)) {
+        var command = admins.find(branch);
+        if (command == null || !command.available(sky.ready())) {
             sender.sendMessage(sky.message("loading"));
             return 0;
         }
         try {
-            admins.require(branch).action().accept(sender, args.strip());
+            command.action().accept(sender, args.strip());
         } catch (RuntimeException ex) {
             sky.feedback.failure(sender, ex);
         }
@@ -162,12 +171,13 @@ final class SkyCommandRouter implements SkyCommandRegistry {
             }))).exceptionally(ex -> sky.feedback.failure(player, ex));
     }
 
-    void group(String name, Runnable install) {
+    void group(Group name, Runnable install) {
+        var outer = installingGroup;
         installingGroup = name;
         try {
             install.run();
         } finally {
-            installingGroup = "addons";
+            installingGroup = outer;
         }
     }
 
@@ -177,16 +187,36 @@ final class SkyCommandRouter implements SkyCommandRegistry {
 
     @Override
     public Registration player(String name, BiConsumer<Player, String> action, Function<Player, List<String>> suggestions) {
-        return player(name, action, (p, input) -> this.suggestions.forBranch(p, name, input, suggestions));
+        return player(name, action, (p, input) -> suggestions.apply(p));
     }
 
     @Override
     public Registration player(String name, BiConsumer<Player, String> action, BiFunction<Player, String, List<String>> suggestions) {
-        return players.register(name, new Branch<>(installingGroup, action, suggestions));
+        return players.register(name, new Branch<>(installingGroup, Access.NORMAL, action, suggestions));
     }
 
-    void islandAdmin(String name, BiConsumer<CommandSender, String> action) {
-        admin(name, action, (sender, input) -> suggestions.admin(sender, name, input));
+    void internal(String name, BiConsumer<Player, String> action) {
+        players.register(name, new Branch<>(installingGroup, Access.INTERNAL, action, (p, input) -> List.of()));
+    }
+
+    void permission(String name, BiConsumer<Player, String> action) {
+        player(name, action, (p, input) -> suggestions.permission(p, name, input, null));
+    }
+
+    void assignment(String name, BiConsumer<Player, String> action, Function<Player, List<String>> candidates) {
+        player(name, action, (p, input) -> suggestions.permission(p, name, input, candidates));
+    }
+
+    void earlyAdmin(String name, BiConsumer<CommandSender, String> action) {
+        earlyAdmin(name, action, sender -> List.of());
+    }
+
+    void earlyAdmin(String name, BiConsumer<CommandSender, String> action, Function<CommandSender, List<String>> hints) {
+        admins.register(name, new Branch<>(installingGroup, Access.BEFORE_READY, action, (sender, input) -> hints.apply(sender)));
+    }
+
+    void islandAdmin(AdminBranch branch, BiConsumer<CommandSender, String> action) {
+        admin(branch.id, action, (sender, input) -> suggestions.admin(sender, branch, input));
     }
 
     @Override public Registration admin(String name, BiConsumer<CommandSender, String> action) {
@@ -201,7 +231,7 @@ final class SkyCommandRouter implements SkyCommandRegistry {
     @Override
     public Registration admin(String name, BiConsumer<CommandSender, String> action,
                               BiFunction<CommandSender, String, List<String>> suggestions) {
-        return admins.register(name, new Branch<>(installingGroup, action, suggestions));
+        return admins.register(name, new Branch<>(installingGroup, Access.NORMAL, action, suggestions));
     }
 
     @Override public Set<String> commands() { return players.primaryKeyPaths(); }
@@ -214,14 +244,12 @@ final class SkyCommandRouter implements SkyCommandRegistry {
     }
 
     private java.util.stream.Stream<String> visible(String group) {
-        return commands().stream().filter(n -> !HIDDEN_PLAYER_BRANCHES.contains(n))
-                .filter(n -> group.isEmpty() || inGroup(n, group));
+        return commands().stream().filter(name -> {
+            var branch = players.find(name);
+            return branch != null && branch.visible() && (group.isEmpty() || branch.group().id.equals(group));
+        });
     }
 
-    private boolean inGroup(String name, String group) {
-        var branch = players.find(name);
-        return branch != null && branch.group().equals(group);
-    }
     Set<String> adminCommands() { return admins.primaryKeyPaths(); }
 
     @Override

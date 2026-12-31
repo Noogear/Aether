@@ -50,9 +50,24 @@ import java.util.function.Supplier;
 final class IslandMenus implements SkyViews {
     static final Key HUB = Key.key("aethersky:hub");
     private static final Key GROWTH = Key.key("sky_growth:growth");
-    private static final Set<String> NAMED_VIEWS = Set.of("hub", "perms", "advanced", "template-edit");
-    private static final Set<String> NO_PROFILE_VIEWS = Set.of(
-            "confirm", "confirm-danger", "create-template", "template-edit", "filter", "addhome", "gallery", "invite", "permission-editor");
+    private enum Builtin {
+        HUB(true, true), LIST, GALLERY(false, false), INVITE(false, false), TEAM, SETTINGS, ECONOMY, DANGER,
+        PERMS(true, true), ADVANCED(true, true), CONFIRM(false, false), CONFIRM_DANGER(false, false),
+        ADD_BAN, PROFILE, RENAME, COOP, HOMEEDIT, CREATE_TEMPLATE(false, false), TEMPLATE_EDIT(false, true),
+        PERMISSION_EDITOR(false, false), FILTER(false, false), ADDHOME(false, false);
+
+        final String id = name().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
+        final boolean profile;
+        final boolean named;
+
+        Builtin() { this(true, false); }
+        Builtin(boolean profile, boolean named) {
+            this.profile = profile;
+            this.named = named;
+        }
+        static final Map<String, Builtin> INDEX = java.util.Arrays.stream(values())
+                .collect(java.util.stream.Collectors.toUnmodifiableMap(v -> v.id, v -> v));
+    }
 
     private final SkyUi ui;
     private final SkyRuntime sky;
@@ -84,9 +99,7 @@ final class IslandMenus implements SkyViews {
     }
 
     void install(ResourceScope scope) {
-        register(sky.plugin, scope, "hub", "list", "gallery", "invite", "team", "settings", "economy", "danger", "perms",
-                "advanced", "confirm", "confirm-danger", "add-ban", "profile", "rename", "coop", "homeedit", "create-template", "template-edit",
-                "permission-editor", "filter", "addhome");
+        register(sky.plugin, scope, java.util.Arrays.stream(Builtin.values()).map(v -> v.id).toArray(String[]::new));
         ui.commands.confirmations.install(scope);
         scope.own(bindSubmission("sky_confirm", ui.commands.confirmations::submit));
         registerSubmissions(scope);
@@ -163,8 +176,9 @@ final class IslandMenus implements SkyViews {
         String branch = prepareArgs(p, name, args);
         var island = sky.member(p.getUniqueId());
         var d = island == null ? null : sky.repository().cached(island.id());
-        if (d != null && !NO_PROFILE_VIEWS.contains(name)) profile(p, name, args, d);
-        if (island != null && NAMED_VIEWS.contains(name)) {
+        var spec = Builtin.INDEX.get(name);
+        if (d != null && (spec == null || spec.profile)) profile(p, name, args, d);
+        if (island != null && spec != null && spec.named) {
             request = request.withParams(TextParams.ofComponents(Map.of("profile.name", island.displayName())));
         }
         if (template instanceof DialogTemplate dialog) return openDialog(request, dialog, args, d);
@@ -337,7 +351,7 @@ final class IslandMenus implements SkyViews {
         return List.of(Entry.extension(icon(Material.MAP, sky.text(p, "menus.size"), MessageBundle.plain(p, size)), click -> p.sendMessage(size)));
     }
 
-    void pick(Player p, String branch, IslandData data) { listsHelper.pick(p, branch, data); }
+    void pick(Player p, TeamCommands.Action action, IslandData data) { listsHelper.pick(p, action, data); }
     void templates(Player p, UUID target, IslandData data) { listsHelper.templates(p, target, data); }
     void people(Player p, String tab) { listsHelper.people(p, tab); }
     void snapshots(Player p) { listsHelper.snapshots(p); }

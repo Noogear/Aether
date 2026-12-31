@@ -70,6 +70,8 @@ public final class ConfigDiagnostics {
         }
     }
 
+    // One diagnostics instance belongs to a single decode traversal, including nested record codecs.
+    boolean exactRecordKeys;
     private final int maxEntries;
     private final List<Entry> entries = new ArrayList<>();
     private int errorCount;
@@ -82,6 +84,13 @@ public final class ConfigDiagnostics {
             throw new IllegalArgumentException("maxEntries must be >= 1: " + maxEntries);
         }
         this.maxEntries = maxEntries;
+    }
+
+    /** Speculative alternatives need separate errors but the same schema policy and limits. */
+    ConfigDiagnostics fork() {
+        var child = new ConfigDiagnostics(maxEntries);
+        child.exactRecordKeys = exactRecordKeys;
+        return child;
     }
 
     public void add(Severity severity, @Nullable SourceSpan span, String path, String message) {

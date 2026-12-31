@@ -1,13 +1,9 @@
 package com.aether.pets.app.action;
 
-import com.aether.engine.item.ItemSpec;
-import org.bukkit.entity.Display;
-import static com.aether.pets.app.action.ActionMotionParser.parseFloat;
-import static com.aether.pets.app.action.ActionMotionParser.parseInt;
-import static com.aether.pets.app.action.ActionMotionParser.parseDouble;
-import static com.aether.pets.app.config.PetsVisualConfig.parseSoundKey;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.SourceSpan;
+import com.aether.engine.fx.YamlFxCodec;
+import com.aether.engine.item.ItemSpec;
 import com.aether.engine.particle.ParticleBudget;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.scene.SceneAction;
@@ -16,15 +12,20 @@ import com.aether.pets.app.appearance.SpeciesTraitCatalog;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import org.bukkit.Particle;
+import org.bukkit.entity.Display;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Pose;
 import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+
+import static com.aether.pets.app.action.ActionMotionParser.parseDouble;
+import static com.aether.pets.app.action.ActionMotionParser.parseFloat;
+import static com.aether.pets.app.action.ActionMotionParser.parseInt;
+import static com.aether.pets.app.config.PetsVisualConfig.parseSoundKey;
 
 /**
  * Sealed hierarchy and load-time DSL compiler for the 9 atomic pet action verbs
@@ -84,10 +85,6 @@ public sealed interface ActionOp permits
             int interpolationTicks, boolean reset
     ) implements ActionOp {}
 
-    static @Nullable Particle resolveParticle(@Nullable String rawName) {
-        return CompilerTables.resolveParticle(rawName);
-    }
-
     /** Compiles one DSL line into an immutable {@link ActionOp}, reporting issues to {@code diag}. */
     static @Nullable ActionOp compileLine(
             String actionId,
@@ -116,8 +113,6 @@ public sealed interface ActionOp permits
     /** Immutable static lookup tables shared by {@link ActionOp#compileLine}. */
     final class CompilerTables {
 
-        private record StatusDef(byte eventId, @Nullable Set<EntityType> allowed) {}
-
         static final Map<String, VerbParser> VERBS = Map.ofEntries(
                 Map.entry("sound", CompilerTables::parseSound),
                 Map.entry("particle", CompilerTables::parseParticle),
@@ -130,18 +125,16 @@ public sealed interface ActionOp permits
                 Map.entry("display", CompilerTables::parseDisplay)
         );
 
-        private static final Map<String, Particle> PARTICLES = buildParticleIndex();
-
-        private static final Map<String, StatusDef> STATUSES = Map.ofEntries(
-                Map.entry("WOLF_SHAKE", new StatusDef((byte) 8, Set.of(EntityType.WOLF))),
-                Map.entry("WARDEN_TENDRIL", new StatusDef((byte) 61, Set.of(EntityType.WARDEN))),
-                Map.entry("WARDEN_SONIC", new StatusDef((byte) 62, Set.of(EntityType.WARDEN))),
-                Map.entry("IRON_GOLEM_OFFER_FLOWER", new StatusDef((byte) 11, Set.of(EntityType.IRON_GOLEM))),
-                Map.entry("IRON_GOLEM_ATTACK", new StatusDef((byte) 4, Set.of(EntityType.IRON_GOLEM))),
-                Map.entry("RAVAGER_ATTACK", new StatusDef((byte) 4, Set.of(EntityType.RAVAGER))),
-                Map.entry("SQUID_INK", new StatusDef((byte) 19, Set.of(EntityType.SQUID, EntityType.GLOW_SQUID))),
-                Map.entry("SHEEP_EAT", new StatusDef((byte) 10, Set.of(EntityType.SHEEP))),
-                Map.entry("FOX_CHEW", new StatusDef((byte) 45, Set.of(EntityType.FOX)))
+        private static final Map<String, StatusOp> STATUSES = Map.ofEntries(
+                Map.entry("WOLF_SHAKE", new StatusOp(SceneAction.shakeWetness(), Set.of(EntityType.WOLF))),
+                Map.entry("WARDEN_TENDRIL", new StatusOp(SceneAction.tendrilsShiver(), Set.of(EntityType.WARDEN))),
+                Map.entry("WARDEN_SONIC", new StatusOp(SceneAction.sonicCharge(), Set.of(EntityType.WARDEN))),
+                Map.entry("IRON_GOLEM_OFFER_FLOWER", new StatusOp(SceneAction.offerFlower(), Set.of(EntityType.IRON_GOLEM))),
+                Map.entry("IRON_GOLEM_ATTACK", new StatusOp(SceneAction.startAttacking(), Set.of(EntityType.IRON_GOLEM))),
+                Map.entry("RAVAGER_ATTACK", new StatusOp(SceneAction.startAttacking(), Set.of(EntityType.RAVAGER))),
+                Map.entry("SQUID_INK", new StatusOp(SceneAction.squidAnimation(), Set.of(EntityType.SQUID, EntityType.GLOW_SQUID))),
+                Map.entry("SHEEP_EAT", new StatusOp(SceneAction.eatGrass(), Set.of(EntityType.SHEEP))),
+                Map.entry("FOX_CHEW", new StatusOp(SceneAction.foxEat(), Set.of(EntityType.FOX)))
         );
 
         private static final Map<String, SceneAction> ANIMS = Map.ofEntries(
@@ -158,26 +151,6 @@ public sealed interface ActionOp permits
         );
 
         private CompilerTables() {}
-
-        private static Map<String, Particle> buildParticleIndex() {
-            Particle[] values = Particle.values();
-            Map<String, Particle> map = new HashMap<>(values.length * 2);
-            for (Particle p : values) {
-                map.put(p.name().toLowerCase(Locale.ROOT), p);
-            }
-            return Map.copyOf(map);
-        }
-
-        static @Nullable Particle resolveParticle(@Nullable String rawName) {
-            if (rawName == null || rawName.isBlank()) {
-                return null;
-            }
-            String norm = rawName.trim().toLowerCase(Locale.ROOT);
-            if (norm.startsWith("minecraft:")) {
-                norm = norm.substring("minecraft:".length());
-            }
-            return PARTICLES.get(norm);
-        }
 
         private static @Nullable ActionOp parseSound(String[] t, ParseCtx ctx) {
             if (!ctx.global().soundEnabled() || ctx.global().soundVolumeScale() <= 0.0F) {
@@ -214,7 +187,7 @@ public sealed interface ActionOp permits
                 ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' particle directive missing type");
                 return null;
             }
-            Particle particle = resolveParticle(t[1]);
+            Particle particle = YamlFxCodec.matchParticle(t[1]);
             if (particle == null) {
                 ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown particle '" + t[1] + "'");
                 return null;
@@ -296,12 +269,12 @@ public sealed interface ActionOp permits
                 ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' status directive missing event name");
                 return null;
             }
-            StatusDef def = STATUSES.get(t[1].trim().toUpperCase(Locale.ROOT));
+            StatusOp def = STATUSES.get(t[1].trim().toUpperCase(Locale.ROOT));
             if (def == null) {
                 ctx.diag().error(ctx.span(), ctx.path(), "Action '" + ctx.actionId() + "' unknown entity status '" + t[1] + "'");
                 return null;
             }
-            return new StatusOp(SceneAction.entityEvent(def.eventId()), def.allowed());
+            return def;
         }
 
         private static @Nullable ActionOp parseAnim(String[] t, ParseCtx ctx) {

@@ -158,6 +158,11 @@ public final class BlueprintEditor {
 
     public void command(CommandSender sender, String args) {
         var request = SchematicCommand.parse(args);
+        if (request.action().playerOnly) {
+            if (!(sender instanceof Player player)) throw new SkyProblem("player-only");
+            selection(player, request);
+            return;
+        }
         switch (request.action()) {
             case LIST -> sender.sendMessage(sky.message("schem-list", catalog.options().stream()
                     .map(Blueprint::id).collect(Collectors.joining(", "))));
@@ -166,10 +171,7 @@ public final class BlueprintEditor {
             case CLEARCACHE -> complete(sender, catalog.clearCache(), sky.message("done"));
             case DELETE -> complete(sender, catalog.delete(request.name()), sky.message("done"));
             case RENAME -> complete(sender, catalog.rename(request.name(), request.words()[3]), sky.message("done"));
-            default -> {
-                if (!(sender instanceof Player player)) throw new SkyProblem("player-only");
-                selection(player, request);
-            }
+            default -> throw new IllegalStateException("Unregistered file action " + request.action());
         }
     }
 

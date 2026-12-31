@@ -107,6 +107,13 @@ public final class YamlFieldReader {
         return null;
     }
 
+    /** Validates the exact spelling of this reader's fields after all delegated reads have completed. */
+    public void rejectUnknownKeys() {
+        if (unknownChecked) throw new IllegalStateException("Mapping already validated: " + mapping.path());
+        unknownChecked = true;
+        mapping.rejectUnknownKeys(declaredKeys, diagnostics);
+    }
+
     /** Explicitly registers canonical keys as allowed/consumed without decoding them. */
     public void allow(String... keys) {
         Objects.requireNonNull(keys, "keys");

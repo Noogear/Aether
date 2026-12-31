@@ -8,8 +8,8 @@ import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
 import com.aether.pets.api.PetUserData;
+import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetTemplateLoader;
-import com.aether.pets.app.pet.PetEquipmentController;
 import com.aether.pets.app.pet.PetManagerImpl;
 import com.aether.pets.app.pet.PetNametagController;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
@@ -21,7 +21,6 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.EquipmentSlot;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -46,11 +45,23 @@ public record PetCommandSupport(
     public static final String PERM_RANDOM = "aetherpets.random";
     public static final String PERM_MODE = "aetherpets.mode";
 
-    private static final List<String> MODE_SUGGESTIONS = List.of("hover", "shoulder", "head", "cycle");
-    private static final List<String> TOGGLE_SUGGESTIONS = List.of("on", "off", "toggle");
-    private static final List<String> SLOT_SUGGESTIONS = List.of(
-            "main-hand", "off-hand", "helmet", "chestplate", "leggings", "boots", "body", "saddle"
-    );
+    private static final String CYCLE = "cycle";
+    private static final List<String> MODE_SUGGESTIONS = java.util.stream.Stream.concat(
+            java.util.Arrays.stream(PetMode.values()).map(PetMode::id), java.util.stream.Stream.of(CYCLE)).toList();
+
+    private enum Toggle {
+        ON("true", "enable", "enabled", "show"), OFF("false", "disable", "disabled", "hide"), TOGGLE;
+
+        final String id = name().toLowerCase(Locale.ROOT);
+        final String[] aliases;
+        Toggle(String... aliases) { this.aliases = aliases; }
+    }
+
+    private static final List<String> TOGGLE_SUGGESTIONS = java.util.Arrays.stream(Toggle.values()).map(t -> t.id).toList();
+    private static final Map<String, Toggle> TOGGLE_TOKENS = java.util.Arrays.stream(Toggle.values())
+            .flatMap(t -> java.util.stream.Stream.concat(java.util.stream.Stream.of(t.id), java.util.Arrays.stream(t.aliases))
+                    .map(word -> Map.entry(word, t)))
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     private static final List<String> SPAWNABLE_ENTITIES = buildSpawnableEntities();
 
     record Feedback(MessageBundle messages, @Nullable Consumer<Component> reply) {
@@ -136,31 +147,19 @@ public record PetCommandSupport(
     }
 
     @Nullable PetMode resolveModeInput(String raw, PetMode current) {
-        if ("cycle".equalsIgnoreCase(raw)) {
+        if (CYCLE.equalsIgnoreCase(raw)) {
             return current.cycle();
         }
         return PetMode.parse(raw);
     }
 
-    private static final Map<String, Boolean> TOGGLE_TOKENS = Map.ofEntries(
-            Map.entry("on", Boolean.TRUE),
-            Map.entry("true", Boolean.TRUE),
-            Map.entry("enable", Boolean.TRUE),
-            Map.entry("enabled", Boolean.TRUE),
-            Map.entry("show", Boolean.TRUE),
-            Map.entry("off", Boolean.FALSE),
-            Map.entry("false", Boolean.FALSE),
-            Map.entry("disable", Boolean.FALSE),
-            Map.entry("disabled", Boolean.FALSE),
-            Map.entry("hide", Boolean.FALSE)
-    );
-
     public static @Nullable Boolean parseToggle(String raw, boolean current) {
-        String lower = raw.toLowerCase(Locale.ROOT);
-        if ("toggle".equals(lower)) {
-            return !current;
-        }
-        return TOGGLE_TOKENS.get(lower);
+        return switch (TOGGLE_TOKENS.get(raw.toLowerCase(Locale.ROOT))) {
+            case ON -> true;
+            case OFF -> false;
+            case TOGGLE -> !current;
+            case null -> null;
+        };
     }
 
     @Nullable PetUserData requireOnlineUser(Feedback feedback, Player target) {
@@ -223,7 +222,7 @@ public record PetCommandSupport(
     }
 
     SuggestionProvider<CommandSourceStack> suggestSlots() {
-        return AetherBrigadier.suggestStrings(() -> SLOT_SUGGESTIONS);
+        return AetherBrigadier.suggestStrings(() -> EntityCapabilityTable.SLOT_NAMES);
     }
 
     SuggestionProvider<CommandSourceStack> suggestViews() {
@@ -259,10 +258,6 @@ public record PetCommandSupport(
             }
         }
         return List.copyOf(out);
-    }
-
-    @Nullable EquipmentSlot parseSlot(String raw) {
-        return PetEquipmentController.parseSlot(raw);
     }
 
     private List<String> allPetIds() {

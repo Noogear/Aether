@@ -5,6 +5,7 @@ import com.aether.gameplay.command.AetherBrigadier;
 import com.aether.pets.api.PetAction;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetMode;
+import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
@@ -294,7 +295,7 @@ public final class PetPlayerCommands {
             return 0;
         }
         ItemStack hand = p.getInventory().getItemInMainHand();
-        EquipmentSlot slot = rawSlot != null ? support.parseSlot(rawSlot) : null;
+        EquipmentSlot slot = rawSlot != null ? EntityCapabilityTable.parseEquipmentSlot(rawSlot) : null;
         if (rawSlot != null && slot == null) {
             support.feedback(sender, silent).send("pet.equip-unsupported");
             return 0;
@@ -307,7 +308,7 @@ public final class PetPlayerCommands {
         if (p == null) {
             return 0;
         }
-        EquipmentSlot slot = rawSlot != null ? support.parseSlot(rawSlot) : null;
+        EquipmentSlot slot = rawSlot != null ? EntityCapabilityTable.parseEquipmentSlot(rawSlot) : null;
         if (rawSlot != null && slot == null) {
             support.feedback(sender, silent).send("pet.equip-unsupported");
             return 0;

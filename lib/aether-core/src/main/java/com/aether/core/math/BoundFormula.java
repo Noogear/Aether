@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.DoubleUnaryOperator;
+import java.util.function.IntToDoubleFunction;
 import java.util.function.UnaryOperator;
 
 /**
@@ -32,6 +33,33 @@ public sealed interface BoundFormula<S> permits
     @FunctionalInterface
     interface DoubleInput<S> {
         double read(S scope);
+    }
+
+    /**
+     * Optional single-owner scope that reuses its indexed reader across lazy evaluations.
+     * Nested formulas restore the enclosing bindings, including on evaluation failure.
+     */
+    abstract class Frame implements IntToDoubleFunction {
+        private DoubleInput<?> @Nullable [] readers;
+
+        @Override public final double applyAsDouble(int index) {
+            if (readers == null) throw new IllegalStateException("No active formula");
+            // evalLazy installs only readers bound to the exact scope instance passed to eval.
+            @SuppressWarnings("unchecked")
+            var reader = (DoubleInput<Frame>) readers[index];
+            return reader.read(this);
+        }
+    }
+
+    private static <S> double evalLazy(CompiledFormula formula, DoubleInput<S>[] inputs, S scope) {
+        if (!(scope instanceof Frame frame)) return formula.evaluateLazy(index -> inputs[index].read(scope));
+        var previous = frame.readers;
+        try {
+            frame.readers = inputs;
+            return formula.evaluateLazy(frame);
+        } finally {
+            frame.readers = previous;
+        }
     }
 
     /** Resolves a surviving dynamic variable name into a primitive {@link DoubleInput} reader. */
@@ -372,7 +400,7 @@ public sealed interface BoundFormula<S> permits
                 case 4 -> formula.evaluate(in[0].read(scope), in[1].read(scope), in[2].read(scope), in[3].read(scope));
                 case 5 -> formula.evaluate(in[0].read(scope), in[1].read(scope), in[2].read(scope), in[3].read(scope), in[4].read(scope));
                 case 6 -> formula.evaluate(in[0].read(scope), in[1].read(scope), in[2].read(scope), in[3].read(scope), in[4].read(scope), in[5].read(scope));
-                default -> formula.evaluateLazy(idx -> in[idx].read(scope));
+                default -> evalLazy(formula, in, scope);
             };
         }
     }
@@ -392,8 +420,7 @@ public sealed interface BoundFormula<S> permits
 
         @Override
         public double eval(S scope) {
-            DoubleInput<S>[] in = this.inputs;
-            return formula.evaluateLazy(idx -> in[idx].read(scope));
+            return evalLazy(formula, inputs, scope);
         }
     }
 }

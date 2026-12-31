@@ -1,12 +1,12 @@
 package com.aether.pets.app.action;
 
-import net.kyori.adventure.text.Component;
 import com.aether.core.config.ConfigDiagnostics;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
 import com.aether.core.config.YamlInheritance;
 import com.aether.core.config.YamlNode;
 import com.aether.core.config.YamlSection;
+import com.aether.engine.fx.YamlFxCodec;
 import com.aether.engine.particle.ParticleBudget;
 import com.aether.engine.particle.ParticleFx;
 import com.aether.engine.scene.EntityStatePatch;
@@ -15,6 +15,7 @@ import com.aether.pets.app.appearance.PetTemplateLoader;
 import com.aether.pets.app.appearance.SpeciesTraitCatalog;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Particle;
 import org.bukkit.entity.EntityType;
 import org.jspecify.annotations.Nullable;
@@ -342,7 +343,7 @@ public final class ActionDslCompiler {
         Sound sound = (sk != null && global.soundEnabled() && global.soundVolumeScale() > 0.0F)
                 ? Sound.sound(sk, Sound.Source.NEUTRAL, 0.75F * global.soundVolumeScale(), 1.3F) : null;
         String rawParticle = r.optNullable("particle", YamlCodec.STRING);
-        Particle p = ActionOp.resolveParticle(rawParticle);
+        Particle p = YamlFxCodec.matchParticle(rawParticle);
         if (rawParticle != null && !rawParticle.isBlank() && p == null) {
             diag.error(r.mapping().span(), r.mapping().fullPath("particle"), "Invalid dash_strike particle '" + rawParticle + "'");
         }

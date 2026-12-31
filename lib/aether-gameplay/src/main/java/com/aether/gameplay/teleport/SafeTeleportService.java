@@ -12,6 +12,7 @@ import com.aether.engine.spatial.ChunkColumnProbe;
 import com.aether.engine.ui.hud.HudArbitrator;
 import com.aether.gameplay.managedblock.ManagedBlockService.Placement;
 import com.aether.gameplay.managedblock.ManagedBlockService;
+import io.papermc.paper.event.server.ServerResourcesReloadedEvent;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -153,6 +154,7 @@ public final class SafeTeleportService {
         }
     }
 
+    private volatile SafeFloorProbe floors = SafeFloorProbe.fromTags();
     private final AetherScheduler scheduler;
     private final ManagedBlockService blocks;
     private final HudArbitrator hud;
@@ -172,6 +174,11 @@ public final class SafeTeleportService {
 
     public Registration registerEvents(Plugin owner) {
         Listener listener = new Listener() {
+            @EventHandler
+            public void resourcesReloaded(ServerResourcesReloadedEvent event) {
+                floors = SafeFloorProbe.fromTags();
+            }
+
             @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
             public void damage(EntityDamageEvent event) {
                 if (!(event.getEntity() instanceof Player player)) return;
@@ -381,11 +388,11 @@ public final class SafeTeleportService {
         });
     }
 
-    private static @Nullable Location searchChunk(Location anchor, int cx, int cz, Options options, LocationPredicate allowed) {
+    private @Nullable Location searchChunk(Location anchor, int cx, int cz, Options options, LocationPredicate allowed) {
         int radius = options.radius();
         World world = anchor.getWorld();
         return ChunkColumnProbe.findBestInChunk(world, cx, cz, anchor, radius * radius, options.verticalRadius(),
-                SafeFloorProbe.CLASSIFIER, allowed);
+                floors, allowed);
     }
 
     private @Nullable SearchHit platform(Location target, Options options, LocationPredicate allowed) {

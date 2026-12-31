@@ -88,15 +88,16 @@ public final class PetTemplateLoader {
     private static final Map<String, EntityType> ENTITY_TYPES = buildEntityIndex();
     private static final YamlCodec<ItemDisplay.ItemDisplayTransform> ITEM_TRANSFORM_CODEC =
             YamlCodec.enumOf(ItemDisplay.ItemDisplayTransform.class);
-    private static final Map<String, AppearanceKind> APPEARANCE_KINDS = Map.of(
-            "mob", AppearanceKind.MOB,
-            "player", AppearanceKind.PLAYER,
-            "mannequin", AppearanceKind.PLAYER,
-            "armor_stand", AppearanceKind.ARMOR_STAND,
-            "armorstand", AppearanceKind.ARMOR_STAND,
-            "item_display", AppearanceKind.ITEM_DISPLAY,
-            "block_display", AppearanceKind.BLOCK_DISPLAY
-    );
+    private static final Map<String, AppearanceKind> APPEARANCE_KINDS = appearanceKinds();
+
+    private static Map<String, AppearanceKind> appearanceKinds() {
+        var types = new java.util.HashMap<String, AppearanceKind>();
+        for (var kind : AppearanceKind.values()) types.put(kind.name().toLowerCase(java.util.Locale.ROOT), kind);
+        types.put("mannequin", AppearanceKind.PLAYER);
+        types.put("armorstand", AppearanceKind.ARMOR_STAND);
+        return Map.copyOf(types);
+    }
+
     private PetTemplateLoader() {}
 
     /** Parses one YAML pet-pack file into a lowercase-keyed map of compiled templates with inheritance support. */

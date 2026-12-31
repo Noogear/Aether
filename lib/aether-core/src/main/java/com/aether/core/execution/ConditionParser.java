@@ -16,11 +16,8 @@ import java.util.Objects;
  */
 final class ConditionParser {
 
-    private static final Map<String, StringOpKind> STRING_OPS = Map.of(
-            "contains", StringOpKind.CONTAINS,
-            "starts_with", StringOpKind.STARTS_WITH,
-            "ends_with", StringOpKind.ENDS_WITH
-    );
+    private static final Map<String, StringOpKind> STRING_OPS = java.util.Arrays.stream(StringOpKind.values())
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(op -> op.name().toLowerCase(java.util.Locale.ROOT), op -> op));
 
     private final ConditionScanner scan;
 

@@ -1,5 +1,19 @@
 package com.aether.sky.addon.oneblock;
 
+import com.aether.sky.addon.oneblock.game.OneBlockMenus;
+import com.aether.sky.addon.oneblock.pack.OneBlockPackLoader;
+import com.aether.sky.addon.oneblock.runtime.OneBlockActionHost;
+import com.aether.sky.addon.oneblock.runtime.OneBlockBlockCache;
+import com.aether.sky.addon.oneblock.runtime.OneBlockCommands;
+import com.aether.sky.addon.oneblock.runtime.OneBlockEncounters;
+import com.aether.sky.addon.oneblock.runtime.OneBlockEngine;
+import com.aether.sky.addon.oneblock.runtime.OneBlockPortals;
+import com.aether.sky.addon.oneblock.stage.OneBlockConfigCodec;
+import com.aether.sky.addon.oneblock.stage.OneBlockSpreader;
+import com.aether.sky.addon.oneblock.storage.OneBlockContainerVault;
+import com.aether.sky.addon.oneblock.storage.OneBlockLiveProgress;
+import com.aether.sky.addon.oneblock.storage.OneBlockProgressStore;
+import com.aether.sky.addon.oneblock.storage.OneBlockRun;
 import com.aether.core.config.ConfigHandle;
 import com.aether.core.db.SharedDatabaseRegistry;
 import com.aether.core.exec.BackgroundIoExecutor;
@@ -18,8 +32,8 @@ import com.aether.engine.text.PlaceholderService;
 import com.aether.engine.virtualblock.VirtualBlockService;
 import com.aether.engine.world.ChunkTemplate;
 import com.aether.gameplay.player.PlayerVisibilityService;
-import com.aether.sky.addon.oneblock.OneBlockConfig.PhaseConfig;
-import com.aether.sky.addon.oneblock.OneBlockConfig.Settings;
+import com.aether.sky.addon.oneblock.stage.OneBlockConfig.PhaseConfig;
+import com.aether.sky.addon.oneblock.stage.OneBlockConfig.Settings;
 import com.aether.sky.api.GameModeProfile;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.SkyEvents;
@@ -181,8 +195,8 @@ public final class OneBlockPlugin extends AetherPlugin implements GameModeProfil
 
     private void registerCommands(ComponentContext ctx) {
         OneBlockEncounters encounters = new OneBlockEncounters(this, sky, messages, () -> progressStore);
-        registerListener(encounters);
-        registerListener(new OneBlockPortals(this, sky, messages, () -> progressStore));
+        registerListener(encounters.listener());
+        registerListener(new OneBlockPortals(this, sky, messages, () -> progressStore).listener());
         sky.views().register(this, ctx.scope(), OneBlockMenus.VIEW);
         var commands = new OneBlockCommands(this, sky, messages, engine, encounters, () -> progressStore);
         ctx.scope().own(sky.commands().player("ob", commands::execute, commands::suggestions));

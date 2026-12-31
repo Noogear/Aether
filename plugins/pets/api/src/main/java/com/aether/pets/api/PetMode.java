@@ -18,14 +18,10 @@ public enum PetMode {
     HEAD_MOUNT("head");
 
     private static final PetMode[] VALUES = values();
-    private static final Map<String, PetMode> BY_TOKEN = Map.ofEntries(
-            Map.entry("hover", COMFORT_HOVER),
-            Map.entry("comfort_hover", COMFORT_HOVER),
-            Map.entry("shoulder", SHOULDER_FOLLOW),
-            Map.entry("shoulder_follow", SHOULDER_FOLLOW),
-            Map.entry("head", HEAD_MOUNT),
-            Map.entry("head_mount", HEAD_MOUNT)
-    );
+    private static final Map<String, PetMode> BY_TOKEN = java.util.Arrays.stream(VALUES)
+            .flatMap(mode -> java.util.stream.Stream.of(mode.id, mode.name().toLowerCase(Locale.ROOT))
+                    .distinct().map(token -> Map.entry(token, mode)))
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
 
     private final String id;
 

@@ -1,9 +1,9 @@
 package com.aether.sky.app.ui;
 
-import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.core.kernel.ReloadReport;
 import com.aether.gameplay.player.PlayerVisibilityService;
 import com.aether.sky.api.Island;
+import com.aether.sky.api.SkyEvents.Changed.Kind;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.app.permission.IslandPermissions.Flag;
@@ -21,13 +21,11 @@ import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 final class AdminCommands {
-    static final Set<String> WORKS_BEFORE_READY = Set.of("reload", "backup", "restore", "reloadblueprints", "doctor", "dump", "help", "db", "save", "info");
     final SkyUi ui;
     final SkyRuntime sky;
     private final PlayerVisibilityService visibility;
@@ -44,21 +42,21 @@ final class AdminCommands {
         new AdminSystem(this).install(cmd);
         cmd.admin("blueprints", (sender, args) -> sky.blueprintEditor.command(sender, args),
                 sender -> sky.blueprintEditor.suggestions(sender));
-        cmd.admin("reload", (sender, arg) -> reload(sender));
+        cmd.earlyAdmin("reload", (sender, arg) -> reload(sender));
         cmd.admin("setspawn", (sender, arg) -> reply(sender, sky.spawn.set(requirePlayer(sender), sky.storage().tables()),
                 ignored -> sky.message("admin-spawn")));
         cmd.admin("wand", (sender, arg) -> sky.blueprintEditor.wand(requirePlayer(sender)));
         cmd.admin("saveblueprint", (sender, arg) -> sky.blueprintEditor.save(requirePlayer(sender), arg));
         cmd.admin("import", (sender, arg) -> sky.blueprintEditor.importFile(sender, arg));
-        cmd.admin("reloadblueprints", this::reloadBlueprints);
-        cmd.admin("backup", this::backup, sender -> List.of("list"));
-        cmd.admin("restore", this::restore, sender -> !sky.storageReady() ? List.of() : sky.storage().archive().suggestions());
+        cmd.earlyAdmin("reloadblueprints", this::reloadBlueprints);
+        cmd.earlyAdmin("backup", this::backup, sender -> List.of("list"));
+        cmd.earlyAdmin("restore", this::restore, sender -> !sky.storageReady() ? List.of() : sky.storage().archive().suggestions());
         cmd.admin("listdeleted", this::listDeleted);
         cmd.admin("quarantined", this::listQuarantined);
         cmd.admin("recover", this::recover);
         cmd.admin("undelete", this::undelete);
         cmd.admin("audit", this::audit, visibility::visibleNames);
-        cmd.admin("info", this::info, visibility::visibleNames);
+        cmd.earlyAdmin("info", this::info, visibility::visibleNames);
         cmd.admin("tp", this::tp, visibility::visibleNames);
         cmd.admin("size", this::size, visibility::visibleNames);
         cmd.admin("bypass", (sender, arg) -> sender.sendMessage(sky.message("admin-bypass", sky.presence.toggle(requirePlayer(sender), false))));

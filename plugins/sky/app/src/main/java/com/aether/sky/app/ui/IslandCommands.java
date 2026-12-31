@@ -1,10 +1,10 @@
 package com.aether.sky.app.ui;
 
-import com.aether.sky.api.ActionHintRegistry;
-import com.aether.sky.api.ActionHintRegistry.Hint;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.gameplay.cooldown.Cooldown;
 import com.aether.gameplay.cooldown.CooldownStore;
+import com.aether.sky.api.ActionHintRegistry.Hint;
+import com.aether.sky.api.ActionHintRegistry;
 import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandBankService.Liquidation;
 import com.aether.sky.api.SkyProblem;
@@ -19,7 +19,6 @@ import java.util.UUID;
 
 final class IslandCommands {
     static final int PAGE_SIZE = 8;
-    private static final List<String> CATEGORIES = List.of("island", "team", "access", "addons");
 
     private final SkyUi ui;
     private final SkyRuntime sky;
@@ -45,7 +44,7 @@ final class IslandCommands {
         cmd.player("hint", this::hint, p -> List.copyOf(hints.actions()));
 
         cmd.player("menu", (p, args) -> ui.menus.open(p, sky.member(p.getUniqueId()) == null ? "gallery" : "hub"));
-        cmd.player("help", this::help, (p, input) -> cmd.helpSuggestions(input, CATEGORIES, PAGE_SIZE));
+        cmd.player("help", this::help, (p, input) -> cmd.helpSuggestions(input, SkyCommandRouter.Group.NAMES, PAGE_SIZE));
         cmd.player("spawn", (p, args) -> {
             sky.travel.checkFalling(p);
             sky.spawn.teleport(p).thenAccept(ok -> {
@@ -158,7 +157,7 @@ final class IslandCommands {
 
     private void help(Player p, String args) {
         var parts = args.split(" +");
-        String group = CATEGORIES.contains(parts[0]) ? parts[0] : "";
+        String group = SkyCommandRouter.Group.NAMES.contains(parts[0]) ? parts[0] : "";
         int offset = group.isEmpty() ? 0 : 1;
         int page = page(parts, offset);
         var names = cmd.publicCommands(group);
@@ -166,7 +165,7 @@ final class IslandCommands {
         if (page < 1 || page > pages) throw new SkyProblem("errors.invalid");
         p.sendMessage(sky.message("help-title", page, pages).colorIfAbsent(NamedTextColor.AQUA));
         Component tabs = Component.empty();
-        for (String key : CATEGORIES) {
+        for (String key : SkyCommandRouter.Group.NAMES) {
             tabs = tabs.append(sky.feedback.link(sky.message("help-groups." + key), "help", key));
         }
         p.sendMessage(tabs);

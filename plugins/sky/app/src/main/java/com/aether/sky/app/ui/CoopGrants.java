@@ -2,27 +2,38 @@ package com.aether.sky.app.ui;
 
 import com.aether.core.math.UnitParser;
 import com.aether.sky.api.SkyProblem;
+import com.aether.sky.app.config.SkyConfig.CoopPolicy;
 import com.aether.sky.app.config.SkyConfig;
 import com.aether.sky.app.island.IslandData;
 import com.aether.sky.domain.TemplateHierarchy;
 
-import java.util.Set;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Predicate;
 
 final class CoopGrants {
-    private static final Set<String> OPTIONS = Set.of("owner", "team", "notify");
+    enum Setting {
+        ON, OFF, DEFAULT;
+
+        private static final List<Setting> OPTIONS = List.of(values());
+        static final List<String> NAMES = OPTIONS.stream().map(v -> v.id).toList();
+        final String id = name().toLowerCase(java.util.Locale.ROOT);
+
+        static Setting parse(String value) {
+            for (var setting : OPTIONS) if (setting.id.equals(value)) return setting;
+            throw new SkyProblem("errors.invalid");
+        }
+    }
 
     private CoopGrants() {}
 
     static void policy(IslandData data, String option, String value) {
-        if (!OPTIONS.contains(option)) throw new SkyProblem("errors.invalid");
-        String key = "coop." + option;
-        switch (value) {
-            case "on" -> data.meta().put(key, "true");
-            case "off" -> data.meta().put(key, "false");
-            case "default" -> data.meta().remove(key);
-            default -> throw new SkyProblem("errors.invalid");
+        if (!CoopPolicy.OPTIONS.contains(option)) throw new SkyProblem("errors.invalid");
+        String key = CoopPolicy.metadataKey(option);
+        switch (Setting.parse(value)) {
+            case ON -> data.meta().put(key, "true");
+            case OFF -> data.meta().put(key, "false");
+            case DEFAULT -> data.meta().remove(key);
         }
     }
 

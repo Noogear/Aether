@@ -5,6 +5,8 @@ import org.bukkit.inventory.EquipmentSlot;
 import java.util.Arrays;
 import java.util.Objects;
 
+import static net.minecraft.world.entity.EntityEvent.*;
+
 /**
  * Immutable one-shot protocol action pulses dispatched to live viewers via {@link SceneHandle#triggerAction}.
  * Covers all MC 26.3 client entity animations without mutating persistent spawn state:
@@ -112,25 +114,26 @@ public sealed interface SceneAction permits
 
     // Common MC 26.3 EntityEvent skeletal & particle animation constants
     static EntityEvent entityEvent(byte eventId) { return new EntityEvent(eventId); }
-    static EntityEvent death() { return new EntityEvent((byte) 3); }
-    static EntityEvent startAttacking() { return new EntityEvent((byte) 4); }
-    static EntityEvent stopAttacking() { return new EntityEvent((byte) 5); }
-    static EntityEvent tamingFailed() { return new EntityEvent((byte) 6); }
-    static EntityEvent tamingSucceeded() { return new EntityEvent((byte) 7); }
-    static EntityEvent shakeWetness() { return new EntityEvent((byte) 8); }
-    static EntityEvent eatGrass() { return new EntityEvent((byte) 10); }
-    static EntityEvent offerFlower() { return new EntityEvent((byte) 11); }
-    static EntityEvent villagerAngry() { return new EntityEvent((byte) 13); }
-    static EntityEvent villagerHappy() { return new EntityEvent((byte) 14); }
-    static EntityEvent witchMagic() { return new EntityEvent((byte) 15); }
-    static EntityEvent loveHearts() { return new EntityEvent((byte) 18); }
-    static EntityEvent armorStandWobble() { return new EntityEvent((byte) 32); }
-    static EntityEvent foxEat() { return new EntityEvent((byte) 45); }
-    static EntityEvent startRam() { return new EntityEvent((byte) 58); }
-    static EntityEvent endRam() { return new EntityEvent((byte) 59); }
-    static EntityEvent poof() { return new EntityEvent((byte) 60); }
-    static EntityEvent tendrilsShiver() { return new EntityEvent((byte) 61); }
-    static EntityEvent sonicCharge() { return new EntityEvent((byte) 62); }
-    static EntityEvent snifferDiggingSound() { return new EntityEvent((byte) 63); }
-    static EntityEvent armadilloPeek() { return new EntityEvent((byte) 64); }
+    static EntityEvent death() { return new EntityEvent(DEATH); }
+    static EntityEvent startAttacking() { return new EntityEvent(START_ATTACKING); }
+    static EntityEvent stopAttacking() { return new EntityEvent(STOP_ATTACKING); }
+    static EntityEvent tamingFailed() { return new EntityEvent(TAMING_FAILED); }
+    static EntityEvent tamingSucceeded() { return new EntityEvent(TAMING_SUCCEEDED); }
+    static EntityEvent shakeWetness() { return new EntityEvent(SHAKE_WETNESS); }
+    static EntityEvent eatGrass() { return new EntityEvent(EAT_GRASS); }
+    static EntityEvent offerFlower() { return new EntityEvent(OFFER_FLOWER); }
+    static EntityEvent villagerAngry() { return new EntityEvent(VILLAGER_ANGRY); }
+    static EntityEvent villagerHappy() { return new EntityEvent(VILLAGER_HAPPY); }
+    static EntityEvent witchMagic() { return new EntityEvent(WITCH_HAT_MAGIC); }
+    static EntityEvent loveHearts() { return new EntityEvent(IN_LOVE_HEARTS); }
+    static EntityEvent squidAnimation() { return new EntityEvent(SQUID_ANIM_SYNCH); }
+    static EntityEvent armorStandWobble() { return new EntityEvent(ARMORSTAND_WOBBLE); }
+    static EntityEvent foxEat() { return new EntityEvent(FOX_EAT); }
+    static EntityEvent startRam() { return new EntityEvent(START_RAM); }
+    static EntityEvent endRam() { return new EntityEvent(END_RAM); }
+    static EntityEvent poof() { return new EntityEvent(POOF); }
+    static EntityEvent tendrilsShiver() { return new EntityEvent(TENDRILS_SHIVER); }
+    static EntityEvent sonicCharge() { return new EntityEvent(SONIC_CHARGE); }
+    static EntityEvent snifferDiggingSound() { return new EntityEvent(SNIFFER_DIGGING_SOUND); }
+    static EntityEvent armadilloPeek() { return new EntityEvent(ARMADILLO_PEEK); }
 }

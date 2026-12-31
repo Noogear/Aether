@@ -1,5 +1,7 @@
 package com.aether.sky.addon.bank;
 
+import com.aether.core.config.YamlLoader;
+import com.aether.core.config.YamlSection;
 import com.aether.core.db.DatabaseConfig;
 import com.aether.core.db.DatabasePool;
 import com.aether.core.exec.BackgroundIoExecutor;
@@ -15,6 +17,7 @@ import com.aether.sky.api.Island;
 import com.aether.sky.api.IslandModifierService;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,6 +39,21 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class BankSettlementTest {
+    @Test
+    void bundledRoutingBudgetIsTheDefaultAndExplicitOverridesStandAlone() {
+        var shipped = BankConfig.CODEC.decodeOrThrow(YamlLoader.loadResource(getClass(), "/config.yml"));
+        var missing = BankConfig.CODEC.decodeOrThrow(YamlSection.EMPTY);
+        assertEquals(shipped.daily(), missing.daily());
+        assertEquals(Map.of("member", 12L), BankConfig.CODEC.decodeOrThrow(
+                YamlLoader.parseString("daily: {member: 12}")).daily());
+        assertTrue(BankConfig.CODEC.decodeOrThrow(YamlLoader.parseString("daily: {}")).daily().isEmpty());
+        var limited = BankConfig.CODEC.decodeOrThrow(YamlLoader.parseString("daily: {manager: 300, trusted: 0}"));
+        assertEquals(0L, BankConfig.resolveDailyLimit(limited.daily(), new SkyService.TemplateRank("trusted", 600)));
+        assertThrows(UnsupportedOperationException.class, () -> limited.daily().put("trusted", 1L));
+        assertThrows(IllegalArgumentException.class, () -> BankConfig.CODEC.decodeOrThrow(
+                YamlLoader.parseString("daily: {trusted: -1}")));
+    }
+
     @Test void interestFailureDoesNotSkipTheNextWaveOrAdvanceTheWrongClock(@TempDir Path dir) {
         var config = BankConfig.CODEC.decodeOrThrow(com.aether.core.config.YamlLoader.parseString("""
                 interest: {base-ppm: 20000, interval-hours: 3}
@@ -48,7 +66,7 @@ final class BankSettlementTest {
         var ledger = settlementLedger(receipts);
         try (var io = new BackgroundIoExecutor("settle", 3);
              var db = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("sweep.db"), "sky"), io);
-             var books = new BankBooks(handle(db), Map::of, io)) {
+             var books = new BankBooks(handle(db), Object2LongMaps::emptyMap, io)) {
             var bank = new Treasury(io, sky, ledger, id -> CompletableFuture.completedFuture(false), books, () -> config);
             bank.ready = true;
             var task = new BankSettlement(sky, io, bank, config);
@@ -169,7 +187,7 @@ final class BankSettlementTest {
         var sky = proxy(SkyService.class, (p, m, args) -> configured.get());
         try (var io = new BackgroundIoExecutor("liquidate", 2);
              var db = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("cash.db"), "sky"), io);
-             var books = new BankBooks(handle(db), Map::of, io)) {
+             var books = new BankBooks(handle(db), Object2LongMaps::emptyMap, io)) {
             for (var policy : BankConfig.Delete.values()) {
                 configured.set(coin);
                 var config = BankConfig.CODEC.decodeOrThrow(com.aether.core.config.YamlLoader.parseString(

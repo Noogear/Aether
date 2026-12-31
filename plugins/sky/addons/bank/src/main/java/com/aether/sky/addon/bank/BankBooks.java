@@ -51,12 +51,12 @@ final class BankBooks implements AutoCloseable {
     final BankPostings postings;
     private final BankMemberCache cache;
     private final SharedDatabaseRegistry.Handle db;
-    private final Supplier<Map<String, Long>> budgetsSupplier;
+    private final Supplier<Object2LongMap<String>> budgetsSupplier;
     private final BackgroundIoExecutor io;
     private volatile long lastSettledDay = Long.MIN_VALUE;
 
     static BankBooks create(BankPlugin plugin, ResourceScope scope,
-                            SharedDatabaseRegistry.Handle db, Supplier<Map<String, Long>> budgetsSupplier) {
+                            SharedDatabaseRegistry.Handle db, Supplier<Object2LongMap<String>> budgetsSupplier) {
         Logger log = plugin.getSLF4JLogger();
         var books = new BankBooks(db, budgetsSupplier,
                 plugin.io(BackgroundIoExecutor.IoDomain.DATABASE));
@@ -71,13 +71,13 @@ final class BankBooks implements AutoCloseable {
     }
 
     BankBooks(SharedDatabaseRegistry.Handle db,
-              Supplier<Map<String, Long>> budgetsSupplier,
+              Supplier<Object2LongMap<String>> budgetsSupplier,
               BackgroundIoExecutor io) {
         this(db, budgetsSupplier, io, BankMemberCache.DEFAULT_COLD_CACHE_SIZE);
     }
 
     BankBooks(SharedDatabaseRegistry.Handle db,
-              Supplier<Map<String, Long>> budgetsSupplier,
+              Supplier<Object2LongMap<String>> budgetsSupplier,
               BackgroundIoExecutor io,
               int coldCacheSize) {
         this.db = db;

@@ -21,7 +21,16 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 final class TeamCommands {
-    private enum Action { KICK, BAN, UNBAN, UNCOOP, COOP, EXPEL, TRANSFER, ASSIGN }
+    enum Action {
+        KICK, BAN, UNBAN, COOP, UNCOOP, EXPEL, TRANSFER, ASSIGN;
+        final String id = name().toLowerCase(Locale.ROOT);
+        boolean picksExisting() {
+            return switch (this) {
+                case KICK, UNBAN, UNCOOP, TRANSFER, ASSIGN -> true;
+                case BAN, COOP, EXPEL -> false;
+            };
+        }
+    }
 
     private final SkyUi ui;
     private final SkyRuntime sky;
@@ -54,8 +63,10 @@ final class TeamCommands {
         cmd.player("deny", (p, arg) -> answer(p, arg, false), this::inbox);
         cmd.player("visit", this::visit, this::onlineNames);
         cmd.player("leave", this::leave);
-        for (String action : List.of("kick", "ban", "unban", "coop", "uncoop", "expel", "transfer", "assign")) {
-            cmd.player(action, (p, arg) -> target(p, action, arg), this::onlineNames);
+        for (var action : Action.values()) {
+            if (action == Action.COOP || action == Action.ASSIGN) {
+                cmd.assignment(action.id, (p, arg) -> target(p, action, arg), this::onlineNames);
+            } else cmd.player(action.id, (p, arg) -> target(p, action, arg), this::onlineNames);
         }
     }
 
@@ -215,12 +226,13 @@ final class TeamCommands {
                 }).thenCompose(d -> sky.presence.evict(viewer, data.id(), false))));
     }
 
-    private void target(Player p, String action, String arg) {
+    private void target(Player p, Action operation, String arg) {
+        String action = operation.id;
         String key = requiredFlag(action);
         var data = sky.access.require(p, key);
         if (arg.isBlank()) {
             if ("coop".equals(action)) ui.menus.open(p, "coop", Map.of("target", ""));
-            else ui.menus.pick(p, action, data);
+            else ui.menus.pick(p, operation, data);
             return;
         }
         String[] parts = targetArgs(action, arg);

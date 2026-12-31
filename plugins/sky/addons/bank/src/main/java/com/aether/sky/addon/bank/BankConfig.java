@@ -1,14 +1,17 @@
 package com.aether.sky.addon.bank;
 
 import com.aether.core.config.YamlCodec;
+import com.aether.core.config.YamlLoader;
 import com.aether.gameplay.economy.MoneyMath128;
 import com.aether.sky.api.SkyService;
+import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 
 import java.time.Instant;
 import java.time.ZoneId;
-import java.util.Map;
 
-record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Long> daily,
+record BankConfig(long capacity, long vipBonus, long notifyAbove, Object2LongMap<String> daily,
                   int machineTaxPpm, int tenantRentPpm, BankConfig.Interest interest, Upkeep upkeep, Policy policy) {
     BankConfig {
         if (vipBonus > Long.MAX_VALUE - capacity) throw new IllegalArgumentException("Treasury capacity overflow");
@@ -30,8 +33,8 @@ record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Lo
         }
     }
     enum Delete { REFUND_OWNER, DESTROY }
-    record Policy(ZoneId zone, Map<String, Long> withdrawals, Delete onDelete) {
-        static final Policy DEFAULT = new Policy(ZoneId.of("UTC"), Map.of(), Delete.REFUND_OWNER);
+    record Policy(ZoneId zone, Object2LongMap<String> withdrawals, Delete onDelete) {
+        static final Policy DEFAULT = new Policy(ZoneId.of("UTC"), Object2LongMaps.emptyMap(), Delete.REFUND_OWNER);
         long day(long now) { return Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toEpochDay(); }
     }
 
@@ -50,19 +53,19 @@ record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Lo
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("max-interest", Long.MAX_VALUE),
             YamlCodec.intRange(1, 8760).optional("interval-hours", 24),
             YamlCodec.intRange(0, 36500).optional("activity-days", 0), Interest::new);
+    private static final YamlCodec<Object2LongMap<String>> BUDGETS = YamlCodec
+            .mapOf(YamlCodec.longRange(0L, Long.MAX_VALUE))
+            .map(values -> Object2LongMaps.unmodifiable(new Object2LongOpenHashMap<>(values)));
     static final YamlCodec<Policy> POLICY = YamlCodec.mapping("Expected treasury policy", r ->
             new Policy(ZoneId.of(r.opt("daily-budget-reset-timezone", YamlCodec.NON_BLANK_STRING, "UTC")),
-                    r.opt("daily-withdrawal", YamlCodec.mapOf(YamlCodec.longRange(0, Long.MAX_VALUE)), Map.of()),
+                    r.opt("daily-withdrawal", BUDGETS, Object2LongMaps.emptyMap()),
                     r.opt("on-island-delete", YamlCodec.enumOf(Delete.class), Delete.REFUND_OWNER)));
-
-    private static final Map<String, Long> DEFAULT_BUDGETS = Map.of(
-            "owner", Long.MAX_VALUE, "manager", 200_000L, "member", 10_000L, "coop", 1_000L, "default", 0L);
 
     static final YamlCodec<BankConfig> CODEC = YamlCodec.record(
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("capacity", 10_000_000L),
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("vip-bonus", 0L),
             YamlCodec.longRange(0L, Long.MAX_VALUE).optional("notify-above", 100_000L),
-            YamlCodec.mapOf(YamlCodec.longRange(0L, Long.MAX_VALUE)).optional("daily", DEFAULT_BUDGETS),
+            BUDGETS.optionalFrom("daily", YamlLoader.loadResource(BankConfig.class, "/config.yml")),
             YamlCodec.intRange(0, 999_999).optional("machine-tax-ppm", 50_000),
             YamlCodec.intRange(0, 999_999).optional("tenant-rent-ppm", 100_000),
             INTEREST_CODEC.optional("interest", new Interest(1_000_000L, 500, 100, true, Long.MAX_VALUE, 24, 0)),
@@ -76,16 +79,17 @@ record BankConfig(long capacity, long vipBonus, long notifyAbove, Map<String, Lo
         return resolveDailyLimit(policy.withdrawals.isEmpty() ? daily : policy.withdrawals, rank);
     }
 
-    static long resolveDailyLimit(Map<String, Long> budgets, SkyService.TemplateRank rank) {
-        Long exact = budgets.get(rank.template());
-        if (exact != null) return exact;
+    static long resolveDailyLimit(Object2LongMap<String> budgets, SkyService.TemplateRank rank) {
+        // Limits are nonnegative. An explicit zero must never inherit a higher limit.
+        long exact = budgets.getOrDefault(rank.template(), -1L);
+        if (exact >= 0) return exact;
         if (rank.priority() >= MANAGER_TIER_PRIORITY) {
-            Long manager = budgets.get("manager");
-            if (manager != null) return manager;
+            long manager = budgets.getOrDefault("manager", -1L);
+            if (manager >= 0) return manager;
         }
         if (rank.priority() >= MEMBER_TIER_PRIORITY) {
-            Long member = budgets.get("member");
-            if (member != null) return member;
+            long member = budgets.getOrDefault("member", -1L);
+            if (member >= 0) return member;
         }
         return budgets.getOrDefault("default", 0L);
     }

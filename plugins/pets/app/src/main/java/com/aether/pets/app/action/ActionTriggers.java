@@ -1,10 +1,11 @@
 package com.aether.pets.app.action;
 
 import com.aether.core.config.ConfigDiagnostics;
+import com.aether.core.config.WeightedPool;
 import com.aether.core.config.YamlCodec;
 import com.aether.core.config.YamlFieldReader;
+import com.aether.core.config.YamlLoader;
 import com.aether.core.config.YamlNode;
-import com.aether.core.config.WeightedPool;
 import com.aether.engine.item.ItemMatcher;
 import com.aether.pets.app.appearance.PetTemplateLoader;
 import org.bukkit.entity.EntityType;
@@ -116,11 +117,8 @@ public record ActionTriggers(
         }
     }
 
-    private static final List<String> DEFAULT_FOODS = List.of(
-            "SWEET_BERRIES", "GLOW_BERRIES", "COOKIE", "APPLE", "GOLDEN_APPLE", "GOLDEN_CARROT",
-            "CARROT", "MELON_SLICE", "COOKED_BEEF", "COOKED_COD", "COOKED_SALMON", "BONE",
-            "WHEAT", "SUGAR", "CAKE"
-    );
+    private static final List<String> DEFAULT_FOODS = YamlCodec.STRING_LIST.decodeOrThrow(
+            YamlLoader.loadResource(ActionTriggers.class, "/actions/triggers.yml"), "interaction.feed.items");
 
     public static final YamlCodec<ActionTriggers> CODEC = YamlCodec.mapping(
             "Expected YAML mapping for triggers.yml", ActionTriggers::decode

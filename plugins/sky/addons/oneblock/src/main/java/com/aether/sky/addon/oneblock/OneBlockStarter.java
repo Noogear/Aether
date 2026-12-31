@@ -17,12 +17,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /** Builds and caches the 1x1 bedrock Overworld anchor template and secondary return platforms. */
-final class OneBlockStarter {
+public final class OneBlockStarter {
 
-    static final class Slot {
+    /** Internal OneBlock class {@code Slot}. */
+    public static final class Slot {
         private volatile @Nullable ChunkTemplate value;
 
-        CompletableFuture<ChunkTemplate> read(
+        public CompletableFuture<ChunkTemplate> read(
                 KeyedCoalescer.Loads<Slot, ChunkTemplate> loads, Supplier<ChunkTemplate> load
         ) {
             ChunkTemplate hit = value;
@@ -39,13 +40,13 @@ final class OneBlockStarter {
 
     private final Map<World.Environment, Slot> cache = new ConcurrentHashMap<>();
 
-    int clearCache() {
+    public int clearCache() {
         int retained = cache.size();
         cache.clear();
         return retained;
     }
 
-    CompletableFuture<ChunkTemplate> load(
+    public CompletableFuture<ChunkTemplate> load(
             Path folder, World.Environment env, KeyedCoalescer.Loads<Slot, ChunkTemplate> loads
     ) {
         Slot slot = cache.computeIfAbsent(env, ignored -> new Slot());
@@ -69,7 +70,7 @@ final class OneBlockStarter {
         }
     }
 
-    static ChunkTemplate build(World.Environment env) {
+    public static ChunkTemplate build(World.Environment env) {
         if (env == World.Environment.NORMAL) {
             var template = ChunkTemplate.builder(1, 1, 1, 0, 0, 0);
             template.set(0, 0, 0, "minecraft:bedrock");

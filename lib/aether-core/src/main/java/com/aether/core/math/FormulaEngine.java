@@ -120,6 +120,11 @@ public final class FormulaEngine {
         return buildCompiled(expression, canonical, indexMap, safeMath, true);
     }
 
+    static CompiledFormula bindRule(String expression, FormulaNode parsed, Map<String, Double> constants) {
+        FormulaNode canonical = FormulaSimplifier.canonicalize(parsed, constants, false);
+        return buildCompiled(expression, canonical, buildFixedTable(List.of()), false, true);
+    }
+
     /** YAML codec decoding a numeric scalar or formula string in IEEE-754 mode. */
     public static YamlCodec<CompiledFormula> codec() {
         return codec(List.of(), false);

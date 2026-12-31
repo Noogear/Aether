@@ -1,20 +1,19 @@
 package com.aether.pets.app.headless;
 
-import com.aether.engine.text.SafeMiniMessage;
-import net.kyori.adventure.text.minimessage.MiniMessage;
-import net.kyori.adventure.text.Component;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.engine.text.CompiledNamespace;
 import com.aether.engine.text.MessageBundle;
 import com.aether.engine.text.PlaceholderService;
+import com.aether.engine.text.SafeMiniMessage;
 import com.aether.pets.api.ActivePet;
 import com.aether.pets.api.PetDefinition;
 import com.aether.pets.api.PetUserData;
 import com.aether.pets.app.action.ActionDslCompiler;
 import com.aether.pets.app.appearance.EntityCapabilityTable;
 import com.aether.pets.app.appearance.PetTemplateLoader.CompiledPetTemplate;
-import com.aether.pets.app.pet.PetEquipmentController;
 import com.aether.pets.app.pet.PetManagerImpl;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
@@ -236,7 +235,7 @@ public final class PetPlaceholders {
     }
 
     private String equippedSlot(@Nullable OfflinePlayer player, String rawSlot) {
-        var slot = PetEquipmentController.parseSlot(rawSlot);
+        var slot = EntityCapabilityTable.parseEquipmentSlot(rawSlot);
         return slot == null ? "" : material(player, PetEquipmentActions.canonicalSlotKey(slot));
     }
 

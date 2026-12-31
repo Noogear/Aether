@@ -21,6 +21,8 @@ import com.aether.sky.api.IslandModifierService;
 import com.aether.sky.api.SkyProblem;
 import com.aether.sky.api.SkyService.TemplateRank;
 import com.aether.sky.api.SkyService;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -68,11 +70,11 @@ final class BankBooksTest {
             case "modifiers" -> modifiers;
             default -> throw new AssertionError(method);
         });
-        var config = new BankConfig(100, 50, 0, Map.of(), 500_000, 0, new BankConfig.Interest(0, 0, 0, false, 0, 24, 0), new BankConfig.Upkeep(0, 0), BankConfig.Policy.DEFAULT);
+        var config = new BankConfig(100, 50, 0, Object2LongMaps.emptyMap(), 500_000, 0, new BankConfig.Interest(0, 0, 0, false, 0, 24, 0), new BankConfig.Upkeep(0, 0), BankConfig.Policy.DEFAULT);
         var permission = new AtomicReference<CompletableFuture<Boolean>>();
         try (var io = new BackgroundIoExecutor("vip", 2);
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("vip.db"), "bank"), io);
-             var books = new BankBooks(handle(pool), Map::of, io)) {
+             var books = new BankBooks(handle(pool), Object2LongMaps::emptyMap, io)) {
             var bank = new Treasury(io, sky, ledger, owner -> {
                 assertEquals(island.owner(), owner);
                 return java.util.Objects.requireNonNull(permission.get());
@@ -124,7 +126,7 @@ final class BankBooksTest {
              var pool = new DatabasePool(DatabaseConfig.sqlite(dir.resolve("bank.db"), "bank"), io)) {
             pool.writeTransactionVoid(s -> s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)"));
             var handle = handle(pool);
-            var books = new BankBooks(handle, () -> Map.of("default", 1000L),
+            var books = new BankBooks(handle, () -> Object2LongMaps.singleton("default", 1000L),
                     io);
             books.markSettledDay(9L).join();
             pool.writeTransactionVoid(s -> s.execute("ALTER TABLE sky_bank_state RENAME TO offline_state"));
@@ -163,7 +165,7 @@ final class BankBooksTest {
             pool.writeTransactionVoid(s -> s.execute("ALTER TABLE unavailable RENAME TO sky_bank_members"));
             assertEquals(1, books.flush().join());
             assertEquals(0, books.flush().join());
-            java.util.function.Supplier<BankBooks> open = () -> new BankBooks(handle, () -> Map.of("default", 1000L),
+            java.util.function.Supplier<BankBooks> open = () -> new BankBooks(handle, () -> Object2LongMaps.singleton("default", 1000L),
                     io);
             var copy = open.get();
             copy.refund(islandId, actor, charge, 50L);
@@ -209,7 +211,7 @@ final class BankBooksTest {
                 s.update("INSERT INTO sky_islands VALUES(?)", p -> p.setString(1, island.toString()));
             });
             java.util.function.Supplier<BankBooks> restart = () -> {
-                var books = new BankBooks(handle, () -> Map.of("default", 1000L),
+                var books = new BankBooks(handle, () -> Object2LongMaps.singleton("default", 1000L),
                         io);
                 pool.read(books.postings::load);
                 return books;
@@ -277,7 +279,7 @@ final class BankBooksTest {
                 s.execute("CREATE TABLE sky_islands (id VARCHAR(36) PRIMARY KEY)");
                 s.update("INSERT INTO sky_islands VALUES(?)", p -> p.setString(1, island.toString()));
             });
-            java.util.function.Supplier<BankBooks> open = () -> new BankBooks(handle, () -> Map.of("default", 100L),
+            java.util.function.Supplier<BankBooks> open = () -> new BankBooks(handle, () -> Object2LongMaps.singleton("default", 100L),
                     io);
             var charge = UUID.randomUUID();
             try (var books = open.get()) {
@@ -308,7 +310,7 @@ final class BankBooksTest {
 
     @Test
     void customTemplatesInheritDailyBudgetsByPriorityTier(@TempDir Path dir) {
-        var budgets = Map.of("owner", Long.MAX_VALUE, "manager", 200_000L, "member", 10_000L, "default", 0L);
+        var budgets = new Object2LongOpenHashMap<>(Map.of("owner", Long.MAX_VALUE, "manager", 200_000L, "member", 10_000L, "default", 0L));
         assertEquals(Long.MAX_VALUE, BankConfig.resolveDailyLimit(budgets, new TemplateRank("owner", 1000)));
         assertEquals(200_000L, BankConfig.resolveDailyLimit(budgets, new TemplateRank("manager", 500)));
         assertEquals(10_000L, BankConfig.resolveDailyLimit(budgets, new TemplateRank("member", 100)));
@@ -318,7 +320,7 @@ final class BankBooksTest {
         assertEquals(0L, BankConfig.resolveDailyLimit(budgets, new TemplateRank("builder", 50)));
         assertEquals(0L, BankConfig.resolveDailyLimit(budgets, TemplateRank.VISITOR));
 
-        var withExplicitCustom = Map.of("manager", 200_000L, "member", 10_000L, "treasurer", 500_000L, "default", 0L);
+        var withExplicitCustom = new Object2LongOpenHashMap<>(Map.of("manager", 200_000L, "member", 10_000L, "treasurer", 500_000L, "default", 0L));
         assertEquals(500_000L, BankConfig.resolveDailyLimit(withExplicitCustom, new TemplateRank("treasurer", 50)));
 
         try (var io = new BackgroundIoExecutor("bank-custom-template", 2);
@@ -343,7 +345,7 @@ final class BankBooksTest {
             UUID island = UUID.randomUUID(), player = UUID.randomUUID();
             var started = new CompletableFuture<Void>();
             var release = new CompletableFuture<Void>();
-            var books = new BankBooks(db, Map::of, io);
+            var books = new BankBooks(db, Object2LongMaps::emptyMap, io);
             var first = books.flush(() -> {
                 started.complete(null);
                 release.join();
@@ -359,7 +361,7 @@ final class BankBooksTest {
                 books.close();
             }
             assertTrue(books.flush().isCompletedExceptionally());
-            try (var reopened = new BankBooks(db, Map::of, io)) {
+            try (var reopened = new BankBooks(db, Object2LongMaps::emptyMap, io)) {
                 assertEquals(30, reopened.snapshot(island, player).contribution());
             }
         }
@@ -372,7 +374,7 @@ final class BankBooksTest {
             var db = handle(pool);
             var island = UUID.randomUUID();
             var player = UUID.randomUUID();
-            var books = new BankBooks(db, Map::of, io);
+            var books = new BankBooks(db, Object2LongMaps::emptyMap, io);
             io.run(() -> {
                 var deposit = books.flush(() -> books.mutate(island, player, m -> m.recordDeposit(35)));
                 var failed = books.flush(() -> { throw new IllegalStateException("bad receipt"); });
@@ -382,7 +384,7 @@ final class BankBooksTest {
                 assertTrue(failed.isCompletedExceptionally());
                 assertEquals(1, deduction.resultNow());
             }).get(5, java.util.concurrent.TimeUnit.SECONDS);
-            try (var reopened = new BankBooks(db, Map::of, io)) {
+            try (var reopened = new BankBooks(db, Object2LongMaps::emptyMap, io)) {
                 assertEquals(30, reopened.snapshot(island, player).contribution());
             }
         }

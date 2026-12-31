@@ -1,5 +1,6 @@
 package com.aether.sky.app.runtime;
 
+import com.aether.sky.api.IslandGrowthService;
 import com.aether.core.kernel.ResourceScope;
 import com.aether.core.loop.ShardedEventLoopGroup;
 import com.aether.engine.session.AetherSession;
@@ -339,7 +340,7 @@ public final class IslandPresence {
     public boolean canFly(Player player, IslandData data, String worldKey) {
         if (!sky.flags.allowed(data, worldKey, player.getUniqueId(), "fly")) return false;
         boolean permitted = permissions.hasPermission(player, "aethersky.fly");
-        return permitted && sky.cap(data.view(), "island_fly", 1) > 0;
+        return permitted && sky.cap(data.view(), IslandGrowthService.FLIGHT, 1) > 0;
     }
 
     private void leave(Player player) {
